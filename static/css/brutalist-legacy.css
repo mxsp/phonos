@@ -23,8 +23,8 @@
   --bz-ink-dim: var(--text-muted, #A3B3C5);
   --bz-label: 11px;
   --bz-field: rgba(0, 0, 0, 0.22);         /* inputs, table heads, panel title bars */
-  --bz-grid-minor: var(--grid-line, rgba(245, 248, 250, 0.045));
-  --bz-grid-major: var(--grid-line-major, rgba(245, 248, 250, 0.09));
+  --bz-grid-minor: transparent;
+  --bz-grid-major: transparent;
   --bz-grid: 32px;
   --bz-snap: 90ms steps(2, end);
 }
@@ -538,3 +538,11 @@ body:has(.auth-container) > .legal-footer { background: var(--color-bg-base); }
   /* keep the FIG. caption below the picture and its hard shadow instead of on top of it */
   .split-layout .visual-side { padding-bottom: 3.25rem; }
 }
+
+/* Page-background grids removed. Editor canvases (flow builder) keep theirs. */
+body,
+body:has(.split-layout),
+body:has(.split-layout):not(:has(img[src*="landing-visual"])),
+.hero-banner::before,
+.bg-grid { background-image: none !important; }
+.hero-banner::before { background: none !important; }

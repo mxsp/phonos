@@ -780,12 +780,12 @@ body:has(.split-layout):not(:has(img[src*="landing-visual"]))::before { height: 
    0.045 minor / 0.09 major (variables.css --grid-line / --grid-line-major); light mode gets the
    same weight in ink. Text sits on solid panels, so contrast is unaffected. */
 :root, [data-theme="dark"] {
-  --bz-grid-minor: rgba(245, 248, 250, 0.022);
-  --bz-grid-major: rgba(245, 248, 250, 0.045);
+  --bz-grid-minor: transparent;
+  --bz-grid-major: transparent;
 }
 [data-theme="light"] {
-  --bz-grid-minor: rgba(16, 22, 26, 0.03);
-  --bz-grid-major: rgba(16, 22, 26, 0.06);
+  --bz-grid-minor: transparent;
+  --bz-grid-major: transparent;
 }
 /* The hero banner's own grid (on its colour) follows: 0.16 / 0.06 -> 0.08 / 0.03. */
 .hero-banner::before {
@@ -800,3 +800,11 @@ body:has(.split-layout):not(:has(img[src*="landing-visual"]))::before { height: 
 
 /* Background grid removed (all pages) */
 .grid-pattern { display: none !important; }
+
+/* Page-background grids removed. Editor canvases (flow builder) keep theirs. */
+body,
+body:has(.split-layout),
+body:has(.split-layout):not(:has(img[src*="landing-visual"])),
+.hero-banner::before,
+.bg-grid { background-image: none !important; }
+.hero-banner::before { background: none !important; }

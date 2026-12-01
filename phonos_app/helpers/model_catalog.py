@@ -158,7 +158,8 @@ CATALOG: List[Dict[str, Any]] = [
         "cpu_note": "Small model (89M); CPU possible.",
         "disk_gb": 8,
         "deployable": False,
-        "status_note": "Catalog only for now — weights are under NVIDIA's own license.",
+        "open": False,
+        "status_note": "Weights are downloadable but under NVIDIA's own model license, not an open-source one.",
     },
     {
         "id": "molmim",
@@ -178,6 +179,55 @@ CATALOG: List[Dict[str, Any]] = [
         "status_note": "Not open source — only available through NVIDIA's cloud API.",
     },
 ]
+
+_DEMO_SEQ = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ"
+
+
+def _field(name: str, label: str, kind: str = "text", required: bool = True, default: Any = None) -> Dict[str, Any]:
+    out = {"name": name, "label": label, "type": kind, "required": required}
+    if default is not None:
+        out["default"] = default
+    return out
+
+
+# How a deployed model is registered as a runnable custom model. Custom-model jobs run
+# inside the web server, so they work without Redis, the MRS broker or worker processes.
+RUN_SPECS: Dict[str, Dict[str, Any]] = {
+    "esmfold": {
+        "output": "pdb", "result_path": "pdbs.0", "runtime_s": 600,
+        "schema": [_field("sequence", "Protein sequence", "textarea", default=_DEMO_SEQ)],
+    },
+    "proteinmpnn": {
+        "output": "fasta", "result_path": "mfasta", "runtime_s": 300,
+        "schema": [
+            _field("input_pdb", "Backbone structure (PDB text)", "textarea"),
+            _field("num_seq_per_target", "Number of sequences", "number", False, "4"),
+            _field("sampling_temp", "Sampling temperature", "number", False, "0.1"),
+        ],
+    },
+    "boltz2": {
+        "output": "cif", "result_path": "structures.0.structure", "runtime_s": 600,
+        "schema": [
+            _field("sequence", "Protein sequence", "textarea", default=_DEMO_SEQ),
+            _field("ligand_smiles", "Ligand SMILES (optional)", "text", False),
+        ],
+    },
+    "diffdock": {
+        "output": "sdf", "result_path": "ligand_positions.0", "runtime_s": 600,
+        "schema": [
+            _field("protein", "Protein structure (PDB text)", "textarea"),
+            _field("ligand", "Ligand (SMILES or SDF text)", "textarea", default="CC(=O)Oc1ccccc1C(=O)O"),
+            _field("num_poses", "Number of poses", "number", False, "5"),
+        ],
+    },
+    "evo2": {
+        "output": "fasta", "result_path": "sequence", "runtime_s": 300,
+        "schema": [
+            _field("sequence", "DNA sequence", "textarea", default="ATGGCGTAC"),
+            _field("num_tokens", "Bases to generate", "number", False, "100"),
+        ],
+    },
+}
 
 CATALOG_BY_ID = {m["id"]: m for m in CATALOG}
 
@@ -275,11 +325,16 @@ def public_catalog() -> List[Dict[str, Any]]:
     for m in CATALOG:
         d = dict(m)
         d.setdefault("open", True)
-        d["recipe_present"] = os.path.isfile(recipe_dir(m["id"]) + "/Dockerfile")
+        d["recipe_present"] = os.path.isfile(recipe_dockerfile(m["id"]))
         out.append(d)
     return out
 
 
-def recipe_dir(model_id: str) -> str:
+def recipes_root() -> str:
+    """Docker build context shared by all recipes."""
     here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.normpath(os.path.join(here, "..", "..", "deploy", "models", model_id))
+    return os.path.normpath(os.path.join(here, "..", "..", "deploy", "models"))
+
+
+def recipe_dockerfile(model_id: str) -> str:
+    return os.path.join(recipes_root(), model_id, "Dockerfile")

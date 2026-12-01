@@ -23,6 +23,7 @@
             <button class="hub-tab" role="tab" data-tab="overview"><span class="hub-dot" id="nav-dot-overview"></span><span data-i18n="hub.tabs.overview">Overview &amp; Health</span></button>
             <button class="hub-tab" role="tab" data-tab="users"><span class="hub-dot"></span><span data-i18n="hub.tabs.users">Users</span></button>
             <button class="hub-tab" role="tab" data-tab="keys"><span class="hub-dot" id="nav-dot-keys"></span><span data-i18n="hub.tabs.keys">API Keys</span></button>
+            <button class="hub-tab" role="tab" data-tab="models"><span class="hub-dot"></span><span data-i18n="hub.tabs.models">Model Library</span></button>
             <button class="hub-tab" role="tab" data-tab="endpoints"><span class="hub-dot"></span><span data-i18n="hub.tabs.endpoints">Endpoints</span></button>
             <button class="hub-tab" role="tab" data-tab="network"><span class="hub-dot"></span><span data-i18n="hub.tabs.network">Network &amp; Access</span></button>
             <button class="hub-tab" role="tab" data-tab="updates"><span class="hub-dot"></span><span data-i18n="hub.tabs.updates">Updates &amp; Instance</span></button>
@@ -110,6 +111,59 @@
                     </div>
                 </div>
                 <div class="hub-prov-grid" id="prov-grid"><div class="hub-empty" data-i18n="common.loading">Loading...</div></div>
+            </div>
+
+            <!-- ============ MODEL LIBRARY ============ -->
+            <div class="hub-panel" data-panel="models" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.models.title">Model Library</h1>
+                        <p data-i18n="hub.models.desc">Open-source, downloadable models. Download and deploy them with Docker on this server or another machine in your network, or connect servers that already run.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <button class="btn btn-secondary btn-sm" onclick="Hub.scanModels()" data-i18n="hub.models.rescan">Scan again</button>
+                    </div>
+                </div>
+                <div class="hub-restart-note" id="ml-restart" hidden>
+                    <span data-i18n="hub.models.restartNeeded">Built-in model pages use the change after a server restart. Custom Models can run it right away.</span>
+                    <button class="btn btn-primary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.restartNow">Restart now</button>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.models.detected">Detected model servers</h2></div>
+                    <div class="card-body" id="ml-found"></div>
+                </div>
+                <div class="hub-grid-2">
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.models.hardware">This server</h2></div>
+                        <div class="card-body" id="ml-hw"><div class="hub-empty" data-i18n="common.loading">Loading...</div></div>
+                    </div>
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.models.machines">Machines in your network</h2></div>
+                        <div class="card-body">
+                            <ul class="hub-list" id="ml-targets"></ul>
+                            <details class="hub-help">
+                                <summary data-i18n="hub.models.addMachine">Add a Docker machine</summary>
+                                <form id="f-target" class="ml-form">
+                                    <input type="text" class="form-input" id="mt-name" placeholder="GPU box" maxlength="80">
+                                    <input type="text" class="form-input hub-mono" id="mt-host" placeholder="ssh://user@192.168.1.20" required>
+                                    <button type="submit" class="btn btn-primary btn-sm" data-i18n="hub.models.add">Add</button>
+                                </form>
+                                <p class="hub-muted" data-i18n="hub.models.sshHelp">SSH needs key-based login for the account that runs Phonos, and that user must be allowed to use Docker. tcp://host:2375 also works, but an open Docker port gives full control of that machine.</p>
+                            </details>
+                            <details class="hub-help">
+                                <summary data-i18n="hub.models.scanExtra">Also search these addresses</summary>
+                                <form id="f-scanhosts" class="ml-form">
+                                    <input type="text" class="form-input hub-mono" id="ml-scanhosts" placeholder="192.168.1.30, gpu-server">
+                                    <button type="submit" class="btn btn-primary btn-sm" data-i18n="common.save">Save</button>
+                                </form>
+                            </details>
+                        </div>
+                    </div>
+                </div>
+                <div class="ml-toolbar">
+                    <label class="aa-check"><input type="checkbox" id="ml-only-open" checked> <span data-i18n="hub.models.onlyOpen">Only open source with free weights</span></label>
+                </div>
+                <div class="ml-grid" id="ml-grid"></div>
             </div>
 
             <!-- ============ ENDPOINTS ============ -->
@@ -340,6 +394,51 @@
         </form>
     </div>
 
+    <div class="hub-modal" id="m-deploy" hidden role="dialog" aria-modal="true" aria-labelledby="md-title">
+        <form class="hub-modal-box" id="f-deploy">
+            <h3 id="md-title"><span data-i18n="hub.models.deploy">Download &amp; deploy</span>: <span id="md-title-name"></span></h3>
+            <input type="hidden" id="md-model">
+            <p class="hub-muted" id="md-info"></p>
+            <div class="aa-field hub-field">
+                <label class="form-label" for="md-target" data-i18n="hub.models.runOn">Run on</label>
+                <select class="form-select" id="md-target"></select>
+            </div>
+            <div class="hub-grid-2 tight">
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="md-device" data-i18n="hub.models.device">Processor</label>
+                    <select class="form-select" id="md-device">
+                        <option value="auto" data-i18n="hub.models.auto">Automatic (GPU if present)</option>
+                        <option value="gpu">GPU (NVIDIA)</option>
+                        <option value="cpu">CPU</option>
+                    </select>
+                </div>
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="md-port">Port</label>
+                    <input type="number" class="form-input" id="md-port" min="1024" max="65535" required>
+                </div>
+            </div>
+            <label class="hub-switch">
+                <input type="checkbox" id="md-lan">
+                <span><strong data-i18n="hub.models.exposeLan">Expose to LAN</strong>
+                <small data-i18n="hub.models.exposeHelp">Off: only the machine running the container can reach it. On: anyone in the network can. The container has no password, so use it on trusted networks only.</small></span>
+            </label>
+            <div class="hub-test-out error" id="md-fit" hidden></div>
+            <div class="hub-modal-err" id="md-err"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="Hub.closeModal('m-deploy')" data-i18n="common.cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" data-i18n="hub.models.start_deploy">Start</button>
+            </div>
+        </form>
+    </div>
+
+    <aside class="hub-drawer ml-logdrawer" id="d-modellog" hidden aria-labelledby="ml-log-title">
+        <div class="hub-drawer-head">
+            <h3 id="ml-log-title"></h3>
+            <button class="btn btn-secondary btn-sm" onclick="Hub.closeModelLog()" data-i18n="common.close">Close</button>
+        </div>
+        <pre id="ml-log"></pre>
+    </aside>
+
     <aside class="hub-drawer" id="d-audit" hidden aria-labelledby="d-audit-title">
         <div class="hub-drawer-head">
             <h3 id="d-audit-title"><span data-i18n="hub.users.audit">Activity</span>: <span id="da-name"></span></h3>
@@ -351,6 +450,7 @@
     <div class="hub-toast" id="toast" role="status" aria-live="polite"></div>
 
     <script>window.HUB_CSRF = {{ csrf_token|tojson }}; window.HUB_ME = {{ (session.get('user_id') or 0)|int }};</script>
+    <script src="{{ url_for('static', filename='js/admin_models.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_hub.js') }}"></script>
 </body>
 </html>

@@ -157,3 +157,26 @@
 .hub-segment input { margin-top: 3px; accent-color: var(--accent-primary); flex: none; }
 .hub-segment strong { display: block; font-size: 14px; color: var(--text-primary); }
 .hub-segment small { display: block; font-size: 12px; color: var(--text-secondary); margin-top: 2px; line-height: 1.45; }
+
+/* Model Library */
+.ml-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+.ml-card { background: var(--bg-elevated); border: 1px solid var(--bz-line); border-top: 3px solid var(--bz-line-strong); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.ml-card header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.ml-card h3 { margin: 0; font-size: 15px; }
+.ml-card > p { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.ml-facts { font-size: 12px; gap: 3px 12px; }
+.ml-facts dd { font-size: 12px; overflow-wrap: anywhere; }
+.ml-muted { font-size: 12px; color: var(--text-muted); line-height: 1.4; }
+.ml-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-top: 6px; border-top: 1px solid var(--bz-line); font-size: 12px; }
+.ml-url { font-size: 11px; overflow-wrap: anywhere; }
+.ml-card .hub-actions { margin-top: auto; }
+.ml-bad { color: #fca5a5; }
+.ml-toolbar { display: flex; justify-content: flex-end; }
+.ml-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.ml-form .form-input { flex: 1; min-width: 160px; padding: 7px 10px; font-size: 13px; }
+.ml-foundrow code { font-size: 12px; }
+.ml-pick { width: auto; padding: 5px 8px; font-size: 12px; }
+.hub-badge.warn { color: #fbbf24; border-color: rgba(245,158,11,.55); }
+.ml-logdrawer { width: min(760px, 100vw); display: flex; flex-direction: column; }
+.ml-logdrawer[hidden] { display: none; }
+.ml-logdrawer pre { flex: 1; overflow: auto; margin: 0; padding: 10px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bz-field); border: 1px solid var(--bz-line); color: var(--text-secondary); }

@@ -757,7 +757,8 @@
         async function pollCustomJobStatus(jobId, statusBox, attempt = 0) {
             if (!statusBox || !jobId) return;
             try {
-                const r = await api('/api/user-model-jobs/' + encodeURIComponent(jobId) + '/result');
+                const res = await api('/api/user-model-jobs/' + encodeURIComponent(jobId) + '/result');
+                const r = res.job || res;
                 const st = String(r.job_status || r.queue_status || '').toLowerCase();
                 if (st === 'completed') {
                     statusBox.classList.remove('is-error');
@@ -769,7 +770,8 @@
                 }
                 if (st === 'failed') {
                     statusBox.classList.add('is-error');
-                    statusBox.textContent = '✗ ' + (r.error_message || r.error || 'Failed');
+                    const meta = r.metadata || {};
+                    statusBox.textContent = '✗ ' + (meta.error || meta.error_message || r.error_message || r.error || 'Failed');
                     return;
                 }
                 if (attempt < 45) setTimeout(() => pollCustomJobStatus(jobId, statusBox, attempt + 1), 800);

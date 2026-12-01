@@ -221,19 +221,16 @@ def inject_csrf_token():
     from .helpers.security import generate_csrf_token
     return {'csrf_token': generate_csrf_token()}
 
-# Add analytics consent to all template contexts
-@app.context_processor
-def inject_analytics_consent():
-    """Inject analytics_consent variable into all templates."""
-    from flask import request as flask_request
-    analytics_consent = False
+# Static files are served as immutable for a year, so every URL carries the file's
+# modification time. Without it browsers keep stale CSS/JS after an upgrade.
+@app.url_defaults
+def stamp_static_urls(endpoint, values):
+    if endpoint != 'static' or 'm' in values or not values.get('filename'):
+        return
     try:
-        if flask_request.cookies.get('analytics_consent') == '1':
-            analytics_consent = True
-    except Exception:
-        # Cookie access should never fail in normal request context; swallow defensively.
+        values['m'] = int(os.path.getmtime(os.path.join(app.static_folder, values['filename'])))
+    except (OSError, TypeError):
         pass
-    return {'analytics_consent': analytics_consent}
 
 
 @app.after_request

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -29,7 +30,16 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from .model_catalog import CATALOG, CATALOG_BY_ID, CONTAINER_PORT, HEALTH_PATH, docker_info, recipe_dir
+from .model_catalog import (
+    CATALOG,
+    CATALOG_BY_ID,
+    CONTAINER_PORT,
+    HEALTH_PATH,
+    RUN_SPECS,
+    docker_info,
+    recipe_dockerfile,
+    recipes_root,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +159,56 @@ def _set_override(db, model: Dict[str, Any], url: Optional[str], actor_id: Optio
         pass
 
 
+def _register_custom_model(db, model: Dict[str, Any], url: str, actor_id: Optional[int]) -> Optional[int]:
+    """Create or refresh the shared custom model that runs this endpoint. Never fails the caller."""
+    spec = RUN_SPECS.get(model["id"])
+    if not spec or not actor_id:
+        return None
+    from .user_models import create_user_model, update_user_model
+
+    fields = {
+        "worker_endpoint_url": url,
+        "input_schema": spec["schema"],
+        "output_format": spec["output"],
+        "response_output_path": spec["result_path"],
+        "estimated_runtime_seconds": spec["runtime_s"],
+        "endpoint_mode": "direct_http",
+        "auth_type": "none",
+        "is_public": True,
+    }
+    try:
+        registry = _get_json(db, "model_custom_ids", {})
+        known = registry.get(model["id"])
+        if known and update_user_model(int(known["id"]), int(known["owner"]), is_active=True, **fields):
+            db.commit()
+            return int(known["id"])
+        created = create_user_model(
+            user_id=int(actor_id),
+            model_name=f"{model['name']} (self-hosted)",
+            model_description=f"{model['task']}. Managed by Server Settings -> Model Library.",
+            **fields,
+        )
+        registry[model["id"]] = {"id": created["id"], "owner": int(actor_id)}
+        _set_json(db, "model_custom_ids", registry)
+        return int(created["id"])
+    except Exception as exc:  # noqa: BLE001 - the endpoint override still works without it
+        logger.warning("Could not register %s as a custom model: %s", model["id"], exc, exc_info=True)
+        return None
+
+
+def _deactivate_custom_model(db, model_id: str) -> None:
+    known = _get_json(db, "model_custom_ids", {}).get(model_id)
+    if not known:
+        return
+    try:
+        from .user_models import update_user_model
+
+        update_user_model(int(known["id"]), int(known["owner"]), is_active=False, is_public=False)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not deactivate the custom model for %s: %s", model_id, exc)
+
+
 def use_endpoint(db, model_id: str, base_url: str, actor_id: Optional[int]) -> str:
     """Point the built-in model at an already running server (e.g. found by the scan)."""
     from .model_providers import validate_endpoint_url
@@ -156,43 +216,77 @@ def use_endpoint(db, model_id: str, base_url: str, actor_id: Optional[int]) -> s
     model = CATALOG_BY_ID[model_id]
     url = validate_endpoint_url(base_url.rstrip("/") + model["api_path"])
     _set_override(db, model, url, actor_id)
+    _register_custom_model(db, model, url, actor_id)
     return url
 
 
 def stop_using(db, model_id: str) -> None:
     _set_override(db, CATALOG_BY_ID[model_id], None, None)
+    _deactivate_custom_model(db, model_id)
 
 
 # --------------------------------------------------------------------------- health / detection
-def probe(url_base: str, timeout: float = 1.5) -> bool:
+def probe_info(url_base: str, timeout: float = 1.5) -> Optional[Dict[str, Any]]:
+    """Health payload of a ready model server (``{}`` if it has no JSON body), else ``None``."""
     try:
         req = urllib.request.Request(url_base.rstrip("/") + HEALTH_PATH, headers={"User-Agent": "phonos-model-scan/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 - admin-configured LAN hosts
-            return 200 <= resp.status < 300
+            if not 200 <= resp.status < 300:
+                return None
+            try:
+                body = json.loads(resp.read(4096).decode("utf-8", "replace"))
+            except ValueError:
+                return {}
+            return body if isinstance(body, dict) else {}
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def probe(url_base: str, timeout: float = 1.5) -> bool:
+    return probe_info(url_base, timeout) is not None
+
+
+def identify(info: Dict[str, Any]) -> Optional[str]:
+    """Catalog id for a Phonos container, which names its model in the health payload."""
+    name = str(info.get("model") or "").strip().lower()
+    if not name:
+        return None
+    for m in CATALOG:
+        if name in (m["id"], m["name"].lower()) or m["name"].lower().startswith(name):
+            return m["id"]
+    return None
 
 
 def scan(db) -> List[Dict[str, Any]]:
-    """Find running model servers on all known hosts. Returns [{model_id, base_url, source}]."""
+    """Find running model servers on all known hosts.
+
+    Returns ``[{model_id, base_url, source}]``. ``model_id`` is ``None`` for a healthy
+    server on the shared port 8000 that does not say which model it is (e.g. an NVIDIA
+    NIM container): the admin picks the model instead of Phonos guessing.
+    """
     hosts = ["127.0.0.1"] + [t["address"] for t in list_targets(db) if t["id"] != "local"] + get_scan_hosts(db)
-    seen = []
-    for h in hosts:
-        if h not in seen:
-            seen.append(h)
+    hosts = list(dict.fromkeys(hosts))
+    default_ports = {m["default_port"]: m["id"] for m in CATALOG}
     candidates = []
-    for m in CATALOG:
-        for h in seen:
-            host = f"[{h}]" if ":" in h and not h.startswith("[") else h
-            for port in {m["default_port"], CONTAINER_PORT}:
-                candidates.append((m["id"], f"http://{host}:{port}"))
-    found: List[Dict[str, Any]] = []
+    for h in hosts:
+        host = f"[{h}]" if ":" in h and not h.startswith("[") else h
+        candidates.extend((f"http://{host}:{port}", port) for port in [*default_ports, CONTAINER_PORT])
     with ThreadPoolExecutor(max_workers=32) as pool:
-        results = list(pool.map(lambda c: (c, probe(c[1])), candidates))
-    # A generic port (8000) answers for every model: only attribute it via Docker labels below.
-    for (mid, base), ok in results:
-        if ok and not base.endswith(f":{CONTAINER_PORT}"):
-            found.append({"model_id": mid, "base_url": base, "source": "port scan"})
+        results = list(pool.map(lambda c: (c, probe_info(c[0])), candidates))
+
+    found: List[Dict[str, Any]] = []
+    for (base, port), info in results:
+        if info is None:
+            continue
+        model_id = identify(info)
+        if model_id:
+            found.append({"model_id": model_id, "base_url": base, "source": "reported by the server", "running": True})
+        elif port in default_ports:
+            found.append({"model_id": default_ports[port], "base_url": base,
+                          "source": "assumed from the port number", "running": True})
+        else:
+            found.append({"model_id": None, "base_url": base, "source": "unidentified model server", "running": True})
+
     for t in list_targets(db):
         for c in docker_ps(t):
             mid = c.get("model_id")
@@ -278,9 +372,7 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
     model = CATALOG_BY_ID.get(model_id)
     if not model or not model.get("deployable"):
         raise ValueError("This model cannot be deployed automatically yet.")
-    import os as _os
-
-    if not _os.path.isfile(_os.path.join(recipe_dir(model_id), "Dockerfile")):
+    if not os.path.isfile(recipe_dockerfile(model_id)):
         raise ValueError("Container recipe missing for this model.")
     target = get_target(db, target_id)
     if not target:
@@ -350,7 +442,8 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id)
         _log(job_id, f"Docker {info.get('server_version')} · {info.get('cpus')} CPUs · {info.get('ram_gb')} GB RAM · device={device}")
 
         _log(job_id, "", step="Building container (downloads code and libraries)")
-        rc = _stream(job_id, _docker(target, "build", "--pull", "-t", image, "--build-arg", f"DEVICE={device}", recipe_dir(mid)), 3 * 3600)
+        rc = _stream(job_id, _docker(target, "build", "--pull", "-t", image, "--build-arg", f"DEVICE={device}",
+                                     "-f", recipe_dockerfile(mid), recipes_root()), 3 * 3600)
         if rc != 0:
             raise RuntimeError(f"docker build failed (exit {rc}).")
 
@@ -380,11 +473,14 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id)
         with app.app_context():
             db = get_db()
             _set_override(db, model, url, actor_id)
+            runnable = _register_custom_model(db, model, url, actor_id)
             _save_deployment(db, mid, {"target": target["id"], "port": port, "expose_lan": expose_lan, "device": device,
                                        "status": "running", "container": name, "image": image, "url": url, "error": ""})
         with _JOBS_LOCK:
             _JOBS[job_id]["url"] = url
-        _log(job_id, f"Ready: {url}. Restart Phonos to route {model['name']} jobs to it.", step="Ready", state="done")
+        if runnable:
+            _log(job_id, f"Registered '{model['name']} (self-hosted)' under Custom Models - you can run it right away.")
+        _log(job_id, f"Ready: {url}. Restart Phonos so the built-in {model['name']} pages use it too.", step="Ready", state="done")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Deploy of %s failed: %s", mid, exc)
         try:

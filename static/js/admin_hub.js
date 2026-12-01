@@ -1,4 +1,4 @@
-/* Phonos Server Settings hub — tabs: overview, users, keys, endpoints, network, updates. */
+/* Phonos Server Settings hub — tabs: overview, users, keys, models, endpoints, network, updates. */
 (function () {
     'use strict';
 
@@ -82,7 +82,7 @@
 
         /* ---------------- tabs ---------------- */
         showTab(name) {
-            const valid = ['overview', 'users', 'keys', 'endpoints', 'network', 'updates'];
+            const valid = ['overview', 'users', 'keys', 'models', 'endpoints', 'network', 'updates'];
             if (!valid.includes(name)) name = 'overview';
             document.querySelectorAll('.hub-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
             document.querySelectorAll('.hub-panel').forEach((p) => { p.hidden = p.dataset.panel !== name; });
@@ -92,6 +92,7 @@
                 overview: () => { this.loadHealth(); this.healthTimer = setInterval(() => this.loadHealth(true), 15000); },
                 users: () => this.loadUsers(),
                 keys: () => this.loadProviders(),
+                models: () => this.loadModels(),
                 endpoints: () => this.loadEndpoints(),
                 network: () => this.loadNetwork(),
                 updates: () => { this.loadInstance(); this.checkUpdates(false); },
@@ -617,6 +618,7 @@
         },
     };
 
+    Object.assign(Hub, window.HubModels({ api, esc, toast, T, $ }));
     window.Hub = Hub;
 
     /* ---------------- wiring ---------------- */
@@ -660,6 +662,7 @@
         if (e.key !== 'Escape') return;
         document.querySelectorAll('.hub-modal:not([hidden])').forEach((m) => { m.hidden = true; });
         Hub.closeDrawer();
+        Hub.closeModelLog();
     });
 
     // Legacy deep links (/admin/accounts#api-keys)

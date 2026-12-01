@@ -658,7 +658,12 @@ def api_accounts_lab_settings():
         tid = get_default_lab_team_id(db)
         if tid:
             db.execute("UPDATE teams SET name = %s WHERE id = %s", (name, tid))
+    from ..helpers import auto_update
     from ..helpers.runtime_settings import is_loopback, save_network_settings
+    try:
+        auto_update.save_settings(db, data)
+    except (TypeError, ValueError) as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
     if "expose_lan" in data and not data["expose_lan"]:
         if not is_loopback(request.remote_addr or "") and not data.get("confirm_lockout"):
             return jsonify({
@@ -687,7 +692,11 @@ def api_updates_status():
     force = request.args.get("force", "false").lower() in ("1", "true", "yes")
     state = get_user_auth_state(get_db(), session.get("user_id"))
     allow_force = bool(force and state.get("is_admin"))
-    return jsonify(updater.check_for_update(force=allow_force).to_dict())
+    payload = updater.check_for_update(force=allow_force).to_dict()
+    if state.get("is_admin"):
+        from ..helpers import auto_update
+        payload["auto"] = auto_update.get_settings(get_db())
+    return jsonify(payload)
 
 
 @app.route("/api/updates/apply", methods=["POST"])

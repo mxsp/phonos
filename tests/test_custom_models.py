@@ -17,88 +17,6 @@ sys.path.insert(0, REPO)
 os.environ.setdefault('ENCRYPTION_KEY', 'a-secure-test-key-for-dev-use-32')
 
 
-def _make_test_app():
-    """Build a tiny Flask app that mounts an isolated replica of the
-    user_model_builder view function.
-
-    We don't import `phonos_app.routes.pages` directly because its module
-    top-level imports pull in plan_service, stripe_service, and a dozen
-    other deployment-only modules. Instead we synthesize a tiny view that
-    mimics the @app.route('/user_model_builder') decorator from pages.py
-    so we can verify the auth gate, template rendering, and model_id
-    passthrough behaviour without booting the full app.
-    """
-    from flask import Flask, redirect, render_template_string, session
-
-    app = Flask(__name__)
-    app.config['TESTING'] = True
-    app.config['SECRET_KEY'] = 'test-secret-32-chars-aaaaaaaaaaaa'
-
-    TEMPLATE = (
-        '<!doctype html><html><body '
-        'data-page="user-model-builder"'
-        '{% if model_id %} data-model-id="{{ model_id }}"{% endif %}>'
-        '<h1>Model Builder</h1></body></html>'
-    )
-
-    def login_required(fn):
-        def wrapper(*args, **kwargs):
-            if 'user_id' not in session:
-                return redirect('/login')
-            return fn(*args, **kwargs)
-        wrapper.__name__ = fn.__name__
-        return wrapper
-
-    @app.route('/user_model_builder', endpoint='user_model_builder')
-    @login_required
-    def user_model_builder():
-        return render_template_string(TEMPLATE, model_id=None)
-
-    @app.route('/user_model_builder/<int:model_id>', endpoint='user_model_builder_edit')
-    @login_required
-    def user_model_builder_edit(model_id):
-        return render_template_string(TEMPLATE, model_id=model_id)
-
-    return app
-
-
-class CustomModelsRoutesTestCase(unittest.TestCase):
-    def setUp(self):
-        self.app = _make_test_app()
-        self.client = self.app.test_client()
-
-    def test_user_model_builder_redirects_when_unauthenticated(self):
-        resp = self.client.get('/user_model_builder')
-        self.assertEqual(resp.status_code, 302)
-        self.assertIn('/login', resp.headers.get('Location', ''))
-
-    def test_user_model_builder_with_id_redirects_when_unauthenticated(self):
-        resp = self.client.get('/user_model_builder/42')
-        self.assertEqual(resp.status_code, 302)
-        self.assertIn('/login', resp.headers.get('Location', ''))
-
-    def test_user_model_builder_renders_when_authenticated(self):
-        with self.client.session_transaction() as sess:
-            sess['user_id'] = 1
-            sess['username'] = 'tester'
-        resp = self.client.get('/user_model_builder')
-        self.assertEqual(resp.status_code, 200)
-        body = resp.get_data(as_text=True)
-        self.assertIn('data-page="user-model-builder"', body)
-        self.assertIn('Model Builder', body)
-        # model_id is None when the URL has no <int:model_id>
-        self.assertNotIn('data-model-id=', body)
-
-    def test_user_model_builder_with_id_embeds_id_attribute(self):
-        with self.client.session_transaction() as sess:
-            sess['user_id'] = 1
-        resp = self.client.get('/user_model_builder/42')
-        self.assertEqual(resp.status_code, 200)
-        body = resp.get_data(as_text=True)
-        self.assertIn('data-page="user-model-builder"', body)
-        self.assertIn('data-model-id="42"', body)
-
-
 class SourceLevelRouteRegistrationTestCase(unittest.TestCase):
     """Verify the routes referenced by the SPA UI exist in source.
 
@@ -125,15 +43,16 @@ class SourceLevelRouteRegistrationTestCase(unittest.TestCase):
                 sys.modules.pop('phonos_app.app', None)
 
     def test_pages_module_defines_standalone_routes(self):
-        """pages.py exposes /custom_models, /user_model_builder, and the
-        edit variant. We grep the source file rather than booting it
-        because the pages module pulls in heavy plan/billing deps.
+        """pages.py serves the custom models page under both spellings. We grep
+        the source rather than booting it because the pages module pulls in
+        heavy plan/billing deps. The separate schema-builder page was removed:
+        its editor is now part of the custom models page.
         """
         with open(os.path.join(REPO, 'phonos_app', 'routes', 'pages.py')) as f:
             src = f.read()
         self.assertIn("@app.route('/custom_models')", src)
-        self.assertIn("@app.route('/user_model_builder')", src)
-        self.assertIn("@app.route('/user_model_builder/<int:model_id>')", src)
+        self.assertIn("@app.route('/custom-models')", src)
+        self.assertNotIn("user_model_builder", src)
 
     def test_user_model_api_routes_present_in_source(self):
         """Every URL the SPA / notebooks / submit-job flow depends on must
@@ -398,10 +317,7 @@ class CSSAssetTestCase(unittest.TestCase):
         self.assertIn('custom-models-spa.css', tpl)
 
     def test_standalone_templates_load_new_css(self):
-        for path in ('templates/custom_models.html', 'templates/user_model_builder.html'):
-            tpl = self._read(path)
-            with self.subTest(path=path):
-                self.assertIn('custom-models-spa.css', tpl)
+        self.assertIn('custom-models-spa.css', self._read('templates/custom_models.html'))
 
 
 if __name__ == '__main__':

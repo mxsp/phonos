@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system libs and Phonos
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxrender1 libxext6 libexpat1
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Secret scan
+        run: |
+          if git grep -nIE 'ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|nvapi-[A-Za-z0-9_-]{40,}|^-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' -- . ':!.github'; then
+            echo "A token or private key is committed (see lines above)."; exit 1
+          fi
+      - name: Syntax-check the installer
+        run: bash -n deploy/install-server.sh scripts/ci-tests.sh
+      - name: Run test suites
+        run: bash scripts/ci-tests.sh
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Phonos container
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: phonos:ci
+
+  model-container:
+    # Builds a real self-hosted model recipe and runs one prediction (CPU).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ProteinMPNN container
+        run: docker build -f deploy/models/proteinmpnn/Dockerfile --build-arg DEVICE=cpu -t phonos/model-proteinmpnn deploy/models
+      - name: Run it and predict
+        run: |
+          docker run -d --name mpnn -p 8102:8000 phonos/model-proteinmpnn
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8102/v1/health/ready && break; sleep 3; done
+          python3 - <<'PY'
+          import ast, json, re, urllib.request
+
+          source = open("phonos_app/launcher.py", encoding="utf-8").read()
+          pdb = re.search(r'^DEMO_PDB_CONTENT = (""".*?""")', source, re.S | re.M).group(1)
+          body = json.dumps({"input_pdb": ast.literal_eval(pdb), "num_seq_per_target": 2}).encode()
+          request = urllib.request.Request("http://127.0.0.1:8102/biology/ipd/proteinmpnn/predict", data=body,
+                                           headers={"Content-Type": "application/json"})
+          result = json.load(urllib.request.urlopen(request, timeout=600))
+          print(result["mfasta"])
+          assert result["mfasta"].count(">") >= 3, result
+          assert len(result["scores"]) >= 2, result
+          PY
+      - name: Container logs
+        if: always()
+        run: docker logs mpnn || true

@@ -597,14 +597,29 @@
                 $('upd-status-text').textContent = u.update_available
                     ? T('hub.updates.available', 'Update available: {v}', { v: u.latest_tag || u.latest_version })
                     : (u.error || T('hub.updates.upToDate', 'Up to date'));
+                if (u.auto) {
+                    $('upd-mode').value = u.auto.mode;
+                    $('upd-hour').value = String(u.auto.hour);
+                    const last = u.auto.last_run || {};
+                    $('upd-lastrun').textContent = last.at
+                        ? T('hub.updates.lastRun', 'Last automatic run: {at} — {detail}', { at: last.at.replace('T', ' '), detail: last.detail || '…' })
+                        : '';
+                }
             } catch (e) { $('upd-status-text').textContent = e.message; }
+        },
+
+        async saveAutoUpdate() {
+            try {
+                await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({ update_mode: $('upd-mode').value, update_hour: Number($('upd-hour').value) }) });
+                toast(T('hub.updates.autoSaved', 'Update schedule saved.'));
+            } catch (e) { toast(e.message, true); }
         },
 
         async applyUpdate() {
             if (!confirm(T('hub.updates.confirm', 'Download, verify and install the latest release? The server restarts afterwards.'))) return;
             try {
                 const r = await api('/api/updates/apply', { method: 'POST', body: JSON.stringify({ auto_restart: true }) });
-                toast(r.detail || (r.command_hint ? 'Run: ' + r.command_hint : T('hub.updates.done', 'Update installed.')));
+                toast((r.detail || T('hub.updates.done', 'Update installed.')) + (!r.ok && r.command_hint ? ' ' + r.command_hint : ''), r.ok === false);
             } catch (e) { toast(e.message, true); }
         },
 

@@ -294,6 +294,26 @@
                                 <button class="btn btn-secondary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.updates.restart">Restart server</button>
                             </div>
                             <p class="hub-muted">Repository <code id="upd-repo">mxsp/phonos</code> · SHA-256 verified</p>
+                            <hr class="hub-sep">
+                            <div class="hub-grid-2 tight">
+                                <div class="aa-field hub-field">
+                                    <label class="form-label" for="upd-mode" data-i18n="hub.updates.autoLabel">Automatic updates</label>
+                                    <select class="form-select" id="upd-mode">
+                                        <option value="off" data-i18n="hub.updates.modeOff">Off</option>
+                                        <option value="notify" data-i18n="hub.updates.modeNotify">Check daily and tell me</option>
+                                        <option value="auto" data-i18n="hub.updates.modeAuto">Install daily and restart</option>
+                                    </select>
+                                </div>
+                                <div class="aa-field hub-field">
+                                    <label class="form-label" for="upd-hour" data-i18n="hub.updates.hour">At this hour (server time)</label>
+                                    <select class="form-select" id="upd-hour">
+                                        {% for h in range(24) %}<option value="{{ h }}">{{ '%02d:00'|format(h) }}</option>{% endfor %}
+                                    </select>
+                                </div>
+                            </div>
+                            <p class="hub-muted" data-i18n="hub.updates.autoHelp">Only published releases are installed. Automatic installs run whatever the repository publishes, so enable them only if you trust it. Works on the production server started by the Phonos launcher or systemd; containers are updated on the Docker host.</p>
+                            <p class="hub-muted" id="upd-lastrun"></p>
+                            <button class="btn btn-primary btn-sm" onclick="Hub.saveAutoUpdate()" data-i18n="common.save">Save</button>
                         </div>
                     </div>
                 </div>

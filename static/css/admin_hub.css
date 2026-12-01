@@ -180,3 +180,5 @@
 .ml-logdrawer { width: min(760px, 100vw); display: flex; flex-direction: column; }
 .ml-logdrawer[hidden] { display: none; }
 .ml-logdrawer pre { flex: 1; overflow: auto; margin: 0; padding: 10px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bz-field); border: 1px solid var(--bz-line); color: var(--text-secondary); }
+
+.hub-sep { border: 0; border-top: 1px solid var(--bz-line); margin: 14px 0; }

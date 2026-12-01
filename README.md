@@ -9,7 +9,7 @@
 - **Bring Your Own Model (BYOM) & Custom Endpoints** — Connect custom models over `direct_http`, `nvidia_nim` (self-hosted or cloud), `openai_compat`, `huggingface`, or `webhook_bridge` (`/custom-models`), plus encrypted personal/instance API keys (`Settings → Model Providers`).
 - **Zero-Docker Stateful Python Notebook & Mol\* 3D Viewer** — Built-in local Python kernel (`show_smiles`, `show_structure`, Matplotlib, RDKit, BioPython) with optional Docker sandbox isolation, plus interactive 3D Mol\* confidence coloring, Ångström distance ruler (`M`), coordinate export (`D`), and 1-click Copilot structure inspection (`A`).
 - **Discovery Copilot (`/agent`)** — Supports local keyless LLMs (`Ollama`, `LM Studio`, `vLLM`) and cloud routers (`Anthropic`, `OpenRouter`, `Gemini`, `OpenAI`, `Groq`) with RDKit ADMET/Lipinski/QED profiling, 3D `pLDDT` confidence auditing, saturation mutagenesis scanning, and custom BYOM job execution.
-- **Built-in GitHub Release Updater** — Check and apply SHA-256 verified updates from `mxsp/phonos` in **Admin → Account Manager → Software Updates** or via `phonos update`.
+- **Built-in GitHub Release Updater** — Check and apply SHA-256 verified updates from `mxsp/phonos` in **Server Settings → Updates & Instance** or via `phonos update`.
 
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE).
@@ -79,6 +79,104 @@ tar -xzf phonos-linux-x64.tar.gz
 
 ---
 
+## Run as a LAN Server
+
+One machine runs Phonos; everyone else opens it in a browser over the intranet.
+
+### Install on a Linux server (systemd)
+
+```bash
+git clone https://github.com/mxsp/phonos.git
+cd phonos
+sudo ./deploy/install-server.sh            # add --https for a self-signed certificate
+journalctl -u phonos -n 60 --no-pager      # addresses + one-time setup token
+```
+
+This installs the newest release into `/opt/phonos` as the `phonos` service. Without
+systemd, run `phonos production` (options: `--local`, `--lan`, `--https`).
+
+### First admin
+
+Open `http://<server-ip>:5041/setup`. On the server itself no token is needed; from
+another computer, enter the one-time setup token printed on the server console. On the
+server you can also set or reset the admin password and the API keys in a small desktop
+window: `phonos admin-gui` (needs Tk: `sudo apt install python3-tk`).
+
+### Server Settings (`/admin/settings`)
+
+| Tab | What it does |
+|---|---|
+| Overview & Health | Database, CPU, memory, disk, services, API-key status, addresses |
+| Users | Add, edit, reset password, unlock, disable, sign out everywhere, activity log |
+| API Keys | NVIDIA NIM, Wolfram, IBM Quantum — encrypted, with connection tests |
+| Model Library | Detect, download and deploy open-source models (below) |
+| Endpoints | Self-hosted NIM base URL and per-model URLs |
+| Network & Access | **Local only** or **Expose to LAN**, local-network guard, registration, HTTPS certificate |
+| Updates & Instance | Lab name, manual and automatic updates, restart |
+
+Defaults for a new production server: reachable on the LAN, connections from public
+addresses blocked, self-registration off. `--local` / `--lan` / `--host` on the command
+line override the "Local only / Expose to LAN" switch. Phonos stores only the login
+cookies it needs: no analytics, no consent banner.
+
+### WSL2
+
+WSL2 has its own internal network. Either enable mirrored networking
+(`[wsl2]` + `networkingMode=mirrored` in `%UserProfile%\.wslconfig`) or forward the
+port from an administrator PowerShell, then allow it in Windows Firewall:
+
+```powershell
+netsh interface portproxy add v4tov4 listenport=5041 listenaddress=0.0.0.0 connectport=5041 connectaddress=<WSL-IP>
+```
+
+---
+
+## Self-Hosted Open-Source Models
+
+**Server Settings → Model Library** lists the models, shows what this machine can run
+(CPU, RAM, GPU, Docker), finds model servers that are already running, and builds and
+starts containers on this server or on another Docker machine (`ssh://user@host`).
+
+| Model | License | GPU | One-click deploy |
+|---|---|---|---|
+| ProteinMPNN | MIT | optional | yes |
+| ESMFold | MIT | recommended | yes |
+| Boltz-2 | MIT | recommended | yes |
+| DiffDock-L | MIT | recommended | yes |
+| Evo 2 (7B) | see upstream model card | required, 24 GB+ | yes |
+| RFdiffusion | BSD-3-Clause | required | not yet |
+| OpenFold3 | Apache-2.0, gated download | required | not yet |
+| AlphaFold2 / ColabFold | Apache-2.0 code, CC-BY-4.0 weights | required | not yet |
+| GenMol | NVIDIA model license (not open source) | recommended | not yet |
+| MolMIM | not downloadable | — | no |
+
+* A deployed or connected model is added under **Custom Models**, where it runs right
+  away. The built-in model pages switch to it after a restart.
+* The built-in dashboard job queue still needs Redis, the MRS broker and worker
+  processes (see Docker Compose); standalone `phonos production` does not start them.
+* Your NVIDIA API key is only sent to `nvidia.com` hosts, never to self-hosted servers.
+* Model containers have no authentication: expose them only on trusted networks.
+* Details and verification status: [deploy/models/README.md](./deploy/models/README.md).
+
+---
+
+## Releases & Automatic Updates
+
+* **CI** (`.github/workflows/ci.yml`) runs on every push and pull request: tests, a
+  secret scan, the container build, and a real build-and-predict run of the ProteinMPNN
+  model container.
+* **Release** (`.github/workflows/release.yml`): bump `APP_VERSION` in
+  `phonos_app/version.py` and `version` in `pyproject.toml`, then push to `main` (or push
+  a matching `vX.Y.Z` tag). It publishes the Linux binary with `SHA256SUMS.txt` and a
+  container image to `ghcr.io`.
+* **Servers update themselves** (pull-based, so intranet servers need no inbound access):
+  Server Settings → Updates & Instance → *Automatic updates*: off (default), notify, or
+  install daily at a chosen hour. Git installs move to the release tag and reinstall
+  dependencies, rolling back if that fails; binaries must match the published SHA-256.
+  Docker installs update on the host with `docker compose pull && docker compose up -d`.
+
+---
+
 ## Two-Layer Role Architecture (Lab Roles × Project Roles)
 
 Phonos pairs Gimel-style global **Lab Roles** with granular per-project assignments:
@@ -139,6 +237,7 @@ phonos_app/           Flask + Socket.IO web application, RBAC, Notebook kernel &
 production/           Database schema/migrations, ZeroMQ MRS broker, NIM workers & auto-provisioned local RSA keys
 phonos_lib/           Python helper library for notebooks (`get_project`, `ModelManager`, `FileManager`)
 static/ & templates/  Mol* 3D viewer (`phonos_viewer.js`), Notebook IDE, Copilot UI, Account Manager & Landing Page
+deploy/               LAN installer (`install-server.sh`), systemd unit and model containers (`models/`)
 examples/             Reference `custom_model_server.py` BYOM FastAPI/HTTP starter
 scripts/              Zero-dependency `install-ui.py` GUI wizard, `setup.sh` (Linux/macOS) & `setup.ps1` (Windows)
 packaging/            PyInstaller spec, Linux binary builder & Windows Inno Setup (`Phonos-Setup-x64.exe`)

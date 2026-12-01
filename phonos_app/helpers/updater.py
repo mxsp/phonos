@@ -285,8 +285,9 @@ def schedule_restart(delay_seconds: float = 1.2) -> bool:
 
 
 def _verify_sha256(file_path: Path, asset_name: str, checksum_url: str) -> None:
+    """Fail closed: an asset without a published, matching digest is never installed."""
     if not checksum_url or not checksum_url.startswith("https://github.com/"):
-        return
+        raise RuntimeError("Release has no SHA256SUMS.txt; refusing to install an unverified download.")
     req = urllib.request.Request(checksum_url, headers=_github_headers())
     with urllib.request.urlopen(req, timeout=20) as resp:  # nosec B310
         lines = resp.read().decode("utf-8", errors="replace").splitlines()
@@ -297,16 +298,67 @@ def _verify_sha256(file_path: Path, asset_name: str, checksum_url: str) -> None:
             expected = parts[0].lower()
             break
     if not expected:
-        return
+        raise RuntimeError(f"SHA256SUMS.txt does not list {asset_name}; refusing to install it.")
     digest = hashlib.sha256(file_path.read_bytes()).hexdigest().lower()
     if digest != expected:
         raise RuntimeError(f"SHA-256 mismatch for {asset_name}: expected {expected}, got {digest}")
+
+
+def _git(root: Path, *args: str, timeout: int = 90) -> str:
+    out = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=timeout)
+    if out.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed: {(out.stderr or out.stdout).strip()[:300]}")
+    return out.stdout.strip()
+
+
+def _install_dependencies(root: Path) -> None:
+    out = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-e", str(root)],
+        capture_output=True, text=True, timeout=1800,
+    )
+    if out.returncode != 0:
+        raise RuntimeError(f"Dependency install failed: {(out.stderr or out.stdout).strip()[-400:]}")
+
+
+def update_git_checkout(root: Path, tag: str) -> None:
+    """Move a clean checkout to a release tag and install its dependencies, or leave it untouched."""
+    if not _SEMVER_RE.match(tag or ""):
+        raise RuntimeError(f"'{tag}' is not a release tag.")
+    if _git(root, "status", "--porcelain", "--untracked-files=no"):
+        raise RuntimeError("The checkout has local changes; commit or discard them before updating.")
+    previous = _git(root, "rev-parse", "HEAD")
+    on_branch = bool(_git(root, "branch", "--show-current"))
+    _git(root, "fetch", "--quiet", "--tags", "origin", timeout=300)
+    ref = f"refs/tags/{tag}"
+    _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    if on_branch:
+        _git(root, "merge", "--quiet", "--ff-only", ref)
+    else:
+        _git(root, "checkout", "--quiet", ref)
+    try:
+        _install_dependencies(root)
+    except Exception:
+        if on_branch:
+            _git(root, "reset", "--quiet", "--keep", previous)
+        else:
+            _git(root, "checkout", "--quiet", previous)
+        raise
 
 
 def apply_update(*, target_tag: str | None = None, auto_restart: bool = True) -> UpdateResult:
     kind = detect_install_kind()
     status_obj = check_for_update(force=True)
     to_ver = (target_tag or status_obj.latest_tag or APP_VERSION).lstrip("v")
+    tag = target_tag or status_obj.latest_tag or ""
+
+    if kind in ("git", "binary") and not is_newer_version(APP_VERSION, tag):
+        return UpdateResult(
+            ok=False,
+            install_kind=kind,
+            from_version=APP_VERSION,
+            to_version=to_ver,
+            detail=status_obj.error or f"No newer release than {APP_VERSION} is available.",
+        )
 
     if kind == "docker":
         return UpdateResult(
@@ -324,11 +376,7 @@ def apply_update(*, target_tag: str | None = None, auto_restart: bool = True) ->
         root = _repo_root()
         if root is None:
             raise RuntimeError("Git repository root not found.")
-        subprocess.run(["git", "-C", str(root), "fetch", "--tags", "--quiet"], check=True, timeout=60)
-        if target_tag:
-            subprocess.run(["git", "-C", str(root), "checkout", target_tag], check=True, timeout=60)
-        else:
-            subprocess.run(["git", "-C", str(root), "pull", "--ff-only"], check=True, timeout=90)
+        update_git_checkout(root, tag)
         clear_cache()
         restarting = schedule_restart() if auto_restart else False
         return UpdateResult(
@@ -338,10 +386,12 @@ def apply_update(*, target_tag: str | None = None, auto_restart: bool = True) ->
             to_version=to_ver,
             restart_required=True,
             restarting=restarting,
-            detail=f"Updated Git checkout in {root}.",
+            detail=f"Updated to release {tag} and installed its dependencies.",
         )
 
     if kind == "binary" and status_obj.matched_asset:
+        if tag != status_obj.latest_tag:
+            raise RuntimeError("Standalone binaries can only be updated to the latest release.")
         asset = status_obj.matched_asset
         if not asset.download_url.startswith("https://github.com/"):
             raise RuntimeError("Refusing non-GitHub release asset URL.")

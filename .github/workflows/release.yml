@@ -1,0 +1,118 @@
+name: Release
+
+# Publishes a release when the version on main changes, or when a vX.Y.Z tag is pushed.
+# Phonos servers pick the release up themselves (Server Settings -> Updates & Instance).
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: ["phonos_app/version.py"]  # not evaluated for tag pushes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' phonos_app/version.py)
+          PROJECT=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "APP_VERSION '$VERSION' is not X.Y.Z"; exit 1; }
+          [[ "$VERSION" == "$PROJECT" ]] || { echo "version.py ($VERSION) and pyproject.toml ($PROJECT) differ"; exit 1; }
+          TAG="v$VERSION"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "$TAG" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match APP_VERSION $VERSION"; exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" == "branch" && "$GITHUB_REF_NAME" != "main" ]]; then
+            echo "Releases are only cut from main or from a tag"; exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - nothing to do."; PUBLISH=false
+          else
+            PUBLISH=true
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  linux-binary:
+    needs: [plan, checks]
+    runs-on: ubuntu-22.04  # older glibc, so the binary runs on more servers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxrender1 libxext6 libexpat1
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install . "pyinstaller>=6.10"
+      - name: Build Linux standalone binary
+        run: bash packaging/build-exe.sh
+      - name: Archive release bundle with checksum
+        run: |
+          mkdir -p release-assets
+          tar -czf release-assets/phonos-linux-x64.tar.gz -C packaging/dist phonos start-playground.sh start-production.sh
+          (cd release-assets && sha256sum phonos-linux-x64.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/
+
+  publish:
+    needs: [plan, linux-binary]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Build and push container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ needs.plan.outputs.tag }}
+            ${{ steps.image.outputs.name }}:latest
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          gh release create "$TAG" release-assets/phonos-linux-x64.tar.gz release-assets/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Phonos $TAG" --generate-notes --latest

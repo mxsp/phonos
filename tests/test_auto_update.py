@@ -1,0 +1,128 @@
+"""Release-based updates: fail-closed verification, safe git updates, scheduling."""
+import datetime as dt
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from phonos_app.helpers import auto_update, updater  # noqa: E402
+
+
+@pytest.mark.parametrize("url", ["", "https://evil.example/SHA256SUMS.txt"])
+def test_missing_or_foreign_checksum_file_blocks_install(tmp_path, url):
+    asset = tmp_path / "phonos-linux-x64.tar.gz"
+    asset.write_bytes(b"x")
+    with pytest.raises(RuntimeError):
+        updater._verify_sha256(asset, asset.name, url)
+
+
+@pytest.mark.parametrize("listing", ["", "0" * 64 + "  other-file.tar.gz", "0" * 64 + "  phonos-linux-x64.tar.gz"])
+def test_unlisted_or_wrong_digest_blocks_install(tmp_path, monkeypatch, listing):
+    asset = tmp_path / "phonos-linux-x64.tar.gz"
+    asset.write_bytes(b"payload")
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return listing.encode()
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda *a, **k: Response())
+    with pytest.raises(RuntimeError):
+        updater._verify_sha256(asset, asset.name, "https://github.com/x/y/releases/download/v9/SHA256SUMS.txt")
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@localhost", *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repos(tmp_path):
+    """An 'origin' with release v1.1.0 and a server checkout still on the previous commit."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    (origin / "app.txt").write_text("one")
+    git(origin, "add", "-A")
+    git(origin, "commit", "-qm", "one")
+    server = tmp_path / "server"
+    subprocess.run(["git", "clone", "-q", str(origin), str(server)], check=True)
+    (origin / "app.txt").write_text("two")
+    git(origin, "commit", "-qam", "two")
+    git(origin, "tag", "v1.1.0")
+    (origin / "app.txt").write_text("unreleased")
+    git(origin, "commit", "-qam", "unreleased")
+    return origin, server
+
+
+def test_git_update_installs_the_release_not_the_branch_head(repos, monkeypatch):
+    _, server = repos
+    installed = []
+    monkeypatch.setattr(updater, "_install_dependencies", installed.append)
+    updater.update_git_checkout(server, "v1.1.0")
+    assert (server / "app.txt").read_text() == "two"
+    assert installed == [server]
+
+
+def test_git_update_rolls_back_when_dependencies_fail(repos, monkeypatch):
+    _, server = repos
+    before = git(server, "rev-parse", "HEAD")
+
+    def boom(_root):
+        raise RuntimeError("pip failed")
+
+    monkeypatch.setattr(updater, "_install_dependencies", boom)
+    with pytest.raises(RuntimeError, match="pip failed"):
+        updater.update_git_checkout(server, "v1.1.0")
+    assert git(server, "rev-parse", "HEAD") == before
+    assert (server / "app.txt").read_text() == "one"
+
+
+def test_git_update_refuses_local_changes(repos, monkeypatch):
+    _, server = repos
+    (server / "app.txt").write_text("hand edit")
+    monkeypatch.setattr(updater, "_install_dependencies", lambda r: None)
+    with pytest.raises(RuntimeError, match="local changes"):
+        updater.update_git_checkout(server, "v1.1.0")
+    assert (server / "app.txt").read_text() == "hand edit"
+
+
+@pytest.mark.parametrize("tag", ["--force", "main", "", "v1.1.0; rm -rf /"])
+def test_git_update_only_accepts_release_tags(repos, tag):
+    _, server = repos
+    with pytest.raises(RuntimeError, match="not a release tag"):
+        updater.update_git_checkout(server, tag)
+
+
+def test_no_downgrade(monkeypatch):
+    status = updater.UpdateStatus(repo="x/y", current_version=updater.APP_VERSION, latest_version="9.9.9",
+                                  latest_tag="v9.9.9", update_available=True, install_kind="git", checked_at=0)
+    monkeypatch.setattr(updater, "detect_install_kind", lambda: "git")
+    monkeypatch.setattr(updater, "check_for_update", lambda **k: status)
+    monkeypatch.setattr(updater, "update_git_checkout", lambda *a: pytest.fail("must not run"))
+    assert updater.apply_update(target_tag="v0.0.1").ok is False
+
+
+@pytest.mark.parametrize("mode,hour,now,last,due", [
+    ("auto", 3, "2027-01-02T03:10", {}, True),
+    ("notify", 3, "2027-01-02T03:10", {"at": "2027-01-01T03:00"}, True),
+    ("auto", 3, "2027-01-02T04:10", {}, False),
+    ("auto", 3, "2027-01-02T03:50", {"at": "2027-01-02T03:00"}, False),
+    ("off", 3, "2027-01-02T03:10", {}, False),
+])
+def test_schedule_runs_once_a_day_at_the_chosen_hour(mode, hour, now, last, due):
+    assert auto_update.is_due(mode, hour, dt.datetime.fromisoformat(now), last) is due
+
+
+def test_bad_schedule_values_are_rejected():
+    with pytest.raises(ValueError):
+        auto_update.save_settings(None, {"update_mode": "always"})

@@ -442,6 +442,23 @@ scheduler.add_job(
     replace_existing=True
 )
 
+# Automatic updates: ticks often, runs at most once a day at the hour chosen in Server Settings
+def periodic_auto_update():
+    from .helpers.auto_update import scheduled_tick
+    try:
+        scheduled_tick(app)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Automatic update check failed: %s", exc)
+
+
+scheduler.add_job(
+    func=periodic_auto_update,
+    trigger=IntervalTrigger(minutes=10),
+    id='auto_update_job',
+    name='Scheduled automatic update',
+    replace_existing=True
+)
+
 # Start the scheduler
 scheduler.start()
 logger.info("Background scheduler started with periodic jobs:")

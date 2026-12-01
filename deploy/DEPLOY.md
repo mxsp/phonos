@@ -1,93 +1,63 @@
 # Phonos Deployment Guide
 
-## Architecture Overview
+## How releases reach your server
 
 ```
-GitHub (push to main)
-  → GitHub Actions CI/CD (.github/workflows/main.yml)
-    → Lint (flake8)
-    → Test (pytest tests/test_main.py)
-    → Deploy via SSH to production server
-      → git pull
-      → update deps if changed
-      → rebuild frontend if changed
-      → docker compose up -d --build
+push to main with a new APP_VERSION   (or push a vX.Y.Z tag)
+  → .github/workflows/release.yml
+      → ci.yml: tests, secret scan, container build, ProteinMPNN model container run
+      → Linux binary + SHA256SUMS.txt, container image on ghcr.io
+      → GitHub release
+  ← your server checks the latest release and installs it (pull-based)
 ```
 
-**Production server:** `<YOUR_SERVER_IP>` (GCP VM)
-**User:** `phonos`
-**App directory:** `/opt/phonos`
-**Docker Compose:** `/opt/phonos/phonos-main/docker-compose.yml`
+Nothing connects **into** your network: an intranet server is not reachable from
+GitHub, so it pulls releases itself. No deploy secrets or SSH keys are needed.
 
-## Services (Docker Compose)
-
-| Service  | Container         | Port  | Description                    |
-|----------|-------------------|-------|--------------------------------|
-| postgres | phonos-postgres   | 5432  | PostgreSQL 16 database         |
-| redis    | phonos-redis      | 6379  | Redis 7 message broker + cache |
-| web      | phonos-web        | 5002  | Flask app (maps to 5000)       |
-| mrs      | phonos-mrs        | -     | Management & Routing Service   |
-
-## GitHub Secrets Required
-
-These must be set in the GitHub repo under Settings → Secrets → Actions:
-
-| Secret           | Value                           | Description              |
-|------------------|---------------------------------|--------------------------|
-| `DEPLOY_HOST`    | `<YOUR_SERVER_IP>`                | Server IP                |
-| `DEPLOY_USER`    | `phonos`                  | SSH username             |
-| `DEPLOY_SSH_KEY` | (contents of ~/.ssh/deploy_key) | Private SSH key for auth |
-
-## Manual Deploy Commands
+## Option A: Linux server with systemd (recommended)
 
 ```bash
-# Full deploy (pull + deps + build + restart)
-./deploy/deploy.sh
-
-# Just pull latest code
-./deploy/deploy.sh --pull-only
-
-# Just restart docker services
-./deploy/deploy.sh --restart
-
-# Check status
-./deploy/deploy.sh --status
+git clone https://github.com/mxsp/phonos.git
+cd phonos
+sudo ./deploy/install-server.sh [--https] [--port 5041] [--dir /opt/phonos]
+journalctl -u phonos -n 60 --no-pager     # addresses and one-time setup token
 ```
 
-## For Future Agents
+Then open `/setup`, and under **Server Settings → Updates & Instance** choose
+*Automatic updates* (off / notify / install daily). Re-running the script is safe; it
+keeps all data (`/opt/phonos/.data`).
 
-### How to modify the deploy pipeline
-1. Edit `.github/workflows/main.yml` for CI/CD changes
-2. Edit `deploy/deploy.sh` for server-side deploy logic
-3. Both files are self-contained and well-commented
+Update by hand: **Check now → Install update** in the same tab, or
+`sudo ./deploy/install-server.sh --ref vX.Y.Z`.
 
-### How to add a new service
-1. Add service to `phonos-main/docker-compose.yml`
-2. If it needs env vars from `.env`, add them to the `environment:` block
-3. The deploy script will auto-rebuild via `docker compose up -d --build`
+### How an automatic update behaves
 
-### How to add new tests
-1. Add test files to `tests/` directory
-2. The CI runs `pytest tests/test_main.py` - to add more test files, update the workflow
-3. Tests that need GPU (like `test_node5_esm2.py`) should NOT be added to CI
+* Only the latest published release, only if newer (never a downgrade).
+* Refuses to run if the checkout has local changes.
+* Installs dependencies; if that fails, the previous version is restored.
+* Restarts in place (same process, so systemd keeps tracking it).
+* One attempt per day at the chosen hour; the result is shown in the UI and the audit log.
+* It runs whatever the repository publishes. Enable it only for a repository you trust,
+  and protect `main` and release permissions on GitHub.
 
-### How to skip tests and force deploy
-1. Go to GitHub Actions → "Phonos CI/CD" → "Run workflow"
-2. Set "Skip tests" to "true"
-3. Click "Run workflow"
+Take backups of `.data/` before major upgrades: database changes are not rolled back.
 
-### Key files
-- `.github/workflows/main.yml` - CI/CD pipeline definition
-- `deploy/deploy.sh` - Server-side deployment script
-- `deploy/DEPLOY.md` - This file
-- `phonos-main/docker-compose.yml` - Docker service definitions
-- `phonos-main/Dockerfile` - App container build
-- `phonos-main/requirements.txt` - Python dependencies
-- `.gitignore` - Files excluded from git
-- `.env` - Environment secrets (NEVER committed)
+## Option B: Docker Compose
 
-### Troubleshooting
-- **Deploy fails at SSH step:** Check that `DEPLOY_SSH_KEY` secret is set and the key is authorized on the server
-- **Tests fail in CI:** Run `pytest tests/test_main.py -v` locally to reproduce
-- **Docker build fails:** Check `phonos-main/Dockerfile` and run `docker compose build` locally
-- **Service won't start:** Check logs with `docker compose logs <service>` in `phonos-main/`
+```bash
+cp .env.example .env      # set POSTGRES_PASSWORD
+docker compose up -d --build
+```
+
+Update on the Docker host: `git pull && docker compose up -d --build`.
+
+## Option C: Standalone binary
+
+Download `phonos-linux-x64.tar.gz` and `SHA256SUMS.txt` from GitHub Releases, run
+`sha256sum -c SHA256SUMS.txt`, then `./phonos --mode production`. The binary updates
+itself from the Updates tab and refuses downloads without a matching checksum.
+
+## Model containers
+
+See [models/README.md](./models/README.md). Worker processes for the queued dashboard
+jobs are described in [workers/README.md](./workers/README.md).

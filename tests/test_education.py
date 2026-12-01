@@ -26,6 +26,7 @@ if PROJECT_ROOT not in sys.path:
 os.environ.setdefault('ENCRYPTION_KEY', 'a-secure-test-key-for-dev-use-32')
 
 patch('production.config.Config.DEV_MODE', False).start()
+patch('production.config.Config.ENABLE_2FA', True).start()  # tests drive the email-verification + 2FA flow
 patch('redis.ConnectionPool').start()
 patch('production.database.validate_database_config', return_value=True).start()
 
@@ -55,7 +56,7 @@ class EducationTestCaseMixin:
 
     # -- user helpers -----------------------------------------------------
 
-    def _register_and_verify_user(self, username, email, legal_name, password='password'):
+    def _register_and_verify_user(self, username, email, legal_name, password='Phonos-Test-pw-7!'):
         with patch('phonos_app.routes.pages.send_email') as mock_send_email, \
              patch('phonos_app.routes.pages.secrets.token_urlsafe') as mock_token:
             mock_send_email.return_value = True
@@ -70,7 +71,7 @@ class EducationTestCaseMixin:
             db.execute('UPDATE users SET credits = ? WHERE username = ?', (500, username))
             db.commit()
 
-    def _login(self, username, password='password'):
+    def _login(self, username, password='Phonos-Test-pw-7!'):
         with patch('phonos_app.routes.pages.send_email') as mock_send_email:
             mock_send_email.return_value = True
             self.app.post('/login', data=dict(username=username, password=password))

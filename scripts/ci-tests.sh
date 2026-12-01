@@ -2,11 +2,7 @@
 # The test files CI gates on, each in its own pytest process (some suites leak global
 # state into each other). Run locally with:  PYTHON=.venv/bin/python scripts/ci-tests.sh
 #
-# Not listed yet because they already failed before this list was introduced:
-#   test_agent_lab, test_bunches, test_education, test_education_grading, test_main,
-#   test_notebook_sdk, test_sql_dialect, test_trusted_tester, test_file_integration
-#   (import error) and test_node1_esm / test_node5_esm2 / test_notebook_lang (collection
-#   errors). test_notebook_workspace fails when run on its own. Add a file here once it passes.
+# Every test file in tests/ belongs here. test_node1_esm skips itself when PyTorch is missing.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PYTHON="${PYTHON:-python}"
@@ -31,6 +27,19 @@ TESTS=(
   tests/test_stripe_webhook_signature.py
   tests/test_user_model_security.py
   tests/test_user_models_logic.py
+  tests/test_agent_lab.py
+  tests/test_bunches.py
+  tests/test_education.py
+  tests/test_education_grading.py
+  tests/test_file_integration.py
+  tests/test_file_performance.py
+  tests/test_main.py
+  tests/test_node1_esm.py
+  tests/test_notebook_lang.py
+  tests/test_notebook_sdk.py
+  tests/test_notebook_workspace.py
+  tests/test_sql_dialect.py
+  tests/test_trusted_tester.py
 )
 
 failed=()

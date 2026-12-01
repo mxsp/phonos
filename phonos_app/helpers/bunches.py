@@ -68,6 +68,9 @@ def create_bunch(
     Returns:
         Dict with bunch details including bunch_id
     """
+    if not items:
+        return {'status': 'error', 'message': 'A bunch needs at least one item (items is empty).'}
+
     db = get_db()
     bunch_id = generate_bunch_id()
 

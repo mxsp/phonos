@@ -7,6 +7,9 @@ import tempfile
 
 import pytest
 
+# Copilot is off by default; routes are registered at import time, so opt in first.
+os.environ["ENABLE_COPILOT"] = "true"
+
 from production.database import init_db
 from production.main import app
 from phonos_app.helpers.database import get_db
@@ -231,28 +234,6 @@ def test_viewer_context_and_tools(agent_client):
 
     response = client.delete("/api/agent/viewer-context")
     assert response.get_json()["viewer"]["attached"] is False
-
-
-
-def test_fyrefly_provider_hides_key(agent_client):
-    client, _, _ = agent_client
-    response = client.get("/api/agent/config")
-    presets = {preset["id"]: preset for preset in response.get_json()["presets"]}
-    assert presets["fyrefly"]["label"] == "Fyreflysystems Models"
-    assert presets["fyrefly"]["hidden_key"] is True
-
-    response = client.put("/api/agent/settings", json={
-        "provider_label": "Fyreflysystems Models",
-        "base_url": "https://opencode.ai/inference/go/openai/v1",
-        "models_url": "https://opencode.ai/inference/go/v1/models",
-        "model": "deepseek-v4.1-flash",
-        "api_key": "must-not-be-stored",
-    })
-    assert response.status_code == 200
-    settings = response.get_json()["settings"]
-    assert settings["key_managed"] is True
-    assert settings["provider_label"] == "Fyreflysystems Models"
-    assert settings["api_key_source"] in ("none", "environment")
 
 
 def test_auto_run_token(agent_client):

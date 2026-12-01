@@ -51,6 +51,7 @@ PROJECT_MUTABLE_ROLES = Config.PROJECT_MUTABLE_ROLES
 PROJECT_ROLE_CONTRIBUTOR = Config.PROJECT_ROLE_CONTRIBUTOR
 PROJECT_ROLE_MANAGER = Config.PROJECT_ROLE_MANAGER
 PROJECT_ROLE_VIEWER = Config.PROJECT_ROLE_VIEWER
+from ..helpers.projects import PROJECT_ROLE_STUDENT  # the role education.py grades against
 from plan_service import DEFAULT_PLAN, get_plan_definition, get_plan_max_projects, is_valid_plan, normalize_plan
 from model_overrides import apply_overrides_to_models, fetch_model_overrides, get_model_state
 
@@ -189,12 +190,22 @@ def handle_projects():
             project_type = str(raw_project_type).lower()
 
         # Validate project type
-        if project_type not in ['legacy', 'private', 'team']:
-            return jsonify({'status': 'error', 'message': "Project type must be 'legacy', 'private', or 'team'"}), 400
+        if project_type not in ['legacy', 'private', 'team', 'education']:
+            return jsonify({'status': 'error', 'message': "Project type must be 'legacy', 'private', 'team', or 'education'"}), 400
 
         team_id = None
 
-        if project_type == 'legacy':
+        if project_type == 'education':
+            # Classroom projects need the per-user Education switch (Settings -> Education).
+            from .api_settings import get_education_settings
+            edu_settings = get_education_settings(db, user_id)
+            if not edu_settings or not edu_settings['education_enabled']:
+                return jsonify({'status': 'error', 'message': 'Education mode is not enabled for your account. Turn it on in Settings first.'}), 403
+            is_private = 1
+            team_id = ensure_personal_team(db, user_id)
+            if not team_id:
+                return jsonify({'status': 'error', 'message': 'Could not create a personal workspace for the education project'}), 500
+        elif project_type == 'legacy':
             is_private = 1
             team_id = ensure_personal_team(db, user_id)
             if not team_id:
@@ -618,6 +629,9 @@ def invite_to_project(project_id):
     normalized_role = normalize_project_role(data.get('role', PROJECT_ROLE_CONTRIBUTOR))
     if not normalized_role or normalized_role not in PROJECT_MUTABLE_ROLES:
         return jsonify({'status': 'error', 'message': 'Invalid role specified. Choose collaborator or spectator'}), 400
+    if project['project_type'] == 'education':
+        # Everyone a teacher invites to a class joins as a Student.
+        normalized_role = PROJECT_ROLE_STUDENT
 
     inviter_row = db.execute('SELECT username FROM users WHERE id = %s', (user_id,)).fetchone()
     inviter_name = inviter_row['username'] if inviter_row else 'A teammate'
@@ -625,7 +639,7 @@ def invite_to_project(project_id):
 
     status, message = _create_single_invitation(
         db, project_id, project_name, user_id, inviter_name,
-        invitee_email, normalized_role, allow_unregistered=False,
+        invitee_email, normalized_role, allow_unregistered=project['project_type'] == 'education',
     )
     if status != 'invited':
         db.rollback()
@@ -681,6 +695,9 @@ def bulk_invite_to_project(project_id):
     normalized_role = normalize_project_role(data.get('role', PROJECT_ROLE_CONTRIBUTOR))
     if not normalized_role or normalized_role not in PROJECT_MUTABLE_ROLES:
         return jsonify({'status': 'error', 'message': 'Invalid role specified. Choose collaborator or spectator'}), 400
+    if project['project_type'] == 'education':
+        # Everyone a teacher invites to a class joins as a Student.
+        normalized_role = PROJECT_ROLE_STUDENT
 
     inviter_row = db.execute('SELECT username FROM users WHERE id = %s', (user_id,)).fetchone()
     inviter_name = inviter_row['username'] if inviter_row else 'A teammate'
@@ -696,7 +713,7 @@ def bulk_invite_to_project(project_id):
         try:
             status, message = _create_single_invitation(
                 db, project_id, project_name, user_id, inviter_name,
-                email, normalized_role, allow_unregistered=False,
+                email, normalized_role, allow_unregistered=project['project_type'] == 'education',
             )
             db.commit()
         except Exception:

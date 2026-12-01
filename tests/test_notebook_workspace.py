@@ -32,6 +32,7 @@ if PRODUCTION_DIR not in sys.path:
 os.environ.setdefault('ENCRYPTION_KEY', 'a-secure-test-key-for-dev-use-32')
 
 patch('production.config.Config.DEV_MODE', False).start()
+patch('production.config.Config.ENABLE_2FA', True).start()  # tests drive the email-verification + 2FA flow
 patch('redis.ConnectionPool').start()
 patch('production.database.validate_database_config', return_value=True).start()
 
@@ -73,12 +74,12 @@ class NotebookWorkspaceTestCase(unittest.TestCase):
             mock_token.return_value = 'token-' + username
             self.app.post('/register', data=dict(
                 username=username, email=email, legal_name=legal_name,
-                password='password', confirm_password='password', accept_tos='on',
+                password='Phonos-Test-pw-7!', confirm_password='Phonos-Test-pw-7!', accept_tos='on',
             ), follow_redirects=True)
             self.app.get('/verify_email/token-' + username)
         with patch('phonos_app.routes.pages.send_email') as mock_send:
             mock_send.return_value = True
-            self.app.post('/login', data=dict(username=username, password='password'))
+            self.app.post('/login', data=dict(username=username, password='Phonos-Test-pw-7!'))
             with self.app.session_transaction() as sess:
                 code = sess.get('2fa_code')
             self.app.post('/verify_2fa', data={'2fa_code': code}, follow_redirects=True)

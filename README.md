@@ -156,7 +156,7 @@ starts containers on this server or on another Docker machine (`ssh://user@host`
   processes (see Docker Compose); standalone `phonos production` does not start them.
 * Your NVIDIA API key is only sent to `nvidia.com` hosts, never to self-hosted servers.
 * Model containers have no authentication: expose them only on trusted networks.
-* Details and verification status: [deploy/models/README.md](./deploy/models/README.md).
+* Details and verification status: [services/models/README.md](./services/models/README.md).
 
 ---
 

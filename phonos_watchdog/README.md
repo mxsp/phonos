@@ -66,18 +66,18 @@ to restart them automatically:
 - They are **not** managed by `phonos-workers.service` either. That unit runs
   `deploy_new_workers.py`, whose `NEW_WORKERS` only covers `alphafold2-re`,
   `alphafold2-re-multimer` and `boltz2-enhanced` — not these three. Its duplicate
-  guard reads `production/new_workers_pids.json`, which is currently empty
+  guard reads `services/workers/nim/new_workers_pids.json`, which is currently empty
   (`{"active_workers": {}}`), so restarting it would spawn a **duplicate
   boltz2-enhanced** and still not touch these workers.
 
 So the watchdog alerts when they die but does not act. To make them self-healing,
-put each under its own systemd unit (prepared in `phonos_watchdog/units/`), then a
+put each under its own systemd unit (prepared in `services/orchestration/systemd/`), then a
 crash → automatic restart by systemd *and* the watchdog.
 
 **One-time cutover (per worker; do it during a quiet window):**
 ```bash
 # 1. install the prepared unit
-sudo cp phonos_watchdog/units/phonos-esmfold-re.service /etc/systemd/system/
+sudo cp services/orchestration/systemd/phonos-esmfold-re.service /etc/systemd/system/
 sudo systemctl daemon-reload
 
 # 2. stop the hand-started orphan (find it with: ps -ef | grep esmfold_re_worker)

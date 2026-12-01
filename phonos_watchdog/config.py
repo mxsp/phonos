@@ -111,11 +111,11 @@ TARGETS: List[Target] = [
 #
 # Therefore there is no safe auto-restart for them today and they are MONITOR-ONLY
 # (unit=None): the watchdog alerts when they die but takes no action. To make them
-# self-healing, install the prepared units in phonos_watchdog/units/ and follow the
+# self-healing, install the prepared units in services/orchestration/systemd/ and follow the
 # one-time cutover in README.md, then set `unit=` to the matching service.
 # ---------------------------------------------------------------------------
 # Every worker below now has a dedicated systemd unit (installed + enabled from
-# phonos_watchdog/units/), so each autostarts on boot with Restart=always.
+# services/orchestration/systemd/), so each autostarts on boot with Restart=always.
 #
 # BUT until the next reboot (or a manual cutover) the *currently running*
 # instances are still hand-started orphans, not the systemd units. If the

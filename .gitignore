@@ -30,9 +30,9 @@ production/user_uploads/
 user_uploads/
 data/notebooks/
 *.mmdb
-!deploy/**/secret.yaml.example
-deploy/workers/kubernetes/secret.yaml
-deploy/**/secret.yaml
+!services/**/secret.yaml.example
+services/orchestration/kubernetes/secret.yaml
+services/**/secret.yaml
 services/hpc-worker/.cluster*.env
 
 # Private keys & certificates
@@ -51,7 +51,7 @@ static/**/*.map
 /iot_*_report.json
 /test_output_*.cif
 /*.mp4
-production/new_workers_*.json
+services/workers/nim/new_workers_*.json
 production/boltz2_test_*
 phonos-main/
 

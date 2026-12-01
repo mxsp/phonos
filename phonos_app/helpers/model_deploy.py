@@ -3,7 +3,7 @@
 * Deploy targets: "This server" (local Docker) or any Docker host on the LAN
   (``ssh://user@192.168.1.20`` — uses the SSH keys of the account running Phonos —
   or ``tcp://192.168.1.20:2375``).
-* Deploying = ``docker build`` of the Phonos recipe in ``deploy/models/<id>`` (the build
+* Deploying = ``docker build`` of the Phonos recipe in ``services/models/<id>`` (the build
   context is streamed to the target, so remote hosts need nothing pre-installed except
   Docker) + ``docker run`` with a persistent weights cache volume. Weights download on
   the container's first start.

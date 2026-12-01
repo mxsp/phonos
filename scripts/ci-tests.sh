@@ -2,7 +2,7 @@
 # The test files CI gates on, each in its own pytest process (some suites leak global
 # state into each other). Run locally with:  PYTHON=.venv/bin/python scripts/ci-tests.sh
 #
-# Every test file in tests/ belongs here. test_node1_esm skips itself when PyTorch is missing.
+# Every test file in tests/ belongs here.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PYTHON="${PYTHON:-python}"
@@ -34,10 +34,11 @@ TESTS=(
   tests/test_file_integration.py
   tests/test_file_performance.py
   tests/test_main.py
-  tests/test_node1_esm.py
+  tests/test_esmfold_worker.py
   tests/test_notebook_lang.py
   tests/test_notebook_sdk.py
   tests/test_notebook_workspace.py
+  tests/test_services_layout.py
   tests/test_sql_dialect.py
   tests/test_trusted_tester.py
 )

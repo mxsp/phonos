@@ -108,3 +108,14 @@ project type and invitations, the code-grading sandbox running as root, `create_
 items, and the unimportable `team_migration` helper.
 
 Still open: see `TODO.md`. The secret-rotation items in 3.2 remain the owner's to do.
+
+### Worker and container consolidation
+
+Workers, model containers, deploy scripts and systemd units now live in one tree, `services/`
+(see [01](./01-proposed-structure.md)). The standalone `node1-esm/` and `diffdock/` directories,
+their duplicated `shared/`, `config.py`, `encryption_util.py`, `node_utils.py` and
+`host_resolution.py` copies, the `apps/` and `infrastructure/` placeholder READMEs, and
+`production/{local_worker.py,node_config.json,setup_diffdock.sh}` (unreferenced) were removed.
+The old worker images could not have started (their Dockerfiles never copied
+`worker_config.py` / `host_resolution.py`), and `docker-compose.yml` for the workers had a
+duplicate YAML key; both are fixed.

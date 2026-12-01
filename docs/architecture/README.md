@@ -10,7 +10,7 @@ Produced 2026-07-24. Grounded in a full read of `phonos_app/`, `production/`,
 
 | # | Doc | What it answers |
 |---|---|---|
-| 1 | [01-proposed-structure.md](./01-proposed-structure.md) | The target repository layout (`apps/`, `services/`, `packages/`, `infrastructure/`, `docs/`) and what maps where. |
+| 1 | [01-proposed-structure.md](./01-proposed-structure.md) | The repository layout and what moved where. |
 | 2 | [02-knowledge-graph.md](./02-knowledge-graph.md) | Applications, services, modules, data flows, and internal/external dependencies — as diagrams. |
 | 3 | [03-dead-code-and-cleanup-report.md](./03-dead-code-and-cleanup-report.md) | Dead code, duplicate trees, committed secrets, stale deps — evidence + what was actioned. |
 | 4 | [04-monolith-decomposition-plan.md](./04-monolith-decomposition-plan.md) | How to split the oversized modules (`app.js` 50k LOC, `api_jobs.py`, `production/database.py`, …). |

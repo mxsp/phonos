@@ -9,7 +9,7 @@ ATOM records). For the output viewer we want to offer three artifacts:
     * the ligand on its own, as an SDF              -> opt-in / downloadable
 
 These helpers are the read-only, pure-Python counterpart of the extraction the
-OpenFold3 worker already does at job time (``production/openfold3_worker.py``).
+OpenFold3 worker already does at job time (``services/workers/nim/openfold3_worker.py``).
 They are reused by ``view_output`` so existing jobs — whose split files were
 never written — gain the same protein/ligand/combined split on the fly.
 

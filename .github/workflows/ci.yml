@@ -29,7 +29,7 @@ jobs:
             echo "A token or private key is committed (see lines above)."; exit 1
           fi
       - name: Undefined names (would crash at runtime)
-        run: python -m flake8 --select=F821,F822,F823 phonos_app production node1-esm --exclude=__pycache__
+        run: python -m flake8 --select=F821,F822,F823 phonos_app production services --exclude=__pycache__
       - name: Syntax-check the installer
         run: bash -n deploy/install-server.sh scripts/ci-tests.sh
       - name: Run test suites
@@ -46,6 +46,14 @@ jobs:
           context: .
           push: false
           tags: phonos:ci
+      - name: Build the hosted-NIM worker image
+        run: docker build -f services/workers/nim/Dockerfile --build-arg WORKER=boltz2_worker -t phonos/nim-worker:ci .
+      - name: Validate the worker compose files
+        run: |
+          for f in docker-compose.yml docker-compose.single-gpu.yml docker-compose.cpu-only.yml; do
+            docker compose --env-file services/orchestration/docker/.env.example \
+              -f "services/orchestration/docker/$f" config -q
+          done
 
   model-container:
     # Builds a real self-hosted model recipe and runs one prediction (CPU).
@@ -53,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build ProteinMPNN container
-        run: docker build -f deploy/models/proteinmpnn/Dockerfile --build-arg DEVICE=cpu -t phonos/model-proteinmpnn deploy/models
+        run: docker build -f services/models/proteinmpnn/Dockerfile --build-arg DEVICE=cpu -t phonos/model-proteinmpnn services/models
       - name: Run it and predict
         run: |
           docker run -d --name mpnn -p 8102:8000 phonos/model-proteinmpnn

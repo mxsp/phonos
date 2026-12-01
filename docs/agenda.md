@@ -71,7 +71,7 @@ verified subdomain.
 | File sync over tunnel | `cloud_provisioner.py` → rsync subprocess |
 | RemoteSSHBackend live | `kernel_manager.py` → paramiko SSH calls |
 | Cloud provisioner live | `cloud_provisioner.py` → AWS/GCP SDK calls |
-| Kicker shows external workers | `production/kicker.py` |
+| Kicker shows external workers | `services/orchestration/kicker.py` |
 
 ## Subdomain Validation Rules
 

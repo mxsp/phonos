@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-MODELS = Path(__file__).resolve().parents[1] / "deploy" / "models"
+MODELS = Path(__file__).resolve().parents[1] / "services" / "models"
 PDB = "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00\n"
 
 
 def load_server(name):
-    """Import ``deploy/models/<name>/server.py`` with the HTTP wrapper stubbed out."""
+    """Import ``services/models/<name>/server.py`` with the HTTP wrapper stubbed out."""
     stub = types.ModuleType("phonos_server")
     stub.DEVICE = "cpu"
     stub.create_app = lambda *a, **k: None

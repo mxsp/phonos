@@ -33,7 +33,7 @@ def _walk_pkg_modules(pkg_name: str) -> list[str]:
 
 datas = []
 binaries = []
-for rel in ("templates", "static", "examples"):
+for rel in ("templates", "static", "examples", "services/models"):  # services/models: Model Library recipes
     src = ROOT / rel
     if src.is_dir():
         datas.append((str(src), rel))

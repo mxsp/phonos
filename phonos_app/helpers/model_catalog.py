@@ -1,6 +1,6 @@
 """Catalog of open-source, downloadable models that can replace Phonos' built-in cloud models.
 
-Each deployable entry ships a Phonos-built container (``deploy/models/<id>/``) whose
+Each deployable entry ships a Phonos-built container (``services/models/<id>/``) whose
 small HTTP server speaks the same request/response format as the NVIDIA cloud endpoint
 that Phonos already calls. Deploying one and pointing the built-in model at it needs no
 other code change (see ``nim_endpoints.nim_url``).
@@ -333,7 +333,7 @@ def public_catalog() -> List[Dict[str, Any]]:
 def recipes_root() -> str:
     """Docker build context shared by all recipes."""
     here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.normpath(os.path.join(here, "..", "..", "deploy", "models"))
+    return os.path.normpath(os.path.join(here, "..", "..", "services", "models"))
 
 
 def recipe_dockerfile(model_id: str) -> str:

@@ -959,7 +959,7 @@ class CollaborationTestCase(MainAppTestCase):
             self.assertFalse(model_state.get('available', True))
             self.assertTrue(model_state.get('is_visible', False))
 
-    @patch('production.boltz2_worker.requests.post')
+    @patch('services.workers.nim.boltz2_worker.requests.post')
     def test_boltz2_predict_forwards_write_full_pae(self, mock_post):
         mock_response = Mock()
         mock_response.status_code = 200
@@ -967,8 +967,8 @@ class CollaborationTestCase(MainAppTestCase):
         mock_response.json.return_value = {'confidence_scores': [0.91], 'sequence': 'ACDE'}
         mock_post.return_value = mock_response
 
-        from production.boltz2_worker import call_boltz2_api
-        with patch('production.boltz2_worker.NVIDIA_API_KEY', 'test-key'):
+        from services.workers.nim.boltz2_worker import call_boltz2_api
+        with patch('services.workers.nim.boltz2_worker.NVIDIA_API_KEY', 'test-key'):
             call_boltz2_api(
                 polymers=[{'id': 'A', 'molecule_type': 'protein', 'sequence': 'ACDEFGHIK'}],
                 write_full_pae=True,
@@ -976,7 +976,7 @@ class CollaborationTestCase(MainAppTestCase):
         payload = mock_post.call_args.kwargs['json']
         self.assertTrue(payload.get('write_full_pae'))
 
-    @patch('production.evo2_worker.requests.post')
+    @patch('services.workers.nim.evo2_worker.requests.post')
     def test_evo2_generate_forwards_extended_generation_params(self, mock_post):
         mock_response = Mock()
         mock_response.status_code = 200
@@ -984,8 +984,8 @@ class CollaborationTestCase(MainAppTestCase):
         mock_response.json.return_value = {'sequence': 'ATCGATCG'}
         mock_post.return_value = mock_response
 
-        from production.evo2_worker import call_evo2_api
-        with patch('production.evo2_worker.NVIDIA_API_KEY', 'test-key'):
+        from services.workers.nim.evo2_worker import call_evo2_api
+        with patch('services.workers.nim.evo2_worker.NVIDIA_API_KEY', 'test-key'):
             call_evo2_api(
                 sequence='ATCGATCG',
                 num_tokens=64,
@@ -999,8 +999,8 @@ class CollaborationTestCase(MainAppTestCase):
         self.assertEqual(payload.get('random_seed'), 12345)
         self.assertTrue(payload.get('enable_sampled_probs'))
 
-    @patch('production.alphafold2_re_worker.poll_nvcf_status')
-    @patch('production.alphafold2_re_worker.requests.post')
+    @patch('services.workers.nim.alphafold2_re_worker.poll_nvcf_status')
+    @patch('services.workers.nim.alphafold2_re_worker.requests.post')
     def test_alphafold2_re_api_polls_async_status(self, mock_post, mock_poll):
         sample_pdb = (
             "ATOM      1  N   ALA A   1      11.104  13.207   9.257  1.00 95.00           N\n"
@@ -1013,9 +1013,9 @@ class CollaborationTestCase(MainAppTestCase):
         mock_post.return_value = mock_response
         mock_poll.return_value = {'pdb_content': sample_pdb, 'format': 'pdb'}
 
-        from production.alphafold2_re_worker import call_alphafold2_re_api
+        from services.workers.nim.alphafold2_re_worker import call_alphafold2_re_api
 
-        with patch('production.alphafold2_re_worker.NVIDIA_API_KEY', 'test-key'):
+        with patch('services.workers.nim.alphafold2_re_worker.NVIDIA_API_KEY', 'test-key'):
             result = call_alphafold2_re_api(sequence='ACDE')
 
         self.assertEqual(result['format'], 'pdb')
@@ -1023,8 +1023,8 @@ class CollaborationTestCase(MainAppTestCase):
         self.assertEqual(args[0], 'task-123')
         self.assertEqual(args[1]['Authorization'], 'Bearer test-key')
 
-    @patch('production.alphafold2_re_worker.poll_nvcf_status')
-    @patch('production.alphafold2_re_worker.requests.post')
+    @patch('services.workers.nim.alphafold2_re_worker.poll_nvcf_status')
+    @patch('services.workers.nim.alphafold2_re_worker.requests.post')
     def test_alphafold2_re_api_polls_504_with_reqid(self, mock_post, mock_poll):
         mock_response = Mock()
         mock_response.status_code = 504
@@ -1037,17 +1037,17 @@ class CollaborationTestCase(MainAppTestCase):
         mock_post.return_value = mock_response
         mock_poll.return_value = {'pdb_content': 'ATOM      1  N   ALA A   1\nEND\n', 'format': 'pdb'}
 
-        from production.alphafold2_re_worker import call_alphafold2_re_api
+        from services.workers.nim.alphafold2_re_worker import call_alphafold2_re_api
 
-        with patch('production.alphafold2_re_worker.NVIDIA_API_KEY', 'test-key'):
+        with patch('services.workers.nim.alphafold2_re_worker.NVIDIA_API_KEY', 'test-key'):
             result = call_alphafold2_re_api(sequence='ACDE')
 
         self.assertEqual(result['format'], 'pdb')
         args, _ = mock_poll.call_args
         self.assertEqual(args[0], 'task-504')
 
-    @patch('production.alphafold2_re_worker.time.sleep')
-    @patch('production.alphafold2_re_worker.requests.post')
+    @patch('services.workers.nim.alphafold2_re_worker.time.sleep')
+    @patch('services.workers.nim.alphafold2_re_worker.requests.post')
     def test_alphafold2_re_api_retries_empty_504_without_reqid(self, mock_post, mock_sleep):
         retry_response = Mock()
         retry_response.status_code = 504
@@ -1061,16 +1061,16 @@ class CollaborationTestCase(MainAppTestCase):
 
         mock_post.side_effect = [retry_response, success_response]
 
-        from production.alphafold2_re_worker import call_alphafold2_re_api
+        from services.workers.nim.alphafold2_re_worker import call_alphafold2_re_api
 
-        with patch('production.alphafold2_re_worker.NVIDIA_API_KEY', 'test-key'):
+        with patch('services.workers.nim.alphafold2_re_worker.NVIDIA_API_KEY', 'test-key'):
             result = call_alphafold2_re_api(sequence='ACDE')
 
         self.assertEqual(result['format'], 'pdb')
         self.assertEqual(mock_post.call_count, 2)
         mock_sleep.assert_called_once()
 
-    @patch('production.alphafold2_re_worker.call_alphafold2_re_api')
+    @patch('services.workers.nim.alphafold2_re_worker.call_alphafold2_re_api')
     def test_alphafold2_re_worker_accepts_4096_residue_sequences(self, mock_call):
         sample_pdb = (
             "ATOM      1  N   ALA A   1      11.104  13.207   9.257  1.00 95.00           N\n"
@@ -1078,7 +1078,7 @@ class CollaborationTestCase(MainAppTestCase):
         )
         mock_call.return_value = {'pdbs': [sample_pdb], 'format': 'pdb'}
 
-        from production.alphafold2_re_worker import process_alphafold2_re_job
+        from services.workers.nim.alphafold2_re_worker import process_alphafold2_re_job
 
         sequence = 'A' * 4096
         result = process_alphafold2_re_job(
@@ -1091,7 +1091,7 @@ class CollaborationTestCase(MainAppTestCase):
         structure_text = base64.b64decode(result['structure_content']).decode('utf-8')
         self.assertIn('ATOM', structure_text)
 
-    @patch('production.alphafold2_re_multimer_worker.call_alphafold2_multimer_api')
+    @patch('services.workers.nim.alphafold2_re_multimer_worker.call_alphafold2_multimer_api')
     def test_alphafold2_re_multimer_worker_normalizes_chain_payloads(self, mock_call):
         sample_pdb = (
             "ATOM      1  N   ALA A   1      11.104  13.207   9.257  1.00 90.00           N\n"
@@ -1107,7 +1107,7 @@ class CollaborationTestCase(MainAppTestCase):
             ],
         }
 
-        from production.alphafold2_re_multimer_worker import process_alphafold2_multimer_job
+        from services.workers.nim.alphafold2_re_multimer_worker import process_alphafold2_multimer_job
 
         result = process_alphafold2_multimer_job(
             {

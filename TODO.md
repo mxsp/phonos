@@ -14,7 +14,7 @@ Docker/GPU host, a second computer, or a product decision. Items already finishe
       start, nothing switches back automatically (the previous binary stays as `phonos.old`; a
       git checkout can be moved back with `git checkout <old tag>`).
 
-## Model containers (`deploy/models/`)
+## Model containers (`services/models/`)
 
 - [ ] Build and run **ESMFold, Boltz-2, DiffDock-L and Evo 2** on a Docker host (GPU for
       Evo 2). Only their request/response translation is tested, with the models stubbed.
@@ -57,14 +57,24 @@ Docker/GPU host, a second computer, or a product decision. Items already finishe
 - [ ] Missing features whose placeholder buttons were removed: edit a webhook, team detail
       page, edit a user in the admin list.
 
+## Workers and containers
+
+- [ ] Build the ESMFold and DiffDock worker images (`services/workers/*/Dockerfile`, context
+      `services/`) and run one job through each. The old images could not have started (their
+      Dockerfiles did not copy `worker_config.py` / `host_resolution.py`); the new ones are
+      checked statically and by the import test only.
+- [ ] Run a NIM worker from the new image (`services/workers/nim/Dockerfile`) against a real
+      Redis and NVIDIA key.
+- [ ] Re-install the NIM systemd units on existing servers: the script path changed to
+      `/opt/phonos/services/workers/nim/` (`services/orchestration/systemd/`).
+
 ## Housekeeping
 
 - [ ] Compress large images (`static/img/register-visual.png` is 5 MB, 2498x1516; lossless
       optimizing saves almost nothing, so it needs a format or size decision).
 - [ ] About 1,100 unused imports (`flake8 --select=F401 phonos_app`). Several modules re-export
       with `from .x import *`, so remove them with care. CI already blocks undefined names.
-- [ ] `setup_new_workers.sh` and `phonos-new-workers.service` (root) still deploy the old
-      NVIDIA-API workers; decide whether they stay.
+- [ ] `services/orchestration/setup_new_workers.sh` / `deploy_new_workers.py` still run the old
+      NVIDIA-API workers without containers; decide whether they stay next to the systemd units.
 - [ ] `scripts/tests/` holds manual scripts that need live infrastructure and are not run by
       anything.
-- [ ] `test_node1_esm` skips itself without PyTorch, so CI does not run it.

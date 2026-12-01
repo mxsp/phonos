@@ -147,3 +147,13 @@
 .hub-toast.error { border-color: #f87171; }
 .btn-danger { background: rgba(239, 68, 68, .14); color: #fca5a5; border: 1px solid rgba(248, 113, 113, .55); }
 .btn-danger:hover { background: rgba(239, 68, 68, .26); color: #fff; }
+
+/* Local only / Expose to LAN selector */
+.hub-segment { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+@media (max-width: 720px) { .hub-segment { grid-template-columns: 1fr; } }
+.hub-segment label { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--bz-line); background: var(--bz-field); cursor: pointer; }
+.hub-segment label:has(input:checked) { border-color: var(--accent-primary, #0F9960); background: rgba(16, 185, 129, .08); }
+.hub-segment label:has(input:disabled) { cursor: not-allowed; opacity: .65; }
+.hub-segment input { margin-top: 3px; accent-color: var(--accent-primary); flex: none; }
+.hub-segment strong { display: block; font-size: 14px; color: var(--text-primary); }
+.hub-segment small { display: block; font-size: 12px; color: var(--text-secondary); margin-top: 2px; line-height: 1.45; }

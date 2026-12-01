@@ -232,9 +232,11 @@ def _install_worker(opts: dict) -> None:
 
         if auto_launch:
             STATE.set_step(f"Launching Phonos ({mode}) in background…")
-            launch_cmd = [str(py_bin), "-m", "phonos_app.launcher", "--mode", mode, "--host", host, "--no-browser"]
+            # No --host: the choice is saved as the initial setting so Server Settings can change it later.
+            launch_cmd = [str(py_bin), "-m", "phonos_app.launcher", "--mode", mode, "--no-browser"]
             subprocess.Popen(
                 launch_cmd,
+                env=dict(os.environ, PHONOS_INITIAL_EXPOSE_LAN="1" if host == "0.0.0.0" else "0"),
                 cwd=str(ROOT),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

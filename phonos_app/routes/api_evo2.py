@@ -13,6 +13,7 @@ from ..helpers.security import csrf_protect
 
 
 # Evo2 API configuration
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -224,7 +225,7 @@ def evo2_generate():
 
         # Prepare API request
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_EVO2_URL, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "NVCF-POLL-SECONDS": "15",
         }
@@ -261,7 +262,7 @@ def evo2_generate():
 
             logger.info(f"Evo2 async task: {task_id}, user={session['user_id']}")
             status_url = f"{NVIDIA_EVO2_STATUS_URL}/{task_id}"
-            poll_headers = {"Authorization": f"Bearer {NVIDIA_API_KEY}", "Accept": "application/json"}
+            poll_headers = {**_auth_headers(NVIDIA_EVO2_URL, NVIDIA_API_KEY), "Accept": "application/json"}
             import time as _time
             deadline = _time.time() + 600  # 10 minute inline poll max
 

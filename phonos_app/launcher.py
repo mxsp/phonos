@@ -531,10 +531,59 @@ def _prepare_production(
     return 0
 
 
+LOOPBACK_HOST = "127.0.0.1"
+ANY_HOSTS = ("0.0.0.0", "::")
+
+
+def _stored_expose_lan() -> str:
+    """"1" / "0" as saved in Server Settings -> Network & Access, "" when never set."""
+    try:
+        from production.main import app as _app
+        from phonos_app.helpers.database import get_db
+        from phonos_app.helpers.lab_accounts import get_lab_setting, set_lab_setting
+
+        with _app.app_context():
+            db = get_db()
+            saved = get_lab_setting(db, "expose_lan", "")
+            initial = os.environ.get("PHONOS_INITIAL_EXPOSE_LAN", "")
+            if saved == "" and initial in ("0", "1"):
+                # Choice made in the browser installer, stored once.
+                set_lab_setting(db, "expose_lan", initial)
+                db.commit()
+                return initial
+            return saved
+    except Exception as exc:  # noqa: BLE001 - fall back to the default bind
+        print(f"[Phonos] Note: could not read the LAN setting: {exc}", file=sys.stderr)
+        return ""
+
+
+def resolve_bind_host(requested: str | None) -> tuple[str, str]:
+    """Return ``(host, source)``. Command line beats ``PHONOS_HOST`` beats the saved setting."""
+    if requested:
+        return requested, "command line"
+    env_host = os.environ.get("PHONOS_HOST", "").strip()
+    if env_host:
+        return env_host, "environment"
+    saved = _stored_expose_lan()
+    if saved == "0":
+        return LOOPBACK_HOST, "setting"
+    if saved == "1":
+        return DEFAULT_HOST, "setting"
+    return DEFAULT_HOST, "default"
+
+
+def _restart_argv(mode: str, port: int, base_dir: Path, requested_host: str | None) -> list[str]:
+    prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "phonos_app.launcher"]
+    argv = prefix + ["--mode", mode, "--port", str(port), "--data-dir", str(base_dir), "--no-browser"]
+    if requested_host:
+        argv += ["--host", requested_host]
+    return argv
+
+
 def run_single(
     mode: Literal["playground", "production"],
     *,
-    host: str,
+    host: str | None,
     port: int,
     base_dir: Path,
     reset: bool = False,
@@ -545,6 +594,8 @@ def run_single(
     admin_name: str = "Administrator",
     lab_name: str = "Phonos Lab",
 ) -> int:
+    original_env = dict(os.environ)
+    requested_host = host
     _ensure_valid_stdio(base_dir)
     data_dir = _mode_data_dir(base_dir, mode)
     _configure_env_before_import(mode, data_dir)
@@ -555,21 +606,27 @@ def run_single(
 
     use_https = https_enabled()
     scheme = "https" if use_https else "http"
-    lan_ips = local_lan_ips() if host in ("0.0.0.0", "::") else []
-    local_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    local_url = f"{scheme}://{local_host}:{port}"
-    lan_urls = [f"{scheme}://{ip}:{port}" for ip in lan_ips]
-    ssl_files = ensure_self_signed_cert(data_dir, lan_ips) if use_https else None
+
+    def _network(requested):
+        bind, source = resolve_bind_host(requested)
+        os.environ["PHONOS_BIND_HOST_EFFECTIVE"] = bind
+        os.environ["PHONOS_BIND_SOURCE"] = source
+        ips = local_lan_ips() if bind in ANY_HOSTS else []
+        local = LOOPBACK_HOST if bind in ANY_HOSTS else bind
+        ssl = ensure_self_signed_cert(data_dir, ips) if use_https else None
+        return bind, source, f"{scheme}://{local}:{port}", [f"{scheme}://{ip}:{port}" for ip in ips], ssl
 
     if mode == "playground":
         user, password = _prepare_playground(data_dir, reset=reset)
         if init_only:
             return 0
+        host, bind_source, local_url, lan_urls, ssl_files = _network(requested_host)
         print("=" * 68)
         print("  PHONOS PLAYGROUND (Sandbox Lab · Pre-Seeded 3D & Notebook)")
         print(f"  Local:    {local_url}/login")
         for lan_url in lan_urls:
             print(f"  LAN:      {lan_url}/login")
+        print(f"  Network:  {'exposed to LAN' if host != LOOPBACK_HOST else 'local only'} (from {bind_source})")
         print(f"  Data:     {data_dir}")
         print(f"  Username: {user}")
         print(f"  Password: {password}")
@@ -579,6 +636,7 @@ def run_single(
         rc = _prepare_production(admin_user, admin_password, admin_name, lab_name)
         if rc != 0 or init_only:
             return rc
+        host, bind_source, local_url, lan_urls, ssl_files = _network(requested_host)
         from production.main import app as _app
         from phonos_app.helpers.database import get_db
         with _app.app_context():
@@ -596,6 +654,7 @@ def run_single(
         for lan_url in lan_urls:
             print(f"  LAN:      {lan_url}{entry_path}")
         print(f"  Database: {os.environ.get('DATABASE_URL') or data_dir}")
+        print(f"  Network:  {'exposed to LAN' if host != LOOPBACK_HOST else 'local only'} (from {bind_source})")
         print(f"  HTTPS:    {'on (self-signed, ' + str(ssl_files[0]) + ')' if ssl_files else 'off (start with --https to enable)'}")
         print(f"  Access:   {'local network only' if os.environ.get('PHONOS_LOCALNET_ONLY') in ('1', 'true') else 'any network'}")
         if needs_setup:
@@ -623,6 +682,9 @@ def run_single(
         print(f"[Phonos] Note: could not apply stored settings: {exc}", file=sys.stderr)
     start_job_update_listener()
 
+    from phonos_app.helpers.restart import register_restart
+    register_restart(_restart_argv(mode, port, base_dir, requested_host), original_env)
+
     if not no_browser and os.environ.get("PHONOS_NO_BROWSER") != "1":
         threading.Timer(1.3, lambda: webbrowser.open(open_target)).start()
 
@@ -638,7 +700,7 @@ def run_single(
 
 def run_both(
     *,
-    host: str,
+    host: str | None,
     playground_port: int,
     production_port: int,
     base_dir: Path,
@@ -664,10 +726,11 @@ def run_both(
     pg_cmd = [
         *base_cmd,
         "--mode", "playground",
-        "--host", host,
         "--port", str(playground_port),
         "--data-dir", str(base_dir),
     ]
+    if host:
+        pg_cmd += ["--host", host]
     if reset:
         pg_cmd.append("--reset")
     if no_browser:
@@ -676,11 +739,12 @@ def run_both(
     prod_cmd = [
         *base_cmd,
         "--mode", "production",
-        "--host", host,
         "--port", str(production_port),
         "--data-dir", str(base_dir),
         "--no-browser",
     ]
+    if host:
+        prod_cmd += ["--host", host]
     if admin_user and admin_password:
         prod_cmd += ["--admin-user", admin_user, "--admin-password", admin_password]
         if admin_name:
@@ -727,7 +791,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("PHONOS_MODE", "playground"),
         help="Runtime mode: 'playground' (demo sandbox), 'production' (clean lab), 'both', or 'setup-ui'",
     )
-    p.add_argument("--host", default=os.environ.get("PHONOS_HOST", DEFAULT_HOST))
+    p.add_argument("--host", default=None, help="Bind address (overrides the Server Settings LAN switch)")
+    bind = p.add_mutually_exclusive_group()
+    bind.add_argument("--local", dest="host", action="store_const", const=LOOPBACK_HOST, help="This machine only")
+    bind.add_argument("--lan", dest="host", action="store_const", const=DEFAULT_HOST, help="Expose to the local network")
     p.add_argument("--port", type=int, default=int(os.environ.get("PHONOS_PORT", "0") or 0))
     p.add_argument("--playground-port", type=int, default=PLAYGROUND_PORT)
     p.add_argument("--production-port", type=int, default=PRODUCTION_PORT)

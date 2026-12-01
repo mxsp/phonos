@@ -14,6 +14,7 @@ from ..helpers.security import csrf_protect
 
 
 # DiffDock-RE API configuration
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -281,12 +282,12 @@ def diffdock_re_predict():
         no_final_step_noise = bool(data.get('no_final_step_noise', False))
 
         # Prepare API request
-        if not NVIDIA_API_KEY:
+        if _key_missing(NVIDIA_DIFFDOCK_URL, NVIDIA_API_KEY):
             logger.error("DiffDock-RE request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_DIFFDOCK_URL, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
             "NVCF-POLL-SECONDS": "30",
@@ -417,12 +418,12 @@ def diffdock_re_status(task_id):
             return jsonify({'error': True, 'message': 'Access denied'}), 403
 
         # Poll NVIDIA status once
-        if not NVIDIA_API_KEY:
+        if _key_missing(NVIDIA_DIFFDOCK_URL, NVIDIA_API_KEY):
             logger.error("DiffDock-RE status request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_DIFFDOCK_URL, NVIDIA_API_KEY),
             "Accept": "application/json"
         }
         status_url = NVIDIA_STATUS_URL.format(task_id=task_id)

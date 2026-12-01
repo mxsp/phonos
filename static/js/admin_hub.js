@@ -140,7 +140,7 @@
                     esc(T('hub.overview.freeShort', 'free') + (dd.free_pct != null ? ' · ' + dd.free_pct + '%' : '')), dd.free_pct != null ? 100 - dd.free_pct : null),
                 tile(dj.status, T('hub.overview.diskJobs', 'Disk (job results)'), dj.free_pct != null ? esc(fmtBytes(dj.free)) : '—',
                     esc(T('hub.overview.freeShort', 'free') + (dj.free_pct != null ? ' · ' + dj.free_pct + '%' : '')), dj.free_pct != null ? 100 - dj.free_pct : null),
-                tile((c.redis || {}).status, 'Redis', esc(((c.redis || {}).status || '').toUpperCase()), esc((c.redis || {}).detail || '')),
+                tile((c.redis || {}).status, 'Redis', esc((c.redis || {}).label || '—'), esc((c.redis || {}).detail || '')),
                 tile((c.docker || {}).status, 'Docker', esc(((c.docker || {}).status === 'ok') ? 'OK' : '—'), esc((c.docker || {}).detail || '')),
             ];
             $('health-tiles').innerHTML = tiles.join('');
@@ -167,6 +167,9 @@
         addressBlock(n, compact) {
             const urls = n.lan_urls || [];
             let html = '';
+            if (n.bind && !n.bind.exposed) {
+                return `<p class="hub-muted">${esc(T('hub.network.isLocalOnly', 'Local only: only this machine can open Phonos. Switch to "Expose to LAN" under Network & Access.'))}</p>`;
+            }
             if (!urls.length) {
                 html += `<p class="hub-muted">${esc(T('hub.network.noLan', 'No LAN address detected. Is the server bound to 0.0.0.0?'))}</p>`;
             }
@@ -509,6 +512,7 @@
             try {
                 const n = await api('/api/admin/network');
                 $('net-addresses').innerHTML = this.addressBlock(n, false);
+                this.renderExposure(n.bind || {});
                 const s = n.settings || {};
                 $('n-localnet').checked = !!s.localnet_only;
                 $('n-signup').checked = !!s.allow_public_signup;
@@ -526,6 +530,34 @@
                         <div class="hub-url"><code>phonos production --https</code><button class="btn btn-secondary btn-sm" data-copy="phonos production --https">${esc(T('hub.copy', 'Copy'))}</button></div>`;
                 }
             } catch (e) { toast(e.message, true); }
+        },
+
+        renderExposure(b) {
+            document.querySelectorAll('input[name="n-expose"]').forEach((r) => {
+                r.checked = r.value === (b.saved_expose_lan ? '1' : '0');
+                r.disabled = !!b.locked;
+            });
+            const now = b.exposed ? T('hub.network.exposeLan', 'Expose to LAN') : T('hub.network.localOnly', 'Local only');
+            $('n-expose-state').textContent = b.locked
+                ? T('hub.network.locked', 'Currently: {now}. Fixed by the {source} — remove --host/--local/--lan (or PHONOS_HOST) to change it here.', { now: now, source: b.source })
+                : T('hub.network.current', 'Currently: {now}', { now: now });
+            $('n-expose-restart').hidden = !b.restart_required;
+        },
+
+        async saveExposure(expose, confirmed) {
+            const body = { expose_lan: expose };
+            if (confirmed) body.confirm_lockout = true;
+            try {
+                await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify(body) });
+                toast(T('hub.network.exposureSaved', 'Saved. Applies after a restart.'));
+            } catch (e) {
+                if (e.data && e.data.code === 'confirm_lockout') {
+                    if (confirm(T('hub.network.lockoutWarn', 'You are connected over the network. After the restart you can only open Phonos on the server machine itself. Continue?'))) {
+                        return this.saveExposure(expose, true);
+                    }
+                } else { toast(e.message, true); }
+            }
+            this.loadNetwork();
         },
 
         async saveNetwork() {
@@ -590,6 +622,8 @@
     /* ---------------- wiring ---------------- */
     document.querySelectorAll('.hub-tab').forEach((b) => b.addEventListener('click', () => Hub.showTab(b.dataset.tab)));
     window.addEventListener('hashchange', () => Hub.showTab(location.hash.slice(1)));
+
+    document.querySelectorAll('input[name="n-expose"]').forEach((r) => r.addEventListener('change', () => Hub.saveExposure(r.value === '1')));
 
     let searchT;
     $('u-search').addEventListener('input', () => { clearTimeout(searchT); searchT = setTimeout(() => Hub.loadUsers(), 250); });

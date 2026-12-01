@@ -214,7 +214,11 @@ def build_upstream_request(
 
     api_key = open_endpoint_key(model_row.get("upstream_api_key_enc"))
     if not api_key and mode == "nvidia_nim":
-        api_key = resolve_nvidia_api_key(user_id=user_id)
+        # The shared NVIDIA key may only go to NVIDIA: any user can register a URL here.
+        from .nim_endpoints import is_nvidia_url
+
+        if is_nvidia_url(url):
+            api_key = resolve_nvidia_api_key(user_id=user_id)
 
     headers: Dict[str, str] = {
         "Content-Type": "application/json",

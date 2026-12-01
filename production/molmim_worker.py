@@ -28,10 +28,9 @@ except ImportError:
 
 # Configuration
 try:
-    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
-except Exception:  # pragma: no cover - minimal worker environments
-    def _nim_url(_ids, env_var, default):
-        return os.getenv(env_var, default)
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+except ImportError:  # pragma: no cover - run as a package
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
 NVIDIA_MOLMIM_URL = _nim_url(('molmim',), "MOLMIM_API_URL", "https://health.api.nvidia.com/v1/biology/nvidia/molmim/generate")
 NVIDIA_STATUS_URL = os.getenv(
     "MOLMIM_STATUS_URL",
@@ -174,11 +173,11 @@ def call_molmim_api(params: dict) -> Dict[str, Any]:
         iterations: 1-100 (default 10)
         particles: 1-200 (default 30)
     """
-    if not NVIDIA_API_KEY:
+    if _key_missing(NVIDIA_MOLMIM_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(NVIDIA_MOLMIM_URL, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "Accept": "application/json"
     }

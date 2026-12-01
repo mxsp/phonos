@@ -162,6 +162,20 @@
                     </div>
                 </div>
                 <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.network.reach">Who can reach this server</h2></div>
+                    <div class="card-body">
+                        <div class="hub-segment" role="radiogroup" aria-label="Network exposure">
+                            <label><input type="radio" name="n-expose" value="0"><span><strong data-i18n="hub.network.localOnly">Local only</strong><small data-i18n="hub.network.localOnlyHelp">Only this machine can open Phonos (listens on 127.0.0.1).</small></span></label>
+                            <label><input type="radio" name="n-expose" value="1"><span><strong data-i18n="hub.network.exposeLan">Expose to LAN</strong><small data-i18n="hub.network.exposeLanHelp">Other computers in your network can open Phonos (listens on 0.0.0.0).</small></span></label>
+                        </div>
+                        <p class="hub-muted" id="n-expose-state"></p>
+                        <div class="hub-restart-note" id="n-expose-restart" hidden>
+                            <span data-i18n="hub.network.restartToApply">Saved. Restart the server to apply it.</span>
+                            <button class="btn btn-primary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.restartNow">Restart now</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="card">
                     <div class="card-header"><h2 class="card-title" data-i18n="hub.network.addresses">Server addresses</h2></div>
                     <div class="card-body" id="net-addresses"></div>
                 </div>

@@ -55,6 +55,7 @@ class _DynamicNvidiaKey:
         return self._val().strip(*args, **kwargs)
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover
@@ -273,11 +274,11 @@ def predict():
 def _sync_predict(db, user_id, input_pdb, contigs, hotspot_res,
                   diffusion_steps, noise_scale, partial_T, project_id):
     """Synchronous prediction for small jobs."""
-    if not NVIDIA_API_KEY:
+    if _key_missing(RFDIFFUSION_ENDPOINT, NVIDIA_API_KEY):
         return jsonify({'error': 'Model provider API key not configured'}), 503
 
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(RFDIFFUSION_ENDPOINT, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "NVCF-POLL-SECONDS": "30",
     }

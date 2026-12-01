@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import platform
 import re
@@ -28,6 +29,8 @@ from pathlib import Path
 from typing import Literal
 
 from ..version import APP_VERSION, DEFAULT_UPDATE_REPO
+
+logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 5 * 60
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-.](.+))?$")
@@ -256,16 +259,26 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
 
 
 def schedule_restart(delay_seconds: float = 1.2) -> bool:
+    """Restart shortly after the HTTP response is sent. False when we cannot restart ourselves."""
+    from . import restart
+
     kind = detect_install_kind()
     if kind == "docker":
+        return False
+    under_gunicorn = "gunicorn" in sys.modules
+    if not restart.can_restart() and not under_gunicorn:
         return False
 
     def _restart() -> None:
         time.sleep(delay_seconds)
         try:
-            os.kill(os.getpid(), signal.SIGTERM)
-        except Exception:
-            os._exit(0)
+            if restart.can_restart():
+                restart.restart_now()
+            else:
+                # gunicorn replaces a worker that exits
+                os.kill(os.getpid(), signal.SIGTERM)
+        except Exception:  # noqa: BLE001
+            logger.exception("Restart failed")
 
     threading.Thread(target=_restart, daemon=True, name="phonos-restart").start()
     return True

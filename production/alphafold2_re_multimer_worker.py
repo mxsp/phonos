@@ -31,10 +31,9 @@ except ImportError:
 # AlphaFold2-Multimer is available via NVIDIA Health API
 # API key must be generated from https://build.nvidia.com/deepmind/alphafold2-multimer
 try:
-    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
-except Exception:  # pragma: no cover - minimal worker environments
-    def _nim_url(_ids, env_var, default):
-        return os.getenv(env_var, default)
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+except ImportError:  # pragma: no cover - run as a package
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
 NVIDIA_ALPHAFOLD2_MULTIMER_URL = _nim_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
 NVIDIA_STATUS_URL = os.getenv(
     "ALPHAFOLD2_RE_STATUS_URL",
@@ -345,11 +344,11 @@ def call_alphafold2_multimer_api(
     Returns:
         Dictionary with predicted structure and metadata
     """
-    if not NVIDIA_API_KEY:
+    if _key_missing(NVIDIA_ALPHAFOLD2_MULTIMER_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(NVIDIA_ALPHAFOLD2_MULTIMER_URL, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "Accept": "application/json",
         # Short poll: get 202 + task ID quickly, then poll handles the long wait.

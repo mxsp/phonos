@@ -658,7 +658,14 @@ def api_accounts_lab_settings():
         tid = get_default_lab_team_id(db)
         if tid:
             db.execute("UPDATE teams SET name = %s WHERE id = %s", (name, tid))
-    from ..helpers.runtime_settings import save_network_settings
+    from ..helpers.runtime_settings import is_loopback, save_network_settings
+    if "expose_lan" in data and not data["expose_lan"]:
+        if not is_loopback(request.remote_addr or "") and not data.get("confirm_lockout"):
+            return jsonify({
+                "status": "error",
+                "code": "confirm_lockout",
+                "message": "You are connected over the network. After the restart only the server machine itself can open Phonos.",
+            }), 409
     effective = save_network_settings(db, data)
     record_account_audit(
         db,
@@ -724,5 +731,5 @@ def api_updates_restart():
     return jsonify({
         "ok": ok,
         "restarting": ok,
-        "detail": "Phonos is restarting…" if ok else "Container restarts are managed via Docker on the host.",
+        "detail": "Phonos is restarting…" if ok else "Restart the service or container on the server (this instance cannot restart itself).",
     })

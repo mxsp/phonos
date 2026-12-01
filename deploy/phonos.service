@@ -20,7 +20,8 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PHONOS_NO_BROWSER=1
 # Uncomment to serve HTTPS with an auto-generated self-signed certificate:
 # Environment=PHONOS_HTTPS=1
-ExecStart=/opt/phonos/.venv/bin/phonos production --host 0.0.0.0 --port 5041 --no-browser
+# No --host here, so Server Settings -> Network & Access decides: local only or exposed to LAN.
+ExecStart=/opt/phonos/.venv/bin/phonos production --port 5041 --no-browser
 Restart=on-failure
 RestartSec=5
 

@@ -29,10 +29,9 @@ except ImportError:
 
 # Configuration
 try:
-    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
-except Exception:  # pragma: no cover - minimal worker environments
-    def _nim_url(_ids, env_var, default):
-        return os.getenv(env_var, default)
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+except ImportError:  # pragma: no cover - run as a package
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
 NVIDIA_DIFFDOCK_URL = _nim_url(('diffdock-re', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
 NVIDIA_STATUS_URL = os.getenv(
     "DIFFDOCK_STATUS_URL",
@@ -322,7 +321,7 @@ def call_diffdock_re_api(
         Dictionary with docking results including docked_ligand, visualization_files,
         and pose_confidence
     """
-    if not NVIDIA_API_KEY:
+    if _key_missing(NVIDIA_DIFFDOCK_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
     # Capture original SMILES before potential SDF conversion (for display on output page)
@@ -338,7 +337,7 @@ def call_diffdock_re_api(
             raise ValueError(f"Failed to process SMILES ligand: {conv_err}")
 
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(NVIDIA_DIFFDOCK_URL, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "Accept": "application/json"
     }
@@ -424,7 +423,7 @@ def poll_nvcf_status(task_id: str) -> Dict[str, Any]:
         Dictionary with results
     """
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(NVIDIA_DIFFDOCK_URL, NVIDIA_API_KEY),
         "Accept": "application/json"
     }
 

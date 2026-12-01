@@ -1,0 +1,285 @@
+"""Catalog of open-source, downloadable models that can replace Phonos' built-in cloud models.
+
+Each deployable entry ships a Phonos-built container (``deploy/models/<id>/``) whose
+small HTTP server speaks the same request/response format as the NVIDIA cloud endpoint
+that Phonos already calls. Deploying one and pointing the built-in model at it needs no
+other code change (see ``nim_endpoints.nim_url``).
+
+Licenses were checked against the upstream projects (Dec 2026); always re-check the
+upstream model card before commercial use.
+"""
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import subprocess
+from typing import Any, Dict, List, Optional
+
+CONTAINER_PORT = 8000
+HEALTH_PATH = "/v1/health/ready"  # same path NVIDIA NIM containers expose
+
+# deployable: Phonos can build + run it.  gpu: "required" | "recommended" | "optional"
+CATALOG: List[Dict[str, Any]] = [
+    {
+        "id": "esmfold",
+        "name": "ESMFold",
+        "task": "Protein structure from a single sequence",
+        "builtin_ids": ["esmfold-re", "type-0"],
+        "api_path": "/biology/meta/esmfold",
+        "default_port": 8101,
+        "license": "MIT",
+        "weights": "huggingface.co/facebook/esmfold_v1 (~2.7 GB)",
+        "code": "github.com/facebookresearch/esm",
+        "gpu": "recommended", "min_vram_gb": 8, "min_ram_gb": 16,
+        "cpu_note": "Runs on CPU for short sequences (minutes per structure).",
+        "disk_gb": 12,
+        "deployable": True,
+    },
+    {
+        "id": "proteinmpnn",
+        "name": "ProteinMPNN",
+        "task": "Sequence design for a given backbone",
+        "builtin_ids": ["proteinmpnn-re", "type-4"],
+        "api_path": "/biology/ipd/proteinmpnn/predict",
+        "default_port": 8102,
+        "license": "MIT",
+        "weights": "Included in github.com/dauparas/ProteinMPNN (~50 MB)",
+        "code": "github.com/dauparas/ProteinMPNN",
+        "gpu": "optional", "min_vram_gb": 0, "min_ram_gb": 4,
+        "cpu_note": "Fast on CPU.",
+        "disk_gb": 4,
+        "deployable": True,
+    },
+    {
+        "id": "boltz2",
+        "name": "Boltz-2",
+        "task": "Protein–ligand complex structure + binding affinity",
+        "builtin_ids": ["boltz2-enhanced", "type-9"],
+        "api_path": "/biology/mit/boltz2/predict",
+        "default_port": 8103,
+        "license": "MIT (code and weights)",
+        "weights": "Downloaded by `boltz` on first run (~6 GB)",
+        "code": "github.com/jwohlwend/boltz",
+        "gpu": "recommended", "min_vram_gb": 16, "min_ram_gb": 32,
+        "cpu_note": "CPU mode works but is very slow (tens of minutes per complex).",
+        "disk_gb": 25,
+        "deployable": True,
+    },
+    {
+        "id": "diffdock",
+        "name": "DiffDock-L",
+        "task": "Molecular docking (ligand poses)",
+        "builtin_ids": ["diffdock-re", "type-3"],
+        "api_path": "/biology/mit/diffdock",
+        "default_port": 8104,
+        "license": "MIT",
+        "weights": "Downloaded from the DiffDock GitHub release on first run (~1 GB)",
+        "code": "github.com/gcorso/DiffDock",
+        "gpu": "recommended", "min_vram_gb": 12, "min_ram_gb": 16,
+        "cpu_note": "CPU possible but slow.",
+        "disk_gb": 20,
+        "deployable": True,
+    },
+    {
+        "id": "evo2",
+        "name": "Evo 2 (7B)",
+        "task": "DNA/RNA sequence generation",
+        "builtin_ids": ["evo2", "type-8"],
+        "api_path": "/biology/arc/evo2-40b/generate",
+        "default_port": 8105,
+        "license": "Apache-2.0 (check Arc Institute model card)",
+        "weights": "huggingface.co/arcinstitute/evo2_7b (~15 GB); 1B base also available",
+        "code": "github.com/ArcInstitute/evo2",
+        "gpu": "required", "min_vram_gb": 24, "min_ram_gb": 32,
+        "cpu_note": "Not supported on CPU.",
+        "disk_gb": 45,
+        "deployable": True,
+    },
+    {
+        "id": "rfdiffusion",
+        "name": "RFdiffusion",
+        "task": "De novo protein backbone design",
+        "builtin_ids": ["type-12"],
+        "api_path": "/biology/ipd/rfdiffusion/generate",
+        "default_port": 8106,
+        "license": "BSD-3-Clause (code), weights freely downloadable",
+        "weights": "files.ipd.uw.edu RFdiffusion checkpoints (~3 GB)",
+        "code": "github.com/RosettaCommons/RFdiffusion",
+        "gpu": "required", "min_vram_gb": 12, "min_ram_gb": 16,
+        "cpu_note": "Not practical on CPU.",
+        "disk_gb": 30,
+        "deployable": False,
+        "status_note": "Catalog only for now — container recipe planned.",
+    },
+    {
+        "id": "openfold3",
+        "name": "OpenFold3",
+        "task": "Biomolecular complex structure (AlphaFold3-like)",
+        "builtin_ids": ["openfold3"],
+        "api_path": "/biology/openfold/openfold3/predict",
+        "default_port": 8107,
+        "license": "Apache-2.0 (weights gated on Hugging Face, needs HF token)",
+        "weights": "huggingface.co/OpenFold/OpenFold3 (gated)",
+        "code": "github.com/aqlaboratory/openfold-3",
+        "gpu": "required", "min_vram_gb": 40, "min_ram_gb": 64,
+        "cpu_note": "Not supported on CPU.",
+        "disk_gb": 60,
+        "deployable": False,
+        "status_note": "Catalog only for now — needs a Hugging Face token for the gated weights.",
+    },
+    {
+        "id": "alphafold2",
+        "name": "AlphaFold2 (ColabFold)",
+        "task": "Protein structure with MSAs",
+        "builtin_ids": ["alphafold2-re", "type-2", "alphafold2-re-multimer"],
+        "api_path": "/biology/deepmind/alphafold2",
+        "default_port": 8108,
+        "license": "Apache-2.0 code, CC-BY-4.0 weights (ColabFold: MIT)",
+        "weights": "AlphaFold2 params (~5 GB); full MSA databases ~2.6 TB or ColabFold MSA server",
+        "code": "github.com/sokrypton/ColabFold",
+        "gpu": "required", "min_vram_gb": 16, "min_ram_gb": 32,
+        "cpu_note": "Not practical on CPU.",
+        "disk_gb": 80,
+        "deployable": False,
+        "status_note": "Catalog only for now — local MSA databases are very large.",
+    },
+    {
+        "id": "genmol",
+        "name": "GenMol",
+        "task": "Fragment-based molecule generation",
+        "builtin_ids": ["genmol"],
+        "api_path": "/biology/nvidia/genmol/generate",
+        "default_port": 8109,
+        "license": "Apache-2.0 code, NVIDIA Open Model License weights",
+        "weights": "NGC catalog (nvidia/clara/genmol)",
+        "code": "github.com/NVIDIA-Digital-Bio/genmol",
+        "gpu": "recommended", "min_vram_gb": 8, "min_ram_gb": 16,
+        "cpu_note": "Small model (89M); CPU possible.",
+        "disk_gb": 8,
+        "deployable": False,
+        "status_note": "Catalog only for now — weights are under NVIDIA's own license.",
+    },
+    {
+        "id": "molmim",
+        "name": "MolMIM",
+        "task": "Controlled molecule generation",
+        "builtin_ids": ["molmim"],
+        "api_path": "/biology/nvidia/molmim/generate",
+        "default_port": 8110,
+        "license": "Proprietary (NVIDIA NIM only)",
+        "weights": "Not publicly downloadable",
+        "code": "—",
+        "gpu": "required", "min_vram_gb": 8, "min_ram_gb": 16,
+        "cpu_note": "",
+        "disk_gb": 0,
+        "deployable": False,
+        "open": False,
+        "status_note": "Not open source — only available through NVIDIA's cloud API.",
+    },
+]
+
+CATALOG_BY_ID = {m["id"]: m for m in CATALOG}
+
+
+def _run(cmd: List[str], timeout: float = 6.0) -> Optional[str]:
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return out.stdout if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def detect_gpus() -> List[Dict[str, Any]]:
+    """NVIDIA GPUs visible on this machine (empty list when none / no driver)."""
+    exe = shutil.which("nvidia-smi") or ("/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-smi") else None)
+    if not exe:
+        return []
+    raw = _run([exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
+    gpus = []
+    for line in (raw or "").splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 2:
+            try:
+                gpus.append({"name": parts[0], "vram_gb": round(int(float(parts[1])) / 1024, 1)})
+            except ValueError:
+                continue
+    return gpus
+
+
+def docker_info(docker_host: str = "") -> Dict[str, Any]:
+    """Docker availability (and NVIDIA runtime) on the local daemon or ``docker_host`` (ssh://… / tcp://…)."""
+    exe = shutil.which("docker")
+    if not exe:
+        return {"available": False, "detail": "Docker CLI not installed on the Phonos server."}
+    cmd = [exe] + (["-H", docker_host] if docker_host else []) + ["info", "--format", "{{json .}}"]
+    raw = _run(cmd, timeout=15)
+    if raw is None:
+        return {"available": False, "detail": "Docker daemon not reachable" + (f" at {docker_host}" if docker_host else "") + "."}
+    import json
+
+    try:
+        info = json.loads(raw)
+    except ValueError:
+        info = {}
+    runtimes = info.get("Runtimes") or {}
+    return {
+        "available": True,
+        "server_version": info.get("ServerVersion"),
+        "cpus": info.get("NCPU"),
+        "ram_gb": round((info.get("MemTotal") or 0) / 1024 ** 3, 1),
+        "gpu_runtime": "nvidia" in runtimes or "nvidia" in str(info.get("DefaultRuntime", "")),
+        "os": info.get("OperatingSystem"),
+        "detail": "OK",
+    }
+
+
+def detect_local_hardware() -> Dict[str, Any]:
+    ram_gb = None
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    ram_gb = round(int(line.split()[1]) / 1024 / 1024, 1)
+                    break
+    except OSError:
+        pass
+    gpus = detect_gpus()
+    return {
+        "cpus": os.cpu_count(),
+        "ram_gb": ram_gb,
+        "gpus": gpus,
+        "max_vram_gb": max((g["vram_gb"] for g in gpus), default=0),
+        "os": f"{platform.system()} {platform.release()}",
+        "docker": docker_info(),
+    }
+
+
+def fit_for(model: Dict[str, Any], hw: Dict[str, Any]) -> Dict[str, str]:
+    """Rough suitability of ``model`` for hardware ``hw`` -> {level: good|slow|no, reason}."""
+    vram = hw.get("max_vram_gb") or 0
+    ram = hw.get("ram_gb") or 0
+    if model.get("min_ram_gb") and ram and ram < model["min_ram_gb"] * 0.75:
+        return {"level": "no", "reason": f"Needs about {model['min_ram_gb']} GB RAM (has {ram} GB)."}
+    if vram >= (model.get("min_vram_gb") or 0) and vram > 0:
+        return {"level": "good", "reason": f"GPU with {vram} GB VRAM."}
+    if model["gpu"] == "required":
+        return {"level": "no", "reason": f"Needs an NVIDIA GPU with {model['min_vram_gb']}+ GB VRAM."}
+    if model["gpu"] == "recommended":
+        return {"level": "slow", "reason": model.get("cpu_note") or "Runs on CPU, slowly."}
+    return {"level": "good", "reason": model.get("cpu_note") or "Runs well on CPU."}
+
+
+def public_catalog() -> List[Dict[str, Any]]:
+    out = []
+    for m in CATALOG:
+        d = dict(m)
+        d.setdefault("open", True)
+        d["recipe_present"] = os.path.isfile(recipe_dir(m["id"]) + "/Dockerfile")
+        out.append(d)
+    return out
+
+
+def recipe_dir(model_id: str) -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.normpath(os.path.join(here, "..", "..", "deploy", "models", model_id))

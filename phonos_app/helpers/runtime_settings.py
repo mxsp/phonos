@@ -78,6 +78,26 @@ def current_network_settings() -> Dict[str, Any]:
     }
 
 
+def bind_info(db=None) -> Dict[str, Any]:
+    """How this process is bound, what is saved, and whether a restart would change it."""
+    from .lab_accounts import get_lab_setting
+
+    host = os.environ.get("PHONOS_BIND_HOST_EFFECTIVE", "")
+    source = os.environ.get("PHONOS_BIND_SOURCE", "")
+    exposed = host not in ("127.0.0.1", "::1", "localhost") if host else True
+    saved_raw = get_lab_setting(db, "expose_lan", "") if db is not None else ""
+    saved = exposed if saved_raw == "" else saved_raw == "1"
+    locked = source in ("command line", "environment") or not host
+    return {
+        "host": host or None,
+        "source": source or "external server",
+        "exposed": exposed,
+        "saved_expose_lan": saved,
+        "locked": locked,
+        "restart_required": (not locked) and saved != exposed,
+    }
+
+
 def apply_network_setting(key: str, value: Any) -> Any:
     """Apply one setting to the running process (Config + environment). Returns the normalized value."""
     env_var, kind = NETWORK_SETTINGS[key]
@@ -98,6 +118,9 @@ def save_network_settings(db, data: Dict[str, Any]) -> Dict[str, Any]:
     """Persist and apply any recognised network keys present in ``data``."""
     from .lab_accounts import set_lab_setting
 
+    if "expose_lan" in data:
+        # Changes the listening address, so it takes effect on the next restart.
+        set_lab_setting(db, "expose_lan", "1" if _as_bool(data["expose_lan"]) else "0")
     for key, (_env, kind) in NETWORK_SETTINGS.items():
         if key not in data:
             continue
@@ -123,9 +146,12 @@ def load_network_settings(db) -> Dict[str, Any]:
         except Exception:  # noqa: BLE001
             continue
         stored[str(k)] = v
-    for key in NETWORK_SETTINGS:
+    for key, (env_var, _kind) in NETWORK_SETTINGS.items():
         if key in stored and stored[key] is not None:
             apply_network_setting(key, stored[key])
+        elif env_var in os.environ:
+            # Config may have been built before the launcher set its defaults: apply them now.
+            apply_network_setting(key, os.environ[env_var])
     return current_network_settings()
 
 
@@ -162,6 +188,7 @@ def is_loopback(remote: str) -> bool:
 __all__ = [
     "NETWORK_SETTINGS",
     "apply_network_setting",
+    "bind_info",
     "current_network_settings",
     "is_loopback",
     "load_network_settings",

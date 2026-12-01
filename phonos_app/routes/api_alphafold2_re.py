@@ -14,6 +14,7 @@ from ..helpers.security import csrf_protect
 
 
 # AlphaFold2-RE API configuration (monomer)
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -437,12 +438,12 @@ def alphafold2_re_predict():
         msa_params = _validate_msa_params(data)
 
         # Build API payload
-        if not NVIDIA_API_KEY:
+        if _key_missing(NVIDIA_ALPHAFOLD2_RE_URL, NVIDIA_API_KEY):
             logger.error("AlphaFold2-RE request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_ALPHAFOLD2_RE_URL, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
             "NVCF-POLL-SECONDS": str(NVCF_POLL_SECONDS),
@@ -567,12 +568,12 @@ def alphafold2_re_status(task_id):
             return jsonify({'error': True, 'message': 'Access denied'}), 403
 
         # Poll NVIDIA status once
-        if not NVIDIA_API_KEY:
+        if _key_missing(NVIDIA_ALPHAFOLD2_RE_URL, NVIDIA_API_KEY):
             logger.error("AlphaFold2-RE status request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_ALPHAFOLD2_RE_URL, NVIDIA_API_KEY),
             "Accept": "application/json"
         }
         try:
@@ -741,12 +742,12 @@ def alphafold2_re_multimer_predict():
                 max_msa_sequences = None
 
         # Build API payload
-        if not NVIDIA_API_KEY:
+        if _key_missing(NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL, NVIDIA_API_KEY):
             logger.error("AlphaFold2-RE-Multimer request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
             "NVCF-POLL-SECONDS": str(NVCF_POLL_SECONDS),
@@ -876,12 +877,12 @@ def alphafold2_re_multimer_status(task_id):
             return jsonify({'error': True, 'message': 'Access denied'}), 403
 
         # Poll NVIDIA status once
-        if not NVIDIA_API_KEY:
+        if _key_missing(NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL, NVIDIA_API_KEY):
             logger.error("AlphaFold2-RE-Multimer status request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL, NVIDIA_API_KEY),
             "Accept": "application/json"
         }
         try:

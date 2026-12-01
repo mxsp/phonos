@@ -24,7 +24,10 @@ def get_nvidia_key() -> str:
         return _CACHE["val"]
     val = ""
     try:
-        from phonos_app.helpers.model_providers import read_instance_key_standalone
+        try:
+            from vault_crypto import read_instance_key_standalone
+        except ImportError:
+            from production.vault_crypto import read_instance_key_standalone
 
         val = read_instance_key_standalone("nvidia-nim")
     except Exception:  # noqa: BLE001 - workers must never crash on key lookup

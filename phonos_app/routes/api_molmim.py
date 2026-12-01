@@ -15,6 +15,7 @@ from ..helpers.security import csrf_protect
 
 
 # MolMIM API configuration
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -176,7 +177,7 @@ def molmim_generate():
 
         # Prepare API request
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_MOLMIM_URL, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
             "NVCF-POLL-SECONDS": "30",
@@ -299,7 +300,7 @@ def molmim_status(task_id):
             return jsonify({'error': True, 'message': 'Access denied'}), 403
 
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_MOLMIM_URL, NVIDIA_API_KEY),
             "Accept": "application/json"
         }
         status_url = NVIDIA_STATUS_URL.format(task_id=task_id)

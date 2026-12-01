@@ -31,10 +31,9 @@ except ImportError:
     send_job_result = None
 
 try:
-    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
-except Exception:  # pragma: no cover - minimal worker environments
-    def _nim_url(_ids, env_var, default):
-        return os.getenv(env_var, default)
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+except ImportError:  # pragma: no cover - run as a package
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
 NVIDIA_MSA_SEARCH_URL = _nim_url(('msa-search',), "MSA_SEARCH_API_URL", "https://health.api.nvidia.com/v1/biology/colabfold/msa-search/predict")
 try:
     from nvidia_key import NVIDIA_API_KEY  # live: env -> encrypted vault
@@ -102,7 +101,7 @@ def call_msa_search_api(
     search_type: str = "colabfold"
 ) -> Dict[str, Any]:
     """Call NVIDIA MSA Search NIM API for multiple sequence alignment."""
-    if not NVIDIA_API_KEY:
+    if _key_missing(NVIDIA_MSA_SEARCH_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
     if databases is None:
@@ -119,7 +118,7 @@ def call_msa_search_api(
     api_databases = [db_mapping.get(db, db) for db in databases]
 
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(NVIDIA_MSA_SEARCH_URL, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "Accept": "application/json"
     }

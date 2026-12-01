@@ -30,10 +30,9 @@ except ImportError:
 
 # Configuration
 try:
-    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
-except Exception:  # pragma: no cover - minimal worker environments
-    def _nim_url(_ids, env_var, default):
-        return os.getenv(env_var, default)
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+except ImportError:  # pragma: no cover - run as a package
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
 NVIDIA_BOLTZ2_URL = _nim_url(('boltz2-enhanced', 'type-9'), "BOLTZ2_API_URL", "https://health.api.nvidia.com/v1/biology/mit/boltz2/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "BOLTZ2_STATUS_URL",
@@ -289,11 +288,11 @@ def call_boltz2_api_enhanced(
     Returns:
         Dictionary with predicted structures and enhanced metrics
     """
-    if not NVIDIA_API_KEY:
+    if _key_missing(NVIDIA_BOLTZ2_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(NVIDIA_BOLTZ2_URL, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "Accept": "application/json"
     }
@@ -416,7 +415,7 @@ def poll_nvcf_status_enhanced(task_id: str) -> Dict[str, Any]:
         Dictionary with results
     """
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(NVIDIA_BOLTZ2_URL, NVIDIA_API_KEY),
         "Accept": "application/json"
     }
 

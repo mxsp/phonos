@@ -96,10 +96,11 @@ def _redis() -> Dict[str, Any]:
         from ..app import get_redis_connection
 
         conn = get_redis_connection()
-        if conn is None:
-            return {"status": "unknown", "detail": "Not configured (in-memory fallback)"}
+        if conn is None or type(conn).__name__ == "_InMemoryRedis":
+            return {"status": "unknown", "label": "In-memory",
+                    "detail": "No Redis server — single-process fallback. Queued dashboard jobs need Redis, MRS and workers."}
         conn.ping()
-        return {"status": "ok", "detail": "Connected"}
+        return {"status": "ok", "label": "OK", "detail": "Connected"}
     except Exception as exc:  # noqa: BLE001
         return {"status": "warn", "detail": f"Unavailable: {str(exc)[:120]} (in-memory fallback)"}
 
@@ -163,17 +164,19 @@ def _is_wsl() -> bool:
 
 def network_info() -> Dict[str, Any]:
     from ..helpers.lab_accounts import local_lan_ips
-    from ..helpers.runtime_settings import current_network_settings
+    from ..helpers.runtime_settings import bind_info, current_network_settings
     from ..helpers.tls import cert_info, https_enabled
 
     host_port = request.host.rsplit(":", 1)
     port = host_port[1] if len(host_port) == 2 and host_port[1].isdigit() else ("443" if request.is_secure else "80")
     scheme = "https" if (request.is_secure or https_enabled()) else "http"
+    bind = bind_info(get_db())
     return {
+        "bind": bind,
         "hostname": socket.gethostname(),
         "scheme": scheme,
         "port": port,
-        "lan_urls": [f"{scheme}://{ip}:{port}" for ip in local_lan_ips()],
+        "lan_urls": [f"{scheme}://{ip}:{port}" for ip in local_lan_ips()] if bind["exposed"] else [],
         "https": https_enabled(),
         "cert": cert_info() if https_enabled() else {},
         "wsl": _is_wsl(),

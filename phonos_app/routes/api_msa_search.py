@@ -13,6 +13,7 @@ from ..helpers.security import csrf_protect
 
 
 # MSA-Search API configuration
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -250,7 +251,7 @@ def msa_search_predict():
 
         # --- Build API payload ---
         headers = {
-            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+            **_auth_headers(NVIDIA_MSA_SEARCH_URL, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json"
         }

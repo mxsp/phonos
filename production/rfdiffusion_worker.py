@@ -60,10 +60,9 @@ HEARTBEAT_INTERVAL = 30
 
 # NVIDIA API configuration
 try:
-    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
-except Exception:  # pragma: no cover
-    def _nim_url(_ids, env_var, default):
-        return os.getenv(env_var, default)
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+except ImportError:  # pragma: no cover - run as a package
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
 NVIDIA_API_BASE = _nim_url((), "RFDIFFUSION_API_BASE", "https://health.api.nvidia.com/v1/biology")
 RFDIFFUSION_ENDPOINT = _nim_url(("type-12",), "RFDIFFUSION_API_URL", f"{NVIDIA_API_BASE}/ipd/rfdiffusion/generate")
 NVIDIA_STATUS_ENDPOINT = os.environ.get("RFDIFFUSION_STATUS_URL", "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status")
@@ -263,11 +262,11 @@ def call_rfdiffusion_api(
     Returns:
         API response dict with output structures
     """
-    if not NVIDIA_API_KEY:
+    if _key_missing(RFDIFFUSION_ENDPOINT, NVIDIA_API_KEY):
         raise ValueError("NVIDIA_API_KEY not configured")
 
     headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        **_auth_headers(RFDIFFUSION_ENDPOINT, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "Accept": "application/json"
     }
@@ -638,7 +637,7 @@ def worker_loop(worker_id: str, private_key: Optional[str], organization_id: Opt
     logger.info(f"Crypto available: {HAS_CRYPTO}")
     logger.info(f"Private key available: {bool(private_key)}")
 
-    if not NVIDIA_API_KEY:
+    if _key_missing(RFDIFFUSION_ENDPOINT, NVIDIA_API_KEY):
         logger.error("NVIDIA_API_KEY not set - worker cannot process jobs")
         return
 

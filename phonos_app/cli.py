@@ -228,7 +228,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
     # playground
     pg = sub.add_parser("playground", help="Start isolated Playground sandbox (port 5040, pre-seeded demo)")
-    pg.add_argument("--host", default=launcher.DEFAULT_HOST)
+    pg.add_argument("--host", default=None, help="Bind address (overrides the Server Settings LAN switch)")
+    pg_bind = pg.add_mutually_exclusive_group()
+    pg_bind.add_argument("--local", dest="host", action="store_const", const=launcher.LOOPBACK_HOST, help="This machine only")
+    pg_bind.add_argument("--lan", dest="host", action="store_const", const=launcher.DEFAULT_HOST, help="Expose to the local network")
     pg.add_argument("--port", type=int, default=launcher.PLAYGROUND_PORT)
     pg.add_argument("--data-dir", default="")
     pg.add_argument("--reset", action="store_true", help="Reset Playground database & demo files")
@@ -237,7 +240,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
     # production
     pr = sub.add_parser("production", help="Start clean Production lab instance (port 5041)")
-    pr.add_argument("--host", default=launcher.DEFAULT_HOST)
+    pr.add_argument("--host", default=None, help="Bind address (overrides the Server Settings LAN switch)")
+    pr_bind = pr.add_mutually_exclusive_group()
+    pr_bind.add_argument("--local", dest="host", action="store_const", const=launcher.LOOPBACK_HOST, help="This machine only")
+    pr_bind.add_argument("--lan", dest="host", action="store_const", const=launcher.DEFAULT_HOST, help="Expose to the local network")
     pr.add_argument("--port", type=int, default=launcher.PRODUCTION_PORT)
     pr.add_argument("--data-dir", default="")
     pr.add_argument("--no-browser", action="store_true")
@@ -248,7 +254,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
     # serve (alias for production with custom port)
     sv = sub.add_parser("serve", help="Serve Phonos Production instance")
-    sv.add_argument("--host", default=launcher.DEFAULT_HOST)
+    sv.add_argument("--host", default=None, help="Bind address (overrides the Server Settings LAN switch)")
+    sv_bind = sv.add_mutually_exclusive_group()
+    sv_bind.add_argument("--local", dest="host", action="store_const", const=launcher.LOOPBACK_HOST, help="This machine only")
+    sv_bind.add_argument("--lan", dest="host", action="store_const", const=launcher.DEFAULT_HOST, help="Expose to the local network")
     sv.add_argument("--port", type=int, default=launcher.PRODUCTION_PORT)
     sv.add_argument("--data-dir", default="")
     sv.add_argument("--no-browser", action="store_true")
@@ -256,7 +265,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
     # both
     bt = sub.add_parser("both", help="Run Playground (:5040) and Production (:5041) side by side")
-    bt.add_argument("--host", default=launcher.DEFAULT_HOST)
+    bt.add_argument("--host", default=None, help="Bind address (overrides the Server Settings LAN switch)")
+    bt_bind = bt.add_mutually_exclusive_group()
+    bt_bind.add_argument("--local", dest="host", action="store_const", const=launcher.LOOPBACK_HOST, help="This machine only")
+    bt_bind.add_argument("--lan", dest="host", action="store_const", const=launcher.DEFAULT_HOST, help="Expose to the local network")
     bt.add_argument("--playground-port", type=int, default=launcher.PLAYGROUND_PORT)
     bt.add_argument("--production-port", type=int, default=launcher.PRODUCTION_PORT)
     bt.add_argument("--data-dir", default="")

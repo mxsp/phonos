@@ -116,8 +116,9 @@ def _probe_nim_endpoint(endpoint_key: str) -> bool:
     if not url:
         return False
     api_key = os.environ.get("NVIDIA_API_KEY", "")
+    from .nim_endpoints import auth_headers as _auth_headers
     headers = {
-        "Authorization": f"Bearer {api_key}",
+        **_auth_headers(url, api_key),
         "Content-Type": "application/json",
         "Accept": "application/json",
     }

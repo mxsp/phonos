@@ -14,10 +14,12 @@ from ..helpers.security import csrf_protect
 
 
 # OpenFold3 API configuration
-NVIDIA_OPENFOLD3_URL = os.getenv(
-    "OPENFOLD3_API_URL",
-    "https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict"
-)
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover - minimal worker environments
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+NVIDIA_OPENFOLD3_URL = _nim_url(('openfold3',), "OPENFOLD3_API_URL", "https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "OPENFOLD3_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"

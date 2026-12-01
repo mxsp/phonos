@@ -2,7 +2,6 @@
 <html lang="{{ user_language|default('en') }}" data-theme="dark">
 <head>
     <script>(function(){document.documentElement.setAttribute("data-theme","dark");})();</script>
-    {% include '_google_analytics.html' %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="index.pageTitle">Phonos: AI-Powered Molecular Discovery &amp; 3D Bio-AI Workbench</title>
@@ -307,6 +306,8 @@
         @media (max-width: 560px) {
             .spec-grid { grid-template-columns: 1fr; }
         }
+        .landing-hint { margin-top: 18px; font-size: 13px; color: #a1a1aa; }
+        .hero-copy .cta-row .btn { min-width: 180px; justify-content: center; }
     </style>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
 </head>
@@ -319,48 +320,27 @@
                     <span class="brand-name" data-i18n="common.phonos">Phonos</span>
                 </a>
                 <div class="top-meta">
-                    <span class="sys-tag">LINUX // WIN // DOCKER</span>
-                    <button class="lang-toggle" id="lang-toggle" onclick="window.i18n && window.i18n.toggleLanguage()" title="Switch language">DE</button>
+                                        <button class="lang-toggle" id="lang-toggle" onclick="window.i18n && window.i18n.toggleLanguage()" title="Switch language">DE</button>
                 </div>
             </div>
 
             <div class="hero-copy">
-                <div class="eyebrow">OPEN-SOURCE MOLECULAR DISCOVERY WORKBENCH</div>
+                <div class="eyebrow">{{ instance_name }}</div>
                 <h1 class="headline">
-                    From Sequence to <span>3D Structure &amp; Lead Design</span>
+                    <span data-i18n="landing.streamTitle">Molecular discovery workbench</span>
                 </h1>
-                <p class="subheadline" data-i18n="landing.subtitle">
-                    Self-hosted computational biology suite unifying Boltz-2, OpenFold3, DiffDock, RFdiffusion, ProteinMPNN, Evo 2, and custom BYOM endpoints with Mol* 3D analysis and local Python notebooks.
+                <p class="subheadline" data-i18n="landing.streamSubtitle">
+                    Predict structures, dock ligands, design proteins and analyse results in 3D — on your lab's own server.
                 </p>
 
                 <div class="cta-row">
-                    <a href="{{ url_for('login') }}" class="btn btn-primary" data-i18n="auth.signInCta">Open Workbench</a>
-                    <a href="/setup" class="btn btn-secondary">First-Run Lab Setup</a>
-                    <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">GitHub Repo</a>
+{% if needs_setup %}
+                    <a href="/setup" class="btn btn-primary" data-i18n="landing.setupCta">Set up this server</a>
+{% else %}
+                    <a href="{{ url_for('login') }}" class="btn btn-primary" data-i18n="landing.signIn">Sign in</a>
+{% endif %}
                 </div>
-
-                <div class="spec-grid">
-                    <div class="spec-cell">
-                        <div class="spec-idx">01 // BYOM</div>
-                        <strong>Custom Model Endpoints</strong>
-                        <span>Connect FastAPI/PyTorch services, self-hosted NIMs, Hugging Face, or Ollama with AES-GCM sealed keys.</span>
-                    </div>
-                    <div class="spec-cell">
-                        <div class="spec-idx">02 // 3D MOL*</div>
-                        <strong>Structural Analytics &amp; Ruler</strong>
-                        <span>pLDDT confidence bands, binding-pocket isolation, atom-to-atom distance ruler, and 4K transparent renders.</span>
-                    </div>
-                    <div class="spec-cell">
-                        <div class="spec-idx">03 // NOTEBOOK</div>
-                        <strong>Zero-Docker Python Kernel</strong>
-                        <span>Stateful local Biopython and RDKit execution with inline 2D/3D molecular views out of the box.</span>
-                    </div>
-                    <div class="spec-cell">
-                        <div class="spec-idx">04 // LOCAL LAB</div>
-                        <strong>Admin Vault &amp; RBAC</strong>
-                        <span>Zero-SMTP lab accounts, 2-layer project permissions, and AES-GCM API keys for NVIDIA, Wolfram &amp; IBM Cloud.</span>
-                    </div>
-                </div>
+                <p class="landing-hint" data-i18n="landing.accountHint">No account yet? Ask your lab administrator to create one for you.</p>
             </div>
 
             <div class="footer-nav">
@@ -370,50 +350,11 @@
 
         <!-- Right Column: Interactive 3D Preview Viewport -->
         <section class="visual-side" aria-label="Interactive 3D Molecular Preview">
-            <div class="hud-bar">
-                <span class="hud-title">3D COMPLEX PREVIEW // DRAG TO ROTATE</span>
-                <div class="hud-controls">
-                    <button type="button" id="btn-hero-spin" class="hud-btn" title="Toggle auto-spin">PAUSE SPIN</button>
-                    <button type="button" id="btn-hero-pocket" class="hud-btn" title="Zoom into ligand binding pocket">POCKET ZOOM</button>
-                    <button type="button" id="btn-hero-reset" class="hud-btn" title="Reset 3D camera">RESET VIEW</button>
-                </div>
-            </div>
 
             <div class="viewport-frame" id="canvas-stage">
-                <div class="viewport-legend">
-                    <span>PLDDT CONFIDENCE SCALE</span>
-                    <div class="legend-items">
-                        <span><i class="plddt-dot" style="background:#0053d6;"></i>&gt;90</span>
-                        <span><i class="plddt-dot" style="background:#65cbf3;"></i>70-90</span>
-                        <span><i class="plddt-dot" style="background:#ffdb13;"></i>50-70</span>
-                        <span><i class="plddt-dot" style="background:#10b981;"></i>LIGAND</span>
-                    </div>
-                </div>
                 <canvas id="mol-hero-canvas"></canvas>
             </div>
 
-            <div class="model-dock">
-                <div class="m-item">
-                    <b>01 Structure</b>
-                    <span>Boltz-2 / OpenFold3</span>
-                    <em>Complex + pLDDT</em>
-                </div>
-                <div class="m-item">
-                    <b>02 Design</b>
-                    <span>RFdiffusion / MPNN</span>
-                    <em>Backbone to Seq</em>
-                </div>
-                <div class="m-item">
-                    <b>03 Docking</b>
-                    <span>DiffDock / GenMol</span>
-                    <em>Poses + ADMET</em>
-                </div>
-                <div class="m-item">
-                    <b>04 BYOM</b>
-                    <span>REST / NIM / Local</span>
-                    <em>Custom Endpoints</em>
-                </div>
-            </div>
         </section>
     </main>
 

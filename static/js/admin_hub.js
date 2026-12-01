@@ -1,0 +1,635 @@
+/* Phonos Server Settings hub — tabs: overview, users, keys, endpoints, network, updates. */
+(function () {
+    'use strict';
+
+    const CSRF = window.HUB_CSRF;
+    const ME = Number(window.HUB_ME || 0);
+    const NIM_CLOUD = 'https://health.api.nvidia.com/v1';
+    const $ = (id) => document.getElementById(id);
+
+    function T(key, fallback, params) {
+        try {
+            if (window.i18n && typeof window.i18n.t === 'function') {
+                const v = window.i18n.t(key, params || {});
+                if (v && v !== key) return v;
+            }
+        } catch (e) { /* ignore */ }
+        if (!params) return fallback;
+        return String(fallback).replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m));
+    }
+
+    function esc(v) {
+        return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function toast(msg, isError) {
+        const t = $('toast');
+        t.textContent = msg;
+        t.classList.toggle('error', !!isError);
+        t.style.display = 'block';
+        clearTimeout(toast._t);
+        toast._t = setTimeout(() => { t.style.display = 'none'; }, isError ? 6000 : 3500);
+    }
+
+    async function api(url, opts) {
+        opts = opts || {};
+        const headers = Object.assign({ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }, opts.headers || {});
+        const res = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            const err = new Error(data.message || data.error || data.detail || ('HTTP ' + res.status));
+            err.data = data;
+            throw err;
+        }
+        return data;
+    }
+
+    function fmtBytes(n) {
+        if (n == null) return '—';
+        const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let i = 0; let v = Number(n);
+        while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+        return (v >= 10 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i];
+    }
+
+    function fmtUptime(s) {
+        s = Number(s || 0);
+        const d = Math.floor(s / 86400); const h = Math.floor((s % 86400) / 3600); const m = Math.floor((s % 3600) / 60);
+        return d ? `${d}d ${h}h` : (h ? `${h}h ${m}m` : `${m}m`);
+    }
+
+    function fmtWhen(iso) {
+        if (!iso) return T('hub.never', 'Never');
+        const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z');
+        if (isNaN(d)) return esc(iso.slice(0, 16).replace('T', ' '));
+        const diff = (Date.now() - d.getTime()) / 1000;
+        if (diff < 60) return T('hub.justNow', 'just now');
+        if (diff < 3600) return T('hub.minAgo', '{n} min ago', { n: Math.floor(diff / 60) });
+        if (diff < 86400) return T('hub.hAgo', '{n} h ago', { n: Math.floor(diff / 3600) });
+        return d.toLocaleDateString();
+    }
+
+    function copy(text) {
+        const fn = window.phonosCopyText || ((t) => navigator.clipboard.writeText(t));
+        fn(text).then(() => toast(T('hub.copied', 'Copied to clipboard'))).catch((e) => toast(e.message, true));
+    }
+
+    const Hub = {
+        loaded: {},
+        accounts: [],
+        healthTimer: null,
+
+        /* ---------------- tabs ---------------- */
+        showTab(name) {
+            const valid = ['overview', 'users', 'keys', 'endpoints', 'network', 'updates'];
+            if (!valid.includes(name)) name = 'overview';
+            document.querySelectorAll('.hub-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
+            document.querySelectorAll('.hub-panel').forEach((p) => { p.hidden = p.dataset.panel !== name; });
+            if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+            clearInterval(this.healthTimer);
+            const loaders = {
+                overview: () => { this.loadHealth(); this.healthTimer = setInterval(() => this.loadHealth(true), 15000); },
+                users: () => this.loadUsers(),
+                keys: () => this.loadProviders(),
+                endpoints: () => this.loadEndpoints(),
+                network: () => this.loadNetwork(),
+                updates: () => { this.loadInstance(); this.checkUpdates(false); },
+            };
+            loaders[name]();
+        },
+
+        /* ---------------- overview ---------------- */
+        async loadHealth(quiet) {
+            try {
+                const h = await api('/api/admin/system-health');
+                this.renderHealth(h);
+            } catch (e) {
+                if (!quiet) toast(T('hub.overview.loadFail', 'Could not load health: ') + e.message, true);
+            }
+        },
+
+        renderHealth(h) {
+            const st = h.status || 'unknown';
+            const overall = $('hl-overall');
+            overall.className = 'hub-overall ' + st;
+            overall.textContent = { ok: T('hub.status.ok', 'ALL SYSTEMS OK'), warn: T('hub.status.warn', 'NEEDS ATTENTION'), error: T('hub.status.error', 'PROBLEM') }[st] || '—';
+            $('nav-dot-overview').className = 'hub-dot ' + st;
+            const c = h.checks || {};
+            const tile = (cls, label, value, sub, pct) => `
+                <div class="hub-tile ${esc(cls)}">
+                    <div class="hub-tile-label">${esc(label)}</div>
+                    <div class="hub-tile-value">${value}</div>
+                    <div class="hub-tile-sub">${sub}</div>
+                    ${pct != null ? `<div class="hub-bar"><i style="width:${Math.min(100, Math.max(0, pct))}%"></i></div>` : ''}
+                </div>`;
+            const db = c.database || {};
+            const mem = c.memory || {};
+            const cpu = c.cpu || {};
+            const dd = c.disk_data || {};
+            const dj = c.disk_jobs || {};
+            const tiles = [
+                tile('ok', T('hub.overview.uptime', 'Uptime'), esc(fmtUptime(h.uptime_s)), esc((h.mode || '') + ' · PID ' + h.pid)),
+                tile(db.status, T('hub.overview.database', 'Database'), esc((db.backend || '').toUpperCase()),
+                    esc((db.latency_ms != null ? db.latency_ms + ' ms' : (db.error || '')) + (db.size ? ' · ' + fmtBytes(db.size) : '') + (db.users != null ? ' · ' + db.users + ' ' + T('hub.overview.users', 'users') : ''))),
+                tile(cpu.status, 'CPU', cpu.load_pct != null ? esc(cpu.load_pct + '%') : '—',
+                    esc(cpu.cores + ' ' + T('hub.overview.cores', 'cores') + (cpu.load ? ' · load ' + cpu.load.join(' / ') : '')), cpu.load_pct),
+                tile(mem.status, T('hub.overview.memory', 'Memory'), mem.used_pct != null ? esc(mem.used_pct + '%') : '—',
+                    esc(fmtBytes(mem.available) + ' ' + T('hub.overview.free', 'free of') + ' ' + fmtBytes(mem.total)), mem.used_pct),
+                tile(dd.status, T('hub.overview.diskData', 'Disk (data)'), dd.free_pct != null ? esc(fmtBytes(dd.free)) : '—',
+                    esc(T('hub.overview.freeShort', 'free') + (dd.free_pct != null ? ' · ' + dd.free_pct + '%' : '')), dd.free_pct != null ? 100 - dd.free_pct : null),
+                tile(dj.status, T('hub.overview.diskJobs', 'Disk (job results)'), dj.free_pct != null ? esc(fmtBytes(dj.free)) : '—',
+                    esc(T('hub.overview.freeShort', 'free') + (dj.free_pct != null ? ' · ' + dj.free_pct + '%' : '')), dj.free_pct != null ? 100 - dj.free_pct : null),
+                tile((c.redis || {}).status, 'Redis', esc(((c.redis || {}).status || '').toUpperCase()), esc((c.redis || {}).detail || '')),
+                tile((c.docker || {}).status, 'Docker', esc(((c.docker || {}).status === 'ok') ? 'OK' : '—'), esc((c.docker || {}).detail || '')),
+            ];
+            $('health-tiles').innerHTML = tiles.join('');
+
+            const n = h.network || {};
+            $('health-access').innerHTML = this.addressBlock(n, true);
+
+            const prov = h.providers || [];
+            const worst = prov.some((p) => p.status === 'error') ? 'error' : (prov.some((p) => p.status === 'warn') ? 'warn' : (prov.some((p) => p.has_key) ? 'ok' : ''));
+            $('nav-dot-keys').className = 'hub-dot ' + worst;
+            $('health-keys').innerHTML = '<ul class="hub-list">' + prov.map((p) => {
+                const badge = !p.has_key ? `<span class="hub-badge none">${esc(T('hub.keys.notSet', 'Not set'))}</span>`
+                    : (p.last_test && p.last_test.at
+                        ? `<span class="hub-badge ${p.last_test.ok ? 'ok' : 'error'}">${esc(p.last_test.ok ? T('hub.keys.working', 'Working') : T('hub.keys.failing', 'Test failed'))}</span>`
+                        : `<span class="hub-badge">${esc(T('hub.keys.untested', 'Not tested'))}</span>`);
+                return `<li><span class="hub-dot ${esc(p.status)}"></span><span style="flex:1">${esc(p.label)}</span>${badge}</li>`;
+            }).join('') + `</ul><div class="hub-actions"><button class="btn btn-secondary btn-sm" onclick="Hub.showTab('keys')">${esc(T('hub.keys.manage', 'Manage keys'))}</button></div>`;
+
+            const v = h.versions || {};
+            $('health-versions').innerHTML = Object.keys(v).map((k) => `<dt>${esc(k)}</dt><dd>${esc(v[k] == null ? T('hub.notInstalled', 'not installed') : v[k])}</dd>`).join('')
+                + `<dt>notebook</dt><dd>${esc(h.notebook_backend)}</dd>`;
+        },
+
+        addressBlock(n, compact) {
+            const urls = n.lan_urls || [];
+            let html = '';
+            if (!urls.length) {
+                html += `<p class="hub-muted">${esc(T('hub.network.noLan', 'No LAN address detected. Is the server bound to 0.0.0.0?'))}</p>`;
+            }
+            html += urls.map((u) => `<div class="hub-url"><code>${esc(u)}</code><button class="btn btn-secondary btn-sm" data-copy="${esc(u)}">${esc(T('hub.copy', 'Copy'))}</button></div>`).join('');
+            html += `<p class="hub-muted">${esc(T('hub.network.shareHint', 'Other computers in your network open one of these addresses in their browser.'))}</p>`;
+            if (n.wsl) {
+                html += `<div class="hub-note">${T('hub.network.wslNote', 'This server runs inside <b>WSL2</b>. The addresses above are internal to Windows. To reach Phonos from other computers, either enable mirrored networking (<code>[wsl2] networkingMode=mirrored</code> in <code>%UserProfile%\\.wslconfig</code>) or forward the port on Windows (admin PowerShell):<br><code>netsh interface portproxy add v4tov4 listenport={port} listenaddress=0.0.0.0 connectport={port} connectaddress=&lt;WSL-IP&gt;</code><br>and allow the port in Windows Firewall.', { port: esc(n.port) })}</div>`;
+            }
+            if (!compact && n.scheme === 'http') {
+                html += `<div class="hub-note">${esc(T('hub.network.httpNote', 'Plain HTTP: some browser features (clipboard, notifications) are limited on other machines. Start the server with --https to enable them.'))}</div>`;
+            }
+            return html;
+        },
+
+        /* ---------------- users ---------------- */
+        async loadUsers() {
+            const q = encodeURIComponent(($('u-search').value || '').trim());
+            try {
+                const [sum, res] = await Promise.all([api('/api/accounts/summary'), api('/api/accounts?q=' + q)]);
+                this.accounts = res.accounts || [];
+                const chip = (label, val) => `<span class="hub-chip">${esc(label)}<b>${esc(val)}</b></span>`;
+                $('u-summary').innerHTML = chip(T('hub.users.total', 'Total'), sum.total) + chip('Admin', sum.admins)
+                    + chip('Scientist', sum.scientists) + chip('Operator', sum.operators) + chip('Viewer', sum.viewers)
+                    + (sum.locked ? chip(T('hub.users.locked', 'Locked'), sum.locked) : '');
+                this.renderUsers();
+            } catch (e) { toast(e.message, true); }
+        },
+
+        renderUsers() {
+            const tb = $('u-tbody');
+            if (!this.accounts.length) {
+                tb.innerHTML = `<tr><td colspan="6" class="hub-empty">${esc(T('hub.users.none', 'No users found.'))}</td></tr>`;
+                return;
+            }
+            tb.innerHTML = this.accounts.map((a) => {
+                const id = Number(a.id);
+                const self = id === ME;
+                const status = (a.active ? `<span class="status-pill completed">${esc(T('hub.users.active', 'Active'))}</span>` : `<span class="status-pill failed">${esc(T('hub.users.disabled', 'Disabled'))}</span>`)
+                    + (a.locked ? ` <span class="status-pill failed">${esc(T('hub.users.locked', 'Locked'))}</span>` : '');
+                const items = [
+                    `<button data-act="edit">${esc(T('hub.users.edit', 'Edit'))}</button>`,
+                    `<button data-act="pw">${esc(T('hub.users.resetPw', 'Reset password'))}</button>`,
+                    a.locked ? `<button data-act="unlock">${esc(T('hub.users.unlock', 'Unlock'))}</button>` : '',
+                    `<button data-act="logout">${esc(T('hub.users.logoutAll', 'Sign out everywhere'))}</button>`,
+                    `<button data-act="audit">${esc(T('hub.users.audit', 'Activity'))}</button>`,
+                    self ? '' : '<hr>',
+                    self ? '' : `<button data-act="toggle">${esc(a.active ? T('hub.users.disable', 'Disable') : T('hub.users.enable', 'Enable'))}</button>`,
+                    self ? '' : `<button data-act="delete" class="danger">${esc(T('common.delete', 'Delete'))}</button>`,
+                ].join('');
+                return `<tr data-id="${id}">
+                    <td class="hub-user"><b>${esc(a.username)}${self ? ` <small>(${esc(T('hub.users.you', 'you'))})</small>` : ''}</b><small>${esc(a.legal_name && a.legal_name !== a.username ? a.legal_name : '')}</small></td>
+                    <td><span class="hub-role ${esc(a.role)}">${esc(a.role)}</span></td>
+                    <td>${status}</td>
+                    <td><small title="${esc(a.last_login_at || '')}">${fmtWhen(a.last_login_at)}</small></td>
+                    <td class="num">${Number(a.project_count || 0)}</td>
+                    <td style="text-align:right"><div class="hub-menu"><button class="btn btn-secondary btn-sm" data-menu aria-haspopup="true" aria-label="Actions">⋯</button><div class="hub-menu-list">${items}</div></div></td>
+                </tr>`;
+            }).join('');
+        },
+
+        onUserAction(id, act) {
+            const a = this.accounts.find((x) => Number(x.id) === id);
+            if (!a) return;
+            if (act === 'edit') return this.openUserModal(a);
+            if (act === 'pw') return this.openPwModal(a);
+            if (act === 'delete') return this.openDeleteModal(a);
+            if (act === 'audit') return this.openAudit(a);
+            if (act === 'unlock') return this.simple('/api/accounts/' + id + '/unlock', T('hub.users.unlocked', 'Account unlocked.'));
+            if (act === 'logout') return this.simple('/api/accounts/' + id + '/logout-all', T('hub.users.loggedOut', 'Signed out on all devices.'));
+            if (act === 'toggle') return this.patch(id, { active: !a.active });
+        },
+
+        async simple(url, msg) {
+            try { await api(url, { method: 'POST', body: '{}' }); toast(msg); this.loadUsers(); } catch (e) { toast(e.message, true); }
+        },
+
+        async patch(id, body) {
+            try { await api('/api/accounts/' + id, { method: 'PATCH', body: JSON.stringify(body) }); toast(T('hub.users.updated', 'User updated.')); this.loadUsers(); } catch (e) { toast(e.message, true); }
+        },
+
+        openUserModal(a) {
+            const editing = !!(a && a.id);
+            $('m-user-title').textContent = editing ? T('hub.users.editTitle', 'Edit user') : T('hub.users.addTitle', 'Add user');
+            $('mu-id').value = editing ? a.id : '';
+            $('mu-username').value = editing ? a.username : '';
+            $('mu-password').value = '';
+            $('mu-password').required = !editing;
+            $('mu-pw-row').hidden = editing;
+            $('mu-role').value = editing ? a.role : 'scientist';
+            $('mu-role').disabled = editing && Number(a.id) === ME;
+            const team = editing ? (a.lab_team_role === 'owner' ? 'admin' : a.lab_team_role) : 'member';
+            $('mu-team').value = ['none', 'member', 'billing', 'admin'].includes(team) ? team : 'member';
+            $('mu-credits').value = editing ? Number(a.credits || 0) : 100000;
+            $('mu-err').classList.remove('show');
+            this.openModal('m-user');
+            setTimeout(() => $('mu-username').focus(), 30);
+        },
+
+        async submitUser(e) {
+            e.preventDefault();
+            const id = $('mu-id').value;
+            const body = {
+                username: $('mu-username').value.trim(),
+                role: $('mu-role').value,
+                lab_team_role: $('mu-team').value,
+                credits: parseInt($('mu-credits').value || '0', 10),
+            };
+            try {
+                if (id) {
+                    if (Number(id) === ME) delete body.role;
+                    await api('/api/accounts/' + id, { method: 'PATCH', body: JSON.stringify(body) });
+                    toast(T('hub.users.updated', 'User updated.'));
+                } else {
+                    body.password = $('mu-password').value;
+                    await api('/api/accounts', { method: 'POST', body: JSON.stringify(body) });
+                    toast(T('hub.users.created', 'User created. Share the password with them securely.'));
+                }
+                this.closeModal('m-user');
+                this.loadUsers();
+            } catch (err) {
+                $('mu-err').textContent = err.message;
+                $('mu-err').classList.add('show');
+            }
+        },
+
+        openPwModal(a) {
+            $('mp-id').value = a.id;
+            $('mp-name').textContent = a.username;
+            $('mp-pw1').value = ''; $('mp-pw2').value = '';
+            $('mp-show').checked = false; this.togglePw(['mp-pw1', 'mp-pw2'], false);
+            $('mp-err').classList.remove('show');
+            this.openModal('m-pw');
+            setTimeout(() => $('mp-pw1').focus(), 30);
+        },
+
+        async submitPw(e) {
+            e.preventDefault();
+            const p1 = $('mp-pw1').value; const p2 = $('mp-pw2').value;
+            if (p1 !== p2) {
+                $('mp-err').textContent = T('hub.users.pwMismatch', 'The two passwords do not match.');
+                $('mp-err').classList.add('show');
+                return;
+            }
+            try {
+                await api('/api/accounts/' + $('mp-id').value + '/password', { method: 'POST', body: JSON.stringify({ password: p1 }) });
+                this.closeModal('m-pw');
+                toast(T('hub.users.pwSet', 'Password changed. The user was signed out everywhere.'));
+            } catch (err) {
+                $('mp-err').textContent = err.message;
+                $('mp-err').classList.add('show');
+            }
+        },
+
+        openDeleteModal(a) {
+            $('md-id').value = a.id;
+            $('md-name').textContent = a.username;
+            const others = this.accounts.filter((x) => Number(x.id) !== Number(a.id) && x.active);
+            $('md-reassign').innerHTML = `<option value="">${esc(T('hub.users.keepProjects', 'Keep (deactivate user instead)'))}</option>`
+                + others.map((x) => `<option value="${Number(x.id)}" ${Number(x.id) === ME ? 'selected' : ''}>${esc(x.username)}</option>`).join('');
+            $('md-err').classList.remove('show');
+            this.openModal('m-del');
+        },
+
+        async submitDelete(e) {
+            e.preventDefault();
+            const body = {};
+            if ($('md-reassign').value) body.reassign_to = Number($('md-reassign').value);
+            try {
+                const r = await api('/api/accounts/' + $('md-id').value, { method: 'DELETE', body: JSON.stringify(body) });
+                this.closeModal('m-del');
+                toast(r.detail || T('hub.users.deleted', 'User removed.'));
+                this.loadUsers();
+            } catch (err) {
+                $('md-err').textContent = err.message;
+                $('md-err').classList.add('show');
+            }
+        },
+
+        async openAudit(a) {
+            $('da-name').textContent = a.username;
+            $('da-list').innerHTML = `<li>${esc(T('common.loading', 'Loading...'))}</li>`;
+            $('d-audit').hidden = false;
+            try {
+                const r = await api('/api/accounts/' + a.id + '/audit');
+                const rows = r.audit || [];
+                $('da-list').innerHTML = rows.length ? rows.map((x) => `<li><time>${esc((x.at || '').slice(0, 16).replace('T', ' '))}</time><b>${esc(x.action)}</b><br>${esc(T('hub.users.by', 'by'))} ${esc(x.actor || '—')}${x.detail && Object.keys(x.detail).length ? '<br><code>' + esc(JSON.stringify(x.detail)) + '</code>' : ''}</li>`).join('')
+                    : `<li>${esc(T('hub.users.noActivity', 'No recorded activity yet.'))}</li>`;
+            } catch (e) { $('da-list').innerHTML = `<li>${esc(e.message)}</li>`; }
+        },
+
+        closeDrawer() { $('d-audit').hidden = true; },
+
+        genPassword(...ids) {
+            const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+            const buf = new Uint32Array(16);
+            (window.crypto || window.msCrypto).getRandomValues(buf);
+            let pw = '';
+            for (let i = 0; i < buf.length; i++) { pw += alphabet[buf[i] % alphabet.length]; if (i === 5 || i === 10) pw += '-'; }
+            ids.forEach((id) => { $(id).value = pw; $(id).type = 'text'; });
+            if (ids.includes('mp-pw1')) $('mp-show').checked = true;
+            copy(pw);
+        },
+
+        togglePw(ids, show) { ids.forEach((id) => { $(id).type = show ? 'text' : 'password'; }); },
+
+        openModal(id) { $(id).hidden = false; },
+        closeModal(id) { $(id).hidden = true; },
+
+        /* ---------------- API keys ---------------- */
+        async loadProviders() {
+            try {
+                const res = await api('/api/model-providers');
+                this.providers = res.providers || [];
+                this.builtins = res.builtin_models || [];
+                this.renderProviders();
+            } catch (e) { $('prov-grid').innerHTML = `<div class="hub-empty">${esc(e.message)}</div>`; }
+        },
+
+        renderProviders() {
+            $('prov-grid').innerHTML = this.providers.map((p) => {
+                const id = esc(p.id);
+                const last = p.last_test || {};
+                let cls = 'warn'; let badge;
+                if (p.key_source === 'environment') { badge = `<span class="hub-badge env">${esc(T('hub.keys.fromEnv', 'From environment'))}</span>`; cls = last.at ? (last.ok ? 'ok' : 'error') : 'warn'; }
+                else if (p.has_key) { badge = `<span class="hub-badge ok">${esc(T('hub.keys.stored', 'Stored encrypted'))}</span>`; cls = last.at ? (last.ok ? 'ok' : 'error') : 'warn'; }
+                else { badge = `<span class="hub-badge none">${esc(T('hub.keys.notSet', 'Not set'))}</span>`; cls = ''; }
+                const lastTxt = last.at ? `<div class="hub-test-out ${last.ok ? 'ok' : 'error'}" id="pt-${id}">${esc(last.ok ? T('hub.keys.lastOk', 'Last test OK') : T('hub.keys.lastFail', 'Last test failed'))} · ${fmtWhen(last.at)}${last.latency_ms != null ? ' · ' + esc(last.latency_ms) + ' ms' : ''}${last.detail ? '<br>' + esc(last.detail) : ''}</div>`
+                    : `<div class="hub-test-out" id="pt-${id}" ${p.has_key ? '' : 'hidden'}>${esc(T('hub.keys.untestedHint', 'Not tested yet. Click Test to verify the key.'))}</div>`;
+                const extra = p.extra_field ? `
+                    <div class="aa-field hub-field" style="margin:0">
+                        <label class="form-label" for="px-${id}">${esc(p.extra_label || p.extra_field)}</label>
+                        <input type="text" class="form-input hub-mono" id="px-${id}" value="${esc((p.extra && p.extra[p.extra_field]) || '')}" placeholder="${esc(p.extra_placeholder || '')}">
+                    </div>` : '';
+                const showUrl = p.id !== 'nvidia-nim';  // NIM base URL lives in the Endpoints tab
+                return `<div class="hub-prov ${cls}">
+                    <div><h3>${esc(p.label)}</h3><p>${esc(p.description)}</p></div>
+                    <div class="hub-prov-state">${badge}${p.key_hint ? `<code>${esc(p.key_hint)}</code>` : ''}${p.key_source === 'environment' ? `<small>${esc(p.env_var)}</small>` : ''}</div>
+                    <div class="aa-field hub-field" style="margin:0">
+                        <label class="form-label" for="pk-${id}">${esc(p.has_key ? T('hub.keys.replace', 'Replace key') : (p.key_label || 'API key'))}</label>
+                        <div class="hub-inline">
+                            <input type="password" class="form-input hub-mono" id="pk-${id}" placeholder="${esc(p.key_placeholder || '')}" autocomplete="new-password" spellcheck="false">
+                            <button type="button" class="btn btn-secondary btn-sm" data-eye="pk-${id}" aria-label="Show key">👁</button>
+                        </div>
+                    </div>
+                    ${showUrl ? `<div class="aa-field hub-field" style="margin:0">
+                        <label class="form-label" for="pu-${id}">${esc(p.url_label || 'URL')}</label>
+                        <input type="url" class="form-input hub-mono" id="pu-${id}" value="${esc(p.base_url || '')}" placeholder="${esc(p.default_base_url || '')}">
+                    </div>` : ''}
+                    ${extra}
+                    ${lastTxt}
+                    <div class="hub-actions" style="margin-top:auto">
+                        <button class="btn btn-primary btn-sm" data-prov-save="${id}">${esc(T('common.save', 'Save'))}</button>
+                        <button class="btn btn-secondary btn-sm" data-prov-test="${id}">${esc(T('hub.keys.test', 'Test'))}</button>
+                        ${(p.has_key && p.key_source !== 'environment') ? `<button class="btn btn-danger btn-sm" data-prov-clear="${id}">${esc(T('hub.keys.remove', 'Remove key'))}</button>` : ''}
+                    </div>
+                </div>`;
+            }).join('');
+        },
+
+        async saveProvider(pid) {
+            const key = $('pk-' + pid); const url = $('pu-' + pid); const extra = $('px-' + pid);
+            const body = { api_key: key ? key.value.trim() : '' };
+            if (url) body.base_url = url.value.trim();
+            if (extra) body.instance_crn = extra.value.trim();
+            try {
+                await api('/api/model-providers/' + encodeURIComponent(pid), { method: 'POST', body: JSON.stringify(body) });
+                toast(T('hub.keys.saved', 'Saved. Testing connection…'));
+                await this.loadProviders();
+                if (body.api_key) this.testProvider(pid);
+            } catch (e) { toast(e.message, true); }
+        },
+
+        async testProvider(pid) {
+            const key = $('pk-' + pid); const url = $('pu-' + pid);
+            const out = $('pt-' + pid);
+            if (out) { out.hidden = false; out.className = 'hub-test-out'; out.textContent = T('hub.keys.testing', 'Testing…'); }
+            let r;
+            try {
+                r = await api('/api/model-providers/' + encodeURIComponent(pid) + '/test', {
+                    method: 'POST', body: JSON.stringify({ api_key: key ? key.value.trim() : '', base_url: url ? url.value.trim() : '' }),
+                });
+            } catch (e) { r = Object.assign({ ok: false, error: e.message }, e.data || {}); }
+            if (out) {
+                out.className = 'hub-test-out ' + (r.ok ? 'ok' : 'error');
+                out.textContent = (r.ok ? '✓ ' + (r.detail || T('hub.keys.connected', 'Connected')) : '✗ ' + (r.error || T('hub.keys.failed', 'Failed')))
+                    + (r.latency_ms != null ? ' · ' + r.latency_ms + ' ms' : '');
+            }
+            if (!(key && key.value.trim())) setTimeout(() => this.loadProviders(), 1200);
+        },
+
+        async clearProvider(pid) {
+            if (!confirm(T('hub.keys.confirmRemove', 'Remove the stored key? Features that need it stop working until a new key is saved.'))) return;
+            try {
+                await api('/api/model-providers/' + encodeURIComponent(pid), { method: 'POST', body: JSON.stringify({ clear_key: true }) });
+                toast(T('hub.keys.removed', 'Key removed.'));
+                this.loadProviders();
+            } catch (e) { toast(e.message, true); }
+        },
+
+        /* ---------------- endpoints ---------------- */
+        async loadEndpoints() {
+            try {
+                const res = await api('/api/model-providers');
+                const nim = (res.providers || []).find((p) => p.id === 'nvidia-nim') || {};
+                $('nim-base').value = nim.base_url || NIM_CLOUD;
+                const rows = (res.builtin_models || []);
+                $('ep-tbody').innerHTML = rows.length ? rows.map((m) => {
+                    const id = esc(m.id);
+                    const val = m.override ? m.override.endpoint_url : '';
+                    return `<tr>
+                        <td><b>${esc(m.name || m.id)}</b><br><small class="hub-mono" style="color:var(--text-muted)">${id}</small></td>
+                        <td><input type="url" class="form-input hub-mono" data-ep="${id}" value="${esc(val)}" placeholder="${esc(T('hub.endpoints.default', 'default'))}" style="width:100%"></td>
+                        <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" data-ep-save="${id}">${esc(T('common.save', 'Save'))}</button></td>
+                    </tr>`;
+                }).join('') : `<tr><td colspan="3" class="hub-empty">—</td></tr>`;
+            } catch (e) { toast(e.message, true); }
+        },
+
+        useCloudBase() { $('nim-base').value = NIM_CLOUD; },
+
+        async saveNimBase() {
+            try {
+                await api('/api/model-providers/nvidia-nim', { method: 'POST', body: JSON.stringify({ base_url: $('nim-base').value.trim() || NIM_CLOUD }) });
+                toast(T('hub.endpoints.saved', 'Saved.'));
+                $('ep-restart').hidden = false;
+            } catch (e) { toast(e.message, true); }
+        },
+
+        async saveEndpoint(modelId) {
+            const input = document.querySelector(`[data-ep="${CSS.escape(modelId)}"]`);
+            try {
+                await api('/api/model-providers/builtin-override', { method: 'POST', body: JSON.stringify({ model_id: modelId, endpoint_url: input.value.trim() }) });
+                toast(input.value.trim() ? T('hub.endpoints.saved', 'Saved.') : T('hub.endpoints.reset', 'Reset to default.'));
+                $('ep-restart').hidden = false;
+            } catch (e) { toast(e.message, true); }
+        },
+
+        /* ---------------- network ---------------- */
+        async loadNetwork() {
+            try {
+                const n = await api('/api/admin/network');
+                $('net-addresses').innerHTML = this.addressBlock(n, false);
+                const s = n.settings || {};
+                $('n-localnet').checked = !!s.localnet_only;
+                $('n-signup').checked = !!s.allow_public_signup;
+                $('n-proxy').checked = !!s.trust_proxy;
+                $('n-allow').value = s.localnet_allow || '';
+                if (n.https) {
+                    const c = n.cert || {};
+                    $('net-https').innerHTML = `<p class="hub-muted">${esc(T('hub.network.httpsOn', 'HTTPS is on with a self-signed certificate. Browsers warn once; install the certificate on client machines to trust it permanently.'))}</p>
+                        <dl class="hub-kv"><dt>SHA-256</dt><dd class="hub-mono" style="word-break:break-all">${esc(c.sha256 || '—')}</dd>
+                        <dt>${esc(T('hub.network.validUntil', 'Valid until'))}</dt><dd>${esc((c.not_after || '').slice(0, 10))}</dd>
+                        <dt>${esc(T('hub.network.names', 'Names'))}</dt><dd class="hub-mono">${esc((c.names || []).join(', '))}</dd></dl>
+                        <div class="hub-actions"><a class="btn btn-secondary btn-sm" href="/api/admin/tls-cert">${esc(T('hub.network.downloadCert', 'Download certificate'))}</a></div>`;
+                } else {
+                    $('net-https').innerHTML = `<p class="hub-muted">${esc(T('hub.network.httpsOff', 'HTTPS is off. Start the server with HTTPS to use encrypted connections and all browser features on other machines:'))}</p>
+                        <div class="hub-url"><code>phonos production --https</code><button class="btn btn-secondary btn-sm" data-copy="phonos production --https">${esc(T('hub.copy', 'Copy'))}</button></div>`;
+                }
+            } catch (e) { toast(e.message, true); }
+        },
+
+        async saveNetwork() {
+            const body = {
+                localnet_only: $('n-localnet').checked,
+                allow_public_signup: $('n-signup').checked,
+                trust_proxy: $('n-proxy').checked,
+                localnet_allow: $('n-allow').value,
+            };
+            try {
+                await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify(body) });
+                toast(T('hub.network.saved', 'Access rules saved and active.'));
+                this.loadNetwork();
+            } catch (e) { toast(e.message, true); }
+        },
+
+        /* ---------------- updates & instance ---------------- */
+        async loadInstance() {
+            try { const s = await api('/api/accounts/summary'); $('s-instance-name').value = s.instance_name || 'Phonos Lab'; } catch (e) { /* ignore */ }
+        },
+
+        async saveInstance() {
+            try {
+                await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({ instance_name: $('s-instance-name').value.trim() }) });
+                toast(T('hub.updates.saved', 'Lab name saved.'));
+            } catch (e) { toast(e.message, true); }
+        },
+
+        async checkUpdates(force) {
+            try {
+                const u = await api('/api/updates/status?force=' + (force ? 'true' : 'false'));
+                $('upd-repo').textContent = u.repo;
+                $('upd-cur').textContent = 'v' + u.current_version;
+                $('upd-kind').textContent = u.install_kind ? '(' + u.install_kind + ')' : '';
+                $('btn-apply-upd').hidden = !u.update_available;
+                $('upd-status-text').textContent = u.update_available
+                    ? T('hub.updates.available', 'Update available: {v}', { v: u.latest_tag || u.latest_version })
+                    : (u.error || T('hub.updates.upToDate', 'Up to date'));
+            } catch (e) { $('upd-status-text').textContent = e.message; }
+        },
+
+        async applyUpdate() {
+            if (!confirm(T('hub.updates.confirm', 'Download, verify and install the latest release? The server restarts afterwards.'))) return;
+            try {
+                const r = await api('/api/updates/apply', { method: 'POST', body: JSON.stringify({ auto_restart: true }) });
+                toast(r.detail || (r.command_hint ? 'Run: ' + r.command_hint : T('hub.updates.done', 'Update installed.')));
+            } catch (e) { toast(e.message, true); }
+        },
+
+        async restartServer() {
+            if (!confirm(T('hub.updates.confirmRestart', 'Restart the Phonos server now? Running notebook sessions are interrupted.'))) return;
+            try {
+                const r = await api('/api/updates/restart', { method: 'POST', body: '{}' });
+                toast(r.detail || T('hub.updates.restarting', 'Restarting…'));
+                if (r.restarting) setTimeout(() => location.reload(), 6000);
+            } catch (e) { toast(e.message, true); }
+        },
+    };
+
+    window.Hub = Hub;
+
+    /* ---------------- wiring ---------------- */
+    document.querySelectorAll('.hub-tab').forEach((b) => b.addEventListener('click', () => Hub.showTab(b.dataset.tab)));
+    window.addEventListener('hashchange', () => Hub.showTab(location.hash.slice(1)));
+
+    let searchT;
+    $('u-search').addEventListener('input', () => { clearTimeout(searchT); searchT = setTimeout(() => Hub.loadUsers(), 250); });
+
+    $('f-user').addEventListener('submit', (e) => Hub.submitUser(e));
+    $('f-pw').addEventListener('submit', (e) => Hub.submitPw(e));
+    $('f-del').addEventListener('submit', (e) => Hub.submitDelete(e));
+
+    document.addEventListener('click', (e) => {
+        const menuBtn = e.target.closest('[data-menu]');
+        document.querySelectorAll('.hub-menu.open').forEach((m) => { if (!menuBtn || m !== menuBtn.parentElement) m.classList.remove('open'); });
+        if (menuBtn) { menuBtn.parentElement.classList.toggle('open'); return; }
+        const act = e.target.closest('.hub-menu-list button');
+        if (act) {
+            const tr = act.closest('tr');
+            act.closest('.hub-menu').classList.remove('open');
+            Hub.onUserAction(Number(tr.dataset.id), act.dataset.act);
+            return;
+        }
+        const t = e.target.closest('[data-copy],[data-eye],[data-prov-save],[data-prov-test],[data-prov-clear],[data-ep-save]');
+        if (!t) {
+            if (e.target.classList && e.target.classList.contains('hub-modal')) e.target.hidden = true;
+            return;
+        }
+        if (t.dataset.copy) copy(t.dataset.copy);
+        else if (t.dataset.eye) { const i = $(t.dataset.eye); i.type = i.type === 'password' ? 'text' : 'password'; }
+        else if (t.dataset.provSave) Hub.saveProvider(t.dataset.provSave);
+        else if (t.dataset.provTest) Hub.testProvider(t.dataset.provTest);
+        else if (t.dataset.provClear) Hub.clearProvider(t.dataset.provClear);
+        else if (t.dataset.epSave) Hub.saveEndpoint(t.dataset.epSave);
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        document.querySelectorAll('.hub-modal:not([hidden])').forEach((m) => { m.hidden = true; });
+        Hub.closeDrawer();
+    });
+
+    // Legacy deep links (/admin/accounts#api-keys)
+    const legacy = { 'api-keys': 'keys', accounts: 'users' };
+    const start = location.hash.slice(1);
+    Hub.showTab(legacy[start] || start || 'overview');
+})();

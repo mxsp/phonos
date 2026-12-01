@@ -1,22 +1,27 @@
-{% extends "base.html" %}
-
-{% block title %}<span data-i18n="iotBuilder.pageTitle">IoT Dashboard Builder</span> - {{ device.device_name }}{% endblock %}
-
-{% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/iot-ui-builder.css') }}">
-{% include '_i18n_scripts.html' %}
-{% endblock %}
-
-{% block content %}
-<div id="iot-builder-container"></div>
-{% endblock %}
-
-{% block extra_js %}
-<script src="{{ url_for('static', filename='js/iot-ui-builder.js') }}?v=dcd405d4"></script>
-<script>
-    document.addEventListener('DOMContentLoaded', function() {
-        const deviceId = {{ device.id }};
-        window.iotBuilder = new IoTUIBuilder('#iot-builder-container', deviceId);
-    });
-</script>
-{% endblock %}
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IoT Dashboard Builder - {{ device.device_name }} - Phonos</title>
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/iot-ui-builder.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
+    {% include '_i18n_scripts.html' %}
+</head>
+<body>
+    {% set admin_active = '' %}
+    {% include 'partials/_admin_topbar.html' %}
+    <div id="iot-builder-container"></div>
+    <script src="{{ url_for('static', filename='js/iot-ui-builder.js') }}?v=dcd405d4"></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const deviceId = {{ device.id|int }};
+            window.iotBuilder = new IoTUIBuilder('#iot-builder-container', deviceId);
+        });
+    </script>
+</body>
+</html>

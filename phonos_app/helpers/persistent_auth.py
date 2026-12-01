@@ -54,8 +54,20 @@ _AUTH_ENDPOINTS = {'login', 'verify_2fa', 'resend_2fa', 'logout'}
 
 
 def _cookie_secure() -> bool:
-    """Mirror SESSION_COOKIE_SECURE: secure in production, relaxed in DEV/http."""
-    return not Config.DEV_MODE
+    """Secure only when the request actually arrived over HTTPS (or SESSION_COOKIE_SECURE forces it).
+
+    Self-hosted LAN servers are often reached over plain http://<ip>:5041; a Secure
+    cookie would be silently dropped there and break "Keep me signed in".
+    """
+    try:
+        from flask import current_app, has_request_context, request
+        if current_app.config.get('SESSION_COOKIE_SECURE'):
+            return True
+        if has_request_context():
+            return bool(request.is_secure)
+    except Exception:  # noqa: BLE001
+        pass
+    return False
 
 
 def _hash(token: str) -> str:

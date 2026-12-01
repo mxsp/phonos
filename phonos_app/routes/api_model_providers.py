@@ -108,6 +108,10 @@ def api_test_model_provider(provider_id: str):
         custom_url=data.get("base_url"),
         raw_key=data.get("api_key"),
     )
+    if not (data.get("api_key") or "").strip():
+        # Only remember results for the stored key (not for an unsaved draft key)
+        from ..helpers.model_providers import record_test_result
+        record_test_result(db, canonical_id, res)
     return jsonify(res), (200 if res.get("ok") else 400)
 
 

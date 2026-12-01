@@ -1931,7 +1931,7 @@
         const form = h('form', { class: 'pa-settings-form' });
 
         let providerLabel = settings.provider_label || '';
-        let keyManaged = !!(settings.key_managed || (providerLabel === 'Fyreflysystems Models'));
+        let keyManaged = !!settings.key_managed;
 
         const presets = h('select', { class: 'pa-select', disabled: !isAdmin });
         presets.appendChild(h('option', { value: '', text: 'Choose a preset…' }));
@@ -1950,7 +1950,7 @@
         const customModel = h('input', { type: 'text', placeholder: 'Custom model id', disabled: !isAdmin, hidden: true });
         const apiKey = h('input', { type: 'password', placeholder: settings.api_key_set ? 'Key is set (' + (settings.api_key_source || '') + ')' : 'Paste an API key', disabled: !isAdmin });
         const keyRow = h('div', { class: 'pa-key-row' });
-        const keyNote = h('div', { class: 'pa-notice', text: 'The API key for Fyreflysystems Models is managed on the server. It is used by the assistant and never shown or stored from this form.' });
+        const keyNote = h('div', { class: 'pa-notice', text: 'The API key for this provider is managed on the server. It is used by the assistant and never shown or stored from this form.' });
         const temperature = h('input', { type: 'number', min: '0', max: '2', step: '0.1', value: settings.temperature || '0.2', disabled: !isAdmin });
         const maxSteps = h('input', { type: 'number', min: '1', max: '20', value: settings.max_steps || '8', disabled: !isAdmin });
         const timeout = h('input', { type: 'number', min: '15', max: '110', value: settings.timeout_s || '90', disabled: !isAdmin });
@@ -2001,7 +2001,7 @@
             baseUrl.value = preset.base_url || '';
             modelsUrl.value = preset.models_url || '';
             providerLabel = preset.label || providerLabel;
-            keyManaged = !!(preset.hidden_key || preset.label === 'Fyreflysystems Models');
+            keyManaged = !!preset.hidden_key;
             populateModelSelect(preset.model || '');
             updateKeyVisibility();
             loadModels(true).then(function () { populateModelSelect(preset.model || ''); }).catch(function () { /* ignore */ });
@@ -2011,7 +2011,7 @@
             applyPreset(preset);
         });
 
-        form.appendChild(field('Base URL', baseUrl, 'OpenAI-compatible endpoint, e.g. Fyreflysystems Models, Gemini, OpenAI or a local Ollama.'));
+        form.appendChild(field('Base URL', baseUrl, 'OpenAI-compatible endpoint, e.g. a local Ollama, LM Studio or vLLM server, or Gemini / OpenAI.'));
         form.appendChild(field('Models URL', modelsUrl));
         const modelField = field('Model', modelSelect, 'Loads from the provider model endpoint. Choose “Custom model id…” to type one.');
         modelField.appendChild(customModel);

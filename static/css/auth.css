@@ -840,3 +840,6 @@ body.verify-auth-page .visual-image {
         flex-direction: column;
     }
 }
+
+/* Background grid removed (all pages) */
+.grid-pattern { display: none !important; }

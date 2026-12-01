@@ -94,15 +94,17 @@ def _create_app() -> Flask:
         app.config["SERVER_NAME"] = Config.SERVER_NAME
     app.config["PREFERRED_URL_SCHEME"] = getattr(Config, "PREFERRED_URL_SCHEME", "http")
 
-    # Only trust X-Forwarded-* headers when explicitly behind a trusted reverse proxy
-    if os.environ.get("PHONOS_TRUST_PROXY", "0").strip().lower() in ("1", "true", "yes"):
-        app.wsgi_app = ProxyFix(
-            app.wsgi_app,
-            x_for=1,
-            x_proto=1,
-            x_host=1,
-            x_prefix=1,
-        )
+    # Only trust X-Forwarded-* headers when explicitly behind a trusted reverse proxy.
+    # Checked per request so the Server Settings toggle applies without a restart.
+    _raw_wsgi = app.wsgi_app
+    _proxied_wsgi = ProxyFix(_raw_wsgi, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+
+    def _proxy_aware_wsgi(environ, start_response):
+        if getattr(Config, "TRUST_PROXY", False):
+            return _proxied_wsgi(environ, start_response)
+        return _raw_wsgi(environ, start_response)
+
+    app.wsgi_app = _proxy_aware_wsgi
 
     return app
 
@@ -277,26 +279,20 @@ def enforce_localnet_only():
     remote = (flask_request.remote_addr or "").strip()
     if not remote or remote in ("local", "testclient"):
         return None
-    allow_extra = {
-        h.strip()
-        for h in os.environ.get("PHONOS_LOCALNET_ALLOW", "").split(",")
-        if h.strip()
-    }
+    from .helpers.runtime_settings import localnet_allowed
     candidates = [remote]
-    xff = flask_request.headers.get("X-Forwarded-For", "")
-    if xff:
+    if getattr(Config, "TRUST_PROXY", False):
+        xff = flask_request.headers.get("X-Forwarded-For", "")
         candidates.extend(p.strip() for p in xff.split(",") if p.strip())
     for raw_ip in candidates:
-        if raw_ip in allow_extra:
-            continue
         try:
-            addr = ipaddress.ip_address(raw_ip)
-            if not (addr.is_loopback or addr.is_private or addr.is_link_local):
-                if flask_request.path.startswith("/api/"):
-                    return jsonify({"error": "Localnet-only mode is active; public network access is disabled."}), 403
-                return ("403 Forbidden — Phonos is configured for local network access only (PHONOS_LOCALNET_ONLY=1).", 403)
+            ipaddress.ip_address(raw_ip)
         except ValueError:
-            pass
+            continue
+        if not localnet_allowed(raw_ip):
+            if flask_request.path.startswith("/api/"):
+                return jsonify({"error": "Localnet-only mode is active; public network access is disabled."}), 403
+            return ("403 Forbidden — Phonos is configured for local network access only.", 403)
     return None
 
 

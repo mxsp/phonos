@@ -55,7 +55,12 @@ class _DynamicNvidiaKey:
         return self._val().strip(*args, **kwargs)
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
-RFDIFFUSION_ENDPOINT = "https://health.api.nvidia.com/v1/biology/ipd/rfdiffusion/generate"
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+RFDIFFUSION_ENDPOINT = _nim_url(("type-12",), "RFDIFFUSION_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/rfdiffusion/generate")
 
 # Redis configuration
 REDIS_HOST = os.environ.get('REDIS_HOST', 'localhost')

@@ -59,8 +59,13 @@ WORKER_ID = f"rfdiffusion-worker-{os.getpid()}-{int(time.time())}"
 HEARTBEAT_INTERVAL = 30
 
 # NVIDIA API configuration
-NVIDIA_API_BASE = "https://health.api.nvidia.com/v1/biology"
-RFDIFFUSION_ENDPOINT = os.environ.get("RFDIFFUSION_API_URL", f"{NVIDIA_API_BASE}/ipd/rfdiffusion/generate")
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+NVIDIA_API_BASE = _nim_url((), "RFDIFFUSION_API_BASE", "https://health.api.nvidia.com/v1/biology")
+RFDIFFUSION_ENDPOINT = _nim_url(("type-12",), "RFDIFFUSION_API_URL", f"{NVIDIA_API_BASE}/ipd/rfdiffusion/generate")
 NVIDIA_STATUS_ENDPOINT = os.environ.get("RFDIFFUSION_STATUS_URL", "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status")
 
 # Redis configuration
@@ -69,7 +74,10 @@ REDIS_PORT = int(os.environ.get('REDIS_PORT', 6379))
 REDIS_PASSWORD = os.environ.get('REDIS_PASSWORD', None)
 
 # API Key
-NVIDIA_API_KEY = os.environ.get('NVIDIA_API_KEY', '')
+try:
+    from nvidia_key import NVIDIA_API_KEY  # live: env -> encrypted vault
+except ImportError:  # pragma: no cover
+    from production.nvidia_key import NVIDIA_API_KEY
 
 # Job queues
 PUBLIC_QUEUE = f"queue:job:{WORKER_TYPE}"

@@ -30,16 +30,21 @@ except ImportError:
 # Configuration
 # AlphaFold2-Multimer is available via NVIDIA Health API
 # API key must be generated from https://build.nvidia.com/deepmind/alphafold2-multimer
-NVIDIA_ALPHAFOLD2_MULTIMER_URL = os.getenv(
-    "ALPHAFOLD2_RE_MULTIMER_API_URL",
-    "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer"
-)
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover - minimal worker environments
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+NVIDIA_ALPHAFOLD2_MULTIMER_URL = _nim_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
 NVIDIA_STATUS_URL = os.getenv(
     "ALPHAFOLD2_RE_STATUS_URL",
     "https://health.api.nvidia.com/v1/status/{task_id}"
 )
 LEGACY_NVIDIA_STATUS_URL = "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"
-NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+try:
+    from nvidia_key import NVIDIA_API_KEY  # live: env -> encrypted vault
+except ImportError:  # pragma: no cover
+    from production.nvidia_key import NVIDIA_API_KEY
 
 # Worker settings
 WORKER_TYPE = "alphafold2-re-multimer"

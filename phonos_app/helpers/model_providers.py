@@ -164,20 +164,71 @@ def ensure_provider_schema(db) -> None:
         logger.debug("ensure_provider_schema note: %s", exc)
 
 
+_VAULT_PREFIX = "pv1:"
+
+
+def _vault_aes_key() -> Optional[bytes]:
+    """AES-256 key derived from ENCRYPTION_KEY (auto-generated in .data/ by the launcher)."""
+    master = (os.environ.get("ENCRYPTION_KEY") or "").strip()
+    if not master:
+        return None
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"phonos-provider-vault-v1", info=SEAL_LABEL.encode()).derive(
+        master.encode("utf-8")
+    )
+
+
+def is_sealed(value: str) -> bool:
+    return isinstance(value, str) and value.startswith((_VAULT_PREFIX, data_crypto.PREFIX))
+
+
 def seal_secret(raw: str) -> str:
+    """Encrypt a provider key. Prefers the PHONOS_DATA_KEYS ring, else AES-GCM with ENCRYPTION_KEY."""
     val = (raw or "").strip()
     if not val:
         return ""
-    return data_crypto.seal(SEAL_LABEL, val)
+    sealed = data_crypto.seal(SEAL_LABEL, val)
+    if is_sealed(sealed):
+        return sealed
+    key = _vault_aes_key()
+    if key is None:
+        logger.warning("No ENCRYPTION_KEY/PHONOS_DATA_KEYS configured - provider key stored unencrypted.")
+        return sealed
+    import base64
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = os.urandom(12)
+    blob = nonce + AESGCM(key).encrypt(nonce, val.encode("utf-8"), SEAL_LABEL.encode())
+    return _VAULT_PREFIX + base64.urlsafe_b64encode(blob).decode("ascii").rstrip("=")
 
 
 def open_secret(sealed: str) -> str:
     if not sealed:
         return ""
     try:
+        if sealed.startswith(_VAULT_PREFIX):
+            import base64
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+            key = _vault_aes_key()
+            if key is None:
+                return ""
+            raw = sealed[len(_VAULT_PREFIX):]
+            blob = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+            return AESGCM(key).decrypt(blob[:12], blob[12:], SEAL_LABEL.encode()).decode("utf-8")
         return data_crypto.unseal(SEAL_LABEL, sealed) or ""
     except Exception:
         return ""
+
+
+def key_hint(raw: str) -> str:
+    """Masked hint showing at most the last 4 characters."""
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    return "\u2022\u2022\u2022\u2022" + raw[-4:] if len(raw) > 8 else "\u2022\u2022\u2022\u2022"
 
 
 def validate_endpoint_url(raw_url: str, *, allow_private: bool = True) -> str:
@@ -341,9 +392,135 @@ def list_providers_public(db, user_id: Optional[int] = None) -> List[Dict[str, A
             "keyless": bool(preset.get("keyless")),
             "has_key": bool(resolved["api_key"]) or bool(preset.get("keyless")),
             "key_source": resolved["key_source"],
+            "key_hint": key_hint(resolved["api_key"]),
+            "last_test": get_last_test(db, pid),
             "description": preset["description"],
         })
     return out
+
+
+def _test_setting_key(provider_id: str) -> str:
+    return f"provider_test:{provider_id}"
+
+
+def get_last_test(db, provider_id: str) -> Dict[str, Any]:
+    try:
+        from .lab_accounts import get_lab_setting
+
+        raw = get_lab_setting(db, _test_setting_key(provider_id), "")
+        data = json.loads(raw) if raw else {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def record_test_result(db, provider_id: str, result: Dict[str, Any]) -> None:
+    """Remember the last connection test per provider (Server Settings: API Keys / Health)."""
+    try:
+        from datetime import datetime, timezone
+
+        from .lab_accounts import set_lab_setting
+
+        payload = {
+            "ok": bool(result.get("ok")),
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "latency_ms": result.get("latency_ms"),
+            "detail": str(result.get("detail") or result.get("error") or "")[:300],
+        }
+        set_lab_setting(db, _test_setting_key(provider_id), json.dumps(payload))
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("record_test_result skipped: %s", exc)
+
+
+_ENV_FOR_PROVIDER = {
+    "nvidia-nim": "NVIDIA_API_KEY",
+    "wolfram": "WOLFRAM_LICENSE",
+    "ibm-cloud": "IBM_QUANTUM_API_KEY",
+}
+
+
+def _export_env(env_name: str, value: str) -> bool:
+    if value and (not os.environ.get(env_name) or env_name in _SYNCED_ENV_KEYS):
+        os.environ[env_name] = value
+        _SYNCED_ENV_KEYS.add(env_name)
+        return True
+    return False
+
+
+def sync_vault_to_env(db) -> Dict[str, str]:
+    """Startup hook: encrypt legacy plaintext rows and export instance keys to the process env.
+
+    Env vars set externally (shell / .env / systemd) always win and are never overwritten.
+    Child processes (notebook kernels, worker subprocesses) inherit the exported values.
+    """
+    ensure_provider_schema(db)
+    exported: Dict[str, str] = {}
+    try:
+        rows = db.execute("SELECT provider_id, base_url, api_key_enc, extra_json FROM phonos_model_providers").fetchall()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("sync_vault_to_env skipped: %s", exc)
+        return exported
+    changed = False
+    for row in rows or []:
+        d = _rdict(row)
+        pid = d.get("provider_id") or ""
+        enc = d.get("api_key_enc") or ""
+        if enc and not is_sealed(enc):
+            legacy = enc[len(data_crypto.ESCAPE):] if enc.startswith(data_crypto.ESCAPE) else enc
+            resealed = seal_secret(legacy)
+            if is_sealed(resealed):
+                db.execute("UPDATE phonos_model_providers SET api_key_enc = %s WHERE provider_id = %s", (resealed, pid))
+                enc = resealed
+                changed = True
+        env_name = _ENV_FOR_PROVIDER.get(pid)
+        if env_name and _export_env(env_name, open_secret(enc)):
+            exported[env_name] = "vault"
+        if pid == "wolfram":
+            _export_env("WOLFRAM_SERVICE_URL", (d.get("base_url") or "").strip())
+        if pid == "ibm-cloud":
+            try:
+                crn = str((json.loads(d.get("extra_json") or "{}") or {}).get("instance_crn", "")).strip()
+            except Exception:
+                crn = ""
+            _export_env("IBM_QUANTUM_INSTANCE", crn)
+    if changed:
+        db.commit()
+        logger.info("Provider vault: migrated plaintext keys to encrypted storage.")
+    return exported
+
+
+def read_instance_key_standalone(provider_id: str) -> str:
+    """Read an instance key without a Flask app context (for standalone worker processes)."""
+    url = (os.environ.get("DATABASE_URL") or "").strip()
+    if not url:
+        return ""
+    try:
+        if url.startswith("sqlite:"):
+            import sqlite3
+
+            path = url.split("sqlite:///", 1)[-1]
+            conn = sqlite3.connect(path, timeout=5)
+            try:
+                row = conn.execute(
+                    "SELECT api_key_enc FROM phonos_model_providers WHERE provider_id = ?", (provider_id,)
+                ).fetchone()
+            finally:
+                conn.close()
+        else:
+            import psycopg2
+
+            conn = psycopg2.connect(url, connect_timeout=5)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT api_key_enc FROM phonos_model_providers WHERE provider_id = %s", (provider_id,))
+                    row = cur.fetchone()
+            finally:
+                conn.close()
+        return open_secret(row[0]) if row and row[0] else ""
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("read_instance_key_standalone(%s) failed: %s", provider_id, exc)
+        return ""
 
 
 def save_instance_provider(

@@ -5,7 +5,7 @@ import multiprocessing
 import os
 
 # Server socket
-bind = os.environ.get("GUNICORN_BIND", "127.0.0.1:5000")
+bind = os.environ.get("GUNICORN_BIND", "0.0.0.0:5041")
 backlog = 2048
 
 # Worker processes (default 1 for eventlet Socket.IO room/scheduler consistency)

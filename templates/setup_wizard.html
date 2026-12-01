@@ -202,6 +202,17 @@
                     <input type="password" class="form-input" id="password" name="password" placeholder="Strong passphrase" required minlength="8" autocomplete="new-password">
                 </div>
 
+                <div class="form-group">
+                    <label class="form-label" for="password2">Repeat Password</label>
+                    <input type="password" class="form-input" id="password2" name="password2" required minlength="8" autocomplete="new-password">
+                </div>
+{% if not is_local %}
+                <div class="form-group">
+                    <label class="form-label" for="setup_token">Setup Token (shown in the server console)</label>
+                    <input type="text" class="form-input" id="setup_token" name="setup_token" required autocomplete="off" spellcheck="false">
+                </div>
+{% endif %}
+
                 <label class="check-row">
                     <input type="checkbox" id="allow_public_signup">
                     <span>Allow open self-registration on <code>/register</code> (leave unchecked so only Administrators provision lab accounts)</span>
@@ -264,6 +275,11 @@
             const btn = document.getElementById('submit-btn');
             const err = document.getElementById('err-box');
             err.style.display = 'none';
+            if (document.getElementById('password').value !== document.getElementById('password2').value) {
+                err.textContent = 'The two passwords do not match.';
+                err.style.display = 'block';
+                return;
+            }
             btn.disabled = true;
             btn.textContent = 'INITIALIZING LAB...';
             try {
@@ -274,7 +290,8 @@
                         lab_name: document.getElementById('lab_name').value.trim(),
                         username: document.getElementById('username').value.trim(),
                         password: document.getElementById('password').value,
-                        allow_public_signup: document.getElementById('allow_public_signup').checked
+                        allow_public_signup: document.getElementById('allow_public_signup').checked,
+                        setup_token: (document.getElementById('setup_token') || {}).value || ''
                     })
                 });
                 const data = await res.json();

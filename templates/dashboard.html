@@ -7,7 +7,6 @@
             document.documentElement.setAttribute('data-theme', 'dark');
         })();
     </script>
-    {% include '_google_analytics.html' %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
@@ -140,18 +139,6 @@
                         </svg>
                         <span data-i18n="nav.resourceUsage">Resource Usage</span>
                     </button>
-                     <!-- Placeholder for Node Status -->
-                     <!--
-                    <button class="nav-item" data-view="nodes" aria-label="Nodes">
-                        <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                            <rect x="2" y="2" width="20" height="8" rx="2" ry="2"/>
-                            <rect x="2" y="14" width="20" height="8" rx="2" ry="2"/>
-                            <line x1="6" y1="6" x2="6.01" y2="6"/>
-                            <line x1="6" y1="18" x2="6.01" y2="18"/>
-                        </svg>
-                        <span>Node Status</span>
-                    </button>
-                    -->
                 </div>
 
                 <div class="nav-section">
@@ -169,7 +156,7 @@
                             <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
                             <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
                         </svg>
-                        <span>Notebook</span>
+                        <span data-i18n="nav.notebook">Notebook</span>
                     </button>
                     <button class="nav-item" onclick="window.location.href='/custom-models'" aria-label="Custom Models &amp; Endpoints" style="--nav-accent-color: #a855f7;">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #a855f7;">
@@ -177,28 +164,36 @@
                             <path d="M2 17l10 5 10-5"/>
                             <path d="M2 12l10 5 10-5"/>
                         </svg>
-                        <span>Models &amp; Endpoints</span>
+                        <span data-i18n="hub.nav.models">Custom Models</span>
                     </button>
+{% if config.get('ENABLE_COPILOT') %}
+                    <button class="nav-item" onclick="window.location.href='/agent'" aria-label="Copilot" style="--nav-accent-color: #22d3ee;">
+                        <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #22d3ee;">
+                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                        </svg>
+                        <span>Copilot</span>
+                    </button>
+{% endif %}
                 </div>
 
                 {% if session.get('is_admin') %}
                 <div class="nav-section">
                     <div class="nav-section-title" role="heading" aria-level="3" data-i18n="nav.admin">Admin</div>
-                    <button class="nav-item" onclick="window.location.href='/admin/accounts'" aria-label="Lab Accounts &amp; Updates" style="--nav-accent-color: #10b981;">
+                    <button class="nav-item" onclick="window.location.href='/admin/settings'" aria-label="Server Settings" style="--nav-accent-color: #10b981;">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #10b981;">
-                            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
-                            <circle cx="9" cy="7" r="4"/>
-                            <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
-                            <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                            <rect x="2" y="3" width="20" height="7" rx="1"/>
+                            <rect x="2" y="14" width="20" height="7" rx="1"/>
+                            <line x1="6" y1="6.5" x2="6.01" y2="6.5"/>
+                            <line x1="6" y1="17.5" x2="6.01" y2="17.5"/>
                         </svg>
-                        <span>Accounts &amp; Updates</span>
+                        <span data-i18n="hub.title">Server Settings</span>
                     </button>
                     <button class="nav-item" data-view="admin" data-i18n-aria="nav.adminPanel" aria-label="Admin Panel">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <circle cx="12" cy="12" r="3"/>
                             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
                         </svg>
-                        <span data-i18n="nav.adminPanel">Admin Panel</span>
+                        <span data-i18n="nav.workerOversight">Worker Oversight</span>
                     </button>
                 </div>
                 {% endif %}
@@ -282,23 +277,6 @@
                                 <div class="dropdown-header-name">{{ session.get('username', 'User') }}</div>
                                 <div class="dropdown-header-email">{{ session.get('email', '') }}</div>
                             </div>
-                            <button class="dropdown-item" data-view="dashboard" role="menuitem">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                    <rect x="3" y="3" width="7" height="9"/>
-                                    <rect x="14" y="3" width="7" height="5"/>
-                                    <rect x="14" y="12" width="7" height="9"/>
-                                    <rect x="3" y="16" width="7" height="5"/>
-                                </svg>
-                                <span data-i18n="nav.dashboard">Dashboard</span>
-                            </button>
-                            <button class="dropdown-item" data-view="usage" role="menuitem">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                    <path d="M12 20V10"/>
-                                    <path d="M18 20V4"/>
-                                    <path d="M6 20v-4"/>
-                                </svg>
-                                <span data-i18n="header.usageAndCredits">Usage & Credits</span>
-                            </button>
                             <button class="dropdown-item" data-view="settings" role="menuitem">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                                     <circle cx="12" cy="12" r="3"/>
@@ -552,14 +530,6 @@
             pendingInvitations: {{ pending_invitations | length }},
             csrfToken: {{ csrf_token | tojson }}
         };
-
-        // DSGVO/GDPR Cookie Consent Check (handled by _google_analytics.html)
-        (function() {
-            const consent = localStorage.getItem('cookie-consent-v2');
-            if (consent === 'accepted') {
-                console.log('Cookie consent: accepted - Analytics loaded via _google_analytics.html');
-            }
-        })();
     </script>
     <!-- Legacy monolithic scripts (used when Vite bundle is not active) -->
     <script>
@@ -589,6 +559,5 @@
         }
     })();
     </script>
-    {% include 'partials/_cookie_consent_modal.html' %}
 </body>
 </html>

@@ -44,6 +44,7 @@
         <noscript>Phonos Copilot needs JavaScript. Enable it and reload this page.</noscript>
     </main>
 
+    <script src="{{ url_for('static', filename='js/clipboard-polyfill.js') }}"></script>
     <script src="{{ url_for('static', filename='js/agent-context.js') }}?v=20261115o" defer></script>
     <script src="{{ url_for('static', filename='js/agent.js') }}?v=20261115o" defer></script>
 </body>

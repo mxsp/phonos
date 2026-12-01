@@ -51,7 +51,7 @@ FIELD_MAX = 200
 APPLICANT_ALLOWED_EXACT = frozenset({
     '/', '/login', '/logout', '/register', '/verify_2fa', '/resend_2fa', '/forgot_password',
     '/terms-of-service', '/datenschutz', '/impressum', '/licenses',
-    '/favicon.ico', '/robots.txt', '/sitemap.xml', '/offline', '/api/consent',
+    '/favicon.ico', '/robots.txt', '/sitemap.xml', '/offline',
     '/trusted-tester',
 })
 APPLICANT_ALLOWED_PREFIXES = (

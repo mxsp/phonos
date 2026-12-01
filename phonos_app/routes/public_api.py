@@ -2318,10 +2318,12 @@ import os
 import requests as http_requests
 
 # Evo2 API configuration
-EVO2_API_URL = os.getenv(
-    "EVO2_API_URL",
-    "https://health.api.nvidia.com/v1/biology/arc/evo2-40b/generate"
-)
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover - minimal worker environments
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+EVO2_API_URL = _nim_url(('evo2', 'type-8'), "EVO2_API_URL", "https://health.api.nvidia.com/v1/biology/arc/evo2-40b/generate")
 EVO2_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 EVO2_CREDIT_COST = 20
 

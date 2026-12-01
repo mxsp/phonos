@@ -234,25 +234,9 @@ def env_key(base_url: str) -> str:
     return ""
 
 
-def _vault_fallback_key(db, base_url: str) -> str:
-    """Bridge with unified ``model_providers`` vault if a matching provider key was saved there."""
-    host = (urllib.parse.urlparse(base_url or "").hostname or "").lower()
-    pid = None
-    if "generativelanguage.googleapis.com" in host:
-        pid = "gemini"
-    elif "api.openai.com" in host:
-        pid = "openai"
-    elif "api.anthropic.com" in host:
-        pid = "anthropic"
-    elif "openrouter.ai" in host:
-        pid = "openrouter"
-    if not pid:
-        return ""
-    try:
-        from ..helpers.model_providers import resolve_provider_credentials
-        return resolve_provider_credentials(pid, db=db).get("api_key") or ""
-    except Exception:
-        return ""
+def _vault_fallback_key(db, base_url: str) -> str:  # noqa: ARG001 - kept for API compatibility
+    """The unified vault only stores NVIDIA / Wolfram / IBM keys; Copilot LLM keys live in agent settings."""
+    return ""
 
 
 def _read_rows(db) -> dict[str, str]:

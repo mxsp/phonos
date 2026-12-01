@@ -3302,5 +3302,11 @@
   },
   "public": {
     "noDescription": "No description"
+  },
+  "hub": {
+    "users": {
+      "search": "Search users…"
+    },
+    "title": "Server Settings"
   }
 }

@@ -13,10 +13,12 @@ from ..helpers.security import csrf_protect
 
 
 # MSA-Search API configuration
-NVIDIA_MSA_SEARCH_URL = os.getenv(
-    "MSA_SEARCH_API_URL",
-    "https://health.api.nvidia.com/v1/biology/colabfold/msa-search/predict"
-)
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover - minimal worker environments
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+NVIDIA_MSA_SEARCH_URL = _nim_url(('msa-search',), "MSA_SEARCH_API_URL", "https://health.api.nvidia.com/v1/biology/colabfold/msa-search/predict")
 class _DynamicNvidiaKey:
     """Resolves NVIDIA_API_KEY dynamically (User BYOK -> Env -> Encrypted Instance DB)."""
     def _val(self) -> str:

@@ -5,6 +5,7 @@ from .api import *  # noqa: F401,F403 - Shared helpers only
 from .api_tags import *  # noqa: F401,F403 - Tag management routes
 from .api_accounts import *  # noqa: F401,F403 - Account management routes
 from . import api_lab_accounts  # noqa: F401 - Gimel-style Lab Account Manager, Setup Wizard & Updater
+from . import api_system_health  # noqa: F401 - Server Settings: system health, network & TLS cert download
 from .api_admin import *  # noqa: F401,F403 - Admin and stats routes
 from .api_trusted_tester import *  # noqa: F401,F403 - Trusted Tester Program (apply, review, graduate)
 from .api_teams import *  # noqa: F401,F403 - Team and organization routes
@@ -81,7 +82,8 @@ try:
         logging.getLogger(__name__).warning("Education routes unavailable: %s", edu_exc)
     # Phonos Copilot is disabled by default; opt in via ENABLE_COPILOT=true.
     import os as _os
-    if _os.environ.get("ENABLE_COPILOT", "").strip().lower() in ("1", "true", "yes"):
+    app.config["ENABLE_COPILOT"] = _os.environ.get("ENABLE_COPILOT", "").strip().lower() in ("1", "true", "yes")
+    if app.config["ENABLE_COPILOT"]:
         try:
             from ..agent import register_agent_routes
             register_agent_routes(app)

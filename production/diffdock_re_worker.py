@@ -28,15 +28,20 @@ except ImportError:
     encrypt = None
 
 # Configuration
-NVIDIA_DIFFDOCK_URL = os.getenv(
-    "DIFFDOCK_API_URL",
-    "https://health.api.nvidia.com/v1/biology/mit/diffdock"
-)
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover - minimal worker environments
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+NVIDIA_DIFFDOCK_URL = _nim_url(('diffdock-re', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
 NVIDIA_STATUS_URL = os.getenv(
     "DIFFDOCK_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"
 )
-NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+try:
+    from nvidia_key import NVIDIA_API_KEY  # live: env -> encrypted vault
+except ImportError:  # pragma: no cover
+    from production.nvidia_key import NVIDIA_API_KEY
 
 # Worker settings
 WORKER_TYPE = "diffdock-re"

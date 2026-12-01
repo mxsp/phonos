@@ -2,7 +2,6 @@
 <html lang="{{ user_language|default('en') }}">
 <head>
     <script>(function(){document.documentElement.setAttribute("data-theme","dark");})();</script>
-    {% include '_google_analytics.html' %}
     <meta name="google-site-verification" content="m6QhsowHql2zXDca8N7AU7iUzt-pi4OmbGAT19G1VpE" />
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -259,7 +258,7 @@
             pointer-events: none;
         }
 
-        .grid-pattern {
+        .grid-pattern { display: none !important;
             position: absolute;
             inset: 0;
             background-image: 
@@ -494,6 +493,5 @@
 
     </script>
     <!-- Cookie Consent Modal -->
-    {% include 'partials/_cookie_consent_modal.html' %}
 </body>
 </html>

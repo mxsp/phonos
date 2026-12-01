@@ -1,0 +1,28 @@
+# Phonos LAN server (Production mode) as a systemd service.
+#
+# Install (adjust User, WorkingDirectory and the venv path):
+#   sudo cp deploy/phonos.service /etc/systemd/system/phonos.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now phonos
+#   journalctl -u phonos -f      # shows the LAN URLs and the one-time setup token
+#
+# On WSL2, enable systemd first: add "[boot]\nsystemd=true" to /etc/wsl.conf and run `wsl --shutdown`.
+[Unit]
+Description=Phonos Self-Hosted Lab Server (Production :5041)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=phonos
+WorkingDirectory=/opt/phonos
+Environment=PYTHONUNBUFFERED=1
+Environment=PHONOS_NO_BROWSER=1
+# Uncomment to serve HTTPS with an auto-generated self-signed certificate:
+# Environment=PHONOS_HTTPS=1
+ExecStart=/opt/phonos/.venv/bin/phonos production --host 0.0.0.0 --port 5041 --no-browser
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

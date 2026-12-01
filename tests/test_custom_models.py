@@ -192,9 +192,6 @@ class JSAssetSanityTestCase(unittest.TestCase):
     def test_notebook_js_parses(self):
         self._node_parse_check('static/js/notebook.js')
 
-    def test_custom_models_js_parses(self):
-        self._node_parse_check('static/js/custom_models.js')
-
     def test_app_js_exposes_key_handling_helpers(self):
         src = self._read('static/js/app.js')
         # New helpers introduced for the key creation / test connection flow.

@@ -264,136 +264,155 @@
             color: #fff;
         }
     </style>
+    <style>
+        .cm-proto-help { font-size: 12px; color: var(--text-secondary); margin: -4px 0 12px; line-height: 1.45; }
+        .cm-schema-row { display: grid; grid-template-columns: 1.1fr 1.3fr 0.9fr 1.4fr auto auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+        .cm-schema-row input, .cm-schema-row select { padding: 6px 8px; font-size: 12px; width: 100%; }
+        .cm-schema-head { font-family: var(--font-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-muted); }
+        .cm-schema-row label { display: flex; gap: 4px; align-items: center; font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
+        .cm-adv summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); margin: 6px 0; }
+        .cm-edit-banner { display: none; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; margin-bottom: 12px;
+            border: 1px solid rgba(245,158,11,.5); background: rgba(245,158,11,.08); color: #fcd34d; font-size: 13px; }
+        .cm-edit-banner.show { display: flex; }
+        .cm-presets .btn.is-active { border-color: var(--accent-primary); color: var(--text-primary); }
+        [data-show] { }
+        .cm-hidden { display: none !important; }
+    </style>
+    {% include '_i18n_scripts.html' %}
 </head>
 <body>
-    <header class="cm-topbar">
-        <a href="{{ url_for('dashboard') }}" class="cm-brand">
-            <img src="{{ url_for('static', filename='logo-small.png') }}" alt="Phonos" width="24" height="24">
-            <span class="cm-brand-title">PHONOS</span>
-            <span class="cm-brand-sep">//</span>
-            <span class="cm-brand-title" style="color: var(--text-secondary);">MODELS &amp; ENDPOINTS</span>
-        </a>
-        <nav class="cm-nav">
-            <a href="/dashboard" class="btn btn-secondary btn-sm">Workbench</a>
-            <a href="/notebook" class="btn btn-secondary btn-sm">Notebook IDE</a>
-            {% if session.get('is_admin') %}
-            <a href="/admin/accounts#api-keys" class="btn btn-secondary btn-sm">Admin API Keys</a>
-            <a href="/admin/accounts" class="btn btn-secondary btn-sm">Accounts &amp; Updates</a>
-            {% endif %}
-        </nav>
-    </header>
+    {% set admin_active = 'models' %}
+    {% include 'partials/_admin_topbar.html' %}
 
     <main class="cm-shell">
         <div class="cm-console-header">
             <div>
-                <h1>Custom Models &amp; Endpoint Overrides</h1>
-                <p>Register local or remote inference servers and override built-in NVIDIA NIM container URLs. Platform API keys (NVIDIA, Wolfram, IBM Cloud) are managed in Admin Account Settings.</p>
+                <h1 data-i18n="byom.title">Custom Models</h1>
+                <p data-i18n="byom.desc">Connect your own model servers (FastAPI, self-hosted NIM, Hugging Face, Ollama, LM Studio, vLLM) and run them like the built-in models.</p>
             </div>
-            <div class="status-pill completed">BYOM RUNTIME ACTIVE</div>
+            {% if session.get('is_admin') %}
+            <a class="btn btn-secondary btn-sm" href="/admin/settings#endpoints" data-i18n="byom.builtinLink">Built-in model endpoints →</a>
+            {% endif %}
         </div>
 
-        <div class="tabs-v2 cm-tabs" role="tablist">
-            <button type="button" class="tab-v2 active" data-pane="byom" onclick="switchPane('byom', this)">01 // BYOM Endpoints</button>
-            <button type="button" class="tab-v2" data-pane="overrides" onclick="switchPane('overrides', this)">02 // Built-In NIM Overrides</button>
-        </div>
-
-        <!-- PANE 1: BYOM CUSTOM ENDPOINTS -->
         <section class="cm-pane active" id="pane-byom">
             <div class="cm-grid-2">
                 <div class="card">
                     <div class="card-header">
-                        <h2 class="card-title">Register Custom Model Endpoint</h2>
+                        <h2 class="card-title" id="form-title" data-i18n="byom.addTitle">Add a model</h2>
                     </div>
                     <div class="card-body">
-                        <p class="text-muted" style="margin-top:0; margin-bottom:12px; font-size:13px;">
-                            Connect a PyTorch/FastAPI service, self-hosted NVIDIA NIM container, Hugging Face inference endpoint, Ollama/vLLM server, or external bridge worker.
-                        </p>
-
-                        <div class="cm-presets">
-                            <span class="cm-presets-label">Presets:</span>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="fillPreset('fastapi_pdb')">FastAPI (.pdb)</button>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="fillPreset('local_nim')">Self-Hosted NIM</button>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="fillPreset('huggingface')">HuggingFace Bio</button>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="fillPreset('openai_bio')">Ollama / OpenAI-Compat</button>
+                        <div class="cm-edit-banner" id="edit-banner">
+                            <span><span data-i18n="byom.editing">Editing</span> <b id="edit-name"></b></span>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="resetForm()" data-i18n="byom.cancelEdit">Cancel edit</button>
                         </div>
 
-                        <form id="byom-form">
+                        <div class="cm-presets">
+                            <span class="cm-presets-label" data-i18n="byom.startFrom">Start from:</span>
+                            <button type="button" class="btn btn-secondary btn-sm" data-preset="fastapi_pdb">FastAPI (.pdb)</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-preset="local_nim">Self-hosted NIM</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-preset="huggingface">Hugging Face</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-preset="ollama">Ollama</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-preset="lmstudio">LM Studio</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-preset="vllm">vLLM</button>
+                        </div>
+
+                        <form id="byom-form" autocomplete="off">
                             <div class="cm-form-grid-2">
                                 <div class="cm-field">
-                                    <label class="form-label" for="m-name">Model Name *</label>
-                                    <input type="text" class="form-input" id="m-name" placeholder="e.g. Lab Folding Server v2" required>
+                                    <label class="form-label" for="m-name" data-i18n="byom.name">Name *</label>
+                                    <input type="text" class="form-input" id="m-name" placeholder="Lab Folding Server" required>
                                 </div>
                                 <div class="cm-field">
-                                    <label class="form-label" for="m-mode">Execution Protocol *</label>
+                                    <label class="form-label" for="m-mode" data-i18n="byom.protocol">Server type *</label>
                                     <select class="form-select" id="m-mode">
-                                        <option value="direct_http" selected>Direct HTTP REST (FastAPI / Flask / JSON)</option>
-                                        <option value="nvidia_nim">NVIDIA NIM / BioNeMo (Sync + 202 Polling)</option>
-                                        <option value="openai_compat">OpenAI-Compatible (/v1/chat/completions)</option>
-                                        <option value="huggingface">Hugging Face Inference Endpoint</option>
-                                        <option value="webhook_bridge">Webhook + Pull Bridge Worker</option>
+                                        <option value="direct_http" selected>REST / JSON (FastAPI, Flask)</option>
+                                        <option value="nvidia_nim">NVIDIA NIM container</option>
+                                        <option value="openai_compat">OpenAI-compatible LLM (Ollama, LM Studio, vLLM)</option>
+                                        <option value="huggingface">Hugging Face Inference</option>
+                                        <option value="webhook_bridge">External worker (pull queue)</option>
                                     </select>
                                 </div>
                             </div>
+                            <p class="cm-proto-help" id="proto-help"></p>
 
                             <div class="cm-field">
-                                <label class="form-label" for="m-desc">Description *</label>
-                                <input type="text" class="form-input" id="m-desc" placeholder="Predicts 3D protein coordinates or molecular properties from sequence/SMILES" required>
+                                <label class="form-label" for="m-desc" data-i18n="byom.description">Description *</label>
+                                <input type="text" class="form-input" id="m-desc" placeholder="What does this model do?" required>
                             </div>
 
-                            <div class="cm-form-grid-2">
-                                <div class="cm-field">
-                                    <label class="form-label" for="m-url">Endpoint URL</label>
-                                    <input type="text" class="form-input cm-mono" id="m-url" placeholder="http://127.0.0.1:8090/predict">
-                                </div>
-                                <div class="cm-field">
-                                    <label class="form-label" for="m-outfmt">Output Format</label>
-                                    <select class="form-select" id="m-outfmt">
-                                        <option value="pdb">PDB 3D Structure (.pdb)</option>
-                                        <option value="cif">mmCIF 3D Structure (.cif)</option>
-                                        <option value="sdf">SDF Small Molecule / Pose (.sdf)</option>
-                                        <option value="fasta">FASTA Sequence (.fasta)</option>
-                                        <option value="json" selected>Structured JSON (.json)</option>
-                                    </select>
-                                </div>
+                            <div class="cm-field" data-show="direct_http nvidia_nim openai_compat huggingface">
+                                <label class="form-label" for="m-url" data-i18n="byom.url">Server URL *</label>
+                                <input type="url" class="form-input cm-mono" id="m-url" placeholder="http://192.168.1.50:8090/predict">
                             </div>
 
-                            <div class="cm-form-grid-3">
+                            <div class="cm-field" data-show="openai_compat">
+                                <label class="form-label" for="m-llm-model" data-i18n="byom.llmModel">Model name on the server *</label>
+                                <input type="text" class="form-input cm-mono" id="m-llm-model" placeholder="llama3.1:8b">
+                            </div>
+
+                            <div class="cm-form-grid-3" data-show="direct_http nvidia_nim openai_compat huggingface">
                                 <div class="cm-field">
-                                    <label class="form-label" for="m-auth">Authentication</label>
+                                    <label class="form-label" for="m-auth" data-i18n="byom.auth">Authentication</label>
                                     <select class="form-select" id="m-auth">
-                                        <option value="none" selected>None (Local / LAN)</option>
-                                        <option value="bearer">Bearer Token</option>
-                                        <option value="x-api-key">X-API-Key Header</option>
-                                        <option value="custom_header">Custom Header</option>
+                                        <option value="none" selected>None (local network)</option>
+                                        <option value="bearer">Bearer token</option>
+                                        <option value="x-api-key">X-API-Key header</option>
+                                        <option value="custom_header">Custom header</option>
                                     </select>
                                 </div>
-                                <div class="cm-field">
-                                    <label class="form-label" for="m-key">Endpoint API Key (Sealed)</label>
-                                    <input type="password" class="form-input" id="m-key" placeholder="Optional secret token" autocomplete="new-password">
+                                <div class="cm-field" id="f-header" hidden>
+                                    <label class="form-label" for="m-header" data-i18n="byom.headerName">Header name</label>
+                                    <input type="text" class="form-input cm-mono" id="m-header" placeholder="X-Lab-Token">
                                 </div>
-                                <div class="cm-field">
-                                    <label class="form-label" for="m-outpath">Output Dot-Path / Model ID</label>
-                                    <input type="text" class="form-input cm-mono" id="m-outpath" placeholder="pdb or structures.0.structure">
+                                <div class="cm-field" id="f-key" hidden>
+                                    <label class="form-label" for="m-key" id="m-key-label" data-i18n="byom.key">API key (stored encrypted)</label>
+                                    <input type="password" class="form-input" id="m-key" autocomplete="new-password">
                                 </div>
                             </div>
 
                             <div class="cm-field">
-                                <label class="form-label" for="m-schema">Input Fields Schema (JSON Array) *</label>
-                                <textarea id="m-schema" class="form-textarea cm-mono" rows="5">[
-  {"name": "sequence", "label": "Protein Sequence", "type": "textarea", "required": true, "default": "MKTAYIAKQRQISFVKSHFSRQLE"}
-]</textarea>
+                                <label class="form-label" for="m-outfmt" data-i18n="byom.output">Result type</label>
+                                <select class="form-select" id="m-outfmt">
+                                    <option value="pdb">3D protein structure (.pdb)</option>
+                                    <option value="cif">3D structure (.cif)</option>
+                                    <option value="sdf">Small molecule / pose (.sdf)</option>
+                                    <option value="fasta">Sequence (.fasta)</option>
+                                    <option value="json" selected>JSON data</option>
+                                </select>
                             </div>
+
+                            <div class="cm-field">
+                                <label class="form-label" data-i18n="byom.inputs">Inputs users fill in when running the model</label>
+                                <div class="cm-schema-row cm-schema-head">
+                                    <span data-i18n="byom.fieldKey">Key</span><span data-i18n="byom.fieldLabel">Label</span><span data-i18n="byom.fieldType">Type</span><span data-i18n="byom.fieldDefault">Default</span><span></span><span></span>
+                                </div>
+                                <div id="schema-rows"></div>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="addSchemaRow()" data-i18n="byom.addInput">+ Add input</button>
+                            </div>
+
+                            <details class="cm-adv" id="adv">
+                                <summary data-i18n="byom.advanced">Advanced</summary>
+                                <div class="cm-field" data-show="direct_http nvidia_nim huggingface openai_compat">
+                                    <label class="form-label" for="m-outpath" data-i18n="byom.outPath">Where the result is in the response (dot path)</label>
+                                    <input type="text" class="form-input cm-mono" id="m-outpath" placeholder="pdb   or   structures.0.structure">
+                                </div>
+                                <div class="cm-field">
+                                    <label class="form-label" for="m-schema" data-i18n="byom.rawSchema">Inputs as JSON (synced with the table above)</label>
+                                    <textarea id="m-schema" class="form-textarea cm-mono" rows="5"></textarea>
+                                </div>
+                            </details>
 
                             <div class="cm-field">
                                 <label class="cm-check">
                                     <input type="checkbox" id="m-public">
-                                    <span>Share this endpoint with all users of this Phonos Lab instance</span>
+                                    <span data-i18n="byom.share">Share with all users on this server</span>
                                 </label>
                             </div>
 
                             <div class="cm-inline-actions">
-                                <button type="button" class="btn btn-secondary" onclick="probeDraft()">Test Endpoint Live</button>
-                                <button type="submit" class="btn btn-primary">Save Custom Model</button>
+                                <button type="button" class="btn btn-secondary" onclick="probeDraft()" data-i18n="byom.testConn">Test connection</button>
+                                <button type="submit" class="btn btn-primary" id="btn-save" data-i18n="byom.save">Save model</button>
                             </div>
                             <div class="cm-probe-out" id="draft-probe-out"></div>
                         </form>
@@ -402,63 +421,35 @@
 
                 <div class="card">
                     <div class="card-header">
-                        <h2 class="card-title">Registered Custom Models &amp; Runner</h2>
+                        <h2 class="card-title" data-i18n="byom.yourModels">Your models</h2>
                     </div>
                     <div class="card-body">
-                        <p class="text-muted" style="margin-top:0; margin-bottom:12px; font-size:13px;">
-                            Execute registered models into any project, open outputs in the Mol* 3D Viewer, or invoke them from Python Notebooks. Reference server: <code>python3 examples/custom_model_server.py</code>.
-                        </p>
-                        <div id="custom-models-container" style="overflow-x:auto;">Loading models...</div>
+                        <div id="custom-models-container" style="overflow-x:auto;">Loading…</div>
+                        <div class="cm-probe-out" id="saved-test-out"></div>
 
                         <div class="cm-quick-run" id="quick-run-box">
                             <div class="cm-quick-run-head">
-                                <span class="card-title">RUN MODEL // <span id="qr-title" style="color:var(--accent-primary-light);"></span></span>
-                                <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('quick-run-box').style.display='none'">Close</button>
+                                <span class="card-title"><span data-i18n="byom.run">Run</span>: <span id="qr-title" style="color:var(--accent-primary-light);"></span></span>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('quick-run-box').style.display='none'" data-i18n="common.close">Close</button>
                             </div>
                             <input type="hidden" id="qr-model-id">
                             <div class="cm-form-grid-2">
                                 <div class="cm-field">
-                                    <label class="form-label" for="qr-project">Target Project</label>
+                                    <label class="form-label" for="qr-project" data-i18n="byom.project">Project</label>
                                     <select class="form-select" id="qr-project"></select>
                                 </div>
                                 <div class="cm-field">
-                                    <label class="form-label" for="qr-job-name">Job Name</label>
+                                    <label class="form-label" for="qr-job-name" data-i18n="byom.jobName">Job name</label>
                                     <input type="text" class="form-input" id="qr-job-name" value="Custom Endpoint Run">
                                 </div>
                             </div>
                             <div id="qr-dynamic-inputs"></div>
                             <div class="cm-inline-actions" style="margin-top:10px;">
-                                <button type="button" class="btn btn-primary" onclick="submitCustomJob()">Submit Job</button>
+                                <button type="button" class="btn btn-primary" onclick="submitCustomJob()" data-i18n="byom.submit">Start job</button>
                             </div>
                             <div class="cm-probe-out" id="qr-job-status"></div>
                         </div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- PANE 2: BUILT-IN MODEL URL OVERRIDES -->
-        <section class="cm-pane" id="pane-overrides">
-            <div class="card">
-                <div class="card-header">
-                    <h2 class="card-title">Self-Hosted NIM / Built-In URL Overrides</h2>
-                </div>
-                <div class="card-body">
-                    <p class="text-muted" style="margin-top:0; margin-bottom:14px; font-size:13px;">
-                        Redirect built-in models (Boltz-2, DiffDock, RFdiffusion, OpenFold3, ProteinMPNN, Evo 2) to self-hosted containers on your LAN or GPU cluster. Leave blank to use the default NVIDIA NIM endpoint.
-                    </p>
-                    <div style="overflow-x:auto;">
-                        <table class="table" style="width:100%;">
-                            <thead>
-                                <tr>
-                                    <th>Model ID</th>
-                                    <th>Model Name</th>
-                                    <th>Endpoint URL Override</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody id="overrides-tbody"></tbody>
-                        </table>
+                        <p class="text-muted" style="margin:14px 0 0; font-size:12px;" data-i18n="byom.refServer" data-i18n-html>Try it locally with the reference server: <code>python3 examples/custom_model_server.py</code></p>
                     </div>
                 </div>
             </div>
@@ -470,256 +461,296 @@
     <script>
         const CSRF = {{ (csrf_token if csrf_token is defined else '')|tojson }};
         let LOADED_MODELS = [];
-        let USER_PROJECTS = [];
+        let EDIT_ID = null;
+        const $ = (id) => document.getElementById(id);
 
+        const PROTO_HELP = {
+            direct_http: 'Phonos POSTs the inputs as JSON to the URL and reads the result from the response.',
+            nvidia_nim: 'A NIM container on your network (e.g. http://gpu-box:8000/biology/mit/boltz2/predict). Long jobs are polled automatically.',
+            openai_compat: 'Base URL of an OpenAI-compatible server, e.g. http://host:11434/v1 (Ollama), :1234/v1 (LM Studio), :8000/v1 (vLLM).',
+            huggingface: 'A Hugging Face Inference endpoint or TGI server. Usually needs a Bearer token.',
+            webhook_bridge: 'No URL needed: an external worker pulls queued jobs with a worker key and posts results back.',
+        };
+
+        const PRESETS = {
+            fastapi_pdb: { name: 'Lab Structure Predictor', mode: 'direct_http', desc: 'Local FastAPI model server that returns a 3D PDB structure.',
+                url: 'http://127.0.0.1:8095/predict', out: 'pdb', auth: 'none', outpath: 'pdb',
+                schema: [{ name: 'sequence', label: 'Protein sequence', type: 'textarea', required: true, default: 'MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ' }] },
+            local_nim: { name: 'Self-hosted Boltz-2 (NIM)', mode: 'nvidia_nim', desc: 'NVIDIA NIM container on a local GPU server.',
+                url: 'http://127.0.0.1:8000/biology/mit/boltz2/predict', out: 'cif', auth: 'none', outpath: 'structures.0.structure',
+                schema: [{ name: 'sequence', label: 'Protein sequence', type: 'textarea', required: true, default: 'MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ' }] },
+            huggingface: { name: 'Hugging Face ESM-2', mode: 'huggingface', desc: 'Protein language model fill-mask on Hugging Face Inference.',
+                url: 'https://api-inference.huggingface.co/models/facebook/esm2_t6_8M_UR50D', out: 'json', auth: 'bearer', outpath: '',
+                schema: [{ name: 'inputs', label: 'Masked sequence (<mask>)', type: 'text', required: true, default: 'MQIFVKTLTGKTITLEVEPS<mask>TIENVKAKIQDKEGIPP' }] },
+            ollama: { name: 'Ollama assistant', mode: 'openai_compat', desc: 'Local LLM via Ollama.', url: 'http://127.0.0.1:11434/v1', llm: 'llama3.1:8b',
+                out: 'json', auth: 'none', outpath: 'choices.0.message.content',
+                schema: [{ name: 'prompt', label: 'Prompt', type: 'textarea', required: true, default: 'Propose 3 stabilizing point mutations for ubiquitin.' }] },
+            lmstudio: { name: 'LM Studio assistant', mode: 'openai_compat', desc: 'Local LLM served by LM Studio.', url: 'http://127.0.0.1:1234/v1', llm: 'local-model',
+                out: 'json', auth: 'none', outpath: 'choices.0.message.content',
+                schema: [{ name: 'prompt', label: 'Prompt', type: 'textarea', required: true, default: 'Summarise the function of the p53 protein.' }] },
+            vllm: { name: 'vLLM assistant', mode: 'openai_compat', desc: 'LLM served by vLLM on a GPU server.', url: 'http://127.0.0.1:8000/v1', llm: 'meta-llama/Llama-3.1-8B-Instruct',
+                out: 'json', auth: 'none', outpath: 'choices.0.message.content',
+                schema: [{ name: 'prompt', label: 'Prompt', type: 'textarea', required: true, default: 'Explain what a pLDDT score means.' }] },
+        };
+
+        function T(key, fallback) {
+            try { if (window.i18n) { const v = window.i18n.t(key); if (v && v !== key) return v; } } catch (e) {}
+            return fallback;
+        }
         function escHtml(v) {
-            return String(v == null ? '' : v)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
+            return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         }
-
         function toast(msg) {
-            const el = document.getElementById('toast');
-            el.textContent = msg;
-            el.style.display = 'block';
-            clearTimeout(window.__t);
-            window.__t = setTimeout(() => { el.style.display = 'none'; }, 3800);
+            const el = $('toast'); el.textContent = msg; el.style.display = 'block';
+            clearTimeout(window.__t); window.__t = setTimeout(() => { el.style.display = 'none'; }, 3800);
         }
-
         function getCsrf() {
             if (CSRF) return CSRF;
             const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
             return m ? decodeURIComponent(m[1]) : '';
         }
-
         async function api(url, opts = {}) {
             const headers = Object.assign({ 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() }, opts.headers || {});
-            const res = await fetch(url, Object.assign({}, opts, { headers }));
+            const res = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
             return data;
         }
 
-        function switchPane(id, btn) {
-            document.querySelectorAll('.cm-pane').forEach(p => p.classList.remove('active'));
-            document.querySelectorAll('.tab-v2').forEach(b => b.classList.remove('active'));
-            document.getElementById('pane-' + id).classList.add('active');
-            btn.classList.add('active');
+        /* ---------- protocol-dependent form ---------- */
+        function applyMode() {
+            const mode = $('m-mode').value;
+            document.querySelectorAll('[data-show]').forEach(el => {
+                el.classList.toggle('cm-hidden', !el.dataset.show.split(' ').includes(mode));
+            });
+            $('proto-help').textContent = T('byom.help.' + mode, PROTO_HELP[mode] || '');
+            $('m-url').required = mode !== 'webhook_bridge';
+            $('m-llm-model').required = mode === 'openai_compat';
+            applyAuth();
+        }
+        function applyAuth() {
+            const a = $('m-auth').value;
+            $('f-header').hidden = a !== 'custom_header';
+            $('f-key').hidden = a === 'none';
+        }
+        $('m-mode').addEventListener('change', applyMode);
+        $('m-auth').addEventListener('change', applyAuth);
+
+        /* ---------- schema builder ---------- */
+        function addSchemaRow(f) {
+            f = f || { name: '', label: '', type: 'text', required: false, default: '' };
+            const row = document.createElement('div');
+            row.className = 'cm-schema-row';
+            row.innerHTML = `
+                <input type="text" class="form-input cm-mono" data-k="name" placeholder="sequence" value="${escHtml(f.name)}">
+                <input type="text" class="form-input" data-k="label" placeholder="Protein sequence" value="${escHtml(f.label || '')}">
+                <select class="form-select" data-k="type">
+                    ${['text', 'textarea', 'number', 'smiles', 'file'].map(t => `<option value="${t}" ${f.type === t ? 'selected' : ''}>${t}</option>`).join('')}
+                </select>
+                <input type="text" class="form-input cm-mono" data-k="default" placeholder="—" value="${escHtml(f.default == null ? '' : f.default)}">
+                <label><input type="checkbox" data-k="required" ${f.required ? 'checked' : ''}> req.</label>
+                <button type="button" class="btn btn-secondary btn-sm" aria-label="Remove input">✕</button>`;
+            row.querySelector('button').addEventListener('click', () => { row.remove(); syncSchemaToJson(); });
+            row.addEventListener('input', syncSchemaToJson);
+            $('schema-rows').appendChild(row);
+            syncSchemaToJson();
+        }
+        function readSchemaRows() {
+            return Array.from(document.querySelectorAll('#schema-rows .cm-schema-row')).map(r => {
+                const g = (k) => r.querySelector(`[data-k="${k}"]`);
+                const out = { name: g('name').value.trim(), label: g('label').value.trim() || g('name').value.trim(), type: g('type').value, required: g('required').checked };
+                if (g('default').value !== '') out.default = g('default').value;
+                return out;
+            }).filter(f => f.name);
+        }
+        function setSchema(list) {
+            $('schema-rows').innerHTML = '';
+            (list || []).forEach(f => addSchemaRow(f));
+            if (!(list || []).length) addSchemaRow();
+            syncSchemaToJson();
+        }
+        function syncSchemaToJson() { $('m-schema').value = JSON.stringify(readSchemaRows(), null, 2); }
+        $('m-schema').addEventListener('change', () => {
+            try {
+                const list = JSON.parse($('m-schema').value || '[]');
+                if (!Array.isArray(list)) throw new Error('must be a list');
+                $('schema-rows').innerHTML = '';
+                list.forEach(f => addSchemaRow(f));
+            } catch (e) { toast(T('byom.badJson', 'Invalid inputs JSON: ') + e.message); }
+        });
+
+        /* ---------- presets / reset / edit ---------- */
+        function fillForm(p) {
+            $('m-name').value = p.name || '';
+            $('m-mode').value = p.mode || 'direct_http';
+            $('m-desc').value = p.desc || '';
+            $('m-url').value = p.url || '';
+            $('m-llm-model').value = p.llm || '';
+            $('m-outfmt').value = p.out || 'json';
+            $('m-auth').value = p.auth || 'none';
+            $('m-header').value = p.header || '';
+            $('m-key').value = '';
+            $('m-outpath').value = p.outpath || '';
+            $('m-public').checked = !!p.public;
+            setSchema(p.schema || []);
+            applyMode();
+            $('draft-probe-out').style.display = 'none';
+        }
+        document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
+            document.querySelectorAll('[data-preset]').forEach(x => x.classList.toggle('is-active', x === b));
+            fillForm(PRESETS[b.dataset.preset]);
+        }));
+        function resetForm() {
+            EDIT_ID = null;
+            $('edit-banner').classList.remove('show');
+            $('form-title').textContent = T('byom.addTitle', 'Add a model');
+            $('btn-save').textContent = T('byom.save', 'Save model');
+            $('m-key').placeholder = '';
+            document.querySelectorAll('[data-preset]').forEach(x => x.classList.remove('is-active'));
+            fillForm({ schema: [] });
+        }
+        function editModel(id) {
+            const m = LOADED_MODELS.find(x => x.id === id);
+            if (!m) return;
+            EDIT_ID = id;
+            fillForm({
+                name: m.model_name, mode: m.endpoint_mode || 'direct_http', desc: m.model_description, url: m.worker_endpoint_url || '',
+                llm: m.upstream_model_name || '', out: m.output_format || 'json', auth: m.auth_type || 'none',
+                header: m.auth_header_name && m.auth_header_name !== 'Authorization' ? m.auth_header_name : '',
+                outpath: m.response_output_path || '', public: !!m.is_public, schema: Array.isArray(m.input_schema) ? m.input_schema : [],
+            });
+            $('m-key').placeholder = m.has_upstream_key ? T('byom.keyKeep', 'Stored — leave empty to keep') : '';
+            $('edit-name').textContent = m.model_name;
+            $('edit-banner').classList.add('show');
+            $('form-title').textContent = T('byom.editTitle', 'Edit model');
+            $('btn-save').textContent = T('byom.update', 'Save changes');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
-        function fillPreset(kind) {
-            if (kind === 'fastapi_pdb') {
-                document.getElementById('m-name').value = 'Local Helix / Structure Predictor';
-                document.getElementById('m-mode').value = 'direct_http';
-                document.getElementById('m-desc').value = 'Calls local FastAPI / Python model server and returns 3D PDB coordinates.';
-                document.getElementById('m-url').value = 'http://127.0.0.1:8090/predict';
-                document.getElementById('m-outfmt').value = 'pdb';
-                document.getElementById('m-auth').value = 'none';
-                document.getElementById('m-outpath').value = 'pdb';
-                document.getElementById('m-schema').value = JSON.stringify([
-                    { name: 'sequence', label: 'Amino Acid Sequence', type: 'textarea', required: true, default: 'MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVKALPDAQFEVVHSLAKWKRQTLGQHDFSAGEGLYTHMKALRPDEDRLSPLHSVYVDQWDWERVMGDGERQFSTLKSTVEAIWAGIKATEAAVSEEFGLAPFLPDQIHFVHSQELLSRYPDLDAKGRERAIAKDLGAVFLVGIGGKLSDGHRHDVRAPDYDDWSTPSELGHAGLNGDILVWNPVLEDAFELSSMGIRVDADTLKHQLALTGDEDRLELEWHQALLRGEMPQTIGGGIGQSRLTMLLLQLPHIGQVQAGVWPAAVRESVPSLL' }
-                ], null, 2);
-            } else if (kind === 'local_nim') {
-                document.getElementById('m-name').value = 'Self-Hosted NVIDIA NIM (LAN GPU)';
-                document.getElementById('m-mode').value = 'nvidia_nim';
-                document.getElementById('m-desc').value = 'Self-hosted BioNeMo / NIM container on local GPU server.';
-                document.getElementById('m-url').value = 'http://127.0.0.1:8000/v1/biology/mit/boltz2/predict';
-                document.getElementById('m-outfmt').value = 'cif';
-                document.getElementById('m-auth').value = 'none';
-                document.getElementById('m-outpath').value = 'structures.0.structure';
-            } else if (kind === 'huggingface') {
-                document.getElementById('m-name').value = 'HuggingFace ESM-2 Embeddings / Mask Fill';
-                document.getElementById('m-mode').value = 'huggingface';
-                document.getElementById('m-desc').value = 'Queries Hugging Face Inference endpoint for protein language model predictions.';
-                document.getElementById('m-url').value = 'https://api-inference.huggingface.co/models/facebook/esm2_t6_8M_UR50D';
-                document.getElementById('m-outfmt').value = 'json';
-                document.getElementById('m-auth').value = 'bearer';
-                document.getElementById('m-outpath').value = '';
-                document.getElementById('m-schema').value = JSON.stringify([
-                    { name: 'inputs', label: 'Masked Sequence (<mask>)', type: 'text', required: true, default: 'MQIFVKTLTGKTITLEVEPS<mask>TIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG' }
-                ], null, 2);
-            } else if (kind === 'openai_bio') {
-                document.getElementById('m-name').value = 'Local Ollama / vLLM Bio Assistant';
-                document.getElementById('m-mode').value = 'openai_compat';
-                document.getElementById('m-desc').value = 'Runs sequence/chemistry prompts against a local OpenAI-compatible LLM.';
-                document.getElementById('m-url').value = 'http://127.0.0.1:11434/v1';
-                document.getElementById('m-outfmt').value = 'json';
-                document.getElementById('m-auth').value = 'none';
-                document.getElementById('m-outpath').value = 'choices.0.message.content';
-                document.getElementById('m-schema').value = JSON.stringify([
-                    { name: 'prompt', label: 'Scientific Prompt', type: 'textarea', required: true, default: 'Propose 3 stabilizing point mutations for ubiquitin.' }
-                ], null, 2);
-            }
+        function payload() {
+            const mode = $('m-mode').value;
+            const auth = $('m-auth').value;
+            const body = {
+                model_name: $('m-name').value.trim(),
+                model_description: $('m-desc').value.trim(),
+                worker_endpoint_url: mode === 'webhook_bridge' ? null : ($('m-url').value.trim() || null),
+                endpoint_mode: mode,
+                output_format: $('m-outfmt').value,
+                auth_type: mode === 'webhook_bridge' ? 'none' : auth,
+                auth_header_name: auth === 'custom_header' ? ($('m-header').value.trim() || 'X-API-Key') : (auth === 'x-api-key' ? 'X-API-Key' : 'Authorization'),
+                upstream_model_name: mode === 'openai_compat' ? $('m-llm-model').value.trim() : '',
+                response_output_path: $('m-outpath').value.trim(),
+                input_schema: readSchemaRows(),
+                is_public: $('m-public').checked,
+            };
+            if ($('m-key').value) body.upstream_api_key = $('m-key').value;
+            return body;
         }
 
         async function probeDraft() {
-            const out = document.getElementById('draft-probe-out');
-            out.classList.remove('is-error');
-            out.style.display = 'block';
-            out.textContent = '[PROBE] Contacting endpoint...';
-            let sample = null;
+            const out = $('draft-probe-out');
+            out.classList.remove('is-error'); out.style.display = 'block';
+            out.textContent = T('byom.testing', 'Contacting server…');
+            const b = payload();
+            const sample = {};
+            b.input_schema.forEach(f => { if (f.default !== undefined) sample[f.name] = f.default; });
             try {
-                const schema = JSON.parse(document.getElementById('m-schema').value || '[]');
-                sample = {};
-                schema.forEach(f => { if (f.name && f.default !== undefined) sample[f.name] = f.default; });
-                if (!Object.keys(sample).length) sample = null;
-            } catch (_) {}
-            try {
-                const res = await api('/api/user-models/probe-endpoint', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        model_name: document.getElementById('m-name').value,
-                        worker_endpoint_url: document.getElementById('m-url').value.trim(),
-                        endpoint_mode: document.getElementById('m-mode').value,
-                        output_format: document.getElementById('m-outfmt').value,
-                        auth_type: document.getElementById('m-auth').value,
-                        upstream_api_key: document.getElementById('m-key').value,
-                        response_output_path: document.getElementById('m-outpath').value.trim(),
-                        sample_input: sample
-                    })
-                });
-                out.textContent = '[OK] ' + (res.latency_ms || 0) + ' ms | format=' + (res.detected_format || res.status_code) + '\n' + (res.preview || res.detail || '');
+                const res = await api('/api/user-models/probe-endpoint', { method: 'POST', body: JSON.stringify(Object.assign({}, b, { sample_input: Object.keys(sample).length ? sample : null })) });
+                out.textContent = '✓ ' + (res.latency_ms || 0) + ' ms · ' + (res.detected_format || res.status_code || '') + '\n' + (res.preview || res.detail || '');
             } catch (e) {
                 out.classList.add('is-error');
-                out.textContent = '[FAILED] ' + e.message;
+                out.textContent = '✗ ' + e.message;
             }
         }
 
-        document.getElementById('byom-form').addEventListener('submit', async function(e) {
+        $('byom-form').addEventListener('submit', async function (e) {
             e.preventDefault();
-            let schema;
+            const body = payload();
+            if (!body.input_schema.length) { toast(T('byom.needInput', 'Add at least one input.')); return; }
             try {
-                schema = JSON.parse(document.getElementById('m-schema').value);
-                if (!Array.isArray(schema)) throw new Error('Schema must be a JSON array.');
-            } catch (err) {
-                toast('Invalid schema JSON: ' + err.message);
-                return;
-            }
-            try {
-                await api('/api/user-models', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        model_name: document.getElementById('m-name').value.trim(),
-                        model_description: document.getElementById('m-desc').value.trim(),
-                        worker_endpoint_url: document.getElementById('m-url').value.trim() || null,
-                        endpoint_mode: document.getElementById('m-mode').value,
-                        output_format: document.getElementById('m-outfmt').value,
-                        auth_type: document.getElementById('m-auth').value,
-                        upstream_api_key: document.getElementById('m-key').value,
-                        response_output_path: document.getElementById('m-outpath').value.trim(),
-                        input_schema: schema,
-                        is_public: document.getElementById('m-public').checked
-                    })
-                });
-                document.getElementById('m-key').value = '';
-                toast('Custom model registered.');
+                if (EDIT_ID) {
+                    await api('/api/user-models/' + EDIT_ID, { method: 'PUT', body: JSON.stringify(body) });
+                    toast(T('byom.updated', 'Model updated.'));
+                } else {
+                    await api('/api/user-models', { method: 'POST', body: JSON.stringify(body) });
+                    toast(T('byom.saved', 'Model saved.'));
+                }
+                resetForm();
                 loadCustomModels();
-            } catch (ex) {
-                toast('Error: ' + ex.message);
-            }
+            } catch (ex) { toast(ex.message); }
         });
 
+        /* ---------- list / run / test ---------- */
         async function loadCustomModels() {
-            const box = document.getElementById('custom-models-container');
+            const box = $('custom-models-container');
             try {
                 const res = await api('/api/user-models?include_public=true');
                 LOADED_MODELS = res.models || [];
                 if (!LOADED_MODELS.length) {
-                    box.innerHTML = '<div class="cm-empty">No custom models registered yet. Select a preset on the left or start <code>python3 examples/custom_model_server.py</code> to register your first endpoint.</div>';
+                    box.innerHTML = `<div class="cm-empty">${escHtml(T('byom.empty', 'No models yet. Pick a "Start from" preset on the left to add your first one.'))}</div>`;
                     return;
                 }
                 box.innerHTML = `<table class="table" style="width:100%;">
-                    <thead><tr><th>Model</th><th>Protocol</th><th>Out</th><th>Runs</th><th>Actions</th></tr></thead>
+                    <thead><tr><th>${escHtml(T('byom.colModel', 'Model'))}</th><th>${escHtml(T('byom.colType', 'Type'))}</th><th class="num">${escHtml(T('byom.colRuns', 'Runs'))}</th><th></th></tr></thead>
                     <tbody>${LOADED_MODELS.map(m => `
                         <tr>
-                            <td>
-                                <strong>${escHtml(m.model_name)}</strong>
-                                <div class="cm-subtext">${escHtml(m.worker_endpoint_url || 'Bridge Queue')}</div>
-                            </td>
-                            <td>
-                                <span class="status-pill running">${escHtml(m.endpoint_mode || 'direct_http')}</span>
-                                ${m.has_upstream_key ? '<span class="status-pill completed" style="margin-left:4px;">KEY SEALED</span>' : ''}
-                            </td>
-                            <td class="num"><code>.${escHtml(m.output_format || 'json')}</code></td>
+                            <td><strong>${escHtml(m.model_name)}</strong><div class="cm-subtext">${escHtml(m.worker_endpoint_url || T('byom.bridge', 'External worker'))}</div></td>
+                            <td><span class="status-pill running">${escHtml(m.endpoint_mode || 'direct_http')}</span> <code>.${escHtml(m.output_format || 'json')}</code></td>
                             <td class="num">${Number(m.total_jobs_run || 0)}</td>
-                            <td>
-                                <div class="cm-inline-actions">
-                                    <button type="button" class="btn btn-primary btn-sm" onclick="openQuickRun(${Number(m.id)})">Run</button>
-                                    <button type="button" class="btn btn-secondary btn-sm" onclick="testSaved(${Number(m.id)})">Test</button>
-                                    ${m.is_owned_by_user ? `<button type="button" class="btn btn-danger btn-sm" onclick="delModel(${Number(m.id)})">Delete</button>` : ''}
-                                </div>
-                            </td>
-                        </tr>
-                    `).join('')}</tbody>
+                            <td><div class="cm-inline-actions">
+                                <button type="button" class="btn btn-primary btn-sm" onclick="openQuickRun(${Number(m.id)})">${escHtml(T('byom.run', 'Run'))}</button>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="testSaved(${Number(m.id)})">${escHtml(T('byom.test', 'Test'))}</button>
+                                ${m.is_owned_by_user ? `<button type="button" class="btn btn-secondary btn-sm" onclick="editModel(${Number(m.id)})">${escHtml(T('common.edit', 'Edit'))}</button>
+                                <button type="button" class="btn btn-danger btn-sm" onclick="delModel(${Number(m.id)})">${escHtml(T('common.delete', 'Delete'))}</button>` : ''}
+                            </div></td>
+                        </tr>`).join('')}</tbody>
                 </table>`;
             } catch (e) {
-                box.innerHTML = '<div class="cm-empty" style="color:#f87171;">Failed to load models: ' + escHtml(e.message) + '</div>';
+                box.innerHTML = '<div class="cm-empty" style="color:#f87171;">' + escHtml(e.message) + '</div>';
             }
         }
 
         async function loadProjects() {
             try {
                 const projs = await api('/api/projects');
-                USER_PROJECTS = Array.isArray(projs) ? projs : [];
-                const sel = document.getElementById('qr-project');
-                sel.innerHTML = USER_PROJECTS.map(p => `<option value="${Number(p.id)}">${escHtml(p.name)}</option>`).join('');
+                $('qr-project').innerHTML = (Array.isArray(projs) ? projs : []).map(p => `<option value="${Number(p.id)}">${escHtml(p.name)}</option>`).join('');
             } catch (_) {}
         }
 
         function openQuickRun(id) {
             const m = LOADED_MODELS.find(x => x.id === id);
             if (!m) return;
-            document.getElementById('quick-run-box').style.display = 'block';
-            document.getElementById('qr-title').textContent = m.model_name;
-            document.getElementById('qr-model-id').value = m.id;
-            document.getElementById('qr-job-name').value = m.model_name + ' Run';
-            const dyn = document.getElementById('qr-dynamic-inputs');
+            $('quick-run-box').style.display = 'block';
+            $('qr-title').textContent = m.model_name;
+            $('qr-model-id').value = m.id;
+            $('qr-job-name').value = m.model_name + ' run';
             const schema = Array.isArray(m.input_schema) ? m.input_schema : [];
-            dyn.innerHTML = schema.map(f => `
+            $('qr-dynamic-inputs').innerHTML = schema.map(f => `
                 <div class="cm-field">
                     <label class="form-label">${escHtml(f.label || f.name)}${f.required ? ' *' : ''}</label>
                     ${f.type === 'textarea'
                         ? `<textarea class="form-textarea cm-mono" data-fname="${escHtml(f.name)}" rows="3">${escHtml(f.default || '')}</textarea>`
-                        : `<input type="text" class="form-input" data-fname="${escHtml(f.name)}" value="${escHtml(f.default || '')}">`}
-                </div>
-            `).join('');
+                        : `<input type="${f.type === 'number' ? 'number' : 'text'}" class="form-input" data-fname="${escHtml(f.name)}" value="${escHtml(f.default || '')}">`}
+                </div>`).join('');
+            $('quick-run-box').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
 
         async function submitCustomJob() {
-            const mid = parseInt(document.getElementById('qr-model-id').value, 10);
-            const pid = parseInt(document.getElementById('qr-project').value || '0', 10) || null;
-            const jname = document.getElementById('qr-job-name').value.trim() || 'Custom Model Run';
+            const mid = parseInt($('qr-model-id').value, 10);
+            const pid = parseInt($('qr-project').value || '0', 10) || null;
+            const jname = $('qr-job-name').value.trim() || 'Custom model run';
             const input = {};
-            document.querySelectorAll('#qr-dynamic-inputs [data-fname]').forEach(el => {
-                input[el.getAttribute('data-fname')] = el.value;
-            });
-            const statusBox = document.getElementById('qr-job-status');
-            if (statusBox) {
-                statusBox.classList.remove('is-error');
-                statusBox.style.display = 'block';
-                statusBox.textContent = '[QUEUED] Submitting job...';
-            }
+            document.querySelectorAll('#qr-dynamic-inputs [data-fname]').forEach(el => { input[el.getAttribute('data-fname')] = el.value; });
+            const statusBox = $('qr-job-status');
+            statusBox.classList.remove('is-error'); statusBox.style.display = 'block';
+            statusBox.textContent = T('byom.submitting', 'Submitting…');
             try {
-                const res = await api('/api/user-models/submit-job', {
-                    method: 'POST',
-                    body: JSON.stringify({ model_id: mid, project_id: pid, job_name: jname, input })
-                });
-                const shortId = String(res.job_id || '').slice(0, 8);
-                toast('Job submitted (' + shortId + ') via ' + res.endpoint_mode);
-                if (statusBox) {
-                    statusBox.innerHTML = '[RUNNING] Job ' + escHtml(shortId) + ' executing via ' + escHtml(res.endpoint_mode) + '...';
-                }
+                const res = await api('/api/user-models/submit-job', { method: 'POST', body: JSON.stringify({ model_id: mid, project_id: pid, job_name: jname, input }) });
+                statusBox.textContent = T('byom.running', 'Running…') + ' ' + String(res.job_id || '').slice(0, 8);
                 pollCustomJobStatus(res.job_id, statusBox);
-                loadCustomModels();
             } catch (e) {
-                if (statusBox) {
-                    statusBox.classList.add('is-error');
-                    statusBox.textContent = '[ERROR] ' + e.message;
-                }
-                toast('Error: ' + e.message);
+                statusBox.classList.add('is-error');
+                statusBox.textContent = '✗ ' + e.message;
             }
         }
 
@@ -730,89 +761,50 @@
                 const st = String(r.job_status || r.queue_status || '').toLowerCase();
                 if (st === 'completed') {
                     statusBox.classList.remove('is-error');
-                    const outFile = (r.output && (r.output.output_file || r.output.filename)) || r.output_file || r.result_file || '';
-                    statusBox.innerHTML =
-                        '[COMPLETED] Job ' + escHtml(String(jobId).slice(0, 8)) +
-                        (outFile ? (' | Output: ' + escHtml(outFile)) : '') +
-                        '<div class="cm-inline-actions" style="margin-top:8px;">' +
-                        '<a class="btn btn-primary btn-sm" href="/dashboard#visualizer">Open in 3D Visualizer</a>' +
-                        '<a class="btn btn-secondary btn-sm" href="/dashboard#jobs">View in Jobs</a>' +
-                        '</div>';
+                    statusBox.innerHTML = '✓ ' + escHtml(T('byom.done', 'Finished')) +
+                        '<div class="cm-inline-actions" style="margin-top:8px;"><a class="btn btn-primary btn-sm" href="/dashboard#visualizer">' + escHtml(T('byom.open3d', 'Open in 3D viewer')) +
+                        '</a><a class="btn btn-secondary btn-sm" href="/dashboard#jobs">' + escHtml(T('byom.viewJobs', 'View in Jobs')) + '</a></div>';
                     loadCustomModels();
                     return;
                 }
                 if (st === 'failed') {
                     statusBox.classList.add('is-error');
-                    statusBox.textContent = '[FAILED] ' + (r.error_message || r.error || 'Execution failed');
+                    statusBox.textContent = '✗ ' + (r.error_message || r.error || 'Failed');
                     return;
                 }
-                if (attempt < 45) {
-                    statusBox.textContent = '[' + (st || 'running').toUpperCase() + '] Job ' + String(jobId).slice(0, 8) + '...';
-                    setTimeout(() => pollCustomJobStatus(jobId, statusBox, attempt + 1), 700);
-                }
+                if (attempt < 45) setTimeout(() => pollCustomJobStatus(jobId, statusBox, attempt + 1), 800);
             } catch (_) {
-                if (attempt < 15) {
-                    setTimeout(() => pollCustomJobStatus(jobId, statusBox, attempt + 1), 700);
-                }
+                if (attempt < 15) setTimeout(() => pollCustomJobStatus(jobId, statusBox, attempt + 1), 800);
             }
         }
 
         async function testSaved(id) {
-            toast('Testing endpoint...');
+            const out = $('saved-test-out');
+            const m = LOADED_MODELS.find(x => x.id === id) || {};
+            out.classList.remove('is-error'); out.style.display = 'block';
+            out.textContent = (m.model_name || '') + ': ' + T('byom.testing', 'Contacting server…');
             try {
                 const r = await api('/api/user-models/' + id + '/test-endpoint', { method: 'POST', body: '{}' });
-                toast('Endpoint OK (' + (r.latency_ms || 0) + ' ms)');
-            } catch (e) { toast('Endpoint failed: ' + e.message); }
-        }
-
-        async function delModel(id) {
-            if (!confirm('Delete this custom model?')) return;
-            try {
-                await api('/api/user-models/' + id, { method: 'DELETE' });
-                toast('Custom model deleted.');
-                loadCustomModels();
-            } catch (e) { toast('Error: ' + e.message); }
-        }
-
-        async function loadOverrides() {
-            try {
-                const res = await api('/api/model-providers');
-                const otb = document.getElementById('overrides-tbody');
-                if (!otb) return;
-                otb.innerHTML = (res.builtin_models || []).map(bm => {
-                    const safeMid = escHtml(bm.id);
-                    return `
-                    <tr>
-                        <td class="num"><code>${safeMid}</code></td>
-                        <td><strong>${escHtml(bm.name)}</strong></td>
-                        <td><input type="text" class="form-input cm-mono" id="ov-${safeMid}" value="${escHtml(bm.override ? bm.override.endpoint_url : '')}" placeholder="Default NVIDIA NIM Cloud URL"></td>
-                        <td>
-                            <div class="cm-inline-actions">
-                                <button type="button" class="btn btn-primary btn-sm" onclick="saveOverride('${safeMid}')">Save</button>
-                                ${bm.override ? `<button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('ov-${safeMid}').value='';saveOverride('${safeMid}')">Reset</button>` : ''}
-                            </div>
-                        </td>
-                    </tr>`;
-                }).join('');
+                out.textContent = '✓ ' + (m.model_name || '') + ' · ' + (r.latency_ms || 0) + ' ms' + (r.preview ? '\n' + r.preview : '');
             } catch (e) {
-                const otb = document.getElementById('overrides-tbody');
-                if (otb) otb.innerHTML = '<tr><td colspan="4" style="color:#f87171;">Failed to load overrides: ' + escHtml(e.message) + '</td></tr>';
+                out.classList.add('is-error');
+                out.textContent = '✗ ' + (m.model_name || '') + ': ' + e.message;
             }
         }
 
-        async function saveOverride(mid) {
-            const url = document.getElementById('ov-' + mid).value.trim();
+        async function delModel(id) {
+            if (!confirm(T('byom.confirmDelete', 'Delete this model?'))) return;
             try {
-                await api('/api/model-providers/builtin-override', {
-                    method: 'POST',
-                    body: JSON.stringify({ model_id: mid, endpoint_url: url })
-                });
-                toast(url ? ('Override saved for ' + mid) : ('Reset ' + mid + ' to default URL'));
-                loadOverrides();
-            } catch (e) { toast('Error: ' + e.message); }
+                await api('/api/user-models/' + id, { method: 'DELETE' });
+                toast(T('byom.deleted', 'Model deleted.'));
+                if (EDIT_ID === id) resetForm();
+                loadCustomModels();
+            } catch (e) { toast(e.message); }
         }
 
-        loadCustomModels(); loadProjects(); loadOverrides();
+        resetForm();
+        loadCustomModels();
+        loadProjects();
     </script>
 </body>
 </html>

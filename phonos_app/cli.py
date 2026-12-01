@@ -233,6 +233,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     pg.add_argument("--data-dir", default="")
     pg.add_argument("--reset", action="store_true", help="Reset Playground database & demo files")
     pg.add_argument("--no-browser", action="store_true")
+    pg.add_argument("--https", action="store_true", help="Serve over HTTPS with a self-signed certificate (LAN)")
 
     # production
     pr = sub.add_parser("production", help="Start clean Production lab instance (port 5041)")
@@ -240,6 +241,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     pr.add_argument("--port", type=int, default=launcher.PRODUCTION_PORT)
     pr.add_argument("--data-dir", default="")
     pr.add_argument("--no-browser", action="store_true")
+    pr.add_argument("--https", action="store_true", help="Serve over HTTPS with a self-signed certificate (LAN)")
     pr.add_argument("--admin-user", default="")
     pr.add_argument("--admin-password", default="")
     pr.add_argument("--lab-name", default="Phonos Lab")
@@ -250,6 +252,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     sv.add_argument("--port", type=int, default=launcher.PRODUCTION_PORT)
     sv.add_argument("--data-dir", default="")
     sv.add_argument("--no-browser", action="store_true")
+    sv.add_argument("--https", action="store_true", help="Serve over HTTPS with a self-signed certificate (LAN)")
 
     # both
     bt = sub.add_parser("both", help="Run Playground (:5040) and Production (:5041) side by side")
@@ -259,6 +262,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     bt.add_argument("--data-dir", default="")
     bt.add_argument("--reset", action="store_true")
     bt.add_argument("--no-browser", action="store_true")
+    bt.add_argument("--https", action="store_true", help="Serve over HTTPS with a self-signed certificate (LAN)")
 
     # setup
     st = sub.add_parser("setup", help="Initialize Playground and/or Production databases without starting server")
@@ -275,6 +279,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
     ui.add_argument("--no-browser", action="store_true")
 
     # accounts
+    ag = sub.add_parser("admin-gui", help="Open the desktop Server Admin window (admin password & API keys)")
+    ag.add_argument("--mode", choices=("production", "playground"), default="production")
+    ag.add_argument("--data-dir", default="")
+
     ac = sub.add_parser("accounts", help="Manage local username + password Lab Accounts")
     ac.add_argument("--data-dir", default="", help="Override base data directory")
     ac_sub = ac.add_subparsers(dest="account_action", required=True)
@@ -330,6 +338,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
 
+    if getattr(args, "https", False):
+        os.environ["PHONOS_HTTPS"] = "1"
+
     if args.cmd == "playground":
         base = Path(args.data_dir).expanduser().resolve() if args.data_dir else launcher._default_base_dir()
         return launcher.run_single(
@@ -364,6 +375,11 @@ def main(argv: list[str] | None = None) -> int:
             reset=args.reset,
             no_browser=args.no_browser,
         )
+
+    if args.cmd == "admin-gui":
+        from .admin_gui import main as admin_gui_main
+        gui_args = ["--mode", args.mode] + (["--data-dir", args.data_dir] if args.data_dir else [])
+        return admin_gui_main(gui_args)
 
     if args.cmd == "setup":
         base = Path(args.data_dir).expanduser().resolve() if args.data_dir else launcher._default_base_dir()

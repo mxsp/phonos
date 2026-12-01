@@ -184,48 +184,6 @@ def robots_txt():
     return Response("\n".join(lines), mimetype='text/plain')
 
 
-@app.route('/api/consent', methods=['POST'])
-def record_consent():
-    """Record a server-side proof of cookie consent (GDPR Art. 7(1) accountability).
-
-    Public and CSRF-free on purpose: the consent banner posts here via
-    navigator.sendBeacon before the user is ever logged in, and the worst an
-    attacker could forge is an extra audit row. Consent itself is enforced
-    client-side by PhonosConsent; this endpoint is only the durable audit trail
-    of when, and to what version, a visitor (anonymous or signed-in) consented.
-
-    Best-effort: it never blocks or breaks the client consent flow.
-    """
-    analytics = False
-    consent_version = None
-    try:
-        data = request.get_json(silent=True) or {}
-        analytics = bool(data.get('analytics'))
-        consent_version = data.get('version')
-    except Exception:  # noqa: BLE001 - malformed body must not 500 the beacon
-        pass
-
-    try:
-        from ..helpers.audit_log import log_audit_event, AuditEventType
-        log_audit_event(
-            AuditEventType.CONSENT_GRANTED if analytics else AuditEventType.CONSENT_WITHDRAWN,
-            action=f"Analytics consent {'granted' if analytics else 'withdrawn'}",
-            result='success',
-            resource_type='consent',
-            details={
-                'analytics': analytics,
-                'consent_version': consent_version,
-                'path': request.path,
-            },
-            severity='info',
-        )
-    except Exception:  # noqa: BLE001 - the audit write is best-effort
-        logger.exception('Failed to record consent audit event')
-
-    # 204: the client uses sendBeacon and ignores the response body.
-    return ('', 204)
-
-
 def _summarize_storage(storage_state: dict) -> dict[str, str]:
     """Prepare human-readable storage usage strings for templates."""
 
@@ -252,7 +210,16 @@ def index():
     if 'user_id' in session:
         return redirect(url_for('oversight', auto=1))
     from .. import __version__
-    return render_template('index.html', version=__version__)
+    instance_name, needs_setup = "Phonos", False
+    try:
+        from ..helpers.lab_accounts import get_lab_setting
+        db = get_db()
+        instance_name = get_lab_setting(db, "instance_name", os.environ.get("PHONOS_LAB_NAME", "Phonos Lab")) or "Phonos"
+        row = db.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+        needs_setup = int((dict(row).get("cnt") if hasattr(row, "keys") else row[0]) or 0) == 0
+    except Exception:  # noqa: BLE001 - landing page must always render
+        pass
+    return render_template('index.html', version=__version__, instance_name=instance_name, needs_setup=needs_setup)
 
 # Demo route disabled - users must register/login
 # @app.route('/demo')
@@ -1269,14 +1236,6 @@ def profile_settings():
 def custom_models():
     """Custom user models management page"""
     return render_template('custom_models.html')
-
-
-@app.route('/user_model_builder')
-@app.route('/user_model_builder/<int:model_id>')
-@login_required
-def user_model_builder(model_id: int = None):
-    """Standalone custom-model schema builder (used for deep links and full-page editing)."""
-    return render_template('user_model_builder.html', model_id=model_id)
 
 
 @app.route('/profile/<int:user_id>')

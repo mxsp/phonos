@@ -11795,21 +11795,13 @@ console.log(data);`
                         </div>
                     </div>
                     ${(window.PHONOS_CONFIG?.isAdmin || userInfo.is_admin) ? `
-                    <div class="card card-span-2" id="admin-account-api-keys-card">
+                    <div class="card card-span-2" id="admin-server-settings-card">
                         <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-                            <h3 class="card-title">Admin API Keys // NVIDIA, Wolfram &amp; IBM Cloud</h3>
-                            <div style="display:flex;align-items:center;gap:8px;">
-                                <span class="status-pill completed">AES-GCM VAULT</span>
-                                <a href="/admin/accounts#api-keys" class="btn btn-secondary btn-sm">Lab Control Center</a>
-                            </div>
+                            <h3 class="card-title" data-i18n="hub.title">Server Settings</h3>
+                            <a href="/admin/settings" class="btn btn-primary btn-sm" data-i18n="settings.serverSettingsLink">Open Server Settings</a>
                         </div>
                         <div class="card-body">
-                            <p class="text-sm text-muted" style="margin-top:0;margin-bottom:var(--space-4);">
-                                Manage instance-wide encrypted API keys for NVIDIA NIM / BioNeMo, Wolfram Engine / Cloud, and IBM Cloud Quantum. Environment variables take precedence when set.
-                            </p>
-                            <div id="admin-settings-api-keys-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;">
-                                <div class="text-sm text-muted">Loading providers...</div>
-                            </div>
+                            <p class="text-sm text-muted" style="margin:0;" data-i18n="settings.serverSettingsHint">API keys, users, endpoints and network access are managed by admins in Server Settings.</p>
                         </div>
                     </div>
                     ` : ''}
@@ -12103,155 +12095,10 @@ console.log(data);`
                 <div class="settings-section-cards">
                     <div class="card card-span-2">
                         <div class="card-header">
-                            <h3 class="card-title" data-i18n="settings.cookieSettings">
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display: inline-block; vertical-align: middle; margin-right: 8px;">
-                                    <path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/>
-                                    <path d="M8.5 8.5v.01"/>
-                                    <path d="M16 15.5v.01"/>
-                                    <path d="M12 12v.01"/>
-                                    <path d="M11 17v.01"/>
-                                    <path d="M7 14v.01"/>
-                                </svg>
-                                Cookie Settings
-                            </h3>
-                            <p class="text-xs text-muted" style="margin-top: 8px;" data-i18n="settings.cookieSettingsDesc">Manage your cookie preferences and privacy settings</p>
+                            <h3 class="card-title" data-i18n="settings.cookiesTitle">Cookies</h3>
                         </div>
                         <div class="card-body">
-                            <div class="cookie-category" style="margin-bottom: var(--space-4); padding: var(--space-3); background: var(--color-bg-secondary); border-radius: var(--radius-md); border: 1px solid var(--color-border);">
-                                <div class="flex items-center justify-between">
-                                    <div style="flex: 1;">
-                                        <div class="flex items-center gap-2" style="margin-bottom: 6px;">
-                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #10b981;">
-                                                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                                                <polyline points="22 4 12 14.01 9 11.01"/>
-                                            </svg>
-                                            <span class="text-sm font-medium" data-i18n="settings.strictlyNecessary">Strictly Necessary Cookies</span>
-                                        </div>
-                                        <div class="text-xs text-muted" style="margin-bottom: 8px;" data-i18n="settings.strictlyNecessaryDesc">
-                                            Essential for the website to function properly. These cookies enable core functionality such as security, network management, and accessibility.
-                                        </div>
-                                        <details style="margin-top: 8px;">
-                                            <summary style="cursor: pointer; color: var(--color-primary); font-size: 0.75rem; font-weight: 500;" data-i18n="settings.viewCookieDetails">View cookie details</summary>
-                                            <div style="margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--color-border);">
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">session</strong> <span data-i18n="settings.sessionDesc">Session identifier</span>
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: Session • Domain: phonos.fyreflysystems.de</div>
-                                                </div>
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">csrf_token</strong> <span data-i18n="settings.csrfTokenDesc">CSRF protection</span>
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: Session • Domain: phonos.fyreflysystems.de</div>
-                                                </div>
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">cookie_consent</strong> <span data-i18n="settings.cookieConsentDesc">Cookie preferences</span>
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: 1 year • Domain: phonos.fyreflysystems.de</div>
-                                                </div>
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">phonos_remember</strong> <span data-i18n="settings.phonosRememberDesc">Persistent login</span>
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: 30 days • Domain: phonos.fyreflysystems.de</div>
-                                                </div>
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">phonos_2fa_trust</strong> <span data-i18n="settings.phonos2faTrustDesc">Skip 2FA on trusted device</span>
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: 3 days • Domain: phonos.fyreflysystems.de</div>
-                                                </div>
-                                            </div>
-                                        </details>
-                                    </div>
-                                    <span class="badge badge-success" style="margin-left: 12px; white-space: nowrap;" data-i18n="settings.alwaysActive">Always Active</span>
-                                </div>
-                            </div>
-
-                            <div class="cookie-category" style="margin-bottom: var(--space-4); padding: var(--space-3); background: var(--color-bg-secondary); border-radius: var(--radius-md); border: 1px solid var(--color-border);">
-                                <div class="flex items-center justify-between">
-                                    <div style="flex: 1;">
-                                        <div class="flex items-center gap-2" style="margin-bottom: 6px;">
-                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #6366f1;">
-                                                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
-                                            </svg>
-                                            <span class="text-sm font-medium" data-i18n="settings.analyticsCookies">Performance & Analytics Cookies</span>
-                                        </div>
-                                        <div class="text-xs text-muted" style="margin-bottom: 8px;" data-i18n="settings.analyticsCookiesDesc">
-                                            Help us understand how visitors interact with our website by collecting and reporting information anonymously.
-                                        </div>
-                                        <details style="margin-top: 8px;">
-                                            <summary style="cursor: pointer; color: var(--color-primary); font-size: 0.75rem; font-weight: 500;" data-i18n="settings.viewCookieDetails">View cookie details</summary>
-                                            <div style="margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--color-border);">
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">_ga</strong> - <span data-i18n="cookies.analyticsTitle">Google Analytics</span>
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: 2 years • Domain: .phonos.fyreflysystems.de</div>
-                                                    <div style="font-size: 0.7rem; margin-top: 4px;" data-i18n="cookies.analyticsDesc">Help us improve the platform with Google Analytics (IP anonymization enabled)</div>
-                                                </div>
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">_ga_*</strong> - Google Analytics Session
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: 2 years • Domain: .phonos.fyreflysystems.de</div>
-                                                    <div style="font-size: 0.7rem; margin-top: 4px;">Persists session state</div>
-                                                </div>
-                                            </div>
-                                        </details>
-                                    </div>
-                                    <label class="toggle-switch" style="margin-left: 12px;">
-                                        <input type="checkbox" id="analytics-toggle" ${localStorage.getItem('cookie-consent-v2') === 'accepted' ? 'checked' : ''} onchange="App.toggleCookieCategory('analytics', this.checked)">
-                                        <span class="toggle-slider"></span>
-                                    </label>
-                                </div>
-                            </div>
-
-                            <div class="cookie-category" style="margin-bottom: var(--space-4); padding: var(--space-3); background: var(--color-bg-secondary); border-radius: var(--radius-md); border: 1px solid var(--color-border);">
-                                <div class="flex items-center justify-between">
-                                    <div style="flex: 1;">
-                                        <div class="flex items-center gap-2" style="margin-bottom: 6px;">
-                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #f97316;">
-                                                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-                                                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                                            </svg>
-                                            <span class="text-sm font-medium" data-i18n="settings.securityInfraCookies">Security & Infrastructure Cookies</span>
-                                        </div>
-                                        <div class="text-xs text-muted" style="margin-bottom: 8px;" data-i18n="settings.securityInfraCookiesDesc">
-                                            Cloudflare CDN cookies essential for security, DDoS protection, and content delivery. Required for the website to function.
-                                        </div>
-                                        <details style="margin-top: 8px;">
-                                            <summary style="cursor: pointer; color: var(--color-primary); font-size: 0.75rem; font-weight: 500;" data-i18n="settings.viewCookieDetails">View cookie details</summary>
-                                            <div style="margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--color-border);">
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">__cflb</strong> - <span data-i18n="settings.cloudflareLBDesc">Cloudflare Load Balancer</span>
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: Session • Domain: .phonos.fyreflysystems.de</div>
-                                                    <div style="font-size: 0.7rem; margin-top: 4px;">Optimizes connection routing</div>
-                                                </div>
-                                                <div style="margin-bottom: 8px;">
-                                                    <strong style="font-size: 0.75rem;">__cf_bm</strong> - <span data-i18n="settings.cloudflareBotDesc">Cloudflare Bot Management</span>
-                                                    <div style="color: var(--color-text-tertiary); font-size: 0.7rem;">Expires: 30 minutes • Domain: .phonos.fyreflysystems.de</div>
-                                                    <div style="font-size: 0.7rem; margin-top: 4px;">Distinguishes between humans and bots</div>
-                                                </div>
-                                            </div>
-                                        </details>
-                                    </div>
-                                    <span class="badge badge-success" style="margin-left: 12px; white-space: nowrap;" data-i18n="settings.required">Required</span>
-                                </div>
-                            </div>
-
-                            <div style="padding: var(--space-3); background: rgba(99, 102, 241, 0.05); border-radius: var(--radius-md); border: 1px solid rgba(99, 102, 241, 0.2); margin-top: var(--space-4);">
-                                <div class="flex gap-3 flex-wrap">
-                                    <button onclick="App.saveCookiePreferences()" class="btn btn-primary" style="flex: 1; min-width: 140px;" data-i18n="settings.savePreferences">
-                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px;">
-                                            <polyline points="20 6 9 17 4 12"/>
-                                        </svg>
-                                        Save Preferences
-                                    </button>
-                                    <button onclick="App.acceptAllCookies()" class="btn btn-secondary" style="flex: 1; min-width: 140px;" data-i18n="settings.acceptAll">
-                                        Accept All
-                                    </button>
-                                    <button onclick="App.rejectOptionalCookies()" class="btn btn-secondary" style="flex: 1; min-width: 140px;" data-i18n="settings.rejectOptional">
-                                        Reject Optional
-                                    </button>
-                                </div>
-                                <p class="text-xs text-muted" style="margin-top: 12px; text-align: center;" data-i18n="settings.preferencesSavedLocally">
-                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display: inline-block; vertical-align: middle; margin-right: 4px;">
-                                            <circle cx="12" cy="12" r="10"/>
-                                            <line x1="12" y1="16" x2="12" y2="12"/>
-                                            <line x1="12" y1="8" x2="12.01" y2="8"/>
-                                        </svg>
-                                        Your preferences are saved locally and will be remembered for 1 year
-                                </p>
-                            </div>
+                            <p class="text-sm text-muted" data-i18n="settings.cookiesEssentialOnly">Phonos uses only one essential session cookie for login. No analytics, no tracking, no third-party cookies.</p>
                         </div>
                     </div>
 
@@ -12589,100 +12436,6 @@ console.log(data);`
         }
         if (typeof this.refreshDeveloperOptionsMeta === 'function') {
             this.refreshDeveloperOptionsMeta();
-        }
-        if (window.PHONOS_CONFIG?.isAdmin || userInfo.is_admin) {
-            this.loadAdminApiKeysPanel();
-        }
-    },
-
-    async loadAdminApiKeysPanel() {
-        const grid = document.getElementById('admin-settings-api-keys-grid');
-        if (!grid) return;
-        try {
-            const res = await API.get('/api/model-providers', { skipCache: true });
-            const providers = (res && res.providers) || [];
-            grid.innerHTML = providers.map((p) => {
-                const safeId = escapeHtml(p.id);
-                const badge = p.key_source === 'environment'
-                    ? `<span class="status-pill running">ENV // ${escapeHtml(p.env_var)}</span>`
-                    : (p.has_key
-                        ? `<span class="status-pill completed">SEALED</span>`
-                        : `<span class="status-pill queued">NOT SET</span>`);
-                const extraHtml = p.extra_field ? `
-                    <div class="form-group" style="margin-bottom:10px;">
-                        <label class="form-label" for="as-px-${safeId}">${escapeHtml(p.extra_label || p.extra_field)}</label>
-                        <input type="text" class="form-input" style="font-family:var(--font-mono);font-size:12px;" id="as-px-${safeId}" value="${escapeHtml((p.extra && p.extra[p.extra_field]) || '')}" placeholder="${escapeHtml(p.extra_placeholder || '')}">
-                    </div>` : '';
-                return `
-                    <div style="background:var(--bg-elevated,#394B59);border:1px solid var(--border-color);border-top:2px solid var(--border-strong);padding:14px;display:flex;flex-direction:column;gap:8px;">
-                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--border-color);">
-                            <div>
-                                <div style="font-weight:600;font-size:14px;color:var(--text-primary);">${escapeHtml(p.label)}</div>
-                                <div class="text-xs text-muted" style="margin-top:3px;line-height:1.4;">${escapeHtml(p.description)}</div>
-                            </div>
-                            ${badge}
-                        </div>
-                        <div class="form-group" style="margin-bottom:6px;">
-                            <label class="form-label" for="as-pu-${safeId}">${escapeHtml(p.url_label || 'Base URL')}</label>
-                            <input type="text" class="form-input" style="font-family:var(--font-mono);font-size:12px;" id="as-pu-${safeId}" value="${escapeHtml(p.base_url || '')}">
-                        </div>
-                        <div class="form-group" style="margin-bottom:6px;">
-                            <label class="form-label" for="as-pk-${safeId}">${escapeHtml(p.key_label || 'API Key')} ${p.env_var ? '(' + escapeHtml(p.env_var) + ')' : ''}</label>
-                            <input type="password" class="form-input" id="as-pk-${safeId}" placeholder="${p.has_key ? 'Saved (enter new value to replace)' : escapeHtml(p.key_placeholder || 'Paste API key')}" autocomplete="new-password">
-                        </div>
-                        ${extraHtml}
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:4px;">
-                            <button type="button" class="btn btn-primary btn-sm" onclick="Views.saveAdminApiKey('${safeId}')">Save</button>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="Views.testAdminApiKey('${safeId}')">Test</button>
-                            ${(p.has_key && p.key_source !== 'environment') ? `<button type="button" class="btn btn-danger btn-sm" onclick="Views.clearAdminApiKey('${safeId}')">Clear</button>` : ''}
-                        </div>
-                    </div>`;
-            }).join('');
-        } catch (err) {
-            grid.innerHTML = `<div class="text-sm" style="color:var(--accent-danger-light,#f87171);">Failed to load API keys: ${escapeHtml(err.message || String(err))}</div>`;
-        }
-    },
-
-    async saveAdminApiKey(providerId) {
-        const keyEl = document.getElementById('as-pk-' + providerId);
-        const urlEl = document.getElementById('as-pu-' + providerId);
-        const crnEl = document.getElementById('as-px-' + providerId);
-        const payload = {
-            api_key: keyEl ? keyEl.value : '',
-            base_url: urlEl ? urlEl.value.trim() : '',
-        };
-        if (crnEl) payload.instance_crn = crnEl.value.trim();
-        try {
-            await API.post('/api/model-providers/' + encodeURIComponent(providerId), payload);
-            if (keyEl) keyEl.value = '';
-            Toast.success('Saved encrypted credentials for ' + providerId + '.');
-            this.loadAdminApiKeysPanel();
-        } catch (err) {
-            Toast.error(err.message || 'Failed to save API key');
-        }
-    },
-
-    async clearAdminApiKey(providerId) {
-        try {
-            await API.post('/api/model-providers/' + encodeURIComponent(providerId), { clear_key: true });
-            Toast.success('Cleared stored key for ' + providerId + '.');
-            this.loadAdminApiKeysPanel();
-        } catch (err) {
-            Toast.error(err.message || 'Failed to clear API key');
-        }
-    },
-
-    async testAdminApiKey(providerId) {
-        const keyEl = document.getElementById('as-pk-' + providerId);
-        const urlEl = document.getElementById('as-pu-' + providerId);
-        try {
-            const r = await API.post('/api/model-providers/' + encodeURIComponent(providerId) + '/test', {
-                api_key: keyEl ? keyEl.value : '',
-                base_url: urlEl ? urlEl.value.trim() : '',
-            });
-            Toast.success((r.detail || 'Connected') + ' (' + (r.latency_ms || 0) + ' ms)');
-        } catch (err) {
-            Toast.error('Connection test failed: ' + (err.message || String(err)));
         }
     },
 
@@ -41801,63 +41554,6 @@ const App = {
         } catch (error) {
             Toast.error(error.message || 'Failed to clear developer options.');
         }
-    },
-
-    // All consent writes below funnel through window.PhonosConsent
-    // (static/js/consent.js), the single source of truth shared with the
-    // first-visit banner and the GA loader. set() persists every store
-    // atomically, applies/withdraws GA immediately (clearing _ga/_gid on
-    // withdrawal), and records a server-side proof of consent.
-    updateCookieConsent(consent) {
-        const analytics = consent === 'accepted';
-        if (window.PhonosConsent) window.PhonosConsent.set(analytics);
-        Toast.success(analytics
-            ? 'Cookie settings saved'
-            : 'Optional cookies rejected - only necessary cookies will be used');
-        setTimeout(() => { Views.load('settings'); }, 500);
-    },
-
-    // Kept for backwards compatibility; delegates to the single consent module.
-    _clearGoogleAnalyticsCookies() {
-        if (window.PhonosConsent) window.PhonosConsent.clearGA();
-    },
-
-    toggleCookieCategory(category, enabled) {
-        // Stage the preference only — nothing is persisted until an explicit
-        // Save my choices / Accept all / Reject all action.
-        this._stagedCookiePrefs = this._stagedCookiePrefs || {};
-        this._stagedCookiePrefs[category] = enabled;
-        console.log(`${category} cookies ${enabled ? 'enabled' : 'disabled'} (staged — not saved yet)`);
-    },
-
-    _updateGtagConsent(granted) {
-        if (!window.PhonosConsent) return;
-        if (granted) window.PhonosConsent.enableGA();
-        else window.PhonosConsent.disableGA();
-    },
-
-    saveCookiePreferences() {
-        const staged = this._stagedCookiePrefs || {};
-        const analyticsEnabled = ('analytics' in staged)
-            ? !!staged.analytics
-            : !!(window.PhonosConsent && window.PhonosConsent.get() === 'accepted');
-        if (window.PhonosConsent) window.PhonosConsent.set(analyticsEnabled);
-        Toast.success('Cookie preferences saved successfully');
-        setTimeout(() => { Views.load('settings'); }, 500);
-    },
-
-    acceptAllCookies() {
-        this._stagedCookiePrefs = { analytics: true };
-        if (window.PhonosConsent) window.PhonosConsent.set(true);
-        Toast.success('All cookies accepted');
-        setTimeout(() => { Views.load('settings'); }, 500);
-    },
-
-    rejectOptionalCookies() {
-        this._stagedCookiePrefs = { analytics: false };
-        if (window.PhonosConsent) window.PhonosConsent.set(false);
-        Toast.success('Optional cookies rejected - only necessary cookies will be used');
-        setTimeout(() => { Views.load('settings'); }, 500);
     },
 
     async exportUserData() {

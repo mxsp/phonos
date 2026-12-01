@@ -14,16 +14,15 @@ from ..helpers.security import csrf_protect
 
 
 # AlphaFold2-RE API configuration (monomer)
-NVIDIA_ALPHAFOLD2_RE_URL = os.getenv(
-    "ALPHAFOLD2_RE_API_URL",
-    "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2"
-)
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover - minimal worker environments
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+NVIDIA_ALPHAFOLD2_RE_URL = _nim_url(('alphafold2-re', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 
 # AlphaFold2-RE Multimer API configuration
-NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL = os.getenv(
-    "ALPHAFOLD2_RE_MULTIMER_API_URL",
-    "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer"
-)
+NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL = _nim_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
 
 # NVCF status polling endpoint
 NVIDIA_STATUS_URL = os.getenv(

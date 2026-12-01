@@ -4,721 +4,339 @@
     <script>(function(){document.documentElement.setAttribute("data-theme","dark");})();</script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Lab Accounts, Roles &amp; Updates - Phonos Admin</title>
+    <title>Server Settings - Phonos</title>
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
-    <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .stats-overview-item" defer></script>
-    <style>
-        .aa-topbar {
-            position: sticky;
-            top: 0;
-            z-index: 30;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: var(--space-4);
-            flex-wrap: wrap;
-            padding: 12px 24px;
-            background: var(--bg-surface);
-            border-bottom: 1px solid var(--bz-line-strong);
-        }
-        .aa-brand {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            text-decoration: none;
-            color: var(--text-primary);
-        }
-        .aa-brand-title {
-            font-family: var(--font-mono);
-            font-size: 12px;
-            font-weight: 600;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-        }
-        .aa-nav {
-            display: flex;
-            gap: 8px;
-            align-items: center;
-            flex-wrap: wrap;
-        }
-        .aa-shell {
-            max-width: 1380px;
-            margin: 0 auto;
-            padding: 24px 24px 56px;
-            display: grid;
-            gap: 20px;
-        }
-        .aa-page-head {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-end;
-            gap: 16px;
-            flex-wrap: wrap;
-            padding-bottom: 14px;
-            border-bottom: 1px solid var(--bz-line);
-        }
-        .aa-page-head h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; }
-        .aa-page-head p { margin: 0; font-size: 13px; color: var(--text-secondary); }
-        .aa-grid-2 {
-            display: grid;
-            grid-template-columns: 1.3fr 1fr;
-            gap: 20px;
-            align-items: start;
-        }
-        @media (max-width: 1024px) { .aa-grid-2 { grid-template-columns: 1fr; } }
-        .aa-form-row {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-            gap: 12px;
-            margin-bottom: 12px;
-        }
-        .aa-field label.form-label { display: block; margin-bottom: 5px; }
-        .aa-field input, .aa-field select {
-            width: 100%;
-            padding: 8px 10px;
-            color: var(--text-primary);
-            font-size: 13px;
-        }
-        .aa-role-matrix {
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 8px;
-            margin-top: 16px;
-        }
-        @media (max-width: 720px) { .aa-role-matrix { grid-template-columns: repeat(2, 1fr); } }
-        .aa-rm-cell {
-            background: var(--bz-field);
-            border: 1px solid var(--bz-line);
-            border-top: 2px solid var(--bz-line-strong);
-            padding: 10px;
-            font-size: 12px;
-            line-height: 1.4;
-            color: var(--text-secondary);
-        }
-        .aa-rm-cell strong {
-            display: block;
-            font-family: var(--font-mono);
-            font-size: 11px;
-            letter-spacing: 0.1em;
-            text-transform: uppercase;
-            margin-bottom: 4px;
-        }
-        .aa-upd-box {
-            background: var(--bz-field);
-            border: 1px solid var(--bz-line);
-            padding: 14px;
-            margin-bottom: 14px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 12px;
-            flex-wrap: wrap;
-        }
-        .aa-upd-meta {
-            font-family: var(--font-mono);
-            font-size: 12px;
-            color: var(--text-primary);
-        }
-        .aa-upd-sub {
-            font-size: 12px;
-            color: var(--text-secondary);
-            margin-top: 4px;
-        }
-        .aa-card-head-row {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 12px;
-            flex-wrap: wrap;
-            width: 100%;
-        }
-        .aa-actions {
-            display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-            align-items: center;
-        }
-        .aa-subtext {
-            font-size: 11px;
-            color: var(--text-muted);
-            font-family: var(--font-mono);
-            margin-top: 2px;
-        }
-        .aa-check {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            cursor: pointer;
-            font-size: 13px;
-            color: var(--text-secondary);
-        }
-        .aa-check input { width: auto; accent-color: var(--accent-primary); }
-        .aa-toast {
-            position: fixed;
-            bottom: 20px;
-            right: 20px;
-            z-index: 120;
-            display: none;
-            padding: 10px 16px;
-            background: var(--bg-surface);
-            color: var(--text-primary);
-            border: 1px solid var(--accent-primary-light);
-            box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.55);
-            font-family: var(--font-mono);
-            font-size: 12px;
-            max-width: 440px;
-        }
-        .btn-danger {
-            background: rgba(239, 68, 68, 0.14);
-            color: #fca5a5;
-            border: 1px solid rgba(248, 113, 113, 0.55);
-        }
-        .btn-danger:hover {
-            background: rgba(239, 68, 68, 0.26);
-            color: #fff;
-        }
-        .aa-prov-grid {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 14px;
-        }
-        @media (max-width: 1080px) { .aa-prov-grid { grid-template-columns: 1fr; } }
-        .aa-prov-card {
-            background: var(--bg-elevated);
-            border: 1px solid var(--bz-line);
-            border-top: 2px solid var(--bz-line-strong);
-            padding: 14px;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-        .aa-prov-top {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            gap: 8px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid var(--bz-line);
-        }
-        .aa-prov-title { font-weight: 600; font-size: 14px; color: var(--text-primary); }
-        .aa-prov-desc { font-size: 12px; color: var(--text-secondary); margin-top: 3px; line-height: 1.4; }
-        .aa-mono { font-family: var(--font-mono); font-size: 12px !important; }
-    </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_hub.css') }}">
+    {% include '_i18n_scripts.html' %}
 </head>
 <body>
-    <header class="aa-topbar">
-        <a href="{{ url_for('dashboard') }}" class="aa-brand">
-            <img src="{{ url_for('static', filename='logo-small.png') }}" alt="Phonos" width="24" height="24">
-            <span class="aa-brand-title">PHONOS</span>
-            <span style="color:var(--text-muted);font-family:var(--font-mono);font-size:12px;">//</span>
-            <span class="aa-brand-title" style="color:var(--text-secondary);">LAB CONTROL CENTER</span>
-            <span class="status-pill queued">v{{ version }}</span>
-        </a>
-        <nav class="aa-nav">
-            <a href="/dashboard" class="btn btn-secondary btn-sm">Workbench</a>
-            <a href="/dashboard#settings" class="btn btn-secondary btn-sm">Account Settings</a>
-            <a href="/custom-models" class="btn btn-secondary btn-sm">Custom Models</a>
-            <a href="/admin" class="btn btn-secondary btn-sm">Worker Oversight</a>
-        </nav>
-    </header>
+    {% set admin_active = 'settings' %}
+    {% include 'partials/_admin_topbar.html' %}
 
-    <main class="aa-shell">
-        <div class="aa-page-head">
-            <div>
-                <h1>Lab Accounts, Roles &amp; Release Updates</h1>
-                <p>Zero-SMTP local account provisioning, 2-layer global &times; project RBAC, and SHA-256 verified GitHub release updates.</p>
-            </div>
-            <div class="status-pill completed">LOCAL AUTH // ZERO TELEMETRY</div>
-        </div>
+    <main class="hub-shell">
+        <aside class="hub-nav" role="tablist" aria-label="Server settings sections">
+            <div class="hub-nav-title" data-i18n="hub.title">Server Settings</div>
+            <button class="hub-tab" role="tab" data-tab="overview"><span class="hub-dot" id="nav-dot-overview"></span><span data-i18n="hub.tabs.overview">Overview &amp; Health</span></button>
+            <button class="hub-tab" role="tab" data-tab="users"><span class="hub-dot"></span><span data-i18n="hub.tabs.users">Users</span></button>
+            <button class="hub-tab" role="tab" data-tab="keys"><span class="hub-dot" id="nav-dot-keys"></span><span data-i18n="hub.tabs.keys">API Keys</span></button>
+            <button class="hub-tab" role="tab" data-tab="endpoints"><span class="hub-dot"></span><span data-i18n="hub.tabs.endpoints">Endpoints</span></button>
+            <button class="hub-tab" role="tab" data-tab="network"><span class="hub-dot"></span><span data-i18n="hub.tabs.network">Network &amp; Access</span></button>
+            <button class="hub-tab" role="tab" data-tab="updates"><span class="hub-dot"></span><span data-i18n="hub.tabs.updates">Updates &amp; Instance</span></button>
+            <div class="hub-nav-foot">v{{ version }}</div>
+        </aside>
 
-        <div class="stats-overview" id="summary-cards">
-            <div class="stats-overview-item">
-                <span class="stats-overview-value" id="st-total">-</span>
-                <span class="stats-overview-label">Total Accounts</span>
-            </div>
-            <div class="stats-overview-item">
-                <span class="stats-overview-value" id="st-admins">-</span>
-                <span class="stats-overview-label">Admins</span>
-            </div>
-            <div class="stats-overview-item">
-                <span class="stats-overview-value" id="st-scientists">-</span>
-                <span class="stats-overview-label">Scientists</span>
-            </div>
-            <div class="stats-overview-item">
-                <span class="stats-overview-value" id="st-operators">-</span>
-                <span class="stats-overview-label">Operators</span>
-            </div>
-            <div class="stats-overview-item">
-                <span class="stats-overview-value" id="st-viewers">-</span>
-                <span class="stats-overview-label">Viewers</span>
-            </div>
-            <div class="stats-overview-item">
-                <span class="stats-overview-value" id="st-locked">-</span>
-                <span class="stats-overview-label">Locked Out</span>
-            </div>
-        </div>
-
-        <div class="aa-grid-2">
-            <div class="card">
-                <div class="card-header">
-                    <h2 class="card-title">Provision Local Lab Account</h2>
-                </div>
-                <div class="card-body">
-                    <p class="text-muted" style="margin-top:0; margin-bottom:12px; font-size:13px;">
-                        Create accounts with a plain username (for example <code>alice</code> or <code>bench-1</code>) and initial password. Global Lab Role combines with per-project roles and optional Default Lab Team inheritance.
-                    </p>
-                    <form id="create-acct-form">
-                        <div class="aa-form-row">
-                            <div class="aa-field">
-                                <label class="form-label" for="c-username">Username *</label>
-                                <input type="text" class="form-input" id="c-username" placeholder="alice or bench-1" required minlength="2">
-                            </div>
-                            <div class="aa-field">
-                                <label class="form-label" for="c-password">Password * (min 8 chars)</label>
-                                <input type="password" class="form-input" id="c-password" placeholder="Initial password" required minlength="8" autocomplete="new-password">
-                            </div>
-                        </div>
-                        <div class="aa-form-row">
-                            <div class="aa-field">
-                                <label class="form-label" for="c-role">Global Lab Role</label>
-                                <select class="form-select" id="c-role">
-                                    <option value="scientist" selected>Scientist (create projects, run models/notebooks)</option>
-                                    <option value="operator">Operator (assigned projects only)</option>
-                                    <option value="viewer">Viewer (read-only ceiling across lab)</option>
-                                    <option value="admin">Administrator (system, keys &amp; updates)</option>
-                                </select>
-                            </div>
-                            <div class="aa-field">
-                                <label class="form-label" for="c-lab-team">Default Lab Team Access</label>
-                                <select class="form-select" id="c-lab-team">
-                                    <option value="none" selected>Assigned projects only</option>
-                                    <option value="member">Lab Team Contributor (shared projects)</option>
-                                    <option value="viewer">Lab Team Viewer (read-only shared)</option>
-                                    <option value="admin">Lab Team Manager (manage shared)</option>
-                                </select>
-                            </div>
-                            <div class="aa-field">
-                                <label class="form-label" for="c-credits">Compute Credits</label>
-                                <input type="number" class="form-input" id="c-credits" value="100000" min="0">
-                            </div>
-                        </div>
-                        <button type="submit" class="btn btn-primary">Create Account</button>
-                    </form>
-
-                    <div class="aa-role-matrix">
-                        <div class="aa-rm-cell"><strong style="color:var(--accent-primary-light);">01 / ADMIN</strong>Accounts, updates, API vault, all-lab override.</div>
-                        <div class="aa-rm-cell"><strong style="color:var(--accent-info-light, #22d3ee);">02 / SCIENTIST</strong>Creates projects, BYOM endpoints, notebooks, jobs.</div>
-                        <div class="aa-rm-cell"><strong style="color:var(--accent-warning-light, #fbbf24);">03 / OPERATOR</strong>Works inside assigned projects per project role.</div>
-                        <div class="aa-rm-cell"><strong style="color:var(--text-secondary);">04 / VIEWER</strong>Strict read-only ceiling (0 compute/kernels).</div>
+        <section class="hub-main">
+            <!-- ============ OVERVIEW / HEALTH ============ -->
+            <div class="hub-panel" data-panel="overview" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.overview.title">System Health</h1>
+                        <p data-i18n="hub.overview.desc">Live status of this Phonos server. Refreshes every 15 seconds.</p>
                     </div>
+                    <div class="hub-head-actions">
+                        <span class="hub-overall" id="hl-overall">—</span>
+                        <button class="btn btn-secondary btn-sm" onclick="Hub.loadHealth()" data-i18n="common.refresh">Refresh</button>
+                    </div>
+                </div>
+                <div class="hub-tiles" id="health-tiles"><div class="hub-empty" data-i18n="common.loading">Loading...</div></div>
+
+                <div class="hub-grid-2">
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.overview.access">How to connect</h2></div>
+                        <div class="card-body" id="health-access"></div>
+                    </div>
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.overview.keys">API keys</h2></div>
+                        <div class="card-body" id="health-keys"></div>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.overview.versions">Versions</h2></div>
+                    <div class="card-body"><dl class="hub-kv" id="health-versions"></dl></div>
                 </div>
             </div>
 
-            <div class="card">
-                <div class="card-header">
-                    <h2 class="card-title">GitHub Release Updater &amp; Instance</h2>
+            <!-- ============ USERS ============ -->
+            <div class="hub-panel" data-panel="users" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.users.title">Users</h1>
+                        <p data-i18n="hub.users.desc">Local accounts with username and password. No email server needed.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <input type="search" class="form-input hub-search" id="u-search" placeholder="Search users…" data-i18n-placeholder="hub.users.search">
+                        <button class="btn btn-primary btn-sm" onclick="Hub.openUserModal()" data-i18n="hub.users.add">+ Add user</button>
+                    </div>
                 </div>
-                <div class="card-body">
-                    <p class="text-muted" style="margin-top:0; margin-bottom:12px; font-size:13px;">
-                        Upstream repository <code id="upd-repo">mxsp/phonos</code>. Release archives are checked against published <code>SHA256SUMS.txt</code> digests before applying.
-                    </p>
-                    <div class="aa-upd-box">
-                        <div>
-                            <div class="aa-upd-meta">INSTALLED: <code id="upd-cur">v{{ version }}</code> (<span id="upd-kind">detecting</span>)</div>
-                            <div class="aa-upd-sub" id="upd-status-text">Checking release status...</div>
-                        </div>
-                        <div class="aa-actions">
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="checkUpdates(true)">Check Now</button>
-                            <button type="button" class="btn btn-primary btn-sm" id="btn-apply-upd" style="display:none;" onclick="applyUpdate()">Apply Update</button>
-                        </div>
+                <div class="hub-chips" id="u-summary"></div>
+                <div class="card">
+                    <div class="card-body hub-table-wrap">
+                        <table class="table hub-table">
+                            <thead>
+                                <tr>
+                                    <th data-i18n="hub.users.colUser">User</th>
+                                    <th data-i18n="hub.users.colRole">Role</th>
+                                    <th data-i18n="hub.users.colStatus">Status</th>
+                                    <th data-i18n="hub.users.colLastLogin">Last login</th>
+                                    <th class="num" data-i18n="hub.users.colProjects">Projects</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody id="u-tbody"></tbody>
+                        </table>
                     </div>
+                </div>
+                <details class="hub-help">
+                    <summary data-i18n="hub.users.rolesHelp">What do the roles mean?</summary>
+                    <div class="hub-roles">
+                        <div><strong>Admin</strong><span data-i18n="hub.users.roleAdmin">Manages users, API keys, endpoints and updates.</span></div>
+                        <div><strong>Scientist</strong><span data-i18n="hub.users.roleScientist">Creates projects, runs models and notebooks.</span></div>
+                        <div><strong>Operator</strong><span data-i18n="hub.users.roleOperator">Works only inside projects they are assigned to.</span></div>
+                        <div><strong>Viewer</strong><span data-i18n="hub.users.roleViewer">Read-only. Cannot run jobs or notebooks.</span></div>
+                    </div>
+                </details>
+            </div>
 
-                    <div class="aa-form-row">
-                        <div class="aa-field">
-                            <label class="form-label" for="s-instance-name">Lab Instance Name</label>
-                            <input type="text" class="form-input" id="s-instance-name" value="Phonos Lab">
+            <!-- ============ API KEYS ============ -->
+            <div class="hub-panel" data-panel="keys" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.keys.title">API Keys</h1>
+                        <p data-i18n="hub.keys.desc">Server-wide keys, stored encrypted. Every user on this server uses them. Keys set as environment variables take priority.</p>
+                    </div>
+                </div>
+                <div class="hub-prov-grid" id="prov-grid"><div class="hub-empty" data-i18n="common.loading">Loading...</div></div>
+            </div>
+
+            <!-- ============ ENDPOINTS ============ -->
+            <div class="hub-panel" data-panel="endpoints" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.endpoints.title">Model Endpoints</h1>
+                        <p data-i18n="hub.endpoints.desc">Run built-in models against NVIDIA's cloud or your own self-hosted NIM containers.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <a class="btn btn-secondary btn-sm" href="/custom-models" data-i18n="hub.endpoints.byom">Custom models (BYOM) →</a>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.endpoints.baseTitle">NVIDIA NIM base URL</h2></div>
+                    <div class="card-body">
+                        <p class="hub-muted" data-i18n="hub.endpoints.baseHelp">Leave the cloud default, or point to one machine that runs all NIM containers (for example http://gpu-server:8000). Per-model URLs below override this.</p>
+                        <div class="hub-inline">
+                            <input type="url" class="form-input hub-mono" id="nim-base" placeholder="https://health.api.nvidia.com/v1">
+                            <button class="btn btn-secondary btn-sm" onclick="Hub.useCloudBase()" data-i18n="hub.endpoints.useCloud">Use NVIDIA cloud</button>
+                            <button class="btn btn-primary btn-sm" onclick="Hub.saveNimBase()" data-i18n="common.save">Save</button>
                         </div>
                     </div>
-                    <div style="margin-bottom:14px;">
-                        <label class="aa-check">
-                            <input type="checkbox" id="s-allow-signup">
-                            <span>Allow open self-registration at <code>/register</code></span>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.endpoints.perModel">Per-model URLs</h2></div>
+                    <div class="card-body hub-table-wrap">
+                        <table class="table hub-table">
+                            <thead><tr>
+                                <th data-i18n="hub.endpoints.colModel">Model</th>
+                                <th data-i18n="hub.endpoints.colUrl">Endpoint URL (empty = default)</th>
+                                <th></th>
+                            </tr></thead>
+                            <tbody id="ep-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="hub-restart-note" id="ep-restart" hidden>
+                    <span data-i18n="hub.restartNeeded">Endpoint changes apply after a server restart.</span>
+                    <button class="btn btn-primary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.restartNow">Restart now</button>
+                </div>
+            </div>
+
+            <!-- ============ NETWORK ============ -->
+            <div class="hub-panel" data-panel="network" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.network.title">Network &amp; Access</h1>
+                        <p data-i18n="hub.network.desc">Run Phonos on this machine and open it from any computer in your network.</p>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.network.addresses">Server addresses</h2></div>
+                    <div class="card-body" id="net-addresses"></div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.network.rules">Access rules</h2></div>
+                    <div class="card-body">
+                        <label class="hub-switch">
+                            <input type="checkbox" id="n-localnet">
+                            <span><strong data-i18n="hub.network.localnet">Local network only</strong>
+                            <small data-i18n="hub.network.localnetHelp">Block every connection that does not come from this machine or a private network (192.168.x.x, 10.x.x.x, 172.16-31.x.x).</small></span>
                         </label>
+                        <label class="hub-switch">
+                            <input type="checkbox" id="n-signup">
+                            <span><strong data-i18n="hub.network.signup">Open registration</strong>
+                            <small data-i18n="hub.network.signupHelp">Anyone who can reach the server may create an account at /register. Leave off to create accounts yourself under Users.</small></span>
+                        </label>
+                        <label class="hub-switch">
+                            <input type="checkbox" id="n-proxy">
+                            <span><strong data-i18n="hub.network.proxy">Behind a reverse proxy</strong>
+                            <small data-i18n="hub.network.proxyHelp">Only enable when nginx/Caddy/Traefik forwards requests to Phonos. Trusts X-Forwarded-* headers.</small></span>
+                        </label>
+                        <div class="aa-field hub-field">
+                            <label class="form-label" for="n-allow" data-i18n="hub.network.allow">Extra allowed addresses (IPs or networks, comma-separated)</label>
+                            <input type="text" class="form-input hub-mono" id="n-allow" placeholder="100.64.0.0/10, 203.0.113.7">
+                        </div>
+                        <button class="btn btn-primary" onclick="Hub.saveNetwork()" data-i18n="common.save">Save</button>
                     </div>
-                    <button type="button" class="btn btn-secondary" onclick="saveLabSettings()">Save Instance Settings</button>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title">HTTPS</h2></div>
+                    <div class="card-body" id="net-https"></div>
                 </div>
             </div>
-        </div>
 
-        <div class="card" id="api-keys">
-            <div class="card-header">
-                <div class="aa-card-head-row">
-                    <h2 class="card-title">Platform API Keys // NVIDIA, Wolfram &amp; IBM Cloud</h2>
-                    <span class="status-pill completed">AES-GCM VAULT // ADMIN ONLY</span>
+            <!-- ============ UPDATES & INSTANCE ============ -->
+            <div class="hub-panel" data-panel="updates" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.updates.title">Updates &amp; Instance</h1>
+                        <p data-i18n="hub.updates.desc">Name this lab and install verified releases from GitHub.</p>
+                    </div>
+                </div>
+                <div class="hub-grid-2">
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.updates.instance">Instance</h2></div>
+                        <div class="card-body">
+                            <div class="aa-field hub-field">
+                                <label class="form-label" for="s-instance-name" data-i18n="hub.updates.labName">Lab name</label>
+                                <input type="text" class="form-input" id="s-instance-name" maxlength="120">
+                            </div>
+                            <button class="btn btn-primary btn-sm" onclick="Hub.saveInstance()" data-i18n="common.save">Save</button>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.updates.release">Software updates</h2></div>
+                        <div class="card-body">
+                            <div class="hub-kv-line"><span data-i18n="hub.updates.installed">Installed</span><code id="upd-cur">v{{ version }}</code> <small id="upd-kind"></small></div>
+                            <div class="hub-kv-line"><span data-i18n="hub.updates.status">Status</span><span id="upd-status-text">—</span></div>
+                            <div class="hub-actions">
+                                <button class="btn btn-secondary btn-sm" onclick="Hub.checkUpdates(true)" data-i18n="hub.updates.check">Check now</button>
+                                <button class="btn btn-primary btn-sm" id="btn-apply-upd" hidden onclick="Hub.applyUpdate()" data-i18n="hub.updates.apply">Install update</button>
+                                <button class="btn btn-secondary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.updates.restart">Restart server</button>
+                            </div>
+                            <p class="hub-muted">Repository <code id="upd-repo">mxsp/phonos</code> · SHA-256 verified</p>
+                        </div>
+                    </div>
                 </div>
             </div>
-            <div class="card-body">
-                <p class="text-muted" style="margin-top:0; margin-bottom:14px; font-size:13px;">
-                    Instance-wide credentials sealed at rest for Bio-AI models (NVIDIA NIM), Wolfram Language cells, and IBM Cloud Quantum hardware. Environment variables take precedence when set.
-                </p>
-                <div class="aa-prov-grid" id="admin-providers-grid">Loading providers...</div>
-            </div>
-        </div>
-
-        <div class="card">
-            <div class="card-header">
-                <div class="aa-card-head-row">
-                    <h2 class="card-title">Local Accounts Directory</h2>
-                    <input type="text" class="form-input" id="q-search" placeholder="Filter by username..." style="width:240px; padding:6px 10px;" oninput="loadAccounts()">
-                </div>
-            </div>
-            <div class="card-body" style="padding:0; overflow-x:auto;">
-                <table class="table" style="width:100%; border:0;">
-                    <thead>
-                        <tr>
-                            <th>User</th>
-                            <th>Global Role</th>
-                            <th>Lab Team</th>
-                            <th>Credits</th>
-                            <th>Projects</th>
-                            <th>Status</th>
-                            <th>Last Login</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody id="acct-tbody"></tbody>
-                </table>
-            </div>
-        </div>
-
-        <div class="card">
-            <div class="card-header">
-                <div class="aa-card-head-row">
-                    <h2 class="card-title">All Lab Projects (Admin Override View)</h2>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="loadAllLabProjects()">Refresh Projects</button>
-                </div>
-            </div>
-            <div class="card-body" style="padding:0; overflow-x:auto;">
-                <table class="table" style="width:100%; border:0;">
-                    <thead>
-                        <tr>
-                            <th>ID</th>
-                            <th>Project Name</th>
-                            <th>Primary Manager</th>
-                            <th>Type</th>
-                            <th>Created</th>
-                            <th>Action</th>
-                        </tr>
-                    </thead>
-                    <tbody id="lab-proj-tbody"></tbody>
-                </table>
-            </div>
-        </div>
+        </section>
     </main>
 
-    <div class="aa-toast" id="toast" role="status" aria-live="polite"></div>
+    <!-- ============ MODALS ============ -->
+    <div class="hub-modal" id="m-user" hidden role="dialog" aria-modal="true" aria-labelledby="m-user-title">
+        <form class="hub-modal-box" id="f-user" autocomplete="off">
+            <h3 id="m-user-title" data-i18n="hub.users.addTitle">Add user</h3>
+            <input type="hidden" id="mu-id">
+            <div class="aa-field hub-field">
+                <label class="form-label" for="mu-username" data-i18n="hub.users.username">Username</label>
+                <input type="text" class="form-input" id="mu-username" required minlength="2" maxlength="120" autocomplete="off">
+            </div>
+            <div class="aa-field hub-field" id="mu-pw-row">
+                <label class="form-label" for="mu-password" data-i18n="hub.users.password">Password (min. 8 characters)</label>
+                <div class="hub-inline">
+                    <input type="password" class="form-input" id="mu-password" minlength="8" autocomplete="new-password">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="Hub.genPassword('mu-password')" data-i18n="hub.users.generate">Generate</button>
+                </div>
+            </div>
+            <div class="hub-grid-2 tight">
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mu-role" data-i18n="hub.users.colRole">Role</label>
+                    <select class="form-select" id="mu-role">
+                        <option value="scientist">Scientist</option>
+                        <option value="operator">Operator</option>
+                        <option value="viewer">Viewer</option>
+                        <option value="admin">Admin</option>
+                    </select>
+                </div>
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mu-team" data-i18n="hub.users.labTeam">Shared lab projects</label>
+                    <select class="form-select" id="mu-team">
+                        <option value="none" data-i18n="hub.users.teamNone">No access (own projects only)</option>
+                        <option value="member" data-i18n="hub.users.teamMember">Can contribute</option>
+                        <option value="billing" data-i18n="hub.users.teamViewer">Can view</option>
+                        <option value="admin" data-i18n="hub.users.teamManager">Can manage</option>
+                    </select>
+                </div>
+            </div>
+            <details class="hub-help">
+                <summary data-i18n="hub.users.advanced">Advanced</summary>
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mu-credits" data-i18n="hub.users.credits">Compute credits</label>
+                    <input type="number" class="form-input" id="mu-credits" min="0" value="100000">
+                </div>
+            </details>
+            <div class="hub-modal-err" id="mu-err"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="Hub.closeModal('m-user')" data-i18n="common.cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" data-i18n="common.save">Save</button>
+            </div>
+        </form>
+    </div>
 
-    <script>
-        const CSRF = {{ csrf_token|tojson }};
+    <div class="hub-modal" id="m-pw" hidden role="dialog" aria-modal="true" aria-labelledby="m-pw-title">
+        <form class="hub-modal-box" id="f-pw" autocomplete="off">
+            <h3 id="m-pw-title"><span data-i18n="hub.users.resetPw">Reset password</span>: <span id="mp-name"></span></h3>
+            <input type="hidden" id="mp-id">
+            <div class="aa-field hub-field">
+                <label class="form-label" for="mp-pw1" data-i18n="hub.users.newPassword">New password</label>
+                <div class="hub-inline">
+                    <input type="password" class="form-input" id="mp-pw1" required minlength="8" autocomplete="new-password">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="Hub.genPassword('mp-pw1', 'mp-pw2')" data-i18n="hub.users.generate">Generate</button>
+                </div>
+            </div>
+            <div class="aa-field hub-field">
+                <label class="form-label" for="mp-pw2" data-i18n="hub.users.repeatPassword">Repeat password</label>
+                <input type="password" class="form-input" id="mp-pw2" required minlength="8" autocomplete="new-password">
+            </div>
+            <label class="aa-check"><input type="checkbox" id="mp-show" onchange="Hub.togglePw(['mp-pw1','mp-pw2'], this.checked)"> <span data-i18n="hub.users.showPassword">Show password</span></label>
+            <p class="hub-muted" data-i18n="hub.users.resetNote">The user is signed out on all devices.</p>
+            <div class="hub-modal-err" id="mp-err"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="Hub.closeModal('m-pw')" data-i18n="common.cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" data-i18n="hub.users.setPassword">Set password</button>
+            </div>
+        </form>
+    </div>
 
-        function escHtml(v) {
-            return String(v == null ? '' : v)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
-        }
+    <div class="hub-modal" id="m-del" hidden role="dialog" aria-modal="true" aria-labelledby="m-del-title">
+        <form class="hub-modal-box" id="f-del">
+            <h3 id="m-del-title"><span data-i18n="hub.users.deleteTitle">Delete user</span>: <span id="md-name"></span></h3>
+            <input type="hidden" id="md-id">
+            <p class="hub-muted" data-i18n="hub.users.deleteNote">Users who own projects or jobs are deactivated instead of deleted, so results are kept.</p>
+            <div class="aa-field hub-field">
+                <label class="form-label" for="md-reassign" data-i18n="hub.users.reassign">Move their projects to</label>
+                <select class="form-select" id="md-reassign"></select>
+            </div>
+            <div class="hub-modal-err" id="md-err"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="Hub.closeModal('m-del')" data-i18n="common.cancel">Cancel</button>
+                <button type="submit" class="btn btn-danger" data-i18n="common.delete">Delete</button>
+            </div>
+        </form>
+    </div>
 
-        function showToast(msg) {
-            const t = document.getElementById('toast');
-            t.textContent = msg;
-            t.style.display = 'block';
-            clearTimeout(window.__toastT);
-            window.__toastT = setTimeout(() => { t.style.display = 'none'; }, 3500);
-        }
+    <aside class="hub-drawer" id="d-audit" hidden aria-labelledby="d-audit-title">
+        <div class="hub-drawer-head">
+            <h3 id="d-audit-title"><span data-i18n="hub.users.audit">Activity</span>: <span id="da-name"></span></h3>
+            <button class="btn btn-secondary btn-sm" onclick="Hub.closeDrawer()" data-i18n="common.close">Close</button>
+        </div>
+        <ol class="hub-audit" id="da-list"></ol>
+    </aside>
 
-        async function api(url, opts = {}) {
-            const headers = Object.assign({ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }, opts.headers || {});
-            const res = await fetch(url, Object.assign({}, opts, { headers }));
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.message || data.detail || ('HTTP ' + res.status));
-            return data;
-        }
+    <div class="hub-toast" id="toast" role="status" aria-live="polite"></div>
 
-        async function loadSummary() {
-            const s = await api('/api/accounts/summary');
-            document.getElementById('st-total').textContent = s.total;
-            document.getElementById('st-admins').textContent = s.admins;
-            document.getElementById('st-scientists').textContent = s.scientists;
-            document.getElementById('st-operators').textContent = s.operators;
-            document.getElementById('st-viewers').textContent = s.viewers;
-            document.getElementById('st-locked').textContent = s.locked;
-            document.getElementById('s-instance-name').value = s.instance_name || 'Phonos Lab';
-            document.getElementById('s-allow-signup').checked = !!s.allow_public_signup;
-        }
-
-        async function loadAccounts() {
-            const q = encodeURIComponent(document.getElementById('q-search').value.trim());
-            const res = await api('/api/accounts?q=' + q);
-            const tb = document.getElementById('acct-tbody');
-            tb.innerHTML = '';
-            for (const a of (res.accounts || [])) {
-                const tr = document.createElement('tr');
-                const safeUser = escHtml(a.username);
-                const safeEmail = escHtml(a.email);
-                const id = Number(a.id);
-                tr.innerHTML = `
-                    <td><strong>${safeUser}</strong><div class="aa-subtext">${safeEmail}</div></td>
-                    <td>
-                        <select class="form-select" onchange="patchAcct(${id}, {role: this.value})" style="width:130px;padding:5px 8px;">
-                            ${['admin','scientist','operator','viewer'].map(r => `<option value="${r}" ${a.role===r?'selected':''}>${r}</option>`).join('')}
-                        </select>
-                    </td>
-                    <td>
-                        <select class="form-select" onchange="patchAcct(${id}, {lab_team_role: this.value})" style="width:155px;padding:5px 8px;">
-                            <option value="none" ${a.lab_team_role==='none'?'selected':''}>Assigned only</option>
-                            <option value="member" ${a.lab_team_role==='member'?'selected':''}>Lab Contributor</option>
-                            <option value="billing" ${a.lab_team_role==='billing'?'selected':''}>Lab Viewer</option>
-                            <option value="admin" ${(a.lab_team_role==='admin'||a.lab_team_role==='owner')?'selected':''}>Lab Manager</option>
-                        </select>
-                    </td>
-                    <td class="num"><input type="number" class="form-input" value="${Number(a.credits || 0)}" style="width:105px;padding:5px 8px;" onchange="patchAcct(${id}, {credits: parseInt(this.value||0,10)})"></td>
-                    <td class="num">${Number(a.project_count || 0)}</td>
-                    <td>
-                        ${a.active ? '<span class="status-pill completed">ACTIVE</span>' : '<span class="status-pill failed">DISABLED</span>'}
-                        ${a.locked ? '<span class="status-pill failed" style="margin-left:4px;">LOCKED</span>' : ''}
-                    </td>
-                    <td class="num" style="font-size:12px;color:var(--text-muted);">${a.last_login_at ? escHtml(a.last_login_at.slice(0,16).replace('T',' ')) : 'NEVER'}</td>
-                    <td>
-                        <div class="aa-actions">
-                            <button type="button" class="btn btn-secondary btn-sm" data-action="pw">Passwd</button>
-                            ${a.locked ? `<button type="button" class="btn btn-secondary btn-sm" onclick="unlockAcct(${id})">Unlock</button>` : ''}
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="patchAcct(${id}, {active: ${!a.active}})">${a.active ? 'Disable' : 'Enable'}</button>
-                            <button type="button" class="btn btn-danger btn-sm" data-action="del">Delete</button>
-                        </div>
-                    </td>
-                `;
-                tr.querySelector('[data-action="pw"]').addEventListener('click', () => resetPw(id, a.username));
-                tr.querySelector('[data-action="del"]').addEventListener('click', () => removeAcct(id, a.username));
-                tb.appendChild(tr);
-            }
-        }
-
-        async function patchAcct(id, body) {
-            try {
-                await api('/api/accounts/' + id, { method: 'PATCH', body: JSON.stringify(body) });
-                showToast('Account updated.');
-                await Promise.all([loadSummary(), loadAccounts()]);
-            } catch (e) { showToast('Error: ' + e.message); loadAccounts(); }
-        }
-
-        async function resetPw(id, uname) {
-            const pw = prompt('New password for ' + uname + ' (min 8 chars):');
-            if (!pw) return;
-            try {
-                await api('/api/accounts/' + id + '/password', { method: 'POST', body: JSON.stringify({ password: pw }) });
-                showToast('Password updated and active sessions revoked.');
-            } catch (e) { showToast('Error: ' + e.message); }
-        }
-
-        async function unlockAcct(id) {
-            try {
-                await api('/api/accounts/' + id + '/unlock', { method: 'POST', body: '{}' });
-                showToast('Account unlocked.');
-                loadAccounts(); loadSummary();
-            } catch (e) { showToast('Error: ' + e.message); }
-        }
-
-        async function removeAcct(id, uname) {
-            if (!confirm('Delete or deactivate account "' + uname + '"? Accounts with projects or jobs are safely deactivated to preserve scientific history.')) return;
-            try {
-                const r = await api('/api/accounts/' + id, { method: 'DELETE', body: '{}' });
-                showToast(r.detail || 'Account updated.');
-                loadAccounts(); loadSummary();
-            } catch (e) { showToast('Error: ' + e.message); }
-        }
-
-        document.getElementById('create-acct-form').addEventListener('submit', async function(e) {
-            e.preventDefault();
-            try {
-                await api('/api/accounts', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        username: document.getElementById('c-username').value.trim(),
-                        password: document.getElementById('c-password').value,
-                        role: document.getElementById('c-role').value,
-                        lab_team_role: document.getElementById('c-lab-team').value,
-                        credits: parseInt(document.getElementById('c-credits').value || '100000', 10)
-                    })
-                });
-                document.getElementById('c-username').value = '';
-                document.getElementById('c-password').value = '';
-                showToast('Account created.');
-                loadSummary(); loadAccounts();
-            } catch (ex) { showToast('Error: ' + ex.message); }
-        });
-
-        async function saveLabSettings() {
-            try {
-                await api('/api/accounts/lab-settings', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        instance_name: document.getElementById('s-instance-name').value.trim(),
-                        allow_public_signup: document.getElementById('s-allow-signup').checked
-                    })
-                });
-                showToast('Instance settings saved.');
-            } catch (e) { showToast('Error: ' + e.message); }
-        }
-
-        async function checkUpdates(force) {
-            try {
-                const u = await api('/api/updates/status?force=' + (force ? 'true' : 'false'));
-                document.getElementById('upd-repo').textContent = u.repo;
-                document.getElementById('upd-cur').textContent = 'v' + u.current_version;
-                document.getElementById('upd-kind').textContent = u.install_kind;
-                const btn = document.getElementById('btn-apply-upd');
-                if (u.update_available) {
-                    document.getElementById('upd-status-text').textContent = 'Update available: ' + (u.latest_tag || u.latest_version);
-                    btn.style.display = 'inline-flex';
-                } else {
-                    document.getElementById('upd-status-text').textContent = u.error || ('Up to date (' + (u.latest_tag || ('v' + u.current_version)) + ')');
-                    btn.style.display = 'none';
-                }
-            } catch (e) {
-                document.getElementById('upd-status-text').textContent = 'Could not check updates: ' + e.message;
-            }
-        }
-
-        async function applyUpdate() {
-            if (!confirm('Download, verify SHA-256 digest, and apply the latest GitHub release update?')) return;
-            try {
-                const r = await api('/api/updates/apply', { method: 'POST', body: JSON.stringify({ auto_restart: true }) });
-                showToast(r.detail || (r.command_hint ? ('Run: ' + r.command_hint) : 'Update complete.'));
-            } catch (e) { showToast('Update error: ' + e.message); }
-        }
-
-        async function loadAllLabProjects() {
-            try {
-                const projs = await api('/api/projects?scope=all_lab');
-                const tb = document.getElementById('lab-proj-tbody');
-                tb.innerHTML = '';
-                for (const p of (Array.isArray(projs) ? projs : [])) {
-                    const tr = document.createElement('tr');
-                    const pid = Number(p.id);
-                    tr.innerHTML = `
-                        <td class="num">#${pid}</td>
-                        <td><strong>${escHtml(p.name)}</strong></td>
-                        <td>${escHtml(p.owner_username || '-')}</td>
-                        <td><span class="status-pill running">${escHtml(p.project_type || 'private')}</span></td>
-                        <td class="num" style="font-size:12px;color:var(--text-muted);">${escHtml((p.created_at || '').slice(0,10))}</td>
-                        <td><a class="btn btn-secondary btn-sm" href="/dashboard?project=${pid}">Open in Workbench</a></td>
-                    `;
-                    tb.appendChild(tr);
-                }
-            } catch (e) { showToast('Error loading lab projects: ' + e.message); }
-        }
-
-        async function loadAdminProviders() {
-            const grid = document.getElementById('admin-providers-grid');
-            if (!grid) return;
-            try {
-                const res = await api('/api/model-providers');
-                grid.innerHTML = (res.providers || []).map(p => {
-                    const safeId = escHtml(p.id);
-                    const srcBadge = p.key_source === 'environment'
-                        ? `<span class="status-pill running">ENV // ${escHtml(p.env_var)}</span>`
-                        : (p.has_key
-                            ? `<span class="status-pill completed">SEALED</span>`
-                            : `<span class="status-pill queued">NOT SET</span>`);
-                    const extraField = p.extra_field ? `
-                        <div class="aa-field">
-                            <label class="form-label" for="px-${safeId}">${escHtml(p.extra_label || p.extra_field)}</label>
-                            <input type="text" class="form-input aa-mono" id="px-${safeId}" value="${escHtml((p.extra && p.extra[p.extra_field]) || '')}" placeholder="${escHtml(p.extra_placeholder || '')}">
-                        </div>` : '';
-                    return `
-                    <div class="aa-prov-card">
-                        <div class="aa-prov-top">
-                            <div>
-                                <div class="aa-prov-title">${escHtml(p.label)}</div>
-                                <div class="aa-prov-desc">${escHtml(p.description)}</div>
-                            </div>
-                            ${srcBadge}
-                        </div>
-                        <div class="aa-field">
-                            <label class="form-label" for="pu-${safeId}">${escHtml(p.url_label || 'Base URL')}</label>
-                            <input type="text" class="form-input aa-mono" id="pu-${safeId}" value="${escHtml(p.base_url || '')}">
-                        </div>
-                        <div class="aa-field">
-                            <label class="form-label" for="pk-${safeId}">${escHtml(p.key_label || 'API Key')} ${p.env_var ? '(' + escHtml(p.env_var) + ')' : ''}</label>
-                            <input type="password" class="form-input" id="pk-${safeId}" placeholder="${p.has_key ? 'Saved (enter new value to replace)' : escHtml(p.key_placeholder || 'Paste API key')}" autocomplete="new-password">
-                        </div>
-                        ${extraField}
-                        <div class="aa-actions" style="margin-top:auto; padding-top:4px;">
-                            <button type="button" class="btn btn-primary btn-sm" onclick="saveAdminProv('${safeId}')">Save</button>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="testAdminProv('${safeId}')">Test</button>
-                            ${(p.has_key && p.key_source !== 'environment') ? `<button type="button" class="btn btn-danger btn-sm" onclick="clearAdminProv('${safeId}')">Clear</button>` : ''}
-                        </div>
-                    </div>`;
-                }).join('');
-            } catch (e) {
-                grid.innerHTML = '<div style="color:#f87171;">Failed to load API providers: ' + escHtml(e.message) + '</div>';
-            }
-        }
-
-        async function saveAdminProv(pid) {
-            const keyEl = document.getElementById('pk-' + pid);
-            const urlEl = document.getElementById('pu-' + pid);
-            const crnEl = document.getElementById('px-' + pid);
-            const body = {
-                api_key: keyEl ? keyEl.value : '',
-                base_url: urlEl ? urlEl.value.trim() : ''
-            };
-            if (crnEl) body.instance_crn = crnEl.value.trim();
-            try {
-                await api('/api/model-providers/' + encodeURIComponent(pid), {
-                    method: 'POST',
-                    body: JSON.stringify(body)
-                });
-                if (keyEl) keyEl.value = '';
-                showToast('Saved encrypted credentials for ' + pid + '.');
-                loadAdminProviders();
-            } catch (e) { showToast('Error: ' + e.message); }
-        }
-
-        async function clearAdminProv(pid) {
-            try {
-                await api('/api/model-providers/' + encodeURIComponent(pid), {
-                    method: 'POST',
-                    body: JSON.stringify({ clear_key: true })
-                });
-                showToast('Cleared stored key for ' + pid + '.');
-                loadAdminProviders();
-            } catch (e) { showToast('Error: ' + e.message); }
-        }
-
-        async function testAdminProv(pid) {
-            const keyEl = document.getElementById('pk-' + pid);
-            const urlEl = document.getElementById('pu-' + pid);
-            showToast('Testing ' + pid + '...');
-            try {
-                const r = await api('/api/model-providers/' + encodeURIComponent(pid) + '/test', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        api_key: keyEl ? keyEl.value : '',
-                        base_url: urlEl ? urlEl.value.trim() : ''
-                    })
-                });
-                showToast((r.detail || 'Connected') + ' (' + (r.latency_ms || 0) + ' ms)');
-            } catch (e) { showToast('Connection test failed: ' + e.message); }
-        }
-
-        loadSummary(); loadAccounts(); loadAdminProviders(); checkUpdates(false); loadAllLabProjects();
-    </script>
+    <script>window.HUB_CSRF = {{ csrf_token|tojson }}; window.HUB_ME = {{ (session.get('user_id') or 0)|int }};</script>
+    <script src="{{ url_for('static', filename='js/admin_hub.js') }}"></script>
 </body>
 </html>

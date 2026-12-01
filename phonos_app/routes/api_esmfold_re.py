@@ -15,10 +15,12 @@ from ..helpers.security import csrf_protect
 
 
 # ESMFold-RE API configuration
-NVIDIA_ESMFOLD_RE_URL = os.getenv(
-    "ESMFOLD_RE_API_URL",
-    "https://health.api.nvidia.com/v1/biology/meta/esmfold"
-)
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover - minimal worker environments
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+NVIDIA_ESMFOLD_RE_URL = _nim_url(('esmfold-re', 'type-0'), "ESMFOLD_RE_API_URL", "https://health.api.nvidia.com/v1/biology/meta/esmfold")
 NVIDIA_STATUS_URL = os.getenv(
     "ESMFOLD_RE_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"

@@ -13,10 +13,12 @@ from ..helpers.security import csrf_protect
 
 
 # Evo2 API configuration
-NVIDIA_EVO2_URL = os.getenv(
-    "EVO2_API_URL",
-    "https://health.api.nvidia.com/v1/biology/arc/evo2-40b/generate"
-)
+try:
+    from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
+except Exception:  # pragma: no cover - minimal worker environments
+    def _nim_url(_ids, env_var, default):
+        return os.getenv(env_var, default)
+NVIDIA_EVO2_URL = _nim_url(('evo2', 'type-8'), "EVO2_API_URL", "https://health.api.nvidia.com/v1/biology/arc/evo2-40b/generate")
 class _DynamicNvidiaKey:
     """Resolves NVIDIA_API_KEY dynamically (User BYOK -> Env -> Encrypted Instance DB)."""
     def _val(self) -> str:

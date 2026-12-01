@@ -88,10 +88,14 @@ class Config:
     LOCAL_LAB_MODE = os.environ.get('LOCAL_LAB_MODE', 'true').lower() == 'true'
 
     # Public self-registration toggle (Admin can always create accounts via Account Manager)
-    ALLOW_PUBLIC_SIGNUP = os.environ.get('ALLOW_PUBLIC_SIGNUP', 'true').lower() == 'true'
+    # SECURE DEFAULT: off. Admins can enable it in Server Settings → Network & Access (persisted in lab_settings).
+    ALLOW_PUBLIC_SIGNUP = os.environ.get('ALLOW_PUBLIC_SIGNUP', 'false').lower() in ('1', 'true', 'yes')
 
     # Localnet-only guard (RFC1918 + loopback + ULA when enabled)
     LOCALNET_ONLY = os.environ.get('PHONOS_LOCALNET_ONLY', '0').lower() in ('1', 'true', 'yes')
+
+    # Trust X-Forwarded-* headers (only behind a trusted reverse proxy); evaluated per request
+    TRUST_PROXY = os.environ.get('PHONOS_TRUST_PROXY', '0').strip().lower() in ('1', 'true', 'yes')
 
     # Beta mode - restrict registration to @hs-anhalt.de emails (bypassed in dev mode)
     BETA_MODE = os.environ.get('BETA', 'false').lower() == 'true'
@@ -119,7 +123,7 @@ class Config:
             "object-src 'none'; "
             "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' "
             "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://cdn.socket.io https://unpkg.com "
-            "https://www.googletagmanager.com https://accounts.google.com; "
+            "https://accounts.google.com; "
             "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
             "img-src 'self' data: blob: https:; "
             "font-src 'self' data: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
@@ -132,9 +136,7 @@ class Config:
             "https://pubchem.ncbi.nlm.nih.gov https://eutils.ncbi.nlm.nih.gov "
             "https://files.rcsb.org "
             "https://data.rcsb.org https://www.rcsb.org "
-            "https://accounts.google.com "
-            "https://www.googletagmanager.com https://www.google-analytics.com "
-            "https://region1.google-analytics.com;"
+            "https://accounts.google.com;"
         ),
     }
 

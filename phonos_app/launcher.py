@@ -192,7 +192,14 @@ def _configure_env_before_import(mode: Literal["playground", "production"], data
     os.environ.setdefault("LOCAL_LAB_MODE", "true")
     os.environ.setdefault("ENABLE_2FA", "false")
     os.environ.setdefault("REQUIRE_TLS", "false")
+    from phonos_app.helpers.tls import https_enabled
+    if https_enabled():
+        os.environ["SESSION_COOKIE_SECURE"] = "true"
+        os.environ["PREFERRED_URL_SCHEME"] = "https"
     os.environ.setdefault("SESSION_COOKIE_SECURE", "false")
+    if mode == "production":
+        # LAN server default: only loopback + private networks may connect (toggle in Server Settings)
+        os.environ.setdefault("PHONOS_LOCALNET_ONLY", "1")
     os.environ.setdefault("GEOBLOCK_ENABLED", "false")
     os.environ.setdefault("DEV", "true" if mode == "playground" else "false")
 
@@ -544,10 +551,15 @@ def run_single(
     _ensure_sys_path()
 
     from phonos_app.helpers.lab_accounts import local_lan_ips
+    from phonos_app.helpers.tls import ensure_self_signed_cert, https_enabled
 
+    use_https = https_enabled()
+    scheme = "https" if use_https else "http"
+    lan_ips = local_lan_ips() if host in ("0.0.0.0", "::") else []
     local_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    local_url = f"http://{local_host}:{port}"
-    lan_urls = [f"http://{ip}:{port}" for ip in local_lan_ips()] if host in ("0.0.0.0", "::") else []
+    local_url = f"{scheme}://{local_host}:{port}"
+    lan_urls = [f"{scheme}://{ip}:{port}" for ip in lan_ips]
+    ssl_files = ensure_self_signed_cert(data_dir, lan_ips) if use_https else None
 
     if mode == "playground":
         user, password = _prepare_playground(data_dir, reset=reset)
@@ -573,14 +585,22 @@ def run_single(
             cnt_row = get_db().execute("SELECT COUNT(*) as cnt FROM users").fetchone()
             needs_setup = int((cnt_row["cnt"] if isinstance(cnt_row, dict) or hasattr(cnt_row, "keys") else cnt_row[0]) or 0) == 0
         entry_path = "/setup" if needs_setup else ""
+        setup_token = ""
+        if needs_setup:
+            # One-time token lets an admin finish /setup from another LAN machine
+            setup_token = secrets.token_urlsafe(9)
+            os.environ["PHONOS_SETUP_TOKEN"] = setup_token
         print("=" * 68)
-        print("  PHONOS PRODUCTION (Self-Hosted Lab Instance)")
+        print("  PHONOS PRODUCTION (Self-Hosted Lab Server)")
         print(f"  Local:    {local_url}{entry_path}")
         for lan_url in lan_urls:
             print(f"  LAN:      {lan_url}{entry_path}")
         print(f"  Database: {os.environ.get('DATABASE_URL') or data_dir}")
+        print(f"  HTTPS:    {'on (self-signed, ' + str(ssl_files[0]) + ')' if ssl_files else 'off (start with --https to enable)'}")
+        print(f"  Access:   {'local network only' if os.environ.get('PHONOS_LOCALNET_ONLY') in ('1', 'true') else 'any network'}")
         if needs_setup:
-            print(f"  Setup:    Open {local_url}/setup in your browser to create the first Admin")
+            print(f"  Setup:    Open {local_url}/setup to create the first Admin")
+            print(f"            From another machine, enter setup token: {setup_token}")
         print("=" * 68)
         open_target = f"{local_url}{entry_path}"
 
@@ -590,19 +610,29 @@ def run_single(
     import phonos_app.routes  # noqa: F401
 
     app.config["SESSION_COOKIE_NAME"] = f"phonos_{mode}_session"
+    if use_https:
+        app.config["SESSION_COOKIE_SECURE"] = True
+    try:
+        from phonos_app.helpers.database import get_db as _get_db
+        from phonos_app.helpers.runtime_settings import load_network_settings
+        from phonos_app.helpers.model_providers import sync_vault_to_env
+        with app.app_context():
+            load_network_settings(_get_db())
+            sync_vault_to_env(_get_db())
+    except Exception as exc:  # noqa: BLE001 - never block startup on settings
+        print(f"[Phonos] Note: could not apply stored settings: {exc}", file=sys.stderr)
     start_job_update_listener()
 
     if not no_browser and os.environ.get("PHONOS_NO_BROWSER") != "1":
         threading.Timer(1.3, lambda: webbrowser.open(open_target)).start()
 
-    socketio.run(
-        app,
-        host=host,
-        port=port,
-        debug=False,
-        use_reloader=False,
-        allow_unsafe_werkzeug=True,
-    )
+    run_kwargs = dict(host=host, port=port, debug=False, use_reloader=False, allow_unsafe_werkzeug=True)
+    if ssl_files:
+        if getattr(socketio, "async_mode", "") == "eventlet":
+            run_kwargs.update(certfile=str(ssl_files[0]), keyfile=str(ssl_files[1]), server_side=True)
+        else:
+            run_kwargs["ssl_context"] = (str(ssl_files[0]), str(ssl_files[1]))
+    socketio.run(app, **run_kwargs)
     return 0
 
 
@@ -714,11 +744,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--admin-password", default="")
     p.add_argument("--admin-name", default="Administrator")
     p.add_argument("--lab-name", default=os.environ.get("PHONOS_LAB_NAME", "Phonos Lab"))
+    p.add_argument("--https", action="store_true", help="Serve over HTTPS with an auto-generated self-signed certificate")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if getattr(args, "https", False):
+        os.environ["PHONOS_HTTPS"] = "1"
     base_dir = Path(args.data_dir).expanduser().resolve() if args.data_dir else _default_base_dir()
 
     if args.mode == "setup-ui":

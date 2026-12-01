@@ -107,6 +107,12 @@ def _probe_nim_endpoint(endpoint_key: str) -> bool:
     missing NVCF-REQID counts as down.
     """
     url = NIM_ENDPOINT_URLS.get(endpoint_key)
+    if url:
+        try:
+            from .nim_endpoints import nim_url
+            url = nim_url((endpoint_key,), "", url)
+        except Exception:  # noqa: BLE001
+            pass
     if not url:
         return False
     api_key = os.environ.get("NVIDIA_API_KEY", "")

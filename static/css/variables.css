@@ -164,8 +164,8 @@
 
     /* Grid field (brutalist.css): cell size and line colours */
     --grid-size: 32px;
-    --grid-line: rgba(245, 248, 250, 0.045);
-    --grid-line-major: rgba(245, 248, 250, 0.09);
+    --grid-line: transparent; /* background grid removed */
+    --grid-line-major: transparent;
     --label-tracking: 0.12em;
 
     /* Layout */

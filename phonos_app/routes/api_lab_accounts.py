@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 from datetime import datetime
 from typing import Any, Dict
 
 import bcrypt
-from flask import jsonify, redirect, render_template, request, session, url_for
+from flask import current_app, jsonify, redirect, render_template, request, session, url_for
 
 from config import Config
 from ..app import app
@@ -91,7 +92,13 @@ def first_run_setup_page():
     cnt = int((_rdict(cnt_row).get("cnt") if cnt_row else 0) or 0)
     if cnt > 0:
         return redirect(url_for("oversight") if "user_id" in session else url_for("login"))
-    return render_template("setup_wizard.html", version=APP_VERSION, csrf_token=generate_csrf_token())
+    from ..helpers.runtime_settings import is_loopback
+    return render_template(
+        "setup_wizard.html",
+        version=APP_VERSION,
+        csrf_token=generate_csrf_token(),
+        is_local=is_loopback(request.remote_addr or ""),
+    )
 
 
 @app.route("/api/accounts/setup-status", methods=["GET"])
@@ -124,6 +131,20 @@ def api_accounts_setup_first_admin():
         return jsonify({"status": "error", "message": "Initial setup is already complete."}), 409
 
     data = request.get_json(silent=True) or {}
+    if not current_app.config.get("TESTING"):
+        from ..helpers.security import validate_csrf_token, _csrf_token_from_request
+        if not validate_csrf_token(_csrf_token_from_request() or data.get("csrf_token")):
+            return jsonify({"status": "error", "message": "Session expired — reload the setup page."}), 403
+        from ..helpers.runtime_settings import is_loopback
+        expected_token = os.environ.get("PHONOS_SETUP_TOKEN", "")
+        given_token = str(data.get("setup_token") or "").strip()
+        if not is_loopback(request.remote_addr or ""):
+            if not expected_token or not secrets.compare_digest(given_token, expected_token):
+                return jsonify({
+                    "status": "error",
+                    "code": "setup_token_required",
+                    "message": "Setup from another machine needs the one-time setup token shown in the server console.",
+                }), 403
     username = (data.get("username") or "").strip()
     password = data.get("password") or ""
     lab_name = (data.get("lab_name") or data.get("plant_name") or "Phonos Lab").strip()[:160]
@@ -140,8 +161,8 @@ def api_accounts_setup_first_admin():
             actor=username or "setup",
         )
         team_id = ensure_default_lab_team(db, acct["id"], lab_name=lab_name)
-        set_lab_setting(db, "allow_public_signup", "1" if allow_signup else "0")
-        Config.ALLOW_PUBLIC_SIGNUP = allow_signup
+        from ..helpers.runtime_settings import save_network_settings
+        save_network_settings(db, {"allow_public_signup": allow_signup})
         record_account_audit(
             db,
             actor=acct["username"],
@@ -150,6 +171,7 @@ def api_accounts_setup_first_admin():
             detail={"lab_name": lab_name, "default_team_id": team_id},
         )
         db.commit()
+        os.environ.pop("PHONOS_SETUP_TOKEN", None)
     except ValueError as ve:
         return jsonify({"status": "error", "message": str(ve)}), 400
     except Exception as exc:
@@ -173,6 +195,7 @@ def api_accounts_setup_first_admin():
 # Admin Account Manager UI & CRUD API
 # ---------------------------------------------------------------------------
 @app.route("/admin/accounts", methods=["GET"])
+@app.route("/admin/settings", methods=["GET"])
 @admin_required
 def admin_accounts_page():
     return render_template(
@@ -180,6 +203,45 @@ def admin_accounts_page():
         version=APP_VERSION,
         csrf_token=generate_csrf_token(),
     )
+
+
+def _parse_dt(value: Any):
+    """DB timestamps arrive as datetime (PostgreSQL) or ISO/space-separated strings (SQLite)."""
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, str) and value.strip():
+        txt = value.strip().replace("Z", "")
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                return datetime.strptime(txt[:26], fmt)
+            except ValueError:
+                continue
+        try:
+            return datetime.fromisoformat(txt).replace(tzinfo=None)
+        except ValueError:
+            return None
+    return None
+
+
+def _is_account_locked(db, username: str, email: str = "") -> bool:
+    """True when any lockout row for this login (username or email, any IP) is still in force."""
+    try:
+        rows = db.execute(
+            "SELECT locked_until FROM account_lockouts WHERE (username = %s OR username = %s) AND locked_until IS NOT NULL",
+            (username, email or username),
+        ).fetchall()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return False
+    now = datetime.utcnow()
+    for r in rows or []:
+        lu = _parse_dt(_rdict(r).get("locked_until") if hasattr(r, "keys") or isinstance(r, dict) else r[0])
+        if lu and lu > now:
+            return True
+    return False
 
 
 def _format_account_row(db, row: Any, default_team_id: int | None) -> Dict[str, Any]:
@@ -213,18 +275,7 @@ def _format_account_row(db, row: Any, default_team_id: int | None) -> Dict[str, 
         if tm:
             lab_team_role = _rdict(tm).get("role") or "member"
 
-    locked = False
-    try:
-        lk = db.execute(
-            "SELECT locked_until FROM account_lockouts WHERE identifier = %s ORDER BY locked_until DESC LIMIT 1",
-            (uname,),
-        ).fetchone()
-        if lk and _rdict(lk).get("locked_until"):
-            lu = _rdict(lk)["locked_until"]
-            if hasattr(lu, "timestamp") and lu > datetime.utcnow():
-                locked = True
-    except Exception:
-        pass
+    locked = _is_account_locked(db, uname, d.get("email") or "")
 
     return {
         "id": uid,
@@ -526,7 +577,7 @@ def api_accounts_set_password(target_id: int):
     revoke_all_remember_tokens(db, target_id)
     revoke_all_trust_devices(db, target_id)
     try:
-        db.execute("DELETE FROM account_lockouts WHERE identifier = %s", (d.get("username"),))
+        db.execute("DELETE FROM account_lockouts WHERE username = %s OR username = %s", (d.get("username"), d.get("email") or d.get("username")))
     except Exception:
         pass
     record_account_audit(db, actor=session.get("username") or "admin", action="account_password_set", target_user_id=target_id)
@@ -548,7 +599,7 @@ def api_accounts_unlock(target_id: int):
     d = _rdict(row)
     for ident in filter(None, [d.get("username"), d.get("email")]):
         try:
-            db.execute("DELETE FROM account_lockouts WHERE identifier = %s", (ident,))
+            db.execute("DELETE FROM account_lockouts WHERE username = %s", (ident,))
         except Exception:
             pass
     record_account_audit(db, actor=session.get("username") or "admin", action="account_unlock", target_user_id=target_id)
@@ -607,12 +658,17 @@ def api_accounts_lab_settings():
         tid = get_default_lab_team_id(db)
         if tid:
             db.execute("UPDATE teams SET name = %s WHERE id = %s", (name, tid))
-    if "allow_public_signup" in data:
-        allow = bool(data["allow_public_signup"])
-        set_lab_setting(db, "allow_public_signup", "1" if allow else "0")
-        Config.ALLOW_PUBLIC_SIGNUP = allow
+    from ..helpers.runtime_settings import save_network_settings
+    effective = save_network_settings(db, data)
+    record_account_audit(
+        db,
+        actor=session.get("username") or "admin",
+        action="lab_settings_update",
+        target_user_id=None,
+        detail={k: data[k] for k in data if k != "csrf_token"},
+    )
     db.commit()
-    return jsonify({"status": "success"})
+    return jsonify({"status": "success", "network": effective})
 
 
 # ---------------------------------------------------------------------------

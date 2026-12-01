@@ -20,8 +20,8 @@
   --bz-ink-dim: var(--text-muted, #A3B3C5);
   --bz-label: 11px;
   --bz-field: rgba(0, 0, 0, 0.22);         /* inputs, table heads, panel title bars */
-  --bz-grid-minor: var(--grid-line, rgba(245, 248, 250, 0.045));
-  --bz-grid-major: var(--grid-line-major, rgba(245, 248, 250, 0.09));
+  --bz-grid-minor: transparent; /* background grid removed */
+  --bz-grid-major: transparent;
   --bz-grid: 32px;
   --bz-snap: 90ms steps(2, end);
 }
@@ -797,3 +797,6 @@ body:has(.split-layout):not(:has(img[src*="landing-visual"]))::before { height: 
   background-size: var(--ff-major) var(--ff-major), var(--ff-major) var(--ff-major), var(--ff-cell) var(--ff-cell), var(--ff-cell) var(--ff-cell);
   background-position: -1px -1px;
 }
+
+/* Background grid removed (all pages) */
+.grid-pattern { display: none !important; }

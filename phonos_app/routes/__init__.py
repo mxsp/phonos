@@ -41,7 +41,6 @@ from .api_tools import *  # noqa: F401,F403 - Notebook IDE and IoT Device Bridge
 from .api_model_io import *  # noqa: F401,F403 - Output->input chaining (imports helpers from api_files)
 from . import api_model_registry  # noqa: F401 - Model registry: cost estimate, app version
 from . import api_model_providers  # noqa: F401 - Unified encrypted model provider keys & endpoint overrides
-# from .public_api import *  # noqa: F401,F403 - Public API endpoints - COMMENTED OUT to avoid duplicate registration
 # Note: api_extensions routes are registered separately due to import order dependencies
 from .api_user_models import register_user_model_routes  # noqa: F401 - User-defined models routes
 from .api_bunches import register_bunch_routes  # noqa: F401 - Job bunches/batch processing routes

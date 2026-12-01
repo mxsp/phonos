@@ -797,10 +797,10 @@ def check_database_health() -> dict:
         # Check basic connectivity
         db.execute("SELECT 1").fetchone()
 
-        if _using_sqlite():
+        if _use_sqlite():
             ver_row = db.execute("SELECT sqlite_version()").fetchone()
             sqlite_ver = ver_row[0] if ver_row else sqlite3.sqlite_version
-            db_file = getattr(Config, "DATABASE_FILE", "phonos.db")
+            db_file = app.config.get("DATABASE_FILE") or "phonos.db"
             size_bytes = os.path.getsize(db_file) if db_file and os.path.exists(db_file) else 0
             result['status'] = 'healthy'
             result['message'] = 'SQLite database connection successful'

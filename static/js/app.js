@@ -11143,7 +11143,6 @@ console.log(data);`
                                     <th>Description</th>
                                     <th>Role</th>
                                     <th>Members</th>
-                                    <th style="text-align: right;">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -11167,9 +11166,6 @@ console.log(data);`
                                                 </svg>
                                                 <span>${t.member_count || 0}</span>
                                             </div>
-                                        </td>
-                                        <td style="text-align: right;">
-                                            <button class="btn btn-secondary btn-sm" onclick="App.viewTeam(${t.id})">Manage</button>
                                         </td>
                                     </tr>
                                 `).join('')}
@@ -11388,7 +11384,6 @@ console.log(data);`
                                     <th>Email</th>
                                     <th>Plan</th>
                                     <th>Created</th>
-                                    <th>Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -11398,9 +11393,6 @@ console.log(data);`
                                         <td>${escapeHtml(u.email || '')}</td>
                                         <td><span style="font-size: 0.7rem; padding: 2px 6px; border-radius: var(--r-ui, 0px); background: rgba(99, 102, 241, 0.08); color: var(--color-text-muted);">${u.plan || 'Standard'}</span></td>
                                         <td>${App.formatDate(u.created_at)}</td>
-                                        <td>
-                                            <button class="btn btn-ghost btn-sm" onclick="App.editUser(${u.id})">Edit</button>
-                                        </td>
                                     </tr>
                                 `).join('')}
                             </tbody>
@@ -13339,7 +13331,6 @@ curl -X POST ${window.location.origin}/api/external/v1/jobs/poll \\<br>
             '    </div>',
             '    <div class="resource-card-v2-actions">',
             '      <button class="btn btn-sm btn-secondary" onclick="Views.testWebhook(' + webhook.id + ')">Test</button>',
-            '      <button class="btn btn-sm btn-secondary" onclick="Views.editWebhook(' + webhook.id + ')">Edit</button>',
             '      <button class="btn btn-sm btn-ghost" onclick="Views.deleteWebhook(' + webhook.id + ')" title="Delete" style="color:var(--accent-danger-light,#f87171);"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>',
             '    </div>',
             '  </div>',
@@ -13705,12 +13696,6 @@ console.<span style="color:#d2a8ff;">log</span>(<span style="color:#ff7b72;">awa
             console.error('Error loading webhook details:', error);
             Toast.error(`Error: ${error.message || 'Failed to load webhook details'}`);
         }
-    },
-
-    async editWebhook(webhookId) {
-        console.log('Edit webhook:', webhookId);
-        Toast.info('Edit functionality coming soon!');
-        // TODO: Implement edit modal
     },
 
     showWebhookSecret(webhook) {
@@ -40099,11 +40084,6 @@ const App = {
         });
     },
 
-    viewTeam(teamId) {
-        // TODO: Implement team detail view
-        Toast.info('Team view coming soon');
-    },
-
     async manageProjectMembers(projectId) {
         try {
             const response = await API.get('/api/projects');
@@ -41069,11 +41049,6 @@ const App = {
 
     viewPublicProject(projectId) {
         window.location.href = `/public_projects?id=${projectId}`;
-    },
-
-    editUser(userId) {
-        // TODO: Implement user edit modal
-        Toast.info('User edit coming soon');
     },
 
     deleteAccount() {

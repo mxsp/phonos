@@ -126,3 +126,79 @@ def test_schedule_runs_once_a_day_at_the_chosen_hour(mode, hour, now, last, due)
 def test_bad_schedule_values_are_rejected():
     with pytest.raises(ValueError):
         auto_update.save_settings(None, {"update_mode": "always"})
+
+
+# --- standalone binary updates -------------------------------------------------
+
+def _release_archive(tmp_path, payload=b"new-binary"):
+    import tarfile
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "phonos").write_bytes(payload)
+    (src / "start-production.sh").write_text("#!/bin/sh\n")
+    archive = tmp_path / "phonos-linux-x64.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        tf.add(src / "phonos", arcname="phonos")
+        tf.add(src / "start-production.sh", arcname="start-production.sh")
+    return archive
+
+
+def test_binary_swap_installs_new_executable_and_keeps_the_old_one(tmp_path):
+    exe = tmp_path / "install" / "phonos"
+    exe.parent.mkdir()
+    exe.write_bytes(b"old-binary")
+    backup = updater.install_binary(exe, _release_archive(tmp_path), tmp_path / "out")
+    assert exe.read_bytes() == b"new-binary"
+    assert backup.read_bytes() == b"old-binary"
+    assert exe.stat().st_mode & 0o111  # executable
+    assert not exe.with_name("phonos.new").exists()
+
+
+def test_binary_swap_restores_the_old_executable_if_the_final_rename_fails(tmp_path, monkeypatch):
+    exe = tmp_path / "install" / "phonos"
+    exe.parent.mkdir()
+    exe.write_bytes(b"old-binary")
+    real_replace = updater.os.replace
+
+    def flaky(src, dst):
+        if str(dst) == str(exe) and str(src).endswith(".new"):
+            raise OSError("disk full")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(updater.os, "replace", flaky)
+    with pytest.raises(OSError):
+        updater.install_binary(exe, _release_archive(tmp_path), tmp_path / "out")
+    assert exe.read_bytes() == b"old-binary"
+    assert not exe.with_name("phonos.new").exists()
+
+
+def test_binary_swap_rejects_archives_without_the_executable(tmp_path):
+    exe = tmp_path / "install" / "phonos"
+    exe.parent.mkdir()
+    exe.write_bytes(b"old-binary")
+    exe_other = exe.with_name("something-else")
+    exe_other.write_bytes(b"x")
+    with pytest.raises(RuntimeError):
+        updater.install_binary(exe_other, _release_archive(tmp_path), tmp_path / "out")
+    assert exe.read_bytes() == b"old-binary"
+
+
+def test_download_streams_to_disk_and_hash_is_chunked(tmp_path, monkeypatch):
+    import hashlib
+    import io
+
+    payload = b"abc" * (1024 * 1024)  # 3 MB: spans several chunks
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda *a, **k: Response(payload))
+    dest = tmp_path / "asset.bin"
+    updater._download("https://github.com/x/y/releases/download/v9/asset.bin", dest)
+    assert dest.read_bytes() == payload
+    assert updater._sha256_file(dest) == hashlib.sha256(payload).hexdigest()

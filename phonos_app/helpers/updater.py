@@ -284,6 +284,22 @@ def schedule_restart(delay_seconds: float = 1.2) -> bool:
     return True
 
 
+def _sha256_file(path: Path) -> str:
+    """SHA-256 of a file, read in chunks (release bundles are hundreds of MB)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _download(url: str, dest: Path, timeout: float = 120.0) -> None:
+    """Stream a release asset to disk instead of holding it in memory."""
+    req = urllib.request.Request(url, headers=_github_headers())
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as out:  # nosec B310
+        shutil.copyfileobj(resp, out, 1024 * 1024)
+
+
 def _verify_sha256(file_path: Path, asset_name: str, checksum_url: str) -> None:
     """Fail closed: an asset without a published, matching digest is never installed."""
     if not checksum_url or not checksum_url.startswith("https://github.com/"):
@@ -299,7 +315,7 @@ def _verify_sha256(file_path: Path, asset_name: str, checksum_url: str) -> None:
             break
     if not expected:
         raise RuntimeError(f"SHA256SUMS.txt does not list {asset_name}; refusing to install it.")
-    digest = hashlib.sha256(file_path.read_bytes()).hexdigest().lower()
+    digest = _sha256_file(file_path)
     if digest != expected:
         raise RuntimeError(f"SHA-256 mismatch for {asset_name}: expected {expected}, got {digest}")
 
@@ -343,6 +359,47 @@ def update_git_checkout(root: Path, tag: str) -> None:
         else:
             _git(root, "checkout", "--quiet", previous)
         raise
+
+
+def install_binary(exe_path: Path, archive_path: Path, extract_dir: Path) -> Path:
+    """Replace ``exe_path`` with the executable inside a verified release archive.
+
+    The new file is staged next to the old one first, so the swap is two renames on one
+    filesystem. If the second rename fails the previous executable is put back. The
+    previous version stays as ``<name>.old`` for manual rollback.
+    """
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    name = archive_path.name.lower()
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(archive_path) as zf:
+            zf.extractall(extract_dir)
+    elif name.endswith((".tar.gz", ".tgz")):
+        with tarfile.open(archive_path, "r:gz") as tf:
+            tf.extractall(extract_dir, filter="data")
+    else:
+        raise RuntimeError(f"Unsupported release archive: {archive_path.name}")
+    candidates = [c for c in extract_dir.rglob(exe_path.name) if c.is_file()]
+    if not candidates:
+        raise RuntimeError(f"Updated executable {exe_path.name} not found in archive.")
+
+    staged = exe_path.with_name(exe_path.name + ".new")
+    backup = exe_path.with_name(exe_path.name + ".old")
+    try:
+        shutil.copy2(candidates[0], staged)
+        os.chmod(staged, 0o755)
+    except Exception:
+        staged.unlink(missing_ok=True)
+        raise
+    if backup.exists():
+        backup.unlink()
+    os.replace(exe_path, backup)
+    try:
+        os.replace(staged, exe_path)
+    except Exception:
+        os.replace(backup, exe_path)  # never leave the server without an executable
+        staged.unlink(missing_ok=True)
+        raise
+    return backup
 
 
 def apply_update(*, target_tag: str | None = None, auto_restart: bool = True) -> UpdateResult:
@@ -397,31 +454,9 @@ def apply_update(*, target_tag: str | None = None, auto_restart: bool = True) ->
             raise RuntimeError("Refusing non-GitHub release asset URL.")
         with tempfile.TemporaryDirectory(prefix="phonos-upd-") as tmp:
             archive_path = Path(tmp) / asset.name
-            req = urllib.request.Request(asset.download_url, headers=_github_headers())
-            with urllib.request.urlopen(req, timeout=120) as resp:  # nosec B310
-                archive_path.write_bytes(resp.read())
+            _download(asset.download_url, archive_path)
             _verify_sha256(archive_path, asset.name, status_obj.checksum_url)
-            exe_path = Path(sys.executable).resolve()
-            extract_dir = Path(tmp) / "extracted"
-            extract_dir.mkdir(parents=True, exist_ok=True)
-            if asset.name.lower().endswith(".zip"):
-                with zipfile.ZipFile(archive_path) as zf:
-                    zf.extractall(extract_dir)
-            elif asset.name.lower().endswith((".tar.gz", ".tgz")):
-                with tarfile.open(archive_path, "r:gz") as tf:
-                    tf.extractall(extract_dir, filter="data")
-            candidates = list(extract_dir.rglob(exe_path.name))
-            if not candidates:
-                raise RuntimeError(f"Updated executable {exe_path.name} not found in archive.")
-            backup_path = exe_path.with_suffix(exe_path.suffix + ".old")
-            if backup_path.exists():
-                backup_path.unlink()
-            os.replace(exe_path, backup_path)
-            shutil.copy2(candidates[0], exe_path)
-            try:
-                os.chmod(exe_path, 0o755)
-            except OSError:
-                pass
+            install_binary(Path(sys.executable).resolve(), archive_path, Path(tmp) / "extracted")
         clear_cache()
         restarting = schedule_restart() if auto_restart else False
         return UpdateResult(

@@ -191,12 +191,12 @@ class MainAppTestCase(unittest.TestCase):
             username='testuser',
             email='test@example.com',
             legal_name='Test User',
-            password='password',
-            confirm_password='password',
+            password='Phonos-Test-pw-7!',
+            confirm_password='Phonos-Test-pw-7!',
             accept_tos='on'
         ), follow_redirects=True)
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"We've sent a verification email to your inbox.", response.data)
+        self.assertIn(b'We have sent a verification email.', response.data)
 
         # Verify email was called
         mock_send_email.assert_called_once()
@@ -220,8 +220,8 @@ class MainAppTestCase(unittest.TestCase):
         response = self.app.post('/register', data=dict(
             username='testuser',
             email='test@example.com',
-            password='password',
-            confirm_password='password',
+            password='Phonos-Test-pw-7!',
+            confirm_password='Phonos-Test-pw-7!',
             accept_tos='on'
             # legal_name is missing
         ), follow_redirects=True)
@@ -239,8 +239,8 @@ class MainAppTestCase(unittest.TestCase):
                 username='testuser',
                 email='test@example.com',
                 legal_name='Test User',
-                password='password',
-                confirm_password='password',
+                password='Phonos-Test-pw-7!',
+                confirm_password='Phonos-Test-pw-7!',
                 accept_tos='on'
             ), follow_redirects=True)
             self.app.get('/verify_email/token1')
@@ -250,8 +250,8 @@ class MainAppTestCase(unittest.TestCase):
             username='testuser2',
             email='test@example.com',
             legal_name='Test User 2',
-            password='password',
-            confirm_password='password',
+            password='Phonos-Test-pw-7!',
+            confirm_password='Phonos-Test-pw-7!',
             accept_tos='on'
         ), follow_redirects=True)
         self.assertEqual(response.status_code, 200)
@@ -263,7 +263,7 @@ class MainAppTestCase(unittest.TestCase):
             username='testuser',
             email='test@example.com',
             legal_name='Test User',
-            password='password',
+            password='Phonos-Test-pw-7!',
             confirm_password='wrong_password',
             accept_tos='on'
         ), follow_redirects=True)
@@ -283,8 +283,8 @@ class MainAppTestCase(unittest.TestCase):
                     username='textuser',
                     email='text@example.com',
                     legal_name='Text Hash',
-                    password='password',
-                    confirm_password='password',
+                    password='Phonos-Test-pw-7!',
+                    confirm_password='Phonos-Test-pw-7!',
                     accept_tos='on'
                 ),
                 follow_redirects=True,
@@ -312,7 +312,7 @@ class MainAppTestCase(unittest.TestCase):
 
         login_response = self.app.post(
             '/login',
-            data=dict(username='textuser', password='password'),
+            data=dict(username='textuser', password='Phonos-Test-pw-7!'),
         )
         self.assertEqual(login_response.status_code, 302)
         self.assertEqual(login_response.headers['Location'], '/verify_2fa')
@@ -334,7 +334,7 @@ class MainAppTestCase(unittest.TestCase):
 
 class CollaborationTestCase(MainAppTestCase):
 
-    def _register_and_verify_user(self, username, email, legal_name, password='password'):
+    def _register_and_verify_user(self, username, email, legal_name, password='Phonos-Test-pw-7!'):
         with patch('phonos_app.routes.pages.send_email') as mock_send_email, \
              patch('phonos_app.routes.pages.secrets.token_urlsafe') as mock_token:
             mock_send_email.return_value = True
@@ -357,7 +357,7 @@ class CollaborationTestCase(MainAppTestCase):
             db.execute('UPDATE users SET credits = ? WHERE username = ?', (500, username))
             db.commit()
 
-    def _login(self, username, password='password'):
+    def _login(self, username, password='Phonos-Test-pw-7!'):
         with app.app_context():
             user_credential = get_db().execute('SELECT uc.user_id, uc.email FROM user_credentials uc JOIN users u ON uc.user_id = u.id WHERE u.username = ?', (username,)).fetchone()
 
@@ -425,7 +425,9 @@ class CollaborationTestCase(MainAppTestCase):
         return self.app.post('/api/organizations', json=dict(name=name, description=description))
 
     def _get_default_model(self):
-        return next(model['id'] for model in Config.SUPPORTED_MODELS if model.get('available', True))
+        # A live (not retired) model that takes a plain protein sequence.
+        return next(model['id'] for model in Config.SUPPORTED_MODELS
+                    if model['id'] == 'openfold3' and model.get('available', True) and not model.get('retired'))
 
     def _create_logged_in_user(self, username='apitester'):
         with app.app_context():
@@ -966,10 +968,11 @@ class CollaborationTestCase(MainAppTestCase):
         mock_post.return_value = mock_response
 
         from production.boltz2_worker import call_boltz2_api
-        call_boltz2_api(
-            polymers=[{'id': 'A', 'molecule_type': 'protein', 'sequence': 'ACDEFGHIK'}],
-            write_full_pae=True,
-        )
+        with patch('production.boltz2_worker.NVIDIA_API_KEY', 'test-key'):
+            call_boltz2_api(
+                polymers=[{'id': 'A', 'molecule_type': 'protein', 'sequence': 'ACDEFGHIK'}],
+                write_full_pae=True,
+            )
         payload = mock_post.call_args.kwargs['json']
         self.assertTrue(payload.get('write_full_pae'))
 
@@ -982,13 +985,14 @@ class CollaborationTestCase(MainAppTestCase):
         mock_post.return_value = mock_response
 
         from production.evo2_worker import call_evo2_api
-        call_evo2_api(
-            sequence='ATCGATCG',
-            num_tokens=64,
-            enable_logits=True,
-            enable_elapsed_ms_per_token=True,
-            random_seed=12345,
-        )
+        with patch('production.evo2_worker.NVIDIA_API_KEY', 'test-key'):
+            call_evo2_api(
+                sequence='ATCGATCG',
+                num_tokens=64,
+                enable_logits=True,
+                enable_elapsed_ms_per_token=True,
+                random_seed=12345,
+            )
         payload = mock_post.call_args.kwargs['json']
         self.assertTrue(payload.get('enable_logits'))
         self.assertTrue(payload.get('enable_elapsed_ms_per_token'))
@@ -1130,7 +1134,7 @@ class CollaborationTestCase(MainAppTestCase):
         self.assertEqual(project_response.status_code, 201)
         project_id = project_response.get_json()['id']
 
-        offline_model = Config.SUPPORTED_MODELS[0]['id']
+        offline_model = self._get_default_model()
         with app.app_context():
             upsert_model_override(get_db(), offline_model, is_active=False, is_visible=False)
 
@@ -2175,6 +2179,7 @@ class BugReportApiTestCase(unittest.TestCase):
 
         return user_id
 
+    @patch('phonos_app.routes.api_tickets.BUG_REPORT_RECIPIENT', 'admin@example.org')
     @patch('phonos_app.routes.api_tickets.send_email')
     def test_bug_report_endpoint_sends_admin_email(self, mock_send_email):
         mock_send_email.return_value = True
@@ -2226,6 +2231,7 @@ class BugReportApiTestCase(unittest.TestCase):
         self.assertEqual(response.get_json().get('status'), 'error')
         mock_send_email.assert_not_called()
 
+    @patch('phonos_app.routes.api_tickets.BUG_REPORT_RECIPIENT', 'admin@example.org')
     @patch('phonos_app.routes.api_tickets.send_email')
     def test_bug_report_ticket_fallback_sends_admin_email(self, mock_send_email):
         mock_send_email.return_value = True

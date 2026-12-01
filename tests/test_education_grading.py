@@ -20,6 +20,7 @@ if PROJECT_ROOT not in sys.path:
 os.environ.setdefault('ENCRYPTION_KEY', 'a-secure-test-key-for-dev-use-32')
 
 patch('production.config.Config.DEV_MODE', False).start()
+patch('production.config.Config.ENABLE_2FA', True).start()  # tests drive the email-verification + 2FA flow
 patch('redis.ConnectionPool').start()
 patch('production.database.validate_database_config', return_value=True).start()
 

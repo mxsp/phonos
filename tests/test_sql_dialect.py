@@ -25,7 +25,10 @@ PATTERNS = {
 # path (relative to phonos_app/) -> set of pattern names that are tolerated.
 ALLOWLIST = {
     # The DB layer itself: sqlite3 is the explicit local fallback (_use_sqlite()).
-    'helpers/database.py': {'sqlite3.connect'},
+    # (it also rewrites Postgres interval arithmetic into datetime('now', ...) for SQLite)
+    'helpers/database.py': {'sqlite3.connect', "datetime('now'"},
+    # Copilot usage tool: the SQLite branch is guarded by _is_sqlite(); Postgres uses INTERVAL.
+    'agent/tools.py': {"datetime('now'"},
     # Owned by another work package (extension routes); still has
     # datetime('now') at the PDB-import insert. Remove from here once fixed.
 }

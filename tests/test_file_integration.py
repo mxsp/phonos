@@ -176,15 +176,17 @@ class TestPathCaching:
         # Clear cache
         clear_path_cache()
 
-        # First lookup (cache miss)
-        with patch('phonos_app.helpers.paths.resolve_file_path', return_value=test_path) as mock_resolve:
-            result1 = resolve_file_path_cached(test_path)
-            assert mock_resolve.called
+        # The cache re-checks that a cached file still exists; pretend this one does.
+        with patch('phonos_app.helpers.paths.os.path.exists', return_value=True):
+            # First lookup (cache miss)
+            with patch('phonos_app.helpers.paths.resolve_file_path', return_value=test_path) as mock_resolve:
+                result1 = resolve_file_path_cached(test_path)
+                assert mock_resolve.called
 
-        # Second lookup (cache hit)
-        with patch('phonos_app.helpers.paths.resolve_file_path', return_value=test_path) as mock_resolve:
-            result2 = resolve_file_path_cached(test_path)
-            assert not mock_resolve.called  # Should use cache
+            # Second lookup (cache hit)
+            with patch('phonos_app.helpers.paths.resolve_file_path', return_value=test_path) as mock_resolve:
+                result2 = resolve_file_path_cached(test_path)
+                assert not mock_resolve.called  # Should use cache
 
         assert result1 == result2
 

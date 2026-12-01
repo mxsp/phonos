@@ -14,7 +14,7 @@ import pytest
 
 _LANG_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    'production', 'docker', 'notebook-kernel', 'phonos', 'lang.py')
+    'services', 'notebook-kernel', 'phonos', 'lang.py')
 
 _spec = importlib.util.spec_from_file_location('phonos_lang_standalone', _LANG_PATH)
 lang = importlib.util.module_from_spec(_spec)

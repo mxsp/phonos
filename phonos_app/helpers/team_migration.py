@@ -5,11 +5,14 @@ migrated to the new team's directory structure since paths include team slugs.
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from typing import Optional
 
-from . import get_db, logger
+from .database import get_db
+
+logger = logging.getLogger(__name__)
 
 
 def migrate_project_files_on_team_change(

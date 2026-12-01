@@ -20,6 +20,8 @@ if PROJECT_ROOT not in sys.path:
 os.environ.setdefault('ENCRYPTION_KEY', 'a-secure-test-key-for-dev-use-32')
 
 patch('production.config.Config.DEV_MODE', False).start()
+patch('production.config.Config.ENABLE_2FA', True).start()  # tests drive the email-verification + 2FA flow
+patch('production.config.Config.LOCAL_LAB_MODE', False).start()  # the gate only applies to hosted (non-lab) instances
 patch('redis.ConnectionPool').start()
 patch('production.database.validate_database_config', return_value=True).start()
 
@@ -42,8 +44,10 @@ class TrustedTesterTestCase(unittest.TestCase):
         with app.app_context():
             init_db()
         self._gate(False)
-        self.mail = patch('phonos_app.routes.api_trusted_tester.send_email', return_value=True).start()
-        self.addCleanup(patch.stopall)
+        mail_patch = patch('phonos_app.routes.api_trusted_tester.send_email', return_value=True)
+        self.mail = mail_patch.start()
+        # Stop only this patch: patch.stopall() would also undo the module-level patches above.
+        self.addCleanup(mail_patch.stop)
 
     def tearDown(self):
         os.close(self.db_fd)
@@ -57,7 +61,7 @@ class TrustedTesterTestCase(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def _register(self, username, email=None, password='password1'):
+    def _register(self, username, email=None, password='Phonos-Test-pw-7!'):
         email = email or f'{username}@example.org'
         with patch('phonos_app.routes.pages.send_email', return_value=True), \
              patch('phonos_app.routes.pages.secrets.token_urlsafe', return_value=f'token-for-{username}'):
@@ -113,9 +117,12 @@ class TrustedTesterTestCase(unittest.TestCase):
 
     # -- landing page / register framing ------------------------------------
 
-    def test_landing_page_offers_apply_cta_not_sign_up(self):
+    def test_landing_page_does_not_offer_open_sign_up(self):
+        # Lab servers create accounts for people (or gate them through the program):
+        # the landing page offers setup or sign-in, never a public "Create Account".
         resp = self.app.get('/')
-        self.assertIn(b'auth.applyCta', resp.data)
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(b'landing.setupCta' in resp.data or b'landing.signIn' in resp.data)
         self.assertNotIn(b'auth.signUpCta', resp.data)
 
     def test_register_page_shows_trusted_tester_framing_when_gate_on(self):

@@ -1,13 +1,18 @@
 # Phonos TODO
 
-Open items after the LAN server, Server Settings, Model Library and release pipeline work.
+Open items. Everything here needs something the code alone cannot give: a GitHub run, a
+Docker/GPU host, a second computer, or a product decision. Items already finished are not listed.
 
 ## Release
 
-- [ ] Cut the first release with these changes: set `APP_VERSION` in `phonos_app/version.py`
-      and `version` in `pyproject.toml` to `1.1.0`, then push to `main`. Until then the
-      latest release is v1.0.1, so servers see no update.
+- [ ] Merge to `main`. The version is already `1.1.0` (`phonos_app/version.py` and
+      `pyproject.toml`), so the Release workflow cuts `v1.1.0` on its own.
 - [ ] Check that the first CI and Release runs on GitHub pass. The workflows have not run yet.
+- [ ] Release assets are Linux only (binary, `SHA256SUMS.txt`, ghcr.io image). Add a Windows
+      build job; until then Windows servers cannot self-update their binary.
+- [ ] Automatic updates have no health check after the restart. If the new version fails to
+      start, nothing switches back automatically (the previous binary stays as `phonos.old`; a
+      git checkout can be moved back with `git checkout <old tag>`).
 
 ## Model containers (`deploy/models/`)
 
@@ -27,13 +32,19 @@ Open items after the LAN server, Server Settings, Model Library and release pipe
       they need Redis, the MRS broker and workers. Add an in-process runner, or start these
       with the server. (Deployed models already run through Custom Models.)
 - [ ] Apply endpoint changes to built-in model pages without a server restart.
+- [ ] Bridge API: enforce the per-key `rate_limit_per_minute` (`api_bridge.py`,
+      `authenticate_bridge_request`). The value is stored and returned but never checked. Workers
+      poll often, so pick a limit that does not break them.
+- [ ] `RemoteSSH` kernel backend (`helpers/kernel_manager.py`) only logs what it would run;
+      the SSH call is not implemented.
 
 ## LAN server
 
 - [ ] Open the server from a second physical computer (on WSL2: mirrored networking or
       `netsh` port forwarding).
 - [ ] Run `deploy/install-server.sh` on a real systemd machine.
-- [ ] Let an automatic update install a real release (tested only against local git repos).
+- [ ] Let an automatic update install a real release (tested only against local git repos and
+      a faked binary archive). Needs a server running an older version once `v1.1.0` exists.
 - [ ] Click through `phonos admin-gui` on a Linux desktop (database logic is tested and the
       window opens; the buttons have not been exercised by hand).
 
@@ -43,19 +54,17 @@ Open items after the LAN server, Server Settings, Model Library and release pipe
 - [ ] QR codes for the LAN addresses on the Network & Access tab.
 - [ ] Use the shared top bar on the Copilot page.
 - [ ] The Wolfram key test only checks that the service responds, not that the license is valid.
-
-## Tests
-
-- [ ] About 100 tests already failed on v1.0.1 (`test_education`, `test_education_grading`,
-      `test_main`, `test_trusted_tester`, `test_agent_lab`, `test_bunches`,
-      `test_notebook_sdk`, `test_sql_dialect`). Fix them and add the files to
-      `scripts/ci-tests.sh`.
-- [ ] `test_notebook_workspace` passes in a full run but fails when run on its own. Not yet
-      checked whether v1.0.1 behaves the same. Left out of CI for now.
-- [ ] `test_file_integration` fails to import; `test_node1_esm`, `test_node5_esm2` and
-      `test_notebook_lang` have collection errors in some environments.
+- [ ] Missing features whose placeholder buttons were removed: edit a webhook, team detail
+      page, edit a user in the admin list.
 
 ## Housekeeping
 
-- [ ] Compress large images (`static/img/register-visual.png` is 5 MB).
-- [ ] Review the older notes in `docs/` and the legacy worker setup scripts in the root.
+- [ ] Compress large images (`static/img/register-visual.png` is 5 MB, 2498x1516; lossless
+      optimizing saves almost nothing, so it needs a format or size decision).
+- [ ] About 1,100 unused imports (`flake8 --select=F401 phonos_app`). Several modules re-export
+      with `from .x import *`, so remove them with care. CI already blocks undefined names.
+- [ ] `setup_new_workers.sh` and `phonos-new-workers.service` (root) still deploy the old
+      NVIDIA-API workers; decide whether they stay.
+- [ ] `scripts/tests/` holds manual scripts that need live infrastructure and are not run by
+      anything.
+- [ ] `test_node1_esm` skips itself without PyTorch, so CI does not run it.

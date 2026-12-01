@@ -30,16 +30,18 @@ class TestPathCachePerformance:
         hits = 0
         total = 0
 
-        for path in test_paths:
-            total += 1
+        # The cache re-checks that a cached file still exists; pretend these files do.
+        with patch('phonos_app.helpers.paths.os.path.exists', return_value=True):
+            for path in test_paths:
+                total += 1
 
-            # Mock resolve_file_path to track calls
-            with patch('phonos_app.helpers.paths.resolve_file_path', return_value=path) as mock_resolve:
-                resolve_file_path_cached(path)
+                # Mock resolve_file_path to track calls
+                with patch('phonos_app.helpers.paths.resolve_file_path', return_value=path) as mock_resolve:
+                    resolve_file_path_cached(path)
 
-                # If resolve_file_path not called, it's a cache hit
-                if not mock_resolve.called:
-                    hits += 1
+                    # If resolve_file_path not called, it's a cache hit
+                    if not mock_resolve.called:
+                        hits += 1
 
         hit_rate = hits / total if total > 0 else 0
 

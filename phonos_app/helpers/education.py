@@ -232,6 +232,9 @@ def grade_code(answer: str, config: dict) -> Tuple[Optional[float], str, Optiona
     return score, fb, False
 
 
+_SANDBOX_NOBODY_ID = 65534
+
+
 def _apply_sandbox_rlimits():
     """``preexec_fn`` for the student subprocess: cap CPU, memory and process count.
 
@@ -240,6 +243,12 @@ def _apply_sandbox_rlimits():
     fork) -- the parent app's own processes are unaffected since their rlimits
     are set independently.
     """
+    if os.geteuid() == 0:
+        # RLIMIT_NPROC is not enforced for root, so a root server (typical in containers)
+        # would let student code fork freely. Run it as "nobody" instead.
+        os.setgroups([])
+        os.setgid(_SANDBOX_NOBODY_ID)
+        os.setuid(_SANDBOX_NOBODY_ID)
     for res, limit in (
         (resource.RLIMIT_CPU, _SANDBOX_MAX_TIMEOUT_SEC),
         (resource.RLIMIT_AS, _SANDBOX_MAX_MEMORY_BYTES),
@@ -262,6 +271,10 @@ def _run_python_sandbox(code: str, timeout: int) -> Tuple[bool, str, str]:
     path = os.path.join(tmpdir, 'submission.py')
     with open(path, 'w') as f:
         f.write(code)
+    if os.name == 'posix' and os.geteuid() == 0:
+        # The student process runs as "nobody" (see _apply_sandbox_rlimits) and must read its file.
+        os.chown(tmpdir, _SANDBOX_NOBODY_ID, _SANDBOX_NOBODY_ID)
+        os.chown(path, _SANDBOX_NOBODY_ID, _SANDBOX_NOBODY_ID)
     safe_env = {k: os.environ[k] for k in _SANDBOX_ENV_ALLOWLIST if k in os.environ}
     safe_env['HOME'] = tmpdir
     try:

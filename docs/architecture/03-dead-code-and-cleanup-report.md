@@ -87,3 +87,24 @@ tool reads its own path, but they should be generated from one canonical source.
 `AD.md`, `agenda.md`, `PERMISSION_AND_SECURITY_FIXES.md` moved into `docs/`.
 `SECURITY_HARDENING.md`, `TODO.md`, `PHONOS_PRODUCT.md`, `NB_IMPROVEMENTS_TODO.md`
 left at root as active docs. `production/*.md` guides can move to `docs/` later.
+
+## 3.7 Follow-up cleanup pass (v1.1.0)
+
+Removed after confirming that nothing imported, registered, or referenced them:
+
+| Item | Evidence |
+|---|---|
+| `phonos_app/routes/public_api.py` (~2.6k LOC) | Registration was commented out; `api_external_v1.py` serves the API |
+| `helpers/external_dbs.py`, `honeypot.py`, `jwt_auth.py`, `wolfram_config.py`, `cloud_provisioner.py` | No importers (`cloud_provisioner` was a stub that only logged) |
+| `production/node1-esm.py`, `production/node3-diffdock.py` | Drifted copy / empty file; `node1-esm/` and `diffdock/` are the sources of truth |
+| `production/test_*.py` (6), `production/{public_node,socket_utils,approve_node,update_user_plan,migrate_dm_attachments}.py`, `node1-esm/production_worker.py` | Ad-hoc scripts shipped inside the `production` package, unreferenced |
+| `scripts/utils/*` one-offs (9), `scripts/migrations/*` one-offs (5) | Single-use debugging and already-applied migrations |
+| `tests/test_node5_esm2.py` | Tested a file that no longer exists |
+| "Coming soon" buttons (team Manage, user Edit, webhook Edit) | Only showed a toast; removed with their handlers |
+
+Bugs found on the way and fixed: undefined names in `helpers/database.py`,
+`helpers/notifications.py` and `routes/api_user_models.py` (now blocked in CI), the Education
+project type and invitations, the code-grading sandbox running as root, `create_bunch` with no
+items, and the unimportable `team_migration` helper.
+
+Still open: see `TODO.md`. The secret-rotation items in 3.2 remain the owner's to do.

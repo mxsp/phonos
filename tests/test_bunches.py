@@ -23,6 +23,20 @@ from datetime import datetime
 # HELPER FUNCTION TESTS
 # =============================================================================
 
+
+def _bunch_row(**overrides):
+    """A full job_bunches row (plus the joined names), as the DB layer returns it."""
+    row = {
+        'id': 1, 'bunch_id': 'bunch_1', 'project_id': 1, 'project_name': 'Project',
+        'creator_id': 1, 'creator_username': 'user', 'name': 'Bunch', 'description': None,
+        'model': 'type-0', 'status': 'pending', 'total_jobs': 2, 'completed_jobs': 0,
+        'failed_jobs': 0, 'total_cost': 0, 'priority': 2, 'created_at': None,
+        'updated_at': None, 'started_at': None, 'completed_at': None,
+    }
+    row.update(overrides)
+    return row
+
+
 class TestBunchCreation:
     """Test bunch creation helper functions."""
 
@@ -131,16 +145,8 @@ class TestBunchRetrieval:
         from phonos_app.helpers.bunches import get_bunch
 
         db = Mock()
-        db.execute.return_value.fetchone.return_value = {
-            'id': 1,
-            'bunch_id': 'bunch_123456_abcdefgh',
-            'project_id': 1,
-            'name': 'Test Bunch',
-            'status': 'pending',
-            'total_jobs': 5,
-            'completed_jobs': 0,
-            'failed_jobs': 0
-        }
+        db.execute.return_value.fetchone.return_value = _bunch_row(
+            bunch_id='bunch_123456_abcdefgh', name='Test Bunch', total_jobs=5)
         mock_get_db.return_value = db
 
         result = get_bunch('bunch_123456_abcdefgh')
@@ -169,8 +175,8 @@ class TestBunchRetrieval:
 
         db = Mock()
         db.execute.return_value.fetchall.return_value = [
-            {'id': 1, 'bunch_id': 'bunch_1', 'name': 'Bunch 1', 'status': 'completed'},
-            {'id': 2, 'bunch_id': 'bunch_2', 'name': 'Bunch 2', 'status': 'running'}
+            _bunch_row(id=1, bunch_id='bunch_1', name='Bunch 1', status='completed'),
+            _bunch_row(id=2, bunch_id='bunch_2', name='Bunch 2', status='running'),
         ]
         mock_get_db.return_value = db
 
@@ -185,14 +191,22 @@ class TestBunchRetrieval:
         from phonos_app.helpers.bunches import get_bunch_items
 
         db = Mock()
+        def item(**kw):
+            row = {'id': 1, 'sequence_order': 0, 'input_name': 'Protein', 'input_sequence': 'ACDE',
+                   'input_file_id': None, 'status': 'pending', 'error_message': None, 'job_id': None,
+                   'job_uuid': None, 'job_status': None, 'output_file': None, 'execution_time': None,
+                   'job_message': None, 'created_at': None}
+            row.update(kw)
+            return row
+
         db.execute.return_value.fetchall.return_value = [
-            {'id': 1, 'input_name': 'Protein 1', 'status': 'completed', 'job_id': 100},
-            {'id': 2, 'input_name': 'Protein 2', 'status': 'running', 'job_id': 101},
-            {'id': 3, 'input_name': 'Protein 3', 'status': 'pending', 'job_id': None}
+            item(id=1, input_name='Protein 1', status='completed', job_id=100),
+            item(id=2, sequence_order=1, input_name='Protein 2', status='running', job_id=101),
+            item(id=3, sequence_order=2, input_name='Protein 3', status='pending', job_id=None),
         ]
         mock_get_db.return_value = db
 
-        items = get_bunch_items(bunch_id=1)
+        items = get_bunch_items(bunch_db_id=1)
 
         assert len(items) == 3
         assert items[0]['status'] == 'completed'

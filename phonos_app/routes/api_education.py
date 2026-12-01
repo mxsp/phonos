@@ -1234,9 +1234,11 @@ def update_task(assignment_id, problem_id):
 def _parse_ts(value):
     if value is None:
         return None
-    if hasattr(value, "isoformat"):
+    if isinstance(value, datetime):
         return value
-    s = str(value)
+    # The SQLite layer returns timestamps as str subclasses that also expose isoformat();
+    # they must be parsed like any other string.
+    s = str(value).strip()
     # SQLite may return "YYYY-MM-DD HH:MM:SS" — normalise for fromisoformat
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00"))

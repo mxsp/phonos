@@ -9,7 +9,7 @@ import pytest
 
 # Ensure we can reach the notebook kernel package
 SDK_PATH = os.path.abspath(os.path.join(
-    os.path.dirname(__file__), '..', 'production', 'docker', 'notebook-kernel'
+    os.path.dirname(__file__), '..', 'services', 'notebook-kernel'
 ))
 if SDK_PATH not in sys.path:
     sys.path.insert(0, SDK_PATH)

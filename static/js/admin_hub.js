@@ -480,41 +480,14 @@
             } catch (e) { toast(e.message, true); }
         },
 
-        /* ---------------- endpoints ---------------- */
-        async loadEndpoints() {
-            try {
-                const res = await api('/api/model-providers');
-                const nim = (res.providers || []).find((p) => p.id === 'nvidia-nim') || {};
-                $('nim-base').value = nim.base_url || NIM_CLOUD;
-                const rows = (res.builtin_models || []);
-                $('ep-tbody').innerHTML = rows.length ? rows.map((m) => {
-                    const id = esc(m.id);
-                    const val = m.override ? m.override.endpoint_url : '';
-                    return `<tr>
-                        <td><b>${esc(m.name || m.id)}</b><br><small class="hub-mono" style="color:var(--text-muted)">${id}</small></td>
-                        <td><input type="url" class="form-input hub-mono" data-ep="${id}" value="${esc(val)}" placeholder="${esc(T('hub.endpoints.default', 'default'))}" style="width:100%"></td>
-                        <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" data-ep-save="${id}">${esc(T('common.save', 'Save'))}</button></td>
-                    </tr>`;
-                }).join('') : `<tr><td colspan="3" class="hub-empty">—</td></tr>`;
-            } catch (e) { toast(e.message, true); }
-        },
-
+        /* ---------------- endpoints (table: admin_endpoints.js) ---------------- */
         useCloudBase() { $('nim-base').value = NIM_CLOUD; },
 
         async saveNimBase() {
             try {
                 await api('/api/model-providers/nvidia-nim', { method: 'POST', body: JSON.stringify({ base_url: $('nim-base').value.trim() || NIM_CLOUD }) });
                 toast(T('hub.endpoints.saved', 'Saved.'));
-                $('ep-restart').hidden = false;
-            } catch (e) { toast(e.message, true); }
-        },
-
-        async saveEndpoint(modelId) {
-            const input = document.querySelector(`[data-ep="${CSS.escape(modelId)}"]`);
-            try {
-                await api('/api/model-providers/builtin-override', { method: 'POST', body: JSON.stringify({ model_id: modelId, endpoint_url: input.value.trim() }) });
-                toast(input.value.trim() ? T('hub.endpoints.saved', 'Saved.') : T('hub.endpoints.reset', 'Reset to default.'));
-                $('ep-restart').hidden = false;
+                await this.refreshEndpoints();
             } catch (e) { toast(e.message, true); }
         },
 
@@ -828,6 +801,7 @@
 
     Object.assign(Hub, window.HubModels({ api, esc, toast, T, $ }));
     Object.assign(Hub, window.HubContainers({ api, esc, toast, T, $ }));
+    Object.assign(Hub, window.HubEndpoints({ api, esc, toast, T, $ }));
     window.Hub = Hub;
 
     /* ---------------- wiring ---------------- */
@@ -854,7 +828,7 @@
             Hub.onUserAction(Number(tr.dataset.id), act.dataset.act);
             return;
         }
-        const t = e.target.closest('[data-copy],[data-eye],[data-prov-save],[data-prov-test],[data-prov-clear],[data-ep-save]');
+        const t = e.target.closest('[data-copy],[data-eye],[data-prov-save],[data-prov-test],[data-prov-clear]');
         if (!t) {
             if (e.target.classList && e.target.classList.contains('hub-modal')) e.target.hidden = true;
             return;
@@ -864,7 +838,6 @@
         else if (t.dataset.provSave) Hub.saveProvider(t.dataset.provSave);
         else if (t.dataset.provTest) Hub.testProvider(t.dataset.provTest);
         else if (t.dataset.provClear) Hub.clearProvider(t.dataset.provClear);
-        else if (t.dataset.epSave) Hub.saveEndpoint(t.dataset.epSave);
     });
 
     document.addEventListener('keydown', (e) => {

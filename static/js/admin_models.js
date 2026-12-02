@@ -54,6 +54,17 @@ window.HubModels = function (util) {
             const lbl = stopped ? T('hub.models.stopped', 'Stopped') : T('hub.models.deployed', 'Deployed');
             const detail = [d.device || '', d.expose_lan ? T('hub.models.onLan', 'exposed to LAN') : T('hub.models.hostOnly', 'local only'), d.port ? ':' + d.port : ''].filter(Boolean).join(' · ');
             parts.push(`<span class="hub-badge ${cls}">${esc(lbl)}</span> <small>${esc(detail)}</small>`);
+            const h = m.health;
+            if (!stopped && h) {
+                const H = {
+                    ready: ['ok', T('hub.models.hReady', 'Answering')],
+                    loading: ['warn', T('hub.models.hLoading', 'Loading model…')],
+                    error: ['error', T('hub.models.hError', 'Model failed to load')],
+                    down: ['error', T('hub.models.hDown', 'Not answering')],
+                }[h.state] || ['none', h.state];
+                parts.push(`<span class="hub-badge ${H[0]}" title="${esc(h.error || '')}">${esc(H[1])}</span>`);
+            }
+            if (d.adopted) parts.push(`<small class="ml-muted">${esc(T('hub.models.adopted', 'Found running on this server'))}</small>`);
         }
         if (m.active_url) parts.push(`<span class="hub-badge ok">${esc(T('hub.models.inUse', 'In use'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`);
         if (!parts.length) parts.push(`<span class="hub-badge none">${esc(T('hub.models.cloud', 'Using cloud default'))}</span>`);
@@ -83,6 +94,7 @@ window.HubModels = function (util) {
                 if (d.status !== 'failed' && d.status !== 'missing') {
                     const verb = d.status === 'stopped' ? 'start' : 'stop';
                     buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="${verb}" data-m-id="${esc(m.id)}">${esc(verb === 'start' ? T('hub.models.start', 'Start') : T('hub.models.stop', 'Stop'))}</button>`);
+                    if (verb === 'stop') buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="restart" data-m-id="${esc(m.id)}">${esc(T('hub.models.restart', 'Restart'))}</button>`);
                 }
                 buttons.push(`<button class="btn btn-danger btn-sm" data-m-action="remove" data-m-id="${esc(m.id)}">${esc(T('hub.models.remove', 'Remove'))}</button>`);
             }
@@ -295,9 +307,21 @@ window.HubModels = function (util) {
         $('md-target').addEventListener('change', syncDeployForm);
     }
 
+    function autoRefresh() {
+        clearTimeout(lib.autoTimer);
+        lib.autoTimer = setTimeout(async () => {
+            const panel = document.querySelector('[data-panel="models"]');
+            if (panel && !panel.hidden && !document.hidden && !document.querySelector('#m-deploy:not([hidden])')) {
+                try { await refresh(); } catch (e) { /* keep the last view */ }
+            }
+            if (panel && !panel.hidden) autoRefresh();
+        }, 8000);
+    }
+
     return {
         async loadModels() {
             wire();
+            autoRefresh();
             try {
                 await refresh();
                 scan();  // auto-detect every time the tab is opened

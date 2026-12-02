@@ -10,10 +10,10 @@
     <title data-i18n="viewUserModelOutput.pageTitle">Phonos - {{ job.name or 'Custom Model Output' }}</title>
     <!-- Preload critical CSS -->
     <link rel="preload" href="{{ url_for('static', filename='css/app.css') }}?v=6e8a3deb" as="style">
-    <link rel="preload" href="{{ url_for('static', filename='css/view_output.css') }}?v=b8724e13" as="style">
+    <link rel="preload" href="{{ url_for('static', filename='css/view_output.css') }}?v=b8724e14" as="style">
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}?v=6248268e">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=6e8a3deb">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/view_output.css') }}?v=b8724e13">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/view_output.css') }}?v=b8724e14">
     <!-- Load scripts with defer to prevent blocking -->
     {% include '_molstar_head.html' %}
     {% include '_i18n_scripts.html' %}
@@ -92,7 +92,7 @@
                             <!-- Job Name -->
                             <div style="display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 12px;">
                                 <div style="flex: 1;">
-                                    <div style="font-weight: 600; font-size: 15px; color: var(--text-primary); margin-bottom: 4px;" data-i18n="[prepend]customModelOutput.unnamedJob">
+                                    <div style="font-weight: 600; font-size: 15px; color: var(--text-primary); margin-bottom: 4px;"{% if not job.name %} data-i18n="customModelOutput.unnamedJob"{% endif %}>
                                         {{ job.name or 'Unnamed Job' }}
                                     </div>
                                     <div style="font-size: 11px; color: var(--text-tertiary); font-family: monospace;">
@@ -146,17 +146,17 @@
                         </div>
                         <div class="card-body" style="padding: 12px;">
                             <div class="info-list" style="font-size: 12px;">
-                                <div class="info-item" style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-                                    <span style="color: var(--text-tertiary);" data-i18n="customModelOutput.project">Project</span>
-                                    <span style="color: var(--text-secondary);">{{ project_name }}</span>
+                                <div class="info-item" style="display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px;">
+                                    <span style="color: var(--text-tertiary); flex-shrink: 0;" data-i18n="customModelOutput.project">Project</span>
+                                    <span style="color: var(--text-secondary); text-align: right; min-width: 0; overflow-wrap: anywhere;">{{ project_name }}</span>
                                 </div>
-                                <div class="info-item" style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-                                    <span style="color: var(--text-tertiary);" data-i18n="customModelOutput.created">Created</span>
-                                    <span style="color: var(--text-secondary);">{{ job.created_at.strftime('%b %d, %H:%M') if job.created_at else 'Unknown' }}</span>
+                                <div class="info-item" style="display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px;">
+                                    <span style="color: var(--text-tertiary); flex-shrink: 0;" data-i18n="customModelOutput.created">Created</span>
+                                    <span style="color: var(--text-secondary); text-align: right;">{{ job.created_at.strftime('%b %d, %H:%M') if job.created_at else 'Unknown' }}</span>
                                 </div>
                                 {% if detected_format %}
-                                <div class="info-item" style="display: flex; justify-content: space-between; align-items: center;">
-                                    <span style="color: var(--text-tertiary);" data-i18n="customModelOutput.format">Format</span>
+                                <div class="info-item" style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+                                    <span style="color: var(--text-tertiary); flex-shrink: 0;" data-i18n="customModelOutput.format">Format</span>
                                     <span style="font-size: 10px; background: rgba(255,255,255,0.1); padding: 2px 6px; border-radius: var(--r-ui, 0px); color: var(--text-primary);">{{ detected_format|upper }}</span>
                                 </div>
                                 {% endif %}
@@ -838,20 +838,31 @@
 
         function toggleVizSidebar() {
             const sidebar = document.getElementById('viz-sidebar');
+            const vizPanel = sidebar ? sidebar.closest('.viz-panel') : null;
             const btn = document.getElementById('viz-expand-btn');
             const divider = document.getElementById('viz-expand-divider');
             if (sidebar) {
-                if (sidebar.style.display === 'none') {
-                    sidebar.style.display = 'block';
+                const isHidden = vizPanel ? vizPanel.classList.contains('sidebar-hidden') : sidebar.style.display === 'none';
+                if (isHidden) {
+                    if (vizPanel) vizPanel.classList.remove('sidebar-hidden');
+                    sidebar.style.display = '';
                     if (btn) btn.style.display = 'none';
                     if (divider) divider.style.display = 'none';
                 } else {
+                    if (vizPanel) vizPanel.classList.add('sidebar-hidden');
                     sidebar.style.display = 'none';
                     if (btn) btn.style.display = 'flex';
                     if (divider) divider.style.display = 'block';
                 }
                 // PhonosViewer (Mol*) handles resize automatically via ResizeObserver
             }
+        }
+
+        function toggleMobileSidebar() {
+            const sidebar = document.getElementById('dashboard-sidebar');
+            const backdrop = document.getElementById('sidebar-backdrop');
+            if (sidebar) sidebar.classList.toggle('open');
+            if (backdrop) backdrop.classList.toggle('open');
         }
 
         function renderSequence() {

@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_hub.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_containers.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_endpoints.css') }}">
     {% include '_i18n_scripts.html' %}
 </head>
 <body>
@@ -206,17 +207,27 @@
                         </div>
                     </div>
                 </div>
+                <div class="ep-summary" id="ep-summary" aria-live="polite"></div>
                 <div class="card">
-                    <div class="card-header"><h2 class="card-title" data-i18n="hub.endpoints.perModel">Per-model URLs</h2></div>
+                    <div class="card-header ep-head">
+                        <h2 class="card-title" data-i18n="hub.endpoints.perModel">Where each model runs</h2>
+                        <div class="ep-tools">
+                            <div class="ep-filters" id="ep-filters" role="group" aria-label="Filter"></div>
+                            <input type="search" class="form-input ep-search" id="ep-search" data-i18n-placeholder="hub.ep.search" placeholder="Search models" aria-label="Search models">
+                        </div>
+                    </div>
                     <div class="card-body hub-table-wrap">
-                        <table class="table hub-table">
+                        <table class="table hub-table ep-table">
                             <thead><tr>
                                 <th data-i18n="hub.endpoints.colModel">Model</th>
-                                <th data-i18n="hub.endpoints.colUrl">Endpoint URL (empty = default)</th>
+                                <th data-i18n="hub.ep.colWhere">Runs on</th>
+                                <th data-i18n="hub.ep.colUrl">Endpoint</th>
+                                <th data-i18n="hub.ep.colSource">Set by</th>
                                 <th></th>
                             </tr></thead>
                             <tbody id="ep-tbody"></tbody>
                         </table>
+                        <p class="hub-muted ep-order" data-i18n="hub.ep.order">Order of precedence: environment variable → URL set here → NIM base URL → NVIDIA cloud default.</p>
                     </div>
                 </div>
                 <div class="hub-restart-note" id="ep-restart" hidden>
@@ -682,6 +693,7 @@
     <script>window.HUB_CSRF = {{ csrf_token|tojson }}; window.HUB_ME = {{ (session.get('user_id') or 0)|int }};</script>
     <script src="{{ url_for('static', filename='js/admin_models.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_containers.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_endpoints.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_hub.js') }}"></script>
 </body>
 </html>

@@ -81,6 +81,22 @@ BIO_PROVIDER_PRESETS: List[Dict[str, Any]] = [
     },
 ]
 
+BIO_PROVIDER_PRESETS.append({
+    "id": "huggingface",
+    "label": "Hugging Face",
+    "category": "models",
+    "base_url": "https://huggingface.co",
+    "test_url": "https://huggingface.co/api/whoami-v2",
+    "env_var": "HF_TOKEN",
+    "key_label": "Hugging Face access token (read)",
+    "key_placeholder": "hf_...",
+    "url_label": "Hugging Face URL",
+    "auth_type": "bearer",
+    "keyless": False,
+    "description": "Downloads gated model weights (e.g. OpenFold3, ESM3) when you deploy them in Model Library. "
+                   "Create a read token at huggingface.co/settings/tokens and accept each model's terms on its page.",
+})
+
 PRESET_BY_ID = {p["id"]: p for p in BIO_PROVIDER_PRESETS}
 PROVIDER_ALIASES = {
     "nvidia": "nvidia-nim",
@@ -88,6 +104,8 @@ PROVIDER_ALIASES = {
     "wolfram": "wolfram",
     "ibm": "ibm-cloud",
     "ibm-cloud": "ibm-cloud",
+    "hf": "huggingface",
+    "huggingface": "huggingface",
     "ibm-quantum": "ibm-cloud",
 }
 _SCHEMA_DONE_CONNS: set[int] = set()

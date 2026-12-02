@@ -40,8 +40,11 @@ def api_list_model_providers():
     except Exception:
         pass
 
+    is_admin = bool(state.get("is_admin"))
     builtin_models = [
-        {"id": m.get("id"), "name": m.get("name"), "active": bool(m.get("is_active", True)), "override": overrides.get(m.get("id"))}
+        # Endpoint URLs (internal hosts) are admin-only.
+        {"id": m.get("id"), "name": m.get("name"), "active": bool(m.get("is_active", True)),
+         "override": overrides.get(m.get("id")) if is_admin else None}
         for m in getattr(Config, "SUPPORTED_MODELS", [])
         if m.get("id") and not m.get("retired")
     ]
@@ -62,7 +65,7 @@ def api_save_model_provider(provider_id: str):
     if canonical_id not in PRESET_BY_ID:
         return jsonify({
             "status": "error",
-            "message": f"Unsupported provider '{provider_id}'. Supported providers: nvidia-nim, wolfram, ibm-cloud.",
+            "message": f"Unsupported provider '{provider_id}'. Supported providers: " + ", ".join(PRESET_BY_ID) + ".",
         }), 400
 
     db = get_db()
@@ -133,6 +136,7 @@ def api_save_builtin_model_override():
     if not endpoint_url:
         db.execute("DELETE FROM phonos_model_endpoint_overrides WHERE model_id = %s", (model_id,))
         db.commit()
+        _reset_nim_cache()
         return jsonify({"status": "success", "cleared": True})
 
     try:
@@ -152,4 +156,15 @@ def api_save_builtin_model_override():
             (model_id, clean_url, provider_id, uid),
         )
     db.commit()
+    _reset_nim_cache()
     return jsonify({"status": "success", "model_id": model_id, "endpoint_url": clean_url})
+
+
+def _reset_nim_cache() -> None:
+    """Drop the cached overrides so location labels update now (route URLs still need a restart)."""
+    try:
+        from ..helpers.nim_endpoints import reset_cache
+
+        reset_cache()
+    except Exception:  # noqa: BLE001
+        pass

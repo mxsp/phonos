@@ -142,3 +142,131 @@ def annotate_models(models: list) -> list:
         except Exception:  # never break the model list over a label
             m["runs_on"] = None
     return models
+
+
+# --------------------------------------------------------------------------- admin endpoint table
+CLOUD_PREFIX = "https://health.api.nvidia.com/v1"
+
+# Built-in model -> how its URL is resolved (mirrors the ``nim_url(...)`` calls in routes/ and
+# production/). ``live`` names the route constant that holds the URL the running server uses.
+ENDPOINT_SPECS: Dict[str, Dict[str, Any]] = {
+    "type-0": {"env": "ESMFOLD_RE_API_URL", "path": "/biology/meta/esmfold", "live": ("api_esmfold_re", "NVIDIA_ESMFOLD_RE_URL")},
+    "esmfold-re": {"env": "ESMFOLD_RE_API_URL", "path": "/biology/meta/esmfold", "live": ("api_esmfold_re", "NVIDIA_ESMFOLD_RE_URL")},
+    "type-2": {"env": "ALPHAFOLD2_RE_API_URL", "path": "/biology/deepmind/alphafold2", "live": ("api_alphafold2_re", "NVIDIA_ALPHAFOLD2_RE_URL")},
+    "alphafold2-re": {"env": "ALPHAFOLD2_RE_API_URL", "path": "/biology/deepmind/alphafold2", "live": ("api_alphafold2_re", "NVIDIA_ALPHAFOLD2_RE_URL")},
+    "alphafold2-re-multimer": {"env": "ALPHAFOLD2_RE_MULTIMER_API_URL", "path": "/biology/deepmind/alphafold2-multimer",
+                               "live": ("api_alphafold2_re", "NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL")},
+    "type-3": {"env": "DIFFDOCK_API_URL", "path": "/biology/mit/diffdock", "live": ("api_diffdock_re", "NVIDIA_DIFFDOCK_URL")},
+    "diffdock-re": {"env": "DIFFDOCK_API_URL", "path": "/biology/mit/diffdock", "live": ("api_diffdock_re", "NVIDIA_DIFFDOCK_URL")},
+    "type-4": {"env": "PROTEINMPNN_API_URL", "path": "/biology/ipd/proteinmpnn/predict", "live": ("api_proteinmpnn_re", "NVIDIA_PROTEINMPNN_URL")},
+    "proteinmpnn-re": {"env": "PROTEINMPNN_API_URL", "path": "/biology/ipd/proteinmpnn/predict", "live": ("api_proteinmpnn_re", "NVIDIA_PROTEINMPNN_URL")},
+    "type-8": {"env": "EVO2_API_URL", "path": "/biology/arc/evo2-40b/generate", "live": ("api_evo2", "NVIDIA_EVO2_URL")},
+    "evo2": {"env": "EVO2_API_URL", "path": "/biology/arc/evo2-40b/generate", "live": ("api_evo2", "NVIDIA_EVO2_URL")},
+    "type-9": {"env": "BOLTZ2_API_URL", "path": "/biology/mit/boltz2/predict", "live": ("api_boltz2", "NVIDIA_BOLTZ2_URL")},
+    "boltz2-enhanced": {"env": "BOLTZ2_API_URL", "path": "/biology/mit/boltz2/predict", "live": ("api_boltz2", "NVIDIA_BOLTZ2_URL")},
+    "type-12": {"env": "RFDIFFUSION_API_URL", "path": "/biology/ipd/rfdiffusion/generate", "live": ("api_rfdiffusion", "RFDIFFUSION_ENDPOINT")},
+    "openfold3": {"env": "OPENFOLD3_API_URL", "path": "/biology/openfold/openfold3/predict", "live": ("api_openfold3", "NVIDIA_OPENFOLD3_URL")},
+    "msa-search": {"env": "MSA_SEARCH_API_URL", "path": "/biology/colabfold/msa-search/predict", "live": ("api_msa_search", "NVIDIA_MSA_SEARCH_URL")},
+    "molmim": {"env": "MOLMIM_API_URL", "path": "/biology/nvidia/molmim/generate", "live": ("api_molmim", "NVIDIA_MOLMIM_URL")},
+    "genmol": {"env": "GENMOL_API_URL", "path": "/biology/nvidia/genmol/generate", "live": None},
+}
+
+KIND_LABELS = {
+    "local": ("local-container", "This server"),
+    "lan": ("lan", "Lab network"),
+    "remote": ("self-hosted", "External server"),
+    "nvidia": ("cloud", "NVIDIA cloud"),
+}
+
+
+def resolve_endpoint(mid: str, overrides: Dict[str, str], base: str, env=None) -> Optional[Dict[str, Any]]:
+    """Effective URL for a built-in model and *why* (same order as ``nim_endpoints.nim_url``)."""
+    import os
+
+    spec = ENDPOINT_SPECS.get(mid)
+    if not spec:
+        return None
+    env = os.environ if env is None else env
+    default = CLOUD_PREFIX + spec["path"]
+    explicit = (env.get(spec["env"]) or "").strip()
+    if explicit:
+        return {"url": explicit, "source": "env", "source_detail": spec["env"], "default": default, "env": spec["env"]}
+    for i in _endpoint_ids(mid):
+        if overrides.get(i):
+            return {"url": overrides[i], "source": "override", "source_detail": i, "default": default, "env": spec["env"]}
+    if base and base.rstrip("/") != CLOUD_PREFIX:
+        return {"url": base.rstrip("/") + spec["path"], "source": "base", "source_detail": base, "default": default,
+                "env": spec["env"]}
+    return {"url": default, "source": "default", "source_detail": "", "default": default, "env": spec["env"]}
+
+
+def split_url(url: str) -> Dict[str, str]:
+    """``{origin, path, host}`` for display (never includes credentials)."""
+    try:
+        p = urlparse(url)
+        host = p.hostname or ""
+        port = f":{p.port}" if p.port else ""
+        return {"origin": f"{p.scheme}://{host}{port}" if host else "", "path": p.path or "", "host": host}
+    except ValueError:
+        return {"origin": "", "path": url, "host": ""}
+
+
+def _live_url(spec: Dict[str, Any]) -> Optional[str]:
+    """URL the running server resolved at import time (None when the route is not loaded)."""
+    import sys
+
+    live = spec.get("live")
+    if not live:
+        return None
+    mod = sys.modules.get(f"phonos_app.routes.{live[0]}")
+    val = getattr(mod, live[1], None) if mod else None
+    return str(val) if val else None
+
+
+def endpoint_table(models: list, catalog: list, deployments: Dict[str, Dict[str, Any]],
+                   overrides: Optional[Dict[str, str]] = None, base: Optional[str] = None, env=None) -> Dict[str, Any]:
+    """Rows for Server Settings -> Endpoints: where each built-in model runs, the URL, and why."""
+    if overrides is None or base is None:
+        o, b = _endpoint_overrides()
+        overrides = o if overrides is None else overrides
+        base = b if base is None else base
+    by_builtin = {}
+    for c in catalog:
+        for bid in c.get("builtin_ids") or []:
+            by_builtin[bid] = c
+    rows = []
+    for m in models:
+        mid = str(m.get("id") or "")
+        if not mid or m.get("retired"):
+            continue
+        res = resolve_endpoint(mid, overrides, base, env)
+        loc = resolve_run_location(m, overrides, base)
+        row = {"id": mid, "name": m.get("name") or mid, "active": bool(m.get("is_active", True)),
+               "workers": int(m.get("worker_count") or 0), "location": loc, "configurable": res is not None}
+        if res:
+            kind = _host_kind(res["url"])
+            row.update(res)
+            row["host_kind"] = kind
+            row["display"] = split_url(res["url"])
+            row["data_leaves"] = kind in ("nvidia", "remote") and not row["workers"]
+            row["needs_key"] = kind == "nvidia"
+            live = _live_url(ENDPOINT_SPECS[mid])
+            row["live_url"] = live
+            row["restart_pending"] = bool(live and live != res["url"])
+        cat = by_builtin.get(mid)
+        if cat:
+            dep = deployments.get(cat["id"]) or {}
+            row["library"] = {"id": cat["id"], "name": cat["name"], "deployable": bool(cat.get("deployable")),
+                              "default_port": cat.get("default_port"), "api_path": cat.get("api_path"),
+                              "deployed": bool(dep) and dep.get("status") not in ("failed", "missing"),
+                              "status": dep.get("status") or "", "port": dep.get("port") or cat.get("default_port"),
+                              "suggested_url": (f"http://127.0.0.1:{dep.get('port') or cat.get('default_port')}{cat.get('api_path')}"
+                                                if dep and dep.get("target", "local") == "local" else "")}
+        rows.append(row)
+    summary: Dict[str, int] = {}
+    for r in rows:
+        k = (r.get("location") or {}).get("kind") or "unknown"
+        summary[k] = summary.get(k, 0) + 1
+    return {"rows": rows, "summary": summary, "base_url": base or CLOUD_PREFIX,
+            "base_is_cloud": not base or base.rstrip("/") == CLOUD_PREFIX,
+            "leaving": sum(1 for r in rows if (r.get("location") or {}).get("data_leaves"))}

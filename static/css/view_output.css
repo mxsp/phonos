@@ -35,7 +35,7 @@ body {
     grid-template-rows: auto;
     min-height: 100vh;
     width: 100%;
-    padding-top: 64px;
+    padding-top: var(--header-height, 64px);
     box-sizing: border-box;
 }
 
@@ -49,10 +49,10 @@ body {
     grid-row: 1;
     background: var(--bg-card);
     border-right: 1px solid var(--border-color);
-    height: calc(100vh - 64px);
+    height: calc(100vh - var(--header-height, 64px));
     width: 280px;
     position: sticky;
-    top: 64px;
+    top: var(--header-height, 64px);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -100,12 +100,14 @@ body {
     flex-direction: column;
     gap: 0;
     max-width: none;
+    min-width: 0;
     box-sizing: border-box;
-    height: calc(100vh - 64px);
+    height: calc(100vh - var(--header-height, 64px));
 }
 
 .dashboard-main > .dashboard-card {
     flex: 1;
+    min-height: 0;
     border: none;
     border-radius: 0;
     margin: 0;
@@ -115,11 +117,6 @@ body {
 
 .dashboard-main > .dashboard-card > .card-header {
     display: none;
-}
-
-.viewer-overlay-info {
-    bottom: 24px;
-    left: 24px;
 }
 
 .viewer-selection-overlay {
@@ -734,10 +731,22 @@ body {
     position: relative;
     display: grid;
     grid-template-columns: 1fr 240px;
+    grid-template-rows: minmax(0, 1fr);
     height: 600px;
     background: #000;
     border-radius: var(--radius-md);
     overflow: hidden;
+}
+
+body[data-page="view-user-model-output"] .dashboard-main:has(.viz-panel) {
+    overflow: hidden;
+}
+
+body[data-page="view-user-model-output"] .dashboard-main > .dashboard-card > .viz-panel {
+    flex: 1;
+    height: 100%;
+    min-height: 0;
+    border-radius: 0;
 }
 
 .viz-panel.sidebar-hidden {
@@ -759,6 +768,7 @@ body {
     width: 100%;
     height: 100%;
     min-width: 0;
+    min-height: 0;
 }
 
 .viewer-container {
@@ -772,6 +782,7 @@ body {
     background: rgba(18, 18, 21, 0.95);
     border-left: 1px solid rgba(255, 255, 255, 0.1);
     padding: 16px;
+    min-height: 0;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -1119,12 +1130,16 @@ body {
 .viewer-overlay-info {
     position: absolute;
     bottom: 16px;
-    left: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100% - 32px);
     padding: 8px 12px;
     background: var(--bg-body);
     border-radius: var(--r-ui, 0px);
     font-size: 11px;
     color: var(--text-tertiary);
+    white-space: nowrap;
+    text-align: center;
     backdrop-filter: blur(8px);
     border: 1px solid rgba(255, 255, 255, 0.08);
     pointer-events: none;
@@ -2670,7 +2685,7 @@ details[open] summary::before {
     .dashboard-sidebar {
         position: fixed;
         left: 0;
-        top: 64px;
+        top: var(--header-height, 64px);
         bottom: 0;
         height: auto;
         width: 280px;
@@ -2686,7 +2701,7 @@ details[open] summary::before {
     .sidebar-backdrop {
         position: fixed;
         inset: 0;
-        top: 64px;
+        top: var(--header-height, 64px);
         background: rgba(0, 0, 0, 0.5);
         z-index: 85;
         opacity: 0;
@@ -2739,7 +2754,16 @@ details[open] summary::before {
     .viz-panel {
         height: 400px;
         grid-template-columns: 1fr;
-        grid-template-rows: 1fr auto;
+        grid-template-rows: minmax(0, 1fr) auto;
+    }
+
+    body[data-page="view-user-model-output"] .dashboard-main:has(.viz-panel) {
+        padding: 0;
+    }
+
+    body[data-page="view-user-model-output"] .dashboard-main > .dashboard-card > .viz-panel {
+        height: 100%;
+        min-height: 400px;
     }
 
     .viz-sidebar {

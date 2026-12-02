@@ -390,10 +390,34 @@ def _docker_inspect(target: Dict[str, Any], name: str) -> Optional[Dict[str, Any
     }
 
 
+def _adopt_containers(db, deps: Dict[str, Dict[str, Any]]) -> bool:
+    """Record Model Library containers found on this server that have no deployment record
+    (deployed by another Phonos copy, or the record was lost). Returns True when one was added."""
+    if not docker_info("").get("available"):
+        return False
+    added = False
+    for c in docker_ps(LOCAL_TARGET):
+        mid = c.get("model_id")
+        if mid in CATALOG_BY_ID and mid not in deps and c.get("host_port"):
+            model = CATALOG_BY_ID[mid]
+            deps[mid] = {"target": "local", "port": c["host_port"], "expose_lan": False, "device": "",
+                         "status": "running" if c.get("state") == "running" else "stopped",
+                         "live_state": c.get("state") or "", "container": c.get("name") or f"phonos-model-{mid}",
+                         "url": f"http://127.0.0.1:{c['host_port']}{model['api_path']}", "error": "",
+                         "adopted": True, "updated_at": _now()}
+            added = True
+    if added:
+        _set_json(db, "model_deployments", deps)
+    return added
+
+
 def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
     """Merge live Docker container states into saved deployment records."""
     deps = list_deployments(db)
-    if not deps or not shutil.which("docker"):
+    if not shutil.which("docker"):
+        return deps
+    _adopt_containers(db, deps)
+    if not deps:
         return deps
     targets = {t["id"]: t for t in list_targets(db)}
     by_target: Dict[str, Dict[str, Dict[str, Any]]] = {}

@@ -28,6 +28,33 @@ def _overrides(db) -> dict:
     return out
 
 
+def _deployment_health(db, deployments: dict) -> dict:
+    """Live /v1/health/ready of each running deployment: ready | loading | error | down."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    targets = {t["id"]: t for t in dep.list_targets(db)}
+    jobs = {}
+    for mid, d in deployments.items():
+        t = targets.get(d.get("target") or "local")
+        if t and d.get("status") == "running" and d.get("port"):
+            jobs[mid] = f"http://{t['address']}:{d['port']}"
+    if not jobs:
+        return {}
+
+    def one(item):
+        mid, base = item
+        status, body = dep.probe_status(base, timeout=1.5)
+        if status is not None and 200 <= status < 300:
+            return mid, {"state": "ready", "device": body.get("device") or ""}
+        if status == 503:
+            err = str(body.get("error") or "")[:300]
+            return mid, {"state": "error" if err else "loading", "error": err}
+        return mid, {"state": "down", "error": f"No answer on {base}" if status is None else f"HTTP {status}"}
+
+    with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as pool:
+        return dict(pool.map(one, jobs.items()))
+
+
 @app.route("/api/admin/models", methods=["GET"])
 @admin_required
 def api_model_library():
@@ -35,6 +62,7 @@ def api_model_library():
     hw = cat.detect_local_hardware()
     overrides = _overrides(db)
     deployments = dep.reconcile_deployments(db)
+    health = _deployment_health(db, deployments)
     models = []
     for m in cat.public_catalog():
         active = next((overrides[b] for b in m["builtin_ids"] if b in overrides), None)
@@ -42,6 +70,7 @@ def api_model_library():
             m,
             fit_local=cat.fit_for(m, hw),
             deployment=deployments.get(m["id"]),
+            health=health.get(m["id"]),
             active_url=active,
             job_id=dep.active_job_for(m["id"]),
         ))
@@ -169,3 +198,77 @@ def api_model_scan_hosts():
     if isinstance(hosts, str):
         hosts = hosts.replace("\n", ",").split(",")
     return jsonify({"status": "success", "hosts": dep.set_scan_hosts(get_db(), hosts)})
+
+
+# --------------------------------------------------------------------------- Endpoints tab
+def _nim_base(db) -> str:
+    try:
+        row = db.execute("SELECT base_url FROM phonos_model_providers WHERE provider_id = %s", ("nvidia-nim",)).fetchone()
+        val = (dict(row) if hasattr(row, "keys") else {"base_url": row[0]}).get("base_url") if row else ""
+        return str(val or "").strip().rstrip("/")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@app.route("/api/admin/endpoints", methods=["GET"])
+@admin_required
+def api_admin_endpoints():
+    """Where every built-in model runs: effective URL, why (env / override / base / default), live vs pending."""
+    from config import Config
+    from ..helpers.model_location import endpoint_table
+    from ..helpers.worker_runtime import apply_runtime_status_to_models
+
+    db = get_db()
+    models = [dict(m) for m in getattr(Config, "SUPPORTED_MODELS", []) if m.get("id") and not m.get("retired")]
+    try:
+        models = apply_runtime_status_to_models(models)
+    except Exception:  # noqa: BLE001 - worker counts are a nice-to-have
+        pass
+    table = endpoint_table(models, cat.CATALOG, dep.list_deployments(db), overrides=_overrides(db), base=_nim_base(db))
+    return jsonify(dict(table, status="success"))
+
+
+@app.route("/api/admin/endpoints/test", methods=["POST"])
+@admin_required
+@csrf_protect
+def api_admin_endpoint_test():
+    """Reachability check for an endpoint URL. Self-hosted servers answer /v1/health/ready;
+    the NVIDIA cloud needs the API key, so only DNS/TLS reachability is checked there."""
+    import time
+    import urllib.error
+    import urllib.request
+
+    from ..helpers.model_location import _host_kind, split_url
+    from ..helpers.model_providers import validate_endpoint_url
+
+    url = str((request.get_json(silent=True) or {}).get("url") or "").strip()
+    try:
+        url = validate_endpoint_url(url, allow_private=True)
+    except ValueError as exc:
+        return _err(str(exc))
+    parts = split_url(url)
+    kind = _host_kind(url)
+    t0 = time.monotonic()
+    if kind == "nvidia":
+        try:
+            req = urllib.request.Request(parts["origin"] + "/", method="HEAD", headers={"User-Agent": "phonos-endpoint-test/1.0"})
+            urllib.request.urlopen(req, timeout=6)  # nosec B310 - fixed NVIDIA host
+            code = 200
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "kind": kind, "detail": f"NVIDIA cloud not reachable from this server: {type(exc).__name__}"})
+        return jsonify({"ok": True, "kind": kind, "ms": int((time.monotonic() - t0) * 1000),
+                        "detail": f"NVIDIA cloud reachable (HTTP {code}). Jobs also need the NVIDIA API key (API Keys tab)."})
+    status, body = dep.probe_status(parts["origin"], timeout=4)
+    ms = int((time.monotonic() - t0) * 1000)
+    if status is None:
+        return jsonify({"ok": False, "kind": kind, "ms": ms, "detail": f"No answer from {parts['origin']}."})
+    if 200 <= status < 300:
+        name = body.get("model") or ""
+        return jsonify({"ok": True, "kind": kind, "ms": ms, "model": name,
+                        "detail": f"Ready{(' · ' + name) if name else ''} · {ms} ms"})
+    if status == 503:
+        return jsonify({"ok": False, "kind": kind, "ms": ms, "loading": True,
+                        "detail": "Server answers but is still loading the model." + (f" {body.get('error')}" if body.get("error") else "")})
+    return jsonify({"ok": False, "kind": kind, "ms": ms, "detail": f"Server answered HTTP {status} on /v1/health/ready."})

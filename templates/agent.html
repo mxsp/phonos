@@ -17,6 +17,7 @@
       data-user-id="{{ current_user.id or '' }}"
       data-username="{{ current_user.username or '' }}"
       data-is-admin="{{ '1' if current_user.is_admin else '0' }}">
+    {% include '_beta_banner.html' %}
 
     <header class="agent-page-header">
         <a class="agent-brand" href="{{ url_for('dashboard') }}">

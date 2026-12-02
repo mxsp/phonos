@@ -415,6 +415,17 @@ def _build_worker_model_entries(
             }
         )
 
+    mode_priority = {
+        "local_container": 0,
+        "lan_server": 0,
+        "redis_worker": 0,
+        "remote_endpoint": 1,
+        "cloud_nim": 2,
+        "needs_api_key": 3,
+        "inactive": 4,
+        "retired": 5,
+    }
+    entries.sort(key=lambda item: (0 if (item.get("is_active") and not item.get("retired")) else 1, mode_priority.get(str(item.get("execution_mode") or ""), 3)))
     return entries, ctx
 
 

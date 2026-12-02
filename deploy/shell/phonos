@@ -5,7 +5,7 @@ Talks to the Phonos server as the user who opened the terminal (``PHONOS_URL`` +
 ``PHONOS_SHELL_TOKEN``, both set by Phonos). Every Phonos API endpoint is reachable:
 
     phonos routes job              list the functions whose name or path contains "job"
-    phonos call api_jobs_list      call one by its name (path parts and fields as key=value)
+    phonos call get_all_jobs      call one by its name (path parts and fields as key=value)
     phonos get /api/jobs limit=5   or by method and path
     phonos post /api/projects name="My project" tags:='["x"]'
 

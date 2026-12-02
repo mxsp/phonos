@@ -51,7 +51,14 @@ curl http://localhost:8101/v1/health/ready
 
 Inside a container `127.0.0.1` is the container itself, so use `host.docker.internal` for services on the same machine.
 
-**Verification status:** the request/response translation of each `server.py` is covered by
-`tests/test_model_containers.py` with the models stubbed out. The images themselves have
-**not been built or run** (the development machine had no Docker or NVIDIA GPU). If a model
-fails to start, check its logs in Model Library → Logs.
+**Verification status (2026-12):** the request/response translation of every `server.py` is covered by
+`tests/test_model_containers.py` with the models stubbed out, and each model's output is checked against the
+file type Phonos saves (`tests/test_model_library_more.py`). Beyond that:
+
+| Built and run on CPU with real requests | Never run (GPU or very large downloads needed here) |
+|---|---|
+| ChemBERTa-2, P2Rank, OmegaFold, AlphaFold2 (ColabFold, no-MSA mode only), Foldseek, DNABERT-2, GNINA, ESMFold, Boltz-2 | Chai-1, RFdiffusion, OpenFold3, Evo 2, DiffDock, ProteinMPNN, ProtT5, Nucleotide Transformer, ESM-2 (same code path as ProtT5/DNABERT-2, small risk) |
+
+The images that need a GPU (Chai-1, RFdiffusion, OpenFold3, Evo 2) were written from the upstream install
+instructions and may need version tweaks on the first real build. If a model fails to start, check its logs in
+Model Library → Logs.

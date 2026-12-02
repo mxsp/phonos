@@ -434,3 +434,89 @@ def test_volume_problems_never_fail_the_removal(monkeypatch):
     _remove_env(monkeypatch, lambda cmd: types.SimpleNamespace(
         returncode=1 if "volume" in cmd else 0, stdout="", stderr="Error: No such volume: x"))
     assert "No weights cache was left" in dep.container_action(None, "esm2", "remove")
+
+
+def test_reconcile_recovers_failed_record_when_container_running(monkeypatch):
+    import sqlite3
+    from phonos_app.helpers.database import SQLiteCompatCursor
+
+    class _MemDb:
+        def __init__(self):
+            self.conn = sqlite3.connect(":memory:")
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute("CREATE TABLE lab_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT, updated_at TEXT)")
+
+        def execute(self, q, p=None):
+            return SQLiteCompatCursor(self.conn.cursor()).execute(q, p)
+
+        def commit(self):
+            self.conn.commit()
+
+    db = _MemDb()
+    dep._save_deployment(db, "dnabert2", {
+        "target": "local", "port": 8125, "status": "failed",
+        "error": "old error", "container": "phonos-model-dnabert2",
+    })
+    monkeypatch.setattr(dep.shutil, "which", lambda _n: "/usr/bin/docker")
+    monkeypatch.setattr(dep, "docker_info", lambda _h="": {"available": True})
+    monkeypatch.setattr(dep, "docker_ps", lambda _t: [
+        {"name": "phonos-model-dnabert2", "model_id": "dnabert2", "state": "running", "status": "Up 2 minutes", "host_port": 8125},
+    ])
+    merged = dep.reconcile_deployments(db)
+    assert merged["dnabert2"]["status"] == "running"
+    assert merged["dnabert2"]["error"] == ""
+    assert merged["dnabert2"]["url"] == "http://127.0.0.1:8125/biology/magics/dnabert2/embeddings"
+
+
+def test_use_library_only_model_tracks_active_url_without_restart(flask_app):  # noqa: F811
+    admin = _client(flask_app, 1)
+    r_use = admin.post("/api/admin/models/dnabert2/use", json={"base_url": "http://127.0.0.1:8125"})
+    assert r_use.status_code == 200
+    body = r_use.get_json()
+    assert body["restart_required"] is False
+    assert body["url"] == "http://127.0.0.1:8125/biology/magics/dnabert2/embeddings"
+
+    listing = admin.get("/api/admin/models").get_json()["models"]
+    row = next(m for m in listing if m["id"] == "dnabert2")
+    assert row["has_builtin"] is False
+    assert row["active_url"] == "http://127.0.0.1:8125/biology/magics/dnabert2/embeddings"
+
+    r_unuse = admin.post("/api/admin/models/dnabert2/unuse")
+    assert r_unuse.status_code == 200 and r_unuse.get_json()["restart_required"] is False
+    listing2 = admin.get("/api/admin/models").get_json()["models"]
+    row2 = next(m for m in listing2 if m["id"] == "dnabert2")
+    assert row2["active_url"] is None
+
+
+def test_available_models_prioritises_self_hosted_over_nim(flask_app):  # noqa: F811
+    admin = _client(flask_app, 1)
+    # Point openfold3 to a local container override
+    with flask_app.app_context():
+        from phonos_app.helpers.database import get_db
+        from phonos_app.helpers.model_providers import ensure_provider_schema
+
+        db = get_db()
+        ensure_provider_schema(db)
+        db.execute("DELETE FROM phonos_model_endpoint_overrides")
+        db.execute(
+            "INSERT INTO phonos_model_endpoint_overrides (model_id, endpoint_url, provider_id) VALUES (%s, %s, %s)",
+            ("openfold3", "http://127.0.0.1:8102/biology/openfold/openfold3/predict", "self-hosted"),
+        )
+        db.commit()
+
+    resp = admin.get("/api/available_models")
+    assert resp.status_code == 200
+    models = resp.get_json()
+    active_ids = [m["id"] for m in models if m.get("is_active") and not m.get("retired")]
+    assert active_ids[0] == "openfold3"
+    of3 = next(m for m in models if m["id"] == "openfold3")
+    assert of3["runs_on"]["kind"] == "local-container"
+
+
+def test_batch_sequences_input_turns_multiline_string_into_list():
+    from phonos_app.helpers.custom_endpoint_runner import resolve_file_inputs
+
+    model = {"input_schema": [{"name": "sequence", "type": "sequence"}, {"name": "sequences", "type": "textarea"}]}
+    out = resolve_file_inputs(None, model, {"sequence": "ATGG", "sequences": ">a\nATGGCGT\nTTAGCA\n"}, 1)
+    assert out["sequence"] == "ATGG"
+    assert out["sequences"] == ["ATGGCGT", "TTAGCA"]

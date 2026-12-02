@@ -139,6 +139,9 @@ def resolve_file_inputs(db, model_row: Dict[str, Any], input_data: Dict[str, Any
     for field in schema:
         if isinstance(field, dict) and field.get("type") == "sequence" and isinstance(out.get(field.get("name")), str):
             out[field["name"]] = plain_sequence(out[field["name"]])
+        if isinstance(field, dict) and field.get("name") == "sequences" and isinstance(out.get("sequences"), str):
+            lines = [ln.strip() for ln in out["sequences"].splitlines() if ln.strip() and not ln.strip().startswith(">")]
+            out["sequences"] = lines or None
         if not isinstance(field, dict) or field.get("type") != "file":
             continue
         name = field.get("name")

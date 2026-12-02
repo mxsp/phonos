@@ -16,6 +16,7 @@
     {% include '_i18n_scripts.html' %}
 </head>
 <body>
+    {% include '_beta_banner.html' %}
     {% set admin_active = 'settings' %}
     {% include 'partials/_admin_topbar.html' %}
 
@@ -56,7 +57,7 @@
 
     <script>window.HUB_CSRF = {{ csrf_token|tojson }}; window.HUB_ME = {{ (session.get('user_id') or 0)|int }};</script>
     <script src="{{ url_for('static', filename='js/hub_dialog.js') }}?v=f376fab6"></script>
-    <script src="{{ url_for('static', filename='js/admin_models.js') }}?v=f376fab6"></script>
+    <script src="{{ url_for('static', filename='js/admin_models.js') }}?v=d34b912e"></script>
     <script src="{{ url_for('static', filename='js/admin_containers.js') }}?v=f376fab6"></script>
     <script src="{{ url_for('static', filename='js/admin_endpoints.js') }}?v=f376fab6"></script>
     <script src="{{ url_for('static', filename='js/admin_hub.js') }}?v=f376fab6"></script>

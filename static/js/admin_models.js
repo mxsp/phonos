@@ -74,7 +74,7 @@ window.HubModels = function (util) {
                 ? `<span class="hub-badge error" title="${esc(T('hub.models.endpointDownHelp', 'Jobs for this model are sent here and will fail until the server runs again. Start it, or switch back to the cloud.'))}">${esc(T('hub.models.endpointDown', 'Set as endpoint, but not running'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`
                 : `<span class="hub-badge ok">${esc(T('hub.models.inUse', 'In use'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`);
         }
-        if (!parts.length) parts.push(`<span class="hub-badge none">${esc(T('hub.models.cloud', 'Using cloud default'))}</span>`);
+        if (!parts.length) parts.push(`<span class="hub-badge none">${esc(m.has_builtin === false ? T('hub.models.notConnected', 'Custom model (not connected)') : T('hub.models.cloud', 'Using cloud default'))}</span>`);
         if (d && (d.status === 'failed' || d.status === 'missing') && d.error) parts.push(`<div class="hub-test-out error">${esc(d.error)}</div>`);
         return parts.join(' ');
     }
@@ -165,9 +165,16 @@ window.HubModels = function (util) {
     function renderModels() {
         const onlyOpen = $('ml-only-open').checked;
         const q = (lib.q || '').toLowerCase();
+        const modelRank = (m) => {
+            if (m.active_url || (m.deployment && m.deployment.status === 'running')) return 0;
+            if (m.deployment) return 1;
+            if ((m.fit_local || {}).level === 'good') return 2;
+            return 3;
+        };
         const list = (lib.data.models || []).filter((m) => (!onlyOpen || m.open)
             && (lib.cat === 'all' || m.category === lib.cat)
-            && (!q || (m.name + ' ' + m.task + ' ' + m.id).toLowerCase().includes(q)));
+            && (!q || (m.name + ' ' + m.task + ' ' + m.id).toLowerCase().includes(q)))
+            .sort((a, b) => modelRank(a) - modelRank(b));
         $('ml-count').textContent = T('hub.models.shown', '{n} of {total} models', { n: list.length, total: (lib.data.models || []).length });
         $('ml-grid').innerHTML = list.map((m) => {
             const [cls, label] = FIT[(m.fit_local || {}).level] || FIT.no;
@@ -193,7 +200,7 @@ window.HubModels = function (util) {
                 buttons.push(`<button class="btn btn-danger btn-sm" data-m-action="remove" data-m-id="${esc(m.id)}">${esc(T('hub.models.remove', 'Remove'))}</button>`);
             }
             if (m.connectable) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-connect="${esc(m.id)}">${esc(T('hub.models.connect', 'Use existing server…'))}</button>`);
-            if (m.active_url) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-unuse="${esc(m.id)}">${esc(T('hub.models.useCloud', 'Back to cloud'))}</button>`);
+            if (m.active_url) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-unuse="${esc(m.id)}">${esc(m.has_builtin === false ? T('hub.models.disconnect', 'Disconnect') : T('hub.models.useCloud', 'Back to cloud'))}</button>`);
             return `<article class="ml-card">
                 <header><h3>${esc(m.name)}</h3><span class="hub-badge ${cls}" title="${esc((m.fit_local || {}).reason || '')}">${esc(label())}</span></header>
                 <p>${esc(m.task)}</p>
@@ -255,9 +262,12 @@ window.HubModels = function (util) {
         const m = modelById(modelId);
         if (!(await hubConfirm(T('hub.models.confirmUse', 'Send {model} job data (sequences, structures) to {url}?', { model: m ? m.name : modelId, url: baseUrl }), { ok: T('hub.models.use', 'Use') }))) return;
         try {
-            await post('/api/admin/models/' + encodeURIComponent(modelId) + '/use', { base_url: baseUrl });
-            toast(T('hub.models.nowUsed', 'Connected. Runnable now under Custom Models; built-in pages switch after a restart.'));
-            $('ml-restart').hidden = false;
+            const res = await post('/api/admin/models/' + encodeURIComponent(modelId) + '/use', { base_url: baseUrl });
+            const restart = !!(res && res.restart_required);
+            toast(restart
+                ? T('hub.models.nowUsed', 'Connected. Runnable now under Custom Models; built-in pages switch after a restart.')
+                : T('hub.models.nowUsedCustom', 'Connected. Ready to run under Custom Models.'));
+            $('ml-restart').hidden = !restart;
             await refresh();
             renderFound();
         } catch (e) { toast(e.message, true); }
@@ -416,7 +426,7 @@ window.HubModels = function (util) {
                 const f = lib.found[Number(d.mUse)];
                 useServer(f.model_id || $('ml-pick-' + d.mUse).value, f.base_url);
             } else if (d.mUnuse) {
-                post('/api/admin/models/' + encodeURIComponent(d.mUnuse) + '/unuse').then(() => { $('ml-restart').hidden = false; return refresh(); }).then(renderFound).catch((err) => toast(err.message, true));
+                post('/api/admin/models/' + encodeURIComponent(d.mUnuse) + '/unuse').then((res) => { $('ml-restart').hidden = !(res && res.restart_required); return refresh(); }).then(renderFound).catch((err) => toast(err.message, true));
             }
         });
         $('ml-only-open').addEventListener('change', renderModels);

@@ -247,7 +247,13 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
     """
     db = get_db()
     from phonos_app.helpers.custom_endpoint_runner import ensure_byom_schema
+    from phonos_app.helpers.model_location import locality_rank, resolve_custom_run_location
     ensure_byom_schema(db)
+    try:
+        from phonos_app.helpers.model_deploy import sync_managed_custom_model_schemas
+        sync_managed_custom_model_schemas(db)
+    except Exception:
+        pass
 
     # Get models that the user owns, are public, OR are from projects the user has access to
     query = """
@@ -303,6 +309,9 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
 
     models = []
     for row in result.fetchall():
+        endpoint_url = _row_value(row, 'worker_endpoint_url')
+        endpoint_mode = _row_value(row, 'endpoint_mode') or 'direct_http'
+        runs_on = resolve_custom_run_location(endpoint_url, endpoint_mode)
         models.append({
             'id': row['id'],
             'model_id': row['model_id'],
@@ -319,8 +328,9 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
             'badge_color': row['badge_color'],
             'credit_cost': row['credit_cost'],
             'estimated_runtime_seconds': row['estimated_runtime_seconds'],
-            'worker_endpoint_url': _row_value(row, 'worker_endpoint_url'),
-            'endpoint_mode': _row_value(row, 'endpoint_mode') or 'direct_http',
+            'worker_endpoint_url': endpoint_url,
+            'endpoint_mode': endpoint_mode,
+            'runs_on': runs_on,
             'auth_type': _row_value(row, 'auth_type') or 'none',
             'auth_header_name': _row_value(row, 'auth_header_name') or 'Authorization',
             'has_upstream_key': bool(_row_value(row, 'upstream_api_key_enc')),
@@ -335,6 +345,7 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
             'is_owned_by_user': row['user_id'] == user_id
         })
 
+    models.sort(key=lambda m: (0 if m['is_active'] else 1, locality_rank(m)))
     return models
 
 

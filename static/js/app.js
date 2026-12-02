@@ -2464,14 +2464,29 @@ const ModelRegistry = {
     },
 
     /** Load once from /api/available_models; also merges the result into PHONOS_CONFIG.supportedModels. */
+    _customModels: [],
+    setCustomModels(list) {
+        this._customModels = Array.isArray(list) ? list.filter(m => m && m.id) : [];
+    },
+    localityRank(idOrModel) {
+        const loc = this.runsOn(idOrModel);
+        const kind = loc ? loc.kind : 'cloud';
+        if (kind === 'local-worker' || kind === 'local-container' || kind === 'lan') return 0;
+        if (kind === 'self-hosted' || kind === 'custom') return 1;
+        return 2;
+    },
     load(force) {
         if (this._promise && !force) return this._promise;
         const cfg = window.PHONOS_CONFIG || {};
         this.seed(cfg.supportedModels);
-        this._promise = fetch('/api/available_models', { credentials: 'same-origin' })
-            .then(r => r.ok ? r.json() : [])
-            .then(list => {
+        this._promise = Promise.all([
+            fetch('/api/available_models', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : []).catch(() => []),
+            fetch('/api/user-models', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : []).catch(() => [])
+        ])
+            .then(([list, userRes]) => {
                 const arr = Array.isArray(list) ? list : (list && list.models) || [];
+                const customArr = Array.isArray(userRes) ? userRes : (userRes && userRes.models) || [];
+                this.setCustomModels(customArr);
                 this.seed(arr);
                 arr.forEach(m => { const x = this._models.get(m.id); if (x) x._api = true; });
                 this.loaded = arr.length > 0;
@@ -2495,7 +2510,9 @@ const ModelRegistry = {
     list() { return Array.from(this._models.values()); },
     /** Models the user can see: the API's list once loaded (it drops hidden ones), minus aliases. */
     listVisible() {
-        return this.list().filter(m => !m.alias_of && (!this.loaded || m._api));
+        return this.list()
+            .filter(m => !m.alias_of && (!this.loaded || m._api))
+            .sort((a, b) => this.localityRank(a) - this.localityRank(b));
     },
     state(id) { const m = this.get(id); return m ? m.ui_state : 'active'; },
     isRetired(id) { return this.state(id) === 'retired'; },
@@ -2555,18 +2572,27 @@ const ModelRegistry = {
             + (compact ? '' : '<span class="run-loc__k">' + escapeHtml(this._t('models.loc.runs', 'Runs on')) + '</span>')
             + '<span class="run-loc__v">' + escapeHtml(loc.label) + '</span></span>';
     },
-    /** Counts per location for the active models: [{kind, label, count, data_leaves}]. */
+    /** Counts per location for active built-in & self-hosted custom models: [{kind, label, count, data_leaves}]. */
     locationSummary() {
         const groups = new Map();
-        this.listVisible().forEach(m => {
-            if (m.ui_state !== 'active') return;
-            const loc = this.runsOn(m);
-            if (!loc) return;
+        const addEntry = (loc, name) => {
+            if (!loc || !loc.kind) return;
             const key = loc.kind + '|' + loc.label;
             const g = groups.get(key) || { kind: loc.kind, label: loc.label, count: 0, data_leaves: loc.data_leaves, models: [] };
             g.count += 1;
-            g.models.push(this.label(m.id));
+            g.models.push(name);
             groups.set(key, g);
+        };
+        this.listVisible().forEach(m => {
+            if (m.ui_state !== 'active') return;
+            addEntry(this.runsOn(m), this.label(m.id));
+        });
+        (this._customModels || []).forEach(um => {
+            if (!um || um.is_active === false) return;
+            const loc = (um.runs_on && um.runs_on.kind)
+                ? um.runs_on
+                : { kind: um.endpoint_mode === 'webhook_bridge' ? 'custom' : 'self-hosted', label: um.endpoint_mode === 'webhook_bridge' ? 'External worker' : 'Self-hosted endpoint', data_leaves: true };
+            addEntry(loc, um.model_name || ('Custom #' + um.id));
         });
         const order = { 'local-worker': 0, 'local-container': 1, lan: 2, 'self-hosted': 3, custom: 4, cloud: 5 };
         return Array.from(groups.values()).sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9));
@@ -4332,7 +4358,9 @@ const Views = {
             }
         });
 
-        const availableModels = models.filter(m => m.available && !m.coming_soon && m.is_active !== false);
+        const availableModels = models
+            .filter(m => m.available && !m.coming_soon && m.is_active !== false)
+            .sort((a, b) => ModelRegistry.localityRank(a) - ModelRegistry.localityRank(b));
         const comingSoonModels = models.filter(m => !(m.available && !m.coming_soon && m.is_active !== false));
 
         // Helper to render a model card
@@ -33191,9 +33219,84 @@ const App = {
             // The server registry decides what is shown: UI-hidden models are not served, retired and
             // offline models carry ui_state/offline_reason/replacement, degraded ones stay selectable.
             ModelRegistry.seed(models);
+            ModelRegistry.setCustomModels(userModels);
+            const rws = document.getElementById('run-where-summary');
+            if (rws && typeof Views.renderRunWhereSummary === 'function') {
+                rws.innerHTML = Views.renderRunWhereSummary();
+            }
+
             const allModels = models;
-            const availableModels = allModels.filter(m => m.ui_state !== 'retired' && m.is_active !== false);
+            const availableModels = allModels
+                .filter(m => m.ui_state !== 'retired' && m.is_active !== false)
+                .sort((a, b) => ModelRegistry.localityRank(a) - ModelRegistry.localityRank(b));
+            const selfHostedBuiltins = availableModels.filter(m => ModelRegistry.localityRank(m) < 2);
+            const cloudBuiltins = availableModels.filter(m => ModelRegistry.localityRank(m) >= 2);
             const offlineModels = allModels.filter(m => !(m.ui_state !== 'retired' && m.is_active !== false));
+
+            const scopedUserModels = (userModels || []).filter(um => {
+                if (!um || um.is_active === false) return false;
+                if (um.is_public) return true;
+                if (projectId != null && um.project_id != null && parseInt(um.project_id) === parseInt(projectId)) return true;
+                return um.project_id == null;
+            });
+            const isSelfHostedCustom = (um) => {
+                const kind = um && um.runs_on && um.runs_on.kind;
+                return kind === 'local-container' || kind === 'lan' || kind === 'local-worker' || kind === 'self-hosted';
+            };
+            const selfHostedCustom = scopedUserModels.filter(isSelfHostedCustom);
+            const otherCustom = scopedUserModels.filter(um => !isSelfHostedCustom(um));
+            const renderBuiltinCard = (m) => {
+                const cfg = ModelRegistry.theme(m.id);
+                const pattern = cfg.p;
+                const runtimeStatus = String(m.runtime_status || 'offline').toLowerCase();
+                const runtimeMeta = {
+                    online: { color: '#22c55e', label: 'Online' },
+                    busy: { color: '#0ea5e9', label: 'Busy' },
+                    degraded: { color: '#f59e0b', label: 'Degraded' },
+                    nim_down: { color: '#ef4444', label: 'Unavailable' },
+                    offline: { color: '#ef4444', label: 'Offline' },
+                };
+                let runtime = runtimeMeta[runtimeStatus] || runtimeMeta.offline;
+                const loc = ModelRegistry.runsOn(m);
+                if (runtimeStatus === 'offline' && m.is_active !== false && loc && loc.kind !== 'local-worker') {
+                    runtime = { color: '#22c55e', label: 'Ready' };
+                }
+                return `<div class="model-selection-card ${!m.is_active ? 'disabled' : ''}" data-model-id="${m.id}" onclick="${m.is_active ? `App.selectModelCard(this, ${projectId})` : ''}" tabindex="0" role="button" style="position:relative;padding:0;height:100%;border:none;border-radius: var(--r-ui, 0px);transition:all 0.3s cubic-bezier(0.4,0,0.2,1);overflow:hidden;background:var(--color-bg-secondary);box-shadow:0 4px 6px -1px rgba(0,0,0,0.1),0 2px 4px -1px rgba(0,0,0,0.06);${!m.is_active ? 'opacity:0.5;cursor:not-allowed;' : 'cursor:pointer;'}">
+                    <svg style="position:absolute;top:0;right:0;width:100px;height:100px;opacity:1;" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet">${pattern}</svg>
+                    <div style="position:absolute;inset:0;background:${cfg.g};opacity:0.12;"></div>
+                    <div style="position:relative;z-index:1;padding:24px;">
+                        <div style="margin-bottom:20px;">
+                            <div style="display:inline-block;padding:8px 14px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);margin-bottom:12px;">
+                                <span style="font-size:12px;font-weight:700;color:${cfg.c};text-transform:uppercase;letter-spacing:0.05em;">${cfg.n}</span>
+                            </div>
+                            <h3 style="font-size:20px;font-weight:800;color:var(--color-text-primary);margin:0 0 8px 0;line-height:1.2;">${escapeHtml(m.short_name || m.name)}</h3>
+                            <p style="font-size:13px;color:var(--color-text-secondary);margin:0;line-height:1.4;">${cfg.d}</p>
+                        </div>
+                        <div style="width:60px;height:60px;background:${cfg.g};border-radius: var(--r-ui, 0px);display:flex;align-items:center;justify-content:center;margin-bottom:16px;box-shadow:0 8px 16px ${cfg.c}30;">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">${cfg.icon}</svg>
+                        </div>
+                        <p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">${escapeHtml(m.description)}</p>
+                        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                            <span style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:6px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                                ${escapeHtml(m.task.replace(/_/g, ' '))}
+                            </span>
+                            ${ModelRegistry.locationBadge(m)}
+                            <span style="display:inline-flex;align-items:center;padding:6px 12px;background:${runtime.color}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${runtime.color};">
+                                ${runtime.label}
+                            </span>
+                            ${m.beta ? `<span style="padding:6px 12px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${cfg.c};">BETA</span>` : ''}
+                            ${m.coming_soon ? `<span style="padding:6px 12px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${cfg.c};">SOON</span>` : ''}
+                            ${App.researchPreviewBadge()}
+                        </div>
+                        <button type="button" class="model-card-link" data-model-id="${m.id}" onclick="event.stopPropagation(); App.showDetailedModelCard(${projectId}, '${m.id}')" title="Open the full model card — in-depth description, usage tips and author links" style="margin-top:14px;width:100%;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:9px 12px;background:transparent;border:1px solid ${cfg.c}33;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${cfg.c};cursor:pointer;transition:all 0.2s;letter-spacing:0.02em;" onmouseover="this.style.background='${cfg.c}14';this.style.borderColor='${cfg.c}66';" onmouseout="this.style.background='transparent';this.style.borderColor='${cfg.c}33';">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                            <span>Model card</span>
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>
+                        </button>
+                    </div>
+                </div>`;
+            };
 
             // Find or create the inline submission container
             let existingForm = document.getElementById(`inline-job-form-${projectId}`);
@@ -33271,68 +33374,30 @@ const App = {
                             </div>
 
                             <div class="model-selection-grid" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--space-4);">
-                                ${availableModels.map(m => `
-                                    ${(() => {
-                                        const cfg = ModelRegistry.theme(m.id);
-                                        const pattern = cfg.p;
-                                        return `<div class="model-selection-card ${!m.is_active ? 'disabled' : ''}" data-model-id="${m.id}" onclick="${m.is_active ? `App.selectModelCard(this, ${projectId})` : ''}" tabindex="0" role="button" style="position:relative;padding:0;height:100%;border:none;border-radius: var(--r-ui, 0px);transition:all 0.3s cubic-bezier(0.4,0,0.2,1);overflow:hidden;background:var(--color-bg-secondary);box-shadow:0 4px 6px -1px rgba(0,0,0,0.1),0 2px 4px -1px rgba(0,0,0,0.06);${!m.is_active ? 'opacity:0.5;cursor:not-allowed;' : 'cursor:pointer;'}">
-                                        <svg style="position:absolute;top:0;right:0;width:100px;height:100px;opacity:1;" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet">${pattern}</svg>
-                                        <div style="position:absolute;inset:0;background:${cfg.g};opacity:0.12;"></div>
-                                        <div style="position:relative;z-index:1;padding:24px;">
-                                            <div style="margin-bottom:20px;">
-                                                <div style="display:inline-block;padding:8px 14px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);margin-bottom:12px;">
-                                                    <span style="font-size:12px;font-weight:700;color:${cfg.c};text-transform:uppercase;letter-spacing:0.05em;">${cfg.n}</span>
-                                                </div>
-                                                <h3 style="font-size:20px;font-weight:800;color:var(--color-text-primary);margin:0 0 8px 0;line-height:1.2;">${escapeHtml(m.short_name || m.name)}</h3>
-                                                <p style="font-size:13px;color:var(--color-text-secondary);margin:0;line-height:1.4;">${cfg.d}</p>
-                                            </div>
-                                            <div style="width:60px;height:60px;background:${cfg.g};border-radius: var(--r-ui, 0px);display:flex;align-items:center;justify-content:center;margin-bottom:16px;box-shadow:0 8px 16px ${cfg.c}30;">
-                                                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">${cfg.icon}</svg>
-                                            </div>
-                                            <p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">${escapeHtml(m.description)}</p>
-                                            <div style="display:flex;flex-wrap:wrap;gap:8px;">
-                                                <span style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">
-                                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:6px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                                                    ${escapeHtml(m.task.replace(/_/g, ' '))}
-                                                </span>
-                                                ${ModelRegistry.locationBadge(m)}
-                                                ${(() => {
-                                                    const runtimeStatus = String(m.runtime_status || 'offline').toLowerCase();
-                                                    const runtimeMeta = {
-                                                        online: { color: '#22c55e', label: 'Online' },
-                                                        busy: { color: '#0ea5e9', label: 'Busy' },
-                                                        degraded: { color: '#f59e0b', label: 'Degraded' },
-                                                        nim_down: { color: '#ef4444', label: 'Unavailable' },
-                                                        offline: { color: '#ef4444', label: 'Offline' },
-                                                    };
-                                                    let runtime = runtimeMeta[runtimeStatus] || runtimeMeta.offline;
-                                                    // runtime_status only counts local GPU workers; a model served by an
-                                                    // endpoint (cloud / container) is usable without any.
-                                                    const loc = ModelRegistry.runsOn(m);
-                                                    if (runtimeStatus === 'offline' && m.is_active !== false && loc && loc.kind !== 'local-worker') {
-                                                        runtime = { color: '#22c55e', label: 'Ready' };
-                                                    }
-                                                    return `
-                                                        <span style="display:inline-flex;align-items:center;padding:6px 12px;background:${runtime.color}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${runtime.color};">
-                                                            ${runtime.label}
-                                                        </span>
-                                                    `;
-                                                })()}
-                                                ${m.beta ? `<span style="padding:6px 12px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${cfg.c};">BETA</span>` : ''}
-                                                ${m.coming_soon ? `<span style="padding:6px 12px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${cfg.c};">SOON</span>` : ''}
-                                                ${App.researchPreviewBadge()}
-                                            </div>
-                                            <button type="button" class="model-card-link" data-model-id="${m.id}" onclick="event.stopPropagation(); App.showDetailedModelCard(${projectId}, '${m.id}')" title="Open the full model card — in-depth description, usage tips and author links" style="margin-top:14px;width:100%;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:9px 12px;background:transparent;border:1px solid ${cfg.c}33;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${cfg.c};cursor:pointer;transition:all 0.2s;letter-spacing:0.02em;" onmouseover="this.style.background='${cfg.c}14';this.style.borderColor='${cfg.c}66';" onmouseout="this.style.background='transparent';this.style.borderColor='${cfg.c}33';">
-                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-                                                <span>Model card</span>
-                                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>
-                                            </button>
-                                        </div>
-                                    </div>`;
-                                    })()}
-                                `).join('')}
+                                ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? `
+                                    <div style="grid-column: 1 / -1; margin-bottom: var(--space-1);">
+                                        <h4 style="font-size: 14px; font-weight: 600; color: var(--color-text-secondary); margin: 0; display: flex; align-items: center; gap: 8px;">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+                                            Self-Hosted &amp; Local Models
+                                        </h4>
+                                    </div>
+                                    ${selfHostedBuiltins.map(renderBuiltinCard).join('')}
+                                    ${selfHostedCustom.length > 0 ? this.renderUserModelCards(selfHostedCustom, projectId, { skipHeader: true, skipEmpty: true }) : ''}
+                                ` : ''}
 
-                                ${this.renderUserModelCards(userModels, projectId)}
+                                ${cloudBuiltins.length > 0 ? `
+                                    <div style="grid-column: 1 / -1; margin-top: ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'var(--space-4)' : '0'}; padding-top: ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'var(--space-4)' : '0'}; ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'border-top: 1px solid var(--color-border);' : ''}">
+                                        <h4 style="font-size: 14px; font-weight: 600; color: var(--color-text-secondary); margin: 0; display: flex; align-items: center; gap: 8px;">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+                                            NVIDIA Cloud NIM Models
+                                        </h4>
+                                    </div>
+                                    ${cloudBuiltins.map(renderBuiltinCard).join('')}
+                                ` : ''}
+
+                                ${otherCustom.length > 0
+                                    ? this.renderUserModelCards(otherCustom, projectId, { skipEmpty: true })
+                                    : (selfHostedCustom.length === 0 ? this.renderUserModelCards([], projectId) : '')}
                             </div>
 
                             ${offlineModels.length > 0 ? `
@@ -34808,12 +34873,24 @@ const App = {
         validationDiv.className = 'form-validation good';
     },
 
-    renderUserModelCards(userModels, projectId) {
-        if (!userModels || userModels.length === 0) return '';
+    renderUserModelCards(userModels, projectId, opts = {}) {
+        if (!userModels || userModels.length === 0) {
+            if (opts && opts.skipEmpty) return '';
+            return [
+                '<div style="grid-column: 1 / -1; margin-top: var(--space-4); padding: var(--space-4); border: 1px dashed var(--color-border); border-radius: var(--r-ui, 0px); text-align: center; color: var(--color-text-secondary);">',
+                '  <p style="margin: 0 0 var(--space-3);">No custom models for this project yet.</p>',
+                '  <button class="btn btn-sm btn-primary" onclick="Views.load(\'user-models\', { create: true })">',
+                '    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:4px;vertical-align:-2px;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+                '    Create one in Custom Models',
+                '  </button>',
+                '</div>'
+            ].join('');
+        }
 
         // Filter to project-scoped, public, or globally visible models.
         // Public models and models tied to the active project both show up.
         const scopedModels = userModels.filter(um => {
+            if (um.is_active === false) return false;
             if (um.is_public) return true;
             if (projectId != null && um.project_id != null && parseInt(um.project_id) === parseInt(projectId)) return true;
             if (um.project_id == null) return true;
@@ -34821,6 +34898,7 @@ const App = {
         });
 
         if (scopedModels.length === 0) {
+            if (opts && opts.skipEmpty) return '';
             return [
                 '<div style="grid-column: 1 / -1; margin-top: var(--space-4); padding: var(--space-4); border: 1px dashed var(--color-border); border-radius: var(--r-ui, 0px); text-align: center; color: var(--color-text-secondary);">',
                 '  <p style="margin: 0 0 var(--space-3);">No custom models for this project yet.</p>',
@@ -34854,10 +34932,12 @@ const App = {
             (c) => '<path d="M10,50 Q30,30 50,50 T90,50" fill="none" stroke="' + c + '" stroke-width="2" opacity="0.2"/><path d="M10,65 Q30,45 50,65 T90,65" fill="none" stroke="' + c + '" stroke-width="1.5" opacity="0.15"/><circle cx="50" cy="50" r="6" fill="' + c + '" opacity="0.2"/>'
         ];
 
-        let html = '<div style="grid-column: 1 / -1; margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-border);">' +
+        let html = (opts && opts.skipHeader) ? '' : (
+            '<div style="grid-column: 1 / -1; margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-border);">' +
             '<h4 style="font-size: 14px; font-weight: 600; color: var(--color-text-secondary); margin-bottom: var(--space-3); display: flex; align-items: center; gap: 8px;">' +
             '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>' +
-            'Your Custom Models</h4></div>';
+            escapeHtml((opts && opts.title) || 'Your Custom Models') + '</h4></div>'
+        );
 
         userModels.forEach(um => {
             const colorIndex = um.id % colorPalette.length;
@@ -34868,6 +34948,8 @@ const App = {
             const umName = escapeHtml(um.model_name || 'Custom Model');
             const umDesc = escapeHtml(um.model_description || 'Custom analysis pipeline');
             const umType = (um.model_type || 'CUSTOM').toUpperCase();
+            const locBadge = um.runs_on ? ModelRegistry.locationBadge({ runs_on: um.runs_on }) : '';
+            const paramCount = Array.isArray(um.input_schema) ? um.input_schema.length : 0;
 
             html += '<div class="model-selection-card" data-model-id="user-' + um.id + '" data-user-model="true" onclick="App.selectUserModelCard(this, ' + projectId + ', ' + um.id + ')" tabindex="0" role="button" style="position:relative;padding:0;height:100%;border:none;border-radius: var(--r-ui, 0px);transition:all 0.3s cubic-bezier(0.4,0,0.2,1);overflow:hidden;background:var(--color-bg-secondary);box-shadow:0 4px 6px -1px rgba(0,0,0,0.1),0 2px 4px -1px rgba(0,0,0,0.06);cursor:pointer;">' +
                 '<svg style="position:absolute;top:0;right:0;width:100px;height:100px;opacity:1;" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet">' + ump + '</svg>' +
@@ -34881,10 +34963,12 @@ const App = {
                     '</div>' +
                     '<p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">' + umDesc + '</p>' +
                     '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
+                        locBadge +
                         '<span style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' +
                             '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + umc + '" stroke-width="2" style="margin-right:6px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' +
                             (um.credit_cost || 20) + ' credits' +
                         '</span>' +
+                        (paramCount > 0 ? '<span style="padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' + paramCount + ' param' + (paramCount === 1 ? '' : 's') + '</span>' : '') +
                         '<span style="padding:6px 12px;background:' + umc + '20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:' + umc + ';">USER</span>' +
                     '</div>' +
                 '</div>' +

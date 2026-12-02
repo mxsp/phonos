@@ -68,11 +68,109 @@ def _host_kind(url: str) -> str:
 
 
 def _endpoint_overrides() -> Tuple[Dict[str, str], str]:
+    overrides: Dict[str, str] = {}
+    base = ""
+    try:
+        from flask import has_app_context
+
+        if has_app_context():
+            from .database import get_db
+
+            db = get_db()
+            try:
+                for row in db.execute("SELECT model_id, endpoint_url FROM phonos_model_endpoint_overrides").fetchall():
+                    d = dict(row) if hasattr(row, "keys") else {"model_id": row[0], "endpoint_url": row[1]}
+                    if d.get("model_id") and d.get("endpoint_url"):
+                        overrides[str(d["model_id"])] = str(d["endpoint_url"]).strip()
+            except Exception:
+                pass
+            try:
+                prow = db.execute(
+                    "SELECT base_url FROM phonos_model_providers WHERE provider_id = %s",
+                    ("nvidia-nim",),
+                ).fetchone()
+                if prow:
+                    pd = dict(prow) if hasattr(prow, "keys") else {"base_url": prow[0]}
+                    base = str(pd.get("base_url") or "").strip().rstrip("/")
+            except Exception:
+                pass
+            if overrides or base:
+                return overrides, base
+    except Exception:
+        pass
     try:
         from production import nim_endpoints  # type: ignore
         return nim_endpoints._load()  # noqa: SLF001 - cached read of the admin overrides
     except Exception:
         return {}, ""
+
+
+def locality_rank(model: Dict[str, Any]) -> int:
+    """Sort priority key placing self-hosted/local models before Cloud NIM."""
+    loc = model.get("runs_on") if isinstance(model.get("runs_on"), dict) else {}
+    kind = str(loc.get("kind") or "")
+    if not kind:
+        if int(model.get("worker_count") or 0) > 0:
+            kind = "local-worker"
+        else:
+            mode = str(model.get("endpoint_mode") or "").lower()
+            url = str(model.get("worker_endpoint_url") or "").strip()
+            if url:
+                hk = _host_kind(url)
+                kind = "local-container" if hk == "local" else ("lan" if hk == "lan" else ("cloud" if hk == "nvidia" else "self-hosted"))
+            elif mode == "webhook_bridge":
+                kind = "custom"
+    if kind in ("local-worker", "local-container", "lan"):
+        return 0
+    if kind in ("self-hosted", "custom"):
+        return 1
+    return 2
+
+
+def resolve_custom_run_location(url: Optional[str], endpoint_mode: Optional[str] = None) -> Dict[str, Any]:
+    """Return ``{kind, label, detail, data_leaves, region}`` for a user/custom model."""
+    mode = str(endpoint_mode or "direct_http").strip().lower()
+    clean_url = str(url or "").strip()
+    if mode == "webhook_bridge" or not clean_url:
+        return {
+            "kind": "custom",
+            "label": "External worker",
+            "detail": "Queued for an authenticated external worker key (wk_).",
+            "data_leaves": True,
+            "region": "",
+        }
+    hk = _host_kind(clean_url)
+    if hk == "local":
+        return {
+            "kind": "local-container",
+            "label": "Local container",
+            "detail": "Self-hosted container on this server. Data stays on this machine.",
+            "data_leaves": False,
+            "region": "",
+        }
+    if hk == "lan":
+        return {
+            "kind": "lan",
+            "label": "Lab network",
+            "detail": "Self-hosted endpoint on your lab network. Data stays on your network.",
+            "data_leaves": False,
+            "region": "",
+        }
+    if hk == "nvidia":
+        return {
+            "kind": "cloud",
+            "label": "NVIDIA cloud",
+            "detail": "Sent to NVIDIA's hosted NIM API. Inputs leave this server.",
+            "data_leaves": True,
+            "region": "",
+        }
+    return {
+        "kind": "self-hosted",
+        "label": "Self-hosted endpoint",
+        "detail": "Self-hosted HTTP endpoint configured for this model.",
+        "data_leaves": True,
+        "region": "",
+    }
 
 
 def resolve_run_location(model: Dict[str, Any], overrides: Optional[Dict[str, str]] = None,

@@ -225,6 +225,61 @@ def stop_using(db, model_id: str) -> None:
     _deactivate_custom_model(db, model_id)
 
 
+def active_custom_urls(db) -> Dict[str, str]:
+    """Return ``{model_id: endpoint_url}`` for active custom models managed by Model Library."""
+    registry = _get_json(db, "model_custom_ids", {})
+    if not isinstance(registry, dict) or not registry:
+        return {}
+    out: Dict[str, str] = {}
+    for mid, info in registry.items():
+        if not isinstance(info, dict) or not info.get("id"):
+            continue
+        try:
+            row = db.execute(
+                "SELECT worker_endpoint_url, is_active FROM user_models WHERE id = %s",
+                (int(info["id"]),),
+            ).fetchone()
+            if row:
+                d = dict(row) if hasattr(row, "keys") else {"worker_endpoint_url": row[0], "is_active": row[1]}
+                url = str(d.get("worker_endpoint_url") or "").strip()
+                if url and bool(d.get("is_active")):
+                    out[str(mid)] = url
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def sync_managed_custom_model_schemas(db) -> None:
+    """Refresh ``input_schema`` on Model-Library-managed custom models when catalog schemas expand."""
+    registry = _get_json(db, "model_custom_ids", {})
+    if not isinstance(registry, dict) or not registry:
+        return
+    updated = False
+    for mid, info in registry.items():
+        spec = RUN_SPECS.get(mid)
+        if not spec or not isinstance(info, dict) or not info.get("id"):
+            continue
+        try:
+            row = db.execute("SELECT input_schema FROM user_models WHERE id = %s", (int(info["id"]),)).fetchone()
+            if not row:
+                continue
+            raw_cur = row["input_schema"] if hasattr(row, "keys") else row[0]
+            expected = json.dumps(spec["schema"])
+            if raw_cur != expected:
+                db.execute(
+                    "UPDATE user_models SET input_schema = %s, output_format = %s, response_output_path = %s, estimated_runtime_seconds = %s WHERE id = %s",
+                    (expected, spec["output"], spec["result_path"], spec["runtime_s"], int(info["id"])),
+                )
+                updated = True
+        except Exception:  # noqa: BLE001
+            continue
+    if updated:
+        try:
+            db.commit()
+        except Exception:
+            pass
+
+
 # --------------------------------------------------------------------------- health / detection
 def probe_status(url_base: str, timeout: float = 1.5) -> tuple[Optional[int], Dict[str, Any]]:
     """Probe ``/v1/health/ready`` returning ``(http_status, json_body)`` (including 503 JSON)."""
@@ -444,10 +499,22 @@ def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
     for mid, raw_dep in deps.items():
         d = dict(raw_dep)
         tid = d.get("target")
-        if tid in reachable_targets and d.get("status") != "failed":
+        if tid in reachable_targets:
             cname = d.get("container") or f"phonos-model-{mid}"
             live = by_target.get(tid, {}).get(cname)
-            if not live:
+            if d.get("status") == "failed":
+                if live and (live.get("state") or "").lower() == "running":
+                    d["status"] = "running"
+                    d["live_state"] = "running"
+                    d["live_status"] = live.get("status") or ""
+                    d["error"] = ""
+                    if live.get("host_port"):
+                        d["port"] = live["host_port"]
+                        model = CATALOG_BY_ID.get(mid)
+                        if model and tid == "local":
+                            d["url"] = f"http://127.0.0.1:{live['host_port']}{model['api_path']}"
+                    updated = True
+            elif not live:
                 if d.get("status") != "missing":
                     d["status"] = "missing"
                     d["live_state"] = "missing"

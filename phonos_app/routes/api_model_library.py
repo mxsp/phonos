@@ -4,6 +4,7 @@ from __future__ import annotations
 from flask import jsonify, request, session
 
 from ..app import app
+from ..api_cache import invalidate_api_cache
 from ..helpers import admin_required, get_db
 from ..helpers.security import csrf_protect
 from ..helpers import model_catalog as cat
@@ -62,17 +63,20 @@ def api_model_library():
     db = get_db()
     hw = cat.detect_local_hardware()
     overrides = _overrides(db)
+    custom_urls = dep.active_custom_urls(db)
     deployments = dep.reconcile_deployments(db)
     health = _deployment_health(db, deployments)
     models = []
     for m in cat.public_catalog():
-        active = next((overrides[b] for b in m["builtin_ids"] if b in overrides), None)
+        has_builtin = bool(m["builtin_ids"])
+        active = next((overrides[b] for b in m["builtin_ids"] if b in overrides), None) or custom_urls.get(m["id"])
         models.append(dict(
             m,
             fit_local=cat.fit_for(m, hw),
             deployment=deployments.get(m["id"]),
             health=health.get(m["id"]),
             active_url=active,
+            has_builtin=has_builtin,
             job_id=dep.active_job_for(m["id"]),
         ))
     return jsonify({
@@ -149,7 +153,9 @@ def api_model_use(model_id: str):
         url = dep.use_endpoint(get_db(), model_id, base, session.get("user_id"))
     except ValueError as exc:
         return _err(str(exc))
-    return jsonify({"status": "success", "url": url, "restart_required": True})
+    invalidate_api_cache("workers:*")
+    has_builtin = bool(cat.CATALOG_BY_ID[model_id]["builtin_ids"])
+    return jsonify({"status": "success", "url": url, "restart_required": has_builtin, "has_builtin": has_builtin})
 
 
 @app.route("/api/admin/models/<model_id>/unuse", methods=["POST"])
@@ -159,7 +165,9 @@ def api_model_unuse(model_id: str):
     if model_id not in cat.CATALOG_BY_ID:
         return _err("Unknown model.")
     dep.stop_using(get_db(), model_id)
-    return jsonify({"status": "success", "restart_required": True})
+    invalidate_api_cache("workers:*")
+    has_builtin = bool(cat.CATALOG_BY_ID[model_id]["builtin_ids"])
+    return jsonify({"status": "success", "restart_required": has_builtin, "has_builtin": has_builtin})
 
 
 @app.route("/api/admin/model-targets", methods=["POST"])

@@ -2,10 +2,15 @@
 
 @import url('variables.css');
 
-body[data-page="dashboard"] {
+body[data-page="dashboard"],
+body.standalone-analytics {
     background-color: var(--bg-body);
     color: var(--text-primary);
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
 }
 
 /* Animated Background Effect */
@@ -26,7 +31,9 @@ body[data-page="dashboard"]::before {
 /* --- Layout --- */
 .app-container {
     display: flex;
-    height: 100vh;
+    flex: 1;
+    min-height: 0;
+    height: auto;
     overflow: hidden;
     background-color: var(--bg-body);
 }
@@ -41,6 +48,35 @@ body[data-page="dashboard"]::before {
     z-index: 50;
     transition: transform 0.3s ease;
     box-shadow: 4px 0 24px rgba(0, 0, 0, 0.3);
+}
+
+@media (min-width: 769px) {
+    body[data-page="dashboard"] .sidebar {
+        position: relative;
+        top: auto;
+        left: auto;
+        height: 100%;
+        flex-shrink: 0;
+    }
+    body[data-page="dashboard"] .main-content,
+    body.standalone-analytics .main-content {
+        margin-left: 0;
+        min-height: 0;
+        height: 100%;
+    }
+}
+
+@media (max-width: 768px) {
+    body[data-page="dashboard"] .sidebar {
+        top: 28px;
+        height: calc(100vh - 28px);
+    }
+    body[data-page="dashboard"] .main-content,
+    body.standalone-analytics .main-content {
+        margin-left: 0;
+        min-height: 0;
+        height: 100%;
+    }
 }
 
 .sidebar-header {

@@ -9,6 +9,6 @@ if [ -z "$PHONOS_SHELL_QUIET" ] && [ ! -f "$HOME/.hushlogin" ]; then
   printf '\e[1;38;5;42mPhonos Shell\e[0m — signed in as \e[1m%s\e[0m\n' "${PHONOS_USER:-?}"
   printf '  phonos help            all commands\n'
   printf '  phonos routes [text]   every Phonos function (API endpoint) you can call\n'
-  printf '  phonos call <name> k=v call one by name, e.g. phonos call api_jobs_list\n'
+  printf '  phonos call <name> k=v call one by name, e.g. phonos call get_all_jobs\n'
   printf 'Broke something? Use \e[1mReset\e[0m in the terminal header for a fresh box.\n\n'
 fi

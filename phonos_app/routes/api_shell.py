@@ -96,7 +96,7 @@ def api_shell_restart():
     def run():
         uid = int(session["user_id"])
         _close_user_terminals(uid, "restart")
-        out = sc.restart(uid)
+        out = _blocking(sc.restart, uid)
         _audit("restart")
         return jsonify({"status": "success", **out})
     return _guarded(run)
@@ -109,7 +109,7 @@ def api_shell_reset():
     def run():
         uid = int(session["user_id"])
         _close_user_terminals(uid, "reset")
-        out = sc.reset(uid)
+        out = _blocking(sc.reset, uid)
         _audit("reset")
         return jsonify({"status": "success", **out})
     return _guarded(run)

@@ -1841,16 +1841,18 @@ def get_available_models():
 
         models = apply_runtime_status_to_models(models)
         models = [Config.public_model_view(model) for model in models]
-        from ..helpers.model_location import annotate_models
+        from ..helpers.model_location import annotate_models, locality_rank
         annotate_models(models)
 
-        def _model_sort_key(model: dict) -> tuple[int, str]:
+        def _model_sort_key(model: dict) -> tuple[int, int, int, str]:
+            inactive_rank = 0 if (model.get('is_active', True) and not model.get('retired') and not model.get('greyed_out')) else 1
+            loc_rank = locality_rank(model)
             node_id = model.get('node_id', '') or ''
             try:
                 numeric = int(node_id.split('-')[-1])
             except (ValueError, TypeError):
                 numeric = 99
-            return numeric, model.get('name', '')
+            return inactive_rank, loc_rank, numeric, model.get('name', '')
 
         models.sort(key=_model_sort_key)
         return jsonify(models)

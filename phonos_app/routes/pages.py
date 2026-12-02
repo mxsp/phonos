@@ -250,6 +250,14 @@ def dashboard():
     enriched_models = apply_runtime_status_to_models(
         [dict(m) for m in Config.SUPPORTED_MODELS]
     )
+    from ..helpers.model_location import annotate_models, locality_rank
+    annotate_models(enriched_models)
+    enriched_models.sort(
+        key=lambda m: (
+            0 if (m.get('is_active', True) and not m.get('retired') and not m.get('greyed_out')) else 1,
+            locality_rank(m),
+        )
+    )
     # Gate the "My Education" nav item behind actual participation (as
     # teacher or student) in at least one education project, rather than
     # showing it to every user.

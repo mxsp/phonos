@@ -202,3 +202,65 @@ def test_download_streams_to_disk_and_hash_is_chunked(tmp_path, monkeypatch):
     updater._download("https://github.com/x/y/releases/download/v9/asset.bin", dest)
     assert dest.read_bytes() == payload
     assert updater._sha256_file(dest) == hashlib.sha256(payload).hexdigest()
+
+
+def test_semver_prerelease_ordering():
+    assert updater.is_newer_version("1.2.0-beta.1", "v1.2.0-beta.2") is True
+    assert updater.is_newer_version("1.2.0-beta.2", "v1.2.0-rc.1") is True
+    assert updater.is_newer_version("1.2.0-rc.1", "v1.2.0") is True
+    assert updater.is_newer_version("1.2.0", "v1.2.0-rc.1") is False
+
+
+def test_verify_against_checksums_returns_digest(tmp_path, monkeypatch):
+    import hashlib
+
+    asset = tmp_path / "phonos-linux-x64.tar.gz"
+    payload = b"verified-archive-bytes"
+    asset.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    listing = f"{digest}  {asset.name}\n"
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return listing.encode()
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda *a, **k: Response())
+    res = updater.verify_against_checksums(asset, asset.name, "https://github.com/x/y/releases/download/v9/SHA256SUMS.txt")
+    assert res["verified"] is True
+    assert res["sha256"] == digest
+
+
+def test_git_rollback_with_allow_downgrade(repos, monkeypatch):
+    origin, server = repos
+    git(origin, "tag", "v1.0.0", "HEAD~2")
+    monkeypatch.setattr(updater, "_install_dependencies", lambda r: None)
+    updater.update_git_checkout(server, "v1.1.0")
+    assert (server / "app.txt").read_text() == "two"
+    updater.update_git_checkout(server, "v1.0.0", allow_downgrade=True)
+    assert (server / "app.txt").read_text() == "one"
+
+
+def test_progress_updates_during_apply_up_to_date(monkeypatch):
+    status = updater.UpdateStatus(
+        repo="x/y",
+        current_version=updater.APP_VERSION,
+        latest_version=updater.APP_VERSION,
+        latest_tag=f"v{updater.APP_VERSION}",
+        update_available=False,
+        install_kind="git",
+        checked_at=0,
+    )
+    monkeypatch.setattr(updater, "detect_install_kind", lambda: "git")
+    monkeypatch.setattr(updater, "check_for_update", lambda **k: status)
+    res = updater.apply_update(auto_restart=False)
+    assert res.ok is False
+    assert res.phase == "up_to_date"
+    prog = updater.get_update_progress()
+    assert prog["active"] is False
+    assert prog["phase"] == "done"

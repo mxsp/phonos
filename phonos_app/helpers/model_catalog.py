@@ -240,6 +240,17 @@ def _run(cmd: List[str], timeout: float = 6.0) -> Optional[str]:
         return None
 
 
+def _run_with_err(cmd: List[str], timeout: float = 6.0) -> tuple[Optional[str], str]:
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        if out.returncode == 0:
+            return out.stdout, ""
+        err = (out.stderr or out.stdout or "").strip()
+        return None, err[:300]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)[:300]
+
+
 def detect_gpus() -> List[Dict[str, Any]]:
     """NVIDIA GPUs visible on this machine (empty list when none / no driver)."""
     exe = shutil.which("nvidia-smi") or ("/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-smi") else None)
@@ -257,15 +268,27 @@ def detect_gpus() -> List[Dict[str, Any]]:
     return gpus
 
 
+def _format_docker_error(detail: str, docker_host: str = "") -> str:
+    low = (detail or "").lower()
+    target = f" at {docker_host}" if docker_host else ""
+    if "permission denied" in low:
+        return f"Permission denied accessing Docker daemon{target}. Add the server user to the 'docker' group and restart."
+    if "is the docker daemon running" in low or "cannot connect to the docker daemon" in low:
+        return f"Docker daemon is not running{target}."
+    if detail:
+        return f"Docker daemon not reachable{target}: {detail.splitlines()[-1][:200]}"
+    return f"Docker daemon not reachable{target}."
+
+
 def docker_info(docker_host: str = "") -> Dict[str, Any]:
     """Docker availability (and NVIDIA runtime) on the local daemon or ``docker_host`` (ssh://… / tcp://…)."""
     exe = shutil.which("docker")
     if not exe:
         return {"available": False, "detail": "Docker CLI not installed on the Phonos server."}
     cmd = [exe] + (["-H", docker_host] if docker_host else []) + ["info", "--format", "{{json .}}"]
-    raw = _run(cmd, timeout=15)
+    raw, err = _run_with_err(cmd, timeout=15)
     if raw is None:
-        return {"available": False, "detail": "Docker daemon not reachable" + (f" at {docker_host}" if docker_host else "") + "."}
+        return {"available": False, "detail": _format_docker_error(err, docker_host)}
     import json
 
     try:
@@ -273,27 +296,64 @@ def docker_info(docker_host: str = "") -> Dict[str, Any]:
     except ValueError:
         info = {}
     runtimes = info.get("Runtimes") or {}
+    runtime_keys = {str(k).lower() for k in runtimes} if isinstance(runtimes, dict) else set()
+    cdi_specs = info.get("CdiSpecs") or []
+    gpu_runtime = (
+        "nvidia" in runtime_keys
+        or "nvidia" in str(info.get("DefaultRuntime", "")).lower()
+        or any("nvidia" in str(s).lower() for s in (cdi_specs if isinstance(cdi_specs, list) else []))
+    )
     return {
         "available": True,
         "server_version": info.get("ServerVersion"),
         "cpus": info.get("NCPU"),
         "ram_gb": round((info.get("MemTotal") or 0) / 1024 ** 3, 1),
-        "gpu_runtime": "nvidia" in runtimes or "nvidia" in str(info.get("DefaultRuntime", "")),
+        "gpu_runtime": gpu_runtime,
         "os": info.get("OperatingSystem"),
         "detail": "OK",
     }
 
 
-def detect_local_hardware() -> Dict[str, Any]:
-    ram_gb = None
+def _detect_ram_gb() -> Optional[float]:
     try:
         with open("/proc/meminfo", encoding="utf-8") as fh:
             for line in fh:
                 if line.startswith("MemTotal:"):
-                    ram_gb = round(int(line.split()[1]) / 1024 / 1024, 1)
-                    break
+                    return round(int(line.split()[1]) / 1024 / 1024, 1)
     except OSError:
         pass
+    if platform.system() == "Darwin":
+        raw = _run(["sysctl", "-n", "hw.memsize"])
+        if raw and raw.strip().isdigit():
+            return round(int(raw.strip()) / 1024 ** 3, 1)
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MemStatus(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemStatus()
+            stat.dwLength = ctypes.sizeof(_MemStatus)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return round(stat.ullTotalPhys / 1024 ** 3, 1)
+        except Exception:
+            pass
+    return None
+
+
+def detect_local_hardware() -> Dict[str, Any]:
+    ram_gb = _detect_ram_gb()
     gpus = detect_gpus()
     return {
         "cpus": os.cpu_count(),

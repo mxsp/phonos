@@ -1313,12 +1313,14 @@ tr:hover td {
 /* --- Enhanced Toast Notifications --- */
 .toast-container {
     position: fixed;
-    top: 24px;
-    right: 24px;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
     z-index: 10000;
     display: flex;
-    flex-direction: column;
-    gap: 12px;
+    flex-direction: column-reverse;
+    align-items: center;
+    gap: 10px;
     pointer-events: none;
 }
 
@@ -1326,16 +1328,16 @@ tr:hover td {
     display: flex;
     align-items: flex-start;
     gap: 12px;
-    padding: 16px 20px;
+    padding: 14px 18px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-lg);
     box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
     pointer-events: auto;
-    min-width: 320px;
+    min-width: 280px;
     max-width: 420px;
-    transform: translateX(120%);
-    animation: toast-slide-in 0.3s ease forwards;
+    transform: translateY(16px);
+    animation: toast-slide-in 0.25s ease forwards;
 }
 
 .toast.toast--exiting {
@@ -1343,13 +1345,13 @@ tr:hover td {
 }
 
 @keyframes toast-slide-in {
-    from { transform: translateX(120%); opacity: 0; }
-    to { transform: translateX(0); opacity: 1; }
+    from { transform: translateY(16px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
 }
 
 @keyframes toast-slide-out {
-    from { transform: translateX(0); opacity: 1; }
-    to { transform: translateX(120%); opacity: 0; }
+    from { transform: translateY(0); opacity: 1; }
+    to { transform: translateY(16px); opacity: 0; }
 }
 
 .toast__icon {

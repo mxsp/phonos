@@ -138,7 +138,8 @@ def record_job_notification(db, job_row, status, message=None):
             (user_id,),
         ).fetchone()
         if (
-            user_email_prefs
+            os.environ.get("PHONOS_ENABLE_JOB_EMAIL_BOT") == "1"
+            and user_email_prefs
             and user_email_prefs["email"]
             and user_email_prefs["email_notifications_enabled"]
         ):

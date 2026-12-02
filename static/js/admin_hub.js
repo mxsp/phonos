@@ -589,14 +589,77 @@
 
         async checkUpdates(force) {
             try {
-                const u = await api('/api/updates/status?force=' + (force ? 'true' : 'false'));
+                const u = await api('/api/updates/status?releases=true&force=' + (force ? 'true' : 'false'));
                 $('upd-repo').textContent = u.repo;
                 $('upd-cur').textContent = 'v' + u.current_version;
                 $('upd-kind').textContent = u.install_kind ? '(' + u.install_kind + ')' : '';
+
+                const capEl = $('upd-auto-cap');
+                if (capEl) {
+                    capEl.hidden = false;
+                    capEl.className = 'hub-badge ' + (u.can_auto_apply ? 'ok' : 'warn');
+                    capEl.textContent = u.can_auto_apply ? 'Auto-apply ready' : 'Manual install';
+                    capEl.title = u.install_reason || '';
+                }
+
+                const gitLine = $('upd-git-line');
+                if (gitLine && u.git_info && (u.git_info.branch || u.git_info.commit)) {
+                    gitLine.hidden = false;
+                    const dirty = u.git_info.dirty ? ' (uncommitted edits)' : '';
+                    $('upd-git-info').textContent = `${u.git_info.branch || 'detached'} @ ${u.git_info.commit || '?'}${u.git_info.tag ? ' [' + u.git_info.tag + ']' : ''}${dirty}`;
+                } else if (gitLine) {
+                    gitLine.hidden = true;
+                }
+
                 $('btn-apply-upd').hidden = !u.update_available;
+                $('btn-apply-upd').disabled = Boolean(u.progress && u.progress.active);
                 $('upd-status-text').textContent = u.update_available
                     ? T('hub.updates.available', 'Update available: {v}', { v: u.latest_tag || u.latest_version })
                     : (u.error || T('hub.updates.upToDate', 'Up to date'));
+
+                const hintWrap = $('upd-hint-wrap');
+                if (hintWrap) {
+                    const showHint = (!u.can_auto_apply && (u.install_reason || u.command_hint));
+                    hintWrap.hidden = !showHint;
+                    if (showHint) {
+                        $('upd-hint-reason').textContent = u.install_reason || '';
+                        const cmdRow = $('upd-hint-cmd-row');
+                        if (u.command_hint) {
+                            cmdRow.hidden = false;
+                            $('upd-hint-cmd').textContent = u.command_hint;
+                            $('btn-copy-upd-hint').onclick = () => copy(u.command_hint);
+                        } else {
+                            cmdRow.hidden = true;
+                        }
+                    }
+                }
+
+                const assetMeta = $('upd-asset-meta');
+                if (assetMeta) {
+                    if (u.matched_asset) {
+                        const mb = (Number(u.matched_asset.size || 0) / (1024 * 1024)).toFixed(1);
+                        assetMeta.textContent = `· Asset ${u.matched_asset.name} (${mb} MB)`;
+                    } else {
+                        assetMeta.textContent = '';
+                    }
+                }
+
+                const notesBox = $('upd-notes-box');
+                if (notesBox) {
+                    if (u.release_notes || u.release_name) {
+                        notesBox.hidden = false;
+                        const pub = u.published_at ? ` (${u.published_at.slice(0, 10)})` : '';
+                        $('upd-release-title').textContent = (u.release_name || u.latest_tag || 'Latest Release') + pub;
+                        $('upd-release-link').href = u.release_url || ('https://github.com/' + u.repo + '/releases');
+                        $('upd-release-notes').textContent = u.release_notes || 'No release notes provided.';
+                    } else {
+                        notesBox.hidden = true;
+                    }
+                }
+
+                this.renderUpdateProgress(u.progress);
+                if (Array.isArray(u.releases)) this.renderReleases(u.releases);
+
                 if (u.auto) {
                     $('upd-mode').value = u.auto.mode;
                     $('upd-hour').value = String(u.auto.hour);
@@ -608,6 +671,54 @@
             } catch (e) { $('upd-status-text').textContent = e.message; }
         },
 
+        renderUpdateProgress(p) {
+            const wrap = $('upd-progress-wrap');
+            if (!wrap) return;
+            if (!p || (!p.active && p.phase === 'idle')) {
+                wrap.hidden = true;
+                return;
+            }
+            wrap.hidden = false;
+            $('upd-progress-phase').textContent = String(p.phase || 'working') + (p.verified ? ' · SHA-256 verified' : '');
+            $('upd-progress-pct').textContent = Number(p.percent || 0) + '%';
+            $('upd-progress-bar').style.width = Math.max(0, Math.min(100, Number(p.percent || 0))) + '%';
+            $('upd-progress-msg').textContent = p.error || p.message || '';
+        },
+
+        async loadReleases(force) {
+            try {
+                const res = await api('/api/updates/releases?force=' + (force ? 'true' : 'false'));
+                this.renderReleases(res.releases || []);
+            } catch (e) {
+                const el = $('upd-releases-list');
+                if (el) el.textContent = e.message || 'Could not load releases.';
+            }
+        },
+
+        renderReleases(list) {
+            const el = $('upd-releases-list');
+            if (!el) return;
+            if (!list || !list.length) {
+                el.innerHTML = '<span class="hub-muted">No published releases returned from GitHub.</span>';
+                return;
+            }
+            el.innerHTML = '<ul class="hub-list">' + list.map((r) => {
+                const badge = r.is_current
+                    ? '<span class="hub-badge ok">Installed</span>'
+                    : (r.relation === 'newer'
+                        ? '<span class="hub-badge warn">Newer</span>'
+                        : '<span class="hub-badge">Earlier</span>');
+                const btn = r.is_current
+                    ? ''
+                    : `<button type="button" class="btn btn-secondary btn-sm" onclick="Hub.applyTag('${esc(r.tag_name)}', ${r.relation === 'older' ? 'true' : 'false'})">${r.relation === 'older' ? 'Rollback' : 'Install'}</button>`;
+                const dt = r.published_at ? r.published_at.slice(0, 10) : '';
+                return `<li>
+                    <span style="flex:1"><code>${esc(r.tag_name)}</code> <small>${esc(r.name !== r.tag_name ? r.name : '')} ${dt ? '· ' + esc(dt) : ''}</small></span>
+                    ${badge} ${btn}
+                </li>`;
+            }).join('') + '</ul>';
+        },
+
         async saveAutoUpdate() {
             try {
                 await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({ update_mode: $('upd-mode').value, update_hour: Number($('upd-hour').value) }) });
@@ -615,12 +726,44 @@
             } catch (e) { toast(e.message, true); }
         },
 
+        async applyTag(tag, allowDowngrade) {
+            const msg = allowDowngrade
+                ? `Roll back Phonos to release ${tag}? The server restarts afterwards.`
+                : `Download, verify SHA-256 and install release ${tag}? The server restarts afterwards.`;
+            if (!confirm(msg)) return;
+            return this._runUpdateApply({ tag, allow_downgrade: Boolean(allowDowngrade), auto_restart: true });
+        },
+
         async applyUpdate() {
             if (!confirm(T('hub.updates.confirm', 'Download, verify and install the latest release? The server restarts afterwards.'))) return;
+            return this._runUpdateApply({ auto_restart: true });
+        },
+
+        async _runUpdateApply(payload) {
+            this.renderUpdateProgress({ active: true, phase: 'starting', percent: 5, message: 'Starting update...' });
+            const pollTimer = setInterval(async () => {
+                try {
+                    const prog = await api('/api/updates/progress');
+                    this.renderUpdateProgress(prog);
+                } catch (_) { /* ignore while restarting */ }
+            }, 900);
             try {
-                const r = await api('/api/updates/apply', { method: 'POST', body: JSON.stringify({ auto_restart: true }) });
+                const r = await api('/api/updates/apply', { method: 'POST', body: JSON.stringify(payload) });
+                clearInterval(pollTimer);
+                this.renderUpdateProgress({
+                    active: false,
+                    phase: r.phase || (r.ok ? 'done' : 'error'),
+                    percent: r.ok ? 100 : 0,
+                    verified: Boolean(r.verified),
+                    message: r.detail || '',
+                });
                 toast((r.detail || T('hub.updates.done', 'Update installed.')) + (!r.ok && r.command_hint ? ' ' + r.command_hint : ''), r.ok === false);
-            } catch (e) { toast(e.message, true); }
+                if (r.restarting) setTimeout(() => location.reload(), 6000);
+            } catch (e) {
+                clearInterval(pollTimer);
+                this.renderUpdateProgress({ active: false, phase: 'error', percent: 0, error: e.message });
+                toast(e.message, true);
+            }
         },
 
         async restartServer() {
@@ -680,8 +823,9 @@
         Hub.closeModelLog();
     });
 
-    // Legacy deep links (/admin/accounts#api-keys)
+    // Legacy deep links (/admin/accounts#api-keys) & default /admin/accounts -> users tab
     const legacy = { 'api-keys': 'keys', accounts: 'users' };
     const start = location.hash.slice(1);
-    Hub.showTab(legacy[start] || start || 'overview');
+    const defaultTab = location.pathname.replace(/\/+$/, '').endsWith('/admin/accounts') ? 'users' : 'overview';
+    Hub.showTab(legacy[start] || start || defaultTab);
 })();

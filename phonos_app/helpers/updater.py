@@ -62,6 +62,10 @@ class UpdateStatus:
     checksum_url: str = ""
     error: str = ""
     assets: list[ReleaseAsset] = field(default_factory=list)
+    can_auto_apply: bool = False
+    install_reason: str = ""
+    command_hint: str = ""
+    git_info: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -77,12 +81,66 @@ class UpdateResult:
     restarting: bool = False
     detail: str = ""
     command_hint: str = ""
+    verified: bool = False
+    sha256: str = ""
+    manual_install: bool = False
+    phase: str = "done"
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
 _cache: tuple[str, UpdateStatus] | None = None
+_releases_cache: tuple[str, float, list[dict]] | None = None
+_progress_lock = threading.Lock()
+_progress_state: dict = {
+    "active": False,
+    "phase": "idle",
+    "percent": 0,
+    "message": "",
+    "target_tag": "",
+    "verified": False,
+    "sha256": "",
+    "error": "",
+    "updated_at": 0.0,
+}
+
+
+def _set_progress(
+    *,
+    active: bool | None = None,
+    phase: str | None = None,
+    percent: int | None = None,
+    message: str | None = None,
+    target_tag: str | None = None,
+    verified: bool | None = None,
+    sha256: str | None = None,
+    error: str | None = None,
+) -> dict:
+    with _progress_lock:
+        if active is not None:
+            _progress_state["active"] = bool(active)
+        if phase is not None:
+            _progress_state["phase"] = phase
+        if percent is not None:
+            _progress_state["percent"] = max(0, min(100, int(percent)))
+        if message is not None:
+            _progress_state["message"] = message
+        if target_tag is not None:
+            _progress_state["target_tag"] = target_tag
+        if verified is not None:
+            _progress_state["verified"] = bool(verified)
+        if sha256 is not None:
+            _progress_state["sha256"] = sha256
+        if error is not None:
+            _progress_state["error"] = error
+        _progress_state["updated_at"] = time.time()
+        return dict(_progress_state)
+
+
+def get_update_progress() -> dict:
+    with _progress_lock:
+        return dict(_progress_state)
 
 
 def configured_repo() -> str:
@@ -90,23 +148,121 @@ def configured_repo() -> str:
     return raw.strip("/") or DEFAULT_UPDATE_REPO
 
 
-def parse_semver(raw: str | None) -> tuple[int, int, int, int] | None:
+def parse_semver(raw: str | None) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]] | None:
+    """Parse SemVer string into a comparable tuple respecting numeric vs string prerelease tags."""
     if not raw:
         return None
-    m = _SEMVER_RE.match(raw.strip())
+    cleaned = raw.strip().split("+", 1)[0]
+    m = _SEMVER_RE.match(cleaned)
     if not m:
         return None
     major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    stable = 0 if m.group(4) else 1
-    return (major, minor, patch, stable)
+    pre_raw = m.group(4)
+    stable = 0 if pre_raw else 1
+    pre_parts: tuple[tuple[int, int | str], ...] = ()
+    if pre_raw:
+        tokens = []
+        for part in re.split(r"[.\-]", pre_raw):
+            if not part:
+                continue
+            if part.isdigit():
+                tokens.append((0, int(part)))
+            else:
+                tokens.append((1, part.lower()))
+        pre_parts = tuple(tokens)
+    return (major, minor, patch, stable, pre_parts)
+
+
+def compare_semver(a: str | None, b: str | None) -> int:
+    """Return 1 if a > b, -1 if a < b, 0 if equal/unparseable."""
+    pa = parse_semver(a)
+    pb = parse_semver(b)
+    if pa is None or pb is None:
+        return 0
+    if pa > pb:
+        return 1
+    if pa < pb:
+        return -1
+    return 0
 
 
 def is_newer_version(current: str, candidate: str | None) -> bool:
-    cur = parse_semver(current)
-    cand = parse_semver(candidate)
-    if cur is None or cand is None:
-        return False
-    return cand > cur
+    return compare_semver(candidate, current) > 0
+
+
+def git_status_info(root: Path | None = None) -> dict:
+    """Return lightweight metadata about the git checkout without failing."""
+    repo_dir = root or _repo_root()
+    if repo_dir is None:
+        return {}
+    info: dict[str, object] = {"root": str(repo_dir)}
+    try:
+        info["branch"] = _git(repo_dir, "branch", "--show-current", timeout=10) or "detached"
+        info["commit"] = _git(repo_dir, "rev-parse", "--short", "HEAD", timeout=10)
+        info["tag"] = _git(repo_dir, "describe", "--tags", "--exact-match", timeout=10)
+    except Exception:
+        info.setdefault("tag", "")
+    try:
+        info["dirty"] = bool(_git(repo_dir, "status", "--porcelain", "--untracked-files=no", timeout=10))
+    except Exception:
+        info["dirty"] = False
+    return info
+
+
+def _assess_install_capability(
+    kind: InstallKind,
+    matched_asset: ReleaseAsset | None,
+    checksum_url: str,
+) -> tuple[bool, str, str, dict]:
+    """Determine if this installation can auto-apply updates (mxgpt-style)."""
+    if kind == "docker":
+        return (
+            False,
+            "Container installations are updated from the Docker host.",
+            "docker compose pull && docker compose up -d --build",
+            {},
+        )
+    if kind == "git":
+        root = _repo_root()
+        ginfo = git_status_info(root)
+        if root is None or not os.access(root, os.W_OK):
+            return (
+                False,
+                "Git checkout directory is not writable by this process.",
+                f"git -C {root or '.'} fetch --tags && git pull --ff-only && pip install -e .",
+                ginfo,
+            )
+        if ginfo.get("dirty"):
+            return (
+                False,
+                "Local uncommitted changes detected; clean working tree before auto-updating.",
+                f"git -C {root} status",
+                ginfo,
+            )
+        return (True, "Git checkout is clean and writable.", "", ginfo)
+    if kind == "binary":
+        exe_parent = Path(sys.executable).resolve().parent
+        if not os.access(exe_parent, os.W_OK):
+            return (
+                False,
+                f"Install folder ({exe_parent}) requires administrator/root permissions.",
+                matched_asset.download_url if matched_asset else "",
+                {},
+            )
+        if not matched_asset or not checksum_url:
+            return (
+                False,
+                "Release archive or SHA256SUMS.txt asset missing for this platform.",
+                "",
+                {},
+            )
+        return (True, "Standalone binary and SHA-256 verification are ready.", "", {})
+    return (
+        False,
+        "Installed as a Python package; upgrade via pip.",
+        "pip install --upgrade .",
+        {},
+    )
 
 
 def _repo_root() -> Path | None:
@@ -162,8 +318,51 @@ def _match_platform_asset(assets: list[ReleaseAsset]) -> ReleaseAsset | None:
 
 
 def clear_cache() -> None:
-    global _cache
+    global _cache, _releases_cache
     _cache = None
+    _releases_cache = None
+
+
+def list_releases(*, limit: int = 8, force: bool = False, repo: str | None = None) -> list[dict]:
+    """Fetch recent published GitHub Releases for version history and rollback selection."""
+    global _releases_cache
+    target_repo = (repo or configured_repo()).strip("/")
+    now = time.time()
+    if not force and _releases_cache is not None:
+        cached_repo, cached_at, items = _releases_cache
+        if cached_repo == target_repo and (now - cached_at) < CACHE_TTL_SECONDS:
+            return items[:limit]
+
+    api_url = f"https://api.github.com/repos/{target_repo}/releases?per_page={max(1, min(int(limit), 20))}"
+    try:
+        payload = _http_get_json(api_url)
+    except Exception:
+        return []
+    if not isinstance(payload, list):
+        return []
+
+    items: list[dict] = []
+    for raw in payload:
+        if not isinstance(raw, dict) or raw.get("draft"):
+            continue
+        tag = str(raw.get("tag_name") or "").strip()
+        if not tag:
+            continue
+        ver = tag.lstrip("v")
+        cmp_val = compare_semver(ver, APP_VERSION)
+        items.append({
+            "tag_name": tag,
+            "version": ver,
+            "name": str(raw.get("name") or tag),
+            "published_at": str(raw.get("published_at") or ""),
+            "prerelease": bool(raw.get("prerelease")),
+            "html_url": str(raw.get("html_url") or ""),
+            "notes": str(raw.get("body") or "")[:4000],
+            "is_current": compare_semver(ver, APP_VERSION) == 0 and parse_semver(ver) is not None,
+            "relation": "newer" if cmp_val > 0 else ("older" if cmp_val < 0 else "current"),
+        })
+    _releases_cache = (target_repo, now, items)
+    return items[:limit]
 
 
 def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateStatus:
@@ -178,6 +377,7 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
     kind = detect_install_kind()
     api_url = f"https://api.github.com/repos/{target_repo}/releases/latest"
     releases_page = f"https://github.com/{target_repo}/releases"
+    can_auto, install_reason, cmd_hint, git_info = _assess_install_capability(kind, None, "")
 
     try:
         payload = _http_get_json(api_url)
@@ -193,6 +393,10 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
             checked_at=now,
             release_url=releases_page,
             error=err_msg,
+            can_auto_apply=can_auto,
+            install_reason=install_reason,
+            command_hint=cmd_hint,
+            git_info=git_info,
         )
         if exc.code == 404:
             _cache = (target_repo, status_obj)
@@ -208,6 +412,10 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
             checked_at=now,
             release_url=releases_page,
             error=f"Update check failed: {exc}",
+            can_auto_apply=can_auto,
+            install_reason=install_reason,
+            command_hint=cmd_hint,
+            git_info=git_info,
         )
 
     if not isinstance(payload, dict):
@@ -221,6 +429,10 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
             checked_at=now,
             release_url=releases_page,
             error="Unexpected response from GitHub API.",
+            can_auto_apply=can_auto,
+            install_reason=install_reason,
+            command_hint=cmd_hint,
+            git_info=git_info,
         )
 
     tag_name = str(payload.get("tag_name") or "").strip()
@@ -238,6 +450,9 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
             if aname.upper() == "SHA256SUMS.TXT":
                 checksum_url = aurl
 
+    matched = _match_platform_asset(assets)
+    can_auto, install_reason, cmd_hint, git_info = _assess_install_capability(kind, matched, checksum_url)
+
     status_obj = UpdateStatus(
         repo=target_repo,
         current_version=APP_VERSION,
@@ -250,9 +465,13 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
         release_notes=str(payload.get("body") or "")[:8000],
         release_url=str(payload.get("html_url") or releases_page),
         published_at=str(payload.get("published_at") or ""),
-        matched_asset=_match_platform_asset(assets),
+        matched_asset=matched,
         checksum_url=checksum_url,
         assets=assets,
+        can_auto_apply=can_auto,
+        install_reason=install_reason,
+        command_hint=cmd_hint,
+        git_info=git_info,
     )
     _cache = (target_repo, status_obj)
     return status_obj
@@ -300,8 +519,8 @@ def _download(url: str, dest: Path, timeout: float = 120.0) -> None:
         shutil.copyfileobj(resp, out, 1024 * 1024)
 
 
-def _verify_sha256(file_path: Path, asset_name: str, checksum_url: str) -> None:
-    """Fail closed: an asset without a published, matching digest is never installed."""
+def verify_against_checksums(file_path: Path, asset_name: str, checksum_url: str) -> dict:
+    """Verify ``file_path`` against SHA256SUMS.txt and return {verified, reason, sha256} (mxgpt-style)."""
     if not checksum_url or not checksum_url.startswith("https://github.com/"):
         raise RuntimeError("Release has no SHA256SUMS.txt; refusing to install an unverified download.")
     req = urllib.request.Request(checksum_url, headers=_github_headers())
@@ -318,6 +537,13 @@ def _verify_sha256(file_path: Path, asset_name: str, checksum_url: str) -> None:
     digest = _sha256_file(file_path)
     if digest != expected:
         raise RuntimeError(f"SHA-256 mismatch for {asset_name}: expected {expected}, got {digest}")
+    return {"verified": True, "reason": "Matched SHA256SUMS.txt", "sha256": digest}
+
+
+def _verify_sha256(file_path: Path, asset_name: str, checksum_url: str) -> str:
+    """Fail closed: an asset without a published, matching digest is never installed."""
+    res = verify_against_checksums(file_path, asset_name, checksum_url)
+    return str(res.get("sha256") or "")
 
 
 def _git(root: Path, *args: str, timeout: int = 90) -> str:
@@ -336,25 +562,41 @@ def _install_dependencies(root: Path) -> None:
         raise RuntimeError(f"Dependency install failed: {(out.stderr or out.stdout).strip()[-400:]}")
 
 
-def update_git_checkout(root: Path, tag: str) -> None:
+def update_git_checkout(root: Path, tag: str, *, allow_downgrade: bool = False) -> None:
     """Move a clean checkout to a release tag and install its dependencies, or leave it untouched."""
     if not _SEMVER_RE.match(tag or ""):
         raise RuntimeError(f"'{tag}' is not a release tag.")
     if _git(root, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError("The checkout has local changes; commit or discard them before updating.")
     previous = _git(root, "rev-parse", "HEAD")
-    on_branch = bool(_git(root, "branch", "--show-current"))
+    branch_name = _git(root, "branch", "--show-current")
+    on_branch = bool(branch_name)
     _git(root, "fetch", "--quiet", "--tags", "origin", timeout=300)
     ref = f"refs/tags/{tag}"
     _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    checked_out_detached = False
     if on_branch:
-        _git(root, "merge", "--quiet", "--ff-only", ref)
+        if allow_downgrade:
+            is_ff = subprocess.run(
+                ["git", "-C", str(root), "merge-base", "--is-ancestor", "HEAD", f"{ref}^{{commit}}"],
+                capture_output=True, text=True, timeout=30,
+            ).returncode == 0
+            if is_ff:
+                _git(root, "merge", "--quiet", "--ff-only", ref)
+            else:
+                _git(root, "checkout", "--quiet", "--detach", ref)
+                checked_out_detached = True
+        else:
+            _git(root, "merge", "--quiet", "--ff-only", ref)
     else:
         _git(root, "checkout", "--quiet", ref)
     try:
         _install_dependencies(root)
     except Exception:
-        if on_branch:
+        if checked_out_detached:
+            _git(root, "checkout", "--quiet", branch_name)
+            _git(root, "reset", "--quiet", "--keep", previous)
+        elif on_branch:
             _git(root, "reset", "--quiet", "--keep", previous)
         else:
             _git(root, "checkout", "--quiet", previous)
@@ -402,80 +644,149 @@ def install_binary(exe_path: Path, archive_path: Path, extract_dir: Path) -> Pat
     return backup
 
 
-def apply_update(*, target_tag: str | None = None, auto_restart: bool = True) -> UpdateResult:
+def apply_update(
+    *,
+    target_tag: str | None = None,
+    auto_restart: bool = True,
+    allow_downgrade: bool = False,
+) -> UpdateResult:
     kind = detect_install_kind()
-    status_obj = check_for_update(force=True)
-    to_ver = (target_tag or status_obj.latest_tag or APP_VERSION).lstrip("v")
-    tag = target_tag or status_obj.latest_tag or ""
+    _set_progress(active=True, phase="checking", percent=5, message="Checking release metadata...",
+                  target_tag=target_tag or "", verified=False, sha256="", error="")
+    try:
+        status_obj = check_for_update(force=True)
+        to_ver = (target_tag or status_obj.latest_tag or APP_VERSION).lstrip("v")
+        tag = target_tag or status_obj.latest_tag or ""
 
-    if kind in ("git", "binary") and not is_newer_version(APP_VERSION, tag):
+        if kind in ("git", "binary") and not tag:
+            detail = status_obj.error or "No release tag available."
+            _set_progress(active=False, phase="error", percent=0, message=detail, error=detail)
+            return UpdateResult(
+                ok=False,
+                install_kind=kind,
+                from_version=APP_VERSION,
+                to_version=to_ver,
+                detail=detail,
+                phase="error",
+            )
+
+        if kind in ("git", "binary") and not allow_downgrade and not is_newer_version(APP_VERSION, tag):
+            detail = status_obj.error or f"No newer release than {APP_VERSION} is available."
+            _set_progress(active=False, phase="done", percent=100, message=detail)
+            return UpdateResult(
+                ok=False,
+                install_kind=kind,
+                from_version=APP_VERSION,
+                to_version=to_ver,
+                detail=detail,
+                phase="up_to_date",
+            )
+
+        if kind == "docker":
+            detail = "Container installations are updated on the Docker host."
+            _set_progress(active=False, phase="done", percent=0, message=detail)
+            return UpdateResult(
+                ok=False,
+                install_kind="docker",
+                from_version=APP_VERSION,
+                to_version=to_ver,
+                restart_required=True,
+                restarting=False,
+                manual_install=True,
+                phase="manual",
+                detail=detail,
+                command_hint="docker compose pull && docker compose up -d --build",
+            )
+
+        if kind == "git":
+            root = _repo_root()
+            if root is None:
+                raise RuntimeError("Git repository root not found.")
+            _set_progress(phase="applying", percent=45, target_tag=tag,
+                          message=f"Checking out {tag} and installing dependencies...")
+            if allow_downgrade:
+                update_git_checkout(root, tag, allow_downgrade=True)
+            else:
+                update_git_checkout(root, tag)
+            clear_cache()
+            _set_progress(phase="restarting" if auto_restart else "done", percent=95 if auto_restart else 100,
+                          message=f"Updated to {tag}.")
+            restarting = schedule_restart() if auto_restart else False
+            _set_progress(active=False, phase="done", percent=100,
+                          message=f"Updated to release {tag}.")
+            return UpdateResult(
+                ok=True,
+                install_kind="git",
+                from_version=APP_VERSION,
+                to_version=to_ver,
+                restart_required=True,
+                restarting=restarting,
+                verified=True,
+                phase="restarting" if restarting else "done",
+                detail=f"Updated to release {tag} and installed its dependencies.",
+            )
+
+        if kind == "binary" and status_obj.matched_asset:
+            if tag != status_obj.latest_tag and not allow_downgrade:
+                raise RuntimeError("Standalone binaries can only be updated to the latest release.")
+            asset = status_obj.matched_asset
+            if not asset.download_url.startswith("https://github.com/"):
+                raise RuntimeError("Refusing non-GitHub release asset URL.")
+            exe_path = Path(sys.executable).resolve()
+            if not os.access(exe_path.parent, os.W_OK):
+                detail = f"Permission denied writing to {exe_path.parent}. Run updater as root/admin."
+                _set_progress(active=False, phase="error", percent=0, message=detail, error=detail)
+                return UpdateResult(
+                    ok=False,
+                    install_kind="binary",
+                    from_version=APP_VERSION,
+                    to_version=to_ver,
+                    manual_install=True,
+                    phase="manual",
+                    detail=detail,
+                    command_hint=asset.download_url,
+                )
+            with tempfile.TemporaryDirectory(prefix="phonos-upd-") as tmp:
+                archive_path = Path(tmp) / asset.name
+                _set_progress(phase="downloading", percent=25, target_tag=tag,
+                              message=f"Downloading {asset.name}...")
+                _download(asset.download_url, archive_path)
+                _set_progress(phase="verifying", percent=65, message=f"Verifying SHA-256 checksum...")
+                digest = _verify_sha256(archive_path, asset.name, status_obj.checksum_url)
+                _set_progress(phase="applying", percent=85, verified=True, sha256=digest,
+                              message=f"Installing {exe_path.name}...")
+                install_binary(exe_path, archive_path, Path(tmp) / "extracted")
+            clear_cache()
+            restarting = schedule_restart() if auto_restart else False
+            _set_progress(active=False, phase="done", percent=100, verified=True, sha256=digest,
+                          message=f"Installed {tag} (SHA-256 verified).")
+            return UpdateResult(
+                ok=True,
+                install_kind="binary",
+                from_version=APP_VERSION,
+                to_version=to_ver,
+                restart_required=True,
+                restarting=restarting,
+                verified=True,
+                sha256=digest,
+                phase="restarting" if restarting else "done",
+                detail=f"Standalone binary replaced and verified via SHA-256 ({digest[:12]}).",
+            )
+
+        _set_progress(active=False, phase="done", percent=0,
+                      message="Automatic in-place update is not available for this installation type.")
         return UpdateResult(
             ok=False,
             install_kind=kind,
             from_version=APP_VERSION,
             to_version=to_ver,
-            detail=status_obj.error or f"No newer release than {APP_VERSION} is available.",
-        )
-
-    if kind == "docker":
-        return UpdateResult(
-            ok=False,
-            install_kind="docker",
-            from_version=APP_VERSION,
-            to_version=to_ver,
-            restart_required=True,
+            restart_required=False,
             restarting=False,
-            detail="Container installations are updated on the Docker host.",
-            command_hint="docker compose pull && docker compose up -d --build",
+            manual_install=True,
+            phase="manual",
+            detail="Automatic in-place update is not available for this installation type.",
+            command_hint="pip install --upgrade .",
         )
-
-    if kind == "git":
-        root = _repo_root()
-        if root is None:
-            raise RuntimeError("Git repository root not found.")
-        update_git_checkout(root, tag)
-        clear_cache()
-        restarting = schedule_restart() if auto_restart else False
-        return UpdateResult(
-            ok=True,
-            install_kind="git",
-            from_version=APP_VERSION,
-            to_version=to_ver,
-            restart_required=True,
-            restarting=restarting,
-            detail=f"Updated to release {tag} and installed its dependencies.",
-        )
-
-    if kind == "binary" and status_obj.matched_asset:
-        if tag != status_obj.latest_tag:
-            raise RuntimeError("Standalone binaries can only be updated to the latest release.")
-        asset = status_obj.matched_asset
-        if not asset.download_url.startswith("https://github.com/"):
-            raise RuntimeError("Refusing non-GitHub release asset URL.")
-        with tempfile.TemporaryDirectory(prefix="phonos-upd-") as tmp:
-            archive_path = Path(tmp) / asset.name
-            _download(asset.download_url, archive_path)
-            _verify_sha256(archive_path, asset.name, status_obj.checksum_url)
-            install_binary(Path(sys.executable).resolve(), archive_path, Path(tmp) / "extracted")
-        clear_cache()
-        restarting = schedule_restart() if auto_restart else False
-        return UpdateResult(
-            ok=True,
-            install_kind="binary",
-            from_version=APP_VERSION,
-            to_version=to_ver,
-            restart_required=True,
-            restarting=restarting,
-            detail="Standalone binary replaced and verified via SHA-256.",
-        )
-
-    return UpdateResult(
-        ok=False,
-        install_kind=kind,
-        from_version=APP_VERSION,
-        to_version=to_ver,
-        restart_required=False,
-        restarting=False,
-        detail="Automatic in-place update is not available for this installation type.",
-        command_hint="pip install --upgrade .",
-    )
+    except Exception as exc:
+        _set_progress(active=False, phase="error", percent=0, message=str(exc), error=str(exc))
+        raise

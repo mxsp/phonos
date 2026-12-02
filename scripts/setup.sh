@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Phonos One-Time Setup Script (Linux / macOS)
 #
-# Creates Python virtualenv (.venv), installs Phonos + RDKit + BioPython + CLI,
-# initializes isolated Playground (:5040) & Production (:5041) data folders,
-# and optionally creates the first Production Admin account (username + password).
+# Creates Python virtualenv (.venv), installs Redis + Docker (optional skip flags),
+# installs Phonos + RDKit + BioPython + CLI, initializes .env from .env.example if missing,
+# sets up isolated Playground (:5040) & Production (:5041) data folders, and verifies CLI & runtime syntax.
 #
 # Usage:
 #   ./scripts/setup.sh
 #   ./scripts/setup.sh --mode production --admin-user admin --admin-password "MyStrongPassword"
-#   ./scripts/setup.sh --mode playground --non-interactive
+#   ./scripts/setup.sh --mode playground --non-interactive [--with-dev] [--skip-redis] [--skip-docker] [--check-update]
+#
+# Run as your normal user (not via sudo): the script calls sudo itself for Redis/Docker,
+# so .venv/.data/.env stay owned by you. Pass --allow-root to override.
 
 set -euo pipefail
 
@@ -18,6 +21,12 @@ ADMIN_USER=""
 ADMIN_PASSWORD=""
 LAB_NAME="Phonos Lab"
 NON_INTERACTIVE=0
+WITH_DEV=0
+SKIP_ENV=0
+CHECK_UPDATE=0
+SKIP_REDIS=0
+SKIP_DOCKER=0
+ALLOW_ROOT=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -26,17 +35,207 @@ while [[ $# -gt 0 ]]; do
     --admin-password) ADMIN_PASSWORD="${2:-}"; shift 2 ;;
     --lab-name) LAB_NAME="${2:-Phonos Lab}"; shift 2 ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
+    --with-dev) WITH_DEV=1; shift ;;
+    --skip-env) SKIP_ENV=1; shift ;;
+    --skip-redis) SKIP_REDIS=1; shift ;;
+    --skip-docker) SKIP_DOCKER=1; shift ;;
+    --check-update) CHECK_UPDATE=1; shift ;;
+    --allow-root) ALLOW_ROOT=1; shift ;;
     -h|--help)
-      sed -n '2,12p' "$0"
+      sed -n '2,14p' "$0"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
+if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" && "$ALLOW_ROOT" -eq 0 ]]; then
+  echo "Error: don't run setup.sh with sudo; it would leave .venv/.data/.env owned by root." >&2
+  echo "       Run it as '$SUDO_USER' (it asks for sudo only for Redis/Docker), or pass --allow-root." >&2
+  exit 1
+fi
+
 echo "===================================================================="
 echo "  Phonos — One-Time Setup (Playground :5040 + Production Lab :5041)"
 echo "===================================================================="
+
+has_systemd() { [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; }
+
+# Probe sudo once, so users without sudo rights get one clear warning instead of a password
+# prompt / "not in sudoers" failure for every privileged step.
+CAN_SUDO=""
+can_privilege() {
+  if [[ -z "$CAN_SUDO" ]]; then
+    CAN_SUDO=0
+    if [[ $EUID -eq 0 ]]; then
+      CAN_SUDO=1
+    elif command -v sudo >/dev/null 2>&1; then
+      if [[ "$NON_INTERACTIVE" -eq 1 || ! -t 0 ]]; then
+        sudo -n true >/dev/null 2>&1 && CAN_SUDO=1
+      else
+        echo "  [sudo] Administrator rights are needed to install/start system services."
+        sudo -v && CAN_SUDO=1
+      fi
+    fi
+    if [[ "$CAN_SUDO" -eq 0 ]]; then
+      echo "  Warning: no root/sudo rights available; skipping system package/service steps" >&2
+      echo "           (use --skip-redis/--skip-docker to silence, or install them manually)." >&2
+    fi
+  fi
+  [[ "$CAN_SUDO" -eq 1 ]]
+}
+
+run_privileged() {
+  can_privilege || return 1
+  if [[ $EUID -eq 0 ]]; then
+    "$@"
+  elif [[ "$NON_INTERACTIVE" -eq 1 || ! -t 0 ]]; then
+    sudo -n "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+APT_UPDATED=0
+apt_install() {
+  if [[ "$APT_UPDATED" -eq 0 ]]; then
+    run_privileged apt-get update -qq || return 1
+    APT_UPDATED=1
+  fi
+  run_privileged apt-get install -y --no-install-recommends "$@"
+}
+
+redis_bin() { command -v redis-server 2>/dev/null || command -v valkey-server 2>/dev/null; }
+redis_up() {
+  { command -v redis-cli >/dev/null 2>&1 && redis-cli ping 2>/dev/null | grep -q PONG; } \
+    || { command -v valkey-cli >/dev/null 2>&1 && valkey-cli ping 2>/dev/null | grep -q PONG; }
+}
+
+install_redis() {
+  echo "[deps] Checking Redis server..."
+  if redis_bin >/dev/null; then
+    echo "  Redis already installed ($(redis_bin))."
+  else
+    echo "  Installing Redis..."
+    if [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+      brew install redis || echo "  Warning: Homebrew could not install redis." >&2
+    elif [[ "$(uname -s)" != "Darwin" ]] && ! can_privilege; then
+      :  # warned once by can_privilege
+    elif command -v apt-get >/dev/null 2>&1; then
+      apt_install redis-server || echo "  Warning: Failed to auto-install redis-server via apt-get." >&2
+    elif command -v dnf >/dev/null 2>&1; then
+      # Fedora 41+ replaced redis with valkey.
+      run_privileged dnf install -y redis || run_privileged dnf install -y valkey \
+        || echo "  Warning: Failed to auto-install redis/valkey via dnf." >&2
+    elif command -v yum >/dev/null 2>&1; then
+      run_privileged yum install -y redis || echo "  Warning: Failed to auto-install redis via yum." >&2
+    elif command -v pacman >/dev/null 2>&1; then
+      # Arch replaced redis with valkey.
+      run_privileged pacman -S --noconfirm --needed valkey || run_privileged pacman -S --noconfirm --needed redis \
+        || echo "  Warning: Failed to auto-install valkey/redis via pacman." >&2
+    else
+      echo "  Warning: No supported package manager found for Redis; Phonos will use in-memory fallback." >&2
+    fi
+  fi
+
+  # Nothing to start if the install failed; nothing to do (and no sudo prompt) if it already answers.
+  redis_bin >/dev/null || return 0
+  if redis_up; then
+    echo "  Redis is running."
+    return 0
+  fi
+  if [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+    brew services start redis >/dev/null 2>&1 || true
+  elif has_systemd; then
+    local unit
+    for unit in redis-server redis valkey-server valkey; do
+      systemctl cat "$unit.service" >/dev/null 2>&1 || continue
+      systemctl is-active --quiet "$unit" && break
+      run_privileged systemctl enable --now "$unit" >/dev/null 2>&1 || true
+      break
+    done
+  elif command -v service >/dev/null 2>&1; then
+    # WSL2 without systemd, SysV-style containers.
+    run_privileged service redis-server start >/dev/null 2>&1 \
+      || run_privileged service redis start >/dev/null 2>&1 \
+      || run_privileged service valkey-server start >/dev/null 2>&1 \
+      || run_privileged service valkey start >/dev/null 2>&1 \
+      || true
+  fi
+}
+
+DOCKER_GROUP_ADDED=0
+install_docker() {
+  echo "[deps] Checking Docker..."
+  if command -v docker >/dev/null 2>&1; then
+    echo "  Docker already installed ($(docker --version 2>/dev/null || command -v docker))."
+  else
+    echo "  Installing Docker..."
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      # The Docker Desktop cask may prompt for an admin password, which would hang a
+      # non-interactive run; the plain 'docker' formula is only a CLI without a daemon.
+      if [[ "$NON_INTERACTIVE" -eq 1 || ! -t 0 ]]; then
+        echo "  Skipping Docker Desktop install in non-interactive mode (run: brew install --cask docker-desktop)." >&2
+      elif command -v brew >/dev/null 2>&1; then
+        brew install --cask docker-desktop || brew install --cask docker \
+          || echo "  Warning: Homebrew could not install Docker Desktop." >&2
+      else
+        echo "  Warning: Homebrew not found; install Docker Desktop from https://www.docker.com/products/docker-desktop/" >&2
+      fi
+    elif ! can_privilege; then
+      :  # warned once by can_privilege
+    elif command -v apt-get >/dev/null 2>&1; then
+      if apt_install docker.io; then
+        apt_install docker-compose-v2 >/dev/null 2>&1 || apt_install docker-compose-plugin >/dev/null 2>&1 || true
+      else
+        echo "  Warning: Failed to auto-install docker.io via apt-get." >&2
+      fi
+    elif command -v dnf >/dev/null 2>&1; then
+      # Fedora: moby-engine is the daemon ('docker' maps to podman-docker on RHEL/Rocky).
+      if run_privileged dnf install -y moby-engine; then
+        run_privileged dnf install -y docker-compose >/dev/null 2>&1 || true
+      else
+        echo "  Warning: No Docker engine via dnf; install docker-ce from https://docs.docker.com/engine/install/" >&2
+      fi
+    elif command -v yum >/dev/null 2>&1; then
+      run_privileged yum install -y docker || echo "  Warning: Failed to auto-install docker via yum." >&2
+    elif command -v pacman >/dev/null 2>&1; then
+      run_privileged pacman -S --noconfirm --needed docker docker-compose || echo "  Warning: Failed to auto-install docker via pacman." >&2
+    else
+      echo "  Warning: No supported package manager found for Docker; notebooks will use local Python kernel." >&2
+    fi
+  fi
+
+  command -v docker >/dev/null 2>&1 || {
+    [[ "$(uname -s)" == "Darwin" && -d "/Applications/Docker.app" ]] \
+      && echo "  Docker Desktop installed: start it once with 'open -a Docker'."
+    return 0
+  }
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    docker info >/dev/null 2>&1 || echo "  Docker daemon not running: start Docker Desktop with 'open -a Docker'."
+    return 0
+  fi
+
+  # Start the daemon only if it is not already up (no sudo prompt on re-runs).
+  if has_systemd; then
+    if systemctl cat docker.service >/dev/null 2>&1 && ! systemctl is-active --quiet docker; then
+      run_privileged systemctl enable --now docker >/dev/null 2>&1 || true
+    fi
+  elif command -v service >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
+    run_privileged service docker start >/dev/null 2>&1 || true
+  fi
+
+  # Membership in 'docker' is root-equivalent; root itself needs no group.
+  local target_user="${SUDO_USER:-$(id -un)}"
+  if [[ "$target_user" != "root" ]] && getent group docker >/dev/null 2>&1 \
+      && ! id -nG "$target_user" 2>/dev/null | grep -qw docker; then
+    if run_privileged usermod -aG docker "$target_user" >/dev/null 2>&1; then
+      DOCKER_GROUP_ADDED=1
+      echo "  Added '$target_user' to the 'docker' group (grants root-equivalent access to this machine)."
+      echo "  Log out and back in (or run 'newgrp docker') before Docker works without sudo."
+    fi
+  fi
+}
 
 python_ok() {
   command -v python3 >/dev/null 2>&1 || return 1
@@ -47,12 +246,19 @@ if ! python_ok; then
   echo "Python 3.11+ with venv is required. Attempting package manager install..." >&2
   if [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
     brew install python@3.12 || true
-  elif command -v apt-get >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
-    sudo apt-get update -qq && sudo apt-get install -y python3 python3-venv python3-pip libxrender1 libxext6 || true
+  elif command -v apt-get >/dev/null 2>&1; then
+    apt_install python3 python3-venv python3-pip libxrender1 libxext6 || true
   fi
 fi
 
 python_ok || { echo "Error: python3 (3.11+) with venv is required." >&2; exit 1; }
+
+if [[ "$SKIP_REDIS" -eq 0 ]]; then
+  install_redis
+fi
+if [[ "$SKIP_DOCKER" -eq 0 ]]; then
+  install_docker
+fi
 
 cd "$ROOT"
 
@@ -61,14 +267,23 @@ if [[ ! -d ".venv" && -d "venv" ]]; then
   VENV_DIR="venv"
 fi
 
-echo "[1/3] Setting up Python virtual environment ($VENV_DIR)..."
+if [[ "$SKIP_ENV" -eq 0 && ! -f ".env" && -f ".env.example" ]]; then
+  cp .env.example .env
+  echo "[env] Created .env from .env.example (standalone mode also auto-manages .data/)."
+fi
+
+echo "[1/4] Setting up Python virtual environment ($VENV_DIR)..."
 if [[ ! -d "$VENV_DIR" ]]; then
   python3 -m venv "$VENV_DIR"
 fi
 "$VENV_DIR/bin/pip" install --upgrade pip --quiet
-"$VENV_DIR/bin/pip" install -e . --quiet
+if [[ "$WITH_DEV" -eq 1 ]]; then
+  "$VENV_DIR/bin/pip" install -e ".[dev]" --quiet
+else
+  "$VENV_DIR/bin/pip" install -e . --quiet
+fi
 
-echo "[2/3] Initializing isolated Playground sandbox (:5040)..."
+echo "[2/4] Initializing isolated Playground sandbox (:5040)..."
 "$VENV_DIR/bin/phonos" setup --mode playground
 
 if [[ -z "$MODE" ]]; then
@@ -87,14 +302,49 @@ if [[ -z "$MODE" ]]; then
 fi
 
 if [[ "$MODE" == "production" || "$MODE" == "both" ]]; then
-  echo "[3/3] Initializing Production lab environment (:5041)..."
+  echo "[3/4] Initializing Production lab environment (:5041)..."
   if [[ -n "$ADMIN_USER" && -n "$ADMIN_PASSWORD" ]]; then
     "$VENV_DIR/bin/phonos" setup --mode production --lab-name "$LAB_NAME" --admin-user "$ADMIN_USER" --admin-password "$ADMIN_PASSWORD"
   else
     "$VENV_DIR/bin/phonos" setup --mode production --lab-name "$LAB_NAME"
   fi
 else
-  echo "[3/3] Playground-only setup complete."
+  echo "[3/4] Playground-only setup complete."
+fi
+
+echo "[4/4] Verifying Phonos CLI & runtime syntax..."
+"$VENV_DIR/bin/python" -m py_compile phonos_app/cli.py phonos_app/launcher.py phonos_app/helpers/updater.py phonos_worker.py
+INSTALLED_VER="$("$VENV_DIR/bin/phonos" --version)"
+echo "  Verified: $INSTALLED_VER"
+if [[ "$SKIP_REDIS" -eq 1 ]]; then
+  echo "  Redis:    skipped (--skip-redis)"
+elif redis_bin >/dev/null; then
+  if redis_up; then
+    echo "  Redis:    running (PONG)"
+  else
+    echo "  Redis:    installed, not responding (Phonos uses in-memory fallback until it is started)"
+  fi
+else
+  echo "  Redis:    not installed (using in-memory fallback)"
+fi
+if [[ "$SKIP_DOCKER" -eq 1 ]]; then
+  echo "  Docker:   skipped (--skip-docker)"
+elif command -v docker >/dev/null 2>&1; then
+  DOCKER_VER="$(docker --version 2>/dev/null || echo 'installed')"
+  if docker info >/dev/null 2>&1; then
+    echo "  Docker:   $DOCKER_VER (daemon reachable)"
+  elif [[ "$DOCKER_GROUP_ADDED" -eq 1 ]]; then
+    echo "  Docker:   $DOCKER_VER (re-login needed for 'docker' group)"
+  else
+    echo "  Docker:   $DOCKER_VER (daemon not reachable: start it, or check 'docker' group membership)"
+  fi
+else
+  echo "  Docker:   not installed (notebooks use local Python kernel)"
+fi
+
+if [[ "$CHECK_UPDATE" -eq 1 ]]; then
+  echo ""
+  "$VENV_DIR/bin/phonos" update --check || true
 fi
 
 echo ""
@@ -103,4 +353,4 @@ echo "  Playground (Demo, :5040):      $VENV_DIR/bin/phonos playground"
 echo "  Production (Clean, :5041):     $VENV_DIR/bin/phonos production"
 echo "  Both side by side:             $VENV_DIR/bin/phonos both"
 echo "  Manage Lab Accounts:           $VENV_DIR/bin/phonos accounts list"
-echo "  Check for GitHub updates:      $VENV_DIR/bin/phonos update --check"
+echo "  Check / List GitHub releases:  $VENV_DIR/bin/phonos update --check | --list"

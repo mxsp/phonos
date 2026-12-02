@@ -9,5 +9,6 @@ WORKDIR /app
 COPY common/phonos_server.py diffdock/server.py /app/
 VOLUME ["/cache"]
 EXPOSE 8000
+HEALTHCHECK --interval=60s --timeout=5s --start-period=60m CMD micromamba run -n diffdock python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health/ready', timeout=4)" || exit 1
 ENTRYPOINT []
 CMD ["micromamba", "run", "-n", "diffdock", "python", "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "/app"]

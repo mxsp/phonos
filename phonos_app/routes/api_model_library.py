@@ -34,7 +34,7 @@ def api_model_library():
     db = get_db()
     hw = cat.detect_local_hardware()
     overrides = _overrides(db)
-    deployments = dep.list_deployments(db)
+    deployments = dep.reconcile_deployments(db)
     models = []
     for m in cat.public_catalog():
         active = next((overrides[b] for b in m["builtin_ids"] if b in overrides), None)

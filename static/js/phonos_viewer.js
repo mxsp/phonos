@@ -54,6 +54,9 @@
         stick: 'ball-and-stick',
         sphere: 'spacefill',
         surface: 'molecular-surface',
+        gaussian: 'gaussian-surface',
+        'gaussian-surface': 'gaussian-surface',
+        backbone: 'backbone',
         line: 'line',
         cross: 'point'
     };
@@ -157,6 +160,9 @@
             case 'cartoon': return 'cartoon';
             case 'surface':
             case 'molecular-surface': return 'molecular-surface';
+            case 'gaussian':
+            case 'gaussian-surface': return 'gaussian-surface';
+            case 'backbone': return 'backbone';
             case 'stick':
             case 'ballstick':
             case 'ball-and-stick': return 'ball-and-stick';
@@ -175,6 +181,10 @@
         chain: 'chain-id',
         rainbow: 'sequence-id',
         hydrophobicity: 'hydrophobicity',
+        secondary: 'secondary-structure',
+        secondary_structure: 'secondary-structure',
+        bfactor: 'uncertainty',
+        charge: 'chain-id',
         // pLDDT has no usable Mol* color theme on custom blob-URL structures, so it is
         // painted via visual.select() overpaint instead (see OVERPAINT_SCHEMES). The
         // base reps render with a neutral theme; the overpaint covers the polymer.
@@ -186,7 +196,7 @@
     /* Schemes applied via per-residue visual.select() overpaint rather than a Mol*
        color theme. Overlay layers use COLOR_THEME_MAP as a neutral base, then the
        overpaint is re-applied on top after every rebuild/theme change. */
-    var OVERPAINT_SCHEMES = { plddt: 1 };
+    var OVERPAINT_SCHEMES = { plddt: 1, charge: 1, bfactor: 1 };
 
     /* '#rrggbb' → Mol* Color (an 0xRRGGBB integer). Returns null when invalid. */
     function hexToMolColor(hex) {
@@ -572,6 +582,23 @@
         { t: 0.5, rgb: [148, 163, 184] },
         { t: 1.0, rgb: [249, 115,  22] }
     ];
+
+    /* B-factor / flexibility ramp: rigid blue -> cyan -> warm amber -> flexible red. */
+    var BFACTOR_STOPS = [
+        { t: 0.0,  rgb: [ 59, 130, 246] },
+        { t: 0.35, rgb: [ 34, 211, 238] },
+        { t: 0.7,  rgb: [251, 191,  36] },
+        { t: 1.0,  rgb: [239,  68,  68] }
+    ];
+
+    /* Residue electrostatic/chemical class colors. */
+    var RESIDUE_CHARGE_COLORS = {
+        ARG: '#3b82f6', LYS: '#3b82f6', HIS: '#60a5fa', // basic (+)
+        ASP: '#ef4444', GLU: '#ef4444',                 // acidic (-)
+        SER: '#10b981', THR: '#10b981', ASN: '#10b981', GLN: '#10b981', TYR: '#14b8a6', CYS: '#eab308', // polar
+        ALA: '#94a3b8', VAL: '#94a3b8', ILE: '#94a3b8', LEU: '#94a3b8', MET: '#94a3b8',
+        PHE: '#f59e0b', TRP: '#f59e0b', PRO: '#64748b', GLY: '#cbd5e1'
+    };
 
     function toHex(r, g, b) {
         var f = function (v) { return ('0' + Math.max(0, Math.min(255, Math.round(v))).toString(16)).slice(-2); };
@@ -1247,12 +1274,13 @@
         //   _customSelectData: the raw select() payload for a 'custom' (rainbow/hydrophobicity)
         //                     scheme, so it can be replayed after a same-structure restyle.
         this._colorScheme = null;
-        //   _rampScheme:      'spectrum' | 'hydrophobicity' | null — which built-in ramp
-        //                     produced the current 'custom' overpaint, so it can be
-        //                     rebuilt (not replayed) when the structure changes.
+        //   _rampScheme:      'spectrum' | 'hydrophobicity' | 'bfactor' | 'charge' | null
+        //                     which built-in ramp produced the current 'custom' overpaint.
         this._rampScheme = null;
         this._colorUserSet = false;
         this._customSelectData = null;
+        this._sceneEntries = [];
+        this._sceneNextId = 1;
         // When false, a structure with confidence scores is NOT auto-colored by pLDDT on
         // load (the caller drives coloring itself). Defaults on so every embedding —
         // including the file manager, which never re-applies color — gets the default.
@@ -1802,6 +1830,18 @@
         // Fresh base structure replaces the whole scene — any previously
         // raw-builder-appended ligands are gone, so drop their restore records.
         this._appendedRaw = [];
+        this._sceneEntries = [{
+            id: 'entry-' + (this._sceneNextId++),
+            label: options.label || options.fileName || 'Primary Structure',
+            format: format,
+            rawData: data,
+            visible: true,
+            style: this._visualStyle || 'cartoon',
+            opacity: 1,
+            color: null,
+            structureIndex: 0,
+            isPrimary: true
+        }];
         // A custom (rainbow / hydrophobicity) overpaint was built from the previous
         // structure's sequence — discard it so a restyle of THIS structure (before the
         // caller rebuilds the scheme) can't replay stale per-residue colors.
@@ -1949,38 +1989,33 @@
        wrapper above so _reloadCurrentStructure can re-run it INSIDE its own queued
        task (calling the queueing _appendViaMolstarBuilders there would deadlock the
        visual-update queue). Assumes the builder API is available (checked by callers). */
-    PhonosViewer.prototype._appendViaMolstarBuildersWork = function (data, format) {
+    PhonosViewer.prototype._appendViaMolstarBuildersWork = function (data, format, options) {
         var self = this;
+        options = options || {};
         var molPlugin = this.instance && this.instance.plugin;
         if (!molPlugin || !molPlugin.builders ||
             !molPlugin.builders.data || !molPlugin.builders.structure) {
             return Promise.resolve(false);
         }
 
-        // SDF/MOL ligand poses (e.g. DiffDock/Boltz2 rank files) often ship with no
-        // bond block, so Mol* renders them as disconnected dots / nothing. loadData
-        // infers connectivity up front; the append path must do the same or the
-        // appended ligand fails to display. No-op when bonds already exist / V3000.
         if (format === 'sdf' || format === 'mol') {
             data = inferBondsForSDF(data);
         }
 
-        // Mol* format name mapping
         var molFormat = format === 'mol2' ? 'mol2'
                       : (format === 'cif' || format === 'mmcif') ? 'mmcif'
                       : format === 'pdb' ? 'pdb'
-                      : 'sdf'; // SDF / MOL → Mol* 'sdf' (handles both V2000 and V3000)
+                      : 'sdf';
 
+        var label = options.label || 'Structure';
         var builders = molPlugin.builders;
-        // Build a data node, then parse as trajectory, then apply default preset
         var dataPromise = (builders.data.rawData)
-            ? Promise.resolve(builders.data.rawData({ data: data, label: 'Ligand' }))
+            ? Promise.resolve(builders.data.rawData({ data: data, label: label }))
             : (function () {
-                // Older Mol* API: download from a blob URL
                 var blob = new Blob([data], { type: 'text/plain' });
                 var url = URL.createObjectURL(blob);
                 self._blobUrls.push(url);
-                return Promise.resolve(builders.data.download({ url: url, isBinary: false, label: 'Ligand' }));
+                return Promise.resolve(builders.data.download({ url: url, isBinary: false, label: label }));
             }());
 
         return dataPromise
@@ -1990,11 +2025,6 @@
             .then(function (trajectory) {
                 var h = builders.structure.hierarchy;
                 if (!h || !h.applyPreset) return Promise.resolve();
-                // Apply the 'default' preset to register the structure in the
-                // scene, then overlay a ball-and-stick representation on top.
-                // We do NOT clear the default representations (the old
-                // clear-approach could remove the ball-and-stick too); instead
-                // the ball-and-stick is layered above and visually dominates.
                 return h.applyPreset(trajectory, 'default').then(function () {
                     if (!molPlugin.managers || !molPlugin.managers.structure) return;
                     var structs = molPlugin.managers.structure.hierarchy &&
@@ -2004,31 +2034,233 @@
                     var ligStruct = structs[structs.length - 1];
                     var ref = ligStruct && ligStruct.cell;
                     if (!ref) return;
-                    // Only force ball-and-stick on the LIGAND when the appended structure
-                    // also contains polymer (a second protein / complex CIF) — otherwise
-                    // the polymer renders as cartoon (from the 'default' preset) AND
-                    // ball-and-stick (this overlay) at once. For a pure small molecule
-                    // (no polymer, e.g. an SDF ligand) force it on 'all'. Mirrors
-                    // _forceBallAndStickRaw so appended structures match loaded ones.
+                    var customStyle = options.style ? molstarRepType(options.style) : null;
+                    var customColor = options.color ? hexToMolColor(options.color) : null;
+                    var customOpacity = typeof options.opacity === 'number' ? options.opacity : 1;
                     return builders.structure.tryCreateComponentStatic(ref, 'polymer').then(function (poly) {
+                        if (poly && (customStyle || customColor != null || customOpacity < 0.999)) {
+                            return molPlugin.managers.structure.component.clear([ligStruct]).then(function () {
+                                return builders.structure.tryCreateComponentStatic(ref, 'polymer').then(function (pComp) {
+                                    if (!pComp) return;
+                                    var rep = {
+                                        type: customStyle || 'cartoon',
+                                        typeParams: { alpha: customOpacity }
+                                    };
+                                    if (customColor != null) { rep.color = 'uniform'; rep.colorParams = { value: customColor }; }
+                                    else { rep.color = 'chain-id'; }
+                                    return builders.structure.representation.addRepresentation(pComp, rep);
+                                });
+                            });
+                        }
                         var selector = poly ? 'ligand' : 'all';
                         return builders.structure.tryCreateComponentStatic(ref, selector).then(function (comp) {
                             if (!comp) return;
-                            return builders.structure.representation.addRepresentation(comp, {
-                                type: 'ball-and-stick',
-                                typeParams: { alpha: 1, sizeFactor: 0.4 },
-                                color: 'element-symbol',
-                                colorParams: LIGAND_ELEMENT_COLOR_PARAMS
-                            });
+                            var ligRep = {
+                                type: customStyle || 'ball-and-stick',
+                                typeParams: { alpha: customOpacity, sizeFactor: 0.4 },
+                                color: customColor != null ? 'uniform' : 'element-symbol',
+                                colorParams: customColor != null ? { value: customColor } : LIGAND_ELEMENT_COLOR_PARAMS
+                            };
+                            return builders.structure.representation.addRepresentation(comp, ligRep);
                         });
                     }).catch(function (e) {
-                        console.warn('[PhonosViewer] Ligand rep override failed, keeping preset:', e);
-                    });
+                        console.warn('[PhonosViewer] Appended structure rep override failed, keeping preset:', e);
+                    }).then(function () { return ligStruct; });
                 });
             })
             .catch(function (e) {
-                console.warn('[PhonosViewer] Raw Mol* append failed, skipping ligand:', e);
+                console.warn('[PhonosViewer] Raw Mol* append failed, skipping:', e);
+                return null;
             });
+    };
+
+    /* Append any structure (PDB / CIF / SDF / MOL / MOL2) as an independent
+       scene object so it can be toggled, styled, focused, or removed separately. */
+    PhonosViewer.prototype.appendStructure = function (data, format, options) {
+        if (!this._initialized) this.init();
+        options = options || {};
+        format = format || 'pdb';
+        if (!this._rawData) {
+            return this.loadData(data, format, options);
+        }
+        var self = this;
+        var entry = {
+            id: options.id || ('entry-' + (this._sceneNextId++)),
+            label: options.label || options.fileName || ('Overlay ' + this._sceneEntries.length),
+            format: format,
+            rawData: data,
+            visible: true,
+            style: options.style || (_isSmallMoleculeFormat(format) ? 'ball-and-stick' : 'cartoon'),
+            opacity: typeof options.opacity === 'number' ? options.opacity : 1,
+            color: options.color || null,
+            structureRef: null,
+            isPrimary: false
+        };
+        if (!this._appendedRaw) this._appendedRaw = [];
+        this._appendedRaw.push({ data: data, format: format, options: options });
+        this._sceneEntries.push(entry);
+
+        return this._queueVisualUpdate(function () {
+            return self._appendViaMolstarBuildersWork(data, format, options).then(function (structObj) {
+                if (structObj && structObj.cell && structObj.cell.transform) {
+                    entry.structureRef = structObj.cell.transform.ref;
+                }
+                return entry;
+            });
+        }, false);
+    };
+
+    PhonosViewer.prototype.getSceneEntries = function () {
+        return (this._sceneEntries || []).slice();
+    };
+
+    PhonosViewer.prototype._resolveMolstarStructure = function (idOrIndex) {
+        var plugin = this.instance && this.instance.plugin;
+        var structs = plugin && plugin.managers && plugin.managers.structure &&
+            plugin.managers.structure.hierarchy && plugin.managers.structure.hierarchy.current &&
+            plugin.managers.structure.hierarchy.current.structures;
+        if (!structs || !structs.length) return { plugin: plugin, struct: null, entry: null };
+        var idx = -1;
+        var entry = null;
+        if (typeof idOrIndex === 'number') {
+            idx = idOrIndex;
+            entry = (this._sceneEntries || [])[idx] || null;
+        } else {
+            for (var i = 0; i < (this._sceneEntries || []).length; i++) {
+                if (this._sceneEntries[i].id === idOrIndex) {
+                    entry = this._sceneEntries[i];
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        var struct = null;
+        if (entry && entry.structureRef) {
+            for (var j = 0; j < structs.length; j++) {
+                if (structs[j].cell && structs[j].cell.transform &&
+                    structs[j].cell.transform.ref === entry.structureRef) {
+                    struct = structs[j];
+                    break;
+                }
+            }
+        }
+        if (!struct && idx >= 0 && idx < structs.length) struct = structs[idx];
+        return { plugin: plugin, struct: struct, entry: entry, index: idx };
+    };
+
+    PhonosViewer.prototype.setStructureVisible = function (idOrIndex, visible) {
+        var resolved = this._resolveMolstarStructure(idOrIndex);
+        if (!resolved.plugin || !resolved.struct || !resolved.struct.cell) return false;
+        if (resolved.entry) resolved.entry.visible = !!visible;
+        try {
+            var state = resolved.plugin.state && resolved.plugin.state.data;
+            var ref = resolved.struct.cell.transform.ref;
+            if (state && resolved.plugin.commands && resolved.plugin.commands.state &&
+                resolved.plugin.commands.state.ToggleVisibility) {
+                var currentlyHidden = !!(resolved.struct.cell.state && resolved.struct.cell.state.isHidden);
+                if (currentlyHidden === !!visible) {
+                    resolved.plugin.commands.state.ToggleVisibility.dispatch(resolved.plugin, { state: state, ref: ref });
+                }
+                return true;
+            }
+            if (resolved.struct.components) {
+                resolved.struct.components.forEach(function (c) {
+                    (c.representations || []).forEach(function (r) {
+                        if (r.cell && r.cell.obj && r.cell.obj.data && r.cell.obj.data.repr) {
+                            r.cell.obj.data.repr.setState({ visible: !!visible });
+                        }
+                    });
+                });
+                if (resolved.plugin.canvas3d && resolved.plugin.canvas3d.requestDraw) {
+                    resolved.plugin.canvas3d.requestDraw();
+                }
+                return true;
+            }
+        } catch (e) {
+            console.warn('[PhonosViewer] setStructureVisible failed', e);
+        }
+        return false;
+    };
+
+    PhonosViewer.prototype.focusStructure = function (idOrIndex) {
+        var resolved = this._resolveMolstarStructure(idOrIndex);
+        if (!resolved.plugin || !resolved.struct || !resolved.struct.cell || !resolved.struct.cell.obj) return false;
+        var structure = resolved.struct.cell.obj.data;
+        if (!structure || !structure.units) return false;
+        try {
+            var elems = structure.units.map(function (unit) {
+                var arr = new Int32Array(unit.elements.length);
+                for (var i = 0; i < unit.elements.length; i++) arr[i] = i;
+                return { unit: unit, indices: arr };
+            });
+            var loci = { kind: 'element-loci', structure: structure, elements: elems };
+            return this._zoomToLoci(loci, 4);
+        } catch (e) { return false; }
+    };
+
+    PhonosViewer.prototype.setStructureStyle = function (idOrIndex, opts) {
+        opts = opts || {};
+        var self = this;
+        var resolved = this._resolveMolstarStructure(idOrIndex);
+        if (!resolved.plugin || !resolved.struct || !resolved.struct.cell) return Promise.resolve(false);
+        var plugin = resolved.plugin;
+        var struct = resolved.struct;
+        var entry = resolved.entry;
+        if (entry) {
+            if (opts.style != null) entry.style = opts.style;
+            if (opts.opacity != null) entry.opacity = opts.opacity;
+            if (opts.color !== undefined) entry.color = opts.color;
+        }
+        var style = molstarRepType((opts.style != null ? opts.style : (entry && entry.style)) || 'cartoon');
+        var opacity = typeof opts.opacity === 'number' ? opts.opacity : (entry && typeof entry.opacity === 'number' ? entry.opacity : 1);
+        var color = opts.color !== undefined ? opts.color : (entry ? entry.color : null);
+        var molColor = color ? hexToMolColor(color) : null;
+
+        return this._queueVisualUpdate(function () {
+            var builders = plugin.builders.structure;
+            return plugin.managers.structure.component.clear([struct]).then(function () {
+                return builders.tryCreateComponentStatic(struct.cell, 'polymer').then(function (poly) {
+                    var target = poly ? 'polymer' : 'all';
+                    return builders.tryCreateComponentStatic(struct.cell, target).then(function (comp) {
+                        if (!comp) return false;
+                        var rep = { type: style, typeParams: { alpha: opacity } };
+                        if (molColor != null) { rep.color = 'uniform'; rep.colorParams = { value: molColor }; }
+                        else { rep.color = poly ? 'chain-id' : 'element-symbol'; }
+                        return builders.representation.addRepresentation(comp, rep).then(function () {
+                            if (poly) {
+                                return builders.tryCreateComponentStatic(struct.cell, 'ligand').then(function (lig) {
+                                    if (!lig) return true;
+                                    return builders.representation.addRepresentation(lig, {
+                                        type: 'ball-and-stick',
+                                        typeParams: { alpha: opacity, sizeFactor: 0.4 },
+                                        color: 'element-symbol',
+                                        colorParams: LIGAND_ELEMENT_COLOR_PARAMS
+                                    }).then(function () { return true; });
+                                });
+                            }
+                            return true;
+                        });
+                    });
+                });
+            });
+        }, false);
+    };
+
+    PhonosViewer.prototype.removeStructure = function (idOrIndex) {
+        var resolved = this._resolveMolstarStructure(idOrIndex);
+        if (!resolved.plugin || !resolved.struct) return Promise.resolve(false);
+        if (resolved.entry && resolved.entry.isPrimary) return Promise.resolve(false);
+        if (resolved.index >= 0) {
+            this._sceneEntries.splice(resolved.index, 1);
+        }
+        if (this._appendedRaw && resolved.entry) {
+            this._appendedRaw = this._appendedRaw.filter(function (item) {
+                return item.data !== resolved.entry.rawData;
+            });
+        }
+        return Promise.resolve(resolved.plugin.managers.structure.hierarchy.remove([resolved.struct], false))
+            .then(function () { return true; })
+            .catch(function () { return false; });
     };
 
     /* Combine a ligand (SDF/MOL) or second protein with the already-loaded structure.
@@ -2497,11 +2729,14 @@
     function colorSchemeTag(scheme) {
         if (scheme === 'plddt' || scheme === 'confidence') return 'confidence';
         if (scheme === 'chainid' || scheme === 'chain') return 'chain';
+        if (scheme === 'secondary' || scheme === 'secondary_structure') return 'secondary';
+        if (scheme === 'bfactor') return 'bfactor';
+        if (scheme === 'charge') return 'charge';
         if (scheme === 'default' || scheme === 'element') return 'default';
         return null;
     }
 
-    /* The three public color methods record that the user has taken control of the
+    /* The public color methods record that the user has taken control of the
        scheme (so a subsequent protein load keeps it instead of reverting to the
        pLDDT default), then delegate to the worker that actually paints. The workers
        set _colorScheme but NOT _colorUserSet, so the auto-default path and the
@@ -2525,6 +2760,18 @@
     PhonosViewer.prototype.applyHydrophobicityColoring = function () {
         this._colorUserSet = true;
         return this._doHydrophobicityColoring(false);
+    };
+    PhonosViewer.prototype.applyBFactorColoring = function () {
+        this._colorUserSet = true;
+        return this._doBFactorColoring(false);
+    };
+    PhonosViewer.prototype.applyChargeColoring = function () {
+        this._colorUserSet = true;
+        return this._doChargeColoring(false);
+    };
+    PhonosViewer.prototype.applySecondaryStructureColoring = function () {
+        this._colorUserSet = true;
+        return this._doSecondaryColoring(false);
     };
 
     /* Shared tail for the two ramp schemes: paint, remember the payload as a
@@ -2579,6 +2826,74 @@
             window.i18n ? window.i18n.t('phonosViewer.hydrophobicityColoring') : 'Hydrophobicity (Kyte-Doolittle)',
             window.i18n ? window.i18n.t('phonosViewer.noAminoAcidData') : 'No amino-acid residues to color'
         );
+    };
+
+    /* Normalized B-factor / flexibility ramp per residue. */
+    PhonosViewer.prototype._doBFactorColoring = function (silent) {
+        if (!this._initialized) return Promise.resolve(false);
+        var scores = (this.confidenceData && this.confidenceData.scores) || [];
+        var min = Infinity, max = -Infinity;
+        for (var i = 0; i < scores.length; i++) {
+            var v = scores[i].score;
+            if (typeof v === 'number' && isFinite(v)) {
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+        }
+        var span = (max > min && isFinite(min) && isFinite(max)) ? (max - min) : 1;
+        var byChain = (this.confidenceData && this.confidenceData.byChain) || {};
+        var data = buildRampSelectData(byChain, function (entry) {
+            if (typeof entry.score !== 'number' || !isFinite(entry.score)) return null;
+            return rampColor(BFACTOR_STOPS, (entry.score - min) / span);
+        });
+        this._rampScheme = 'bfactor';
+        return this._applyRampColoring(data, silent, 'B-factor / Flexibility', 'No B-factor values to color');
+    };
+
+    /* Residue electrostatic & polarity class coloring. */
+    PhonosViewer.prototype._doChargeColoring = function (silent) {
+        if (!this._initialized) return Promise.resolve(false);
+        var byChain = (this.confidenceData && this.confidenceData.byChain) || {};
+        var data = buildRampSelectData(byChain, function (entry) {
+            return RESIDUE_CHARGE_COLORS[entry.resn] || null;
+        });
+        this._rampScheme = 'charge';
+        return this._applyRampColoring(data, silent, 'Charge & Polarity', 'No amino-acid residues to color');
+    };
+
+    /* Secondary structure coloring via Mol* native secondary-structure theme on base reps. */
+    PhonosViewer.prototype._doSecondaryColoring = function (silent) {
+        if (!this._initialized) return Promise.resolve(false);
+        var self = this;
+        this._currentAlphaFoldView = false;
+        this._colorScheme = 'secondary';
+        this._customSelectData = null;
+        this._rampScheme = null;
+        return this._queueVisualUpdate(function () {
+            try { self.instance.visual.clearSelection(); } catch (e) {}
+            var plugin = self.instance && self.instance.plugin;
+            if (plugin && plugin.managers && plugin.managers.structure && plugin.managers.structure.component) {
+                var structs = plugin.managers.structure.hierarchy.current.structures || [];
+                var reps = [];
+                structs.forEach(function (s) {
+                    (s.components || []).forEach(function (c) {
+                        (c.representations || []).forEach(function (r) {
+                            if (r.cell) reps.push(r.cell);
+                        });
+                    });
+                });
+                var promises = reps.map(function (cell) {
+                    return self._updateRepTransform(cell, function (old) {
+                        if (old && old.colorTheme && old.colorTheme.name === 'element-symbol') return old;
+                        return Object.assign({}, old, { colorTheme: { name: 'secondary-structure', params: {} } });
+                    });
+                });
+                return Promise.all(promises);
+            }
+        }, false).then(function () {
+            if (!silent) showToast(self, 'Secondary structure coloring');
+            return true;
+        });
     };
 
     PhonosViewer.prototype._doConfidenceColoring = function (silent) {
@@ -2697,6 +3012,9 @@
         switch (this._colorScheme) {
             case 'confidence': return this._doConfidenceColoring(true);
             case 'chain':      return this._doChainColoring(true);
+            case 'secondary':  return this._doSecondaryColoring(true);
+            case 'bfactor':    return this._doBFactorColoring(true);
+            case 'charge':     return this._doChargeColoring(true);
             case 'default':    return this._doDefaultColoring(true);
             case 'custom':
                 if (this._customSelectData) {
@@ -2723,6 +3041,8 @@
                 // custom overpaint stays the caller's responsibility.
                 if (this._rampScheme === 'spectrum') return this._doSpectrumColoring(true);
                 if (this._rampScheme === 'hydrophobicity') return this._doHydrophobicityColoring(true);
+                if (this._rampScheme === 'bfactor') return this._doBFactorColoring(true);
+                if (this._rampScheme === 'charge') return this._doChargeColoring(true);
                 return Promise.resolve(false);
             }
             return this._reapplyColorScheme();
@@ -3043,9 +3363,13 @@
         self._colorUserSet = true;
         self._customSelectData = null;
         // The per-rep theme above only sets the neutral base. Apply (or clear) the
-        // pLDDT overpaint on top so switching schemes in overlay mode stays correct.
+        // overpaint on top so switching schemes in overlay mode stays correct.
         return Promise.all(promises).then(function () {
-            if (isOverpaint) { return self._doConfidenceColoring(true); }
+            if (isOverpaint) {
+                if (scheme === 'charge') return self._doChargeColoring(true);
+                if (scheme === 'bfactor') return self._doBFactorColoring(true);
+                return self._doConfidenceColoring(true);
+            }
             return self._queueVisualUpdate(function () {
                 try { self.instance.visual.clearSelection(); } catch (e) {}
             }, false);
@@ -3098,48 +3422,78 @@
         }
     };
 
-    /* Generalized loci builder: collect atoms whose (authAsymId, authSeqId, compId)
-       satisfy matchFn. Returns a Mol* StructureElement.Loci or null. */
-    PhonosViewer.prototype._buildLociByPredicate = function (plugin, matchFn) {
+    /* Generalized loci builder: collect atoms whose (authAsymId, authSeqId, compId, atomName)
+       satisfy matchFn. Scans structureIdx (default 0) or all structures if opts.allStructures. */
+    PhonosViewer.prototype._buildLociByPredicate = function (plugin, matchFn, opts) {
         try {
             var structures = plugin.managers.structure.hierarchy.current.structures;
             if (!structures || !structures.length) return null;
-            var structCell = structures[0].cell;
-            if (!structCell || !structCell.obj) return null;
-            var structure = structCell.obj.data;
-            if (!structure || !structure.units) return null;
+            var startIdx = (opts && typeof opts.structureIndex === 'number') ? opts.structureIndex : 0;
+            var endIdx = (opts && opts.allStructures) ? structures.length : Math.min(structures.length, startIdx + 1);
+            for (var si = startIdx; si < endIdx; si++) {
+                var structCell = structures[si] && structures[si].cell;
+                if (!structCell || !structCell.obj) continue;
+                var structure = structCell.obj.data;
+                if (!structure || !structure.units) continue;
 
-            var resultElements = [];
-            for (var ui = 0; ui < structure.units.length; ui++) {
-                var unit = structure.units[ui];
-                if (!unit || !unit.model) continue;
-                var ah = unit.model.atomicHierarchy;
-                if (!ah || !ah.residueAtomSegments || !ah.chainAtomSegments ||
-                    !ah.residues || !ah.chains) continue;
-                var elements = unit.elements;
-                if (!elements) continue;
+                var resultElements = [];
+                for (var ui = 0; ui < structure.units.length; ui++) {
+                    var unit = structure.units[ui];
+                    if (!unit || !unit.model) continue;
+                    var ah = unit.model.atomicHierarchy;
+                    if (!ah || !ah.residueAtomSegments || !ah.chainAtomSegments ||
+                        !ah.residues || !ah.chains) continue;
+                    var elements = unit.elements;
+                    if (!elements) continue;
 
-                var unitIndices = [];
-                for (var ei = 0; ei < elements.length; ei++) {
-                    var atomIdx = elements[ei];
-                    var residueIdx = ah.residueAtomSegments.index[atomIdx];
-                    // chainAtomSegments.index is indexed by ATOM, not residue.
-                    var chainIdx = ah.chainAtomSegments.index[atomIdx];
-                    var authSeqId = ah.residues.auth_seq_id && ah.residues.auth_seq_id.value(residueIdx);
-                    var authAsymId = ah.chains.auth_asym_id && ah.chains.auth_asym_id.value(chainIdx);
-                    var compId = ah.atoms && ah.atoms.auth_comp_id ? ah.atoms.auth_comp_id.value(atomIdx)
-                        : (ah.residues.label_comp_id ? ah.residues.label_comp_id.value(residueIdx) : '');
-                    if (matchFn(authAsymId, authSeqId, compId)) unitIndices.push(ei);
+                    var unitIndices = [];
+                    for (var ei = 0; ei < elements.length; ei++) {
+                        var atomIdx = elements[ei];
+                        var residueIdx = ah.residueAtomSegments.index[atomIdx];
+                        // chainAtomSegments.index is indexed by ATOM, not residue.
+                        var chainIdx = ah.chainAtomSegments.index[atomIdx];
+                        var authSeqId = ah.residues.auth_seq_id && ah.residues.auth_seq_id.value(residueIdx);
+                        var authAsymId = ah.chains.auth_asym_id && ah.chains.auth_asym_id.value(chainIdx);
+                        var compId = ah.atoms && ah.atoms.auth_comp_id ? ah.atoms.auth_comp_id.value(atomIdx)
+                            : (ah.residues.label_comp_id ? ah.residues.label_comp_id.value(residueIdx) : '');
+                        var atomName = ah.atoms && ah.atoms.label_atom_id ? ah.atoms.label_atom_id.value(atomIdx)
+                            : (ah.atoms && ah.atoms.auth_atom_id ? ah.atoms.auth_atom_id.value(atomIdx) : '');
+                        if (matchFn(authAsymId, authSeqId, compId, atomName, atomIdx)) unitIndices.push(ei);
+                    }
+                    if (unitIndices.length > 0) {
+                        resultElements.push({ unit: unit, indices: new Int32Array(unitIndices) });
+                    }
                 }
-                if (unitIndices.length > 0) {
-                    resultElements.push({ unit: unit, indices: new Int32Array(unitIndices) });
+                if (resultElements.length) {
+                    return { kind: 'element-loci', structure: structure, elements: resultElements };
                 }
             }
-            if (!resultElements.length) return null;
-            return { kind: 'element-loci', structure: structure, elements: resultElements };
+            return null;
         } catch (e) {
             return null;
         }
+    };
+
+    PhonosViewer.prototype._buildAtomLoci = function (plugin, chain, resNum, atomName, compId) {
+        var num = (resNum != null && resNum !== '') ? parseInt(resNum, 10) : null;
+        var wantedAtom = atomName ? String(atomName).trim().toUpperCase() : null;
+        var comp = compId ? String(compId).trim().toUpperCase() : null;
+        var loci = this._buildLociByPredicate(plugin, function (chainId, seqId, cId, aName) {
+            if (num != null && seqId !== num) return false;
+            if (chain && chainId !== chain) return false;
+            if (comp && String(cId || '').toUpperCase() !== comp) return false;
+            if (wantedAtom && String(aName || '').trim().toUpperCase() !== wantedAtom) return false;
+            return true;
+        }, { allStructures: true });
+        if (!loci && wantedAtom) {
+            return this._buildLociByPredicate(plugin, function (chainId, seqId, cId) {
+                if (num != null && seqId !== num) return false;
+                if (chain && chainId !== chain) return false;
+                if (comp && String(cId || '').toUpperCase() !== comp) return false;
+                return true;
+            }, { allStructures: true });
+        }
+        return loci;
     };
 
     /* Loci for a set of residue ranges: [{ chain, start, end }]. */
@@ -3379,6 +3733,51 @@
     PhonosViewer.prototype.enableDistanceMeasurement = function () { return this._setMeasurementMode('distance'); };
     PhonosViewer.prototype.enableAngleMeasurement = function () { return this._setMeasurementMode('angle'); };
     PhonosViewer.prototype.disableMeasurementMode = function () { return this._setMeasurementMode(null); };
+
+    /* Render 3D dashed distance bonds between the active ligand and contacting
+       protein atoms/residues using Mol*'s measurement manager. */
+    PhonosViewer.prototype.showInteractionContacts3D = function (interactions, ligand, opts) {
+        if (!this._initialized || !this.instance) return Promise.resolve(0);
+        opts = opts || {};
+        var self = this;
+        var list = (interactions || []).slice(0, opts.maxBonds || 24);
+        return this._queueVisualUpdate(function () {
+            var plugin = self.instance.plugin;
+            var mgr = self._measurementManager();
+            if (!plugin || !mgr || !mgr.addDistance) return 0;
+            try { mgr.clear(); } catch (e) {}
+
+            var ligChain = ligand && ligand.chain ? ligand.chain : null;
+            var ligNum = ligand && (ligand.resi != null ? ligand.resi : ligand.num);
+            var ligName = ligand && (ligand.resName || ligand.name);
+            var ligFallback = self._buildLigandLoci(plugin, ligChain, ligNum, ligName);
+            if (!ligFallback) return 0;
+
+            var drawn = 0;
+            var seen = {};
+            for (var i = 0; i < list.length; i++) {
+                var inter = list[i];
+                var p = inter && inter.protein;
+                if (!p || p.resnum == null) continue;
+                var atomName = (p.atom && p.atom !== 'ring_centroid' && p.atom !== 'charge_centre') ? p.atom : null;
+                var dedupeKey = p.chain + ':' + p.resnum + ':' + (atomName || inter.type);
+                if (seen[dedupeKey]) continue;
+                seen[dedupeKey] = true;
+
+                var protLoci = self._buildAtomLoci(plugin, p.chain, p.resnum, atomName, p.resname);
+                if (!protLoci) continue;
+                try {
+                    mgr.addDistance(protLoci, ligFallback);
+                    drawn++;
+                } catch (e) {}
+            }
+            return drawn;
+        }, false);
+    };
+
+    PhonosViewer.prototype.clearInteractionContacts3D = function () {
+        return this.clearMeasurements();
+    };
 
     PhonosViewer.prototype._focusLociRep = function (loci) {
         try {
@@ -3653,6 +4052,33 @@
         if (this.instance) this.instance.canvas.setBgColor(bg.rgb);
         try { localStorage.setItem('phonos_viewer_bg', String(this._bgIndex)); } catch (e) {}
         showToast(this, (window.i18n ? window.i18n.t('phonosViewer.backgroundPrefix') : 'Background: ') + bg.name);
+    };
+
+    PhonosViewer.prototype.setBackgroundPreset = function (name) {
+        var idx = -1;
+        for (var i = 0; i < BACKGROUNDS.length; i++) {
+            if (BACKGROUNDS[i].name === name) { idx = i; break; }
+        }
+        if (idx === -1) return false;
+        this._bgIndex = idx;
+        if (this.instance) this.instance.canvas.setBgColor(BACKGROUNDS[idx].rgb);
+        try { localStorage.setItem('phonos_viewer_bg', String(this._bgIndex)); } catch (e) {}
+        return true;
+    };
+
+    PhonosViewer.prototype.setClipSlab = function (percent) {
+        var p = Math.max(0, Math.min(95, Number(percent) || 0));
+        var plugin = this.instance && this.instance.plugin;
+        if (!plugin || !plugin.canvas3d || !plugin.canvas3d.setProps) return false;
+        try {
+            plugin.canvas3d.setProps({
+                camera: { clipping: { far: p > 0, minNear: 0.1 } },
+                cameraFog: { name: 'on', params: { intensity: p > 0 ? Math.min(80, 15 + p * 0.65) : 15 } }
+            });
+            return true;
+        } catch (e) {
+            return false;
+        }
     };
 
     PhonosViewer.prototype.toggleFullscreen = function () {

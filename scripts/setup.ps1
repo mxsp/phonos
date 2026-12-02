@@ -3,6 +3,10 @@
 # Usage:
 #   .\scripts\setup.ps1
 #   .\scripts\setup.ps1 -AdminUser admin -AdminPassword "MyStrongPassword"
+#   .\scripts\setup.ps1 -SkipDocker -SkipRedis
+#
+# Docker Desktop / Redis (Memurai or a redis:7 container) are installed via winget and may
+# show an administrator (UAC) prompt.
 
 param(
     [ValidateSet("both", "playground", "production")]
@@ -10,7 +14,8 @@ param(
     [string]$AdminUser = "",
     [string]$AdminPassword = "",
     [string]$LabName = "Phonos Lab",
-    [switch]$SkipDocker
+    [switch]$SkipDocker,
+    [switch]$SkipRedis
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,6 +62,17 @@ if ($NeedPython -and (Test-Path $DepsScript)) {
     Refresh-EnvPath
 }
 
+if (Test-Path $DepsScript) {
+    $depArgs = @()
+    if (-not $SkipDocker) { $depArgs += "-InstallDocker" }
+    if (-not $SkipRedis) { $depArgs += "-InstallRedis" }
+    if ($depArgs.Count -gt 0) {
+        Write-Host "[deps] Checking / installing Docker and Redis..."
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $DepsScript @depArgs
+        Refresh-EnvPath
+    }
+}
+
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     throw "Python 3.11+ is required. Install from https://www.python.org/downloads/windows/"
 }
@@ -77,6 +93,37 @@ if ($Mode -eq "production" -or $Mode -eq "both") {
         & .\.venv\Scripts\phonos.exe setup --mode production --lab-name $LabName --admin-user $AdminUser --admin-password $AdminPassword
     } else {
         & .\.venv\Scripts\phonos.exe setup --mode production --lab-name $LabName
+    }
+}
+
+Write-Host ""
+Write-Host "Dependency status:"
+# Local "Continue": with "Stop", Windows PowerShell 5.1 throws when a redirected native command writes to stderr.
+& {
+    $ErrorActionPreference = "Continue"
+    if ($SkipRedis) {
+        Write-Host "  Redis:   skipped (-SkipRedis)"
+    } else {
+        $redisListening = $false
+        try { $redisListening = [bool](Get-NetTCPConnection -LocalPort 6379 -State Listen -ErrorAction SilentlyContinue) } catch {}
+        if ($redisListening) {
+            Write-Host "  Redis:   running on port 6379"
+        } else {
+            Write-Host "  Redis:   not running (Phonos uses its in-memory fallback; start Docker Desktop and re-run setup)"
+        }
+    }
+    if ($SkipDocker) {
+        Write-Host "  Docker:  skipped (-SkipDocker)"
+    } elseif (Get-Command docker -ErrorAction SilentlyContinue) {
+        $dockerOk = $false
+        try { & docker info *> $null; $dockerOk = ($LASTEXITCODE -eq 0) } catch {}
+        if ($dockerOk) {
+            Write-Host "  Docker:  running"
+        } else {
+            Write-Host "  Docker:  installed, not running (launch Docker Desktop; sign out/in if access is denied)"
+        }
+    } else {
+        Write-Host "  Docker:  not installed (notebooks use the local Python kernel)"
     }
 }
 

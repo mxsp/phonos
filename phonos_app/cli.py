@@ -197,23 +197,60 @@ def _accounts_cmd(args: argparse.Namespace) -> int:
 
 
 def _update_cmd(args: argparse.Namespace) -> int:
+    import json as _json
     from .helpers import updater
 
+    if getattr(args, "list_releases", False):
+        releases = updater.list_releases(force=True)
+        if getattr(args, "json_output", False):
+            print(_json.dumps({"current_version": updater.APP_VERSION, "releases": releases}, indent=2))
+            return 0
+        print(f"Phonos {updater.APP_VERSION} ({updater.detect_install_kind()}) — {updater.configured_repo()}")
+        if not releases:
+            print("No releases returned from GitHub.")
+            return 0
+        for rel in releases:
+            cur_mark = " *current" if rel.get("is_current") else f" ({rel.get('relation')})"
+            date_s = (rel.get("published_at") or "")[:10]
+            print(f"  {rel.get('tag_name'):14s} {date_s:12s} {rel.get('name')}{cur_mark}")
+        return 0
+
     st = updater.check_for_update(force=True)
+    if getattr(args, "json_output", False) and not args.apply:
+        print(_json.dumps(st.to_dict(), indent=2))
+        return 1 if st.error and not st.latest_version else 0
+
     print(f"Phonos {st.current_version} ({st.install_kind}) — GitHub repo: {st.repo}")
+    if st.git_info:
+        branch = st.git_info.get("branch") or "detached"
+        commit = st.git_info.get("commit") or ""
+        dirty = " [dirty]" if st.git_info.get("dirty") else ""
+        print(f"Git checkout:   {branch} @ {commit}{dirty}")
+    print(f"Auto-apply:     {'yes' if st.can_auto_apply else 'no'} — {st.install_reason}")
     if st.error and not st.latest_version:
-        print(f"Status: {st.error}")
+        print(f"Status:         {st.error}")
         return 1 if args.apply else 0
 
     print(f"Latest release: {st.latest_tag or 'none'} ({'UPDATE AVAILABLE' if st.update_available else 'up to date'})")
     if st.release_url:
         print(f"Release page:   {st.release_url}")
+    if st.command_hint:
+        print(f"Command hint:   {st.command_hint}")
 
     if args.apply:
-        res = updater.apply_update(target_tag=args.tag or None, schedule_restart=False)
-        print(res.detail)
-        if res.command_hint:
-            print(f"Hint: {res.command_hint}")
+        res = updater.apply_update(
+            target_tag=args.tag or None,
+            auto_restart=False,
+            allow_downgrade=bool(getattr(args, "allow_downgrade", False)),
+        )
+        if getattr(args, "json_output", False):
+            print(_json.dumps(res.to_dict(), indent=2))
+        else:
+            print(res.detail)
+            if res.sha256:
+                print(f"SHA-256:        {res.sha256}")
+            if res.command_hint:
+                print(f"Hint:           {res.command_hint}")
         return 0 if res.ok else 1
     return 0
 
@@ -334,10 +371,13 @@ def build_cli_parser() -> argparse.ArgumentParser:
     ac_del.add_argument("-y", "--yes", action="store_true")
 
     # update
-    up = sub.add_parser("update", help="Check or apply updates from GitHub Releases (mxsp/phonos)")
+    up = sub.add_parser("update", help="Check, list, or apply updates from GitHub Releases (mxsp/phonos)")
     up.add_argument("--check", action="store_true", help="Check GitHub Releases for newer version")
+    up.add_argument("--list", dest="list_releases", action="store_true", help="List recent GitHub releases")
     up.add_argument("--apply", action="store_true", help="Download, verify SHA-256, and apply update")
-    up.add_argument("--tag", default="", help="Optional release tag to update to (e.g. v1.1.0)")
+    up.add_argument("--tag", default="", help="Optional release tag to switch to (e.g. v1.1.0)")
+    up.add_argument("--allow-downgrade", action="store_true", help="Allow switching to an older tag (rollback)")
+    up.add_argument("--json", dest="json_output", action="store_true", help="Output machine-readable JSON")
 
     return p
 

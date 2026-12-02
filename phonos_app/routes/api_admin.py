@@ -440,9 +440,27 @@ def get_dashboard_stats():
 @app.route('/api/admin/stats', methods=['GET'])
 @admin_required
 def get_admin_stats():
-    """Fetches system-wide statistics for the admin dashboard."""
+    """Fetches system-wide statistics and worker oversight data for admins."""
     db = get_db()
     r = get_redis_connection()
+
+    def _decode_str(val: Any) -> str:
+        if isinstance(val, bytes):
+            return val.decode('utf-8', errors='replace')
+        return '' if val is None else str(val)
+
+    def _safe_float_ts(val: Any, default: float) -> float:
+        if val is None:
+            return default
+        if isinstance(val, (int, float)):
+            return float(val)
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            parsed = parse_sqlite_timestamp(str(val))
+            if parsed:
+                return parsed.timestamp()
+            return default
 
     # --- Database Stats ---
     total_users = db.execute('SELECT COUNT(id) as count FROM users').fetchone()['count']
@@ -452,70 +470,154 @@ def get_admin_stats():
     total_storage_used = db.execute('SELECT SUM(storage_used) as total FROM users').fetchone()['total'] or 0
     job_status_counts = db.execute('SELECT status, COUNT(id) as count FROM jobs GROUP BY status').fetchall()
     jobs_by_status = {row['status']: row['count'] for row in job_status_counts}
+    today_utc_start = datetime.utcnow().strftime('%Y-%m-%d 00:00:00')
+    try:
+        jobs_today = db.execute(
+            'SELECT COUNT(id) as count FROM jobs WHERE created_at >= %s',
+            (today_utc_start,),
+        ).fetchone()['count']
+    except Exception:
+        jobs_today = 0
 
     # --- User Data for Management ---
     users_q = db.execute('''
-        SELECT u.id, u.username, uc.email, u.plan, u.credits, u.storage_used
+        SELECT u.id, u.username, uc.email, u.plan,
+               u.system_role AS role, u.is_admin, u.is_active,
+               u.credits, u.storage_used, u.created_at, u.last_login_at
         FROM users u
-        JOIN user_credentials uc ON u.user_credential_id = uc.id
+        LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id
         ORDER BY u.id
     ''').fetchall()
-    users = [dict(row) for row in users_q]
+    users = []
+    for row in users_q:
+        item = dict(row)
+        if not item.get('role'):
+            item['role'] = 'admin' if item.get('is_admin') else 'scientist'
+        item['created_at'] = serialize_datetime(item.get('created_at'))
+        item['last_login_at'] = serialize_datetime(item.get('last_login_at'))
+        users.append(item)
 
+    # --- Stuck Processing Jobs Check (DB-backed so visible even without Redis) ---
+    stuck_threshold_seconds = int(getattr(Config, "MODEL_STATUS_STUCK_THRESHOLD_SECONDS", 3600) or 3600)
+    stuck_jobs = []
+    try:
+        processing_rows = db.execute('''
+            SELECT j.job_id, j.name, j.model, j.status, j.created_at, j.updated_at,
+                   p.name AS project_name, u.username
+            FROM jobs j
+            LEFT JOIN projects p ON j.project_id = p.id
+            LEFT JOIN users u ON j.creator_id = u.id
+            WHERE j.status = 'processing'
+            ORDER BY j.created_at ASC
+        ''').fetchall()
+        now_utc = datetime.utcnow()
+        for row in processing_rows:
+            d = dict(row)
+            started = parse_sqlite_timestamp(d.get('updated_at')) or parse_sqlite_timestamp(d.get('created_at'))
+            if started and started.tzinfo is not None:
+                started = started.astimezone(timezone.utc).replace(tzinfo=None)
+            age_s = max(0.0, (now_utc - started).total_seconds()) if started else 0.0
+            if age_s >= stuck_threshold_seconds:
+                stuck_jobs.append({
+                    'job_id': d.get('job_id'),
+                    'name': d.get('name'),
+                    'model': d.get('model'),
+                    'project_name': d.get('project_name'),
+                    'username': d.get('username'),
+                    'age_seconds': round(age_s, 1),
+                    'created_at': serialize_datetime(d.get('created_at')),
+                })
+    except Exception as exc:
+        logger.warning("Failed to inspect stuck processing jobs: %s", exc)
 
-    # --- Redis Stats for System Health ---
+    # --- Redis Stats for System Health & Workers ---
     worker_stats = []
     health_issues = []
-    active_workers_count = 0
+    active_workers_count: int | str = 0
+    heartbeat_timeout = int(getattr(Config, "WORKER_HEARTBEAT_TIMEOUT", 120) or 120)
+    redis_mode = 'in-memory' if type(r).__name__ == '_InMemoryRedis' else 'connected'
+    queue_status: dict[str, int] = {}
+    model_queue_depths: dict[str, int] = {}
+
     try:
-        worker_health_data = r.hgetall("hash:worker_health")
+        worker_health_data = r.hgetall("hash:worker_health") or {}
         now = time.time()
-        for worker_id_bytes, worker_info_json_bytes in worker_health_data.items():
-            worker_id = worker_id_bytes.decode('utf-8')
+        for worker_id_raw, worker_info_raw in worker_health_data.items():
+            worker_id = _decode_str(worker_id_raw)
+            raw_json = _decode_str(worker_info_raw)
             try:
-                info = json.loads(worker_info_json_bytes.decode('utf-8'))
-                last_seen_ago = now - info.get('timestamp', now)
+                info = json.loads(raw_json)
+                if not isinstance(info, dict):
+                    raise ValueError("Worker health payload must be an object")
+                last_seen_ts = _safe_float_ts(info.get('last_seen', info.get('timestamp')), now)
+                last_seen_ago = max(0.0, now - last_seen_ts)
+                first_seen_ts = _safe_float_ts(info.get('first_seen'), last_seen_ts)
                 status = 'active'
-                if last_seen_ago > 60: # 1 minute threshold for being disconnected
+                if last_seen_ago > heartbeat_timeout:
                     status = 'disconnected'
-                    health_issues.append(f"Worker {info.get('type', 'Unknown')} ({worker_id[:8]}) has been disconnected for over a minute.")
+                    health_issues.append(
+                        f"Worker {info.get('type', 'Unknown')} ({worker_id[:12]}) has not sent a heartbeat for {int(last_seen_ago)}s."
+                    )
 
                 if status == 'active':
                     active_workers_count += 1
 
                 worker_stats.append({
                     'worker_id': worker_id,
-                    'worker_type': info.get('type', 'N/A'),
+                    'worker_type': str(info.get('type') or 'N/A'),
                     'status': status,
-                    'jobs_completed': info.get('completed', 0),
-                    'jobs_failed': info.get('failed', 0),
-                    'last_seen': info.get('timestamp', 0)
+                    'jobs_completed': int(info.get('completed', 0) or 0),
+                    'jobs_failed': int(info.get('failed', 0) or 0),
+                    'last_seen': last_seen_ts,
+                    'last_seen_ago_seconds': round(last_seen_ago, 1),
+                    'uptime_seconds': round(max(0.0, now - first_seen_ts), 1),
                 })
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                health_issues.append(f"Could not parse health data for worker {worker_id[:8]}.")
+            except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
+                health_issues.append(f"Could not parse health data for worker {worker_id[:12]}.")
 
-        queue_status = {q: r.llen(f"queue:{q}") for q in ['new_jobs', 'completed_jobs']}
-
-    except redis.RedisError as e:
+        queue_status = {q: int(r.llen(f"queue:{q}") or 0) for q in ('new_jobs', 'completed_jobs')}
+        for key_raw in r.scan_iter(match="queue:job:*"):
+            qkey = _decode_str(key_raw)
+            if not qkey.startswith("queue:job:"):
+                continue
+            model_key = qkey[len("queue:job:"):].split(":", 1)[0]
+            depth = int(r.llen(key_raw) or 0)
+            model_queue_depths[model_key] = model_queue_depths.get(model_key, 0) + depth
+    except (redis.RedisError, OSError, TypeError, AttributeError) as e:
+        redis_mode = 'error'
         health_issues.append(f"Could not connect to Redis: {str(e)}")
         queue_status = {}
         active_workers_count = 'N/A'
+
+    for sj in stuck_jobs:
+        health_issues.append(
+            f"Job {str(sj.get('job_id') or '')[:12]} ({sj.get('model') or 'model'}) has been processing for {int((sj.get('age_seconds') or 0) // 60)}m."
+        )
 
     # --- System-level Stats ---
     total_jobs_processed = db.execute("SELECT COUNT(id) as count FROM jobs WHERE status IN ('completed', 'failed')").fetchone()['count']
     failed_jobs = jobs_by_status.get('failed', 0)
     error_rate = failed_jobs / total_jobs_processed if total_jobs_processed > 0 else 0
-    system_uptime = (datetime.utcnow() - app.start_time).total_seconds()
+    app_start = getattr(app, 'start_time', None)
+    system_uptime = max(0.0, (datetime.utcnow() - app_start).total_seconds()) if app_start else 0.0
 
     # Simplified throughput calculation
     uptime_minutes = system_uptime / 60
     throughput = total_jobs_processed / uptime_minutes if uptime_minutes > 0 else 0
+    total_queued = int(queue_status.get('new_jobs', 0) or 0) + sum(model_queue_depths.values())
+    queued_display: int | str = total_queued if queue_status else 'N/A'
 
     return jsonify({
+        # Top-level convenience fields for legacy /admin view
+        'total_users': total_users,
+        'active_workers': active_workers_count,
+        'jobs_today': jobs_today,
+        'total_projects': total_projects,
         'database_stats': {
             'total_users': total_users,
             'total_projects': total_projects,
             'total_jobs': total_jobs,
+            'jobs_today': jobs_today,
             'jobs_by_status': jobs_by_status,
             'total_files': total_files,
             'total_storage_used_bytes': total_storage_used,
@@ -523,17 +625,91 @@ def get_admin_stats():
         },
         'system_stats': {
             'system_uptime': system_uptime,
-            'jobs_queued': queue_status.get('new_jobs', 'N/A'),
+            'jobs_queued': queued_display,
             'jobs_processing': jobs_by_status.get('processing', 0),
             'active_workers': active_workers_count,
             'throughput': throughput,
             'error_rate': error_rate,
+            'redis_mode': redis_mode,
+            'heartbeat_timeout_seconds': heartbeat_timeout,
         },
-        'worker_stats': sorted(worker_stats, key=lambda x: x['worker_type']),
+        'worker_stats': sorted(worker_stats, key=lambda x: (x['worker_type'], x['worker_id'])),
+        'stuck_jobs': stuck_jobs,
         'queue_status': queue_status,
+        'model_queue_depths': model_queue_depths,
         'health_issues': health_issues,
         'users': users
     })
+
+
+@app.route('/api/admin/workers/prune-stale', methods=['POST'])
+@admin_required
+@csrf_protect
+def prune_stale_workers():
+    """Remove disconnected/stale worker heartbeats (or a targeted worker_id) from Redis."""
+    data = request.get_json(silent=True) or {}
+    target_id = str(data.get('worker_id') or '').strip()
+    r = get_redis_connection()
+    heartbeat_timeout = int(getattr(Config, "WORKER_HEARTBEAT_TIMEOUT", 120) or 120)
+    now = time.time()
+    removed: list[str] = []
+    try:
+        if target_id:
+            if r.hdel("hash:worker_health", target_id):
+                removed.append(target_id)
+        else:
+            raw_map = r.hgetall("hash:worker_health") or {}
+            for wid_raw, info_raw in raw_map.items():
+                wid = wid_raw.decode('utf-8', errors='replace') if isinstance(wid_raw, bytes) else str(wid_raw)
+                text = info_raw.decode('utf-8', errors='replace') if isinstance(info_raw, bytes) else str(info_raw)
+                stale = False
+                try:
+                    info = json.loads(text)
+                    ts = float(info.get('last_seen', info.get('timestamp', 0.0)))
+                    stale = (now - ts) > heartbeat_timeout
+                except Exception:
+                    stale = True
+                if stale:
+                    r.hdel("hash:worker_health", wid)
+                    removed.append(wid)
+    except (redis.RedisError, OSError, TypeError, AttributeError) as exc:
+        return jsonify({'status': 'error', 'message': f'Could not prune workers: {exc}'}), 500
+    api_cache.invalidate_prefix('/api/workers')
+    return jsonify({'status': 'success', 'removed': removed, 'count': len(removed)})
+
+
+@app.route('/api/admin/jobs/<job_id>/fail-stuck', methods=['POST'])
+@admin_required
+@csrf_protect
+def admin_fail_stuck_job(job_id: str):
+    """Mark a stuck processing/queued job as failed so it stops blocking worker queues."""
+    db = get_db()
+    row = db.execute('SELECT job_id, status FROM jobs WHERE job_id = %s', (job_id,)).fetchone()
+    if not row:
+        return jsonify({'status': 'error', 'message': 'Job not found.'}), 404
+    cur_status = dict(row).get('status')
+    if cur_status not in ('processing', 'queued', 'pending'):
+        return jsonify({'status': 'error', 'message': f'Job is already {cur_status}.'}), 409
+    note = 'Marked failed by administrator in Worker Oversight.'
+    db.execute(
+        'UPDATE jobs SET status = %s, message = %s, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s',
+        ('failed', note, job_id),
+    )
+    try:
+        db.execute(
+            'INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)',
+            (job_id, 'failed', note),
+        )
+    except Exception:
+        pass
+    db.commit()
+    r = get_redis_connection()
+    try:
+        r.hdel('hash:active_jobs', job_id)
+    except Exception:
+        pass
+    api_cache.invalidate_prefix('/api/workers')
+    return jsonify({'status': 'success', 'job_id': job_id})
 
 @app.route('/api/admin/user/<int:user_id>', methods=['PATCH'])
 @admin_required

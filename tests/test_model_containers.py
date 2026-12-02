@@ -44,8 +44,10 @@ def test_every_catalog_recipe_is_complete():
         dockerfile = (MODELS / model["id"] / "Dockerfile").read_text()
         server = (MODELS / model["id"] / "server.py").read_text()
         assert "common/phonos_server.py" in dockerfile
+        assert "HEALTHCHECK" in dockerfile, model["id"]
         assert f'"{model["api_path"]}"' in server, model["id"]
         assert model["id"] in RUN_SPECS
+    assert (MODELS / ".dockerignore").is_file()
 
 
 def test_proteinmpnn_translates_request_and_scores(monkeypatch):

@@ -690,13 +690,36 @@ def api_accounts_lab_settings():
 @login_required
 def api_updates_status():
     force = request.args.get("force", "false").lower() in ("1", "true", "yes")
+    include_releases = request.args.get("releases", "false").lower() in ("1", "true", "yes")
     state = get_user_auth_state(get_db(), session.get("user_id"))
     allow_force = bool(force and state.get("is_admin"))
     payload = updater.check_for_update(force=allow_force).to_dict()
+    payload["progress"] = updater.get_update_progress()
     if state.get("is_admin"):
         from ..helpers import auto_update
         payload["auto"] = auto_update.get_settings(get_db())
+        if include_releases:
+            payload["releases"] = updater.list_releases(force=allow_force)
     return jsonify(payload)
+
+
+@app.route("/api/updates/releases", methods=["GET"])
+@admin_required
+def api_updates_releases():
+    force = request.args.get("force", "false").lower() in ("1", "true", "yes")
+    releases = updater.list_releases(force=force)
+    return jsonify({
+        "status": "success",
+        "repo": updater.configured_repo(),
+        "current_version": updater.APP_VERSION,
+        "releases": releases,
+    })
+
+
+@app.route("/api/updates/progress", methods=["GET"])
+@admin_required
+def api_updates_progress():
+    return jsonify(updater.get_update_progress())
 
 
 @app.route("/api/updates/apply", methods=["POST"])
@@ -706,8 +729,13 @@ def api_updates_apply():
     data = request.get_json(silent=True) or {}
     target_tag = (data.get("tag") or "").strip() or None
     auto_restart = bool(data.get("auto_restart", True))
+    allow_downgrade = bool(data.get("allow_downgrade", False))
     try:
-        res = updater.apply_update(target_tag=target_tag, auto_restart=auto_restart)
+        res = updater.apply_update(
+            target_tag=target_tag,
+            auto_restart=auto_restart,
+            allow_downgrade=allow_downgrade,
+        )
     except Exception as exc:
         return jsonify({"status": "error", "message": f"Update failed: {exc}"}), 500
 

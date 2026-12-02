@@ -131,7 +131,14 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .card:hover, .dash-v4-panel:hover, .dash-v4-stat-card:hover { transform: none; box-shadow: none; }
 
 .dash-v4-stat-card { border-top: 2px solid var(--bz-line-strong); }
-.dash-v4-stat-value { font-size: 2rem; }
+.dash-v4-stat-value {
+  font-size: clamp(1.15rem, 1.45vw, 1.75rem);
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .dash-v4-insight-item, .dash-v4-feed-item, .dash-v4-result-card { border: 1px solid var(--bz-line); box-shadow: none; }
 .dash-v4-feed-item-interactive:hover, .dash-v4-result-card:hover { transform: none; border-color: var(--bz-line-strong); }
 

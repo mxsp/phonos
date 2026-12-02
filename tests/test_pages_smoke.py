@@ -218,3 +218,44 @@ def test_helpers_roundtrip_on_postgres(app, fixture_user):
         assert isinstance(get_user_contacts(None, uid), list)
         assert remove_user_connection(None, uid, uid) is True
         assert is_user_contact(None, uid, uid) is False
+
+
+def test_admin_oversight_and_updates_endpoints(app, fixture_user):
+    import json
+    import time
+    from phonos_app.app import get_redis_connection
+
+    assert hasattr(app, 'start_time')
+    r = get_redis_connection()
+    r.hset('hash:worker_health', 'worker-smoke-1', json.dumps({
+        'type': 'type-0',
+        'completed': 3,
+        'failed': 1,
+        'timestamp': time.time() - 500,
+    }))
+
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess['user_id'] = fixture_user['id']
+        sess['username'] = fixture_user['username']
+        sess['is_admin'] = True
+        sess['system_role'] = 'admin'
+        sess['csrf_token'] = 'smoke-csrf'
+
+    resp = client.get('/api/admin/stats')
+    assert resp.status_code == 200, resp.data[:200]
+    body = resp.get_json()
+    assert 'database_stats' in body
+    assert 'system_stats' in body
+    assert isinstance(body['worker_stats'], list)
+    assert any(w['worker_id'] == 'worker-smoke-1' and w['status'] == 'disconnected' for w in body['worker_stats'])
+
+    prune = client.post('/api/admin/workers/prune-stale',
+                        json={'worker_id': 'worker-smoke-1'},
+                        headers={'X-CSRF-Token': 'smoke-csrf'})
+    assert prune.status_code == 200
+    assert prune.get_json()['count'] >= 1
+
+    prog = client.get('/api/updates/progress')
+    assert prog.status_code == 200
+    assert 'phase' in prog.get_json()

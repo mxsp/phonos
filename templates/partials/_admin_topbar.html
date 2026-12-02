@@ -2,13 +2,17 @@
    Set `admin_active` before including: 'settings' | 'models' | 'copilot'. #}
 <style>
     .ph-topbar { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between;
-        gap: 16px; flex-wrap: wrap; padding: 10px 20px; background: var(--bg-surface); border-bottom: 1px solid var(--bz-line-strong, rgba(255,255,255,.16)); }
+        gap: 16px; flex-wrap: wrap; min-height: 50px; padding: 8px 20px; background: rgba(20, 27, 34, 0.94);
+        backdrop-filter: blur(12px); border-bottom: 1px solid var(--bz-line-strong, rgba(255,255,255,.16)); }
     .ph-brand { display: flex; align-items: center; gap: 10px; color: var(--text-primary); text-decoration: none; }
     .ph-brand b { font-family: var(--font-mono); font-size: 12px; letter-spacing: .14em; }
-    .ph-nav { display: flex; gap: 4px; flex-wrap: wrap; }
-    .ph-nav a { padding: 6px 12px; font-size: 13px; color: var(--text-secondary); text-decoration: none; border: 1px solid transparent; }
-    .ph-nav a:hover { color: var(--text-primary); border-color: var(--bz-line, rgba(255,255,255,.1)); }
-    .ph-nav a.active { color: var(--text-primary); border-color: var(--accent-primary, #0F9960); background: rgba(16,185,129,.08); }
+    .ph-nav { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .ph-nav a { padding: 6px 12px; font-size: 13px; font-weight: 500; color: var(--text-secondary); text-decoration: none;
+        border: 1px solid transparent; border-radius: var(--r-ui, 3px); transition: background .15s, color .15s, border-color .15s; }
+    .ph-nav a:hover { color: var(--text-primary); background: rgba(255,255,255,.04); border-color: var(--bz-line, rgba(255,255,255,.12)); }
+    .ph-nav a.active { color: var(--text-primary); border-color: var(--accent-primary, #0F9960); background: rgba(16,185,129,.12); }
+    .ph-topbar-ver { margin-left: 4px; padding: 3px 8px; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);
+        border: 1px solid var(--bz-line, rgba(255,255,255,.12)); border-radius: var(--r-ui, 3px); }
 </style>
 <header class="ph-topbar">
     <a href="/dashboard" class="ph-brand">
@@ -17,10 +21,13 @@
     </a>
     <nav class="ph-nav" aria-label="Main">
         <a href="/dashboard" data-i18n="hub.nav.workbench">Workbench</a>
+        <a href="/dashboard#settings" data-i18n="nav.settings">Settings</a>
         <a href="/custom-models" class="{{ 'active' if admin_active == 'models' }}" data-i18n="hub.nav.models">Custom Models</a>
         {% if config.get('ENABLE_COPILOT') or admin_active == 'copilot' %}<a href="/agent" class="{{ 'active' if admin_active == 'copilot' }}">Copilot</a>{% endif %}
         {% if session.get('is_admin') or session.get('system_role') == 'admin' %}
+        <a href="/dashboard#admin">Worker Oversight</a>
         <a href="/admin/settings" class="{{ 'active' if admin_active == 'settings' }}" data-i18n="hub.nav.settings">Server Settings</a>
         {% endif %}
+        {% if version %}<span class="ph-topbar-ver">v{{ version }}</span>{% endif %}
     </nav>
 </header>

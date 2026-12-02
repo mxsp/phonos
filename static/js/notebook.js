@@ -782,7 +782,7 @@ window.NotebookModule = {
                             <button class="cell-action-btn collapse" onclick="NotebookModule.toggleCellCollapse('${cell.id}')" title="${window.i18n ? window.i18n.t('notebook.collapseExpand') : 'Collapse/Expand'}">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="collapse-icon"><polyline points="6 9 12 15 18 9"/></svg>
                             </button>
-                            <button class="cell-action-btn convert" onclick="NotebookModule.toggleCellType('${cell.id}')" title="${window.i18n ? window.i18n.t('notebook.convertTo') + ' ' + typeLabels[otherType] : 'Convert to ' + typeLabels[otherType]}">
+                            <button class="cell-action-btn convert" onclick="NotebookModule.toggleCellType('${cell.id}')" title="${(() => { const t = window.i18n ? window.i18n.t('notebook.convertTo', { type: typeLabels[otherType] }) : ''; return (!t || t === 'notebook.convertTo') ? ('Convert to ' + typeLabels[otherType]) : t; })()}">
                                 ${otherTypeIcon}
                             </button>
                             <button class="cell-action-btn" onclick="NotebookModule.moveCell('${cell.id}', -1)" title="${window.i18n ? window.i18n.t('notebook.moveUp') : 'Move Up'}" style="${isFirstCell ? 'visibility:hidden' : ''}">
@@ -11332,9 +11332,14 @@ class KernelManager {
 
         if (statusWidget) {
             const actionBtn = document.getElementById('kernel-action-btn');
+            const tr = (key, fallback) => {
+                if (!window.i18n) return fallback;
+                const val = window.i18n.t(key);
+                return (!val || val === key) ? fallback : val;
+            };
             var actionTitle;
             if (status === 'disconnected' || status === 'error') {
-                actionTitle = window.i18n ? window.i18n.t('notebook.clickToConnect') : 'Click to connect';
+                actionTitle = tr('notebook.clickToConnect', 'Click to connect');
                 statusWidget.title = actionTitle;
                 if (actionBtn) {
                     actionBtn.style.display = 'flex';
@@ -11342,7 +11347,7 @@ class KernelManager {
                     actionBtn.setAttribute('aria-label', actionTitle);
                 }
             } else if (status === 'connecting' || status === 'restarting') {
-                actionTitle = window.i18n ? window.i18n.t('notebook.connectingToKernel') : 'Connecting to kernel...';
+                actionTitle = tr('notebook.connectingToKernel', 'Connecting to kernel...');
                 statusWidget.title = actionTitle;
                 if (actionBtn) {
                     actionBtn.style.display = 'none';
@@ -11350,7 +11355,7 @@ class KernelManager {
                     actionBtn.setAttribute('aria-label', actionTitle);
                 }
             } else {
-                actionTitle = window.i18n ? window.i18n.t('notebook.clickToDisconnect') : 'Click to disconnect';
+                actionTitle = tr('notebook.clickToDisconnect', 'Click to disconnect');
                 statusWidget.title = actionTitle;
                 if (actionBtn) {
                     actionBtn.style.display = 'flex';

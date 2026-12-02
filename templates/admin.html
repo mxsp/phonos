@@ -18,7 +18,11 @@
                 <h1 data-i18n="admin.title">Admin Panel</h1>
                 <p class="text-muted" data-i18n="admin.monitoring">System monitoring and management</p>
             </div>
-            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary" data-i18n="admin.backToDashboard">Back to Dashboard</a>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <a href="/admin/settings" class="btn btn-secondary">Server Settings &amp; Updates</a>
+                <a href="/dashboard#admin" class="btn btn-secondary">Worker Oversight</a>
+                <a href="{{ url_for('dashboard') }}" class="btn btn-primary" data-i18n="admin.backToDashboard">Back to Dashboard</a>
+            </div>
         </div>
 
         <div class="grid grid-4" style="margin-bottom: var(--space-6);" id="admin-stats">
@@ -56,51 +60,95 @@
     </div>
 
     <script>
+        function escHtml(v) {
+            const d = document.createElement('div');
+            d.textContent = v == null ? '' : String(v);
+            return d.innerHTML;
+        }
+
         async function loadAdminData() {
             try {
-                const stats = await fetch('/api/admin/stats').then(r => r.json());
+                const statsResp = await fetch('/api/admin/stats');
+                const stats = await statsResp.json();
+                if (!statsResp.ok) throw new Error(stats.message || 'Failed to load admin stats');
 
                 const totalUsersText = window.i18n ? window.i18n.t('admin.totalUsers') : 'Total Users';
                 const activeWorkersText = window.i18n ? window.i18n.t('admin.activeWorkers') : 'Active Workers';
                 const jobsTodayText = window.i18n ? window.i18n.t('admin.jobsToday') : 'Jobs Today';
                 const totalProjectsText = window.i18n ? window.i18n.t('admin.totalProjects') : 'Total Projects';
 
+                const dbStats = stats.database_stats || {};
+                const sysStats = stats.system_stats || {};
+                const totalUsers = dbStats.total_users ?? stats.total_users ?? 0;
+                const activeWorkers = sysStats.active_workers ?? stats.active_workers ?? 0;
+                const jobsToday = dbStats.jobs_today ?? stats.jobs_today ?? 0;
+                const totalProjects = dbStats.total_projects ?? stats.total_projects ?? 0;
+
                 document.getElementById('admin-stats').innerHTML = `
                     <div class="card"><div class="card-body">
-                        <div class="text-sm text-muted">${totalUsersText}</div>
-                        <div style="font-size: var(--text-2xl); font-weight: 600;">${stats.total_users || 0}</div>
+                        <div class="text-sm text-muted">${escHtml(totalUsersText)}</div>
+                        <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(totalUsers)}</div>
                     </div></div>
                     <div class="card"><div class="card-body">
-                        <div class="text-sm text-muted">${activeWorkersText}</div>
-                        <div style="font-size: var(--text-2xl); font-weight: 600;">${stats.active_workers || 0}</div>
+                        <div class="text-sm text-muted">${escHtml(activeWorkersText)}</div>
+                        <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(activeWorkers)}</div>
                     </div></div>
                     <div class="card"><div class="card-body">
-                        <div class="text-sm text-muted">${jobsTodayText}</div>
-                        <div style="font-size: var(--text-2xl); font-weight: 600;">${stats.jobs_today || 0}</div>
+                        <div class="text-sm text-muted">${escHtml(jobsTodayText)}</div>
+                        <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(jobsToday)}</div>
                     </div></div>
                     <div class="card"><div class="card-body">
-                        <div class="text-sm text-muted">${totalProjectsText}</div>
-                        <div style="font-size: var(--text-2xl); font-weight: 600;">${stats.total_projects || 0}</div>
+                        <div class="text-sm text-muted">${escHtml(totalProjectsText)}</div>
+                        <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(totalProjects)}</div>
                     </div></div>
                 `;
 
-                const workers = await fetch('/api/workers').then(r => r.json());
+                const workersResp = await fetch('/api/workers');
+                const workers = await workersResp.json();
                 const noActiveWorkersText = window.i18n ? window.i18n.t('admin.noActiveWorkers') : 'No active workers';
-                
-                document.getElementById('workers-list').innerHTML = workers.length ? workers.map(w => `
+                const workerList = Array.isArray(workers) ? workers : [];
+
+                document.getElementById('workers-list').innerHTML = workerList.length ? workerList.map(w => `
                     <div class="file-item">
                         <div class="job-status">
-                            <span class="job-status-dot ${w.status === 'active' ? 'completed' : 'pending'}"></span>
+                            <span class="job-status-dot ${w.runtime_status === 'online' || w.status === 'online' ? 'completed' : 'pending'}"></span>
                         </div>
                         <div class="file-info">
-                            <div class="file-name">${w.node_id}</div>
-                            <div class="file-meta">${w.worker_types?.join(', ') || 'Unknown'}</div>
+                            <div class="file-name">${escHtml(w.model_name || w.model_id)} (${Number(w.count || 0)} active)</div>
+                            <div class="file-meta">Status: ${escHtml(w.runtime_status || w.status || 'offline')} · Queue: ${Number(w.queue_depth || 0)} · Processing: ${Number(w.processing_jobs || 0)}</div>
                         </div>
                     </div>
-                `).join('') : `<p class="text-muted">${noActiveWorkersText}</p>`;
+                `).join('') : `<p class="text-muted">${escHtml(noActiveWorkersText)}</p>`;
+
+                const issues = Array.isArray(stats.health_issues) ? stats.health_issues : [];
+                const heartbeatNodes = Array.isArray(stats.worker_stats) ? stats.worker_stats : [];
+                document.getElementById('activity-list').innerHTML = `
+                    <div class="text-sm text-muted" style="margin-bottom: 8px;">Redis mode: <strong>${escHtml(sysStats.redis_mode || 'unknown')}</strong> · Queued: <strong>${escHtml(sysStats.jobs_queued ?? 0)}</strong> · Processing: <strong>${escHtml(sysStats.jobs_processing ?? 0)}</strong></div>
+                    ${issues.length ? `<ul>${issues.map(i => `<li>${escHtml(i)}</li>`).join('')}</ul>` : '<p class="text-muted">No health alerts reported.</p>'}
+                    ${heartbeatNodes.length ? `<div class="text-sm text-muted" style="margin-top: 10px;">Registered worker nodes: ${heartbeatNodes.map(n => `<code>${escHtml(n.worker_id)}</code> (${escHtml(n.status)})`).join(', ')}</div>` : ''}
+                `;
+
+                const users = Array.isArray(stats.users) ? stats.users : [];
+                document.getElementById('users-table').innerHTML = users.length ? `
+                    <table class="table">
+                        <thead><tr><th>User</th><th>Email</th><th>Role</th><th>Plan</th><th>Status</th></tr></thead>
+                        <tbody>
+                            ${users.map(u => `
+                                <tr>
+                                    <td>${escHtml(u.username)}</td>
+                                    <td>${escHtml(u.email || '—')}</td>
+                                    <td>${escHtml(u.role || 'scientist')}</td>
+                                    <td>${escHtml(u.plan || 'Standard')}</td>
+                                    <td>${u.is_active === 0 || u.is_active === false ? 'Disabled' : 'Active'}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                ` : '<p class="text-muted" style="padding: var(--space-4);">No users found.</p>';
 
             } catch (error) {
                 console.error('Error loading admin data:', error);
+                document.getElementById('workers-list').innerHTML = `<p class="text-muted">${escHtml(error.message || 'Failed to load admin data')}</p>`;
             }
         }
 

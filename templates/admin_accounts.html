@@ -286,14 +286,37 @@
                     <div class="card">
                         <div class="card-header"><h2 class="card-title" data-i18n="hub.updates.release">Software updates</h2></div>
                         <div class="card-body">
-                            <div class="hub-kv-line"><span data-i18n="hub.updates.installed">Installed</span><code id="upd-cur">v{{ version }}</code> <small id="upd-kind"></small></div>
+                            <div class="hub-kv-line"><span data-i18n="hub.updates.installed">Installed</span><code id="upd-cur">v{{ version }}</code> <small id="upd-kind"></small> <span class="hub-badge" id="upd-auto-cap" hidden></span></div>
+                            <div class="hub-kv-line" id="upd-git-line" hidden><span>Checkout</span><code id="upd-git-info">—</code></div>
                             <div class="hub-kv-line"><span data-i18n="hub.updates.status">Status</span><span id="upd-status-text">—</span></div>
+                            <div class="upd-progress-wrap" id="upd-progress-wrap" hidden>
+                                <div class="upd-progress-head">
+                                    <span id="upd-progress-phase">checking</span>
+                                    <span id="upd-progress-pct">0%</span>
+                                </div>
+                                <div class="upd-progress-track"><div class="upd-progress-bar" id="upd-progress-bar" style="width:0%"></div></div>
+                                <div class="hub-muted" id="upd-progress-msg"></div>
+                            </div>
                             <div class="hub-actions">
                                 <button class="btn btn-secondary btn-sm" onclick="Hub.checkUpdates(true)" data-i18n="hub.updates.check">Check now</button>
                                 <button class="btn btn-primary btn-sm" id="btn-apply-upd" hidden onclick="Hub.applyUpdate()" data-i18n="hub.updates.apply">Install update</button>
                                 <button class="btn btn-secondary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.updates.restart">Restart server</button>
                             </div>
-                            <p class="hub-muted">Repository <code id="upd-repo">mxsp/phonos</code> · SHA-256 verified</p>
+                            <div class="upd-hint-box" id="upd-hint-wrap" hidden>
+                                <span class="hub-muted" id="upd-hint-reason"></span>
+                                <div class="hub-url" id="upd-hint-cmd-row" hidden>
+                                    <code id="upd-hint-cmd"></code>
+                                    <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-upd-hint">Copy</button>
+                                </div>
+                            </div>
+                            <p class="hub-muted">Repository <code id="upd-repo">mxsp/phonos</code> · SHA-256 verified <span id="upd-asset-meta"></span></p>
+                            <div class="upd-notes-box" id="upd-notes-box" hidden>
+                                <div class="upd-notes-head">
+                                    <strong id="upd-release-title"></strong>
+                                    <a id="upd-release-link" href="#" target="_blank" rel="noopener">GitHub Release &nearr;</a>
+                                </div>
+                                <pre class="upd-notes-body" id="upd-release-notes"></pre>
+                            </div>
                             <hr class="hub-sep">
                             <div class="hub-grid-2 tight">
                                 <div class="aa-field hub-field">
@@ -314,6 +337,14 @@
                             <p class="hub-muted" data-i18n="hub.updates.autoHelp">Only published releases are installed. Automatic installs run whatever the repository publishes, so enable them only if you trust it. Works on the production server started by the Phonos launcher or systemd; containers are updated on the Docker host.</p>
                             <p class="hub-muted" id="upd-lastrun"></p>
                             <button class="btn btn-primary btn-sm" onclick="Hub.saveAutoUpdate()" data-i18n="common.save">Save</button>
+                            <hr class="hub-sep">
+                            <div class="upd-releases-wrap">
+                                <div class="upd-notes-head" style="margin-bottom:8px;">
+                                    <strong>Published Releases</strong>
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="Hub.loadReleases(true)">Refresh list</button>
+                                </div>
+                                <div id="upd-releases-list" class="hub-muted">Click Refresh list or Check now to load published tags.</div>
+                            </div>
                         </div>
                     </div>
                 </div>

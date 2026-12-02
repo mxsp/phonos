@@ -182,3 +182,12 @@
 .ml-logdrawer pre { flex: 1; overflow: auto; margin: 0; padding: 10px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bz-field); border: 1px solid var(--bz-line); color: var(--text-secondary); }
 
 .hub-sep { border: 0; border-top: 1px solid var(--bz-line); margin: 14px 0; }
+.upd-progress-wrap { margin: 10px 0 12px; padding: 10px; border: 1px solid var(--bz-line); background: var(--bz-field); }
+.upd-progress-head { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; margin-bottom: 6px; color: var(--text-primary); }
+.upd-progress-track { height: 6px; background: rgba(255,255,255,.08); overflow: hidden; margin-bottom: 6px; }
+.upd-progress-bar { height: 100%; background: var(--accent-primary, #0F9960); transition: width .25s ease; }
+.upd-hint-box { margin: 8px 0 10px; padding: 8px 10px; border: 1px solid rgba(245,158,11,.45); background: rgba(245,158,11,.06); }
+.upd-notes-box { margin: 10px 0 4px; padding: 10px 12px; border: 1px solid var(--bz-line); background: var(--bz-field); }
+.upd-notes-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }
+.upd-notes-head a { color: var(--accent-primary-light, #34d399); font-size: 12px; text-decoration: none; }
+.upd-notes-body { margin: 8px 0 0; max-height: 180px; overflow-y: auto; white-space: pre-wrap; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; color: var(--text-secondary); }

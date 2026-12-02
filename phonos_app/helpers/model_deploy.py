@@ -226,20 +226,33 @@ def stop_using(db, model_id: str) -> None:
 
 
 # --------------------------------------------------------------------------- health / detection
-def probe_info(url_base: str, timeout: float = 1.5) -> Optional[Dict[str, Any]]:
-    """Health payload of a ready model server (``{}`` if it has no JSON body), else ``None``."""
+def probe_status(url_base: str, timeout: float = 1.5) -> tuple[Optional[int], Dict[str, Any]]:
+    """Probe ``/v1/health/ready`` returning ``(http_status, json_body)`` (including 503 JSON)."""
+    url = url_base.rstrip("/") + HEALTH_PATH
     try:
-        req = urllib.request.Request(url_base.rstrip("/") + HEALTH_PATH, headers={"User-Agent": "phonos-model-scan/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "phonos-model-scan/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 - admin-configured LAN hosts
-            if not 200 <= resp.status < 300:
-                return None
             try:
                 body = json.loads(resp.read(4096).decode("utf-8", "replace"))
             except ValueError:
-                return {}
-            return body if isinstance(body, dict) else {}
+                body = {}
+            return resp.status, (body if isinstance(body, dict) else {})
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read(4096).decode("utf-8", "replace"))
+        except Exception:
+            body = {}
+        return exc.code, (body if isinstance(body, dict) else {})
     except Exception:  # noqa: BLE001
-        return None
+        return None, {}
+
+
+def probe_info(url_base: str, timeout: float = 1.5) -> Optional[Dict[str, Any]]:
+    """Health payload of a ready model server (``{}`` if it has no JSON body), else ``None``."""
+    status, body = probe_status(url_base, timeout=timeout)
+    if status is not None and 200 <= status < 300:
+        return body
+    return None
 
 
 def probe(url_base: str, timeout: float = 1.5) -> bool:
@@ -260,9 +273,8 @@ def identify(info: Dict[str, Any]) -> Optional[str]:
 def scan(db) -> List[Dict[str, Any]]:
     """Find running model servers on all known hosts.
 
-    Returns ``[{model_id, base_url, source}]``. ``model_id`` is ``None`` for a healthy
-    server on the shared port 8000 that does not say which model it is (e.g. an NVIDIA
-    NIM container): the admin picks the model instead of Phonos guessing.
+    Returns ``[{model_id, base_url, source, running, state, error?}]``. ``model_id`` is
+    ``None`` for a server on the shared port 8000 that does not name its model (e.g. NVIDIA NIM).
     """
     hosts = ["127.0.0.1"] + [t["address"] for t in list_targets(db) if t["id"] != "local"] + get_scan_hosts(db)
     hosts = list(dict.fromkeys(hosts))
@@ -272,20 +284,37 @@ def scan(db) -> List[Dict[str, Any]]:
         host = f"[{h}]" if ":" in h and not h.startswith("[") else h
         candidates.extend((f"http://{host}:{port}", port) for port in [*default_ports, CONTAINER_PORT])
     with ThreadPoolExecutor(max_workers=32) as pool:
-        results = list(pool.map(lambda c: (c, probe_info(c[0])), candidates))
+        results = list(pool.map(lambda c: (c, probe_status(c[0])), candidates))
 
     found: List[Dict[str, Any]] = []
-    for (base, port), info in results:
-        if info is None:
+    for (base, port), (status, info) in results:
+        if status is None:
             continue
+        ready = 200 <= status < 300
+        load_err = str(info.get("error") or "").strip() if not ready else ""
+        is_loading = (not ready and status == 503 and (info.get("status") == "loading" or load_err))
+        if not ready and not is_loading:
+            continue
+        state = "ready" if ready else ("error" if load_err else "loading")
         model_id = identify(info)
+        entry = {
+            "model_id": model_id,
+            "base_url": base,
+            "running": True,
+            "state": state,
+        }
+        if load_err:
+            entry["error"] = load_err[:300]
         if model_id:
-            found.append({"model_id": model_id, "base_url": base, "source": "reported by the server", "running": True})
+            entry["source"] = "reported by the server"
+            found.append(entry)
         elif port in default_ports:
-            found.append({"model_id": default_ports[port], "base_url": base,
-                          "source": "assumed from the port number", "running": True})
+            entry["model_id"] = default_ports[port]
+            entry["source"] = "assumed from the port number"
+            found.append(entry)
         else:
-            found.append({"model_id": None, "base_url": base, "source": "unidentified model server", "running": True})
+            entry["source"] = "unidentified model server"
+            found.append(entry)
 
     for t in list_targets(db):
         for c in docker_ps(t):
@@ -293,8 +322,9 @@ def scan(db) -> List[Dict[str, Any]]:
             if mid in CATALOG_BY_ID and c.get("host_port"):
                 base = f"http://{t['address']}:{c['host_port']}"
                 if not any(f["model_id"] == mid and f["base_url"] == base for f in found):
+                    running = c.get("state") == "running"
                     found.append({"model_id": mid, "base_url": base, "source": f"docker on {t['name']}",
-                                  "running": c.get("state") == "running"})
+                                  "running": running, "state": "running" if running else (c.get("state") or "stopped")})
     return found
 
 
@@ -314,6 +344,8 @@ def docker_ps(target: Dict[str, Any]) -> List[Dict[str, Any]]:
         )
     except (OSError, subprocess.SubprocessError):
         return []
+    if out.returncode != 0:
+        return []
     rows = []
     for line in out.stdout.splitlines():
         try:
@@ -327,6 +359,106 @@ def docker_ps(target: Dict[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
+def _docker_inspect(target: Dict[str, Any], name: str) -> Optional[Dict[str, Any]]:
+    if not shutil.which("docker"):
+        return None
+    try:
+        out = subprocess.run(
+            _docker(target, "inspect", "--format", "{{.State.Status}}|{{.RestartCount}}|{{.State.ExitCode}}|{{.State.OOMKilled}}", name),
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    parts = (out.stdout or "").strip().split("|")
+    if len(parts) < 4:
+        return None
+    try:
+        restarts = int(parts[1] or 0)
+    except ValueError:
+        restarts = 0
+    try:
+        exit_code = int(parts[2] or 0)
+    except ValueError:
+        exit_code = 0
+    return {
+        "state": parts[0].strip().lower(),
+        "restarts": restarts,
+        "exit_code": exit_code,
+        "oom_killed": parts[3].strip().lower() == "true",
+    }
+
+
+def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
+    """Merge live Docker container states into saved deployment records."""
+    deps = list_deployments(db)
+    if not deps or not shutil.which("docker"):
+        return deps
+    targets = {t["id"]: t for t in list_targets(db)}
+    by_target: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    reachable_targets: set[str] = set()
+    for tid in {d.get("target") for d in deps.values() if d.get("target")}:
+        t = targets.get(tid)
+        if not t:
+            continue
+        if tid == "local" and not docker_info("").get("available"):
+            continue
+        if tid != "local" and not docker_info(t.get("docker_host", "")).get("available"):
+            continue
+        reachable_targets.add(tid)
+        ps_rows = docker_ps(t)
+        by_target[tid] = {
+            row["name"]: row for row in ps_rows if row.get("name")
+        }
+
+    if not reachable_targets:
+        return deps
+
+    updated = False
+    merged: Dict[str, Dict[str, Any]] = {}
+    for mid, raw_dep in deps.items():
+        d = dict(raw_dep)
+        tid = d.get("target")
+        if tid in reachable_targets and d.get("status") != "failed":
+            cname = d.get("container") or f"phonos-model-{mid}"
+            live = by_target.get(tid, {}).get(cname)
+            if not live:
+                if d.get("status") != "missing":
+                    d["status"] = "missing"
+                    d["live_state"] = "missing"
+                    d["error"] = "Container not found on target Docker host."
+                    updated = True
+            else:
+                state = (live.get("state") or "").lower()
+                new_status = "running" if state == "running" else "stopped"
+                if d.get("status") != new_status or d.get("live_state") != state:
+                    d["status"] = new_status
+                    d["live_state"] = state
+                    d["live_status"] = live.get("status") or ""
+                    if new_status == "running":
+                        d["error"] = ""
+                    updated = True
+        merged[mid] = d
+    if updated:
+        _set_json(db, "model_deployments", merged)
+    return merged
+
+
+def _port_listening_local(port: int) -> bool:
+    import socket
+
+    for family, addr in ((socket.AF_INET, ("127.0.0.1", port)), (socket.AF_INET6, ("::1", port))):
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as s:
+                s.settimeout(0.3)
+                if s.connect_ex(addr) == 0:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def container_action(db, model_id: str, action: str) -> str:
     dep = list_deployments(db).get(model_id)
     if not dep:
@@ -337,18 +469,24 @@ def container_action(db, model_id: str, action: str) -> str:
     name = dep.get("container") or f"phonos-model-{model_id}"
     if action == "logs":
         out = subprocess.run(_docker(target, "logs", "--tail", "200", name), capture_output=True, text=True, timeout=30, check=False)
+        if out.returncode != 0 and "no such container" in (out.stderr or "").lower():
+            _save_deployment(db, model_id, {"status": "missing", "error": "Container not found on Docker host."})
+            raise RuntimeError("Container no longer exists. Remove or redeploy it.")
         return (out.stdout + out.stderr)[-20000:]
     if action not in ("start", "stop", "restart", "remove"):
         raise ValueError("Unknown action.")
     cmd = _docker(target, "rm", "-f", name) if action == "remove" else _docker(target, action, name)
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
     if out.returncode != 0 and action != "remove":
-        raise RuntimeError((out.stderr or out.stdout or "docker failed").strip()[:400])
+        err_msg = (out.stderr or out.stdout or "docker failed").strip()[:400]
+        if "no such container" in err_msg.lower():
+            _save_deployment(db, model_id, {"status": "missing", "error": "Container not found on Docker host."})
+        raise RuntimeError(err_msg)
     if action == "remove":
         stop_using(db, model_id)
         _save_deployment(db, model_id, None)
         return "Removed. The built-in model uses its default endpoint again after a restart."
-    _save_deployment(db, model_id, {"status": "running" if action in ("start", "restart") else "stopped"})
+    _save_deployment(db, model_id, {"status": "running" if action in ("start", "restart") else "stopped", "error": ""})
     return "Done."
 
 
@@ -384,9 +522,30 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
     port = int(port or model["default_port"])
     if not 1024 <= port <= 65535:
         raise ValueError("Port must be between 1024 and 65535.")
+    existing_deps = list_deployments(db)
+    for other_id, other in existing_deps.items():
+        if (
+            other_id != model_id
+            and other.get("target") == target_id
+            and int(other.get("port") or 0) == port
+            and other.get("status") not in ("failed", "missing")
+        ):
+            raise ValueError(f"Port {port} is already assigned to '{other_id}' on {target['name']}.")
+    with _JOBS_LOCK:
+        for j in _JOBS.values():
+            if j["state"] in ("queued", "running") and j.get("target") == target_id and j.get("port") == port:
+                raise ValueError(f"Port {port} is already reserved by an active deployment of '{j['model_id']}'.")
+    same_model_dep = existing_deps.get(model_id) or {}
+    reusing_same_port = (
+        same_model_dep.get("target") == target_id
+        and int(same_model_dep.get("port") or 0) == port
+        and same_model_dep.get("status") == "running"
+    )
+    if target_id == "local" and not reusing_same_port and _port_listening_local(port):
+        raise ValueError(f"Port {port} is already in use on this server.")
     job_id = uuid.uuid4().hex[:12]
     with _JOBS_LOCK:
-        _JOBS[job_id] = {"id": job_id, "model_id": model_id, "target": target_id, "state": "queued",
+        _JOBS[job_id] = {"id": job_id, "model_id": model_id, "target": target_id, "port": port, "state": "queued",
                          "step": "Queued", "log": [], "started_at": _now(), "url": None}
     th = threading.Thread(
         target=_run_deploy, name=f"deploy-{model_id}",
@@ -422,8 +581,20 @@ def _stream(job_id: str, cmd: List[str], timeout: float) -> int:
     return proc.wait()
 
 
+def _tail_container_logs(target: Dict[str, Any], name: str, tail: int = 30) -> str:
+    try:
+        out = subprocess.run(
+            _docker(target, "logs", "--tail", str(tail), name),
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        return (out.stdout + out.stderr).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id) -> None:  # pragma: no cover - needs Docker
     from .database import get_db
+    from .model_catalog import detect_gpus
 
     mid = model["id"]
     name = f"phonos-model-{mid}"
@@ -437,6 +608,11 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id)
         if gpu and not info.get("gpu_runtime"):
             raise RuntimeError("GPU requested but the NVIDIA container runtime is not installed on the target.")
         if model["gpu"] == "required" and not gpu:
+            if target.get("id") == "local" and detect_gpus():
+                raise RuntimeError(
+                    f"{model['name']} needs GPU passthrough, and this host has an NVIDIA GPU, "
+                    "but Docker does not have the NVIDIA Container Toolkit runtime enabled."
+                )
             raise RuntimeError(f"{model['name']} needs an NVIDIA GPU, but none is available on {target['name']}.")
         device = "cuda" if gpu else "cpu"
         _log(job_id, f"Docker {info.get('server_version')} · {info.get('cpus')} CPUs · {info.get('ram_gb')} GB RAM · device={device}")
@@ -462,11 +638,50 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id)
         _log(job_id, f"Waiting for {base}{HEALTH_PATH} (first start downloads the model weights — can take a while)",
              step="Downloading weights / warming up")
         deadline = time.monotonic() + 3 * 3600
+        seen_log_lines: set[str] = set()
+        last_log_poll = 0.0
         while time.monotonic() < deadline:
-            if probe(base, timeout=3):
+            http_code, health_body = probe_status(base, timeout=3)
+            if http_code is not None and 200 <= http_code < 300:
                 break
-            time.sleep(10)
+            if http_code == 503 and health_body.get("error"):
+                tail = _tail_container_logs(target, name, tail=40)
+                if tail:
+                    for ln in tail.splitlines():
+                        _log(job_id, ln)
+                raise RuntimeError(f"Model initialization failed: {health_body['error']}")
+
+            inspected = _docker_inspect(target, name)
+            if inspected:
+                if inspected["oom_killed"]:
+                    tail = _tail_container_logs(target, name, tail=30)
+                    for ln in tail.splitlines():
+                        _log(job_id, ln)
+                    raise RuntimeError("Container was killed out of memory (OOM) during model loading.")
+                if inspected["state"] in ("exited", "dead"):
+                    tail = _tail_container_logs(target, name, tail=40)
+                    for ln in tail.splitlines():
+                        _log(job_id, ln)
+                    raise RuntimeError(f"Container {inspected['state']} during startup (exit code {inspected['exit_code']}).")
+                if inspected["restarts"] >= 2:
+                    tail = _tail_container_logs(target, name, tail=40)
+                    for ln in tail.splitlines():
+                        _log(job_id, ln)
+                    raise RuntimeError(f"Container is crash-looping ({inspected['restarts']} restarts).")
+
+            if time.monotonic() - last_log_poll >= 20.0:
+                last_log_poll = time.monotonic()
+                tail = _tail_container_logs(target, name, tail=15)
+                for ln in tail.splitlines():
+                    stripped = ln.strip()
+                    if stripped and stripped not in seen_log_lines:
+                        seen_log_lines.add(stripped)
+                        _log(job_id, stripped)
+            time.sleep(8)
         else:
+            tail = _tail_container_logs(target, name, tail=40)
+            for ln in tail.splitlines():
+                _log(job_id, ln)
             raise RuntimeError("Container did not become healthy in time. Check the logs.")
 
         url = base + model["api_path"]
@@ -475,7 +690,8 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id)
             _set_override(db, model, url, actor_id)
             runnable = _register_custom_model(db, model, url, actor_id)
             _save_deployment(db, mid, {"target": target["id"], "port": port, "expose_lan": expose_lan, "device": device,
-                                       "status": "running", "container": name, "image": image, "url": url, "error": ""})
+                                       "status": "running", "live_state": "running", "container": name, "image": image,
+                                       "url": url, "error": ""})
         with _JOBS_LOCK:
             _JOBS[job_id]["url"] = url
         if runnable:

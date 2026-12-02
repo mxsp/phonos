@@ -4970,9 +4970,9 @@ const Views = {
                             </svg>
                             Back to Projects
                         </button>
-                        <div class="flex items-center gap-2">
+                        <div class="flex items-center gap-3 flex-wrap">
                             <h2 style="margin: 0;">${escapeHtml(project.name)}</h2>
-                    ${project.is_private ? '<span class="badge badge-info"><span data-i18n="projects.private">Private</span></span>' : '<span class="badge badge-success"><span data-i18n="projects.public">Public</span></span>'}
+                    ${project.is_private ? '<span class="badge badge-info" style="margin-left: 2px;"><span data-i18n="projects.private">Private</span></span>' : '<span class="badge badge-success" style="margin-left: 2px;"><span data-i18n="projects.public">Public</span></span>'}
                         </div>
                         <p class="text-sm text-muted" style="margin-top: var(--space-1);">${escapeHtml(project.description || 'No description')}</p>
                     </div>
@@ -8286,25 +8286,6 @@ console.log(data);`
                 }
 
             </style>
-
-            <style>
-            .settings-subnav-link-platform {
-                color: #ea580c;
-            }
-            .settings-subnav-link-platform:hover {
-                background: rgba(249, 115, 22, 0.12);
-                color: #f97316;
-            }
-            .settings-subnav-link-platform.active {
-                background: rgba(249, 115, 22, 0.18);
-                color: #f97316;
-                box-shadow: inset 0 0 0 1px rgba(249, 115, 22, 0.35);
-            }
-            .settings-section-platform .settings-section-heading-icon {
-                background: rgba(249, 115, 22, 0.15);
-                color: #f97316;
-            }
-            </style>
         `;
 
             // Store data for navigation
@@ -11248,10 +11229,11 @@ console.log(data);`
         }
 
         try {
-            const [stats, warnings, testers] = await Promise.all([
-                API.get('/api/admin/stats'),
-                API.get('/api/admin/warnings'),
-                API.get('/api/admin/trusted-testers', { skipCache: true }).catch(() => ({ applications: [] }))
+            const [stats, warnings, testers, workers] = await Promise.all([
+                API.get('/api/admin/stats', { skipCache: true }),
+                API.get('/api/admin/warnings', { skipCache: true }),
+                API.get('/api/admin/trusted-testers', { skipCache: true }).catch(() => ({ applications: [] })),
+                API.get('/api/workers', { skipCache: true }).catch(() => [])
             ]);
             const t = (key, fallback) => (window.i18n ? window.i18n.t(`trustedTester.${key}`) : '') || fallback;
             const ttBadge = { pending: 'warning', approved: 'success', graduated: 'info', rejected: 'secondary', revoked: 'danger' };
@@ -11263,31 +11245,164 @@ console.log(data);`
                 graduated: []
             };
             const applications = testers.applications || [];
+            const workerNodes = Array.isArray(stats.worker_stats) ? stats.worker_stats : [];
+            const modelWorkers = Array.isArray(workers) ? workers : [];
+            const healthIssues = Array.isArray(stats.health_issues) ? stats.health_issues : [];
+            const stuckJobs = Array.isArray(stats.stuck_jobs) ? stats.stuck_jobs : [];
+            const sys = stats.system_stats || {};
+            const dbStats = stats.database_stats || {};
+            const onlineModels = modelWorkers.filter(w => Number(w.count || 0) > 0 || w.runtime_status === 'online').length;
+            const fmtUptime = (secs) => {
+                const s = Math.max(0, Math.floor(Number(secs || 0)));
+                const d = Math.floor(s / 86400);
+                const h = Math.floor((s % 86400) / 3600);
+                const m = Math.floor((s % 3600) / 60);
+                if (d > 0) return `${d}d ${h}h`;
+                if (h > 0) return `${h}h ${m}m`;
+                return `${m}m ${s % 60}s`;
+            };
 
             this.contentArea.innerHTML = `
+                <div class="flex justify-between items-center" style="flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-5);">
+                    <div>
+                        <h2 style="margin: 0;">Worker Oversight &amp; Admin</h2>
+                        <div class="text-sm text-muted" style="margin-top: 4px;">
+                            Uptime ${escapeHtml(fmtUptime(sys.system_uptime))} · Redis: <span class="badge badge-${sys.redis_mode === 'connected' ? 'success' : (sys.redis_mode === 'error' ? 'danger' : 'secondary')}">${escapeHtml(sys.redis_mode || 'unknown')}</span> · Error rate ${(Number(sys.error_rate || 0) * 100).toFixed(1)}%
+                        </div>
+                    </div>
+                    <div class="flex items-center" style="gap: 8px; flex-wrap: wrap;">
+                        <button class="btn btn-secondary btn-sm" onclick="App.renderAdmin()">Refresh</button>
+                        <a class="btn btn-secondary btn-sm" href="/admin/settings#health">System Health</a>
+                        <a class="btn btn-secondary btn-sm" href="/admin/accounts">Manage Users</a>
+                        <a class="btn btn-primary btn-sm" href="/admin/settings#updates">Server Settings &amp; Updates</a>
+                    </div>
+                </div>
+
                 <div class="grid grid-4" style="margin-bottom: var(--space-6);">
                     <div class="card">
                         <div class="card-body">
                             <div class="text-sm text-muted">Total Users</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${stats.database_stats?.total_users || 0}</div>
+                            <div style="font-size: var(--text-2xl); font-weight: 600;">${dbStats.total_users || 0}</div>
+                            <div class="text-sm text-muted">${dbStats.total_projects || 0} projects</div>
                         </div>
                     </div>
                     <div class="card">
                         <div class="card-body">
                             <div class="text-sm text-muted">Active Workers</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${stats.system_stats?.active_workers || 0}</div>
+                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(sys.active_workers ?? 0))}</div>
+                            <div class="text-sm text-muted">${onlineModels} / ${modelWorkers.length} model pools online</div>
                         </div>
                     </div>
                     <div class="card">
                         <div class="card-body">
                             <div class="text-sm text-muted">Jobs Queued</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${stats.system_stats?.jobs_queued || 0}</div>
+                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(sys.jobs_queued ?? 0))}</div>
+                            <div class="text-sm text-muted">${sys.jobs_processing || 0} processing · ${dbStats.jobs_today || 0} today</div>
                         </div>
                     </div>
                     <div class="card">
                         <div class="card-body">
                             <div class="text-sm text-muted">Storage Used</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${stats.database_stats?.total_storage_used_formatted || '0 B'}</div>
+                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(dbStats.total_storage_used_formatted || '0 B')}</div>
+                            <div class="text-sm text-muted">${dbStats.total_files || 0} files · ${dbStats.total_jobs || 0} total jobs</div>
+                        </div>
+                    </div>
+                </div>
+
+                ${(healthIssues.length > 0 || stuckJobs.length > 0) ? `
+                <div class="card" style="margin-bottom: var(--space-6); border-color: rgba(245, 158, 11, 0.55);">
+                    <div class="card-header flex justify-between items-center">
+                        <h3 class="card-title">Health &amp; Queue Alerts (${healthIssues.length})</h3>
+                        <button class="btn btn-secondary btn-sm" onclick="App.pruneStaleWorkers()">Prune Disconnected Workers</button>
+                    </div>
+                    <div class="card-body">
+                        <ul style="margin: 0; padding-left: 18px; display: grid; gap: 6px;">
+                            ${healthIssues.map(issue => `<li>${escapeHtml(issue)}</li>`).join('')}
+                        </ul>
+                        ${stuckJobs.length > 0 ? `
+                        <div style="margin-top: var(--space-4);">
+                            <div class="text-sm text-muted" style="margin-bottom: 8px;">Stuck Processing Jobs</div>
+                            <table class="table">
+                                <thead><tr><th>Job ID</th><th>Model</th><th>Project / User</th><th>Age</th><th>Action</th></tr></thead>
+                                <tbody>
+                                    ${stuckJobs.map(sj => `
+                                        <tr>
+                                            <td><code>${escapeHtml(sj.job_id || '')}</code></td>
+                                            <td>${escapeHtml(sj.model || '')}</td>
+                                            <td>${escapeHtml([sj.project_name, sj.username].filter(Boolean).join(' · ') || '—')}</td>
+                                            <td>${escapeHtml(fmtUptime(sj.age_seconds))}</td>
+                                            <td><button class="btn btn-ghost btn-sm text-danger" onclick="App.failStuckJob('${escapeHtml(sj.job_id || '')}')">Mark Failed</button></td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>` : ''}
+                    </div>
+                </div>` : ''}
+
+                <!-- Worker Heartbeats & Model Pool Status -->
+                <div class="card" style="margin-bottom: var(--space-6);">
+                    <div class="card-header flex justify-between items-center">
+                        <h3 class="card-title">Worker Nodes &amp; Model Runtime (${workerNodes.length} registered)</h3>
+                        <div class="flex items-center" style="gap: 8px;">
+                            ${workerNodes.some(w => w.status === 'disconnected') ? `<button class="btn btn-secondary btn-sm" onclick="App.pruneStaleWorkers()">Prune Stale</button>` : ''}
+                        </div>
+                    </div>
+                    <div class="card-body" style="padding: 0;">
+                        <table class="table">
+                            <thead>
+                                <tr>
+                                    <th>Worker ID</th>
+                                    <th>Type / Model</th>
+                                    <th>Status</th>
+                                    <th>Completed / Failed</th>
+                                    <th>Last Seen</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${workerNodes.map(w => `
+                                    <tr>
+                                        <td><code>${escapeHtml(w.worker_id || '')}</code></td>
+                                        <td>${escapeHtml(w.worker_type || 'N/A')}</td>
+                                        <td><span class="badge badge-${w.status === 'active' ? 'success' : 'danger'}">${escapeHtml(w.status || 'unknown')}</span></td>
+                                        <td>${Number(w.jobs_completed || 0)} / ${Number(w.jobs_failed || 0)}</td>
+                                        <td>${w.last_seen_ago_seconds != null ? `${Math.round(Number(w.last_seen_ago_seconds))}s ago` : '—'}</td>
+                                        <td>
+                                            <button class="btn btn-ghost btn-sm text-danger" onclick="App.pruneStaleWorkers('${escapeHtml(w.worker_id || '')}')">Remove</button>
+                                        </td>
+                                    </tr>
+                                `).join('')}
+                                ${workerNodes.length === 0 ? '<tr><td colspan="6" class="text-center text-muted">No live worker heartbeats recorded in Redis yet.</td></tr>' : ''}
+                            </tbody>
+                        </table>
+                        <div style="border-top: 1px solid var(--border-color, rgba(255,255,255,0.08)); padding: var(--space-4);">
+                            <div class="text-sm text-muted" style="margin-bottom: var(--space-3); font-weight: 600;">Model Pool Capacity (/api/workers)</div>
+                            <table class="table">
+                                <thead>
+                                    <tr>
+                                        <th>Model</th>
+                                        <th>Workers</th>
+                                        <th>Runtime</th>
+                                        <th>Queued</th>
+                                        <th>Processing (Stuck)</th>
+                                        <th>Max Uptime</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${modelWorkers.map(m => `
+                                        <tr>
+                                            <td><strong>${escapeHtml(m.model_name || m.model_id || '')}</strong> <small class="text-muted">(${escapeHtml(m.model_id || '')})</small></td>
+                                            <td>${Number(m.count || 0)}</td>
+                                            <td><span class="badge badge-${m.runtime_status === 'online' ? 'success' : (m.runtime_status === 'degraded' ? 'warning' : 'secondary')}">${escapeHtml(m.runtime_status || m.status || 'offline')}</span></td>
+                                            <td>${Number(m.queue_depth || 0)}</td>
+                                            <td>${Number(m.processing_jobs || 0)}${Number(m.stuck_processing_jobs || 0) > 0 ? ` <span class="badge badge-danger">${Number(m.stuck_processing_jobs)} stuck</span>` : ''}</td>
+                                            <td>${m.uptime_seconds_max ? escapeHtml(fmtUptime(m.uptime_seconds_max)) : '—'}</td>
+                                        </tr>
+                                    `).join('')}
+                                    ${modelWorkers.length === 0 ? '<tr><td colspan="6" class="text-center text-muted">No configured model pools reported.</td></tr>' : ''}
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
@@ -11373,8 +11488,9 @@ console.log(data);`
                 </div>
 
                 <div class="card">
-                    <div class="card-header">
+                    <div class="card-header flex justify-between items-center">
                         <h3 class="card-title">User Management</h3>
+                        <a class="btn btn-secondary btn-sm" href="/admin/accounts">Full Account Controls &rarr;</a>
                     </div>
                     <div class="card-body" style="padding: 0;">
                         <table class="table">
@@ -11382,17 +11498,19 @@ console.log(data);`
                                 <tr>
                                     <th>Username</th>
                                     <th>Email</th>
-                                    <th>Plan</th>
+                                    <th>Role / Plan</th>
+                                    <th>Status</th>
                                     <th>Created</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 ${(stats.users || []).map(u => `
                                     <tr>
-                                        <td>${escapeHtml(u.username || '')}</td>
-                                        <td>${escapeHtml(u.email || '')}</td>
-                                        <td><span style="font-size: 0.7rem; padding: 2px 6px; border-radius: var(--r-ui, 0px); background: rgba(99, 102, 241, 0.08); color: var(--color-text-muted);">${u.plan || 'Standard'}</span></td>
-                                        <td>${App.formatDate(u.created_at)}</td>
+                                        <td><strong>${escapeHtml(u.username || '')}</strong></td>
+                                        <td>${escapeHtml(u.email || '—')}</td>
+                                        <td><span style="font-size: 0.7rem; padding: 2px 6px; border-radius: var(--r-ui, 0px); background: rgba(99, 102, 241, 0.08); color: var(--color-text-muted);">${escapeHtml(u.role || 'scientist')} · ${escapeHtml(u.plan || 'Standard')}</span></td>
+                                        <td><span class="badge badge-${u.is_active === 0 || u.is_active === false ? 'danger' : 'success'}">${u.is_active === 0 || u.is_active === false ? 'Disabled' : 'Active'}</span></td>
+                                        <td>${u.created_at ? App.formatDate(u.created_at) : '—'}</td>
                                     </tr>
                                 `).join('')}
                             </tbody>
@@ -11402,7 +11520,38 @@ console.log(data);`
             `;
         } catch (error) {
             console.error('Error rendering admin panel:', error);
+            this.contentArea.innerHTML = `
+                <div class="card">
+                    <div class="card-body">
+                        <h3 style="margin-top: 0;">Worker Oversight Unavailable</h3>
+                        <p class="text-muted">${escapeHtml(error?.message || 'Could not load admin statistics.')}</p>
+                        <button class="btn btn-primary btn-sm" onclick="App.renderAdmin()">Retry</button>
+                    </div>
+                </div>
+            `;
             Toast.error('Failed to load admin data');
+        }
+    },
+
+    async pruneStaleWorkers(workerId) {
+        try {
+            const res = await API.post('/api/admin/workers/prune-stale', workerId ? { worker_id: workerId } : {});
+            Toast.success(`Pruned ${res.count || 0} worker record(s)`);
+            this.renderAdmin();
+        } catch (error) {
+            Toast.error(error?.message || 'Failed to prune workers');
+        }
+    },
+
+    async failStuckJob(jobId) {
+        if (!jobId) return;
+        if (!confirm(`Mark stuck job ${jobId} as failed?`)) return;
+        try {
+            await API.post(`/api/admin/jobs/${encodeURIComponent(jobId)}/fail-stuck`, {});
+            Toast.success(`Job ${jobId} marked failed`);
+            this.renderAdmin();
+        } catch (error) {
+            Toast.error(error?.message || 'Failed to update job');
         }
     },
 
@@ -11594,58 +11743,46 @@ console.log(data);`
         const headerProjects = (userInfo.project_count !== null && userInfo.project_count !== undefined) ? Number(userInfo.project_count).toLocaleString() : '—';
         const headerActiveJobs = (userInfo.active_job_count !== null && userInfo.active_job_count !== undefined) ? Number(userInfo.active_job_count).toLocaleString() : '—';
         const headerCompletedJobs = (userInfo.completed_job_count !== null && userInfo.completed_job_count !== undefined) ? Number(userInfo.completed_job_count).toLocaleString() : null;
-        const storageBarColor = userInfo.storage_over_quota ? '#f87171' : (storagePercent >= 90 ? '#fbbf24' : 'rgba(255,255,255,0.9)');
-        const headerStatLabel = 'font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: rgba(255,255,255,0.7); margin-bottom: 6px;';
-        const headerStatCard = 'background: rgba(0,0,0,0.18); border: 1px solid rgba(255,255,255,0.45); border-radius: var(--r-ui, 0px); padding: 12px 16px;';
+        const storageBarColor = userInfo.storage_over_quota ? '#f87171' : (storagePercent >= 90 ? '#fbbf24' : 'var(--color-text-primary, #f5f8fa)');
+        const isAdminUser = Boolean(window.PHONOS_CONFIG?.isAdmin || userInfo.is_admin);
+        const settingsSubtitleParts = [
+            userInfo.username || '',
+            userInfo.email || '',
+            headerPlan ? `${headerPlan} plan` : ''
+        ].filter(Boolean);
 
         this.contentArea.innerHTML = `
-            <div class="hero-banner" style="--hero-color: #6366f1;">
-                <div class="hero-banner__body">
-                    <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 16px;">
-                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">
-                            <circle cx="12" cy="12" r="3"/>
-                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-                        </svg>
+            <div class="settings-headbar">
+                <div class="settings-headbar__top">
+                    <div class="settings-headbar__identity">
+                        <div class="settings-headbar__icon" aria-hidden="true">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="12" cy="12" r="3"/>
+                                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                            </svg>
+                        </div>
                         <div>
-                            <h2 style="margin: 0; color: white; font-size: 32px; font-weight: 700;" data-i18n="settings.title">Settings</h2>
-                            ${(userInfo.username || userInfo.email) ? `<p style="margin: 4px 0 0; color: rgba(255,255,255,0.8); font-size: 14px;">${escapeHtml(userInfo.username || '')}${(userInfo.username && userInfo.email) ? ' &middot; ' : ''}${escapeHtml(userInfo.email || '')}</p>` : ''}
+                            <h2 class="settings-headbar__title" data-i18n="settings.title">Settings</h2>
+                            <div class="settings-headbar__meta">${escapeHtml(settingsSubtitleParts.join(' · ') || 'Workspace preferences')}</div>
                         </div>
                     </div>
-                    <p style="color: rgba(255,255,255,0.9); font-size: 16px; margin: 0 0 24px; max-width: 600px;" data-i18n="settings.heroDescription">
-                        Manage your account preferences, theme customization, and application settings.
-                    </p>
-                    <div style="display: flex; flex-wrap: wrap; gap: 12px;">
-                        <div style="${headerStatCard} flex: 1 1 140px; min-width: 130px;">
-                            <div style="${headerStatLabel}" data-i18n="settings.headerPlan">Plan</div>
-                            <span style="display: inline-block; background: rgba(255,255,255,0.2); color: white; border-radius: 999px; padding: 2px 12px; font-size: 13px; font-weight: 600;">${escapeHtml(headerPlan || '—')}</span>
-                        </div>
-                        <div style="${headerStatCard} flex: 1 1 150px; min-width: 140px;">
-                            <div style="${headerStatLabel}" data-i18n="settings.headerCredits">Credits</div>
-                            <div style="color: white; font-size: 18px; font-weight: 700;">${headerCredits}</div>
-                            ${headerCreditsReset ? `<div style="font-size: 12px; color: rgba(255,255,255,0.7); margin-top: 2px;"><span data-i18n="settings.headerCreditsReset">resets</span> ${headerCreditsReset}</div>` : ''}
-                        </div>
-                        <div style="${headerStatCard} flex: 2 1 220px; min-width: 200px;">
-                            <div style="${headerStatLabel}" data-i18n="settings.headerStorage">Storage</div>
-                            <div style="height: 6px; background: rgba(255,255,255,0.25); border-radius: var(--r-ui, 0px); overflow: hidden; margin: 8px 0 6px;">
-                                <div style="height: 100%; width: ${Math.min(100, Math.max(0, storagePercent))}%; background: ${storageBarColor}; border-radius: var(--r-ui, 0px);"></div>
-                            </div>
-                            <div style="font-size: 12px; color: rgba(255,255,255,0.8);">${storageSummary} (${storagePercent}%)</div>
-                        </div>
-                        <div style="${headerStatCard} flex: 1 1 130px; min-width: 120px;">
-                            <div style="${headerStatLabel}" data-i18n="settings.headerProjects">Projects</div>
-                            <div style="color: white; font-size: 18px; font-weight: 700;">${headerProjects}</div>
-                        </div>
-                        <div style="${headerStatCard} flex: 1 1 150px; min-width: 140px;">
-                            <div style="${headerStatLabel}" data-i18n="settings.headerActiveJobs">Active Jobs</div>
-                            <div style="color: white; font-size: 18px; font-weight: 700;">${headerActiveJobs}</div>
-                            ${headerCompletedJobs !== null ? `<div style="font-size: 12px; color: rgba(255,255,255,0.7); margin-top: 2px;">${headerCompletedJobs} <span data-i18n="settings.headerCompletedJobs">completed</span></div>` : ''}
-                        </div>
+                    <div class="settings-headbar__stats">
+                        <div class="settings-headbar__chip"><span>Credits</span><strong>${headerCredits}</strong>${headerCreditsReset ? `<small>resets ${escapeHtml(headerCreditsReset)}</small>` : ''}</div>
+                        <div class="settings-headbar__chip"><span>Storage</span><strong style="color:${storageBarColor}">${escapeHtml(storageSummary)}</strong><small>${storagePercent.toFixed(0)}%</small></div>
+                        <div class="settings-headbar__chip"><span>Projects</span><strong>${headerProjects}</strong></div>
+                        <div class="settings-headbar__chip"><span>Jobs</span><strong>${headerActiveJobs} active</strong>${headerCompletedJobs !== null ? `<small>${headerCompletedJobs} done</small>` : ''}</div>
                     </div>
+                    ${isAdminUser ? `
+                    <div class="settings-headbar__actions">
+                        <a href="#settings-software-updates-card" class="btn btn-secondary btn-sm">Updates</a>
+                        <a href="/admin/settings" class="btn btn-primary btn-sm">Server Settings</a>
+                    </div>
+                    ` : ''}
                 </div>
             </div>
 
             <nav class="settings-subnav" aria-label="Jump to section">
-                <a class="settings-subnav-link" href="#settings-section-account" data-subnav-target="account">
+                <a class="settings-subnav-link active" href="#settings-section-account" data-subnav-target="account">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
                     <span data-i18n="settings.sections.account">Account</span>
                 </a>
@@ -11665,12 +11802,6 @@ console.log(data);`
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                     <span data-i18n="settings.sections.support">Support &amp; Legal</span>
                 </a>
-                <!-- Platform Settings subnav link — temporarily disabled.
-                <a class="settings-subnav-link settings-subnav-link-platform" href="#settings-section-platform" data-subnav-target="platform">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                    <span data-i18n="settings.sections.platform">Platform Settings</span>
-                </a>
-                -->
             </nav>
 
             <section class="settings-section" id="settings-section-account">
@@ -11679,7 +11810,7 @@ console.log(data);`
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
                     </span>
                     <span class="settings-section-heading-text" data-i18n="settings.sections.account">Account</span>
-                    <span class="settings-section-heading-count">${(window.PHONOS_CONFIG?.isAdmin || userInfo.is_admin) ? '3' : '2'}</span>
+                    <span class="settings-section-heading-count">${isAdminUser ? '4' : '3'}</span>
                 </h2>
                 <div class="settings-section-cards">
                     <div class="card">
@@ -11691,7 +11822,7 @@ console.log(data);`
                                 <div class="avatar avatar-xl">${userInfo.username?.[0]?.toUpperCase() || 'U'}</div>
                                 <div>
                                     <h4>${escapeHtml(userInfo.username)}</h4>
-                                    <p class="text-sm text-muted">${escapeHtml(userInfo.email)}</p>
+                                    <p class="text-sm text-muted">${escapeHtml(userInfo.email || 'Local lab account')}</p>
                                 </div>
                             </div>
 
@@ -11704,8 +11835,8 @@ console.log(data);`
 
                                 <div class="grid grid-2" style="gap: var(--space-4);">
                                     <div class="form-group">
-                                        <label class="form-label" data-i18n="settings.email">Email</label>
-                                        <input type="email" class="form-input" value="${escapeHtml(userInfo.email)}" name="email" required>
+                                        <label class="form-label" data-i18n="settings.email">Email (Optional)</label>
+                                        <input type="email" class="form-input" value="${escapeHtml(userInfo.email || '')}" name="email" placeholder="Optional">
                                     </div>
                                     <div class="form-group">
                                         <label class="form-label" data-i18n="settings.legalName">Legal Name</label>
@@ -11786,17 +11917,43 @@ console.log(data);`
                             </button>
                         </div>
                     </div>
-                    ${(window.PHONOS_CONFIG?.isAdmin || userInfo.is_admin) ? `
-                    <div class="card card-span-2" id="admin-server-settings-card">
+                    ${isAdminUser ? `
+                    <div class="card" id="admin-server-settings-card">
                         <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
                             <h3 class="card-title" data-i18n="hub.title">Server Settings</h3>
-                            <a href="/admin/settings" class="btn btn-primary btn-sm" data-i18n="settings.serverSettingsLink">Open Server Settings</a>
+                            <a href="/admin/settings" class="btn btn-secondary btn-sm" data-i18n="settings.serverSettingsLink">Open Server Settings</a>
                         </div>
                         <div class="card-body">
-                            <p class="text-sm text-muted" style="margin:0;" data-i18n="settings.serverSettingsHint">API keys, users, endpoints and network access are managed by admins in Server Settings.</p>
+                            <p class="text-sm text-muted" style="margin:0 0 var(--space-3);" data-i18n="settings.serverSettingsHint">API keys, users, model containers, endpoints, and LAN access are managed by admins in Server Settings.</p>
+                            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                <a href="/dashboard#admin" class="btn btn-secondary btn-sm">Worker Oversight</a>
+                                <a href="/admin/accounts" class="btn btn-secondary btn-sm">Lab Accounts</a>
+                                <a href="/admin/settings#models" class="btn btn-secondary btn-sm">Model Library</a>
+                            </div>
                         </div>
                     </div>
                     ` : ''}
+                    <div class="card${isAdminUser ? '' : ' card-span-2'}" id="settings-software-updates-card">
+                        <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                            <h3 class="card-title">Software Updates</h3>
+                            <span class="badge badge-secondary" id="settings-upd-badge">Checking...</span>
+                        </div>
+                        <div class="card-body">
+                            <div class="text-sm" style="display:grid;gap:6px;margin-bottom:var(--space-3);">
+                                <div><span class="text-muted">Installed version:</span> <code id="settings-upd-cur">v${escapeHtml(window.PHONOS_CONFIG?.appVersion || '1.1.0')}</code> <small class="text-muted" id="settings-upd-kind"></small></div>
+                                <div><span class="text-muted">Status:</span> <span id="settings-upd-status">Checking GitHub Releases...</span></div>
+                                <div class="text-xs text-muted" id="settings-upd-hint" style="display:none;"></div>
+                            </div>
+                            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="App.checkSettingsUpdates(true)">Check for updates</button>
+                                ${isAdminUser ? `
+                                <button type="button" class="btn btn-primary btn-sm" id="settings-btn-install-update" style="display:none;" onclick="App.applySettingsUpdate()">Install update</button>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="App.restartSettingsServer()">Restart server</button>
+                                <a href="/admin/settings#updates" class="btn btn-ghost btn-sm">Release history &rarr;</a>
+                                ` : ''}
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </section>
 
@@ -11952,51 +12109,9 @@ console.log(data);`
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
                     </span>
                     <span class="settings-section-heading-text" data-i18n="settings.sections.preferences">Preferences</span>
-                    <span class="settings-section-heading-count">4</span>
+                    <span class="settings-section-heading-count">3</span>
                 </h2>
                 <div class="settings-section-cards">
-                    <div class="card">
-                        <div class="card-header">
-                            <h3 class="card-title" data-i18n="settings.notifications">Notifications</h3>
-                        </div>
-                        <div class="card-body">
-                            <div class="form-group" style="margin-bottom: var(--space-4);">
-                                <label class="flex items-center gap-3" style="cursor: pointer;">
-                                    <input type="checkbox" id="email-notifications" ${userInfo.email_notifications_enabled === true ? 'checked' : ''} onchange="App.toggleEmailNotifications(this.checked)">
-                                    <div>
-                                        <div class="text-sm font-medium" data-i18n="settings.emailNotifications">Email Notifications</div>
-                                        <div class="text-xs text-muted" data-i18n="settings.emailNotificationsDesc">Receive email notifications when jobs complete or fail</div>
-                                    </div>
-                                </label>
-                            </div>
-                            <!-- Desktop & sound notifications are currently unavailable: controls greyed out / disabled. -->
-                            <div class="form-group" style="margin-bottom: var(--space-4); opacity: 0.5;">
-                                <label class="flex items-center gap-3" style="cursor: not-allowed;" title="Currently unavailable" aria-disabled="true">
-                                    <input type="checkbox" id="desktop-notifications" disabled aria-disabled="true">
-                                    <div>
-                                        <div class="text-sm font-medium" style="display: flex; align-items: center; gap: 6px;">
-                                            <span data-i18n="settings.desktopNotifications">Desktop Notifications</span>
-                                            <span style="font-size: 10px; padding: 1px 6px; border: 1px solid var(--border-color); border-radius: var(--r-ui, 0px); color: var(--text-tertiary); text-transform: uppercase; letter-spacing: 0.4px;" data-i18n="settings.notificationsUnavailable">Unavailable</span>
-                                        </div>
-                                        <div class="text-xs text-muted" data-i18n="settings.desktopNotificationsDesc">Show a browser notification when a job finishes</div>
-                                    </div>
-                                </label>
-                            </div>
-                            <div class="form-group" style="opacity: 0.5;">
-                                <label class="flex items-center gap-3" style="cursor: not-allowed;" title="Currently unavailable" aria-disabled="true">
-                                    <input type="checkbox" id="sound-notifications" disabled aria-disabled="true">
-                                    <div>
-                                        <div class="text-sm font-medium" style="display: flex; align-items: center; gap: 6px;">
-                                            <span data-i18n="settings.soundNotifications">Notification Sound</span>
-                                            <span style="font-size: 10px; padding: 1px 6px; border: 1px solid var(--border-color); border-radius: var(--r-ui, 0px); color: var(--text-tertiary); text-transform: uppercase; letter-spacing: 0.4px;" data-i18n="settings.notificationsUnavailable">Unavailable</span>
-                                        </div>
-                                        <div class="text-xs text-muted" data-i18n="settings.soundNotificationsDesc">Play a short sound with desktop notifications</div>
-                                    </div>
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-
                     <div class="card">
                         <div class="card-header">
                             <h3 class="card-title" data-i18n="settings.display">Display</h3>
@@ -12237,41 +12352,6 @@ console.log(data);`
                 </div>
             </section>
 
-            <div style="background: linear-gradient(135deg, #f97316 0%, #ea580c 100%); border-radius: var(--r-ui, 0px); padding: 48px; margin: 32px 0; position: relative; overflow: hidden;">
-                <div style="position: absolute; top: 0; right: 0; width: 300px; height: 300px; background: rgba(255,255,255,0.1); border-radius: 50%; transform: translate(30%, -30%);"></div>
-                <div style="position: absolute; bottom: 0; left: 0; width: 200px; height: 200px; background: rgba(255,255,255,0.1); border-radius: 50%; transform: translate(-30%, 30%);"></div>
-                <div style="position: relative; z-index: 1;">
-                    <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 16px;">
-                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">
-                            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
-                            <line x1="8" y1="21" x2="16" y2="21"/>
-                            <line x1="12" y1="17" x2="12" y2="21"/>
-                        </svg>
-                        <div>
-                            <h2 style="margin: 0; color: white; font-size: 32px; font-weight: 700;" data-i18n="settings.platform.title">Platform Settings</h2>
-                            <p style="margin: 4px 0 0; color: rgba(255,255,255,0.85); font-size: 14px;" data-i18n="settings.platform.subtitle">System-level controls for this Phonos deployment.</p>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Platform Settings section — temporarily disabled.
-            <section class="settings-section settings-section-platform" id="settings-section-platform">
-                <h2 class="settings-section-heading">
-                    <span class="settings-section-heading-icon">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                    </span>
-                    <span class="settings-section-heading-text" data-i18n="settings.sections.platform">Platform Settings</span>
-                    <span class="settings-section-heading-count">0</span>
-                </h2>
-                <div class="settings-section-cards">
-                    <div class="card card-span-2" style="min-height: 240px; display: flex; align-items: center; justify-content: center; color: var(--text-tertiary); font-style: italic;" data-i18n="settings.platform.empty">
-                        Platform settings will appear here.
-                    </div>
-                </div>
-            </section>
-            -->
-
             <style>
             .toggle-switch {
                 position: relative;
@@ -12327,31 +12407,28 @@ console.log(data);`
         `;
 
         this._initSettingsSubnav();
+        if (typeof App.checkSettingsUpdates === 'function') {
+            App.checkSettingsUpdates(false);
+        }
 
         // Form handlers
         document.getElementById('profile-form')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const formData = new FormData(e.target);
-            const email = formData.get('email');
+            const email = String(formData.get('email') || '').trim();
             const legal_name = formData.get('legal_name');
             const university = formData.get('university');
             const age = formData.get('age');
             const address = formData.get('address');
-
-            // Validate required fields
-            if (!email) {
-                Toast.error((window.i18n ? window.i18n.t('settings.validation.emailRequired') : 'Email is required'));
-                return;
-            }
 
             if (!legal_name) {
                 Toast.error((window.i18n ? window.i18n.t('settings.validation.legalNameRequired') : 'Legal name is required'));
                 return;
             }
 
-            // Email validation
+            // Optional email validation
             const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-            if (!emailRegex.test(email)) {
+            if (email && !emailRegex.test(email)) {
                 Toast.error((window.i18n ? window.i18n.t('settings.validation.validEmail') : 'Please enter a valid email address'));
                 return;
             }
@@ -12365,7 +12442,7 @@ console.log(data);`
             try {
                 // Build update object with all fields
                 const updateData = {
-                    email,
+                    email: email || null,
                     legal_name,
                     university: university || null,
                     age: age ? parseInt(age) : null,
@@ -20829,7 +20906,7 @@ if signature == expected:
                     }
                 }
 
-                @media (max-width: 1120px) {
+                @media (max-width: 960px) {
                     #content-area.mol-vis-active {
                         overflow-y: auto;
                     }
@@ -20907,6 +20984,197 @@ if signature == expected:
                         grid-template-columns: repeat(2, minmax(0, 1fr));
                     }
                 }
+
+                /* Floating Viewport Quick-Bar & Split 2D Interaction Map */
+                .mol-vis-hud-bar {
+                    position: absolute;
+                    top: 12px;
+                    left: 12px;
+                    z-index: 25;
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 5px;
+                    max-width: calc(100% - 24px);
+                    padding: 5px 7px;
+                    background: rgba(11, 18, 29, 0.82);
+                    border: 1px solid rgba(255, 255, 255, 0.14);
+                    border-radius: var(--r-ui, 0px);
+                    backdrop-filter: blur(8px);
+                    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+                }
+
+                .mol-vis-hud-btn {
+                    height: 26px;
+                    padding: 0 9px;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 5px;
+                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    border-radius: var(--r-ui, 0px);
+                    background: rgba(48, 64, 77, 0.55);
+                    color: var(--color-text-secondary);
+                    font-size: 10px;
+                    font-weight: 700;
+                    cursor: pointer;
+                    white-space: nowrap;
+                    transition: background 0.15s, border-color 0.15s, color 0.15s;
+                }
+
+                .mol-vis-hud-btn:hover {
+                    color: #f8fafc;
+                    border-color: rgba(52, 211, 153, 0.45);
+                    background: rgba(16, 185, 129, 0.18);
+                }
+
+                .mol-vis-hud-btn.active {
+                    color: #04140d;
+                    background: var(--accent-primary, #10b981);
+                    border-color: var(--accent-primary, #10b981);
+                }
+
+                .mol-vis-hud-sep {
+                    width: 1px;
+                    height: 16px;
+                    background: rgba(255, 255, 255, 0.14);
+                    margin: 0 2px;
+                }
+
+                .mol-vis-diagram-split[hidden] {
+                    display: none !important;
+                }
+
+                .mol-vis-diagram-split {
+                    width: 420px;
+                    flex: 0 0 420px;
+                    max-width: 48%;
+                    display: flex;
+                    flex-direction: column;
+                    background: rgba(11, 18, 29, 0.94);
+                    border-left: 1px solid rgba(255, 255, 255, 0.1);
+                    min-height: 0;
+                    overflow: hidden;
+                }
+
+                .mol-vis-diagram-split-head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    padding: 10px 12px;
+                    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+                    background: rgba(48, 64, 77, 0.35);
+                }
+
+                .mol-vis-diagram-split-body {
+                    flex: 1 1 auto;
+                    min-height: 0;
+                    overflow-y: auto;
+                    padding: 10px 12px;
+                }
+
+                .mol-vis-diagram-split .mol-vis-interaction-diagram {
+                    min-height: 360px;
+                    height: 380px;
+                }
+
+                .mol-vis-preset-grid {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 5px;
+                }
+
+                .mol-vis-preset-btn {
+                    padding: 6px 6px;
+                    font-size: 10px;
+                    font-weight: 700;
+                    border: 1px solid rgba(255, 255, 255, 0.1);
+                    border-radius: var(--r-ui, 0px);
+                    background: rgba(48, 64, 77, 0.45);
+                    color: var(--color-text-secondary);
+                    cursor: pointer;
+                    text-align: center;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    transition: all 0.15s ease;
+                }
+
+                .mol-vis-preset-btn:hover {
+                    color: #f8fafc;
+                    border-color: rgba(52, 211, 153, 0.45);
+                    background: rgba(16, 185, 129, 0.16);
+                }
+
+                .mol-vis-preset-btn.active {
+                    background: rgba(16, 185, 129, 0.22);
+                    border-color: var(--accent-primary, #10b981);
+                    color: #34d399;
+                }
+
+                .mol-vis-bg-pills {
+                    display: grid;
+                    grid-template-columns: repeat(4, minmax(0, 1fr));
+                    gap: 5px;
+                }
+
+                .mol-vis-bg-pill {
+                    padding: 5px 4px;
+                    font-size: 9.5px;
+                    font-weight: 700;
+                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    border-radius: var(--r-ui, 0px);
+                    background: rgba(48, 64, 77, 0.45);
+                    color: var(--color-text-secondary);
+                    cursor: pointer;
+                    text-transform: capitalize;
+                }
+
+                .mol-vis-bg-pill.active {
+                    border-color: var(--accent-primary, #10b981);
+                    color: #34d399;
+                    background: rgba(16, 185, 129, 0.18);
+                }
+
+                .mol-vis-scene-list {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 6px;
+                }
+
+                .mol-vis-scene-item {
+                    display: grid;
+                    grid-template-columns: auto minmax(0, 1fr) auto;
+                    gap: 6px;
+                    align-items: center;
+                    padding: 7px 8px;
+                    border: 1px solid rgba(255, 255, 255, 0.08);
+                    border-radius: var(--r-ui, 0px);
+                    background: rgba(11, 18, 29, 0.46);
+                }
+
+                .mol-vis-scene-item-name {
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    color: var(--color-text-primary);
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+
+                .mol-vis-scene-item-meta {
+                    font-size: 9px;
+                    color: var(--color-text-muted);
+                }
+
+                .mol-vis-scene-controls {
+                    grid-column: 1 / -1;
+                    display: grid;
+                    grid-template-columns: 1fr 56px 24px;
+                    gap: 5px;
+                    align-items: center;
+                    margin-top: 2px;
+                }
             </style>
         `;
     },
@@ -20944,6 +21212,19 @@ if signature == expected:
                         <main id="mol-vis-main" class="mol-vis-stage-card is-active-frame">
                             <div id="mol-vis-viewport" style="width: 100%; height: 100%; position: absolute; inset: 0;"></div>
 
+                            <div class="mol-vis-hud-bar" id="mol-vis-hud-bar" aria-label="3D Quick Controls">
+                                <button type="button" class="mol-vis-hud-btn" data-vis-preset="confidence" title="AlphaFold / pLDDT confidence preset">Confidence</button>
+                                <button type="button" class="mol-vis-hud-btn" data-vis-preset="pocket" title="Semi-transparent surface + ligand pocket spotlight">Pocket</button>
+                                <button type="button" class="mol-vis-hud-btn" data-vis-preset="illustrative" title="Bold outlines + publication AO">Illustrative</button>
+                                <button type="button" class="mol-vis-hud-btn" data-vis-preset="hydrophobic" title="Hydrophobic molecular surface">Surface</button>
+                                <span class="mol-vis-hud-sep"></span>
+                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-hud-add-file" title="Add another PDB, CIF, SDF, or MOL2 file to the scene">+ Add File</button>
+                                <input type="file" id="mol-vis-add-structure-input" accept=".pdb,.ent,.cif,.mmcif,.sdf,.mol,.mol2" multiple style="display:none;">
+                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-dock-diagram-btn" title="Open 2D Protein–Ligand Interaction Map side-by-side">2D Map Split</button>
+                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-3d-bonds-btn" title="Draw 3D distance bonds for ligand interactions">3D Bonds</button>
+                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-hires-png-btn" title="Export 2x high-resolution PNG">2× PNG</button>
+                            </div>
+
                             <div id="mol-vis-loading" style="display: none; position: absolute; bottom: 16px; right: 16px; padding: 8px 12px; border-radius: var(--r-ui, 0px); z-index: 50; align-items: center; gap: 8px; background: rgba(16, 24, 33, 0.85); border: 1px solid var(--border-color);">
                                 <div class="spinner" style="width: 14px; height: 14px; border-width: 2px;"></div>
                                 <span style="font-size: 11px; color: var(--color-text-secondary); font-weight: 500;">Loading...</span>
@@ -20963,6 +21244,14 @@ if signature == expected:
                                 </div>
                             </div>
                         </main>
+
+                        <aside id="mol-vis-diagram-split" class="mol-vis-diagram-split" hidden>
+                            <div class="mol-vis-diagram-split-head">
+                                <span style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#34d399;">2D Protein–Ligand Map</span>
+                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-undock-diagram-btn" title="Dock back into sidebar">Dock</button>
+                            </div>
+                            <div class="mol-vis-diagram-split-body" id="mol-vis-diagram-split-body"></div>
+                        </aside>
                     </div>
 
                     <div id="mol-vis-resize-handle" class="mol-vis-shell-divider" title="Drag to resize">
@@ -21054,8 +21343,21 @@ if signature == expected:
                             </div>
                         </details>
 
+                        <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" open data-tool="scene">
+                            <summary>Scene &amp; Multi-File</summary>
+                            <div class="mol-vis-sidebar-body">
+                                <div class="mol-vis-sidebar-grid">
+                                    <div class="mol-vis-source-note">Overlay multiple PDB, mmCIF, SDF, or MOL2 structures and style each independently.</div>
+                                    <div id="mol-vis-scene-tree" class="mol-vis-scene-list">
+                                        <div class="mol-vis-source-note">No structures loaded yet.</div>
+                                    </div>
+                                    <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-scene-add-btn" style="width:100%;font-size:10.5px;">+ Add Structure / Pose to Scene</button>
+                                </div>
+                            </div>
+                        </details>
+
                         <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" open data-tool="appearance">
-                            <summary>Appearance</summary>
+                            <summary>Appearance &amp; Styles</summary>
                             <div class="mol-vis-sidebar-body" id="mol-vis-appearance-body">
                                 ${this.renderMolVisAppearanceControls()}
                             </div>
@@ -21120,13 +21422,16 @@ if signature == expected:
 
                         <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" open data-tool="diagram">
                             <summary>Ligand Interaction Diagram</summary>
-                            <div class="mol-vis-sidebar-body">
-                                <div class="mol-vis-sidebar-grid">
-                                    <div>
-                                        <label class="mol-vis-field-label">Ligand</label>
-                                        <select class="form-select" id="mol-vis-interaction-ligand" style="font-size: 11px; width: 100%; padding: 6px 8px;">
-                                            <option value="">No ligands</option>
-                                        </select>
+                            <div class="mol-vis-sidebar-body" id="mol-vis-diagram-sidebar-slot">
+                                <div class="mol-vis-sidebar-grid" id="mol-vis-diagram-host">
+                                    <div style="display:flex;gap:6px;align-items:center;">
+                                        <div style="flex:1;min-width:0;">
+                                            <label class="mol-vis-field-label">Ligand</label>
+                                            <select class="form-select" id="mol-vis-interaction-ligand" style="font-size: 11px; width: 100%; padding: 6px 8px;">
+                                                <option value="">No ligands</option>
+                                            </select>
+                                        </div>
+                                        <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-split-btn" style="margin-top:16px;white-space:nowrap;" title="Open 2D Map in side-by-side split pane">Split Pane</button>
                                     </div>
                                     <div>
                                         <label class="mol-vis-field-label">Contact cutoff · <span id="mol-vis-interaction-cutoff-val">4.0</span> Å</label>
@@ -21151,6 +21456,7 @@ if signature == expected:
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="zoom-out" title="Zoom out">−</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="reset" title="Reset view">Fit</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="reset-layout" title="Undo dragged residue positions">Re-layout</button>
+                                        <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-3d-sync-btn" title="Show 3D distance bonds in viewport">3D Bonds</button>
                                         <span class="lid-toolbar-spacer"></span>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="export-svg" title="Download as SVG">SVG</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="export-png" title="Download as PNG">PNG</button>
@@ -22512,6 +22818,7 @@ if signature == expected:
                 if (diagram && state.currentLigandDiagram) {
                     diagram.setTypeFilter(opts.types);
                     this.renderMolVisDiagramLegend(diagram);
+                    if (state.show3DBonds) this.toggleMolVis3DBonds(true);
                 } else {
                     this.renderMolVisInteractionDiagram();
                 }
@@ -22669,12 +22976,37 @@ if signature == expected:
                             this.applyMolVisDisplayLayers();
                         }
                     });
+                    return;
+                }
+                if (e.target.id === 'mol-vis-slab-slider') {
+                    state.clipSlab = parseInt(e.target.value, 10) || 0;
+                    const lbl = document.getElementById('mol-vis-slab-val');
+                    if (lbl) lbl.textContent = String(state.clipSlab);
+                    if (state.viewer && typeof state.viewer.setClipSlab === 'function') {
+                        state.viewer.setClipSlab(state.clipSlab);
+                    }
+                }
+            });
+            appearanceBody.addEventListener('click', (e) => {
+                const bgBtn = e.target.closest('[data-vis-bg]');
+                if (bgBtn) {
+                    const v = state.viewer;
+                    if (v && typeof v.setBackgroundPreset === 'function') {
+                        v.setBackgroundPreset(bgBtn.dataset.visBg);
+                        appearanceBody.querySelectorAll('[data-vis-bg]').forEach((b) => b.classList.toggle('active', b === bgBtn));
+                    }
+                    return;
+                }
+                const presetBtn = e.target.closest('[data-vis-preset]');
+                if (presetBtn) {
+                    this.applyMolVisStylePreset(presetBtn.dataset.visPreset);
                 }
             });
             appearanceBody.addEventListener('change', (e) => {
                 if (e.target.id === 'mol-vis-color-scheme') {
                     state.colorScheme = e.target.value;
                     state.userPickedColor = true;
+                    state.activeStylePreset = '';
                     // Colour-only change: don't reload the structure in native mode.
                     this.applyMolVisDisplayLayers({ skipStyleReload: true });
                 } else if (e.target.id === 'mol-vis-ligand-style') {
@@ -22686,6 +23018,80 @@ if signature == expected:
                     if (viewer && typeof viewer.setRenderQuality === 'function') {
                         viewer.setRenderQuality(e.target.value);
                     }
+                }
+            });
+        }
+
+        // Floating Viewport Quick-Bar & Scene Tree handlers
+        document.getElementById('mol-vis-hud-bar')?.addEventListener('click', (e) => {
+            const presetBtn = e.target.closest('[data-vis-preset]');
+            if (presetBtn) {
+                this.applyMolVisStylePreset(presetBtn.dataset.visPreset);
+                return;
+            }
+            if (e.target.closest('#mol-vis-hud-add-file')) {
+                document.getElementById('mol-vis-add-structure-input')?.click();
+            } else if (e.target.closest('#mol-vis-dock-diagram-btn')) {
+                this.toggleMolVisDiagramDock();
+            } else if (e.target.closest('#mol-vis-3d-bonds-btn')) {
+                this.toggleMolVis3DBonds();
+            } else if (e.target.closest('#mol-vis-hires-png-btn')) {
+                if (state.viewer && typeof state.viewer.screenshot === 'function') {
+                    state.viewer.screenshot({ scale: 2, transparent: false });
+                }
+            }
+        });
+        document.getElementById('mol-vis-undock-diagram-btn')?.addEventListener('click', () => this.toggleMolVisDiagramDock(false));
+        document.getElementById('mol-vis-diagram-split-btn')?.addEventListener('click', () => this.toggleMolVisDiagramDock());
+        document.getElementById('mol-vis-diagram-3d-sync-btn')?.addEventListener('click', () => this.toggleMolVis3DBonds());
+        document.getElementById('mol-vis-scene-add-btn')?.addEventListener('click', () => {
+            document.getElementById('mol-vis-add-structure-input')?.click();
+        });
+        document.getElementById('mol-vis-add-structure-input')?.addEventListener('change', async (e) => {
+            const files = Array.from(e.target.files || []);
+            for (const f of files) {
+                await this.appendMolVisStructureFile(f);
+            }
+            e.target.value = '';
+        });
+
+        const sceneTree = document.getElementById('mol-vis-scene-tree');
+        if (sceneTree) {
+            sceneTree.addEventListener('change', (e) => {
+                const v = state.viewer;
+                if (!v) return;
+                const visCb = e.target.closest('[data-scene-vis]');
+                if (visCb && typeof v.setStructureVisible === 'function') {
+                    v.setStructureVisible(visCb.dataset.sceneVis, visCb.checked);
+                    return;
+                }
+                const styleSel = e.target.closest('[data-scene-style]');
+                if (styleSel && typeof v.setStructureStyle === 'function') {
+                    v.setStructureStyle(styleSel.dataset.sceneStyle, { style: styleSel.value });
+                }
+            });
+            sceneTree.addEventListener('input', (e) => {
+                const v = state.viewer;
+                const opRange = e.target.closest('[data-scene-op]');
+                if (v && opRange && typeof v.setStructureStyle === 'function') {
+                    const pct = Math.max(5, Math.min(100, parseInt(opRange.value, 10) || 100));
+                    const valLbl = sceneTree.querySelector(`[data-scene-opval="${CSS.escape(opRange.dataset.sceneOp)}"]`);
+                    if (valLbl) valLbl.textContent = `${pct}%`;
+                    v.setStructureStyle(opRange.dataset.sceneOp, { opacity: pct / 100 });
+                }
+            });
+            sceneTree.addEventListener('click', async (e) => {
+                const v = state.viewer;
+                if (!v) return;
+                const focusBtn = e.target.closest('[data-scene-focus]');
+                if (focusBtn && typeof v.focusStructure === 'function') {
+                    v.focusStructure(focusBtn.dataset.sceneFocus);
+                    return;
+                }
+                const rmBtn = e.target.closest('[data-scene-remove]');
+                if (rmBtn && typeof v.removeStructure === 'function') {
+                    await v.removeStructure(rmBtn.dataset.sceneRemove);
+                    this.refreshMolVisSceneTree();
                 }
             });
         }
@@ -26151,7 +26557,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             let loaded = false;
             for (let attempt = 0; attempt < 4 && !loaded; attempt += 1) {
                 try {
-                    await state.viewer.loadData(structureText, format);
+                    await state.viewer.loadData(structureText, format, { label: fileName, fileName });
                     loaded = true;
                 } catch (loadErr) {
                     if (attempt === 3) {
@@ -26164,7 +26570,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                                 const sanitizedCif = this.sanitizeMolVisCifForNgl(structureText);
                                 if (sanitizedCif && sanitizedCif !== structureText) {
                                     console.warn('[MolVis] Mol* CIF parse failed; retrying with atom_site-only fallback', loadErr);
-                                    await state.viewer.loadData(sanitizedCif, 'cif');
+                                    await state.viewer.loadData(sanitizedCif, 'cif', { label: fileName, fileName });
                                     loaded = true;
                                     break;
                                 }
@@ -26245,6 +26651,9 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             if (typeof this.updateMolVisSidebarSceneStatus === 'function') {
                 try { this.updateMolVisSidebarSceneStatus(); } catch (e) {}
             }
+            if (typeof this.refreshMolVisSceneTree === 'function') {
+                try { this.refreshMolVisSceneTree(); } catch (e) {}
+            }
 
             if (loadingEl) loadingEl.style.display = 'none';
             if (emptyEl) emptyEl.style.display = 'none';
@@ -26266,13 +26675,193 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
     },
 
+    // Apply a 1-click scientific style preset across layers, quality, coloring & pocket focus.
+    async applyMolVisStylePreset(preset) {
+        const state = this.molecularVisualizerState;
+        const v = state.viewer;
+        const layers = this.ensureMolVisDisplayLayers();
+        const ld = state.ligandDisplay;
+        if (!v || !state.currentStructureText) {
+            if (typeof Toast !== 'undefined') Toast.info('Load a structure first to apply a preset');
+            return;
+        }
+        this.molVisLayerOrder.forEach((k) => { layers[k].on = false; layers[k].color = null; layers[k].opacity = 1; });
+        ld.on = true; ld.style = 'ball-and-stick'; ld.color = null; ld.opacity = 1;
+        state.activeStylePreset = preset;
+
+        if (preset === 'confidence') {
+            layers.cartoon.on = true;
+            state.colorScheme = 'plddt';
+            if (typeof v.setRenderQuality === 'function') v.setRenderQuality('standard');
+        } else if (preset === 'pocket') {
+            layers.cartoon.on = true; layers.cartoon.opacity = 0.45;
+            layers.surface.on = true; layers.surface.opacity = 0.28;
+            state.colorScheme = 'chainid';
+            if (typeof v.setRenderQuality === 'function') v.setRenderQuality('standard');
+            if (state.structureLigands && state.structureLigands.length && typeof v.zoomToLigands === 'function') {
+                try { v.zoomToLigands(state.structureLigands); } catch (e) {}
+            }
+        } else if (preset === 'illustrative') {
+            layers.cartoon.on = true;
+            state.colorScheme = 'chainid';
+            if (typeof v.setRenderQuality === 'function') v.setRenderQuality('illustrative');
+        } else if (preset === 'hydrophobic') {
+            layers.surface.on = true; layers.surface.opacity = 0.92;
+            state.colorScheme = 'hydrophobicity';
+            if (typeof v.setRenderQuality === 'function') v.setRenderQuality('standard');
+        } else if (preset === 'secondary') {
+            layers.cartoon.on = true;
+            state.colorScheme = 'secondary';
+            if (typeof v.setRenderQuality === 'function') v.setRenderQuality('standard');
+        } else if (preset === 'wireframe') {
+            layers.line.on = true;
+            state.colorScheme = 'default';
+            if (typeof v.setRenderQuality === 'function') v.setRenderQuality('flat');
+        } else {
+            layers.cartoon.on = true;
+        }
+
+        state.userPickedColor = true;
+        this.refreshMolVisAppearancePanel();
+        this.applyMolVisDisplayLayers();
+        document.querySelectorAll('[data-vis-preset]').forEach((b) => b.classList.toggle('active', b.dataset.visPreset === preset));
+        if (preset === 'pocket' && state.currentLigandDiagram && !state.show3DBonds) {
+            this.toggleMolVis3DBonds(true);
+        }
+    },
+
+    // Load an additional structure file (.pdb/.cif/.sdf/.mol/.mol2) into the same scene.
+    async appendMolVisStructureFile(file) {
+        if (!file) return;
+        const state = this.molecularVisualizerState;
+        try {
+            const rawText = await file.text();
+            const text = this.unwrapMolVisStructurePayload(rawText);
+            if (!text || !text.trim()) throw new Error('Structure file is empty');
+            if (!state.currentStructureText) {
+                await this.processMolVisPDB(text, file.name);
+                return;
+            }
+            const format = this.getMolVisMolstarFormat(text, file.name);
+            if (state.viewer && typeof state.viewer.appendStructure === 'function') {
+                await state.viewer.appendStructure(text, format, { label: file.name, fileName: file.name });
+                this.refreshMolVisSceneTree();
+                if (typeof Toast !== 'undefined') Toast.success(`Added ${file.name} to scene`);
+            }
+        } catch (err) {
+            console.error('[MolVis] append structure failed', err);
+            if (typeof Toast !== 'undefined') Toast.error(`Failed to add ${file.name}: ${err.message}`);
+        }
+    },
+
+    refreshMolVisSceneTree() {
+        const tree = document.getElementById('mol-vis-scene-tree');
+        const v = this.molecularVisualizerState.viewer;
+        if (!tree) return;
+        const entries = (v && typeof v.getSceneEntries === 'function') ? v.getSceneEntries() : [];
+        if (!entries.length) {
+            tree.innerHTML = '<div class="mol-vis-source-note">No structures loaded yet.</div>';
+            return;
+        }
+        const styleOpts = [
+            ['cartoon', 'Cartoon'], ['surface', 'Surface'], ['gaussian-surface', 'Gaussian'],
+            ['ball-and-stick', 'Ball & Stick'], ['spacefill', 'Spacefill'], ['line', 'Lines'], ['backbone', 'Backbone']
+        ];
+        tree.innerHTML = entries.map((e) => {
+            const opPct = Math.round((typeof e.opacity === 'number' ? e.opacity : 1) * 100);
+            const optsHtml = styleOpts.map(([val, lbl]) =>
+                `<option value="${val}"${e.style === val ? ' selected' : ''}>${lbl}</option>`
+            ).join('');
+            return `
+                <div class="mol-vis-scene-item">
+                    <input type="checkbox" data-scene-vis="${escapeHtml(e.id)}" ${e.visible !== false ? 'checked' : ''} title="Show / hide" style="accent-color:var(--accent-primary,#10b981);">
+                    <div style="min-width:0;">
+                        <div class="mol-vis-scene-item-name" title="${escapeHtml(e.label)}">${escapeHtml(e.label)}</div>
+                        <div class="mol-vis-scene-item-meta">${escapeHtml((e.format || 'pdb').toUpperCase())}${e.isPrimary ? ' · Primary' : ' · Overlay'}</div>
+                    </div>
+                    <div style="display:flex;gap:4px;">
+                        <button type="button" class="lid-toolbar-btn" data-scene-focus="${escapeHtml(e.id)}" title="Zoom to structure">Fit</button>
+                        ${e.isPrimary ? '' : `<button type="button" class="lid-toolbar-btn" data-scene-remove="${escapeHtml(e.id)}" title="Remove from scene" style="color:#f87171;">×</button>`}
+                    </div>
+                    ${e.isPrimary ? '' : `
+                    <div class="mol-vis-scene-controls">
+                        <select class="form-select" data-scene-style="${escapeHtml(e.id)}" style="font-size:10px;padding:3px 6px;">${optsHtml}</select>
+                        <input type="range" data-scene-op="${escapeHtml(e.id)}" min="10" max="100" value="${opPct}" title="Opacity" style="height:3px;accent-color:var(--accent-primary,#10b981);">
+                        <span data-scene-opval="${escapeHtml(e.id)}" style="font-size:9px;color:var(--color-text-muted);text-align:right;">${opPct}%</span>
+                    </div>`}
+                </div>`;
+        }).join('');
+    },
+
+    // Toggle the 2D Protein–Ligand Interaction Map between the sidebar and a wide split pane.
+    toggleMolVisDiagramDock(forceState) {
+        const state = this.molecularVisualizerState;
+        const splitPane = document.getElementById('mol-vis-diagram-split');
+        const splitBody = document.getElementById('mol-vis-diagram-split-body');
+        const sidebarSlot = document.getElementById('mol-vis-diagram-sidebar-slot');
+        const host = document.getElementById('mol-vis-diagram-host');
+        if (!splitPane || !splitBody || !sidebarSlot || !host) return;
+
+        const open = typeof forceState === 'boolean' ? forceState : splitPane.hidden;
+        state.diagramDockedSplit = open;
+        splitPane.hidden = !open;
+        if (open) {
+            splitBody.appendChild(host);
+        } else {
+            sidebarSlot.appendChild(host);
+        }
+        document.getElementById('mol-vis-dock-diagram-btn')?.classList.toggle('active', open);
+        const sbBtn = document.getElementById('mol-vis-diagram-split-btn');
+        if (sbBtn) sbBtn.textContent = open ? 'Dock' : 'Split Pane';
+        if (state._ligandDiagram && typeof state._ligandDiagram.render === 'function') {
+            try { state._ligandDiagram.render(); } catch (e) {}
+        }
+    },
+
+    // Toggle 3D dashed interaction bonds synchronized with the 2D Protein–Ligand Map.
+    async toggleMolVis3DBonds(forceState) {
+        const state = this.molecularVisualizerState;
+        const v = state.viewer;
+        const next = typeof forceState === 'boolean' ? forceState : !state.show3DBonds;
+        state.show3DBonds = next;
+        document.getElementById('mol-vis-3d-bonds-btn')?.classList.toggle('active', next);
+        document.getElementById('mol-vis-diagram-3d-sync-btn')?.classList.toggle('active', next);
+        if (!v) return;
+
+        if (!next) {
+            if (typeof v.clearInteractionContacts3D === 'function') v.clearInteractionContacts3D();
+            return;
+        }
+        const payload = state.currentLigandDiagram;
+        if (!payload || !payload.interactions || !payload.interactions.length) {
+            if (typeof Toast !== 'undefined') Toast.info('Load a protein–ligand complex to show 3D interaction bonds');
+            state.show3DBonds = false;
+            document.getElementById('mol-vis-3d-bonds-btn')?.classList.remove('active');
+            document.getElementById('mol-vis-diagram-3d-sync-btn')?.classList.remove('active');
+            return;
+        }
+        const opts = this.ensureMolVisInteractionOptions();
+        const visibleInteractions = payload.interactions.filter((it) => opts.types[it.type] !== false);
+        const atoms = this.collectMolVisAllAtoms();
+        const ligands = this.detectMolVisLigands(atoms);
+        const lig = ligands.find((l) => l.key === state.interactionLigandKey) || ligands[0] || null;
+        if (typeof v.showInteractionContacts3D === 'function') {
+            const count = await v.showInteractionContacts3D(visibleInteractions, lig);
+            if (typeof Toast !== 'undefined' && count > 0) {
+                Toast.success(`Rendered ${count} 3D interaction bond${count === 1 ? '' : 's'}`);
+            }
+        }
+    },
+
     // ── Layered overlay displays ───────────────────────────────────────────
     molVisDefaultLayerColors: {
-        cartoon: '#3b82f6', surface: '#22d3ee', stick: '#f59e0b', spacefill: '#a78bfa', line: '#94a3b8'
+        cartoon: '#3b82f6', surface: '#22d3ee', 'gaussian-surface': '#34d399',
+        stick: '#f59e0b', spacefill: '#a78bfa', line: '#94a3b8', backbone: '#f472b6'
     },
-    molVisLayerOrder: ['cartoon', 'surface', 'stick', 'spacefill', 'line'],
+    molVisLayerOrder: ['cartoon', 'surface', 'gaussian-surface', 'stick', 'spacefill', 'line', 'backbone'],
     molVisLayerLabels: {
-        cartoon: 'Cartoon', surface: 'Surface', stick: 'Ball & Stick', spacefill: 'Spacefill', line: 'Lines'
+        cartoon: 'Cartoon', surface: 'Surface', 'gaussian-surface': 'Gaussian Surf',
+        stick: 'Ball & Stick', spacefill: 'Spacefill', line: 'Lines', backbone: 'Backbone'
     },
 
     // Lazily create the per-display layer state (on / opacity / color=null means Auto).
@@ -26280,11 +26869,13 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const state = this.molecularVisualizerState;
         if (!state.displayLayers) {
             state.displayLayers = {
-                cartoon:   { on: true,  opacity: 1,   color: null },
-                surface:   { on: false, opacity: 0.5, color: null },
-                stick:     { on: false, opacity: 1,   color: null },
-                spacefill: { on: false, opacity: 1,   color: null },
-                line:      { on: false, opacity: 1,   color: null }
+                cartoon:            { on: true,  opacity: 1,   color: null },
+                surface:            { on: false, opacity: 0.5, color: null },
+                'gaussian-surface': { on: false, opacity: 0.45, color: null },
+                stick:              { on: false, opacity: 1,   color: null },
+                spacefill:          { on: false, opacity: 1,   color: null },
+                line:               { on: false, opacity: 1,   color: null },
+                backbone:           { on: false, opacity: 1,   color: null }
             };
         }
         if (!state.ligandDisplay) {
@@ -26302,14 +26893,15 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         layers[key].on = true;
     },
 
-    // Build the Appearance panel HTML (color scheme + overlay layers + ligand display).
+    // Build the Appearance panel HTML (presets + color scheme + overlay layers + ligand + background/slab).
     renderMolVisAppearanceControls() {
         const layers = this.ensureMolVisDisplayLayers();
         const ld = this.molecularVisualizerState.ligandDisplay;
         const scheme = this.molecularVisualizerState.colorScheme || 'chainid';
+        const activePreset = this.molecularVisualizerState.activeStylePreset || '';
         const opt = (v, label, sel) => `<option value="${v}"${sel === v ? ' selected' : ''}>${label}</option>`;
         const row = (key) => {
-            const l = layers[key];
+            const l = layers[key] || { on: false, opacity: 1, color: null };
             const op = Math.round((l.opacity != null ? l.opacity : 1) * 100);
             const colorVal = l.color || this.molVisDefaultLayerColors[key] || '#3b82f6';
             return `
@@ -26324,15 +26916,32 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const ldOp = Math.round((ld.opacity != null ? ld.opacity : 1) * 100);
         const v = this.molecularVisualizerState.viewer;
         const rq = (v && typeof v.getRenderQuality === 'function') ? v.getRenderQuality() : 'standard';
+        const bgNames = ['dark', 'slate', 'navy', 'light'];
+        const bgIdx = (v && typeof v._bgIndex === 'number') ? v._bgIndex : 0;
+        const slab = this.molecularVisualizerState.clipSlab || 0;
         return `
             <div class="mol-vis-sidebar-grid">
+                <div>
+                    <label class="mol-vis-field-label">Quick Style Presets</label>
+                    <div class="mol-vis-preset-grid">
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'confidence' ? ' active' : ''}" data-vis-preset="confidence">Confidence</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'pocket' ? ' active' : ''}" data-vis-preset="pocket">Pocket</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'illustrative' ? ' active' : ''}" data-vis-preset="illustrative">Illustrative</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'hydrophobic' ? ' active' : ''}" data-vis-preset="hydrophobic">Hydrophobic</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'secondary' ? ' active' : ''}" data-vis-preset="secondary">Sec. Struct</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'wireframe' ? ' active' : ''}" data-vis-preset="wireframe">Wireframe</button>
+                    </div>
+                </div>
                 <div>
                     <label class="mol-vis-field-label">Color Scheme (for “Auto” layers)</label>
                     <select class="form-select" id="mol-vis-color-scheme" style="font-size: 11px; width: 100%; padding: 6px 8px;">
                         ${opt('chainid', 'By Chain', scheme)}
-                        ${opt('rainbow', 'Rainbow (N→C)', scheme)}
-                        ${opt('hydrophobicity', 'Hydrophobicity', scheme)}
                         ${opt('plddt', 'pLDDT Confidence', scheme)}
+                        ${opt('secondary', 'Secondary Structure (Helix/Sheet)', scheme)}
+                        ${opt('rainbow', 'Rainbow (N→C)', scheme)}
+                        ${opt('hydrophobicity', 'Hydrophobicity (Kyte–Doolittle)', scheme)}
+                        ${opt('bfactor', 'B-Factor / Flexibility', scheme)}
+                        ${opt('charge', 'Charge & Polarity', scheme)}
                         ${opt('default', 'Element / Default', scheme)}
                     </select>
                 </div>
@@ -26363,6 +26972,13 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                         <input type="color" class="mol-vis-layer-color" id="mol-vis-ligand-color" value="${ld.color || '#f59e0b'}" title="Ligand color">
                         <button type="button" class="mol-vis-layer-auto${ld.color == null ? ' active' : ''}" id="mol-vis-ligand-auto" title="Auto (element colours)">Auto</button>
                     </div>
+                </div>
+                <div>
+                    <label class="mol-vis-field-label">Background &amp; Depth Fog (<span id="mol-vis-slab-val">${slab}</span>%)</label>
+                    <div class="mol-vis-bg-pills" style="margin-bottom:6px;">
+                        ${bgNames.map((n, idx) => `<button type="button" class="mol-vis-bg-pill${bgIdx === idx ? ' active' : ''}" data-vis-bg="${n}">${n}</button>`).join('')}
+                    </div>
+                    <input type="range" id="mol-vis-slab-slider" min="0" max="90" step="5" value="${slab}" style="width:100%;accent-color:var(--accent-primary,#10b981);" title="Depth fog intensity">
                 </div>
             </div>
             <style>
@@ -26503,8 +27119,17 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         try {
             if (scheme === 'plddt') v.applyConfidenceColoring();
             else if (scheme === 'chainid' || scheme === 'chain') v.applyChainColoring();
-            else if (scheme === 'rainbow' || scheme === 'hydrophobicity') this.applyMolVisResidueColorScheme(scheme);
-            else v.applyDefaultColoring();
+            else if (scheme === 'secondary' || scheme === 'secondary_structure') {
+                if (typeof v.applySecondaryStructureColoring === 'function') v.applySecondaryStructureColoring();
+            } else if (scheme === 'bfactor') {
+                if (typeof v.applyBFactorColoring === 'function') v.applyBFactorColoring();
+            } else if (scheme === 'charge') {
+                if (typeof v.applyChargeColoring === 'function') v.applyChargeColoring();
+            } else if (scheme === 'rainbow' || scheme === 'hydrophobicity') {
+                this.applyMolVisResidueColorScheme(scheme);
+            } else {
+                v.applyDefaultColoring();
+            }
         } catch (e) {
             console.warn('[MolVis] color scheme apply failed:', scheme, e);
         }
@@ -26870,10 +27495,10 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
         const counts = contacts.reduce((m, c) => { m[c.type] = (m[c.type] || 0) + 1; return m; }, {});
         if (summaryEl) {
-            summaryEl.innerHTML = `<strong style="color:#34d399;">${escapeHtml(ligLabel)}</strong> · ${contacts.length} residue${contacts.length === 1 ? '' : 's'} within 4 Å · ${counts.hbond || 0} H-bond, ${counts.hydrophobic || 0} hydrophobic`;
+            summaryEl.innerHTML = `<strong style="color:#34d399;">${escapeHtml(ligLabel)}</strong> · ${contacts.length} residue${contacts.length === 1 ? '' : 's'} within 4 Å · ${counts.hydrogen_bond || 0} H-bond, ${counts.hydrophobic || 0} hydrophobic`;
         }
-        const typeColor = { hbond: '#34d399', hydrophobic: '#fbbf24', contact: '#94a3b8' };
-        const typeLabel = { hbond: 'H-bond', hydrophobic: 'hydrophobic', contact: 'contact' };
+        const typeColor = { hydrogen_bond: '#34d399', hydrophobic: '#fbbf24', contact: '#94a3b8' };
+        const typeLabel = { hydrogen_bond: 'H-bond', hydrophobic: 'hydrophobic', contact: 'contact' };
         listEl.innerHTML = contacts.map((c) =>
             `<button type="button" class="mol-vis-contact-row" data-chain="${escapeHtml(c.chain)}" data-resi="${c.resi}" title="Focus ${escapeHtml(c.resName)} ${escapeHtml(c.chain)}${c.resi} in 3D" style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:4px 6px;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.05);color:inherit;font:inherit;cursor:pointer;text-align:left;">` +
             `<span><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${typeColor[c.type]};margin-right:6px;vertical-align:middle;"></span>${escapeHtml(c.resName)} ${escapeHtml(c.chain)}${c.resi}</span>` +
@@ -27250,15 +27875,19 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     // loaded at all - hiding it would leave a new user with no way in.
     MOL_VIS_TOOLS: [
         { key: 'source', label: 'Source & Target', hint: 'Pick a project, job or uploaded file' },
-        { key: 'appearance', label: 'Appearance', hint: 'Representation, colouring and quality' },
+        { key: 'scene', label: 'Scene & Multi-File', hint: 'Manage overlaid structures, visibility and styles' },
+        { key: 'appearance', label: 'Appearance & Styles', hint: 'Presets, representations, colouring and quality' },
         { key: 'sequence', label: 'Sequence', hint: 'Chain sequence viewer' },
         { key: 'ligands', label: 'Ligands', hint: 'Detected ligands and ligand upload' },
-        { key: 'diagram', label: 'Ligand Interaction Diagram', hint: '2D interaction map' },
+        { key: 'diagram', label: 'Ligand Interaction Diagram', hint: '2D interaction map & 3D bonds' },
         { key: 'analytics', label: 'Advanced Analytics', hint: 'Descriptors and binding-site residues' },
         { key: 'display', label: 'Display', hint: 'Component visibility and spin' }
     ],
-    MOL_VIS_TOOLS_DEFAULT: { source: true },
-    MOL_VIS_TOOLS_STORAGE_KEY: 'molVisVisibleTools',
+    MOL_VIS_TOOLS_DEFAULT: {
+        source: true, scene: true, appearance: true, ligands: true,
+        diagram: true, sequence: true, analytics: true, display: true
+    },
+    MOL_VIS_TOOLS_STORAGE_KEY: 'molVisVisibleToolsV2',
 
     getMolVisToolVisibility() {
         const state = this.molecularVisualizerState;
@@ -27593,6 +28222,9 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             this.renderMolVisDiagramLegend(diagram);
         }
         this.renderMolVisLigandAnalytics(payload);
+        if (state.show3DBonds) {
+            try { this.toggleMolVis3DBonds(true); } catch (e) {}
+        }
 
         if (sourceNote) {
             // Be explicit about which typing path produced this diagram: a
@@ -41211,6 +41843,86 @@ const App = {
             // If API call fails, hide disclaimer to avoid false positives
             const el = document.getElementById('job-demand-disclaimer');
             if (el) el.style.display = 'none';
+        }
+    },
+
+    async checkSettingsUpdates(force = false) {
+        const curEl = document.getElementById('settings-upd-cur');
+        const kindEl = document.getElementById('settings-upd-kind');
+        const statusEl = document.getElementById('settings-upd-status');
+        const badgeEl = document.getElementById('settings-upd-badge');
+        const btnEl = document.getElementById('settings-btn-install-update');
+        const hintEl = document.getElementById('settings-upd-hint');
+        if (!statusEl || !badgeEl) return;
+
+        if (force) {
+            statusEl.textContent = 'Checking GitHub Releases...';
+            badgeEl.textContent = 'Checking';
+            badgeEl.className = 'badge badge-secondary';
+        }
+        try {
+            const u = await API.get('/api/updates/status?force=' + (force ? 'true' : 'false'), { skipCache: true });
+            if (curEl && u.current_version) curEl.textContent = 'v' + u.current_version;
+            if (kindEl) {
+                const gitCommit = u.git_info?.commit ? ` · ${u.git_info.branch || 'git'}@${u.git_info.commit}` : '';
+                kindEl.textContent = u.install_kind ? `(${u.install_kind}${gitCommit})` : '';
+            }
+            if (u.update_available) {
+                badgeEl.textContent = `Update ${u.latest_tag || u.latest_version}`;
+                badgeEl.className = 'badge badge-warning';
+                statusEl.textContent = `New release ${u.latest_tag || u.latest_version} available${u.published_at ? ' (' + u.published_at.slice(0, 10) + ')' : ''}.`;
+                if (btnEl) btnEl.style.display = u.can_auto_apply === false ? 'none' : 'inline-flex';
+            } else {
+                badgeEl.textContent = u.error ? 'Offline' : 'Up to date';
+                badgeEl.className = u.error ? 'badge badge-secondary' : 'badge badge-success';
+                statusEl.textContent = u.error || `Running latest release (v${u.current_version || '1.1.0'}).`;
+                if (btnEl) btnEl.style.display = 'none';
+            }
+            if (hintEl) {
+                const hintMsg = (!u.can_auto_apply && (u.install_reason || u.command_hint))
+                    ? [u.install_reason, u.command_hint ? `Run: ${u.command_hint}` : ''].filter(Boolean).join(' · ')
+                    : '';
+                hintEl.textContent = hintMsg;
+                hintEl.style.display = hintMsg ? 'block' : 'none';
+            }
+        } catch (error) {
+            badgeEl.textContent = 'Unavailable';
+            badgeEl.className = 'badge badge-secondary';
+            statusEl.textContent = error?.message || 'Could not check for updates.';
+        }
+    },
+
+    async applySettingsUpdate() {
+        if (!confirm('Download, verify SHA-256 checksum, and install the latest Phonos release? The server will restart afterwards.')) return;
+        const statusEl = document.getElementById('settings-upd-status');
+        const badgeEl = document.getElementById('settings-upd-badge');
+        if (badgeEl) { badgeEl.textContent = 'Updating...'; badgeEl.className = 'badge badge-warning'; }
+        if (statusEl) statusEl.textContent = 'Applying release update and verifying dependencies...';
+        try {
+            const res = await API.post('/api/updates/apply', { auto_restart: true });
+            if (statusEl) statusEl.textContent = res.detail || 'Update completed.';
+            if (res.ok) {
+                Toast.success(res.detail || 'Update installed.');
+                if (badgeEl) { badgeEl.textContent = 'Updated'; badgeEl.className = 'badge badge-success'; }
+                if (res.restarting) setTimeout(() => location.reload(), 6000);
+            } else {
+                Toast.error((res.detail || 'Update skipped.') + (res.command_hint ? ` (${res.command_hint})` : ''));
+                if (badgeEl) { badgeEl.textContent = 'Manual update'; badgeEl.className = 'badge badge-secondary'; }
+            }
+        } catch (error) {
+            Toast.error(error?.message || 'Failed to apply update.');
+            if (badgeEl) { badgeEl.textContent = 'Error'; badgeEl.className = 'badge badge-danger'; }
+        }
+    },
+
+    async restartSettingsServer() {
+        if (!confirm('Restart the Phonos server now? Running sessions may briefly reconnect.')) return;
+        try {
+            const res = await API.post('/api/updates/restart', {});
+            Toast.success(res.detail || 'Restarting Phonos...');
+            if (res.restarting) setTimeout(() => location.reload(), 6000);
+        } catch (error) {
+            Toast.error(error?.message || 'Could not schedule restart.');
         }
     },
 

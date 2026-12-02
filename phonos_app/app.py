@@ -105,6 +105,7 @@ def _create_app() -> Flask:
         return _raw_wsgi(environ, start_response)
 
     app.wsgi_app = _proxy_aware_wsgi
+    app.start_time = datetime.utcnow()
 
     return app
 

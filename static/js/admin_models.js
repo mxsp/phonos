@@ -47,11 +47,17 @@ window.HubModels = function (util) {
         const parts = [];
         if (m.job_id) parts.push(`<span class="hub-badge env">${esc(T('hub.models.deploying', 'Deploying…'))}</span>`);
         else if (d && d.status === 'failed') parts.push(`<span class="hub-badge error">${esc(T('hub.models.failed', 'Deploy failed'))}</span>`);
-        else if (d) parts.push(`<span class="hub-badge ok">${esc(d.status === 'stopped' ? T('hub.models.stopped', 'Stopped') : T('hub.models.deployed', 'Deployed'))}</span>
-            <small>${esc((d.device || '') + ' · ' + (d.expose_lan ? T('hub.models.onLan', 'exposed to LAN') : T('hub.models.hostOnly', 'local only')))}</small>`);
+        else if (d && d.status === 'missing') parts.push(`<span class="hub-badge error">${esc(T('hub.models.missing', 'Container missing'))}</span>`);
+        else if (d) {
+            const stopped = d.status === 'stopped';
+            const cls = stopped ? 'warn' : 'ok';
+            const lbl = stopped ? T('hub.models.stopped', 'Stopped') : T('hub.models.deployed', 'Deployed');
+            const detail = [d.device || '', d.expose_lan ? T('hub.models.onLan', 'exposed to LAN') : T('hub.models.hostOnly', 'local only'), d.port ? ':' + d.port : ''].filter(Boolean).join(' · ');
+            parts.push(`<span class="hub-badge ${cls}">${esc(lbl)}</span> <small>${esc(detail)}</small>`);
+        }
         if (m.active_url) parts.push(`<span class="hub-badge ok">${esc(T('hub.models.inUse', 'In use'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`);
         if (!parts.length) parts.push(`<span class="hub-badge none">${esc(T('hub.models.cloud', 'Using cloud default'))}</span>`);
-        if (d && d.status === 'failed' && d.error) parts.push(`<div class="hub-test-out error">${esc(d.error)}</div>`);
+        if (d && (d.status === 'failed' || d.status === 'missing') && d.error) parts.push(`<div class="hub-test-out error">${esc(d.error)}</div>`);
         return parts.join(' ');
     }
 
@@ -68,8 +74,10 @@ window.HubModels = function (util) {
                     : `<button class="btn btn-primary btn-sm" data-m-deploy="${esc(m.id)}">${esc(d ? T('hub.models.redeploy', 'Redeploy') : T('hub.models.deploy', 'Download & deploy'))}</button>`);
             }
             if (d && !m.job_id) {
-                buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="logs" data-m-id="${esc(m.id)}">${esc(T('hub.models.logs', 'Logs'))}</button>`);
-                if (d.status !== 'failed') {
+                if (d.status !== 'missing') {
+                    buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="logs" data-m-id="${esc(m.id)}">${esc(T('hub.models.logs', 'Logs'))}</button>`);
+                }
+                if (d.status !== 'failed' && d.status !== 'missing') {
                     const verb = d.status === 'stopped' ? 'start' : 'stop';
                     buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="${verb}" data-m-id="${esc(m.id)}">${esc(verb === 'start' ? T('hub.models.start', 'Start') : T('hub.models.stop', 'Stop'))}</button>`);
                 }
@@ -101,9 +109,14 @@ window.HubModels = function (util) {
         box.innerHTML = '<ul class="hub-list">' + lib.found.map((f, i) => {
             const m = f.model_id ? modelById(f.model_id) : null;
             const active = m && m.active_url && m.active_url.startsWith(f.base_url + '/');
+            const dotCls = f.state === 'error' ? 'error' : (f.running === false || f.state === 'loading' ? 'warn' : 'ok');
+            const stateTag = f.state === 'loading'
+                ? ' <span class="hub-badge warn">Warming up…</span>'
+                : (f.state === 'error' ? ' <span class="hub-badge error">Load error</span>' : '');
+            const errNote = f.error ? `<br><small class="ml-bad">${esc(f.error)}</small>` : '';
             return `<li class="ml-foundrow">
-                <span class="hub-dot ${f.running === false ? 'warn' : 'ok'}"></span>
-                <span style="flex:1"><b>${esc(m ? m.name : T('hub.models.unknown', 'Unidentified server'))}</b> <code>${esc(f.base_url)}</code><br><small class="ml-muted">${esc(f.source)}</small></span>
+                <span class="hub-dot ${dotCls}"></span>
+                <span style="flex:1"><b>${esc(m ? m.name : T('hub.models.unknown', 'Unidentified server'))}</b>${stateTag} <code>${esc(f.base_url)}</code><br><small class="ml-muted">${esc(f.source)}</small>${errNote}</span>
                 ${m ? '' : `<select class="form-select ml-pick" id="ml-pick-${i}">${options}</select>`}
                 ${active ? `<span class="hub-badge ok">${esc(T('hub.models.inUse', 'In use'))}</span>`
                     : `<button class="btn btn-primary btn-sm" data-m-use="${i}">${esc(T('hub.models.use', 'Use'))}</button>`}

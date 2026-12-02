@@ -163,3 +163,58 @@ def test_docker_host_accepted(value):
 @pytest.mark.parametrize("value", ["ssh://lab@host;rm -rf /", "unix:///var/run/docker.sock", "ssh://host", "-H evil"])
 def test_docker_host_rejected(value):
     assert not model_deploy._DOCKER_HOST_RE.match(value)
+
+
+def test_probe_status_captures_503_loading_error(monkeypatch):
+    import io
+    import urllib.error
+
+    def boom(*_a, **_kw):
+        raise urllib.error.HTTPError(
+            "http://127.0.0.1:8101/v1/health/ready", 503, "Service Unavailable",
+            {}, io.BytesIO(b'{"status": "loading", "error": "CUDA OOM"}'),
+        )
+
+    monkeypatch.setattr(model_deploy.urllib.request, "urlopen", boom)
+    status, body = model_deploy.probe_status("http://127.0.0.1:8101")
+    assert status == 503
+    assert body["error"] == "CUDA OOM"
+    assert model_deploy.probe_info("http://127.0.0.1:8101") is None
+
+
+def test_start_deploy_rejects_port_conflict(monkeypatch):
+    db = SqliteDb()
+    db.execute("CREATE TABLE lab_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT, updated_at TEXT)")
+    model_deploy._save_deployment(db, "proteinmpnn", {"target": "local", "port": 8102, "status": "running"})
+    with pytest.raises(ValueError, match="already assigned"):
+        model_deploy.start_deploy(None, db, "esmfold", "local", expose_lan=False, use_gpu=False, port=8102, actor_id=1)
+
+
+def test_reconcile_deployments_syncs_live_docker_states(monkeypatch):
+    db = SqliteDb()
+    db.execute("CREATE TABLE lab_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT, updated_at TEXT)")
+    model_deploy._save_deployment(db, "esmfold", {"target": "local", "port": 8101, "status": "running", "container": "phonos-model-esmfold"})
+    model_deploy._save_deployment(db, "boltz2", {"target": "local", "port": 8103, "status": "running", "container": "phonos-model-boltz2"})
+    monkeypatch.setattr(model_deploy.shutil, "which", lambda _n: "/usr/bin/docker")
+    monkeypatch.setattr(model_deploy, "docker_info", lambda _h="": {"available": True})
+    monkeypatch.setattr(model_deploy, "docker_ps", lambda _t: [
+        {"name": "phonos-model-esmfold", "model_id": "esmfold", "state": "exited", "status": "Exited (137)", "host_port": 8101},
+    ])
+    merged = model_deploy.reconcile_deployments(db)
+    assert merged["esmfold"]["status"] == "stopped"
+    assert merged["esmfold"]["live_state"] == "exited"
+    assert merged["boltz2"]["status"] == "missing"
+
+
+def test_docker_info_reports_permission_denied(monkeypatch):
+    from phonos_app.helpers import model_catalog
+
+    monkeypatch.setattr(model_catalog.shutil, "which", lambda _n: "/usr/bin/docker")
+    monkeypatch.setattr(
+        model_catalog,
+        "_run_with_err",
+        lambda *_a, **_kw: (None, "permission denied while trying to connect to the Docker daemon socket"),
+    )
+    info = model_catalog.docker_info("")
+    assert info["available"] is False
+    assert "Permission denied" in info["detail"]

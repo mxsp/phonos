@@ -527,11 +527,13 @@ class KernelManager:
 
         if self._docker_client is None:
             try:
-                self._docker_client = docker.from_env()
-                # Test connection
-                self._docker_client.ping()
+                client = docker.from_env()
+                # Test connection before caching the client
+                client.ping()
+                self._docker_client = client
                 logger.info("Docker client connected")
             except Exception as e:
+                self._docker_client = None
                 logger.error(f"Failed to connect to Docker: {e}")
                 raise RuntimeError(f"Docker connection failed: {e}")
 
@@ -971,20 +973,23 @@ class KernelManager:
             raise RuntimeError(f"Failed to start kernel: {e}")
 
     async def _ensure_network(self):
-        """Ensure the Docker network exists"""
+        """Ensure the Docker network exists without colliding with existing subnets."""
         try:
             self.docker_client.networks.get(self.NETWORK_NAME)
         except NotFound:
             logger.info(f"Creating network {self.NETWORK_NAME}")
-            self.docker_client.networks.create(
-                self.NETWORK_NAME,
-                driver='bridge',
-                ipam=docker.types.IPAMConfig(
-                    pool_configs=[
-                        docker.types.IPAMPool(subnet='172.18.0.0/16')
-                    ]
+            try:
+                self.docker_client.networks.create(
+                    self.NETWORK_NAME,
+                    driver='bridge',
+                    ipam=docker.types.IPAMConfig(
+                        pool_configs=[
+                            docker.types.IPAMPool(subnet='172.18.0.0/16')
+                        ]
+                    )
                 )
-            )
+            except APIError:
+                self.docker_client.networks.create(self.NETWORK_NAME, driver='bridge')
 
     async def _connect_to_kernel(self, session: KernelSession, container):
         """Connect to the kernel's ZMQ sockets"""
@@ -995,6 +1000,11 @@ class KernelManager:
 
         for i in range(int(max_wait / poll_interval)):
             try:
+                container.reload()
+                if container.status in ('exited', 'dead', 'removing'):
+                    logs = container.logs(tail=50).decode(errors='replace')
+                    logger.error(f"Kernel container exited early ({container.status}):\n{logs}")
+                    raise RuntimeError(f"Kernel container exited ({container.status}) during startup")
                 # Check if ready file exists
                 exit_code, _ = container.exec_run('test -f /tmp/kernel_ready')
                 if exit_code == 0:
@@ -1004,8 +1014,10 @@ class KernelManager:
                         conn_info = json.loads(output.decode())
                         session.connection_info = conn_info
                         break
+            except RuntimeError:
+                raise
             except Exception as e:
-                logger.debug(f"Waiting for kernel... ({i})")
+                logger.debug(f"Waiting for kernel... ({i}): {e}")
 
             await asyncio.sleep(poll_interval)
         else:

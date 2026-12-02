@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from .database import get_db
+from .usage_limits import charge_credits, has_enough_credits
 
 logger = logging.getLogger(__name__)
 
@@ -281,14 +282,14 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
     # Check user credits
     user_result = db.execute("SELECT credits FROM users WHERE id = %s", (user_id,))
     user = user_result.fetchone()
-    if not user or user['credits'] < total_cost:
+    if not user or not has_enough_credits(db, user['credits'], total_cost):
         return {
             'status': 'error',
             'message': f'Insufficient credits. Need {total_cost}, have {user["credits"] if user else 0}'
         }
 
     # Deduct credits upfront
-    db.execute("UPDATE users SET credits = credits - %s WHERE id = %s", (total_cost, user_id))
+    charge_credits(db, user_id, total_cost)
 
     # Update bunch status
     db.execute("""

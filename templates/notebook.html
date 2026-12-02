@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/scroll/simplescrollbars.min.css">
     <!-- xterm.js CSS -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/notebook.css') }}?v=2c58e218">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/notebook.css') }}?v=ab01f823">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/bureau.css') }}?v=79a12222">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/wolfram_nb.css') }}?v=bd5d9fe0">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/quantum_circuit.css') }}?v=2ef7f6e7">
@@ -143,6 +143,18 @@
 
         <!-- Sidebar Panel -->
         <aside class="nb-sidebar" id="nb-sidebar">
+            <script>
+                // Before first paint: phones start with the overlay sidebar closed
+                // (otherwise it visibly collapses on load), desktops restore the
+                // width the user dragged it to.
+                (function (sb) {
+                    try {
+                        if (window.matchMedia('(max-width: 768px)').matches) { sb.classList.add('collapsed'); return; }
+                        var w = parseInt(localStorage.getItem('nbSidebarWidth'), 10);
+                        if (w >= 200 && w <= 560) sb.style.setProperty('--sidebar-width', w + 'px');
+                    } catch (e) { /* storage blocked */ }
+                })(document.currentScript.parentElement);
+            </script>
             <!-- Unified Project Selector - Shared Across All Panels -->
             <div class="nb-project-context">
                 <label class="nb-project-label" data-i18n="notebook.projectLabel">PROJECT</label>
@@ -327,13 +339,13 @@
             <!-- Header -->
             <header class="nb-header">
                 <div class="nb-header-left">
-                    <button class="nb-toggle-sidebar" id="toggle-sidebar">
+                    <button class="nb-toggle-sidebar" id="toggle-sidebar" type="button" title="Toggle sidebar" aria-label="Toggle sidebar" aria-controls="nb-sidebar">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
                     </button>
                     <div class="nb-breadcrumbs">
                         <span class="nb-crumb project" id="meta-project">Personal</span>
                         <span class="nb-crumb-sep">/</span>
-                        <input type="text" class="nb-title-input" id="notebook-name" value="Untitled Notebook">
+                        <input type="text" class="nb-title-input" id="notebook-name" value="Untitled Notebook" aria-label="Notebook name" spellcheck="false">
                         <span class="nb-saved-status" id="meta-saved" data-i18n="notebook.saved">Saved</span>
                         <span class="nb-sync-status" id="sync-status" title="Linked to source file"></span>
                     </div>
@@ -341,7 +353,7 @@
 
                 <div class="nb-header-right">
                     <!-- Kernel Status -->
-                    <div class="nb-kernel-status" id="kernel-status-widget">
+                    <div class="nb-kernel-status" id="kernel-status-widget" role="button" tabindex="0">
                         <span class="nb-status-dot" id="kernel-indicator"></span>
                         <span class="nb-kernel-name" id="kernel-text" data-i18n="notebook.noKernel">No Kernel</span>
                         <button class="nb-kernel-action-btn" id="kernel-action-btn" title="Click to connect/disconnect" data-i18n="[title]notebook.kernelActionTooltip">
@@ -355,7 +367,7 @@
                             <span data-i18n="notebook.save">Save</span>
                         </button>
                         <div class="nb-dropdown-trigger">
-                            <button class="nb-icon-btn" id="menu-trigger">
+                            <button class="nb-icon-btn" id="menu-trigger" type="button" title="More actions" aria-label="More actions" aria-haspopup="menu">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></svg>
                             </button>
                         </div>
@@ -1320,7 +1332,7 @@
     <script src="{{ url_for('static', filename='js/wolfram_nb.js') }}?v=283211a9"></script>
     <script src="{{ url_for('static', filename='js/wolfram_ui.js') }}?v=ea73216f"></script>
     <script src="{{ url_for('static', filename='js/quantum_circuit.js') }}?v=819f40f7"></script>
-    <script src="{{ url_for('static', filename='js/notebook.js') }}?v=4ae6a9be"></script>
+    <script src="{{ url_for('static', filename='js/notebook.js') }}?v=b61060ce"></script>
     <script src="{{ url_for('static', filename='js/bureau_projects.js') }}?v=16dcbbb6"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function() {

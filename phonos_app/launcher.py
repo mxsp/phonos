@@ -186,6 +186,56 @@ def _postgres_url_reachable(db_url: str) -> bool:
         return False
 
 
+def _ensure_redis(base_dir: Path, mode: str | None) -> None:
+    """Point REDIS_* at a working Redis, starting a Phonos-managed one if needed (see redis_bootstrap)."""
+    _ensure_sys_path()
+    try:
+        from phonos_app.helpers.redis_bootstrap import ensure_redis
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Phonos] Redis bootstrap unavailable: {exc}", file=sys.stderr)
+        return
+    result = ensure_redis(base_dir, mode)
+    if result["backend"] == "memory":
+        print(f"[Phonos] No Redis available ({result['detail']}). Running with the in-memory single-process "
+              "fallback: queued jobs need Redis. Install Docker or redis-server, or set REDIS_HOST/REDIS_PASSWORD.",
+              file=sys.stderr)
+    elif result["backend"] != "skipped":
+        print(f"[Phonos] Redis: {result['backend']} {result['detail']}", file=sys.stderr)
+    if result["backend"] not in ("skipped", "memory"):
+        _rebind_redis()
+
+
+def _rebind_redis() -> None:
+    """phonos_app.app may already be imported (helpers import it); point its pool at the new Redis."""
+    for mod_name in ("production.config", "config"):
+        mod = sys.modules.get(mod_name)
+        if mod and hasattr(mod, "Config"):
+            mod.Config.REDIS_HOST = os.environ["REDIS_HOST"]
+            mod.Config.REDIS_PORT = int(os.environ.get("REDIS_PORT") or 6379)
+            mod.Config.REDIS_DB = int(os.environ.get("REDIS_DB") or 0)
+            mod.Config.REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD")
+    app_mod = sys.modules.get("phonos_app.app")
+    if not app_mod or not hasattr(app_mod, "_redis_pool_kwargs"):
+        return
+    try:
+        import redis
+
+        kwargs = dict(app_mod._redis_pool_kwargs, host=os.environ["REDIS_HOST"],
+                      port=int(os.environ.get("REDIS_PORT") or 6379), db=int(os.environ.get("REDIS_DB") or 0))
+        if os.environ.get("REDIS_PASSWORD"):
+            kwargs["password"] = os.environ["REDIS_PASSWORD"]
+        old = getattr(app_mod, "redis_pool", None)
+        app_mod._redis_pool_kwargs = kwargs
+        app_mod.redis_pool = redis.ConnectionPool(**kwargs)
+        if hasattr(app_mod, "_redis_probe_state"):
+            app_mod._redis_probe_state.clear()
+        app_mod._redis_fallback_instance = None
+        if old is not None and hasattr(old, "disconnect"):
+            old.disconnect()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Phonos] Could not switch the Redis pool: {exc}", file=sys.stderr)
+
+
 def _configure_env_before_import(mode: Literal["playground", "production"], data_dir: Path) -> None:
     os.environ["PHONOS_MODE"] = mode
     os.environ["PHONOS_DATA_DIR"] = str(data_dir)
@@ -234,6 +284,8 @@ def _configure_env_before_import(mode: Literal["playground", "production"], data
 
     if use_sqlite:
         os.environ["DATABASE_URL"] = sqlite_url
+
+    _ensure_redis(data_dir.parent if data_dir.name in ("playground", "production") else data_dir, mode)
 
     # Sync already-imported Config / Flask app if cli.py was invoked via `python -m phonos_app.cli`
     _ensure_sys_path()
@@ -750,6 +802,8 @@ def run_both(
         if admin_name:
             prod_cmd += ["--admin-name", admin_name]
 
+    # Start (or find) the shared Redis once, before both children look for it.
+    _ensure_redis(base_dir, None)
     print(f"Starting Phonos Playground (:{playground_port}) and Production (:{production_port}) side by side…")
     procs = [subprocess.Popen(pg_cmd), subprocess.Popen(prod_cmd)]
 

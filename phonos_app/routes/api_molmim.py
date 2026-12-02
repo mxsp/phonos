@@ -16,6 +16,7 @@ from ..helpers.security import csrf_protect
 
 # MolMIM API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -147,7 +148,7 @@ def molmim_generate():
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if user['credits'] < MOLMIM_CREDIT_COST:
+        if not has_enough_credits(db, user['credits'], MOLMIM_CREDIT_COST):
             return jsonify({
                 'error': True,
                 'message': f'Insufficient credits. Need {MOLMIM_CREDIT_COST}, have {user["credits"]}'
@@ -217,10 +218,7 @@ def molmim_generate():
                 return _cloudflare_error(520)
 
             # Deduct credits on success
-            db.execute(
-                'UPDATE users SET credits = credits - %s WHERE id = %s',
-                (MOLMIM_CREDIT_COST, session['user_id'])
-            )
+            charge_credits(db, session['user_id'], MOLMIM_CREDIT_COST)
             db.commit()
 
             num_generated = len(result.get('molecules', []))
@@ -325,10 +323,7 @@ def molmim_status(task_id):
                 result = {"raw_content": status_response.text[:5000]}
 
             db = get_db()
-            db.execute(
-                'UPDATE users SET credits = credits - %s WHERE id = %s',
-                (task_meta['credit_cost'], session['user_id'])
-            )
+            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             try:

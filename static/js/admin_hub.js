@@ -1,4 +1,4 @@
-/* Phonos Server Settings hub — tabs: overview, users, keys, models, endpoints, network, updates. */
+/* Phonos Server Settings hub — tabs: overview, users, keys, models, containers, endpoints, network, updates. */
 (function () {
     'use strict';
 
@@ -82,7 +82,7 @@
 
         /* ---------------- tabs ---------------- */
         showTab(name) {
-            const valid = ['overview', 'users', 'keys', 'models', 'endpoints', 'network', 'updates'];
+            const valid = ['overview', 'users', 'keys', 'models', 'containers', 'endpoints', 'network', 'updates'];
             if (!valid.includes(name)) name = 'overview';
             document.querySelectorAll('.hub-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
             document.querySelectorAll('.hub-panel').forEach((p) => { p.hidden = p.dataset.panel !== name; });
@@ -93,6 +93,7 @@
                 users: () => this.loadUsers(),
                 keys: () => this.loadProviders(),
                 models: () => this.loadModels(),
+                containers: () => this.loadContainers(),
                 endpoints: () => this.loadEndpoints(),
                 network: () => this.loadNetwork(),
                 updates: () => { this.loadInstance(); this.checkUpdates(false); },
@@ -191,6 +192,7 @@
             try {
                 const [sum, res] = await Promise.all([api('/api/accounts/summary'), api('/api/accounts?q=' + q)]);
                 this.accounts = res.accounts || [];
+                if (sum.usage) this.applyUsage(sum.usage);
                 const chip = (label, val) => `<span class="hub-chip">${esc(label)}<b>${esc(val)}</b></span>`;
                 $('u-summary').innerHTML = chip(T('hub.users.total', 'Total'), sum.total) + chip('Admin', sum.admins)
                     + chip('Scientist', sum.scientists) + chip('Operator', sum.operators) + chip('Viewer', sum.viewers)
@@ -264,6 +266,11 @@
             const team = editing ? (a.lab_team_role === 'owner' ? 'admin' : a.lab_team_role) : 'member';
             $('mu-team').value = ['none', 'member', 'billing', 'admin'].includes(team) ? team : 'member';
             $('mu-credits').value = editing ? Number(a.credits || 0) : 100000;
+            const GBb = 1024 * 1024 * 1024;
+            const defGb = this.usage ? this.usage.default_storage_quota_gb : '';
+            $('mu-storage').value = editing && a.storage_quota ? +(a.storage_quota / GBb).toFixed(2) : defGb;
+            $('mu-storage-used').textContent = editing ? T('hub.users.storageUsed', 'In use: ') + (Number(a.storage_used || 0) / GBb).toFixed(2) + ' GB' : '';
+            if (this.usage) $('mu-credits-row').hidden = !this.usage.credits_enabled;
             $('mu-err').classList.remove('show');
             this.openModal('m-user');
             setTimeout(() => $('mu-username').focus(), 30);
@@ -278,6 +285,9 @@
                 lab_team_role: $('mu-team').value,
                 credits: parseInt($('mu-credits').value || '0', 10),
             };
+            const storageGb = $('mu-storage').value.trim();
+            if (storageGb !== '') body.storage_quota_gb = parseFloat(storageGb);
+            if (this.usage && !this.usage.credits_enabled) delete body.credits;
             try {
                 if (id) {
                     if (Number(id) === ME) delete body.role;
@@ -577,7 +587,47 @@
 
         /* ---------------- updates & instance ---------------- */
         async loadInstance() {
-            try { const s = await api('/api/accounts/summary'); $('s-instance-name').value = s.instance_name || 'Phonos Lab'; } catch (e) { /* ignore */ }
+            try {
+                const s = await api('/api/accounts/summary');
+                $('s-instance-name').value = s.instance_name || 'Phonos Lab';
+                this.applyUsage(s.usage);
+            } catch (e) { /* ignore */ }
+        },
+
+        applyUsage(u) {
+            if (!u) return;
+            this.usage = u;
+            const ce = $('s-credits-enabled');
+            if (ce) ce.checked = !!u.credits_enabled;
+            const hint = $('s-credits-hint');
+            if (hint) {
+                hint.textContent = u.credits_enabled
+                    ? T('hub.usage.creditsOnHint', 'Jobs are checked against and charged from each user\'s credit balance.')
+                    : T('hub.usage.creditsOffHint', 'Off: jobs run without credit checks and credit counters are hidden.');
+            }
+            const ds = $('s-default-storage');
+            if (ds && document.activeElement !== ds) ds.value = u.default_storage_quota_gb;
+            const all = $('s-apply-storage-all');
+            if (all) all.checked = false;
+            const cr = $('mu-credits-row');
+            if (cr) cr.hidden = !u.credits_enabled;
+        },
+
+        async saveUsage() {
+            const gb = parseFloat($('s-default-storage').value);
+            if (!(gb >= 0.1)) { toast(T('hub.usage.badStorage', 'Enter a storage limit of at least 0.1 GB.'), true); return; }
+            const applyAll = $('s-apply-storage-all').checked;
+            if (applyAll && !confirm(T('hub.usage.confirmAll', 'Set the storage limit of every user to ') + gb + ' GB?')) return;
+            try {
+                const r = await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({
+                    credits_enabled: $('s-credits-enabled').checked,
+                    default_storage_gb: gb,
+                    apply_storage_to_all: applyAll,
+                }) });
+                this.applyUsage(r.usage);
+                toast(applyAll ? T('hub.usage.savedAll', 'Saved. Every user now has the new storage limit.') : T('hub.usage.saved', 'Usage settings saved.'));
+                if (applyAll && this.loadUsers) this.loadUsers();
+            } catch (e) { toast(e.message, true); }
         },
 
         async saveInstance() {
@@ -777,6 +827,7 @@
     };
 
     Object.assign(Hub, window.HubModels({ api, esc, toast, T, $ }));
+    Object.assign(Hub, window.HubContainers({ api, esc, toast, T, $ }));
     window.Hub = Hub;
 
     /* ---------------- wiring ---------------- */

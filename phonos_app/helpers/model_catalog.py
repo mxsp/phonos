@@ -129,6 +129,30 @@ CATALOG: List[Dict[str, Any]] = [
         "status_note": "Catalog only for now — needs a Hugging Face token for the gated weights.",
     },
     {
+        "id": "alphafold3",
+        "name": "AlphaFold 3",
+        "task": "Biomolecular complex structure (proteins, nucleic acids, ligands)",
+        "builtin_ids": [],
+        "api_path": "/biology/deepmind/alphafold3/predict",
+        "default_port": 8111,
+        "license": "CC-BY-NC-SA-4.0 code; weights under Google DeepMind's AlphaFold 3 terms (non-commercial)",
+        "weights": "Requested from Google DeepMind and mounted by you (af3.bin.zst, ~1 GB). Never downloaded by Phonos.",
+        "code": "github.com/google-deepmind/alphafold3",
+        "gpu": "required", "min_vram_gb": 40, "min_ram_gb": 64,
+        "cpu_note": "Not supported on CPU.",
+        "disk_gb": 700,
+        "deployable": False,
+        "open": False,
+        "containers": True,  # set up in Server Settings -> Containers (needs mounted weights + databases)
+        "mounts": [
+            {"key": "weights_dir", "label": "Model weights folder (af3.bin.zst)", "target": "/root/models",
+             "mode": "ro", "required": True},
+            {"key": "db_dir", "label": "Genetic databases folder (fetch_databases.sh, ~630 GB)", "target": "/root/public_databases",
+             "mode": "ro", "required": False},
+        ],
+        "status_note": "Set up in Server Settings → Containers. Mount your own weights from Google DeepMind (non-commercial terms).",
+    },
+    {
         "id": "alphafold2",
         "name": "AlphaFold2 (ColabFold)",
         "task": "Protein structure with MSAs",
@@ -218,6 +242,13 @@ RUN_SPECS: Dict[str, Dict[str, Any]] = {
             _field("protein", "Protein structure (PDB text)", "textarea"),
             _field("ligand", "Ligand (SMILES or SDF text)", "textarea", default="CC(=O)Oc1ccccc1C(=O)O"),
             _field("num_poses", "Number of poses", "number", False, "5"),
+        ],
+    },
+    "alphafold3": {
+        "output": "cif", "result_path": "structures.0.structure", "runtime_s": 3600,
+        "schema": [
+            _field("sequence", "Protein sequence", "textarea", default=_DEMO_SEQ),
+            _field("ligand_smiles", "Ligand SMILES (optional)", "text", False),
         ],
     },
     "evo2": {

@@ -593,12 +593,24 @@
             const atomCount = (detectedContent.match(/^ATOM/gm) || []).length;
             const hetatmCount = (detectedContent.match(/^HETATM/gm) || []).length;
 
-            // Count unique residues
-            const resMatches = detectedContent.match(/^ATOM\s+\d+\s+\w+\s+(\w+)\s+/gm) || [];
-            const residues = new Set(resMatches.map(line => {
-                const parts = line.trim().split(/\s+/);
-                return parts[3] + '_' + parts[4] + '_' + parts[5];
-            }));
+            // Count unique residues: PDB fixed columns chain (22), residue number (23-26), insertion code (27).
+            // mmCIF has no fixed columns: count label_asym_id + label_seq_id pairs instead.
+            const residues = new Set();
+            if (detectedFormat === 'cif') {
+                const lines = detectedContent.split('\n');
+                const cols = lines.filter(l => l.startsWith('_atom_site.')).map(l => l.trim());
+                const iAsym = cols.indexOf('_atom_site.label_asym_id');
+                const iSeq = cols.indexOf('_atom_site.label_seq_id');
+                lines.forEach(l => {
+                    if (!/^(ATOM|HETATM)\s/.test(l) || iAsym < 0 || iSeq < 0) return;
+                    const p = l.trim().split(/\s+/);
+                    if (l.startsWith('ATOM')) residues.add(p[iAsym] + '_' + p[iSeq]);
+                });
+            } else {
+                (detectedContent.match(/^ATOM.*$/gm) || []).forEach(line => {
+                    residues.add(line.substring(21, 22) + '_' + line.substring(22, 26).trim() + '_' + line.substring(26, 27));
+                });
+            }
 
             const atomEl = document.getElementById('stat-atoms');
             const resEl = document.getElementById('stat-residues');

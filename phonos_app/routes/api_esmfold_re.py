@@ -16,6 +16,7 @@ from ..helpers.security import csrf_protect
 
 # ESMFold-RE API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -203,7 +204,7 @@ def esmfold_re_predict():
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if user['credits'] < ESMFOLD_RE_CREDIT_COST:
+        if not has_enough_credits(db, user['credits'], ESMFOLD_RE_CREDIT_COST):
             return jsonify({
                 'error': True,
                 'message': f'Insufficient credits. Need {ESMFOLD_RE_CREDIT_COST}, have {user["credits"]}'
@@ -240,10 +241,7 @@ def esmfold_re_predict():
                 return _cloudflare_error(520)
 
             # Immediate result - deduct credits and return
-            db.execute(
-                'UPDATE users SET credits = credits - %s WHERE id = %s',
-                (ESMFOLD_RE_CREDIT_COST, session['user_id'])
-            )
+            charge_credits(db, session['user_id'], ESMFOLD_RE_CREDIT_COST)
             db.commit()
             logger.info(f"ESMFold-RE prediction completed (sync): user={session['user_id']}")
             return jsonify(result)
@@ -352,10 +350,7 @@ def esmfold_re_status(task_id):
 
             # Deduct credits
             db = get_db()
-            db.execute(
-                'UPDATE users SET credits = credits - %s WHERE id = %s',
-                (task_meta['credit_cost'], session['user_id'])
-            )
+            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis

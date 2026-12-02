@@ -17651,14 +17651,81 @@ textarea:focus-visible {
   border-radius: 9999px;
 }
 
+/* Cards flow into as many columns as fit (never narrower than ~340px), so a
+   narrow content area gets one roomy column instead of two cramped ones. */
 .settings-section-cards {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   gap: var(--space-4);
+}
+
+.settings-section-cards > .card,
+.settings-section-cards > * {
+  min-width: 0;
 }
 
 .settings-section-cards > .card-span-2 {
   grid-column: 1 / -1;
+}
+
+/* Two-up form rows inside a card collapse to one column when the card is narrow. */
+.settings-section-cards .grid.grid-2 {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+
+.settings-section-cards .form-input {
+  min-width: 0;
+  width: 100%;
+}
+
+.settings-plan-note {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--color-border, rgba(255, 255, 255, 0.18));
+  border-radius: var(--r-ui, 3px);
+  color: var(--color-text-muted, #a3b3c5);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.settings-plan-note a {
+  color: var(--color-accent, var(--color-primary, #0F9960));
+}
+
+.settings-headbar__actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Section tabs stay on one row (a wrapped sticky bar covers content); they scroll
+   sideways without a visible scrollbar, with a fade hinting at more tabs. */
+.settings-subnav {
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+          mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  padding-right: 28px;
+}
+
+.settings-subnav::-webkit-scrollbar {
+  display: none;
+}
+
+/* Local labs (credits off): hide every credit counter and cost. */
+body.credits-off [data-credits-ui],
+body.credits-off .credits-ui {
+  display: none !important;
+}
+
+body.credits-off .dash-v4-stats-row {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 860px) {
+  body.credits-off .dash-v4-stats-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 768px) {
@@ -21495,3 +21562,126 @@ html {
     max-height: 60vh;
   }
 }
+
+/* ========================================
+   NEW JOB: where each model runs
+   ======================================== */
+.run-loc {
+  --loc: var(--bz-ink-dim, #a3b3c5);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--loc) 45%, transparent);
+  background: color-mix(in srgb, var(--loc) 12%, transparent);
+  border-radius: var(--r-ui, 2px);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--color-text-primary, #f5f8fa);
+  white-space: nowrap;
+  max-width: 100%;
+}
+.run-loc__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--loc);
+  flex-shrink: 0;
+}
+.run-loc__k {
+  color: var(--bz-ink-dim, #a3b3c5);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 10px;
+}
+.run-loc__v { overflow: hidden; text-overflow: ellipsis; }
+
+.run-loc--local-worker, .run-where-group--local-worker,
+.run-loc--local-container, .run-where-group--local-container { --loc: #10b981; }
+.run-loc--lan, .run-where-group--lan { --loc: #14b8a6; }
+.run-loc--self-hosted, .run-where-group--self-hosted { --loc: #a78bfa; }
+.run-loc--custom, .run-where-group--custom { --loc: #f472b6; }
+.run-loc--cloud, .run-where-group--cloud { --loc: #f59e0b; }
+
+/* Summary strip at the top of New Job */
+.run-where-summary {
+  margin-bottom: var(--space-4, 16px);
+  padding: 14px 16px;
+  border: 1px solid var(--bz-line, rgba(255, 255, 255, 0.18));
+  border-radius: var(--r-ui, 4px);
+  background: var(--color-bg-elevated, var(--color-bg-secondary, #25313c));
+  display: grid;
+  gap: 10px;
+}
+.run-where-summary__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.run-where-summary__head strong {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 11px;
+}
+.run-where-summary__head a {
+  font-size: 12px;
+  color: var(--color-accent, var(--color-primary, #0F9960));
+}
+.run-where-summary__groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.run-where-group {
+  --loc: var(--bz-ink-dim, #a3b3c5);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--loc) 45%, transparent);
+  border-left: 3px solid var(--loc);
+  border-radius: var(--r-ui, 2px);
+  background: color-mix(in srgb, var(--loc) 9%, transparent);
+  font-size: 13px;
+  cursor: help;
+}
+.run-where-group__label { font-weight: 600; }
+.run-where-group__count {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--bz-ink-dim, #a3b3c5);
+}
+.run-where-summary__note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bz-ink-dim, #a3b3c5);
+}
+
+/* Review step panel */
+.run-where { display: grid; gap: 10px; justify-items: start; }
+.run-where__detail { margin: 0; font-size: 13px; color: var(--color-text-secondary, #c7d0db); }
+.run-where__privacy {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--r-ui, 2px);
+  font-size: 12.5px;
+  border: 1px solid var(--bz-line, rgba(255, 255, 255, 0.18));
+}
+.run-where__privacy.is-stays { border-color: rgba(16, 185, 129, 0.5); background: rgba(16, 185, 129, 0.08); }
+.run-where__privacy.is-leaves { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.08); }
+.run-where__link { font-size: 12px; color: var(--color-accent, var(--color-primary, #0F9960)); }
+
+.category-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+/* kind colours after the base rules so they win */
+.run-where-group.run-where-group--local-worker, .run-where-group.run-where-group--local-container,
+.run-loc.run-loc--local-worker, .run-loc.run-loc--local-container { --loc: #10b981; }
+.run-where-group.run-where-group--lan, .run-loc.run-loc--lan { --loc: #14b8a6; }
+.run-where-group.run-where-group--self-hosted, .run-loc.run-loc--self-hosted { --loc: #a78bfa; }
+.run-where-group.run-where-group--custom, .run-loc.run-loc--custom { --loc: #f472b6; }
+.run-where-group.run-where-group--cloud, .run-loc.run-loc--cloud { --loc: #f59e0b; }

@@ -222,6 +222,18 @@ def inject_csrf_token():
     from .helpers.security import generate_csrf_token
     return {'csrf_token': generate_csrf_token()}
 
+
+@app.context_processor
+def inject_usage_limits():
+    """``credits_enabled``: credit counters and costs are hidden when False (local labs)."""
+    def _credits_enabled():
+        try:
+            from .helpers.usage_limits import credits_enabled
+            return credits_enabled()
+        except Exception:
+            return not bool(getattr(Config, 'LOCAL_LAB_MODE', True))
+    return {'credits_enabled': _credits_enabled}
+
 # Static files are served as immutable for a year, so every URL carries the file's
 # modification time. Without it browsers keep stale CSS/JS after an upgrade.
 @app.url_defaults

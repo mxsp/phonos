@@ -56,6 +56,7 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover
@@ -203,7 +204,7 @@ def predict():
         (user_id,)
     ).fetchone()
 
-    if not user or user['credits'] < CREDIT_COST:
+    if not user or not has_enough_credits(db, user['credits'], CREDIT_COST):
         return jsonify({
             'error': 'Insufficient credits',
             'required': CREDIT_COST,
@@ -315,10 +316,7 @@ def _sync_predict(db, user_id, input_pdb, contigs, hotspot_res,
         execution_time = time.time() - start_time
 
         # Deduct credits
-        db.execute(
-            'UPDATE users SET credits = credits - %s WHERE id = %s',
-            (CREDIT_COST, user_id)
-        )
+        charge_credits(db, user_id, CREDIT_COST)
         db.commit()
 
         # Parse output structures

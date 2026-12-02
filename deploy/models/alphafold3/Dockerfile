@@ -1,0 +1,44 @@
+# Phonos self-hosted AlphaFold 3 (github.com/google-deepmind/alphafold3). Build from deploy/models:
+#   docker build -f alphafold3/Dockerfile -t phonos/model-alphafold3 .
+#
+# Follows the upstream docker/Dockerfile. The model weights are NOT part of the image and are
+# never downloaded by Phonos: request them from Google DeepMind (their terms apply) and mount
+# the folder that holds af3.bin(.zst) at /root/models. Mount the genetic databases from
+# fetch_databases.sh at /root/public_databases (optional: without them, requests must
+# carry their own MSAs, or run MSA-free).
+FROM nvidia/cuda:12.9.2-base-ubuntu24.04
+ARG AF3_REF=main
+ARG DEVICE=cuda
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1
+RUN apt-get update --quiet && \
+    apt-get install --yes --quiet python3.12 python3.12-dev git wget gcc g++ make zlib1g-dev zstd curl ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /uvx /bin/
+ENV UV_COMPILE_BYTECODE=1 UV_PROJECT_ENVIRONMENT=/alphafold3_venv
+RUN uv venv $UV_PROJECT_ENVIRONMENT
+ENV PATH="/hmmer/bin:/alphafold3_venv/bin:$PATH"
+
+RUN git clone --depth 1 --branch "$AF3_REF" https://github.com/google-deepmind/alphafold3.git /app/alphafold
+
+# HMMER 3.4 with the upstream patches (same steps as docker/Dockerfile).
+RUN mkdir /hmmer_build /hmmer && \
+    wget http://eddylab.org/software/hmmer/hmmer-3.4.tar.gz --directory-prefix /hmmer_build && \
+    (cd /hmmer_build && echo "ca70d94fd0cf271bd7063423aabb116d42de533117343a9b27a65c17ff06fbf3 hmmer-3.4.tar.gz" | sha256sum --check) && \
+    (cd /hmmer_build && tar zxf hmmer-3.4.tar.gz && rm hmmer-3.4.tar.gz) && \
+    cp /app/alphafold/docker/*.patch /hmmer_build/ && \
+    (cd /hmmer_build && for p in jackhmmer_seq_limit.patch easel_fast_fasta_parsing.patch jackhmmer_parallel_fasta.patch; do \
+        [ -f "$p" ] && patch -p0 < "$p" || true; done) && \
+    (cd /hmmer_build/hmmer-3.4 && ./configure --prefix /hmmer && make -j && make install && cd easel && make install) && \
+    rm -R /hmmer_build
+
+WORKDIR /app/alphafold
+RUN uv sync --frozen --all-groups --no-editable && uv run build_data
+RUN uv pip install --python /alphafold3_venv/bin/python "fastapi>=0.110" "uvicorn[standard]>=0.29"
+
+ENV XLA_FLAGS="--xla_gpu_enable_triton_gemm=false" XLA_PYTHON_CLIENT_PREALLOCATE=true XLA_CLIENT_MEM_FRACTION=0.95 \
+    PHONOS_AF3_DIR=/app/alphafold PHONOS_AF3_MODELS=/root/models PHONOS_AF3_DB=/root/public_databases
+COPY common/phonos_server.py alphafold3/server.py /srv/phonos/
+WORKDIR /srv/phonos
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5m CMD curl -fsS http://127.0.0.1:8000/v1/health/ready || exit 1
+CMD ["/alphafold3_venv/bin/python", "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]

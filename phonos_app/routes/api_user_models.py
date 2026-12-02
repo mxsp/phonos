@@ -10,6 +10,7 @@ import logging
 from phonos_app.helpers import login_required
 from phonos_app.helpers.security import csrf_protect, rate_limit
 from phonos_app.helpers.projects import get_project_assignment
+from phonos_app.helpers.usage_limits import charge_credits, has_enough_credits
 from phonos_app.helpers.user_models import (
     CUSTOM_MODEL_CREDIT_COST,
     create_user_model,
@@ -658,7 +659,7 @@ def register_user_model_routes(app: Flask):
             user_credits = db.execute('SELECT credits FROM users WHERE id = %s', (user_id,)).fetchone()
             avail_credits = int((user_credits['credits'] if user_credits else 0) or 0)
             req_credits = int(model_dict.get('credit_cost') or 0)
-            if not getattr(Config, 'LOCAL_LAB_MODE', True) and avail_credits < req_credits:
+            if not has_enough_credits(db, avail_credits, req_credits):
                 return jsonify({
                     'status': 'error',
                     'message': f'Insufficient credits. Required: {req_credits}, Available: {avail_credits}'
@@ -693,7 +694,7 @@ def register_user_model_routes(app: Flask):
                 }), 400
 
             if avail_credits >= req_credits and req_credits > 0:
-                db.execute('UPDATE users SET credits = credits - %s WHERE id = %s', (req_credits, user_id))
+                charge_credits(db, user_id, req_credits)
 
             # Create job record (compatible with both PostgreSQL RETURNING id and SQLite)
             cursor = db.execute("""
@@ -999,45 +1000,29 @@ def register_user_model_routes(app: Flask):
                     except Exception:
                         pass
 
-            # Detect content format from result
-            detected_format = None
-            detected_content = None
+            # Detect content format from the inline result or, for direct-HTTP / self-hosted
+            # models, from the output file the runner saved (jobs.message only holds a stub then).
+            from flask import current_app
+            from phonos_app.helpers.custom_output import detect_output
 
-            if result_data:
-                # Priority fields to check
-                priority_fields = ['pdb_text', 'pdb_content', 'pdb', 'structure', 'fasta', 'fasta_text',
-                                   'sequence', 'smiles', 'sdf', 'mol', 'output', 'result', 'data', 'content']
-
-                for field in priority_fields:
-                    if field in result_data and isinstance(result_data[field], str) and len(result_data[field]) > 10:
-                        content = result_data[field].strip()
-                        # Detect format
-                        if content.startswith('HEADER') or content.startswith('ATOM') or 'ATOM  ' in content[:500]:
-                            detected_format = 'pdb'
-                            detected_content = content
-                            break
-                        elif content.startswith('data_') or '_atom_site.' in content[:500]:
-                            detected_format = 'cif'
-                            detected_content = content
-                            break
-                        elif content.startswith('>'):
-                            detected_format = 'fasta'
-                            detected_content = content
-                            break
-                        elif 'V2000' in content or 'V3000' in content or 'M  END' in content:
-                            detected_format = 'sdf'
-                            detected_content = content
-                            break
-
-                # If not found in priority fields, scan all string fields
-                if not detected_content:
-                    for key, value in result_data.items():
-                        if isinstance(value, str) and len(value) > 100:
-                            content = value.strip()
-                            if 'ATOM  ' in content[:1000] or content.startswith('HEADER'):
-                                detected_format = 'pdb'
-                                detected_content = content
-                                break
+            import os as _os
+            output_dirs = [current_app.config.get('JOB_OUTPUT_DIR'), current_app.config.get('JOB_OUTPUT_DIR_FALLBACK'),
+                           _os.environ.get('JOB_OUTPUT_DIR'), _os.environ.get('JOB_OUTPUT_DIR_FALLBACK'),
+                           'job_outputs', 'job_outputs_fallback']
+            detected_format, detected_content = (None, None)
+            if job['status'] == 'completed':
+                detected_format, detected_content = detect_output(result_data, job['output_file'], output_dirs)
+            if detected_format in ('json', 'text'):
+                # Not a structure/sequence: show it in the Result Data panel, keep it downloadable.
+                if detected_format == 'json':
+                    try:
+                        parsed = json.loads(detected_content)
+                        result_data = parsed if isinstance(parsed, dict) else {'result': parsed}
+                    except ValueError:
+                        result_data = {'raw_output': detected_content}
+                else:
+                    result_data = {'raw_output': detected_content}
+                detected_format = None
 
             return render_template(
                 'view_user_model_output.html',

@@ -6691,3 +6691,97 @@ body.nb-app {
 
     .nb-editor-area { padding: 8px; }
 }
+
+/* ========================================
+   NOTEBOOK UX PASS (2026-12)
+   ======================================== */
+
+/* 1) The collapsed right drawers still sit in the flex row past the right
+      edge (scroll width 1640px at 1280px). `overflow: hidden` clips them but
+      still lets the browser scroll .nb-layout sideways when something inside
+      is focused or scrolled into view, which slid the whole IDE 360px to the
+      left with no way back. `clip` cannot be scrolled at all. */
+.nb-layout { overflow: clip; }
+
+/* 2) Resizable explorer. */
+.nb-sidebar-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: col-resize;
+    z-index: 5;
+    touch-action: none;
+}
+.nb-sidebar-resizer::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: 2px;
+    background: var(--color-accent);
+    opacity: 0;
+    transition: opacity 0.15s;
+}
+.nb-sidebar-resizer:hover::after,
+.nb-sidebar-resizer:focus-visible::after,
+.nb-sidebar.resizing .nb-sidebar-resizer::after { opacity: 0.8; }
+.nb-sidebar-resizer:focus-visible { outline: none; }
+.nb-sidebar.collapsed .nb-sidebar-resizer { display: none; }
+.nb-sidebar.resizing { transition: none; }
+body.nb-col-resizing,
+body.nb-col-resizing * { cursor: col-resize !important; user-select: none !important; }
+
+/* 3) File tree: the size tag was invisible (opacity 0) but still reserved
+      ~30px, leaving file names 70px wide. Take it out of the row until hover. */
+.file-item .file-size-tag { display: none; }
+.file-item:hover .file-size-tag { display: inline; }
+
+/* 4) Keyboard focus on the kernel badge (now role="button"); its power
+      button was hover-only, so keyboard users never saw it. */
+.nb-kernel-status:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+}
+.nb-kernel-status:focus-within .nb-kernel-action-btn { opacity: 1; }
+
+/* 5) Phones. */
+@media (max-width: 768px) {
+    .nb-sidebar-resizer { display: none; }
+
+    /* Header: the kernel badge and the Save label took every pixel, so the
+       notebook title collapsed to 18px. Icon-only Save, compact kernel badge. */
+    .nb-header-right { gap: 6px; flex: none; }
+    .nb-header-actions { gap: 4px; }
+    .nb-kernel-status { padding: 4px 6px; gap: 6px; flex: none; }
+    .nb-kernel-status .kernel-runtime-badge { padding: 1px 4px; font-size: 9px; }
+    /* Hover-only (invisible on touch) and redundant: tapping the badge
+       already connects/disconnects. */
+    .nb-kernel-action-btn { display: none !important; } /* JS sets inline display */
+    #save-btn span { display: none; }
+    #save-btn { padding: 6px 8px; }
+    .nb-breadcrumbs .nb-crumb-sep { display: none; }
+    .nb-title-input { min-width: 72px; padding: 6px 4px; }
+
+    /* Cells: reclaim the 24px gutters and stop the header overflowing. */
+    .nb-notebook-container { padding: 8px 0 160px; gap: 8px; }
+    .nb-editor-area { padding: 8px 6px; }
+    .cell-drag-handle { display: none; }
+    .cell-header { flex-wrap: wrap; row-gap: 6px; padding: 6px 8px; }
+    .cell-header-left { min-width: 0; flex: 1 1 auto; }
+    .cell-header-left .cell-runtime-badge { display: none; }
+    .execution-count { white-space: nowrap; }
+    .cell-actions {
+        max-width: 100%;
+        overflow-x: auto;
+        scrollbar-width: none;
+        opacity: 1;
+    }
+    .cell-actions::-webkit-scrollbar { display: none; }
+    .cell-action-btn { flex: none; width: 32px; height: 32px; }
+
+    /* Status bar: hidden fields left their separators behind. */
+    .nb-sb-right .nb-sb-sep { display: none; }
+}

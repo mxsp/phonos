@@ -21,6 +21,7 @@ from ..helpers import model_io
 from ..helpers import sequence_utils
 from ..helpers.paths import resolve_file_path
 from . import viewer_context
+from ..helpers.usage_limits import has_enough_credits
 from .tools import (
     TEXT_EXTENSIONS,
     ToolContext,
@@ -516,7 +517,7 @@ def propose_job(ctx: ToolContext, args: dict) -> dict:
     cost = Config.calculate_adaptive_credit_cost(model.get("id"), sequence, custom)
     user = ctx.db.execute("SELECT credits FROM users WHERE id = %s", (ctx.user_id,)).fetchone()
     credits = int((dict(user) if user else {}).get("credits") or 0)
-    if credits < cost:
+    if not has_enough_credits(ctx.db, credits, cost):
         raise ToolError(f"Not enough credits: the job costs {cost}, you have {credits}.")
 
     draft = {

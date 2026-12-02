@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_hub.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_containers.css') }}">
     {% include '_i18n_scripts.html' %}
 </head>
 <body>
@@ -24,6 +25,7 @@
             <button class="hub-tab" role="tab" data-tab="users"><span class="hub-dot"></span><span data-i18n="hub.tabs.users">Users</span></button>
             <button class="hub-tab" role="tab" data-tab="keys"><span class="hub-dot" id="nav-dot-keys"></span><span data-i18n="hub.tabs.keys">API Keys</span></button>
             <button class="hub-tab" role="tab" data-tab="models"><span class="hub-dot"></span><span data-i18n="hub.tabs.models">Model Library</span></button>
+            <button class="hub-tab" role="tab" data-tab="containers"><span class="hub-dot" id="nav-dot-containers"></span><span data-i18n="hub.tabs.containers">Containers</span></button>
             <button class="hub-tab" role="tab" data-tab="endpoints"><span class="hub-dot"></span><span data-i18n="hub.tabs.endpoints">Endpoints</span></button>
             <button class="hub-tab" role="tab" data-tab="network"><span class="hub-dot"></span><span data-i18n="hub.tabs.network">Network &amp; Access</span></button>
             <button class="hub-tab" role="tab" data-tab="updates"><span class="hub-dot"></span><span data-i18n="hub.tabs.updates">Updates &amp; Instance</span></button>
@@ -166,6 +168,22 @@
                 <div class="ml-grid" id="ml-grid"></div>
             </div>
 
+            <!-- ============ CONTAINERS ============ -->
+            <div class="hub-panel" data-panel="containers" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.containers.title">Containers</h1>
+                        <p data-i18n="hub.containers.desc">Databases, notebook runtimes and model servers running in Docker on this server. New containers are created from predefined templates only.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <span class="hub-overall" id="ct-docker">—</span>
+                        <button class="btn btn-secondary btn-sm" onclick="Hub.loadContainers()" data-i18n="hub.containers.refresh">Refresh</button>
+                    </div>
+                </div>
+                <div class="hub-test-out error ct-unavailable" id="ct-unavailable" hidden></div>
+                <div id="ct-sections"><div class="hub-empty" data-i18n="common.loading">Loading...</div></div>
+            </div>
+
             <!-- ============ ENDPOINTS ============ -->
             <div class="hub-panel" data-panel="endpoints" hidden>
                 <div class="hub-head">
@@ -283,6 +301,28 @@
                             <button class="btn btn-primary btn-sm" onclick="Hub.saveInstance()" data-i18n="common.save">Save</button>
                         </div>
                     </div>
+                    <div class="card" id="usage-limits-card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.usage.title">Usage &amp; limits</h2></div>
+                        <div class="card-body">
+                            <label class="hub-switch">
+                                <input type="checkbox" id="s-credits-enabled">
+                                <span>
+                                    <strong data-i18n="hub.usage.credits">Charge compute credits for jobs</strong>
+                                    <small id="s-credits-hint">Off on a local lab: jobs run without credit checks and credit counters are hidden.</small>
+                                </span>
+                            </label>
+                            <div class="aa-field hub-field">
+                                <label class="form-label" for="s-default-storage" data-i18n="hub.usage.defaultStorage">Default storage limit per user (GB)</label>
+                                <input type="number" class="form-input" id="s-default-storage" min="0.1" max="102400" step="0.1" inputmode="decimal">
+                                <small class="hub-muted" data-i18n="hub.usage.defaultStorageHint">Used for new accounts. Change one user's limit in Users &rarr; Edit.</small>
+                            </div>
+                            <label class="hub-switch">
+                                <input type="checkbox" id="s-apply-storage-all">
+                                <span><strong data-i18n="hub.usage.applyAll">Apply this limit to every existing user now</strong></span>
+                            </label>
+                            <button class="btn btn-primary btn-sm" onclick="Hub.saveUsage()" data-i18n="common.save">Save</button>
+                        </div>
+                    </div>
                     <div class="card">
                         <div class="card-header"><h2 class="card-title" data-i18n="hub.updates.release">Software updates</h2></div>
                         <div class="card-body">
@@ -389,8 +429,13 @@
                 </div>
             </div>
             <details class="hub-help">
-                <summary data-i18n="hub.users.advanced">Advanced</summary>
+                <summary data-i18n="hub.users.advanced">Storage &amp; advanced</summary>
                 <div class="aa-field hub-field">
+                    <label class="form-label" for="mu-storage" data-i18n="hub.users.storage">Storage limit (GB)</label>
+                    <input type="number" class="form-input" id="mu-storage" min="0.1" max="102400" step="0.1" inputmode="decimal">
+                    <small class="hub-muted" id="mu-storage-used"></small>
+                </div>
+                <div class="aa-field hub-field" id="mu-credits-row">
                     <label class="form-label" for="mu-credits" data-i18n="hub.users.credits">Compute credits</label>
                     <input type="number" class="form-input" id="mu-credits" min="0" value="100000">
                 </div>
@@ -482,6 +527,140 @@
         </form>
     </div>
 
+    <div class="hub-modal" id="m-ct-create" hidden role="dialog" aria-modal="true" aria-labelledby="mc-title">
+        <form class="hub-modal-box ct-settings-box" id="f-ct-create" autocomplete="off">
+            <h3 id="mc-title" data-i18n="hub.containers.newTitle">New container</h3>
+            <div class="aa-field hub-field">
+                <label class="form-label" for="mc-template" data-i18n="hub.containers.template">Template</label>
+                <select class="form-select" id="mc-template" required></select>
+            </div>
+            <p class="hub-muted" id="mc-info"></p>
+            <div class="hub-grid-2 tight">
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mc-name" data-i18n="hub.containers.name">Name</label>
+                    <input type="text" class="form-input hub-mono" id="mc-name" required minlength="2" maxlength="31" pattern="[a-z0-9][a-z0-9\-]{1,30}" placeholder="lab-db">
+                </div>
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mc-port" data-i18n="hub.containers.hostPort">Host port</label>
+                    <input type="number" class="form-input" id="mc-port" min="1024" max="65535" required>
+                </div>
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mc-mem" data-i18n="hub.containers.memory">Memory limit</label>
+                    <select class="form-select" id="mc-mem"></select>
+                </div>
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mc-cpus" data-i18n="hub.containers.cpus">CPU limit</label>
+                    <select class="form-select" id="mc-cpus"></select>
+                </div>
+            </div>
+            <div id="mc-settings" class="ct-settings"></div>
+            <label class="hub-switch" id="mc-gpu-row">
+                <input type="checkbox" id="mc-gpu">
+                <span><strong>GPU (NVIDIA)</strong>
+                <small data-i18n="hub.containers.gpuHelp">Needs an NVIDIA GPU and the NVIDIA container runtime on this server.</small></span>
+            </label>
+            <label class="hub-switch">
+                <input type="checkbox" id="mc-lan">
+                <span><strong data-i18n="hub.models.exposeLan">Expose to LAN</strong>
+                <small data-i18n="hub.containers.lanHelp">Off: only this server can connect (127.0.0.1). On: every machine in the network can reach the port.</small></span>
+            </label>
+            <div class="hub-test-out" id="mc-progress" hidden></div>
+            <div class="hub-modal-err" id="mc-err"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="Hub.closeModal('m-ct-create')" data-i18n="common.cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="mc-submit" data-i18n="hub.containers.create">Create &amp; start</button>
+            </div>
+        </form>
+    </div>
+
+    <div class="hub-modal" id="m-ct-settings" hidden role="dialog" aria-modal="true" aria-labelledby="mst-title">
+        <form class="hub-modal-box ct-settings-box" id="f-ct-settings" autocomplete="off">
+            <h3 id="mst-title"><span data-i18n="hub.containers.settingsTitle">Settings</span>: <span id="mst-name" class="hub-mono"></span></h3>
+            <input type="hidden" id="mst-id">
+            <div id="mst-data" class="ct-data" hidden></div>
+            <div class="hub-grid-2 tight">
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mst-port" data-i18n="hub.containers.hostPort">Host port</label>
+                    <input type="number" class="form-input" id="mst-port" min="1024" max="65535" required>
+                </div>
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mst-mem" data-i18n="hub.containers.memory">Memory limit</label>
+                    <select class="form-select" id="mst-mem"></select>
+                </div>
+                <div class="aa-field hub-field">
+                    <label class="form-label" for="mst-cpus" data-i18n="hub.containers.cpus">CPU limit</label>
+                    <select class="form-select" id="mst-cpus"></select>
+                </div>
+            </div>
+            <div id="mst-settings" class="ct-settings"></div>
+            <label class="hub-switch" id="mst-gpu-row">
+                <input type="checkbox" id="mst-gpu">
+                <span><strong>GPU (NVIDIA)</strong></span>
+            </label>
+            <label class="hub-switch">
+                <input type="checkbox" id="mst-lan">
+                <span><strong data-i18n="hub.models.exposeLan">Expose to LAN</strong></span>
+            </label>
+            <p class="hub-muted" data-i18n="hub.containers.applyHelp">Memory and CPU changes apply in place. Other changes recreate the container; data volumes, mounted folders and generated passwords are kept.</p>
+            <div class="hub-test-out" id="mst-progress" hidden></div>
+            <div class="hub-modal-err" id="mst-err"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="Hub.closeModal('m-ct-settings')" data-i18n="common.close">Close</button>
+                <button type="submit" class="btn btn-primary" id="mst-submit" data-i18n="hub.containers.apply">Apply</button>
+            </div>
+        </form>
+    </div>
+
+    <div class="hub-modal" id="m-ct-secret" hidden role="dialog" aria-modal="true" aria-labelledby="ms-title">
+        <div class="hub-modal-box">
+            <h3 id="ms-title"><span data-i18n="hub.containers.ready">Container ready</span>: <span id="ms-name"></span></h3>
+            <p class="hub-muted" data-i18n="hub.containers.secretOnce">Copy the connection details now. Phonos does not store the generated password or token and shows it only once.</p>
+            <div id="ms-body"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-primary" onclick="Hub.closeModal('m-ct-secret')" data-i18n="hub.containers.saved">I saved it</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="hub-modal" id="m-ct-remove" hidden role="dialog" aria-modal="true" aria-labelledby="mr-title">
+        <form class="hub-modal-box" id="f-ct-remove">
+            <h3 id="mr-title"><span data-i18n="hub.containers.removeTitle">Remove container</span>: <span id="mr-name" class="hub-mono"></span></h3>
+            <input type="hidden" id="mr-id">
+            <input type="hidden" id="mr-by" value="containers">
+            <p class="hub-muted" id="mr-note"></p>
+            <label class="hub-switch" id="mr-core-row" hidden>
+                <input type="checkbox" id="mr-core">
+                <span><strong data-i18n="hub.containers.confirmCore">Remove the Redis Phonos is using</strong>
+                <small data-i18n="hub.containers.confirmCoreHelp">Restart Phonos afterwards so it gets a working Redis again.</small></span>
+            </label>
+            <label class="hub-switch" id="mr-data-row">
+                <input type="checkbox" id="mr-data">
+                <span><strong data-i18n="hub.containers.deleteData">Also delete its data volume</strong>
+                <small data-i18n="hub.containers.deleteDataHelp">Permanently deletes the database files or notebook work folder. This cannot be undone.</small></span>
+            </label>
+            <div class="hub-modal-err" id="mr-err"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="Hub.closeModal('m-ct-remove')" data-i18n="common.cancel">Cancel</button>
+                <button type="submit" class="btn btn-danger" data-i18n="hub.containers.remove">Remove</button>
+            </div>
+        </form>
+    </div>
+
+    <aside class="hub-drawer ml-logdrawer" id="d-ctlog" hidden aria-labelledby="ct-log-title">
+        <div class="hub-drawer-head">
+            <h3 id="ct-log-title"></h3>
+            <span class="hub-head-actions">
+                <select class="form-select ct-tail" id="ct-log-tail" aria-label="Lines">
+                    <option value="100">100</option><option value="200" selected>200</option><option value="1000">1000</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" onclick="Hub.refreshContainerLog()" data-i18n="hub.containers.refresh">Refresh</button>
+                <button class="btn btn-secondary btn-sm" onclick="Hub.closeContainerLog()" data-i18n="common.close">Close</button>
+            </span>
+        </div>
+        <div id="ct-log-health"></div>
+        <pre id="ct-log"></pre>
+    </aside>
+
     <aside class="hub-drawer ml-logdrawer" id="d-modellog" hidden aria-labelledby="ml-log-title">
         <div class="hub-drawer-head">
             <h3 id="ml-log-title"></h3>
@@ -502,6 +681,7 @@
 
     <script>window.HUB_CSRF = {{ csrf_token|tojson }}; window.HUB_ME = {{ (session.get('user_id') or 0)|int }};</script>
     <script src="{{ url_for('static', filename='js/admin_models.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_containers.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_hub.js') }}"></script>
 </body>
 </html>

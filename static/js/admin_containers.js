@@ -1,0 +1,484 @@
+/* Server Settings → Containers. Plugs into the hub: Object.assign(Hub, window.HubContainers(util)). */
+window.HubContainers = function (util) {
+    'use strict';
+    const { api, esc, toast, T, $ } = util;
+    const post = (url, body) => api(url, { method: 'POST', body: JSON.stringify(body || {}) });
+
+    const SECTIONS = [
+        ['database', () => T('hub.containers.databases', 'Databases'), () => T('hub.containers.databasesDesc', 'PostgreSQL, pgvector and Redis for lab data, caches and job queues.')],
+        ['refdb', () => T('hub.containers.refdbs', 'Reference databases'), () => T('hub.containers.refdbsDesc', 'Large search databases for structure prediction, such as the ColabFold / MMseqs2 MSA databases.')],
+        ['notebook', () => T('hub.containers.notebooks', 'Notebook runtimes'), () => T('hub.containers.notebooksDesc', 'Kernel and JupyterLab runtimes for notebooks.')],
+        ['model', () => T('hub.containers.models', 'Model servers'), () => T('hub.containers.modelsDesc', 'Self-hosted model containers. Images are built in Model Library.')],
+        ['other', () => T('hub.containers.other', 'Other Docker containers'), () => T('hub.containers.otherDesc', 'Containers on this Docker host that Phonos did not create, such as older installs or compose stacks. You can start, stop, read logs and remove them.')],
+    ];
+    const st = { data: null, timer: null, logRef: null, logTimer: null, jobTimer: null, wired: false, cfg: null, pendingTemplate: null };
+
+    function tplById(id) { return ((st.data && st.data.templates) || []).find((t) => t.id === id); }
+
+    /* Template-specific settings: rendered from the server's schema, read back the same way. */
+    function settingsFields(schema, values, prefix) {
+        return (schema || []).map((s) => {
+            const id = prefix + '-set-' + s.key;
+            const v = values && s.key in values ? values[s.key] : s.default;
+            const help = s.help ? `<small class="hub-muted ct-help">${esc(s.help)}</small>` : '';
+            if (s.type === 'bool') {
+                return `<label class="hub-switch"><input type="checkbox" id="${esc(id)}" ${v ? 'checked' : ''}><span><strong>${esc(s.label)}</strong>${help}</span></label>`;
+            }
+            if (s.type === 'multi') {
+                const sel = Array.isArray(v) ? v : [];
+                return `<fieldset class="aa-field hub-field ct-multi" id="${esc(id)}"><legend class="form-label">${esc(s.label)}</legend>
+                    ${s.options.map((o) => `<label class="aa-check"><input type="checkbox" value="${esc(o.value)}" ${sel.includes(o.value) ? 'checked' : ''}> ${esc(o.label)}</label>`).join('')}${help}</fieldset>`;
+            }
+            if (s.type === 'choice') {
+                return `<div class="aa-field hub-field"><label class="form-label" for="${esc(id)}">${esc(s.label)}</label>
+                    <select class="form-select" id="${esc(id)}">${s.options.map((o) => `<option value="${esc(o.value)}" ${String(v) === o.value ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>${help}</div>`;
+            }
+            return `<div class="aa-field hub-field"><label class="form-label" for="${esc(id)}">${esc(s.label)}${s.required ? ' *' : ''}</label>
+                <input type="text" class="form-input hub-mono" id="${esc(id)}" value="${esc(v || '')}" maxlength="400" placeholder="/srv/phonos/..." ${s.required ? 'required' : ''}>${help}</div>`;
+        }).join('');
+    }
+
+    function readSettings(schema, prefix) {
+        const out = {};
+        (schema || []).forEach((s) => {
+            const el = $(prefix + '-set-' + s.key);
+            if (!el) return;
+            if (s.type === 'bool') out[s.key] = el.checked;
+            else if (s.type === 'multi') out[s.key] = Array.from(el.querySelectorAll('input:checked')).map((i) => i.value);
+            else out[s.key] = el.value.trim();
+        });
+        return out;
+    }
+
+    function fmtBytes(n) {
+        if (n == null) return '—';
+        const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let i = 0; let v = Number(n);
+        while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+        return (v >= 10 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i];
+    }
+
+    function stateBadge(c) {
+        if (c.state === 'running') {
+            if (c.health === 'unhealthy') return `<span class="hub-badge error">${esc(T('hub.containers.unhealthy', 'Unhealthy'))}</span>`;
+            if (c.health === 'starting') return `<span class="hub-badge warn">${esc(T('hub.containers.starting', 'Starting'))}</span>`;
+            return `<span class="hub-badge ok">${esc(c.health === 'healthy' ? T('hub.containers.healthy', 'Healthy') : T('hub.containers.running', 'Running'))}</span>`;
+        }
+        if (c.state === 'restarting') return `<span class="hub-badge warn">${esc(T('hub.containers.restarting', 'Restarting'))}</span>`;
+        if (c.state === 'exited' || c.state === 'dead') return `<span class="hub-badge error">${esc(T('hub.containers.stopped', 'Stopped'))}</span>`;
+        return `<span class="hub-badge none">${esc(c.state || '—')}</span>`;
+    }
+
+    function usage(c) {
+        if (c.state !== 'running') return ['—', '—'];
+        const cpu = c.cpu_percent == null ? '—' : c.cpu_percent.toFixed(1) + ' %';
+        const mem = c.mem_bytes == null ? '—'
+            : fmtBytes(c.mem_bytes) + (c.mem_limit ? ' / ' + fmtBytes(c.mem_limit) : '');
+        const pct = Math.min(100, Math.max(0, Number(c.mem_percent || 0)));
+        return [esc(cpu), `${esc(mem)}${c.mem_percent != null ? `<div class="hub-bar ct-bar"><i style="width:${pct}%"></i></div>` : ''}`];
+    }
+
+    function ports(c) {
+        if (!(c.ports || []).length) return '<span class="ml-muted">—</span>';
+        return c.ports.map((p) => `<code class="ct-port" title="${esc(p.ip || '')} → ${esc(p.container)}/${esc(p.proto)}">${esc(p.host)}</code>`).join(' ')
+            + ` <small class="ml-muted">${esc(c.expose_lan ? T('hub.models.onLan', 'exposed to LAN') : T('hub.models.hostOnly', 'local only'))}</small>`;
+    }
+
+    function actions(c) {
+        const id = esc(c.id);
+        const b = [];
+        if (c.state === 'running') {
+            b.push(`<button class="btn btn-secondary btn-sm" data-ct-act="stop" data-ct-id="${id}">${esc(T('hub.containers.stop', 'Stop'))}</button>`);
+            b.push(`<button class="btn btn-secondary btn-sm" data-ct-act="restart" data-ct-id="${id}">${esc(T('hub.containers.restart', 'Restart'))}</button>`);
+        } else {
+            b.push(`<button class="btn btn-primary btn-sm" data-ct-act="start" data-ct-id="${id}">${esc(T('hub.containers.start', 'Start'))}</button>`);
+        }
+        b.push(`<button class="btn btn-secondary btn-sm" data-ct-logs="${id}" data-ct-name="${esc(c.name)}">${esc(T('hub.models.logs', 'Logs'))}</button>`);
+        if (c.kind === 'model' && c.state === 'running') {
+            b.push(`<button class="btn btn-secondary btn-sm" data-ct-register="${id}" title="${esc(T('hub.containers.registerHelp', 'Register as a runnable Custom Model'))}">${esc(T('hub.containers.register', 'Use in Phonos'))}</button>`);
+        }
+        if (c.core) {
+            b.push(`<span class="hub-badge env" title="${esc(T('hub.containers.coreHelp', 'Phonos uses this Redis for job queues and live updates. It is started automatically with Phonos.'))}">${esc(T('hub.containers.core', 'Used by Phonos'))}</span>`);
+        } else if (c.managed_by === 'containers') {
+            b.push(`<button class="btn btn-secondary btn-sm" data-ct-settings="${id}" data-ct-name="${esc(c.name)}">${esc(T('hub.containers.settings', 'Settings'))}</button>`);
+        } else if (c.managed_by === 'model_library') {
+            b.push(`<button class="btn btn-secondary btn-sm" data-ct-goto="models" title="${esc(T('hub.containers.fromLibrary', 'Deployed by Model Library'))}">${esc(T('hub.tabs.models', 'Model Library'))}</button>`);
+        } else if (c.compose_project) {
+            b.push(`<span class="hub-badge none" title="${esc(T('hub.containers.composeHelp', 'Part of a Docker Compose project'))}">${esc(c.compose_project)}</span>`);
+        }
+        b.push(`<button class="btn btn-danger btn-sm" data-ct-remove="${id}" data-ct-name="${esc(c.name)}" data-ct-by="${esc(c.core ? 'core' : c.managed_by)}" title="${esc(T('hub.containers.remove', 'Remove'))}" aria-label="${esc(T('hub.containers.remove', 'Remove'))}">✕</button>`);
+        return `<div class="ct-actions">${b.join('')}</div>`;
+    }
+
+    function templateName(id) {
+        const t = (st.data.templates || []).find((x) => x.id === id);
+        return t ? t.name : (id || '');
+    }
+
+    function renderSection(kind, title, desc) {
+        const d = st.data;
+        const rows = (d.containers || {})[kind] || [];
+        const jobs = (d.jobs || []).filter((j) => (d.templates.find((t) => t.id === j.template) || {}).kind === kind);
+        const avail = d.docker && d.docker.available;
+        const body = rows.length || jobs.length
+            ? `<table class="table hub-table ct-table">
+                <thead><tr><th>${esc(T('hub.containers.name', 'Name'))}</th><th>${esc(T('hub.containers.status', 'Status'))}</th><th>CPU</th><th>${esc(T('hub.containers.mem', 'Memory'))}</th><th>${esc(T('hub.containers.ports', 'Ports'))}</th><th></th></tr></thead>
+                <tbody>${jobs.map((j) => `<tr><td><b class="hub-mono">${esc(j.container_name)}</b><br><small class="ml-muted">${esc(templateName(j.template))}</small></td>
+                    <td colspan="4"><span class="hub-badge env">${esc(T('hub.containers.creating', 'Creating'))}</span> <small>${esc(j.step)}</small></td><td></td></tr>`).join('')}
+                ${rows.map((c) => { const [cpu, mem] = usage(c); return `<tr>
+                    <td><b class="hub-mono">${esc(c.name)}</b><br><small class="ml-muted">${esc(templateName(c.template))} · ${esc(c.image)}</small></td>
+                    <td>${stateBadge(c)}<br><small class="ml-muted">${esc(c.status)}</small></td>
+                    <td class="hub-mono">${cpu}</td><td class="hub-mono ct-mem">${mem}</td>
+                    <td>${ports(c)}</td><td>${actions(c)}</td></tr>`; }).join('')}</tbody></table>`
+            : `<div class="hub-empty">${esc(avail ? T('hub.containers.none', 'No containers yet.') : T('hub.containers.noneNoDocker', 'Nothing to show while Docker is unavailable.'))}</div>`;
+        const tpls = (d.templates || []).filter((t) => t.kind === kind);
+        if (kind === 'other' && !rows.length) return '';
+        return `<div class="card ct-section" data-ct-kind="${esc(kind)}">
+            <div class="card-header ct-section-head">
+                <div><h2 class="card-title">${esc(title)} <span class="hub-badge none">${rows.length}</span></h2><p class="hub-muted">${esc(desc)}</p></div>
+                ${kind === 'other' ? '' : `<button class="btn btn-primary btn-sm" data-ct-new="${esc(kind)}" ${avail && tpls.length ? '' : 'disabled'}>${esc(T('hub.containers.new', 'New from template'))}</button>`}
+            </div>
+            <div class="card-body hub-table-wrap">${body}</div>
+            <div class="ct-templates">${tpls.map((t) => `<span class="ct-tpl" title="${esc(t.description)}"><b>${esc(t.name)}</b> <code>${esc(t.image)}</code></span>`).join('')}</div>
+        </div>`;
+    }
+
+    function render() {
+        const d = st.data;
+        const dk = d.docker || {};
+        const pill = $('ct-docker');
+        pill.className = 'hub-overall ' + (dk.available ? 'ok' : 'error');
+        pill.textContent = dk.available ? 'DOCKER ' + (dk.version || '') : T('hub.containers.noDocker', 'DOCKER UNAVAILABLE');
+        const dot = $('nav-dot-containers');
+        if (dot) dot.className = 'hub-dot ' + (dk.available ? 'ok' : 'warn');
+        const un = $('ct-unavailable');
+        un.hidden = !!dk.available && !d.error;
+        un.innerHTML = dk.available ? esc(d.error || '')
+            : `<b>${esc(T('hub.containers.unavailable', 'Docker is not available on this server.'))}</b> ${esc(dk.detail || '')}
+               <br><small>${esc(T('hub.containers.unavailableHelp', 'Install Docker Engine, start the daemon and add the user that runs Phonos to the "docker" group, then click Refresh. The templates below show what you can run once Docker is available.'))}</small>`;
+        $('ct-sections').innerHTML = SECTIONS.map(([k, t, ds]) => renderSection(k, t(), ds())).join('');
+    }
+
+    async function refresh(quiet) {
+        try {
+            st.data = await api('/api/admin/containers?stats=1');
+            render();
+        } catch (e) {
+            if (!quiet) $('ct-sections').innerHTML = `<div class="hub-empty">${esc(e.message)}</div>`;
+        }
+    }
+
+    function schedule() {
+        clearInterval(st.timer);
+        st.timer = setInterval(() => {
+            const panel = document.querySelector('[data-panel="containers"]');
+            if (!panel || panel.hidden) { clearInterval(st.timer); return; }
+            if (!document.hidden) refresh(true);
+        }, 10000);
+    }
+
+    async function act(id, verb, btn) {
+        if (btn) btn.disabled = true;
+        try {
+            await post('/api/admin/containers/' + encodeURIComponent(id) + '/' + verb);
+            toast({ start: T('hub.containers.started', 'Started.'), stop: T('hub.containers.stoppedMsg', 'Stopped.'), restart: T('hub.containers.restarted', 'Restarted.') }[verb]);
+        } catch (e) { toast(e.message, true); }
+        refresh(true);
+    }
+
+    /* ---------- create ---------- */
+    function fillTemplate() {
+        const t = st.data.templates.find((x) => x.id === $('mc-template').value);
+        if (!t) return;
+        $('mc-info').innerHTML = `${esc(t.description)}<br><code>${esc(t.image)}</code> · ${t.ports.map((p) => esc(p.label + ' ' + p.container)).join(', ')}`
+            + (t.pull ? '' : `<br><small>${esc(t.build_hint)}</small>`);
+        if (t.license_note) $('mc-info').innerHTML += `<div class="hub-note">${esc(t.license_note)}</div>`;
+        $('mc-settings').innerHTML = settingsFields(t.settings, null, 'mc');
+        $('mc-port').value = t.default_port;
+        $('mc-mem').innerHTML = t.memory_mb.map((m) => `<option value="${m}" ${m === t.default_memory_mb ? 'selected' : ''}>${m >= 1024 ? m / 1024 + ' GB' : m + ' MB'}</option>`).join('');
+        $('mc-cpus').innerHTML = t.cpus.map((c) => `<option value="${c}" ${c === 1 ? 'selected' : ''}>${c} CPU</option>`).join('');
+        $('mc-gpu-row').hidden = !t.gpu;
+        $('mc-gpu').checked = t.gpu === 'required';
+        $('mc-gpu').disabled = t.gpu === 'required';
+        if (!$('mc-name').dataset.touched) $('mc-name').value = t.id.replace(/^model-/, '').slice(0, 24);
+    }
+
+    function openCreate(kind, templateId) {
+        const tpls = st.data.templates.filter((t) => t.kind === kind);
+        $('mc-template').innerHTML = tpls.map((t) => `<option value="${esc(t.id)}" ${t.id === templateId ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
+        $('f-ct-create').reset();
+        if (templateId) $('mc-template').value = templateId;
+        delete $('mc-name').dataset.touched;
+        $('mc-err').classList.remove('show');
+        $('mc-progress').hidden = true;
+        $('mc-submit').disabled = false;
+        fillTemplate();
+        $('m-ct-create').hidden = false;
+        $('mc-name').focus();
+    }
+
+    async function submitCreate(e) {
+        e.preventDefault();
+        const err = $('mc-err');
+        err.classList.remove('show');
+        const body = {
+            template: $('mc-template').value,
+            name: $('mc-name').value.trim().toLowerCase(),
+            host_port: Number($('mc-port').value),
+            memory_mb: Number($('mc-mem').value),
+            cpus: Number($('mc-cpus').value),
+            gpu: !$('mc-gpu-row').hidden && $('mc-gpu').checked,
+            expose_lan: $('mc-lan').checked,
+            settings: readSettings((tplById($('mc-template').value) || {}).settings, 'mc'),
+        };
+        $('mc-submit').disabled = true;
+        try {
+            const r = await post('/api/admin/containers', body);
+            watchJob(r.job_id, $('mc-progress'), $('mc-submit'), (j) => { $('m-ct-create').hidden = true; showConnection(j.result); });
+        } catch (ex) {
+            err.textContent = ex.message; err.classList.add('show');
+            $('mc-submit').disabled = false;
+        }
+    }
+
+    function watchJob(jobId, out, submitBtn, onDone) {
+        out.hidden = false; out.className = 'hub-test-out';
+        clearInterval(st.jobTimer);
+        const tick = async () => {
+            try {
+                const j = (await api('/api/admin/containers/jobs/' + encodeURIComponent(jobId))).job;
+                out.textContent = j.step;
+                if (j.status === 'running') return;
+                clearInterval(st.jobTimer);
+                if (j.status === 'failed') {
+                    out.className = 'hub-test-out error'; out.textContent = j.error;
+                    submitBtn.disabled = false;
+                } else {
+                    onDone(j);
+                }
+                refresh(true);
+            } catch (ex) { clearInterval(st.jobTimer); out.className = 'hub-test-out error'; out.textContent = ex.message; submitBtn.disabled = false; }
+        };
+        st.jobTimer = setInterval(tick, 1500);
+        tick();
+        refresh(true);
+    }
+
+    function showConnection(res) {
+        const conn = (res && res.connection) || {};
+        const secretsList = Object.entries(conn.secrets || {});
+        if (!conn.url && !secretsList.length) { toast(T('hub.containers.createdMsg', 'Container created and started.')); return; }
+        $('ms-name').textContent = res.name;
+        $('ms-body').innerHTML = (conn.url ? `<div class="hub-url"><code>${esc(conn.url)}</code><button type="button" class="btn btn-secondary btn-sm" data-copy="${esc(conn.url)}">${esc(T('hub.copy', 'Copy'))}</button></div>` : '')
+            + secretsList.map(([k, v]) => `<div class="hub-url"><small class="ct-secret-k">${esc(k)}</small><code>${esc(v)}</code><button type="button" class="btn btn-secondary btn-sm" data-copy="${esc(v)}">${esc(T('hub.copy', 'Copy'))}</button></div>`).join('');
+        $('m-ct-secret').hidden = false;
+    }
+
+    /* ---------- per-container settings ---------- */
+    function fmtGB(n) { return n == null ? '—' : fmtBytes(n); }
+
+    async function loadData(id) {
+        const box = $('mst-data');
+        try {
+            const d = (await api('/api/admin/containers/' + encodeURIComponent(id) + '/data')).data;
+            if (!d.available) { box.innerHTML = `<div class="hub-note">${esc(d.detail)}</div>`; return; }
+            const label = { ready: ['ok', T('hub.containers.dbReady', 'Ready')], downloading: ['env', T('hub.containers.dbDownloading', 'Downloading')],
+                failed: ['error', T('hub.containers.dbFailed', 'Failed')], missing: ['none', T('hub.containers.dbMissing', 'Not downloaded')] };
+            box.innerHTML = `<div class="ct-data-head"><strong>${esc(T('hub.containers.dbStatus', 'Database status'))}</strong>
+                    <span class="hub-muted">${esc(T('hub.containers.disk', 'Disk'))}: ${esc(fmtGB(d.disk_used_bytes))} ${esc(T('hub.containers.used', 'used'))} · ${esc(fmtGB(d.disk_free_bytes))} ${esc(T('hub.containers.free', 'free'))}</span></div>
+                <table class="table hub-table ct-table"><tbody>${(d.databases || []).filter((x) => x.selected || x.state === 'ready').map((x) => {
+                    const [cls, txt] = label[x.state] || label.missing;
+                    return `<tr><td>${esc(x.label)}</td><td><span class="hub-badge ${cls}">${esc(txt)}</span></td><td class="hub-mono">~${esc(x.approx_gb)} GB</td></tr>`; }).join('')}</tbody></table>
+                ${d.running ? `<div class="hub-test-out">${esc(d.step)}</div>` : ''}
+                ${d.error ? `<div class="hub-test-out error">${esc(d.error)}</div>` : ''}
+                <div class="hub-actions">${d.ready ? `<span class="hub-badge ok">${esc(T('hub.containers.allReady', 'All selected databases ready'))}</span>`
+                    : `<button type="button" class="btn btn-primary btn-sm" data-ct-init="${esc(id)}" ${d.running ? 'disabled' : ''}>${esc(d.running ? T('hub.containers.initialising', 'Initialising…') : T('hub.containers.initialise', 'Initialise / download'))}</button>
+                       <small class="hub-muted">${esc(T('hub.containers.initHelp', 'Downloads the selected databases into the data folder. Large: check the free disk space first.'))}</small>`}</div>`;
+            box.hidden = false;
+        } catch (e) { box.innerHTML = `<div class="hub-note">${esc(e.message)}</div>`; box.hidden = false; }
+    }
+
+    async function openSettings(id, name) {
+        $('mst-err').classList.remove('show');
+        $('mst-progress').hidden = true;
+        $('mst-submit').disabled = false;
+        $('mst-name').textContent = name;
+        $('mst-id').value = id;
+        $('mst-data').hidden = true;
+        try {
+            const cfg = (await api('/api/admin/containers/' + encodeURIComponent(id) + '/settings')).config;
+            const t = tplById(cfg.template);
+            st.cfg = cfg;
+            $('mst-port').value = cfg.host_port;
+            $('mst-mem').innerHTML = t.memory_mb.map((m) => `<option value="${m}" ${m === cfg.memory_mb ? 'selected' : ''}>${m >= 1024 ? m / 1024 + ' GB' : m + ' MB'}</option>`).join('');
+            $('mst-cpus').innerHTML = t.cpus.map((c) => `<option value="${c}" ${c === cfg.cpus ? 'selected' : ''}>${c} CPU</option>`).join('');
+            $('mst-settings').innerHTML = settingsFields(t.settings, cfg.settings, 'mst');
+            $('mst-gpu-row').hidden = !t.gpu;
+            $('mst-gpu').checked = cfg.gpu;
+            $('mst-gpu').disabled = t.gpu === 'required';
+            $('mst-lan').checked = cfg.expose_lan;
+            $('m-ct-settings').hidden = false;
+            if (t.data_api) loadData(id);
+        } catch (e) { toast(e.message, true); }
+    }
+
+    async function submitSettings(e) {
+        e.preventDefault();
+        const id = $('mst-id').value;
+        const t = tplById(st.cfg.template);
+        const body = {
+            host_port: Number($('mst-port').value), memory_mb: Number($('mst-mem').value), cpus: Number($('mst-cpus').value),
+            gpu: !$('mst-gpu-row').hidden && $('mst-gpu').checked, expose_lan: $('mst-lan').checked,
+            settings: readSettings(t.settings, 'mst'),
+        };
+        $('mst-err').classList.remove('show');
+        $('mst-submit').disabled = true;
+        try {
+            const r = await api('/api/admin/containers/' + encodeURIComponent(id) + '/settings', { method: 'PUT', body: JSON.stringify(body) });
+            if (r.mode === 'recreate') {
+                watchJob(r.job_id, $('mst-progress'), $('mst-submit'), () => { $('m-ct-settings').hidden = true; toast(T('hub.containers.reconfigured', 'Container recreated with the new settings.')); });
+                return;
+            }
+            $('m-ct-settings').hidden = true;
+            toast(r.mode === 'live' ? T('hub.containers.resized', 'Limits changed.') : T('hub.containers.noChange', 'Nothing changed.'));
+            refresh(true);
+        } catch (ex) { $('mst-err').textContent = ex.message; $('mst-err').classList.add('show'); $('mst-submit').disabled = false; }
+    }
+
+    async function initData(id, btn) {
+        if (!confirm(T('hub.containers.initConfirm', 'Start downloading the selected databases? This can take many hours and hundreds of GB.'))) return;
+        btn.disabled = true;
+        try { await post('/api/admin/containers/' + encodeURIComponent(id) + '/data/init'); toast(T('hub.containers.initStarted', 'Download started.')); } catch (e) { toast(e.message, true); }
+        loadData(id);
+    }
+
+    async function registerModel(id, btn) {
+        btn.disabled = true;
+        try {
+            const r = await post('/api/admin/containers/' + encodeURIComponent(id) + '/register');
+            toast(T('hub.containers.registered', '{model} is now available under Custom Models.', { model: r.model }));
+        } catch (e) { toast(e.message, true); }
+        btn.disabled = false;
+    }
+
+    /* ---------- remove ---------- */
+    const REMOVE_NOTES = {
+        containers: () => T('hub.containers.removeHelp', 'The container is stopped and deleted. Its data volume is kept unless you tick the box below, so creating a container with the same name and template picks the data up again.'),
+        model_library: () => T('hub.containers.removeModelHelp', 'The model server is stopped and deleted, and Model Library forgets the deployment. Jobs for this model go back to its default endpoint. The weights cache volume is kept, so deploying it again is quick.'),
+        core: () => T('hub.containers.removeCoreHelp', 'Phonos uses this Redis for job queues and live updates. Until Phonos is restarted, running and queued jobs lose their live updates. On the next start Phonos creates it again with the same password; its data volume is kept.'),
+        other: () => T('hub.containers.removeOtherHelp', 'Phonos did not create this container. It is stopped and deleted with its anonymous volumes. Named volumes are always kept, since another program may still use them.'),
+    };
+    function openRemove(id, name, by) {
+        by = REMOVE_NOTES[by] ? by : 'containers';
+        $('mr-id').value = id; $('mr-name').textContent = name; $('mr-by').value = by;
+        $('mr-note').textContent = REMOVE_NOTES[by]();
+        $('mr-data').checked = false; $('mr-core').checked = false;
+        $('mr-data-row').hidden = by !== 'containers';
+        $('mr-core-row').hidden = by !== 'core';
+        $('mr-err').classList.remove('show');
+        $('m-ct-remove').hidden = false;
+    }
+
+    async function submitRemove(e) {
+        e.preventDefault();
+        const id = $('mr-id').value;
+        try {
+            const by = $('mr-by').value;
+            if (by === 'core' && !$('mr-core').checked) {
+                $('mr-err').textContent = T('hub.containers.confirmCoreNeeded', 'Tick the box to confirm.'); $('mr-err').classList.add('show');
+                return;
+            }
+            const r = await api('/api/admin/containers/' + encodeURIComponent(id), { method: 'DELETE',
+                body: JSON.stringify({ delete_data: by === 'containers' && $('mr-data').checked, confirm_core: by === 'core' && $('mr-core').checked }) });
+            $('m-ct-remove').hidden = true;
+            toast(r.removed_volumes.length ? T('hub.containers.removedData', 'Container and data removed.')
+                : (r.kept_volumes.length ? T('hub.containers.removed', 'Container removed. Its data volume was kept.') : T('hub.containers.removedPlain', 'Container removed.')));
+            refresh(true);
+        } catch (ex) { $('mr-err').textContent = ex.message; $('mr-err').classList.add('show'); }
+    }
+
+    /* ---------- logs & health ---------- */
+    async function loadLog() {
+        if (!st.logRef) return;
+        const pre = $('ct-log');
+        try {
+            const [lg, info] = await Promise.all([
+                api('/api/admin/containers/' + encodeURIComponent(st.logRef) + '/logs?tail=' + encodeURIComponent($('ct-log-tail').value)),
+                api('/api/admin/containers/' + encodeURIComponent(st.logRef)),
+            ]);
+            const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+            pre.textContent = lg.logs || T('hub.containers.noLogs', '(no output yet)');
+            if (atBottom) pre.scrollTop = pre.scrollHeight;
+            const c = info.container; const h = c.health;
+            $('ct-log-health').innerHTML = `<dl class="hub-kv ct-health">
+                <dt>${esc(T('hub.containers.status', 'Status'))}</dt><dd>${esc(c.state)}${c.exit_code ? ' (exit ' + esc(c.exit_code) + ')' : ''}${c.restart_count ? ' · ' + esc(c.restart_count) + ' restarts' : ''}</dd>
+                <dt>Health</dt><dd>${h ? esc(h.status + (h.failing_streak ? ' · ' + h.failing_streak + ' failing' : '')) : esc(T('hub.containers.noCheck', 'no health check'))}</dd>
+                ${c.memory_limit ? `<dt>${esc(T('hub.containers.limits', 'Limits'))}</dt><dd>${esc(fmtBytes(c.memory_limit))}${c.cpus ? ' · ' + esc(c.cpus) + ' CPU' : ''}</dd>` : ''}
+                ${c.error ? `<dt>Error</dt><dd class="ml-bad">${esc(c.error)}</dd>` : ''}
+                ${h && h.log && h.log.length && h.status !== 'healthy' ? `<dt>Check</dt><dd class="hub-mono">${esc(h.log[h.log.length - 1].output)}</dd>` : ''}
+            </dl>`;
+        } catch (ex) { pre.textContent = ex.message; }
+    }
+
+    function openLog(id, name) {
+        st.logRef = id;
+        $('ct-log-title').textContent = name;
+        $('ct-log').textContent = T('common.loading', 'Loading...');
+        $('ct-log-health').innerHTML = '';
+        $('d-ctlog').hidden = false;
+        loadLog();
+        clearInterval(st.logTimer);
+        st.logTimer = setInterval(() => { if (!document.hidden) loadLog(); }, 5000);
+    }
+
+    function closeLog() { clearInterval(st.logTimer); st.logRef = null; const d = $('d-ctlog'); if (d) d.hidden = true; }
+
+    function wire() {
+        if (st.wired) return;
+        st.wired = true;
+        document.querySelector('[data-panel="containers"]').addEventListener('click', (e) => {
+            const t = e.target.closest('button');
+            if (!t) return;
+            const d = t.dataset;
+            if (d.ctAct) act(d.ctId, d.ctAct, t);
+            else if (d.ctLogs) openLog(d.ctLogs, d.ctName);
+            else if (d.ctRemove) openRemove(d.ctRemove, d.ctName, d.ctBy);
+            else if (d.ctNew) openCreate(d.ctNew);
+            else if (d.ctSettings) openSettings(d.ctSettings, d.ctName);
+            else if (d.ctRegister) registerModel(d.ctRegister, t);
+            else if (d.ctGoto) window.Hub.showTab(d.ctGoto);
+        });
+        $('mc-template').addEventListener('change', fillTemplate);
+        $('mc-name').addEventListener('input', () => { $('mc-name').dataset.touched = '1'; });
+        $('f-ct-create').addEventListener('submit', submitCreate);
+        $('f-ct-remove').addEventListener('submit', submitRemove);
+        $('f-ct-settings').addEventListener('submit', submitSettings);
+        $('m-ct-settings').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-ct-init]');
+            if (b) initData(b.dataset.ctInit, b);
+        });
+        $('ct-log-tail').addEventListener('change', loadLog);
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLog(); });
+    }
+
+    return {
+        async loadContainers() {
+            wire();
+            await refresh(false);
+            schedule();
+            if (st.pendingTemplate) {
+                const t = tplById(st.pendingTemplate);
+                st.pendingTemplate = null;
+                if (t && st.data.docker.available) openCreate(t.kind, t.id);
+                else if (t) toast(T('hub.containers.unavailable', 'Docker is not available on this server.'), true);
+            }
+        },
+        /* Used by Model Library cards for models that are set up here (e.g. AlphaFold 3). */
+        openContainerCreate(templateId) {
+            st.pendingTemplate = templateId;
+            window.Hub.showTab('containers');
+        },
+        refreshContainerLog: loadLog,
+        closeContainerLog: closeLog,
+    };
+};

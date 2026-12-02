@@ -50,9 +50,11 @@
     {% include '_molstar_head.html' %}
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}?v=9e43b44e">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/sidebar-update.css') }}">
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}?v=191f838c" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
-<body data-page="dashboard">
+{% set phonos_credits_on = credits_enabled() if credits_enabled is defined else not config.get('LOCAL_LAB_MODE', True) %}
+<body data-page="dashboard"{% if not phonos_credits_on %} class="credits-off"{% endif %}>
     <div class="app-container">
         <!-- Skip to main content for accessibility -->
         <a href="#content-area" class="skip-to-content" data-i18n="nav.skipToMain">Skip to main content</a>
@@ -200,6 +202,8 @@
             </nav>
 
             <div class="sidebar-footer">
+                <div class="sidebar-update-slot" id="sidebar-update-slot" hidden></div>
+                <div class="sidebar-footer__actions">
                 <button class="nav-item" data-view="settings" data-i18n-aria="nav.settings" aria-label="Settings">
                     <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <circle cx="12" cy="12" r="3"/>
@@ -215,6 +219,7 @@
                     </svg>
                     <span data-i18n="nav.logout">Logout</span>
                 </button>
+                </div>
                 {% set legal_footer_class = 'legal-footer--sidebar' %}{% include 'partials/_legal_footer.html' %}
             </div>
         </aside>
@@ -524,6 +529,7 @@
             systemRole: {{ session.get('system_role', 'admin' if session.get('is_admin') else 'scientist') | tojson }},
             enable2FA: {{ (config.get('ENABLE_2FA', False)) | tojson }},
             localLabMode: {{ (config.get('LOCAL_LAB_MODE', True)) | tojson }},
+            creditsEnabled: {{ phonos_credits_on | tojson }},
             currentPlan: {{ current_plan | tojson }},
             supportedModels: {{ supported_models | tojson }},
             storageSummary: {{ storage_summary | tojson }},
@@ -531,6 +537,7 @@
             csrfToken: {{ csrf_token | tojson }}
         };
     </script>
+    <script defer src="{{ url_for('static', filename='js/sidebar-update.js') }}"></script>
     <!-- Legacy monolithic scripts (used when Vite bundle is not active) -->
     <script>
     (function() {
@@ -542,7 +549,7 @@
             document.write('<script defer src="{{ url_for('static', filename='js/theme-manager.js') }}?v=7dd5e1dc"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/model_io.js') }}?v=a2e0a9b5"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/ligand_diagram.js') }}?v=496f5c40"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}?v=3cc8b068"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}?v=939cf732"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/app-shell.js') }}?v=c4128740"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/bunches.js') }}?v=42858b45"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/flows_module.js') }}?v=4dfcbd80"><\/script>');

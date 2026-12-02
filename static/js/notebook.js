@@ -49,6 +49,21 @@ const CONFIG = {
 const NB_EXEC_TYPES = ['code', 'wolfram', 'quantum', 'c', 'cpp', 'rust', 'r'];
 function isExecutableType(type) { return NB_EXEC_TYPES.includes(type); }
 
+// Kernel helpers such as show_structure() emit "Download PDB/CSV" buttons as
+// <a download href="data:...;base64,...">. DOMPurify drops every data: href
+// on links, which left those buttons dead. Keep data: hrefs only on links
+// that carry a `download` attribute and only for non-executable MIME types
+// (never text/html, SVG or script), so they save a file instead of navigating.
+(function () {
+    if (typeof DOMPurify === 'undefined' || !DOMPurify.addHook || window.__nbDownloadHookInstalled) return;
+    window.__nbDownloadHookInstalled = true;
+    var SAFE_DATA_DOWNLOAD = /^data:(chemical\/[\w.+-]+|text\/(plain|csv|tab-separated-values)|application\/(octet-stream|json|pdf|zip|gzip|x-gzip|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet))(;[\w=.+-]+)*(;base64)?,/i;
+    DOMPurify.addHook('uponSanitizeAttribute', function (node, data) {
+        if (data.attrName !== 'href' || !node || node.nodeName !== 'A' || !node.hasAttribute('download')) return;
+        if (SAFE_DATA_DOWNLOAD.test(String(data.attrValue || '').trim())) data.forceKeepAttr = true;
+    });
+})();
+
 // Wolfram Language CodeMirror mode (simple syntax highlighting)
 try {
     if (typeof CodeMirror !== 'undefined' && CodeMirror.defineSimpleMode) {
@@ -80,7 +95,24 @@ class Notebook {
         this.project_id = data.project_id || null;
         this.cells = (data.cells || []).map(c => new Cell(c));
         this.settings = data.settings || {};
-        this.dirty = false;
+        this._dirty = false;
+    }
+
+    // Structural edits (add/delete/move/duplicate cell, clear outputs, …) set
+    // `dirty` directly and never told the header/status bar, so they kept
+    // reading "Saved" until the next autosave tick. Surface every
+    // clean→dirty transition of the notebook that is on screen.
+    // `_rev` counts edits so saveNotebook() can tell whether anything changed
+    // while its request was in flight (it used to mark those edits clean).
+    get dirty() { return this._dirty; }
+    set dirty(value) {
+        this._dirty = !!value;
+        if (!this._dirty) return;
+        this._rev = (this._rev || 0) + 1;
+        if (typeof NotebookModule !== 'undefined' && NotebookModule.notebook === this &&
+                typeof NotebookModule.updateSaveStatus === 'function') {
+            NotebookModule.updateSaveStatus(window.i18n ? window.i18n.t('notebook.unsaved') : 'Unsaved');
+        }
     }
 
     addCell(type, source = '', afterId = null) {
@@ -1186,16 +1218,26 @@ window.NotebookModule = {
             'Shift-Enter': () => {
                 this.runCell(cell.id);
                 this.selectNextCell(cell.id) || this.addCell('code', '', cell.id);
+                this._followActiveCellWhile(cell.id);
             },
             'Ctrl-Enter': () => this.runCell(cell.id),
+            'Cmd-Enter': () => this.runCell(cell.id),
+            // The document-level Ctrl+S handler skips textareas (CodeMirror's
+            // input), so saving from inside a cell did nothing and the browser
+            // opened "Save page as…" instead.
+            'Ctrl-S': () => this.saveNotebook(),
+            'Cmd-S': () => this.saveNotebook(),
             'Ctrl-B': () => {
                 this.addCell('code', '', cell.id);
             },
-            'Ctrl-D': () => {
-                if (confirm(window.i18n ? window.i18n.t('notebook.deleteCellConfirm') : 'Delete this cell?')) {
-                    this.deleteCell(cell.id);
-                }
-            },
+            // Ctrl+D is documented everywhere (cell toolbar, context menu,
+            // command palette, shortcuts panel) as Duplicate, but inside the
+            // editor it used to delete the cell behind two confirm dialogs.
+            'Ctrl-D': () => this.duplicateCell(cell.id),
+            'Cmd-D': () => this.duplicateCell(cell.id),
+            // deleteCell() asks for confirmation itself.
+            'Shift-Ctrl-D': () => this.deleteCell(cell.id),
+            'Shift-Cmd-D': () => this.deleteCell(cell.id),
             'Alt-Up': () => {
                 this.moveCell(cell.id, -1);
             },
@@ -1991,6 +2033,7 @@ window.NotebookModule = {
         }
         this.updateAllCellActions();
         this.updateStatusBar();
+        this._revealCell(cell.id);
         return cell;
     },
 
@@ -2055,9 +2098,62 @@ window.NotebookModule = {
             this.setActiveCell(nextId);
             const cell = this.notebook.getCell(nextId);
             if (cell.cm) cell.cm.focus();
+            this._revealCell(nextId);
             return true;
         }
         return false;
+    },
+
+    // Shift+Enter / Ctrl+B / duplicate moved focus to a cell below the fold
+    // without scrolling, so the next keystrokes went into a cell the user
+    // could not see. Scroll just enough to show the top of the cell.
+    _revealCell: function(id) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const scroller = el.closest('.nb-notebook-container') || document.getElementById('cells-container');
+        if (!scroller) return;
+        const box = scroller.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        const margin = 24;
+        if (r.top >= box.top && r.top + Math.min(r.height, 120) <= box.bottom - margin) return;
+        const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const fitsView = r.height <= box.height - 2 * margin;
+        const delta = fitsView && r.top > box.top
+            ? (r.bottom - box.bottom + margin)
+            : (r.top - box.top - margin);
+        scroller.scrollBy({ top: delta, behavior: reduce ? 'auto' : 'smooth' });
+    },
+
+    // After Shift+Enter the output of the cell that just ran renders a moment
+    // later and pushes the newly focused cell back below the fold. Keep that
+    // cell in view while the ran cell grows, until the user scrolls, moves
+    // to another cell, or 15s pass.
+    _followActiveCellWhile: function(ranCellId) {
+        const ranEl = document.getElementById(ranCellId);
+        const targetId = this.activeCellId;
+        if (!ranEl || !targetId || targetId === ranCellId || typeof ResizeObserver === 'undefined') return;
+        if (this._followStop) this._followStop();
+        const scroller = ranEl.closest('.nb-notebook-container');
+        const ro = new ResizeObserver(() => {
+            if (this.activeCellId !== targetId) { stop(); return; }
+            this._revealCell(targetId);
+        });
+        const stop = () => {
+            ro.disconnect();
+            clearTimeout(timer);
+            if (scroller) {
+                scroller.removeEventListener('wheel', stop);
+                scroller.removeEventListener('touchmove', stop);
+            }
+            if (this._followStop === stop) this._followStop = null;
+        };
+        const timer = setTimeout(stop, 15000);
+        if (scroller) {
+            scroller.addEventListener('wheel', stop, { passive: true });
+            scroller.addEventListener('touchmove', stop, { passive: true });
+        }
+        this._followStop = stop;
+        ro.observe(ranEl);
     },
 
     saveNotebook: async function() {
@@ -2075,6 +2171,8 @@ window.NotebookModule = {
             return;
         }
         this.updateSaveStatus(window.i18n ? window.i18n.t('notebook.saving') : 'Saving...');
+        var savingNotebook = this.notebook;
+        var revAtSave = savingNotebook._rev || 0;
         try {
             var url = this.notebook.id ? '/api/notebooks/' + this.notebook.id : '/api/notebooks';
             var method = this.notebook.id ? 'PUT' : 'POST';
@@ -2093,8 +2191,14 @@ window.NotebookModule = {
                 if (resolvedId && activeTab && activeTab.containerId === 'cells-container') {
                     history.replaceState(null, '', '?id=' + encodeURIComponent(resolvedId));
                 }
-                this.notebook.dirty = false;
-                this.updateSaveStatus(window.i18n ? window.i18n.t('notebook.saved') : 'Saved');
+                if ((savingNotebook._rev || 0) === revAtSave) {
+                    savingNotebook.dirty = false;
+                    this.updateSaveStatus(window.i18n ? window.i18n.t('notebook.saved') : 'Saved');
+                } else {
+                    // Edited while the request was in flight: keep it dirty so
+                    // the next autosave / Ctrl+S picks those edits up.
+                    this.updateSaveStatus(window.i18n ? window.i18n.t('notebook.unsaved') : 'Unsaved');
+                }
 
                 // Mirror: if this notebook is linked to a source .nb file on
                 // disk, push changes back to the file so both stay in sync.
@@ -3082,6 +3186,63 @@ window.NotebookModule = {
         }).catch(function() {});
     },
 
+    // The explorer was fixed at 256px, which truncated most file names to a
+    // few characters. Drag its right edge to resize (200–560px), double-click
+    // or Arrow keys on the handle to adjust; the width persists per browser.
+    _setupSidebarResizer: function() {
+        var sb = document.getElementById('nb-sidebar');
+        if (!sb || sb.querySelector('.nb-sidebar-resizer')) return;
+        var MIN = 200, MAX = 560, DEF = 256, KEY = 'nbSidebarWidth';
+        var handle = document.createElement('div');
+        handle.className = 'nb-sidebar-resizer';
+        handle.setAttribute('role', 'separator');
+        handle.setAttribute('aria-orientation', 'vertical');
+        handle.setAttribute('aria-label', 'Resize sidebar');
+        handle.setAttribute('aria-valuemin', String(MIN));
+        handle.setAttribute('aria-valuemax', String(MAX));
+        handle.tabIndex = 0;
+        handle.title = 'Drag to resize · double-click to reset';
+        sb.appendChild(handle);
+
+        var current = function() { return Math.round(sb.getBoundingClientRect().width) || DEF; };
+        var apply = function(w, persist) {
+            w = Math.max(MIN, Math.min(MAX, Math.round(w)));
+            sb.style.setProperty('--sidebar-width', w + 'px');
+            handle.setAttribute('aria-valuenow', String(w));
+            if (persist) { try { localStorage.setItem(KEY, String(w)); } catch (e) { /* storage blocked */ } }
+        };
+        handle.setAttribute('aria-valuenow', String(current()));
+
+        handle.addEventListener('pointerdown', function(e) {
+            if (e.button !== 0 || sb.classList.contains('collapsed')) return;
+            e.preventDefault();
+            var startX = e.clientX, startW = current();
+            sb.classList.add('resizing');
+            document.body.classList.add('nb-col-resizing');
+            handle.setPointerCapture(e.pointerId);
+            var move = function(ev) { apply(startW + ev.clientX - startX, false); };
+            var up = function() {
+                handle.removeEventListener('pointermove', move);
+                handle.removeEventListener('pointerup', up);
+                handle.removeEventListener('pointercancel', up);
+                sb.classList.remove('resizing');
+                document.body.classList.remove('nb-col-resizing');
+                apply(current(), true);
+                document.querySelectorAll('.CodeMirror').forEach(function(el) { if (el.CodeMirror) el.CodeMirror.refresh(); });
+            };
+            handle.addEventListener('pointermove', move);
+            handle.addEventListener('pointerup', up);
+            handle.addEventListener('pointercancel', up);
+        });
+        handle.addEventListener('dblclick', function() { apply(DEF, true); });
+        handle.addEventListener('keydown', function(e) {
+            var step = e.shiftKey ? 48 : 16;
+            if (e.key === 'ArrowLeft') { e.preventDefault(); apply(current() - step, true); }
+            else if (e.key === 'ArrowRight') { e.preventDefault(); apply(current() + step, true); }
+            else if (e.key === 'Home') { e.preventDefault(); apply(DEF, true); }
+        });
+    },
+
     // UI Helpers
     setupUI: function() {
         // Initialize tab bar
@@ -3105,6 +3266,8 @@ window.NotebookModule = {
         document.getElementById('toggle-sidebar')?.addEventListener('click', () => {
             document.getElementById('nb-sidebar').classList.toggle('collapsed');
         });
+
+        this._setupSidebarResizer();
 
         // Activity Bar
         document.querySelectorAll('.nb-activity-item[data-tab]').forEach(btn => {
@@ -4031,6 +4194,16 @@ window.NotebookModule = {
             if (e.key === 'Escape') { e.preventDefault(); this.closeFindBar(); }
         });
 
+        // Kernel Status Widget: it is a div with role="button", so give it
+        // the Enter/Space activation a real button has.
+        document.getElementById('kernel-status-widget')?.addEventListener('keydown', (e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.currentTarget.click();
+            }
+        });
+
         // Kernel Status Widget Click
         document.getElementById('kernel-status-widget')?.addEventListener('click', () => {
             if (this.kernel.isConnected()) {
@@ -4121,13 +4294,14 @@ window.NotebookModule = {
                 e.preventDefault();
                 this.addCell('markdown', '', this.activeCellId);
             }
-            if ((e.ctrlKey || e.metaKey) && e.key === 'd') {
+            // With Shift held, e.key is 'D', so the old `e.key === 'd'` test
+            // for Ctrl+Shift+D never matched and delete was unreachable.
+            if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) {
                 e.preventDefault();
-                if (this.activeCellId) this.duplicateCell(this.activeCellId);
-            }
-            if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'd') {
-                e.preventDefault();
-                if (this.activeCellId) this.deleteCell(this.activeCellId);
+                if (this.activeCellId) {
+                    if (e.shiftKey) this.deleteCell(this.activeCellId);
+                    else this.duplicateCell(this.activeCellId);
+                }
             }
             if (e.altKey && e.key === 'ArrowUp') {
                 e.preventDefault();

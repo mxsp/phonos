@@ -8,6 +8,7 @@ from phonos_app.helpers.database import get_db
 from phonos_app.helpers.paths import get_job_branch_path
 from production.config import Config
 from production.mrs_service.runtime import get_redis_connection, NEW_JOBS_QUEUE
+from .usage_limits import charge_credits, has_enough_credits
 
 logger = logging.getLogger(__name__)
 
@@ -55,14 +56,14 @@ def submit_job_helper(user_id: int, project_id: int, model_type: str, sequence: 
     if not user:
         return {'status': 'error', 'message': 'User not found'}
 
-    if user['credits'] < credits_cost:
+    if not has_enough_credits(db, user['credits'], credits_cost):
         return {
             'status': 'error',
             'message': f'Insufficient credits. Required: {credits_cost}, Available: {user["credits"]}'
         }
 
     # Deduct credits
-    db.execute('UPDATE users SET credits = credits - %s WHERE id = %s', (credits_cost, user_id))
+    charge_credits(db, user_id, credits_cost)
 
     # Create job record
     try:

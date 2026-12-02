@@ -429,7 +429,7 @@ const BreadcrumbManager = {
         'project': 'Project',
         'files': 'Files',
         'jobs': 'Jobs',
-        'submit-job': 'Submit Job',
+        'submit-job': 'New Job',
         'batch': 'Batch',
         'viewer': '3D Viewer',
         'teams': 'Teams',
@@ -2141,7 +2141,7 @@ const SrAnnouncer = {
             'projects': 'Projects',
             'files': 'Files',
             'jobs': 'Jobs',
-            'submit-job': 'Submit Job',
+            'submit-job': 'New Job',
             'visualizer': '3D Visualizer',
             'settings': 'Settings',
             'usage': 'Usage Analytics',
@@ -2473,6 +2473,8 @@ const ModelRegistry = {
                     });
                 }
                 document.querySelectorAll('[data-registry-note="preview"]').forEach(el => { el.textContent = ' \u2014 ' + this.previewNote(); });
+                const rws = document.getElementById('run-where-summary');
+                if (rws && window.App && typeof App.renderRunWhereSummary === 'function') rws.innerHTML = App.renderRunWhereSummary();
                 document.dispatchEvent(new CustomEvent('modelregistry:loaded'));
                 return this;
             })
@@ -2511,6 +2513,55 @@ const ModelRegistry = {
         };
     },
     hosted(id) { const m = this.get(id); return (m && m.hosted_by) || null; },
+    /**
+     * Where a model actually runs: {kind, label, detail, data_leaves}.
+     * kind: local-worker | local-container | lan | self-hosted | cloud | custom.
+     * Uses the server's ``runs_on`` (workers + endpoint overrides); falls back to hosted_by.
+     */
+    runsOn(idOrModel) {
+        const m = (idOrModel && typeof idOrModel === 'object') ? Object.assign({}, this.get(idOrModel.id) || {}, idOrModel) : this.get(idOrModel);
+        if (!m) return null;
+        if (m.runs_on && m.runs_on.kind) return m.runs_on;
+        if (Number(m.worker_count) > 0) {
+            return { kind: 'local-worker', label: this._t('models.loc.server', 'This server'),
+                     detail: this._t('models.loc.serverDetail', 'GPU workers in this lab. Data stays on your network.'), data_leaves: false };
+        }
+        const h = m.hosted_by;
+        if (!h) return null;
+        const isNim = /nvidia/i.test(h.provider || '');
+        return isNim
+            ? { kind: 'cloud', label: 'NVIDIA cloud' + (h.region ? ' (' + h.region + ')' : ''),
+                detail: this._t('models.loc.cloudDetail', "Sent to NVIDIA's hosted NIM API. Inputs leave this server."), data_leaves: true }
+            : { kind: 'self-hosted', label: h.provider + (h.region ? ' (' + h.region + ')' : ''),
+                detail: 'Hosted by ' + h.provider + '.', data_leaves: true };
+    },
+    /** Badge HTML for a model's run location (escaped). */
+    locationBadge(idOrModel, opts) {
+        const loc = this.runsOn(idOrModel);
+        if (!loc) return '';
+        const compact = opts && opts.compact;
+        const title = loc.detail || loc.label;
+        return '<span class="run-loc run-loc--' + escapeHtml(loc.kind) + '" title="' + escapeHtml(title) + '">'
+            + '<span class="run-loc__dot" aria-hidden="true"></span>'
+            + (compact ? '' : '<span class="run-loc__k">' + escapeHtml(this._t('models.loc.runs', 'Runs on')) + '</span>')
+            + '<span class="run-loc__v">' + escapeHtml(loc.label) + '</span></span>';
+    },
+    /** Counts per location for the active models: [{kind, label, count, data_leaves}]. */
+    locationSummary() {
+        const groups = new Map();
+        this.listVisible().forEach(m => {
+            if (m.ui_state !== 'active') return;
+            const loc = this.runsOn(m);
+            if (!loc) return;
+            const key = loc.kind + '|' + loc.label;
+            const g = groups.get(key) || { kind: loc.kind, label: loc.label, count: 0, data_leaves: loc.data_leaves, models: [] };
+            g.count += 1;
+            g.models.push(this.label(m.id));
+            groups.set(key, g);
+        });
+        const order = { 'local-worker': 0, 'local-container': 1, lan: 2, 'self-hosted': 3, custom: 4, cloud: 5 };
+        return Array.from(groups.values()).sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9));
+    },
     /** "Runs at NVIDIA NIM (USA)" */
     runsAt(id) {
         const h = this.hosted(id);
@@ -3122,7 +3173,7 @@ const Views = {
             'project': 'Project',
             'files': 'Files',
             'jobs': 'Jobs',
-            'submit-job': 'Submit Job',
+            'submit-job': 'New Job',
             'batch': 'Batch',
             'viewer': '3D Viewer',
             'teams': 'Teams',
@@ -3270,8 +3321,8 @@ const Views = {
                         <canvas id="sparkline-jobs" class="dash-v4-stat-sparkline"></canvas>
                     </div>
 
-                    <!-- Credits -->
-                    <div class="dash-v4-stat-card clickable" onclick="Views.load('usage')">
+                    <!-- Credits (hidden on local labs where credits are off) -->
+                    <div class="dash-v4-stat-card clickable" data-credits-ui onclick="Views.load('usage')">
                         <div class="dash-v4-stat-header">
                             <span class="dash-v4-stat-title">Credits Remaining</span>
                             <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
@@ -3314,8 +3365,8 @@ const Views = {
                                 <div class="dash-v4-panel-header">
                                     <h3 class="dash-v4-panel-title">Usage Trends</h3>
                                     <div class="dash-v4-chart-tabs" id="usage-tabs">
-                                        <button class="dash-v4-chart-tab active" data-target="credits">Credits</button>
-                                        <button class="dash-v4-chart-tab" data-target="jobs">Jobs</button>
+                                        ${window.PHONOS_CONFIG?.creditsEnabled === false ? '' : '<button class="dash-v4-chart-tab active" data-target="credits">Credits</button>'}
+                                        <button class="dash-v4-chart-tab${window.PHONOS_CONFIG?.creditsEnabled === false ? ' active' : ''}" data-target="jobs">Jobs</button>
                                     </div>
                                 </div>
                                 <div class="dash-v4-chart-canvas-wrapper">
@@ -3456,7 +3507,7 @@ const Views = {
 
         // Render Data Components
         if (usageData) {
-            this.renderDashboardAreaChartV4(usageData.daily_usage);
+            this.renderDashboardAreaChartV4(usageData.daily_usage, window.PHONOS_CONFIG?.creditsEnabled === false ? 'jobs' : 'credits');
             this.renderDashboardModelChartV4(usageData.by_model);
             this.renderQuickInsights(usageData, jobsData);
 
@@ -10561,28 +10612,18 @@ console.log(data);`
                 icon: `<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">
                     <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                 </svg>`,
-                title: 'Submit Job',
-                description: 'Run computational analyses including protein folding, molecular docking, and structure prediction with cutting-edge AI models.',
+                title: 'New Job',
+                description: 'Fold proteins, dock ligands and predict structures. Each model shows where it runs before you launch.',
                 buttons: []
             })}
 
-            <div class="card" style="margin-bottom: var(--space-4); border-left: 3px solid var(--accent-warning); background: var(--accent-warning-muted);">
-                <div class="card-body" style="display: flex; gap: 12px; align-items: flex-start; padding: var(--space-4);">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent-warning)" stroke-width="2" style="flex-shrink: 0; margin-top: 1px;">
-                        <circle cx="12" cy="12" r="10"/>
-                        <line x1="12" y1="16" x2="12" y2="12"/>
-                        <line x1="12" y1="8" x2="12.01" y2="8"/>
-                    </svg>
-                    <div style="font-size: 13px; line-height: 1.5;">
-                        <strong style="color: var(--text-primary);" data-i18n="submitJob.researchPreviewNote.title">Research Preview</strong>
-                        <span style="color: var(--text-secondary);" data-registry-note="preview"> &mdash; ${escapeHtml(ModelRegistry.previewNote())}</span>
-                    </div>
-                </div>
-            </div>
+            <section class="run-where-summary" id="run-where-summary" aria-label="Where models run">
+                ${this.renderRunWhereSummary()}
+            </section>
 
             <div class="card">
                 <div class="card-header">
-                    <h3 class="card-title">Submit Job</h3>
+                    <h3 class="card-title">New job</h3>
                 </div>
                 <div class="card-body" style="padding: 0;">
                     <div class="form-group" style="padding: var(--space-4); margin-bottom: 0; border-bottom: 1px solid var(--color-border);">
@@ -10599,6 +10640,11 @@ console.log(data);`
             </div>
         `;
 
+        ModelRegistry.load().then(() => {
+            const rws = document.getElementById('run-where-summary');
+            if (rws) rws.innerHTML = this.renderRunWhereSummary();
+        });
+
         // Trigger wizard load if project is selected
         if (selectedProjectId) {
             setTimeout(() => {
@@ -10612,6 +10658,32 @@ console.log(data);`
                 </div>
             `;
         }
+    },
+
+    /** "Where models run" strip for the New Job page, grouped by location. */
+    renderRunWhereSummary() {
+        const groups = ModelRegistry.locationSummary();
+        const isAdmin = Boolean(window.PHONOS_CONFIG?.isAdmin);
+        if (!groups.length) {
+            return '<div class="run-where-summary__head"><strong>Where models run</strong><span class="text-muted">Loading model locations…</span></div>';
+        }
+        const anyLeaves = groups.some(g => g.data_leaves === true);
+        const chips = groups.map(g => `
+            <div class="run-where-group run-where-group--${escapeHtml(g.kind)}" title="${escapeHtml(g.models.join(', '))}">
+                <span class="run-loc__dot" aria-hidden="true"></span>
+                <span class="run-where-group__label">${escapeHtml(g.label)}</span>
+                <span class="run-where-group__count">${g.count} model${g.count === 1 ? '' : 's'}</span>
+            </div>`).join('');
+        return `
+            <div class="run-where-summary__head">
+                <strong>Where models run</strong>
+                ${isAdmin ? '<a href="/admin/settings#endpoints">Manage endpoints &rarr;</a>' : ''}
+            </div>
+            <div class="run-where-summary__groups">${chips}</div>
+            <p class="run-where-summary__note">
+                ${anyLeaves ? 'Models marked <b>NVIDIA cloud</b> or <b>self-hosted endpoint</b> send their inputs outside this server. ' : 'All active models keep data inside your lab. '}
+                Research preview: availability and results may change.
+            </p>`;
     },
 
     // Batch Jobs
@@ -11767,15 +11839,17 @@ console.log(data);`
                         </div>
                     </div>
                     <div class="settings-headbar__stats">
-                        <div class="settings-headbar__chip"><span>Credits</span><strong>${headerCredits}</strong>${headerCreditsReset ? `<small>resets ${escapeHtml(headerCreditsReset)}</small>` : ''}</div>
+                        <div class="settings-headbar__chip" data-credits-ui><span>Credits</span><strong>${headerCredits}</strong>${headerCreditsReset ? `<small>resets ${escapeHtml(headerCreditsReset)}</small>` : ''}</div>
                         <div class="settings-headbar__chip"><span>Storage</span><strong style="color:${storageBarColor}">${escapeHtml(storageSummary)}</strong><small>${storagePercent.toFixed(0)}%</small></div>
                         <div class="settings-headbar__chip"><span>Projects</span><strong>${headerProjects}</strong></div>
                         <div class="settings-headbar__chip"><span>Jobs</span><strong>${headerActiveJobs} active</strong>${headerCompletedJobs !== null ? `<small>${headerCompletedJobs} done</small>` : ''}</div>
                     </div>
                     ${isAdminUser ? `
                     <div class="settings-headbar__actions">
-                        <a href="#settings-software-updates-card" class="btn btn-secondary btn-sm">Updates</a>
-                        <a href="/admin/settings" class="btn btn-primary btn-sm">Server Settings</a>
+                        <a href="/admin/settings" class="btn btn-primary btn-sm">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="1"/><rect x="2" y="13" width="20" height="8" rx="1"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
+                            Server Settings
+                        </a>
                     </div>
                     ` : ''}
                 </div>
@@ -11810,7 +11884,6 @@ console.log(data);`
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
                     </span>
                     <span class="settings-section-heading-text" data-i18n="settings.sections.account">Account</span>
-                    <span class="settings-section-heading-count">${isAdminUser ? '4' : '3'}</span>
                 </h2>
                 <div class="settings-section-cards">
                     <div class="card">
@@ -11901,20 +11974,18 @@ console.log(data);`
                                 <p class="text-xs text-muted" style="margin-top: 4px;">${storageSummary}</p>
                             </div>
 
-                            <div style="margin-bottom: var(--space-4);">
+                            <div style="margin-bottom: var(--space-4);" data-credits-ui>
                                 <div class="flex justify-between items-center">
                                     <span class="text-sm" data-i18n="settings.credits">Credits</span>
-                                    <span class="text-sm font-semibold">${userInfo.credits || 0}</span>
+                                    <span class="text-sm font-semibold">${Number(userInfo.credits || 0).toLocaleString()}</span>
                                 </div>
                             </div>
 
-                            <button class="btn btn-secondary" style="width: 100%; opacity: 0.6; cursor: not-allowed;" disabled>
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;">
-                                    <rect x="1" y="4" width="22" height="16" rx="2" ry="2"/>
-                                    <line x1="1" y1="10" x2="23" y2="10"/>
-                                </svg>
-                                Research Preview - Free Limited Testing
-                            </button>
+                            <p class="settings-plan-note">
+                                ${window.PHONOS_CONFIG?.creditsEnabled === false
+                                    ? `Local lab: jobs are not limited by credits. Your storage limit is set by ${isAdminUser ? '<a href="/admin/settings#updates">you in Server Settings</a>' : 'your lab admin'}.`
+                                    : 'Research preview: free, limited testing.'}
+                            </p>
                         </div>
                     </div>
                     ${isAdminUser ? `
@@ -31479,7 +31550,6 @@ window.Views = Views;
 
 // Main Application
 const App = {
-    QUANTUM_RUNTIME_ONBOARDING_KEY: 'phonos_quantum_runtime_onboarding_seen_v1',
     UPGRADE_ENABLED: false,
 
     // Small "Research Preview" pill shown on every platform model card. Links to
@@ -31526,7 +31596,6 @@ const App = {
             }
         }
 
-        setTimeout(() => this.showQuantumRuntimeOnboardingIfNeeded(), 900);
 
         // Tutorial disabled
         // if (typeof Tutorial !== 'undefined') {
@@ -32018,56 +32087,6 @@ const App = {
             priority: priorityMap[severity] || 'Medium',
             category: 'Technical Support'
         };
-    },
-
-    showQuantumRuntimeOnboardingIfNeeded() {
-        if (!this.shouldShowQuantumRuntimeOnboarding()) {
-            return;
-        }
-
-        this.markQuantumRuntimeOnboardingSeen();
-
-        Modal.open({
-            title: 'Quantum Runtime in the Notebook',
-            content: '',
-            confirmText: 'Open Notebook',
-            cancelText: 'Maybe Later',
-            showFooter: true,
-            showCancel: true,
-            size: 'small',
-            onConfirm: () => {
-                window.location.href = '/notebook';
-            }
-        });
-
-        const modalBody = document.getElementById('modal-body');
-        if (modalBody) {
-            while (modalBody.firstChild) {
-                modalBody.removeChild(modalBody.firstChild);
-            }
-
-            const text = document.createElement('p');
-            text.className = 'text-secondary';
-            text.style.marginBottom = '0';
-            text.textContent = 'You can now run quantum cells directly in the Notebook IDE — choose the Quantum runtime when creating a new notebook, or switch an existing notebook to the Quantum Python 3.11 kernel from the runtime selector.';
-            modalBody.appendChild(text);
-        }
-    },
-
-    shouldShowQuantumRuntimeOnboarding() {
-        try {
-            return localStorage.getItem(this.QUANTUM_RUNTIME_ONBOARDING_KEY) !== '1';
-        } catch (error) {
-            return true;
-        }
-    },
-
-    markQuantumRuntimeOnboardingSeen() {
-        try {
-            localStorage.setItem(this.QUANTUM_RUNTIME_ONBOARDING_KEY, '1');
-        } catch (error) {
-            console.warn('Could not store quantum runtime onboarding state.', error);
-        }
     },
 
     setBugReportButtonHighlight(enabled) {
@@ -33046,7 +33065,7 @@ const App = {
                                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:6px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
                                                     ${escapeHtml(m.task.replace(/_/g, ' '))}
                                                 </span>
-                                                <span class="model-runs-at" style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">${escapeHtml(ModelRegistry.runsAt(m.id))}</span>
+                                                ${ModelRegistry.locationBadge(m)}
                                                 ${(() => {
                                                     const runtimeStatus = String(m.runtime_status || 'offline').toLowerCase();
                                                     const runtimeMeta = {
@@ -33056,7 +33075,13 @@ const App = {
                                                         nim_down: { color: '#ef4444', label: 'Unavailable' },
                                                         offline: { color: '#ef4444', label: 'Offline' },
                                                     };
-                                                    const runtime = runtimeMeta[runtimeStatus] || runtimeMeta.offline;
+                                                    let runtime = runtimeMeta[runtimeStatus] || runtimeMeta.offline;
+                                                    // runtime_status only counts local GPU workers; a model served by an
+                                                    // endpoint (cloud / container) is usable without any.
+                                                    const loc = ModelRegistry.runsOn(m);
+                                                    if (runtimeStatus === 'offline' && m.is_active !== false && loc && loc.kind !== 'local-worker') {
+                                                        runtime = { color: '#22c55e', label: 'Ready' };
+                                                    }
                                                     return `
                                                         <span style="display:inline-flex;align-items:center;padding:6px 12px;background:${runtime.color}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${runtime.color};">
                                                             ${runtime.label}
@@ -33164,6 +33189,10 @@ const App = {
                                             <span class="review-value" id="review-model-${projectId}" style="color: var(--color-accent); font-weight: 600;">--</span>
                                         </div>
                                         <div class="review-item">
+                                            <span class="review-label">Runs on</span>
+                                            <span class="review-value" id="review-location-${projectId}">--</span>
+                                        </div>
+                                        <div class="review-item">
                                             <span class="review-label">Input</span>
                                             <span class="review-value" id="review-input-${projectId}" style="font-family: monospace;">--</span>
                                         </div>
@@ -33171,7 +33200,12 @@ const App = {
                                     </div>
                                 </div>
 
-                                <div class="card">
+                                <div class="card run-where-card" id="review-where-${projectId}">
+                                    <div class="card-header"><h4 class="card-title">Where this job runs</h4></div>
+                                    <div class="card-body" id="review-where-body-${projectId}"><p class="text-muted text-sm">Pick a model first.</p></div>
+                                </div>
+
+                                <div class="card" data-credits-ui>
                                     <div class="card-header"><h4 class="card-title">Credits Summary</h4></div>
                                     <div class="card-body" style="display: flex; flex-direction: column; gap: var(--space-4);">
                                         <div style="display: flex; justify-content: space-between; align-items: center; padding: var(--space-3); background: var(--color-bg-secondary); border-radius: var(--radius-md);">
@@ -33924,8 +33958,13 @@ const App = {
             poweredBy.textContent = 'Powered by ' + modelName;
             meta.appendChild(poweredBy);
 
+            if (resolvedModel) {
+                meta.insertAdjacentHTML('beforeend', ModelRegistry.locationBadge(resolvedModel, { compact: true }));
+            }
+
             if (creditCost) {
                 var costBadge = document.createElement('span');
+                costBadge.setAttribute('data-credits-ui', '');
                 costBadge.style.cssText = 'font-size:11px;font-weight:700;padding:5px 10px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);color:var(--color-text-secondary);';
                 costBadge.textContent = creditCost + ' credits';
                 meta.appendChild(costBadge);
@@ -33935,6 +33974,32 @@ const App = {
             card.appendChild(inner);
             container.appendChild(card);
         });
+    },
+
+    /** Review step: "Runs on" value + the "Where this job runs" panel. */
+    renderRunLocationReview(projectId, model) {
+        const loc = model ? ModelRegistry.runsOn(model) : null;
+        const valEl = document.getElementById(`review-location-${projectId}`);
+        if (valEl) valEl.innerHTML = loc ? ModelRegistry.locationBadge(model, { compact: true }) : '--';
+        const body = document.getElementById(`review-where-body-${projectId}`);
+        if (!body) return;
+        if (!loc) {
+            body.innerHTML = '<p class="text-muted text-sm">Where this model runs is not known.</p>';
+            return;
+        }
+        const leaves = loc.data_leaves === true;
+        const stays = loc.data_leaves === false;
+        const isAdmin = Boolean(window.PHONOS_CONFIG?.isAdmin);
+        body.innerHTML = `
+            <div class="run-where">
+                ${ModelRegistry.locationBadge(model)}
+                <p class="run-where__detail">${escapeHtml(loc.detail || '')}</p>
+                <div class="run-where__privacy ${leaves ? 'is-leaves' : (stays ? 'is-stays' : '')}">
+                    ${leaves ? 'Your sequences and files for this job are sent outside this server.'
+                             : (stays ? 'Your sequences and files stay inside your lab.' : 'Data handling depends on the custom endpoint.')}
+                </div>
+                ${isAdmin ? '<a class="run-where__link" href="/admin/settings#endpoints">Change where models run &rarr;</a>' : ''}
+            </div>`;
     },
 
     // Handle simple mode category selection
@@ -35205,6 +35270,7 @@ const App = {
         if (reviewModelEl) {
             reviewModelEl.textContent = model.short_name || model.name || 'Not selected';
         }
+        this.renderRunLocationReview(projectId, model);
 
         // Build review summary based on model type
         let inputSummary = '';

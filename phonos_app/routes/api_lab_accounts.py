@@ -39,6 +39,7 @@ from ..helpers.persistent_auth import revoke_all_remember_tokens, revoke_all_tru
 from ..helpers.projects import PROJECT_ROLE_MANAGER
 from ..helpers.security import AccountLockout, csrf_protect, generate_csrf_token
 from ..helpers import updater
+from ..helpers.usage_limits import default_storage_quota, gb_to_bytes, get_usage_settings, save_usage_settings
 from ..version import APP_VERSION
 
 logger = logging.getLogger(__name__)
@@ -286,6 +287,8 @@ def _format_account_row(db, row: Any, default_team_id: int | None) -> Dict[str, 
         "is_admin": bool(d.get("is_admin")) or role == ROLE_ADMIN,
         "active": active,
         "credits": int(d.get("credits") or 0),
+        "storage_quota": int(d.get("storage_quota") or 0),
+        "storage_used": int(d.get("storage_used") or 0),
         "project_count": proj_cnt,
         "lab_team_role": lab_team_role,
         "locked": locked,
@@ -303,7 +306,7 @@ def api_accounts_summary():
     default_tid = get_default_lab_team_id(db)
     rows = db.execute(
         """
-        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits,
+        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
                u.created_at, u.last_login_at, uc.email
         FROM users u
         LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id
@@ -323,6 +326,7 @@ def api_accounts_summary():
         "instance_name": get_lab_setting(db, "instance_name", "Phonos Lab"),
         "default_team_id": default_tid,
         "allow_public_signup": bool(getattr(Config, "ALLOW_PUBLIC_SIGNUP", True)),
+        "usage": get_usage_settings(db),
     })
 
 
@@ -339,7 +343,7 @@ def api_accounts_collection():
         role_filter = (request.args.get("role") or "").strip().lower()
         rows = db.execute(
             """
-            SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits,
+            SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
                    u.created_at, u.last_login_at, uc.email
             FROM users u
             LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id
@@ -361,6 +365,11 @@ def api_accounts_collection():
         db.commit()
 
     try:
+        quota = (
+            gb_to_bytes(data["storage_quota_gb"])
+            if data.get("storage_quota_gb") not in (None, "")
+            else default_storage_quota(db)
+        )
         acct = create_local_account(
             db,
             username=data.get("username") or "",
@@ -372,9 +381,11 @@ def api_accounts_collection():
             lab_team_role=data.get("lab_team_role"),
             actor=actor,
         )
+        db.execute("UPDATE users SET storage_quota = %s WHERE id = %s", (quota, acct["id"]))
+        db.commit()
         row = db.execute(
             """
-            SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits,
+            SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
                    u.created_at, u.last_login_at, uc.email
             FROM users u LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE u.id = %s
             """,
@@ -400,7 +411,7 @@ def api_accounts_item(target_id: int):
 
     existing = db.execute(
         """
-        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits,
+        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
                u.created_at, u.last_login_at, uc.email
         FROM users u LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE u.id = %s
         """,
@@ -527,6 +538,17 @@ def api_accounts_item(target_id: int):
         except (TypeError, ValueError):
             return jsonify({"status": "error", "message": "Credits must be an integer."}), 400
 
+    if data.get("storage_quota_gb") not in (None, ""):
+        try:
+            new_quota = gb_to_bytes(data["storage_quota_gb"])
+        except ValueError as ve:
+            return jsonify({"status": "error", "message": str(ve)}), 400
+        old_row = db.execute("SELECT storage_quota FROM users WHERE id = %s", (target_id,)).fetchone()
+        old_quota = int(_rdict(old_row).get("storage_quota") or 0) if old_row else 0
+        if new_quota != old_quota:
+            db.execute("UPDATE users SET storage_quota = %s WHERE id = %s", (new_quota, target_id))
+            changed["storage_quota"] = [old_quota, new_quota]
+
     if "lab_team_role" in data:
         if default_tid is None:
             default_tid = ensure_default_lab_team(db, actor_id, get_lab_setting(db, "instance_name", "Phonos Lab"))
@@ -543,7 +565,7 @@ def api_accounts_item(target_id: int):
 
     refreshed = db.execute(
         """
-        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits,
+        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
                u.created_at, u.last_login_at, uc.email
         FROM users u LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE u.id = %s
         """,
@@ -662,6 +684,7 @@ def api_accounts_lab_settings():
     from ..helpers.runtime_settings import is_loopback, save_network_settings
     try:
         auto_update.save_settings(db, data)
+        save_usage_settings(db, data)
     except (TypeError, ValueError) as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
     if "expose_lan" in data and not data["expose_lan"]:
@@ -680,7 +703,7 @@ def api_accounts_lab_settings():
         detail={k: data[k] for k in data if k != "csrf_token"},
     )
     db.commit()
-    return jsonify({"status": "success", "network": effective})
+    return jsonify({"status": "success", "network": effective, "usage": get_usage_settings(db)})
 
 
 # ---------------------------------------------------------------------------

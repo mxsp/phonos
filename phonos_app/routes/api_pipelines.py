@@ -28,6 +28,7 @@ from ..helpers.analytics import track_event
 from ..helpers.models import get_supported_model_name
 from ..helpers.security import csrf_protect
 from ..helpers.worker_runtime import apply_runtime_status_to_models
+from ..helpers.usage_limits import charge_credits, has_enough_credits
 
 PROJECT_ROLE_MANAGER = Config.PROJECT_ROLE_MANAGER
 PROJECT_ROLE_CONTRIBUTOR = Config.PROJECT_ROLE_CONTRIBUTOR
@@ -234,7 +235,7 @@ def register_pipeline_routes(app):
             "SELECT credits FROM users WHERE id = %s", (billing_user_id,)
         ).fetchone()
         cost = Config.PIPELINE_FLAT_CREDITS
-        if not credits_row or (credits_row["credits"] or 0) < cost:
+        if not credits_row or not has_enough_credits(db, credits_row["credits"], cost):
             have = credits_row["credits"] if credits_row else 0
             return jsonify({
                 "status": "error",
@@ -260,8 +261,7 @@ def register_pipeline_routes(app):
                  json.dumps(definition), json.dumps(seed_input), cost,
                  billing_user_id, len(stages), Config.PIPELINE_MAX_TOTAL_JOBS),
             )
-            db.execute("UPDATE users SET credits = credits - %s WHERE id = %s",
-                       (cost, billing_user_id))
+            charge_credits(db, billing_user_id, cost)
             db.commit()
         except Exception:
             db.rollback()

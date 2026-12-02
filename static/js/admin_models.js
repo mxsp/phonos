@@ -68,6 +68,9 @@ window.HubModels = function (util) {
             const [cls, label] = FIT[(m.fit_local || {}).level] || FIT.no;
             const d = m.deployment;
             const buttons = [];
+            if (m.containers) {
+                buttons.push(`<button class="btn btn-primary btn-sm" data-m-containers="model-${esc(m.id)}">${esc(T('hub.models.setupContainers', 'Set up in Containers'))}</button>`);
+            }
             if (m.deployable && m.recipe_present) {
                 buttons.push(m.job_id
                     ? `<button class="btn btn-primary btn-sm" data-m-job="${esc(m.job_id)}">${esc(T('hub.models.progress', 'Show progress'))}</button>`
@@ -249,7 +252,8 @@ window.HubModels = function (util) {
             const t = e.target.closest('button');
             if (!t) return;
             const d = t.dataset;
-            if (d.mDeploy) openDeploy(d.mDeploy);
+            if (d.mContainers) window.Hub.openContainerCreate(d.mContainers);
+            else if (d.mDeploy) openDeploy(d.mDeploy);
             else if (d.mJob) watchJob(d.mJob);
             else if (d.mAction) containerAction(d.mId, d.mAction);
             else if (d.mCheck) checkTarget(d.mCheck);

@@ -101,6 +101,7 @@ from ..helpers import (
 # Import security decorators
 from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, sanitize_html, sanitize_input, validate_sql_identifier
 from ..helpers.file_scanner import scan_upload
+from ..helpers.usage_limits import charge_credits, credits_enabled, has_enough_credits
 
 IMAGE_ALLOWED_EXTENSIONS = Config.IMAGE_ALLOWED_EXTENSIONS
 PROJECT_ALLOWED_EXTENSIONS = Config.PROJECT_ALLOWED_EXTENSIONS
@@ -677,7 +678,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
         (billing_user_id,)
     ).fetchone()['credits']
 
-    if billing_user_credits < job_cost:
+    if not has_enough_credits(db, billing_user_credits, job_cost):
         return jsonify({
             'status': 'error',
             'message': f'Insufficient credits. This job requires {job_cost} credits, but you have {billing_user_credits}.'
@@ -685,7 +686,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
 
     ensure_monthly_credit_reset(db, user_id)
     user = db.execute('SELECT credits FROM users WHERE id = %s', (user_id,)).fetchone()
-    if user['credits'] <= 0:
+    if credits_enabled(db) and user['credits'] <= 0:
         return jsonify({'status': 'error', 'message': 'Insufficient credits to submit a job.'}), 402
 
     project = db.execute('SELECT team_id FROM projects WHERE id = %s', (project_id,)).fetchone()
@@ -1087,7 +1088,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
         )
         db.execute('INSERT INTO job_logs (job_id, status) VALUES (%s, %s)', (job_id, 'submitted'))
         # Deduct the calculated adaptive credit cost from the billing user
-        db.execute('UPDATE users SET credits = credits - %s WHERE id = %s', (job_cost, billing_user_id))
+        charge_credits(db, billing_user_id, job_cost)
         db.commit()
     except Exception:
         db.rollback()

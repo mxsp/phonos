@@ -15,6 +15,7 @@ from ..helpers.security import csrf_protect
 
 # AlphaFold2-RE API configuration (monomer)
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -428,7 +429,7 @@ def alphafold2_re_predict():
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if user['credits'] < ALPHAFOLD2_RE_CREDIT_COST:
+        if not has_enough_credits(db, user['credits'], ALPHAFOLD2_RE_CREDIT_COST):
             return jsonify({
                 'error': True,
                 'message': f'Insufficient credits. Need {ALPHAFOLD2_RE_CREDIT_COST}, have {user["credits"]}'
@@ -493,10 +494,7 @@ def alphafold2_re_predict():
                 }
 
             # Deduct credits on immediate success
-            db.execute(
-                'UPDATE users SET credits = credits - %s WHERE id = %s',
-                (ALPHAFOLD2_RE_CREDIT_COST, session['user_id'])
-            )
+            charge_credits(db, session['user_id'], ALPHAFOLD2_RE_CREDIT_COST)
             db.commit()
 
             logger.info(
@@ -600,10 +598,7 @@ def alphafold2_re_status(task_id):
 
             # Deduct credits
             db = get_db()
-            db.execute(
-                'UPDATE users SET credits = credits - %s WHERE id = %s',
-                (task_meta['credit_cost'], session['user_id'])
-            )
+            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis
@@ -714,7 +709,7 @@ def alphafold2_re_multimer_predict():
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if user['credits'] < ALPHAFOLD2_RE_CREDIT_COST:
+        if not has_enough_credits(db, user['credits'], ALPHAFOLD2_RE_CREDIT_COST):
             return jsonify({
                 'error': True,
                 'message': f'Insufficient credits. Need {ALPHAFOLD2_RE_CREDIT_COST}, have {user["credits"]}'
@@ -802,10 +797,7 @@ def alphafold2_re_multimer_predict():
                 }
 
             # Deduct credits
-            db.execute(
-                'UPDATE users SET credits = credits - %s WHERE id = %s',
-                (ALPHAFOLD2_RE_CREDIT_COST, session['user_id'])
-            )
+            charge_credits(db, session['user_id'], ALPHAFOLD2_RE_CREDIT_COST)
             db.commit()
 
             logger.info(
@@ -910,10 +902,7 @@ def alphafold2_re_multimer_status(task_id):
 
             # Deduct credits
             db = get_db()
-            db.execute(
-                'UPDATE users SET credits = credits - %s WHERE id = %s',
-                (task_meta['credit_cost'], session['user_id'])
-            )
+            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis

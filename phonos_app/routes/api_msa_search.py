@@ -14,6 +14,7 @@ from ..helpers.security import csrf_protect
 
 # MSA-Search API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -243,7 +244,7 @@ def msa_search_predict():
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if user['credits'] < MSA_SEARCH_CREDIT_COST:
+        if not has_enough_credits(db, user['credits'], MSA_SEARCH_CREDIT_COST):
             return jsonify({
                 'error': True,
                 'message': f'Insufficient credits. Need {MSA_SEARCH_CREDIT_COST}, have {user["credits"]}'
@@ -300,10 +301,7 @@ def msa_search_predict():
         result = response.json()
 
         # Deduct credits
-        db.execute(
-            'UPDATE users SET credits = credits - %s WHERE id = %s',
-            (MSA_SEARCH_CREDIT_COST, session['user_id'])
-        )
+        charge_credits(db, session['user_id'], MSA_SEARCH_CREDIT_COST)
         db.commit()
 
         logger.info(f"MSA-Search completed: user={session['user_id']}, seq_len={len(sequence)}")

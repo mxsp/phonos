@@ -1089,10 +1089,24 @@ def logout():
     clear_trust_cookie(resp)
     return resp
 
+def _password_reset_mail_ready() -> bool:
+    """True when this instance can send mail (otherwise only an admin can reset passwords)."""
+    return bool(app.config.get("MAIL_SERVER") and (app.config.get("MAIL_DEFAULT_SENDER") or app.config.get("MAIL_USERNAME")))
+
+
+def _forgot_password_page(**ctx):
+    return render_template('forgot_password.html', mail_ready=_password_reset_mail_ready(),
+                           admin_contact=(os.environ.get('PHONOS_ADMIN_CONTACT') or '').strip()[:200], **ctx)
+
+
 @app.route('/forgot_password', methods=['GET', 'POST'])
 def forgot_password():
     if request.method == 'POST':
         email = (request.form.get('email') or '').strip()
+        # Same answer whether or not the address has an account (no account enumeration).
+        sent_ctx = {'sent': True}
+        if not _password_reset_mail_ready():
+            return _forgot_password_page(**sent_ctx)
         db = get_db()
         user_credential = db.execute('SELECT * FROM user_credentials WHERE email = %s', (email,)).fetchone() if email else None
         if user_credential:
@@ -1106,7 +1120,7 @@ def forgot_password():
                 db.commit()
                 reset_url = url_for('reset_password', token=reset_token, _external=True)
                 send_email(email, 'Password Reset Request', f'Please click this link to reset your password: {reset_url}')
-                return render_template('message.html', message='If SMTP is configured, a password reset link has been sent. On local lab instances without SMTP, ask your Lab Administrator to reset your password via Account Manager.')
+                return _forgot_password_page(**sent_ctx)
             r = get_redis_connection()
             two_fa_code = secrets.token_hex(3).upper()
             temp_token = secrets.token_urlsafe(32)
@@ -1120,9 +1134,8 @@ def forgot_password():
 
             send_email(email, 'Password Reset Verification', f'Your verification code is: {two_fa_code}')
             return redirect(url_for('verify_password_reset_2fa', token=temp_token))
-        else:
-            return render_template('forgot_password.html', error='Email not found.')
-    return render_template('forgot_password.html')
+        return _forgot_password_page(**sent_ctx)
+    return _forgot_password_page()
 
 @app.route('/verify_password_reset_2fa/<token>', methods=['GET', 'POST'])
 @csrf_protect

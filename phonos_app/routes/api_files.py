@@ -1841,6 +1841,8 @@ def get_available_models():
 
         models = apply_runtime_status_to_models(models)
         models = [Config.public_model_view(model) for model in models]
+        from ..helpers.model_location import annotate_models
+        annotate_models(models)
 
         def _model_sort_key(model: dict) -> tuple[int, str]:
             node_id = model.get('node_id', '') or ''

@@ -9,6 +9,12 @@
 #   ./scripts/setup.sh
 #   ./scripts/setup.sh --mode production --admin-user admin --admin-password "MyStrongPassword"
 #   ./scripts/setup.sh --mode playground --non-interactive [--with-dev] [--skip-redis] [--skip-docker] [--check-update]
+#   ./scripts/setup.sh --all-extras --with-gpu   # + GeoIP/quantum Python extras, NVIDIA container toolkit
+#
+# Everything Phonos uses is co-installed: Python 3.11+ (+ venv), the system libraries RDKit
+# needs, Redis, Docker Engine (+ compose), the Python package with its Docker extra, and
+# (with --with-gpu) the NVIDIA container toolkit. At the end `phonos deps --ensure` starts
+# the Phonos-managed Redis if no usable one is running and prints what is still missing.
 #
 # Run as your normal user (not via sudo): the script calls sudo itself for Redis/Docker,
 # so .venv/.data/.env stay owned by you. Pass --allow-root to override.
@@ -27,6 +33,8 @@ CHECK_UPDATE=0
 SKIP_REDIS=0
 SKIP_DOCKER=0
 ALLOW_ROOT=0
+ALL_EXTRAS=0
+WITH_GPU=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -41,8 +49,10 @@ while [[ $# -gt 0 ]]; do
     --skip-docker) SKIP_DOCKER=1; shift ;;
     --check-update) CHECK_UPDATE=1; shift ;;
     --allow-root) ALLOW_ROOT=1; shift ;;
+    --all-extras) ALL_EXTRAS=1; shift ;;
+    --with-gpu) WITH_GPU=1; shift ;;
     -h|--help)
-      sed -n '2,14p' "$0"
+      sed -n '2,20p' "$0"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -237,6 +247,62 @@ install_docker() {
   fi
 }
 
+# Shared libraries the RDKit / Mol* rendering wheels load (present on desktops, missing on minimal installs).
+install_system_libs() {
+  [[ "$(uname -s)" == "Darwin" ]] && return 0
+  echo "[deps] Checking system libraries for RDKit..."
+  if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q libXrender.so.1 \
+      && ldconfig -p 2>/dev/null | grep -q libXext.so.6; then
+    echo "  Present."
+    return 0
+  fi
+  can_privilege || return 0
+  if command -v apt-get >/dev/null 2>&1; then
+    apt_install libxrender1 libxext6 libexpat1 ca-certificates curl || echo "  Warning: could not install X render libraries." >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    run_privileged dnf install -y libXrender libXext expat ca-certificates curl >/dev/null 2>&1 || true
+  elif command -v pacman >/dev/null 2>&1; then
+    run_privileged pacman -S --noconfirm --needed libxrender libxext expat >/dev/null 2>&1 || true
+  fi
+}
+
+# NVIDIA container toolkit so GPU model containers (AlphaFold 3, Boltz-2, Evo 2...) can start.
+install_gpu_runtime() {
+  echo "[deps] Checking NVIDIA container runtime..."
+  if ! command -v nvidia-smi >/dev/null 2>&1; then
+    echo "  No NVIDIA driver (nvidia-smi) found; skipping. Install the NVIDIA driver first."
+    return 0
+  fi
+  if ! nvidia-smi >/dev/null 2>&1; then
+    echo "  Warning: nvidia-smi fails (often a driver/library mismatch after a driver update: reboot)." >&2
+  fi
+  if command -v docker >/dev/null 2>&1 && docker info 2>/dev/null | grep -qi 'runtimes:.*nvidia'; then
+    echo "  Docker already has the NVIDIA runtime."
+    return 0
+  fi
+  can_privilege || return 0
+  if ! command -v nvidia-ctk >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+      apt_install nvidia-container-toolkit || {
+        echo "  Warning: nvidia-container-toolkit is not in your apt sources. Add NVIDIA's repository:" >&2
+        echo "           https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html" >&2
+        return 0
+      }
+    elif command -v dnf >/dev/null 2>&1; then
+      run_privileged dnf install -y nvidia-container-toolkit || {
+        echo "  Warning: add NVIDIA's repository first (see the container-toolkit install guide)." >&2
+        return 0
+      }
+    else
+      echo "  Warning: install nvidia-container-toolkit with your package manager (see NVIDIA's install guide)." >&2
+      return 0
+    fi
+  fi
+  run_privileged nvidia-ctk runtime configure --runtime=docker >/dev/null 2>&1 \
+    && { has_systemd && run_privileged systemctl restart docker >/dev/null 2>&1 || true; } \
+    && echo "  NVIDIA runtime configured for Docker."
+}
+
 python_ok() {
   command -v python3 >/dev/null 2>&1 || return 1
   python3 -c 'import sys, venv; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
@@ -253,11 +319,15 @@ fi
 
 python_ok || { echo "Error: python3 (3.11+) with venv is required." >&2; exit 1; }
 
+install_system_libs
 if [[ "$SKIP_REDIS" -eq 0 ]]; then
   install_redis
 fi
 if [[ "$SKIP_DOCKER" -eq 0 ]]; then
   install_docker
+fi
+if [[ "$WITH_GPU" -eq 1 && "$SKIP_DOCKER" -eq 0 ]]; then
+  install_gpu_runtime
 fi
 
 cd "$ROOT"
@@ -277,11 +347,11 @@ if [[ ! -d "$VENV_DIR" ]]; then
   python3 -m venv "$VENV_DIR"
 fi
 "$VENV_DIR/bin/pip" install --upgrade pip --quiet
-if [[ "$WITH_DEV" -eq 1 ]]; then
-  "$VENV_DIR/bin/pip" install -e ".[dev]" --quiet
-else
-  "$VENV_DIR/bin/pip" install -e . --quiet
-fi
+# Extras: Docker SDK always (notebook kernel containers); --all-extras adds GeoIP + quantum.
+EXTRAS="docker"
+[[ "$ALL_EXTRAS" -eq 1 ]] && EXTRAS="$EXTRAS,geoip,quantum"
+[[ "$WITH_DEV" -eq 1 ]] && EXTRAS="$EXTRAS,dev"
+"$VENV_DIR/bin/pip" install -e ".[$EXTRAS]" --quiet
 
 echo "[2/4] Initializing isolated Playground sandbox (:5040)..."
 "$VENV_DIR/bin/phonos" setup --mode playground
@@ -318,14 +388,6 @@ INSTALLED_VER="$("$VENV_DIR/bin/phonos" --version)"
 echo "  Verified: $INSTALLED_VER"
 if [[ "$SKIP_REDIS" -eq 1 ]]; then
   echo "  Redis:    skipped (--skip-redis)"
-elif redis_bin >/dev/null; then
-  if redis_up; then
-    echo "  Redis:    running (PONG)"
-  else
-    echo "  Redis:    installed, not responding (Phonos uses in-memory fallback until it is started)"
-  fi
-else
-  echo "  Redis:    not installed (using in-memory fallback)"
 fi
 if [[ "$SKIP_DOCKER" -eq 1 ]]; then
   echo "  Docker:   skipped (--skip-docker)"
@@ -340,6 +402,15 @@ elif command -v docker >/dev/null 2>&1; then
   fi
 else
   echo "  Docker:   not installed (notebooks use local Python kernel)"
+fi
+
+echo ""
+echo "[deps] What Phonos found on this machine:"
+if [[ "$SKIP_REDIS" -eq 1 ]]; then
+  "$VENV_DIR/bin/phonos" deps || true
+else
+  # Starts the Phonos-managed Redis (Docker container or local redis-server) if none answers.
+  "$VENV_DIR/bin/phonos" deps --ensure || true
 fi
 
 if [[ "$CHECK_UPDATE" -eq 1 ]]; then

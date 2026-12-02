@@ -379,6 +379,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
     up.add_argument("--allow-downgrade", action="store_true", help="Allow switching to an older tag (rollback)")
     up.add_argument("--json", dest="json_output", action="store_true", help="Output machine-readable JSON")
 
+    dp = sub.add_parser("deps", help="Check what Phonos needs here (Python, packages, Redis, Docker, GPU)")
+    dp.add_argument("--ensure", action="store_true", help="Also start the Phonos-managed Redis if none is running")
+    dp.add_argument("--json", dest="json_output", action="store_true", help="Output machine-readable JSON")
+    dp.add_argument("--data-dir", default="", help="Base data directory (default: the launcher's)")
+
     return p
 
 
@@ -481,6 +486,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "update":
         return _update_cmd(args)
+
+    if args.cmd == "deps":
+        from .helpers import dependencies
+
+        argv2 = (["--ensure"] if args.ensure else []) + (["--json"] if args.json_output else [])
+        if args.data_dir:
+            argv2 += ["--data-dir", args.data_dir]
+        return dependencies.main(argv2)
 
     parser.print_help()
     return 0

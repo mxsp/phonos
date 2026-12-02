@@ -82,7 +82,7 @@ if (-not (Test-Path ".venv")) {
     python -m venv .venv
 }
 & .\.venv\Scripts\python.exe -m pip install --upgrade pip --quiet
-& .\.venv\Scripts\python.exe -m pip install -e . --quiet
+& .\.venv\Scripts\python.exe -m pip install -e ".[docker]" --quiet
 
 Write-Host "[2/3] Initializing isolated Playground sandbox (:5040)..."
 & .\.venv\Scripts\phonos.exe setup --mode playground
@@ -126,6 +126,10 @@ Write-Host "Dependency status:"
         Write-Host "  Docker:  not installed (notebooks use the local Python kernel)"
     }
 }
+
+Write-Host ""
+Write-Host "[deps] What Phonos found on this machine:"
+& { $ErrorActionPreference = "Continue"; & .\.venv\Scripts\phonos.exe deps --ensure }
 
 Write-Host ""
 Write-Host "Setup complete! Start Phonos on Windows with:"

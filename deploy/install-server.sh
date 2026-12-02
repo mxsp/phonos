@@ -155,7 +155,7 @@ chown -R "$SERVICE_USER" "$DIR/.data" "$DIR/logs" "$DIR/job_outputs"
 
 [[ -x "$DIR/.venv/bin/python" ]] || as_user python3 -m venv "$DIR/.venv"
 as_user "$DIR/.venv/bin/pip" install --quiet --disable-pip-version-check --upgrade pip
-as_user "$DIR/.venv/bin/pip" install --quiet --disable-pip-version-check -e "$DIR"
+as_user "$DIR/.venv/bin/pip" install --quiet --disable-pip-version-check -e "$DIR[docker]"
 as_user "$DIR/.venv/bin/phonos" --version
 
 UNIT=/etc/systemd/system/phonos.service

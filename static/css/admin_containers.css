@@ -1,0 +1,33 @@
+/* Server Settings → Containers (static/js/admin_containers.js). Builds on admin_hub.css. */
+.ct-unavailable { line-height: 1.5; }
+.ct-unavailable small { color: var(--text-secondary); }
+#ct-sections { display: grid; gap: 18px; }
+.ct-section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.ct-section-head .card-title { display: flex; align-items: center; gap: 8px; }
+.ct-section-head .hub-muted { margin: 4px 0 0; }
+.ct-table th { font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
+.ct-table td { font-size: 13px; }
+.ct-table td small { font-size: 11px; }
+.ct-table td.hub-mono { white-space: nowrap; }
+.ct-mem { min-width: 120px; }
+.ct-bar { margin-top: 4px; }
+.ct-port { font-size: 12px; padding: 1px 6px; border: 1px solid var(--bz-line-strong); background: var(--bz-field); }
+.ct-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.ct-templates { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 16px 14px; border-top: 1px solid var(--bz-line); }
+.ct-tpl { font-size: 12px; color: var(--text-secondary); padding: 4px 8px; border: 1px dashed var(--bz-line-strong); }
+.ct-tpl code { font-size: 11px; color: var(--text-muted); }
+.ct-tail { width: auto; padding: 4px 8px; font-size: 12px; }
+.ct-health { margin-bottom: 10px; }
+.ct-secret-k { font-family: var(--font-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--text-muted); }
+.ct-settings:empty { display: none; }
+.ct-settings { border-top: 1px solid var(--bz-line); padding-top: 12px; margin-bottom: 4px; }
+.ct-multi { border: 0; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
+.ct-multi legend { margin-bottom: 4px; }
+.ct-help { display: block; margin: 4px 0 0; font-size: 12px; }
+.ct-settings-box { max-height: calc(100vh - 40px); overflow-y: auto; max-width: 600px; }
+.ct-data { border: 1px solid var(--bz-line); background: var(--bz-field); padding: 10px 12px; margin-bottom: 14px; }
+.ct-data-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
+.ct-data .ct-table td { padding: 6px 8px; }
+.ct-data .hub-actions { align-items: center; }
+.ct-multi .aa-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-primary); cursor: pointer; }
+.ct-multi .aa-check input, .hub-field .ct-multi input[type="checkbox"] { width: 16px; height: 16px; flex: none; accent-color: var(--accent-primary); }

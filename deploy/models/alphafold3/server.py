@@ -1,0 +1,160 @@
+"""AlphaFold 3 (google-deepmind/alphafold3) behind a small Phonos JSON API.
+
+The weights are never downloaded here. They are requested from Google DeepMind under
+their terms of use and mounted read-only at ``PHONOS_AF3_MODELS`` (default /root/models).
+Until a weights file is present, ``/v1/health/ready`` answers 503 with instructions.
+
+Request (``POST /biology/deepmind/alphafold3/predict``)::
+
+    {"name": "job", "sequences": [{"protein": {"id": "A", "sequence": "MKT..."}},
+                                  {"ligand": {"id": "B", "smiles": "CCO"}}],
+     "model_seeds": [1], "run_data_pipeline": true}
+
+or, for convenience, ``{"sequence": "MKT...", "ligand_smiles": "CCO"}``.
+Response: ``{"structures": [{"format": "mmcif", "structure": "..."}], "confidences": {...}}``.
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+from phonos_server import create_app
+
+AF3_DIR = os.environ.get("PHONOS_AF3_DIR", "/app/alphafold")
+MODELS = os.environ.get("PHONOS_AF3_MODELS", "/root/models")
+DB_DIR = os.environ.get("PHONOS_AF3_DB", "/root/public_databases")
+TIMEOUT_S = int(os.environ.get("PHONOS_AF3_TIMEOUT", "14400"))
+API_PATH = "/biology/deepmind/alphafold3/predict"
+
+_AA = re.compile(r"^[ACDEFGHIKLMNPQRSTVWYXBZUO]+$")
+_NA = re.compile(r"^[ACGTUN]+$")
+_ID = re.compile(r"^[A-Z]{1,4}$")
+_SMILES = re.compile(r"^[A-Za-z0-9@+\-\[\]\(\)=#$%/\\.:*]{1,500}$")
+
+
+def weights_present():
+    return any(os.path.isfile(os.path.join(MODELS, f)) for f in ("af3.bin", "af3.bin.zst"))
+
+
+def databases_present():
+    return os.path.isdir(DB_DIR) and any(os.scandir(DB_DIR))
+
+
+def load():
+    if not weights_present():
+        raise RuntimeError(
+            f"AlphaFold 3 weights not found in {MODELS}. Request them from Google DeepMind (see "
+            "'Obtaining Model Parameters' in github.com/google-deepmind/alphafold3), then mount the folder "
+            "with af3.bin.zst at /root/models "
+            "and restart the container. Phonos never downloads them.")
+
+
+def _chain(entry, index):
+    if not isinstance(entry, dict) or len(entry) != 1:
+        raise ValueError(f"sequences[{index}] must have exactly one of protein, rna, dna, ligand.")
+    kind, body = next(iter(entry.items()))
+    if kind not in ("protein", "rna", "dna", "ligand") or not isinstance(body, dict):
+        raise ValueError(f"sequences[{index}]: unknown entity type {kind!r}.")
+    cid = str(body.get("id") or "").upper()
+    if not _ID.match(cid):
+        raise ValueError(f"sequences[{index}]: chain id must be 1-4 capital letters.")
+    if kind == "ligand":
+        smiles, ccd = body.get("smiles"), body.get("ccdCodes")
+        if smiles and _SMILES.match(str(smiles)):
+            return {"ligand": {"id": cid, "smiles": str(smiles)}}
+        if isinstance(ccd, list) and ccd and all(isinstance(c, str) and c.isalnum() and len(c) <= 5 for c in ccd):
+            return {"ligand": {"id": cid, "ccdCodes": [c.upper() for c in ccd]}}
+        raise ValueError(f"sequences[{index}]: ligand needs a valid 'smiles' or 'ccdCodes'.")
+    seq = "".join(str(body.get("sequence") or "").split()).upper()
+    if not seq or not (_AA if kind == "protein" else _NA).match(seq):
+        raise ValueError(f"sequences[{index}]: invalid {kind} sequence.")
+    out = {"id": cid, "sequence": seq}
+    # Pre-computed MSAs / templates may be passed through when the data pipeline is off.
+    for key in ("unpairedMsa", "pairedMsa", "templates"):
+        if key in body:
+            out[key] = body[key]
+    return {kind: out}
+
+
+def build_input(body):
+    """Validate the request and return (fold_input dict, run_data_pipeline bool)."""
+    if not isinstance(body, dict):
+        raise ValueError("Request body must be a JSON object.")
+    seqs = body.get("sequences")
+    if not seqs and body.get("sequence"):
+        seqs = [{"protein": {"id": "A", "sequence": body["sequence"]}}]
+        if body.get("ligand_smiles"):
+            seqs.append({"ligand": {"id": "B", "smiles": body["ligand_smiles"]}})
+    if not isinstance(seqs, list) or not seqs:
+        raise ValueError("Provide 'sequences' (AlphaFold 3 input) or 'sequence'.")
+    if len(seqs) > 20:
+        raise ValueError("At most 20 entities per request.")
+    chains = [_chain(e, i) for i, e in enumerate(seqs)]
+    ids = [next(iter(c.values()))["id"] for c in chains]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Chain ids must be unique.")
+    seeds = body.get("model_seeds") or [1]
+    if not (isinstance(seeds, list) and 1 <= len(seeds) <= 10 and all(isinstance(s, int) and 0 <= s < 2**31 for s in seeds)):
+        raise ValueError("'model_seeds' must be a list of 1-10 non-negative integers.")
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", str(body.get("name") or "phonos_job"))[:60] or "phonos_job"
+    pipeline = body.get("run_data_pipeline")
+    pipeline = databases_present() if pipeline is None else bool(pipeline)
+    if pipeline and not databases_present():
+        raise ValueError(f"run_data_pipeline needs the genetic databases mounted at {DB_DIR}.")
+    if not pipeline:
+        # MSA-free unless the caller supplied MSAs: AlphaFold 3 needs the fields to be present.
+        for c in chains:
+            kind, ent = next(iter(c.items()))
+            if kind == "protein":
+                ent.setdefault("unpairedMsa", "")
+                ent.setdefault("pairedMsa", "")
+                ent.setdefault("templates", [])
+            elif kind == "rna":
+                ent.setdefault("unpairedMsa", "")
+    return {"name": name, "modelSeeds": seeds, "sequences": chains, "dialect": "alphafold3", "version": 2}, pipeline
+
+
+def command(json_path, out_dir, pipeline):
+    cmd = ["python", os.path.join(AF3_DIR, "run_alphafold.py"), f"--json_path={json_path}",
+           f"--model_dir={MODELS}", f"--output_dir={out_dir}"]
+    if pipeline:
+        cmd.append(f"--db_dir={DB_DIR}")
+    else:
+        cmd.append("--norun_data_pipeline")
+    return cmd
+
+
+def infer(body):
+    fold_input, pipeline = build_input(body)
+    work = tempfile.mkdtemp(prefix="af3-")
+    try:
+        json_path = os.path.join(work, "input.json")
+        with open(json_path, "w", encoding="utf-8") as fh:
+            json.dump(fold_input, fh)
+        out_dir = os.path.join(work, "out")
+        proc = subprocess.run(command(json_path, out_dir, pipeline), cwd=AF3_DIR, capture_output=True,
+                              text=True, timeout=TIMEOUT_S, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"run_alphafold.py failed (exit {proc.returncode}): {(proc.stderr or proc.stdout)[-1500:]}")
+        name = fold_input["name"].lower()
+        cifs = sorted(glob.glob(os.path.join(out_dir, "**", f"{name}_model.cif"), recursive=True)) or \
+            sorted(glob.glob(os.path.join(out_dir, "**", "*_model.cif"), recursive=True))
+        if not cifs:
+            raise RuntimeError("AlphaFold 3 finished but wrote no model.cif.")
+        with open(cifs[0], encoding="utf-8") as fh:
+            structure = fh.read()
+        confidences = {}
+        summary = glob.glob(os.path.join(os.path.dirname(cifs[0]), "*summary_confidences.json"))
+        if summary:
+            with open(summary[0], encoding="utf-8") as fh:
+                confidences = json.load(fh)
+        return {"structures": [{"format": "mmcif", "structure": structure}], "confidences": confidences,
+                "data_pipeline": pipeline}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+app = create_app("AlphaFold 3", API_PATH, load, infer)

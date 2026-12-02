@@ -1,5 +1,24 @@
 {# Self-contained legal footer for open-source / self-hosted Phonos deployments. #}
 {% set _de = (legal_lang|default('')) == 'de' %}
+{% if 'legal-footer--sidebar' in (legal_footer_class|default('')) %}
+{# Compact variant for the app sidebar: brand + version on one line, short links below. #}
+<footer class="legal-footer legal-footer--sidebar sidebar-legal">
+    <div class="sidebar-legal__brand">
+        <span class="sidebar-legal__name">Phonos</span>
+        <span class="sidebar-legal__ver" id="sidebar-version"></span>
+        <span class="sidebar-legal__badge" title="{{ 'Nur für Forschungszwecke · Nicht-kommerzielle Quelllizenz · Keine Telemetrie' if _de else 'Research Use Only · Non-Commercial Source License · Zero Telemetry' }}">RUO</span>
+    </div>
+    <nav class="sidebar-legal__links" aria-label="{{ 'Rechtliches' if _de else 'Legal' }}">
+        <a href="{{ url_for('terms_of_service') }}" title="{{ 'Nutzungsbedingungen & RUO-Hinweis' if _de else 'Terms & Research-Only Notice' }}">{{ 'AGB' if _de else 'Terms' }}</a>
+        <a href="{{ url_for('datenschutz') }}" title="{{ 'Datenschutz' if _de else 'Privacy & Data Governance' }}">{{ 'Datenschutz' if _de else 'Privacy' }}</a>
+        <a href="{{ url_for('impressum') }}" title="{{ 'Betreiberhinweis' if _de else 'Instance Notice' }}">{{ 'Betreiber' if _de else 'Notice' }}</a>
+        <a href="{{ url_for('licenses') }}" title="{{ 'Lizenzen & Modelle' if _de else 'Licenses & Models' }}">{{ 'Lizenzen' if _de else 'Licenses' }}</a>
+        <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener noreferrer" class="sidebar-legal__gh" aria-label="Phonos on GitHub" title="GitHub">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+        </a>
+    </nav>
+</footer>
+{% else %}
 <footer class="legal-footer {{ legal_footer_class|default('') }}">
     <nav class="legal-footer__nav" aria-label="{{ 'Rechtliches' if _de else 'Legal' }}">
         <a href="{{ url_for('terms_of_service') }}">{{ 'Nutzungsbedingungen & RUO-Hinweis' if _de else 'Terms & Research-Only Notice' }}</a>
@@ -10,3 +29,4 @@
     </nav>
     <p class="legal-footer__line">Phonos · Research Use Only (RUO) · Non-Commercial Source License · Zero Telemetry</p>
 </footer>
+{% endif %}

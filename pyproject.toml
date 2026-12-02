@@ -54,6 +54,11 @@ quantum = [
 docker = [
   "docker>=7.0",
 ]
+models = [
+  # Local model tooling (container servers, tests of their input handling). The CPU wheel is installed by
+  # deploy/install-server.sh and requirements-dev.txt; the model containers bring their own GPU builds.
+  "torch>=2.2",
+]
 geoip = [
   "geoip2>=4.8",
 ]

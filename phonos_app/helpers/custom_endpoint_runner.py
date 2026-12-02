@@ -107,6 +107,64 @@ def sanitize_custom_headers(raw_headers: Any) -> Dict[str, str]:
     return cleaned
 
 
+MAX_FILE_INPUT_BYTES = 5 * 1024 * 1024
+
+
+def plain_sequence(text: str) -> str:
+    """Residues of the first record of a pasted sequence (FASTA header lines and whitespace removed)."""
+    lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
+    seq = []
+    for i, ln in enumerate(lines):
+        if ln.startswith(">"):
+            if seq:
+                break  # a second record: the form field takes one chain
+            continue
+        seq.append(ln)
+    return "".join(seq)
+
+
+def resolve_file_inputs(db, model_row: Dict[str, Any], input_data: Dict[str, Any], project_id: Any) -> Dict[str, Any]:
+    """Replace ``file`` fields (a project file id from the form) with that file's text.
+
+    Only files of the job's own project can be read: an id from another project is refused, so a custom
+    model can never be used to read someone else's data.
+    """
+    schema = model_row.get("input_schema") or []
+    if isinstance(schema, str):
+        try:
+            schema = json.loads(schema)
+        except ValueError:
+            schema = []
+    out = dict(input_data or {})
+    for field in schema:
+        if isinstance(field, dict) and field.get("type") == "sequence" and isinstance(out.get(field.get("name")), str):
+            out[field["name"]] = plain_sequence(out[field["name"]])
+        if not isinstance(field, dict) or field.get("type") != "file":
+            continue
+        name = field.get("name")
+        value = out.get(name)
+        if value in (None, ""):
+            continue
+        label = field.get("label") or name
+        try:
+            file_id = int(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{label}: choose a file from the project.") from None
+        row = db.execute("SELECT name, path, size FROM files WHERE id = %s AND project_id = %s",
+                         (file_id, project_id)).fetchone()
+        if not row:
+            raise ValueError(f"{label}: that file is not part of this project.")
+        path = row["path"] if not isinstance(row, (tuple, list)) else row[1]
+        fname = row["name"] if not isinstance(row, (tuple, list)) else row[0]
+        if not path or not os.path.isfile(path):
+            raise ValueError(f"{label}: {fname} is missing on the server.")
+        if os.path.getsize(path) > MAX_FILE_INPUT_BYTES:
+            raise ValueError(f"{label}: {fname} is larger than {MAX_FILE_INPUT_BYTES // (1024 * 1024)} MB.")
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            out[name] = fh.read()
+    return out
+
+
 def _extract_dot_path(data: Any, path_expr: str) -> Any:
     if not path_expr or data is None:
         return data
@@ -122,6 +180,12 @@ def _extract_dot_path(data: Any, path_expr: str) -> Any:
         else:
             return None
     return cur
+
+
+def _fasta_text(seq: str, name: str = "sequence") -> str:
+    """A bare sequence is not a FASTA file: add the header line."""
+    seq = seq.strip()
+    return seq if seq.startswith(">") else f">{name}\n{seq}\n"
 
 
 def _detect_bio_payload(raw_value: Any, preferred_ext: str = "json") -> Tuple[str, str]:
@@ -145,7 +209,7 @@ def _detect_bio_payload(raw_value: Any, preferred_ext: str = "json") -> Tuple[st
         ):
             val = raw_value.get(candidate_key)
             if isinstance(val, str) and len(val.strip()) > 10:
-                return val, ext
+                return (_fasta_text(val, candidate_key) if ext == "fasta" else val), ext
         # Boltz-2 / OpenFold style structures array
         structures = raw_value.get("structures")
         if isinstance(structures, list) and structures and isinstance(structures[0], dict):
@@ -165,6 +229,8 @@ def _detect_bio_payload(raw_value: Any, preferred_ext: str = "json") -> Tuple[st
             return raw_value, "sdf"
         if stripped.startswith(">"):
             return raw_value, "fasta"
+        if pref in ("fasta", "fa"):
+            return _fasta_text(raw_value), "fasta"
         if pref in ("pdb", "cif", "mmcif", "sdf", "mol2", "fasta", "txt", "csv"):
             return raw_value, ("cif" if pref == "mmcif" else pref)
         try:
@@ -406,9 +472,11 @@ def execute_custom_model_job_async(
 
         timeout_s = max(30, min(1800, int(model_row.get("estimated_runtime_seconds") or 180) * 3))
         try:
+            with app.app_context():
+                call_input = resolve_file_inputs(get_db(), model_row, input_data, project_id)
             res = invoke_upstream_sync(
                 model_row,
-                input_data,
+                call_input,
                 job_id=job_id,
                 user_id=user_id,
                 timeout_s=timeout_s,

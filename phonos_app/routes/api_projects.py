@@ -515,52 +515,108 @@ _INVITE_STATUS_CODES = {
 }
 
 
+def _is_synthetic_local_email(address: str) -> bool:
+    addr = (address or '').strip().lower()
+    return ('@' not in addr) or addr.endswith(('@local.phonos', '@phonos.local'))
+
+
+def _mail_configured() -> bool:
+    return bool(app.config.get('MAIL_DEFAULT_SENDER') or app.config.get('MAIL_USERNAME'))
+
+
+def _find_invitee_by_identifier(db, identifier: str):
+    """Look up a registered user by username or email."""
+    clean = (identifier or '').strip()
+    if not clean:
+        return None
+    if '@' in clean:
+        return db.execute(
+            'SELECT u.id as user_id, u.username, u.legal_name, uc.email '
+            'FROM users u LEFT JOIN user_credentials uc ON (uc.id = u.user_credential_id OR uc.user_id = u.id) '
+            'WHERE lower(uc.email) = lower(%s) OR lower(u.username) = lower(%s) LIMIT 1',
+            (clean, clean),
+        ).fetchone()
+    return db.execute(
+        'SELECT u.id as user_id, u.username, u.legal_name, uc.email '
+        'FROM users u LEFT JOIN user_credentials uc ON (uc.id = u.user_credential_id OR uc.user_id = u.id) '
+        'WHERE lower(u.username) = lower(%s) LIMIT 1',
+        (clean,),
+    ).fetchone()
+
+
+def _user_invitation_identifiers(db, user_id: int) -> set[str]:
+    row = db.execute(
+        'SELECT u.username, uc.email '
+        'FROM users u LEFT JOIN user_credentials uc ON (uc.id = u.user_credential_id OR uc.user_id = u.id) '
+        'WHERE u.id = %s LIMIT 1',
+        (user_id,),
+    ).fetchone()
+    if not row:
+        return set()
+    return {v.strip().lower() for v in (row['email'], row['username']) if v and v.strip()}
+
+
 def _create_single_invitation(db, project_id, project_name, inviter_id, inviter_name,
                               invitee_email, normalized_role, allow_unregistered=False):
-    """Create one pending project invitation and email the invitee.
+    """Create one pending project invitation (by local username or email).
 
     Returns a ``(status, message)`` tuple where ``status`` is one of the keys in
     ``_INVITE_STATUS_CODES``. The invitation row is written into the current
     transaction but NOT committed here — the caller commits once (single invite)
-    or after processing a whole batch (bulk invite). On a recoverable failure
-    (bad email, delivery failure) the just-inserted row is deleted so a later
-    commit leaves no orphan.
+    or after processing a whole batch (bulk invite).
 
     When ``allow_unregistered`` is True, an email that has no Phonos account
-    yet still gets an invitation + a sign-up email. The dashboard's
-    pending-invitations panel matches by email, so the invite is waiting for
-    the invitee the moment they register with that address.
+    yet still gets an invitation + a sign-up email. For registered local users
+    without SMTP (or with ``@local.phonos`` synthetic addresses), the in-app
+    notification and dashboard pending-invitations panel deliver the invite
+    without requiring an external mail server.
     """
-    invitee_email = (invitee_email or '').strip()
-    if not invitee_email or '@' not in invitee_email:
-        return 'invalid', f'"{invitee_email}" is not a valid email address.'
+    raw_target = (invitee_email or '').strip()
+    if not raw_target:
+        return 'invalid', 'Username or email address is required.'
 
-    invitee = db.execute(
-        'SELECT u.id as user_id FROM users u JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE lower(uc.email) = lower(%s)',
-        (invitee_email,),
-    ).fetchone()
-    if not invitee and not allow_unregistered:
-        return 'no_account', f'No Phonos account exists for {invitee_email}.'
+    invitee = _find_invitee_by_identifier(db, raw_target)
+    if not invitee:
+        if '@' not in raw_target:
+            return 'no_account', f'No Phonos account exists for username "{raw_target}".'
+        if not allow_unregistered:
+            return 'no_account', f'No Phonos account exists for {raw_target}.'
 
     if invitee:
+        invitee_username = (invitee['username'] or '').strip()
+        invitee_cred_email = (invitee['email'] or '').strip()
+        stored_target = invitee_cred_email or invitee_username
+        display_target = (
+            raw_target if ('@' in raw_target and not _is_synthetic_local_email(raw_target))
+            else (invitee_username or stored_target)
+        )
+        candidate_targets = sorted({
+            t.lower() for t in (raw_target, stored_target, invitee_username, invitee_cred_email) if t
+        })
+
         already_assigned = db.execute(
             'SELECT 1 FROM project_assignments WHERE project_id = %s AND user_id = %s',
             (project_id, invitee['user_id']),
         ).fetchone()
         if already_assigned:
-            return 'already_member', f'{invitee_email} is already a member of this project.'
+            return 'already_member', f'{display_target} is already a member of this project.'
+    else:
+        stored_target = raw_target
+        display_target = raw_target
+        candidate_targets = [raw_target.lower()]
 
+    placeholders = ', '.join(['%s'] * len(candidate_targets))
     pending_invitation = db.execute(
-        "SELECT 1 FROM invitations WHERE project_id = %s AND lower(invitee_email) = lower(%s) AND status = 'pending'",
-        (project_id, invitee_email),
+        f"SELECT 1 FROM invitations WHERE project_id = %s AND lower(invitee_email) IN ({placeholders}) AND status = 'pending'",
+        (project_id, *candidate_targets),
     ).fetchone()
     if pending_invitation:
-        return 'already_invited', f'{invitee_email} already has a pending invitation.'
+        return 'already_invited', f'{display_target} already has a pending invitation.'
 
     token = secrets.token_urlsafe(32)
     result = db.execute(
         'INSERT INTO invitations (project_id, inviter_id, token, role, invitee_email) VALUES (%s, %s, %s, %s, %s)',
-        (project_id, inviter_id, token, normalized_role, invitee_email),
+        (project_id, inviter_id, token, normalized_role, stored_target),
     )
     invitation_id = result.lastrowid
     role_display = externalize_project_role(normalized_role) or normalized_role
@@ -576,38 +632,43 @@ def _create_single_invitation(db, project_id, project_name, inviter_id, inviter_
             metadata={'invitation_id': invitation_id, 'invitation_token': token, 'project_id': project_id},
         )
 
-    invitation_link = url_for('accept_invitation', token=token, _external=True)
-    email_subject = f"You're invited to collaborate on '{project_name}'"
-    if invitee:
-        email_body = (
-            f"<p>You have been invited by {inviter_name} to join the project '{project_name}' as a {role_display}.</p>"
-            f"<p>Click the link below to accept the invitation:</p>"
-            f"<a href='{invitation_link}'>Accept Invitation</a>"
-        )
-    else:
-        # Invitee without an account yet: point them at sign-up first. Once
-        # they register with this address, get_pending_invitations() surfaces
-        # the invite on their dashboard automatically (it matches by email).
-        signup_link = url_for('register', _external=True)
-        email_body = (
-            f"<p>{inviter_name} invited you to join '{project_name}' as a {role_display} on Phonos.</p>"
-            f"<p>Create your account using this email address (<strong>{invitee_email}</strong>) to get started:</p>"
-            f"<p><a href='{signup_link}'>Create your Phonos account</a></p>"
-            f"<p>After you sign in, the invitation will be waiting on your dashboard. You can also open it "
-            f"directly once signed in:</p>"
-            f"<a href='{invitation_link}'>Accept Invitation</a>"
-        )
+    should_email = (not invitee) or (
+        not _is_synthetic_local_email(stored_target)
+        and (_mail_configured() or bool(app.config.get('TESTING')))
+    )
+    if should_email:
+        invitation_link = url_for('accept_invitation', token=token, _external=True)
+        email_subject = f"You're invited to collaborate on '{project_name}'"
+        if invitee:
+            email_body = (
+                f"<p>You have been invited by {inviter_name} to join the project '{project_name}' as a {role_display}.</p>"
+                f"<p>Click the link below to accept the invitation:</p>"
+                f"<a href='{invitation_link}'>Accept Invitation</a>"
+            )
+        else:
+            # Invitee without an account yet: point them at sign-up first. Once
+            # they register with this address, get_pending_invitations() surfaces
+            # the invite on their dashboard automatically (it matches by email).
+            signup_link = url_for('register', _external=True)
+            email_body = (
+                f"<p>{inviter_name} invited you to join '{project_name}' as a {role_display} on Phonos.</p>"
+                f"<p>Create your account using this email address (<strong>{stored_target}</strong>) to get started:</p>"
+                f"<p><a href='{signup_link}'>Create your Phonos account</a></p>"
+                f"<p>After you sign in, the invitation will be waiting on your dashboard. You can also open it "
+                f"directly once signed in:</p>"
+                f"<a href='{invitation_link}'>Accept Invitation</a>"
+            )
 
-    if not _send_project_email(invitee_email, email_subject, email_body):
-        # Undo the row we just inserted so a batch commit doesn't persist a
-        # pending invite the student will never receive an email for.
-        db.execute('DELETE FROM invitations WHERE id = %s', (invitation_id,))
-        logger.error('Failed to send project invitation email to %s', invitee_email)
-        return 'email_failed', f'Could not send the invitation email to {invitee_email}.'
+        if not _send_project_email(stored_target, email_subject, email_body):
+            # Undo the row we just inserted so a batch commit doesn't persist a
+            # pending invite that cannot be delivered.
+            db.execute('DELETE FROM invitations WHERE id = %s', (invitation_id,))
+            logger.error('Failed to send project invitation email to %s', stored_target)
+            return 'email_failed', f'Could not send the invitation email to {display_target}.'
 
     if invitee:
-        return 'invited', f'Invitation sent to {invitee_email}.'
-    return 'invited', f'Invitation emailed to {invitee_email}. They will need to create an account with that address.'
+        return 'invited', f'Invitation sent to {display_target}.'
+    return 'invited', f'Invitation emailed to {display_target}. They will need to create an account with that address.'
 
 
 @app.route('/api/projects/<int:project_id>/invitations', methods=['POST'])
@@ -622,9 +683,9 @@ def invite_to_project(project_id):
 
     user_id = session['user_id']
     data = request.json or {}
-    invitee_email = (data.get('email') or '').strip()
-    if not invitee_email:
-        return jsonify({'status': 'error', 'message': 'Email address is required'}), 400
+    invitee_identifier = (data.get('username') or data.get('identifier') or data.get('email') or '').strip()
+    if not invitee_identifier:
+        return jsonify({'status': 'error', 'message': 'Username or email address is required'}), 400
 
     normalized_role = normalize_project_role(data.get('role', PROJECT_ROLE_CONTRIBUTOR))
     if not normalized_role or normalized_role not in PROJECT_MUTABLE_ROLES:
@@ -639,7 +700,7 @@ def invite_to_project(project_id):
 
     status, message = _create_single_invitation(
         db, project_id, project_name, user_id, inviter_name,
-        invitee_email, normalized_role, allow_unregistered=project['project_type'] == 'education',
+        invitee_identifier, normalized_role, allow_unregistered=project['project_type'] == 'education',
     )
     if status != 'invited':
         db.rollback()
@@ -670,6 +731,10 @@ def bulk_invite_to_project(project_id):
     data = request.json or {}
 
     raw = data.get('emails')
+    if raw is None:
+        raw = data.get('usernames')
+    if raw is None:
+        raw = data.get('identifiers')
     if isinstance(raw, list):
         candidates = [str(e) for e in raw]
     elif isinstance(raw, str):
@@ -688,7 +753,7 @@ def bulk_invite_to_project(project_id):
             emails.append(entry)
 
     if not emails:
-        return jsonify({'status': 'error', 'message': 'Provide at least one email address.'}), 400
+        return jsonify({'status': 'error', 'message': 'Provide at least one username or email address.'}), 400
     if len(emails) > 200:
         return jsonify({'status': 'error', 'message': 'You can invite at most 200 people at a time.'}), 400
 
@@ -2118,10 +2183,19 @@ def get_project_assignments(project_id):
     pending_invitations = []
     for invitation in invitations_q:
         inviter_name = invitation['inviter_legal_name'] or invitation['inviter_username']
+        matched_user = _find_invitee_by_identifier(db, invitation['invitee_email'])
+        invitee_username = matched_user['username'] if matched_user else None
+        invitee_display = (
+            (matched_user['legal_name'] or matched_user['username'])
+            if matched_user
+            else invitation['invitee_email']
+        )
         pending_invitations.append({
             'id': invitation['id'],
             'invitation_id': invitation['id'],
             'email': invitation['invitee_email'],
+            'username': invitee_username,
+            'display_name': invitee_display,
             'role': externalize_project_role(invitation['role']),
             'status': 'pending',
             'created_at': invitation['created_at'],
@@ -2358,10 +2432,7 @@ def resend_project_invitation(project_id, invitation_id):
         (new_token, invitation_id),
     )
 
-    invitee = db.execute(
-        'SELECT u.id as user_id FROM users u JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE lower(uc.email) = lower(%s)',
-        (invitation['invitee_email'],),
-    ).fetchone()
+    invitee = _find_invitee_by_identifier(db, invitation['invitee_email'])
 
     project_row = db.execute('SELECT name FROM projects WHERE id = %s', (project_id,)).fetchone()
     inviter_row = db.execute('SELECT username FROM users WHERE id = %s', (invitation['inviter_id'],)).fetchone()
@@ -2380,30 +2451,35 @@ def resend_project_invitation(project_id, invitation_id):
 
     db.commit()
 
-    invitation_link = url_for('accept_invitation', token=new_token, _external=True)
-    role_display = externalize_project_role(invitation['role']) or invitation['role']
-    email_subject = f"You're invited to collaborate on '{project_name}'"
-    if invitee:
-        email_body = (
-            f"<p>You have been invited by {inviter_name} to join the project '{project_name}' as a {role_display}.</p>"
-            f"<p>Use the updated link below to accept the invitation:</p>"
-            f"<a href='{invitation_link}'>Accept Invitation</a>"
-        )
-    else:
-        # Mirrors _create_single_invitation's unregistered-invitee branch: the
-        # invitee never had an account to send an "Accept Invitation" link to
-        # in the first place, so resending that variant would just be a dead
-        # link for them -- point them at sign-up instead.
-        signup_link = url_for('register', _external=True)
-        email_body = (
-            f"<p>{inviter_name} invited you to join '{project_name}' as a {role_display} on Phonos.</p>"
-            f"<p>Create your account using this email address (<strong>{invitation['invitee_email']}</strong>) to get started:</p>"
-            f"<p><a href='{signup_link}'>Create your Phonos account</a></p>"
-            f"<p>After you sign in, the invitation will be waiting on your dashboard. You can also open it "
-            f"directly once signed in:</p>"
-            f"<a href='{invitation_link}'>Accept Invitation</a>"
-        )
-    _send_project_email(invitation['invitee_email'], email_subject, email_body)
+    should_email = (not invitee) or (
+        not _is_synthetic_local_email(invitation['invitee_email'])
+        and (_mail_configured() or bool(app.config.get('TESTING')))
+    )
+    if should_email:
+        invitation_link = url_for('accept_invitation', token=new_token, _external=True)
+        role_display = externalize_project_role(invitation['role']) or invitation['role']
+        email_subject = f"You're invited to collaborate on '{project_name}'"
+        if invitee:
+            email_body = (
+                f"<p>You have been invited by {inviter_name} to join the project '{project_name}' as a {role_display}.</p>"
+                f"<p>Use the updated link below to accept the invitation:</p>"
+                f"<a href='{invitation_link}'>Accept Invitation</a>"
+            )
+        else:
+            # Mirrors _create_single_invitation's unregistered-invitee branch: the
+            # invitee never had an account to send an "Accept Invitation" link to
+            # in the first place, so resending that variant would just be a dead
+            # link for them -- point them at sign-up instead.
+            signup_link = url_for('register', _external=True)
+            email_body = (
+                f"<p>{inviter_name} invited you to join '{project_name}' as a {role_display} on Phonos.</p>"
+                f"<p>Create your account using this email address (<strong>{invitation['invitee_email']}</strong>) to get started:</p>"
+                f"<p><a href='{signup_link}'>Create your Phonos account</a></p>"
+                f"<p>After you sign in, the invitation will be waiting on your dashboard. You can also open it "
+                f"directly once signed in:</p>"
+                f"<a href='{invitation_link}'>Accept Invitation</a>"
+            )
+        _send_project_email(invitation['invitee_email'], email_subject, email_body)
 
     return jsonify({'status': 'success', 'message': 'Invitation resent.'})
 
@@ -2431,12 +2507,9 @@ def accept_invitation_api(invitation_id):
     db = get_db()
     user_id = session['user_id']
 
-    # Get user email
-    user_email_row = db.execute('SELECT email FROM user_credentials WHERE user_id = %s', (user_id,)).fetchone()
-    if not user_email_row:
+    user_identifiers = _user_invitation_identifiers(db, user_id)
+    if not user_identifiers:
         return jsonify({'status': 'error', 'message': 'User not found.'}), 404
-
-    user_email = user_email_row['email']
 
     # Get invitation
     invitation = db.execute(
@@ -2448,7 +2521,7 @@ def accept_invitation_api(invitation_id):
         return jsonify({'status': 'error', 'message': 'Invalid or expired invitation.'}), 404
 
     # Verify invitation is for this user
-    if user_email.lower() != invitation['invitee_email'].lower():
+    if (invitation['invitee_email'] or '').strip().lower() not in user_identifiers:
         return jsonify({'status': 'error', 'message': 'This invitation is for a different user.'}), 403
 
     # Add user to project assignments
@@ -2504,12 +2577,9 @@ def decline_invitation_api(invitation_id):
     db = get_db()
     user_id = session['user_id']
 
-    # Get user email
-    user_email_row = db.execute('SELECT email FROM user_credentials WHERE user_id = %s', (user_id,)).fetchone()
-    if not user_email_row:
+    user_identifiers = _user_invitation_identifiers(db, user_id)
+    if not user_identifiers:
         return jsonify({'status': 'error', 'message': 'User not found.'}), 404
-
-    user_email = user_email_row['email']
 
     # Get invitation
     invitation = db.execute(
@@ -2521,7 +2591,7 @@ def decline_invitation_api(invitation_id):
         return jsonify({'status': 'error', 'message': 'Invalid or expired invitation.'}), 404
 
     # Verify invitation is for this user
-    if user_email.lower() != invitation['invitee_email'].lower():
+    if (invitation['invitee_email'] or '').strip().lower() not in user_identifiers:
         return jsonify({'status': 'error', 'message': 'This invitation is for a different user.'}), 403
 
     # Update invitation status
@@ -2561,9 +2631,9 @@ def accept_invitation(token):
         return render_template('message.html', message='Invalid or expired invitation token.'), 404
 
     user_id = session['user_id']
-    user_email = db.execute('SELECT email FROM user_credentials WHERE user_id = %s', (user_id,)).fetchone()['email']
+    user_identifiers = _user_invitation_identifiers(db, user_id)
 
-    if user_email.lower() != invitation['invitee_email'].lower():
+    if (invitation['invitee_email'] or '').strip().lower() not in user_identifiers:
         return render_template('message.html', message='This invitation is for a different user.'), 403
 
     # Add user to project assignments
@@ -2621,8 +2691,8 @@ def decline_invitation(token):
         return redirect(url_for('login'))
 
     user_id = session['user_id']
-    user_email = db.execute('SELECT email FROM user_credentials WHERE user_id = %s', (user_id,)).fetchone()['email']
-    if user_email.lower() != invitation['invitee_email'].lower():
+    user_identifiers = _user_invitation_identifiers(db, user_id)
+    if (invitation['invitee_email'] or '').strip().lower() not in user_identifiers:
         return render_template('message.html', message='This invitation is for a different user.'), 403
 
     db.execute('UPDATE invitations SET status = %s WHERE id = %s', ('declined', invitation['id']))

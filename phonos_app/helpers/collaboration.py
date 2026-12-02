@@ -7,14 +7,26 @@ from .database import get_db
 def get_pending_invitations(user_id: int) -> list[dict]:
     """Fetches all pending project invitations for a given user."""
     db = get_db()
-    user_email_query = db.execute('SELECT email FROM user_credentials WHERE user_id = %s', (user_id,)).fetchone()
-    if not user_email_query:
+    user_row = db.execute(
+        '''
+        SELECT u.username, uc.email
+        FROM users u
+        LEFT JOIN user_credentials uc ON (uc.id = u.user_credential_id OR uc.user_id = u.id)
+        WHERE u.id = %s
+        LIMIT 1
+        ''',
+        (user_id,),
+    ).fetchone()
+    if not user_row:
         return []
 
-    user_email = user_email_query['email']
+    identifiers = [v.strip().lower() for v in (user_row['email'], user_row['username']) if v and v.strip()]
+    if not identifiers:
+        return []
 
+    placeholders = ', '.join(['%s'] * len(identifiers))
     invitations = db.execute(
-        """
+        f"""
         SELECT
             inv.id,
             inv.token,
@@ -26,10 +38,10 @@ def get_pending_invitations(user_id: int) -> list[dict]:
         FROM invitations inv
         JOIN projects p ON inv.project_id = p.id
         JOIN users u ON inv.inviter_id = u.id
-        WHERE lower(inv.invitee_email) = lower(%s) AND inv.status = 'pending'
+        WHERE lower(inv.invitee_email) IN ({placeholders}) AND inv.status = 'pending'
         ORDER BY inv.created_at DESC
         """,
-        (user_email,)
+        tuple(identifiers),
     ).fetchall()
 
     result = []

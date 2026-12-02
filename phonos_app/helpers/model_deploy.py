@@ -483,7 +483,27 @@ def _port_listening_local(port: int) -> bool:
     return False
 
 
-def container_action(db, model_id: str, action: str) -> str:
+def cache_volume(model_id: str) -> str:
+    """Docker volume that holds a model's downloaded weights (created by the deploy step)."""
+    return f"phonos-model-{model_id}-cache"
+
+
+def _delete_cache_volume(target: Dict[str, Any], model_id: str) -> str:
+    """Delete the weights volume after the container is gone. Never fails the removal: says what happened."""
+    vol = cache_volume(model_id)
+    try:
+        out = subprocess.run(_docker(target, "volume", "rm", vol), capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"The weights cache {vol} could not be deleted ({str(exc)[:120]})."
+    err = (out.stderr or out.stdout or "").strip()
+    if out.returncode == 0:
+        return "Downloaded weights deleted; a redeploy downloads them again."
+    if "no such volume" in err.lower():
+        return "No weights cache was left."
+    return f"The weights cache {vol} could not be deleted: {err[:160]}"
+
+
+def container_action(db, model_id: str, action: str, keep_cache: bool = False) -> str:
     dep = list_deployments(db).get(model_id)
     if not dep:
         raise ValueError("This model is not deployed.")
@@ -514,7 +534,8 @@ def container_action(db, model_id: str, action: str) -> str:
     if action == "remove":
         stop_using(db, model_id)
         _save_deployment(db, model_id, None)
-        return "Removed. The built-in model uses its default endpoint again after a restart."
+        note = "" if keep_cache else " " + _delete_cache_volume(target, model_id)
+        return "Removed. The built-in model uses its default endpoint again after a restart." + note
     _save_deployment(db, model_id, {"status": "running" if action in ("start", "restart") else "stopped", "error": ""})
     return "Done."
 
@@ -672,7 +693,8 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         subprocess.run(_docker(target, "rm", "-f", name), capture_output=True, timeout=60, check=False)
         bind = "0.0.0.0" if expose_lan else "127.0.0.1"
         run = ["run", "-d", "--name", name, "--restart", "unless-stopped", "-p", f"{bind}:{port}:{CONTAINER_PORT}",
-               "-v", f"phonos-model-{mid}-cache:/cache", "--label", f"phonos.model={mid}", "-e", f"PHONOS_DEVICE={device}"]
+               "-v", f"phonos-model-{mid}-cache:/cache", "--label", f"phonos.model={mid}", "-e", f"PHONOS_DEVICE={device}",
+               "--add-host", "host.docker.internal:host-gateway"]
         for k, v in sorted((env_options or {}).items()):
             run += ["-e", f"{k}={v}"]
         run_env = None

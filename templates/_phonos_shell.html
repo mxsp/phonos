@@ -1,0 +1,5 @@
+{# Phonos Shell: arrow at the bottom of the page opens a terminal into the admin's own container. #}
+{% if session.get('is_admin') %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/phonos-shell.css') }}">
+<script defer src="{{ url_for('static', filename='js/phonos-shell.js') }}"></script>
+{% endif %}

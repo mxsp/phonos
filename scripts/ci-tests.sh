@@ -10,6 +10,7 @@ PYTHON="${PYTHON:-python}"
 TESTS=(
   tests/test_lan_server_features.py
   tests/test_model_containers.py
+  tests/test_install_nvidia_step.py
   tests/test_container_manager.py
   tests/test_redis_bootstrap.py
   tests/test_dependencies.py

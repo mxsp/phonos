@@ -126,9 +126,10 @@ def api_model_job(job_id: str):
 @admin_required
 @csrf_protect
 def api_model_action(model_id: str):
-    action = str((request.get_json(silent=True) or {}).get("action") or "")
+    body = request.get_json(silent=True) or {}
+    action = str(body.get("action") or "")
     try:
-        result = dep.container_action(get_db(), model_id, action)
+        result = dep.container_action(get_db(), model_id, action, keep_cache=bool(body.get("keep_cache")))
     except (ValueError, RuntimeError) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001 - docker unreachable etc.

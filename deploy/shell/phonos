@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""``phonos`` — the Phonos command line inside the Phonos Shell container.
+
+Talks to the Phonos server as the user who opened the terminal (``PHONOS_URL`` +
+``PHONOS_SHELL_TOKEN``, both set by Phonos). Every Phonos API endpoint is reachable:
+
+    phonos routes job              list the functions whose name or path contains "job"
+    phonos call api_jobs_list      call one by its name (path parts and fields as key=value)
+    phonos get /api/jobs limit=5   or by method and path
+    phonos post /api/projects name="My project" tags:='["x"]'
+
+``key=value`` sends a string, ``key:=json`` sends raw JSON (numbers, lists, true/false).
+GET/DELETE put fields in the query string; other methods send a JSON body.
+Standard library only, so the container stays tiny.
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+VERSION = "1"
+METHODS = ("get", "post", "put", "patch", "delete")
+CACHE = os.path.join(os.path.expanduser("~"), ".cache", "phonos", "routes.json")
+CACHE_TTL = 300
+PARAM_RE = re.compile(r"<(?:[a-z_]+:)?([A-Za-z_][A-Za-z0-9_]*)>")
+
+SHORTCUTS = {
+    "jobs": ("GET", "/api/jobs"),
+    "projects": ("GET", "/api/projects"),
+}
+
+HELP = """\
+phonos — every Phonos function from the command line
+
+  phonos whoami                         who this shell acts as
+  phonos routes [text] [--json]         list callable functions (API endpoints)
+  phonos describe <name>                details of one function
+  phonos call <name> [k=v ...]          call a function by name
+  phonos get|post|put|patch|delete <path> [k=v ...] [-d JSON|@file] [-F field=@file]
+  phonos download <path> [-o file]      save a file answer to disk
+  phonos jobs | projects                shortcuts
+  phonos version
+
+  k=v  string field    k:=json  raw JSON field    -d  whole JSON body
+  --raw  print the answer unformatted     -q  print nothing, exit code only
+
+The answer is printed as JSON, so pipe it into jq:  phonos jobs | jq '.jobs[0]'
+"""
+
+
+class CliError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- HTTP
+def _base() -> str:
+    url = os.environ.get("PHONOS_URL", "").rstrip("/")
+    if not url:
+        raise CliError("PHONOS_URL is not set — open this terminal from the Phonos UI.")
+    return url
+
+
+def _ssl_context(url: str):
+    host = urllib.parse.urlparse(url).hostname or ""
+    if url.startswith("https") and host in ("127.0.0.1", "localhost", "::1"):
+        # Phonos on this machine usually runs with its own self-signed certificate.
+        return ssl._create_unverified_context()  # noqa: S323
+    return None
+
+
+def _multipart(fields: dict, files: dict) -> tuple[bytes, str]:
+    boundary = uuid.uuid4().hex
+    out = []
+    for k, v in fields.items():
+        v = v if isinstance(v, str) else json.dumps(v)
+        out.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    for k, path in files.items():
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError as exc:
+            raise CliError(f"Cannot read {path}: {exc.strerror}") from exc
+        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        name = os.path.basename(path)
+        out.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{name}"\r\n'
+                   f"Content-Type: {ctype}\r\n\r\n".encode() + data + b"\r\n")
+    out.append(f"--{boundary}--\r\n".encode())
+    return b"".join(out), f"multipart/form-data; boundary={boundary}"
+
+
+def request(method: str, path: str, query=None, body=None, files=None, timeout: float = 300):
+    """Return ``(status, content_type, bytes)``."""
+    if not path.startswith("/"):
+        path = "/" + path
+    url = _base() + path
+    if query:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(
+            {k: (v if isinstance(v, str) else json.dumps(v)) for k, v in query.items()})
+    headers = {"X-Phonos-Shell": os.environ.get("PHONOS_SHELL_TOKEN", ""), "Accept": "application/json",
+               "User-Agent": f"phonos-shell/{VERSION}"}
+    data = None
+    if files:
+        data, headers["Content-Type"] = _multipart(body or {}, files)
+    elif body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method.upper(), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context(url)) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.headers.get("Content-Type", ""), exc.read()
+    except urllib.error.URLError as exc:
+        raise CliError(f"Phonos is not reachable at {_base()}: {exc.reason}") from exc
+
+
+def api_json(method: str, path: str, **kw):
+    status, ctype, raw = request(method, path, **kw)
+    try:
+        payload = json.loads(raw or b"null")
+    except ValueError:
+        payload = raw.decode("utf-8", "replace")
+    if status >= 400:
+        msg = payload.get("message") or payload.get("error") if isinstance(payload, dict) else payload
+        raise CliError(f"HTTP {status}: {msg or 'request failed'}")
+    return payload
+
+
+# --------------------------------------------------------------------------- routes
+def routes(refresh: bool = False) -> list:
+    try:
+        if not refresh and time.time() - os.path.getmtime(CACHE) < CACHE_TTL:
+            with open(CACHE) as fh:
+                return json.load(fh)
+    except (OSError, ValueError):
+        pass
+    data = api_json("GET", "/api/shell/routes").get("routes", [])
+    try:
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        with open(CACHE, "w") as fh:
+            json.dump(data, fh)
+    except OSError:
+        pass
+    return data
+
+
+def find_route(name: str) -> dict:
+    all_routes = routes()
+    for r in all_routes:
+        if r["endpoint"] == name:
+            return r
+    close = [r["endpoint"] for r in all_routes if name.lower() in r["endpoint"].lower()]
+    hint = f" Did you mean: {', '.join(close[:6])}?" if close else " See: phonos routes"
+    raise CliError(f"No Phonos function called {name!r}.{hint}")
+
+
+def fill_path(rule: str, fields: dict) -> str:
+    """Put ``fields`` into the ``<param>`` slots of a Flask rule, removing the ones used."""
+    def sub(m):
+        key = m.group(1)
+        if key not in fields:
+            raise CliError(f"Missing {key}=… for {rule}")
+        return urllib.parse.quote(str(fields.pop(key)), safe="")
+    return PARAM_RE.sub(sub, rule)
+
+
+# --------------------------------------------------------------------------- args
+def parse_fields(args: list) -> dict:
+    """``k=v`` / ``k:=json`` / ``-d`` / ``-F`` / ``-o`` / flags → dict of parts."""
+    out = {"fields": {}, "files": {}, "data": None, "output": None, "raw": False, "quiet": False,
+           "method": None, "json": False}
+    it = iter(args)
+    for a in it:
+        if a in ("-d", "--data"):
+            val = next(it, None)
+            if val is None:
+                raise CliError("-d needs a value")
+            if val.startswith("@"):
+                try:
+                    with (sys.stdin if val == "@-" else open(val[1:])) as fh:
+                        val = fh.read()
+                except OSError as exc:
+                    raise CliError(f"Cannot read {val[1:]}: {exc.strerror}") from exc
+            try:
+                out["data"] = json.loads(val)
+            except ValueError as exc:
+                raise CliError(f"-d is not valid JSON: {exc}") from exc
+        elif a in ("-F", "--file"):
+            val = next(it, "") or ""
+            k, sep, v = val.partition("=")
+            if not sep or not v.startswith("@"):
+                raise CliError("-F expects field=@path")
+            out["files"][k] = os.path.expanduser(v[1:])
+        elif a in ("-o", "--output"):
+            out["output"] = next(it, None)
+        elif a in ("-X", "--method"):
+            out["method"] = (next(it, "") or "").upper()
+        elif a == "--raw":
+            out["raw"] = True
+        elif a in ("-q", "--quiet"):
+            out["quiet"] = True
+        elif a == "--json":
+            out["json"] = True
+        elif ":=" in a and not a.startswith("="):
+            k, _, v = a.partition(":=")
+            try:
+                out["fields"][k] = json.loads(v)
+            except ValueError as exc:
+                raise CliError(f"{k}:= is not valid JSON: {exc}") from exc
+        elif "=" in a and not a.startswith("="):
+            k, _, v = a.partition("=")
+            if v.startswith("@") and os.path.isfile(os.path.expanduser(v[1:])):
+                out["files"][k] = os.path.expanduser(v[1:])
+            else:
+                out["fields"][k] = v
+        else:
+            raise CliError(f"Unexpected argument {a!r} (fields are key=value)")
+    return out
+
+
+def send(method: str, path: str, opts: dict) -> int:
+    fields = dict(opts["fields"])
+    path = fill_path(path, fields) if "<" in path else path
+    query = body = None
+    if method in ("GET", "DELETE", "HEAD") and not opts["files"]:
+        query = fields or None
+        body = opts["data"]
+    else:
+        body = opts["data"] if opts["data"] is not None else fields
+        if isinstance(body, dict) and fields and opts["data"] is not None:
+            body = {**body, **fields}
+    status, ctype, raw = request(method, path, query=query, body=body, files=opts["files"] or None)
+    return emit(status, ctype, raw, opts)
+
+
+def emit(status: int, ctype: str, raw: bytes, opts: dict) -> int:
+    ok = status < 400
+    if opts.get("output"):
+        with open(opts["output"], "wb") as fh:
+            fh.write(raw)
+        if not opts["quiet"]:
+            print(f"HTTP {status} — saved {len(raw)} bytes to {opts['output']}", file=sys.stderr)
+        return 0 if ok else 1
+    if opts["quiet"]:
+        return 0 if ok else 1
+    if "json" in ctype and not opts["raw"]:
+        try:
+            print(json.dumps(json.loads(raw or b"null"), indent=2, ensure_ascii=False))
+        except ValueError:
+            sys.stdout.write(raw.decode("utf-8", "replace") + "\n")
+    elif ctype.startswith("text/") or opts["raw"] or not raw:
+        sys.stdout.write(raw.decode("utf-8", "replace"))
+        if raw and not raw.endswith(b"\n"):
+            sys.stdout.write("\n")
+    else:
+        print(f"[{len(raw)} bytes of {ctype or 'binary data'} — save with: -o <file>]", file=sys.stderr)
+    if not ok:
+        print(f"HTTP {status}", file=sys.stderr)
+    return 0 if ok else 1
+
+
+# --------------------------------------------------------------------------- commands
+def cmd_routes(args: list) -> int:
+    as_json = "--json" in args
+    refresh = "--refresh" in args
+    words = [a.lower() for a in args if not a.startswith("--")]
+    rows = [r for r in routes(refresh) if all(w in (r["endpoint"] + " " + r["path"]).lower() for w in words)]
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    for r in rows:
+        tag = " [admin]" if r.get("admin") else ""
+        print(f"{','.join(r['methods']):<18} {r['path']:<58} {r['endpoint']}{tag}")
+    print(f"\n{len(rows)} function(s). Call one with: phonos call <name> key=value …", file=sys.stderr)
+    return 0
+
+
+def cmd_describe(args: list) -> int:
+    if not args:
+        raise CliError("usage: phonos describe <name>")
+    r = find_route(args[0])
+    print(f"{r['endpoint']}\n  {', '.join(r['methods'])} {r['path']}")
+    params = PARAM_RE.findall(r["path"])
+    if params:
+        print(f"  path fields: {', '.join(params)}")
+    if r.get("admin"):
+        print("  needs an administrator account")
+    if r.get("doc"):
+        print("\n" + r["doc"])
+    return 0
+
+
+def cmd_call(args: list) -> int:
+    if not args:
+        raise CliError("usage: phonos call <name> [key=value …]")
+    r = find_route(args[0])
+    opts = parse_fields(args[1:])
+    method = opts["method"] or (r["methods"][0] if len(r["methods"]) == 1 else
+                                ("POST" if (opts["fields"] or opts["data"] or opts["files"]) and "POST" in r["methods"]
+                                 else r["methods"][0]))
+    if method not in r["methods"]:
+        raise CliError(f"{r['endpoint']} accepts {', '.join(r['methods'])}, not {method}")
+    return send(method, r["path"], opts)
+
+
+def main(argv: list) -> int:
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        print(HELP)
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd in ("version", "--version"):
+        print(f"phonos shell cli {VERSION}")
+        return 0
+    if cmd == "_commands":
+        print(" ".join(("help", "whoami", "routes", "describe", "call", "download", "version")
+                       + METHODS + tuple(SHORTCUTS)))
+        return 0
+    if cmd == "_endpoints":
+        print(" ".join(r["endpoint"] for r in routes()))
+        return 0
+    if cmd == "_paths":
+        print(" ".join(sorted({r["path"] for r in routes() if "<" not in r["path"]})))
+        return 0
+    if cmd == "whoami":
+        return send("GET", "/api/shell/whoami", parse_fields(rest))
+    if cmd == "routes":
+        return cmd_routes(rest)
+    if cmd == "describe":
+        return cmd_describe(rest)
+    if cmd == "call":
+        return cmd_call(rest)
+    if cmd in METHODS:
+        if not rest:
+            raise CliError(f"usage: phonos {cmd} <path> [key=value …]")
+        return send(cmd.upper(), rest[0], parse_fields(rest[1:]))
+    if cmd == "download":
+        if not rest:
+            raise CliError("usage: phonos download <path> [-o file]")
+        opts = parse_fields(rest[1:])
+        opts["output"] = opts["output"] or os.path.basename(urllib.parse.urlparse(rest[0]).path) or "download"
+        return send("GET", rest[0], opts)
+    if cmd in SHORTCUTS:
+        method, path = SHORTCUTS[cmd]
+        return send(method, path, parse_fields(rest))
+    if cmd == "job" and rest:
+        return send("GET", f"/api/jobs/{urllib.parse.quote(rest[0], safe='')}", parse_fields(rest[1:]))
+    raise CliError(f"Unknown command {cmd!r}. Try: phonos help")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except CliError as exc:
+        print(f"phonos: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except KeyboardInterrupt:
+        sys.exit(130)

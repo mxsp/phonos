@@ -3,11 +3,13 @@
 #
 #   sudo ./deploy/install-server.sh [--dir /opt/phonos] [--user phonos] [--port 5041]
 #                                   [--repo https://github.com/mxsp/phonos] [--ref vX.Y.Z] [--https]
-#                                   [--upgrade] [--status] [--skip-redis] [--skip-docker]
+#                                   [--upgrade] [--status] [--skip-redis] [--skip-docker] [--skip-torch] [--skip-nvidia]
 #
 # Installs Redis, Docker, and the newest release tag (or --ref) as a git checkout owned by
 # a dedicated user, so that "Automatic updates" in Server Settings can move it to later releases.
 # Safe to run again (--upgrade pulls the latest release tag and preserves all data).
+# With an NVIDIA GPU and driver present, the NVIDIA Container Toolkit is installed and enabled in Docker so
+# GPU models (Model Library) can run; --skip-nvidia leaves Docker as it is.
 # Note: unless --skip-docker is given, the service user joins the 'docker' group so notebooks
 # can run in containers; that group is root-equivalent on this host.
 set -euo pipefail
@@ -22,6 +24,8 @@ STATUS_ONLY=0
 UPGRADE_MODE=0
 SKIP_REDIS=0
 SKIP_DOCKER=0
+SKIP_TORCH=0
+SKIP_NVIDIA=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -35,6 +39,8 @@ while [[ $# -gt 0 ]]; do
     --status) STATUS_ONLY=1; shift ;;
     --skip-redis) SKIP_REDIS=1; shift ;;
     --skip-docker) SKIP_DOCKER=1; shift ;;
+    --skip-torch) SKIP_TORCH=1; shift ;;
+    --skip-nvidia) SKIP_NVIDIA=1; shift ;;
     -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
@@ -130,6 +136,45 @@ if [[ "$SKIP_DOCKER" -eq 0 ]]; then
   fi
 fi
 
+# --- nvidia toolkit begin
+# NVIDIA Container Toolkit: lets Docker pass the GPU into model containers (docker run --gpus all).
+# Only when a GPU + driver work on this host and Docker has no NVIDIA runtime yet. Never fails the install.
+NVIDIA_STATE="not needed"
+install_nvidia_toolkit() {
+  local keyring="${PHONOS_NVIDIA_KEYRING:-/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg}"
+  local aptlist="${PHONOS_NVIDIA_APT_LIST:-/etc/apt/sources.list.d/nvidia-container-toolkit.list}"
+  local rpmrepo="${PHONOS_NVIDIA_RPM_REPO:-/etc/yum.repos.d/nvidia-container-toolkit.repo}"
+  local base="https://nvidia.github.io/libnvidia-container"
+  if [[ "$SKIP_NVIDIA" -eq 1 ]]; then NVIDIA_STATE="skipped"; return 0; fi
+  if [[ "$SKIP_DOCKER" -eq 1 ]] || ! command -v docker >/dev/null 2>&1; then return 0; fi
+  if ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi -L >/dev/null 2>&1; then return 0; fi
+  if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -qi nvidia; then NVIDIA_STATE="already set up"; return 0; fi
+  echo "==> NVIDIA GPU found: installing the NVIDIA Container Toolkit for Docker"
+  if command -v apt-get >/dev/null; then
+    { curl -fsSL "$base/gpgkey" | gpg --dearmor -o "$keyring" \
+      && curl -fsSL "$base/stable/deb/nvidia-container-toolkit.list" \
+         | sed "s#deb https://#deb [signed-by=$keyring] https://#g" > "$aptlist" \
+      && apt-get update -qq && apt-get install -y --no-install-recommends nvidia-container-toolkit; } \
+      || { warn "could not install the NVIDIA Container Toolkit; GPU models will not run until it is set up (https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)."; NVIDIA_STATE="failed"; return 0; }
+  elif command -v dnf >/dev/null; then
+    { curl -fsSL "$base/stable/rpm/nvidia-container-toolkit.repo" -o "$rpmrepo" \
+      && dnf install -y nvidia-container-toolkit; } \
+      || { warn "could not install the NVIDIA Container Toolkit; GPU models will not run until it is set up."; NVIDIA_STATE="failed"; return 0; }
+  else
+    warn "no supported package manager for the NVIDIA Container Toolkit; install it by hand to run GPU models."; NVIDIA_STATE="failed"; return 0
+  fi
+  if nvidia-ctk runtime configure --runtime=docker >/dev/null 2>&1 && systemctl restart docker >/dev/null 2>&1 \
+     && docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -qi nvidia; then
+    NVIDIA_STATE="enabled"
+    echo "NVIDIA Container Toolkit enabled in Docker (Docker was restarted once)."
+  else
+    warn "installed the NVIDIA Container Toolkit but Docker does not list the nvidia runtime; check 'nvidia-ctk runtime configure --runtime=docker'."
+    NVIDIA_STATE="failed"
+  fi
+}
+# --- nvidia toolkit end
+install_nvidia_toolkit
+
 if [[ ! -d "$DIR/.git" ]]; then
   mkdir -p "$DIR"
   chown "$SERVICE_USER" "$DIR"
@@ -155,7 +200,15 @@ chown -R "$SERVICE_USER" "$DIR/.data" "$DIR/logs" "$DIR/job_outputs"
 
 [[ -x "$DIR/.venv/bin/python" ]] || as_user python3 -m venv "$DIR/.venv"
 as_user "$DIR/.venv/bin/pip" install --quiet --disable-pip-version-check --upgrade pip
-as_user "$DIR/.venv/bin/pip" install --quiet --disable-pip-version-check -e "$DIR[docker]"
+# torch (CPU build, ~200 MB) is part of the install for the Model Library tooling; --skip-torch leaves it out.
+if [[ "$SKIP_TORCH" -eq 0 ]]; then
+  as_user "$DIR/.venv/bin/pip" install --quiet --disable-pip-version-check \
+    --extra-index-url https://download.pytorch.org/whl/cpu -e "$DIR[docker,models]" \
+    || { warn "could not install torch; continuing without it (pass --skip-torch to silence this)."; \
+         as_user "$DIR/.venv/bin/pip" install --quiet --disable-pip-version-check -e "$DIR[docker]"; }
+else
+  as_user "$DIR/.venv/bin/pip" install --quiet --disable-pip-version-check -e "$DIR[docker]"
+fi
 as_user "$DIR/.venv/bin/phonos" --version
 
 UNIT=/etc/systemd/system/phonos.service
@@ -211,6 +264,6 @@ fi
 echo "Addresses and setup info: journalctl -u phonos -n 60 --no-pager"
 REDIS_LABEL="$(svc_state "$REDIS_UNIT")"; [[ "$SKIP_REDIS" -eq 1 ]] && REDIS_LABEL="skipped"
 DOCKER_LABEL="$(svc_state "$DOCKER_UNIT")"; [[ "$SKIP_DOCKER" -eq 1 ]] && DOCKER_LABEL="skipped"
-echo "Services: redis=${REDIS_LABEL}${REDIS_UNIT:+ ($REDIS_UNIT)}, docker=${DOCKER_LABEL}"
+echo "Services: redis=${REDIS_LABEL}${REDIS_UNIT:+ ($REDIS_UNIT)}, docker=${DOCKER_LABEL}, nvidia-toolkit=${NVIDIA_STATE}"
 echo "Open the port in your firewall if needed, e.g.:  ufw allow $PORT/tcp"
 echo "Manage versions: Server Settings -> Updates & Instance (or $DIR/.venv/bin/phonos update --list)."

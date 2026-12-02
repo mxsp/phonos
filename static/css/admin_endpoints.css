@@ -60,3 +60,4 @@
 .ml-cat-tag { display: inline-block; border: 1px solid var(--border-color); padding: 0 var(--space-2); color: var(--text-muted); }
 .ml-options { border: 2px solid var(--border-color); padding: var(--space-3); margin: var(--space-3) 0; display: grid; gap: var(--space-3); }
 .ml-options legend { padding: 0 var(--space-2); font-weight: 700; }
+.ml-hfsteps { flex-basis: 100%; margin: var(--space-1) 0 0; padding-left: var(--space-5); display: grid; gap: var(--space-1); }

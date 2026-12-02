@@ -2,7 +2,7 @@
 
 POST /biology/gnina/dock  {"protein": "<PDB text>", "ligand": "<3D SDF text>", "num_poses": 5,
                            "center": [x, y, z] (optional), "size": 25 (optional)}
--> {"ligand_positions": ["<SDF block>", ...], "scores": [{"affinity": ..., "cnn_score": ...}, ...]}
+-> {"sdf": "<all poses, best first>", "ligand_positions": ["<SDF block>", ...], "scores": [{"affinity": ..., "cnn_score": ...}, ...]}
 Without "center" the whole receptor is searched (blind docking).
 """
 import os
@@ -28,9 +28,12 @@ def parse(body):
     if not 1 <= poses <= MAX_POSES:
         raise ValueError(f"'num_poses' must be between 1 and {MAX_POSES}.")
     box = None
-    if body.get("center") not in (None, "", []):
+    center_in = body.get("center")
+    if isinstance(center_in, str):
+        center_in = [v for v in center_in.replace(",", " ").split() if v]
+    if center_in not in (None, "", []):
         try:
-            center = [float(v) for v in body["center"]]
+            center = [float(v) for v in center_in]
             size = float(body.get("size") or 25)
         except (TypeError, ValueError):
             raise ValueError("'center' must be three numbers and 'size' a number.") from None
@@ -75,7 +78,7 @@ def infer(body):
             raise RuntimeError((run.stderr or run.stdout or "gnina produced no poses").strip()[-400:])
         with open(out) as fh:
             blocks, scores = split_poses(fh.read())
-        return {"ligand_positions": blocks, "scores": scores}
+        return {"sdf": "".join(blocks), "ligand_positions": blocks, "scores": scores}
 
 
 app = create_app("GNINA", "/biology/gnina/dock", load, infer)

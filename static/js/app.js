@@ -5644,12 +5644,14 @@ const Views = {
                                             ${pendingInvitations.map(inv => {
                                                 const invRoleMap = {'owner': 'Manager', 'collaborator': 'Contributor', 'spectator': 'Viewer', 'Manager': 'Manager', 'Project Manager': 'Manager', 'Contributor': 'Contributor', 'Project Contributor': 'Contributor', 'Viewer': 'Viewer', 'Project Viewer': 'Viewer'};
                                                 const invRoleDisplay = invRoleMap[inv.role] || inv.role;
+                                                const invLabel = inv.display_name || inv.username || inv.email || '?';
+                                                const invSub = inv.username && inv.display_name && inv.display_name !== inv.username ? ` (@${inv.username})` : '';
                                                 return `
                                                 <div class="file-item">
                                                     <div class="flex items-center gap-3" style="flex: 1;">
-                                                        <div class="avatar" style="background: var(--accent-warning, #f59e0b); color: #000;">${(inv.email)?.[0]?.toUpperCase() || '?'}</div>
+                                                        <div class="avatar" style="background: var(--accent-warning, #f59e0b); color: #000;">${(invLabel)?.[0]?.toUpperCase() || '?'}</div>
                                                         <div style="flex: 1;">
-                                                            <div class="file-name">${escapeHtml(inv.email)}</div>
+                                                            <div class="file-name">${escapeHtml(invLabel)}${escapeHtml(invSub)}</div>
                                                             <div class="file-meta">
                                                                 Invited as ${escapeHtml(invRoleDisplay)}
                                                                 ${inv.inviter_name ? ' by ' + escapeHtml(inv.inviter_name) : ''}
@@ -5689,9 +5691,9 @@ const Views = {
                                     <h3 class="card-title">Invite Students</h3>
                                 </div>
                                 <div class="card-body">
-                                    <p class="text-sm text-muted" style="margin-bottom: var(--space-3);">Add students to your class by email. Paste one address per line (or separated by commas). Students who don't have a Phonos account yet will get an email inviting them to sign up — their invitation waits on their dashboard once they register.</p>
+                                    <p class="text-sm text-muted" style="margin-bottom: var(--space-3);">Add students to your class by username or email. Paste one per line (or separated by commas). Unregistered email addresses get a sign-up invite; local users receive an in-app notification immediately.</p>
                                     <div class="form-group">
-                                        <textarea class="form-input" id="invite-emails-${projectId}" rows="5" placeholder="alice@example.edu&#10;bob@example.edu&#10;carol@example.edu" style="resize: vertical; font-family: var(--font-mono, monospace); font-size: 13px;"></textarea>
+                                        <textarea class="form-input" id="invite-emails-${projectId}" rows="5" placeholder="marie&#10;alice@example.edu&#10;bob" style="resize: vertical; font-family: var(--font-mono, monospace); font-size: 13px;"></textarea>
                                     </div>
                                     <button class="btn btn-primary" style="width: 100%;" onclick="App.sendBulkStudentInvitations(${projectId})">
                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -5707,9 +5709,9 @@ const Views = {
                                     <h3 class="card-title">Send Invitation</h3>
                                 </div>
                                 <div class="card-body">
-                                    <p class="text-sm text-muted" style="margin-bottom: var(--space-3);">Invite someone to collaborate on this project by email.</p>
+                                    <p class="text-sm text-muted" style="margin-bottom: var(--space-3);">Invite someone to collaborate on this project by username or email.</p>
                                     <div class="form-group">
-                                        <input type="email" class="form-input" id="invite-email-${projectId}" placeholder="Enter email address">
+                                        <input type="text" class="form-input" id="invite-email-${projectId}" placeholder="Enter username or email">
                                     </div>
                                     <div class="form-group">
                                         <select class="form-select" id="invite-role-${projectId}">
@@ -11335,12 +11337,45 @@ console.log(data);`
             };
             const applications = testers.applications || [];
             const workerNodes = Array.isArray(stats.worker_stats) ? stats.worker_stats : [];
-            const modelWorkers = Array.isArray(workers) ? workers : [];
+            const allModelPools = Array.isArray(stats.model_pools) && stats.model_pools.length > 0
+                ? stats.model_pools
+                : (Array.isArray(workers) ? workers : []);
+            const activePools = allModelPools.filter(m => !m.retired && m.is_active !== false);
+            const legacyPools = allModelPools.filter(m => m.retired || m.is_active === false);
+            const showLegacy = Boolean(this._showLegacyWorkers);
+            const visiblePools = showLegacy ? allModelPools : (activePools.length > 0 ? activePools : allModelPools);
+
+            const deployments = Array.isArray(stats.deployments) ? stats.deployments : [];
+            const externalWorkers = Array.isArray(stats.external_workers) ? stats.external_workers : [];
+            const externalQueue = stats.external_queue || {};
+            const execSum = stats.execution_summary || {};
             const healthIssues = Array.isArray(stats.health_issues) ? stats.health_issues : [];
             const stuckJobs = Array.isArray(stats.stuck_jobs) ? stats.stuck_jobs : [];
             const sys = stats.system_stats || {};
             const dbStats = stats.database_stats || {};
-            const onlineModels = modelWorkers.filter(w => Number(w.count || 0) > 0 || w.runtime_status === 'online').length;
+
+            const readyCount = Number.isFinite(Number(execSum.ready_models))
+                ? Number(execSum.ready_models)
+                : activePools.filter(w => Boolean(w.ready) || Number(w.count || 0) > 0 || w.runtime_status === 'online' || w.runtime_status === 'ready').length;
+            const activeCount = Number.isFinite(Number(execSum.active_models))
+                ? Number(execSum.active_models)
+                : activePools.length;
+            const selfHostedCount = Number.isFinite(Number(execSum.self_hosted_models))
+                ? Number(execSum.self_hosted_models)
+                : activePools.filter(w => ['local_container', 'lan_server', 'remote_endpoint'].includes(w.execution_mode)).length;
+            const cloudNimCount = Number.isFinite(Number(execSum.cloud_nim_models))
+                ? Number(execSum.cloud_nim_models)
+                : activePools.filter(w => ['cloud_nim', 'needs_api_key'].includes(w.execution_mode)).length;
+            const needsKeyCount = Number.isFinite(Number(execSum.needs_key_models))
+                ? Number(execSum.needs_key_models)
+                : activePools.filter(w => w.runtime_status === 'needs_key').length;
+            const deploymentsRunning = Number.isFinite(Number(execSum.deployments_running))
+                ? Number(execSum.deployments_running)
+                : deployments.filter(d => String(d.status || '').toLowerCase() === 'running').length;
+            const extKeysActive = Number.isFinite(Number(execSum.external_worker_keys_active))
+                ? Number(execSum.external_worker_keys_active)
+                : externalWorkers.filter(k => k.is_active).length;
+
             const fmtUptime = (secs) => {
                 const s = Math.max(0, Math.floor(Number(secs || 0)));
                 const d = Math.floor(s / 86400);
@@ -11351,49 +11386,105 @@ console.log(data);`
                 return `${m}m ${s % 60}s`;
             };
 
+            const modeMeta = {
+                redis_worker: { badge: 'success', label: 'Local GPU Worker' },
+                local_container: { badge: 'info', label: 'This Server Container' },
+                lan_server: { badge: 'info', label: 'Lab Network Server' },
+                remote_endpoint: { badge: 'warning', label: 'Remote Endpoint' },
+                cloud_nim: { badge: 'info', label: 'NVIDIA Cloud NIM' },
+                needs_api_key: { badge: 'warning', label: 'NVIDIA Cloud (No Key)' },
+                inactive: { badge: 'secondary', label: 'Inactive Alias' },
+                retired: { badge: 'secondary', label: 'Retired' },
+            };
+
+            const runtimeMeta = (m) => {
+                const rs = String(m.runtime_status || m.status || 'offline').toLowerCase();
+                if (rs === 'online') return { badge: 'success', label: 'ONLINE' };
+                if (rs === 'busy') return { badge: 'info', label: 'BUSY' };
+                if (rs === 'ready') return { badge: 'success', label: 'READY' };
+                if (rs === 'needs_key') return { badge: 'warning', label: 'NEEDS KEY' };
+                if (rs === 'degraded') return { badge: 'warning', label: 'DEGRADED' };
+                if (rs === 'retired') return { badge: 'secondary', label: 'RETIRED' };
+                if (rs === 'inactive') return { badge: 'secondary', label: 'INACTIVE' };
+                return { badge: 'danger', label: 'OFFLINE' };
+            };
+
+            const renderBackendCapacity = (m) => {
+                const count = Number(m.count || 0);
+                if (count > 0) return `${count} Redis worker${count === 1 ? '' : 's'}`;
+                if (m.execution_mode === 'local_container') {
+                    const st = m.deployment_status ? `container: ${escapeHtml(m.deployment_status)}` : 'local HTTP';
+                    return `<span class="text-muted">${st}</span>`;
+                }
+                if (m.execution_mode === 'lan_server' || m.execution_mode === 'remote_endpoint') {
+                    return '<span class="text-muted">Direct HTTP</span>';
+                }
+                if (m.execution_mode === 'cloud_nim') {
+                    const src = m.key_source && m.key_source !== 'none' ? ` (${escapeHtml(m.key_source)} key)` : '';
+                    return `<span class="text-muted">NIM API${src}</span>`;
+                }
+                if (m.execution_mode === 'needs_api_key') {
+                    return '<a href="#server-keys" style="color: var(--accent-warning-light); text-decoration: underline;">Set NVIDIA Key</a>';
+                }
+                return '<span class="text-muted">—</span>';
+            };
+
+            const extQueuePending = Number(externalQueue.pending || 0);
+            const extQueueActive = Number(externalQueue.assigned || 0) + Number(externalQueue.processing || 0);
+            const totalQueuedDisplay = typeof sys.jobs_queued === 'number'
+                ? (sys.jobs_queued + Number(sys.db_queued || 0))
+                : (sys.jobs_queued ?? 0);
+            const nimKeyLabel = execSum.nvidia_key_configured
+                ? `<span class="badge badge-success">Configured (${escapeHtml(execSum.nvidia_key_source || 'ok')})</span>`
+                : '<span class="badge badge-warning">Not Set</span>';
+
             this.contentArea.innerHTML = `
                 <div class="flex justify-between items-center" style="flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-5);">
                     <div>
-                        <h2 style="margin: 0;">Worker Oversight &amp; Admin</h2>
-                        <div class="text-sm text-muted" style="margin-top: 4px;">
-                            Uptime ${escapeHtml(fmtUptime(sys.system_uptime))} · Redis: <span class="badge badge-${sys.redis_mode === 'connected' ? 'success' : (sys.redis_mode === 'error' ? 'danger' : 'secondary')}">${escapeHtml(sys.redis_mode || 'unknown')}</span> · Error rate ${(Number(sys.error_rate || 0) * 100).toFixed(1)}%
+                        <h2 style="margin: 0;">Worker &amp; Execution Oversight</h2>
+                        <div class="text-sm text-muted" style="margin-top: 4px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                            <span>Uptime ${escapeHtml(fmtUptime(sys.system_uptime))}</span>
+                            <span>· Redis: <span class="badge badge-${sys.redis_mode === 'connected' ? 'success' : (sys.redis_mode === 'error' ? 'danger' : 'secondary')}">${escapeHtml(sys.redis_mode || 'unknown')}</span></span>
+                            <span>· NVIDIA Key: ${nimKeyLabel}</span>
+                            <span>· Error rate ${(Number(sys.error_rate || 0) * 100).toFixed(1)}%</span>
                         </div>
                     </div>
                     <div class="flex items-center" style="gap: 8px; flex-wrap: wrap;">
                         <button class="btn btn-secondary btn-sm" onclick="Views.renderAdmin()">Refresh</button>
                         <a class="btn btn-secondary btn-sm" href="#server-overview">System Health</a>
-                        <a class="btn btn-secondary btn-sm" href="#server-users">Manage Users</a>
-                        <a class="btn btn-primary btn-sm" href="#server-updates">Server Settings &amp; Updates</a>
+                        <a class="btn btn-secondary btn-sm" href="#model-library">Model Library</a>
+                        <a class="btn btn-secondary btn-sm" href="#server-endpoints">Endpoints</a>
+                        <a class="btn btn-primary btn-sm" href="#server-keys">API Keys</a>
                     </div>
                 </div>
 
                 <div class="grid grid-4" style="margin-bottom: var(--space-6);">
                     <div class="card">
                         <div class="card-body">
-                            <div class="text-sm text-muted">Total Users</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${dbStats.total_users || 0}</div>
-                            <div class="text-sm text-muted">${dbStats.total_projects || 0} projects</div>
+                            <div class="text-sm text-muted">Ready Models</div>
+                            <div style="font-size: var(--text-2xl); font-weight: 600;">${readyCount} <span class="text-sm text-muted" style="font-weight: 400;">/ ${activeCount}</span></div>
+                            <div class="text-sm text-muted">${selfHostedCount} self-hosted · ${cloudNimCount} Cloud NIM${needsKeyCount > 0 ? ` · ${needsKeyCount} need key` : ''}</div>
                         </div>
                     </div>
                     <div class="card">
                         <div class="card-body">
-                            <div class="text-sm text-muted">Active Workers</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(sys.active_workers ?? 0))}</div>
-                            <div class="text-sm text-muted">${onlineModels} / ${modelWorkers.length} model pools online</div>
+                            <div class="text-sm text-muted">Execution Nodes</div>
+                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(sys.active_workers ?? 0))} <span class="text-sm text-muted" style="font-weight: 400;">Redis</span></div>
+                            <div class="text-sm text-muted">${deploymentsRunning} container(s) · ${extKeysActive} external wk_ key(s)</div>
                         </div>
                     </div>
                     <div class="card">
                         <div class="card-body">
-                            <div class="text-sm text-muted">Jobs Queued</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(sys.jobs_queued ?? 0))}</div>
-                            <div class="text-sm text-muted">${sys.jobs_processing || 0} processing · ${dbStats.jobs_today || 0} today</div>
+                            <div class="text-sm text-muted">Queues &amp; Jobs</div>
+                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(totalQueuedDisplay))} <span class="text-sm text-muted" style="font-weight: 400;">queued</span></div>
+                            <div class="text-sm text-muted">${sys.jobs_processing || 0} processing · ${dbStats.jobs_today || 0} today · ${stuckJobs.length} stuck</div>
                         </div>
                     </div>
                     <div class="card">
                         <div class="card-body">
-                            <div class="text-sm text-muted">Storage Used</div>
+                            <div class="text-sm text-muted">Storage &amp; Workspace</div>
                             <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(dbStats.total_storage_used_formatted || '0 B')}</div>
-                            <div class="text-sm text-muted">${dbStats.total_files || 0} files · ${dbStats.total_jobs || 0} total jobs</div>
+                            <div class="text-sm text-muted">${dbStats.total_users || 0} users · ${dbStats.total_projects || 0} projects · ${dbStats.total_jobs || 0} jobs</div>
                         </div>
                     </div>
                 </div>
@@ -11402,12 +11493,13 @@ console.log(data);`
                 <div class="card" style="margin-bottom: var(--space-6); border-color: rgba(245, 158, 11, 0.55);">
                     <div class="card-header flex justify-between items-center">
                         <h3 class="card-title">Health &amp; Queue Alerts (${healthIssues.length})</h3>
-                        <button class="btn btn-secondary btn-sm" onclick="Views.pruneStaleWorkers()">Prune Disconnected Workers</button>
+                        ${workerNodes.some(w => w.status === 'disconnected') ? `<button class="btn btn-secondary btn-sm" onclick="Views.pruneStaleWorkers()">Prune Disconnected Workers</button>` : ''}
                     </div>
                     <div class="card-body">
+                        ${healthIssues.length > 0 ? `
                         <ul style="margin: 0; padding-left: 18px; display: grid; gap: 6px;">
                             ${healthIssues.map(issue => `<li>${escapeHtml(issue)}</li>`).join('')}
-                        </ul>
+                        </ul>` : '<div class="text-sm text-muted">Inspect stuck jobs below.</div>'}
                         ${stuckJobs.length > 0 ? `
                         <div style="margin-top: var(--space-4);">
                             <div class="text-sm text-muted" style="margin-bottom: 8px;">Stuck Processing Jobs</div>
@@ -11420,7 +11512,7 @@ console.log(data);`
                                             <td>${escapeHtml(sj.model || '')}</td>
                                             <td>${escapeHtml([sj.project_name, sj.username].filter(Boolean).join(' · ') || '—')}</td>
                                             <td>${escapeHtml(fmtUptime(sj.age_seconds))}</td>
-                                            <td><button class="btn btn-ghost btn-sm text-danger" onclick="App.failStuckJob('${escapeHtml(sj.job_id || '')}')">Mark Failed</button></td>
+                                            <td><button class="btn btn-ghost btn-sm text-danger" onclick="Views.failStuckJob('${escapeHtml(sj.job_id || '')}')">Mark Failed</button></td>
                                         </tr>
                                     `).join('')}
                                 </tbody>
@@ -11429,70 +11521,174 @@ console.log(data);`
                     </div>
                 </div>` : ''}
 
-                <!-- Worker Heartbeats & Model Pool Status -->
+                <!-- Model Execution Readiness & Pool Capacity -->
                 <div class="card" style="margin-bottom: var(--space-6);">
-                    <div class="card-header flex justify-between items-center">
-                        <h3 class="card-title">Worker Nodes &amp; Model Runtime (${workerNodes.length} registered)</h3>
-                        <div class="flex items-center" style="gap: 8px;">
+                    <div class="card-header flex justify-between items-center" style="flex-wrap: wrap; gap: 8px;">
+                        <div>
+                            <h3 class="card-title" style="margin: 0;">Model Execution Capacity (${readyCount}/${activeCount} ready)</h3>
+                            <div class="text-sm text-muted" style="margin-top: 2px;">Tracks Redis GPU workers, deployed containers, LAN/custom endpoints, and NVIDIA Cloud NIM credentials.</div>
+                        </div>
+                        ${legacyPools.length > 0 ? `
+                        <label class="text-sm text-muted" style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
+                            <input type="checkbox" ${showLegacy ? 'checked' : ''} onchange="Views.toggleLegacyWorkers(this.checked)">
+                            Show retired &amp; alias models (${legacyPools.length})
+                        </label>` : ''}
+                    </div>
+                    ${needsKeyCount > 0 ? `
+                    <div style="padding: 10px 16px; border-bottom: 1px solid var(--border-color, rgba(255,255,255,0.08)); background: rgba(245, 158, 11, 0.08); font-size: 13px;">
+                        ${needsKeyCount} active Cloud NIM model(s) require an NVIDIA API key or a self-hosted endpoint. Configure a key in <a href="#server-keys" style="text-decoration: underline;">Server API Keys</a> or deploy containers in <a href="#model-library" style="text-decoration: underline;">Model Library</a>.
+                    </div>` : ''}
+                    <div class="card-body" style="padding: 0;">
+                        <table class="table">
+                            <thead>
+                                <tr>
+                                    <th>Model</th>
+                                    <th>Execution Backend</th>
+                                    <th>Capacity / Route</th>
+                                    <th>Status</th>
+                                    <th>Queued</th>
+                                    <th>Processing (Stuck)</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${visiblePools.map(m => {
+                                    const mm = modeMeta[m.execution_mode] || { badge: 'secondary', label: m.location_label || 'Unknown' };
+                                    const rm = runtimeMeta(m);
+                                    const stuckCount = Number(m.stuck_processing_jobs || 0);
+                                    return `
+                                        <tr style="${m.retired || m.is_active === false ? 'opacity: 0.68;' : ''}">
+                                            <td>
+                                                <strong>${escapeHtml(m.model_name || m.model_id || '')}</strong>
+                                                <small class="text-muted">(${escapeHtml(m.model_id || '')})</small>
+                                                ${m.restart_pending ? '<span class="badge badge-warning" style="margin-left: 6px;">Restart pending</span>' : ''}
+                                            </td>
+                                            <td>
+                                                <span class="badge badge-${mm.badge}">${escapeHtml(mm.label)}</span>
+                                                <div class="text-sm text-muted" style="margin-top: 2px;">${escapeHtml(m.location_label || '')}</div>
+                                            </td>
+                                            <td>${renderBackendCapacity(m)}</td>
+                                            <td><span class="badge badge-${rm.badge}">${escapeHtml(rm.label)}</span></td>
+                                            <td>${Number(m.queue_depth || 0)}</td>
+                                            <td>${Number(m.processing_jobs || 0)}${stuckCount > 0 ? ` <span class="badge badge-danger">${stuckCount} stuck</span>` : ''}</td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                                ${visiblePools.length === 0 ? '<tr><td colspan="6" class="text-center text-muted">No configured models reported.</td></tr>' : ''}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Self-Hosted Containers & Redis Worker Nodes -->
+                <div class="grid grid-2" style="margin-bottom: var(--space-6); gap: var(--space-4);">
+                    <div class="card">
+                        <div class="card-header flex justify-between items-center">
+                            <h3 class="card-title">Redis GPU Worker Nodes (${workerNodes.length})</h3>
                             ${workerNodes.some(w => w.status === 'disconnected') ? `<button class="btn btn-secondary btn-sm" onclick="Views.pruneStaleWorkers()">Prune Stale</button>` : ''}
                         </div>
+                        <div class="card-body" style="padding: 0;">
+                            <table class="table">
+                                <thead>
+                                    <tr>
+                                        <th>Worker</th>
+                                        <th>Model</th>
+                                        <th>Status</th>
+                                        <th>Done / Fail</th>
+                                        <th>Last Seen</th>
+                                        <th></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${workerNodes.map(w => `
+                                        <tr>
+                                            <td><code>${escapeHtml(w.worker_id || '')}</code></td>
+                                            <td>${escapeHtml(w.worker_type || 'N/A')}</td>
+                                            <td><span class="badge badge-${w.status === 'active' ? 'success' : 'danger'}">${escapeHtml(w.status || 'unknown')}</span></td>
+                                            <td>${Number(w.jobs_completed || 0)} / ${Number(w.jobs_failed || 0)}</td>
+                                            <td>${w.last_seen_ago_seconds != null ? `${Math.round(Number(w.last_seen_ago_seconds))}s ago` : '—'}</td>
+                                            <td><button class="btn btn-ghost btn-sm text-danger" onclick="Views.pruneStaleWorkers('${escapeHtml(w.worker_id || '')}')">Remove</button></td>
+                                        </tr>
+                                    `).join('')}
+                                    ${workerNodes.length === 0 ? '<tr><td colspan="6" class="text-center text-muted">No Redis worker processes registered — models use Cloud NIM or HTTP endpoints directly.</td></tr>' : ''}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header flex justify-between items-center">
+                            <h3 class="card-title">Self-Hosted Containers (${deployments.length})</h3>
+                            <a class="btn btn-secondary btn-sm" href="#model-library">Manage in Library</a>
+                        </div>
+                        <div class="card-body" style="padding: 0;">
+                            <table class="table">
+                                <thead>
+                                    <tr>
+                                        <th>Model</th>
+                                        <th>Target / Port</th>
+                                        <th>Status</th>
+                                        <th>Updated</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${deployments.map(d => {
+                                        const st = String(d.status || 'unknown').toLowerCase();
+                                        const stBadge = st === 'running' ? 'success' : (st === 'starting' || st === 'pulling' ? 'warning' : 'danger');
+                                        return `
+                                            <tr>
+                                                <td><strong>${escapeHtml(d.model_id || '')}</strong>${d.container_name ? `<div class="text-sm text-muted"><code>${escapeHtml(d.container_name)}</code></div>` : ''}</td>
+                                                <td>${escapeHtml(d.target || 'local')}${d.port ? ` :${escapeHtml(String(d.port))}` : ''}</td>
+                                                <td><span class="badge badge-${stBadge}">${escapeHtml(st.toUpperCase())}</span></td>
+                                                <td>${d.updated_at ? App.formatDate(d.updated_at) : '—'}</td>
+                                            </tr>
+                                        `;
+                                    }).join('')}
+                                    ${deployments.length === 0 ? '<tr><td colspan="4" class="text-center text-muted">No self-hosted containers deployed yet.</td></tr>' : ''}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- External Bridge Workers (wk_ keys & external_job_queue) -->
+                <div class="card" style="margin-bottom: var(--space-6);">
+                    <div class="card-header flex justify-between items-center" style="flex-wrap: wrap; gap: 8px;">
+                        <div>
+                            <h3 class="card-title" style="margin: 0;">External Bridge Workers (${extKeysActive} active keys)</h3>
+                            <div class="text-sm text-muted" style="margin-top: 2px;">
+                                Bridge queue: ${extQueuePending} pending · ${extQueueActive} in flight · ${Number(externalQueue.completed || 0)} completed · ${Number(externalQueue.failed || 0)} failed
+                            </div>
+                        </div>
+                        <a class="btn btn-secondary btn-sm" href="#developer">Worker Keys &amp; Docs</a>
                     </div>
                     <div class="card-body" style="padding: 0;">
                         <table class="table">
                             <thead>
                                 <tr>
-                                    <th>Worker ID</th>
-                                    <th>Type / Model</th>
+                                    <th>Key Name</th>
+                                    <th>Prefix</th>
+                                    <th>Owner</th>
+                                    <th>Model Scope</th>
+                                    <th>Requests</th>
                                     <th>Status</th>
-                                    <th>Completed / Failed</th>
-                                    <th>Last Seen</th>
-                                    <th>Actions</th>
+                                    <th>Last Used</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                ${workerNodes.map(w => `
+                                ${externalWorkers.map(k => `
                                     <tr>
-                                        <td><code>${escapeHtml(w.worker_id || '')}</code></td>
-                                        <td>${escapeHtml(w.worker_type || 'N/A')}</td>
-                                        <td><span class="badge badge-${w.status === 'active' ? 'success' : 'danger'}">${escapeHtml(w.status || 'unknown')}</span></td>
-                                        <td>${Number(w.jobs_completed || 0)} / ${Number(w.jobs_failed || 0)}</td>
-                                        <td>${w.last_seen_ago_seconds != null ? `${Math.round(Number(w.last_seen_ago_seconds))}s ago` : '—'}</td>
-                                        <td>
-                                            <button class="btn btn-ghost btn-sm text-danger" onclick="Views.pruneStaleWorkers('${escapeHtml(w.worker_id || '')}')">Remove</button>
-                                        </td>
+                                        <td><strong>${escapeHtml(k.name || '')}</strong></td>
+                                        <td><code>${escapeHtml(k.key_prefix || '')}</code></td>
+                                        <td>${escapeHtml(k.owner_username || '—')}</td>
+                                        <td>${escapeHtml(k.scope_model_type || 'all')}</td>
+                                        <td>${Number(k.total_requests || 0)}</td>
+                                        <td><span class="badge badge-${k.is_active ? 'success' : 'secondary'}">${k.is_active ? 'ACTIVE' : 'REVOKED'}</span></td>
+                                        <td>${k.last_used_at ? App.formatDate(k.last_used_at) : 'Never'}</td>
                                     </tr>
                                 `).join('')}
-                                ${workerNodes.length === 0 ? '<tr><td colspan="6" class="text-center text-muted">No live worker heartbeats recorded in Redis yet.</td></tr>' : ''}
+                                ${externalWorkers.length === 0 ? '<tr><td colspan="7" class="text-center text-muted">No external worker (wk_) keys provisioned.</td></tr>' : ''}
                             </tbody>
                         </table>
-                        <div style="border-top: 1px solid var(--border-color, rgba(255,255,255,0.08)); padding: var(--space-4);">
-                            <div class="text-sm text-muted" style="margin-bottom: var(--space-3); font-weight: 600;">Model Pool Capacity (/api/workers)</div>
-                            <table class="table">
-                                <thead>
-                                    <tr>
-                                        <th>Model</th>
-                                        <th>Workers</th>
-                                        <th>Runtime</th>
-                                        <th>Queued</th>
-                                        <th>Processing (Stuck)</th>
-                                        <th>Max Uptime</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${modelWorkers.map(m => `
-                                        <tr>
-                                            <td><strong>${escapeHtml(m.model_name || m.model_id || '')}</strong> <small class="text-muted">(${escapeHtml(m.model_id || '')})</small></td>
-                                            <td>${Number(m.count || 0)}</td>
-                                            <td><span class="badge badge-${m.runtime_status === 'online' ? 'success' : (m.runtime_status === 'degraded' ? 'warning' : 'secondary')}">${escapeHtml(m.runtime_status || m.status || 'offline')}</span></td>
-                                            <td>${Number(m.queue_depth || 0)}</td>
-                                            <td>${Number(m.processing_jobs || 0)}${Number(m.stuck_processing_jobs || 0) > 0 ? ` <span class="badge badge-danger">${Number(m.stuck_processing_jobs)} stuck</span>` : ''}</td>
-                                            <td>${m.uptime_seconds_max ? escapeHtml(fmtUptime(m.uptime_seconds_max)) : '—'}</td>
-                                        </tr>
-                                    `).join('')}
-                                    ${modelWorkers.length === 0 ? '<tr><td colspan="6" class="text-center text-muted">No configured model pools reported.</td></tr>' : ''}
-                                </tbody>
-                            </table>
-                        </div>
                     </div>
                 </div>
 
@@ -11577,33 +11773,15 @@ console.log(data);`
                 </div>
 
                 <div class="card">
-                    <div class="card-header flex justify-between items-center">
-                        <h3 class="card-title">User Management</h3>
-                        <a class="btn btn-secondary btn-sm" href="/admin/accounts">Full Account Controls &rarr;</a>
-                    </div>
-                    <div class="card-body" style="padding: 0;">
-                        <table class="table">
-                            <thead>
-                                <tr>
-                                    <th>Username</th>
-                                    <th>Email</th>
-                                    <th>Role / Plan</th>
-                                    <th>Status</th>
-                                    <th>Created</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                ${(stats.users || []).map(u => `
-                                    <tr>
-                                        <td><strong>${escapeHtml(u.username || '')}</strong></td>
-                                        <td>${escapeHtml(u.email || '—')}</td>
-                                        <td><span style="font-size: 0.7rem; padding: 2px 6px; border-radius: var(--r-ui, 0px); background: rgba(99, 102, 241, 0.08); color: var(--color-text-muted);">${escapeHtml(u.role || 'scientist')} · ${escapeHtml(u.plan || 'Standard')}</span></td>
-                                        <td><span class="badge badge-${u.is_active === 0 || u.is_active === false ? 'danger' : 'success'}">${u.is_active === 0 || u.is_active === false ? 'Disabled' : 'Active'}</span></td>
-                                        <td>${u.created_at ? App.formatDate(u.created_at) : '—'}</td>
-                                    </tr>
-                                `).join('')}
-                            </tbody>
-                        </table>
+                    <div class="card-header flex justify-between items-center" style="flex-wrap: wrap; gap: 8px;">
+                        <div>
+                            <h3 class="card-title" style="margin: 0;">User Accounts (${dbStats.total_users || (stats.users || []).length})</h3>
+                            <div class="text-sm text-muted" style="margin-top: 2px;">Manage plans, roles, passwords, and active status in the dedicated Users view.</div>
+                        </div>
+                        <div class="flex items-center" style="gap: 8px;">
+                            <a class="btn btn-secondary btn-sm" href="#server-users">Manage Users</a>
+                            <a class="btn btn-secondary btn-sm" href="/admin/accounts">Full Account Controls &rarr;</a>
+                        </div>
                     </div>
                 </div>
             `;
@@ -11620,6 +11798,11 @@ console.log(data);`
             `;
             Toast.error('Failed to load admin data');
         }
+    },
+
+    toggleLegacyWorkers(checked) {
+        this._showLegacyWorkers = Boolean(checked);
+        this.renderAdmin();
     },
 
     async pruneStaleWorkers(workerId) {
@@ -18731,6 +18914,36 @@ if signature == expected:
         ).toLowerCase();
 
         let runtimeStatus = statedRuntimeStatus;
+        if (runtimeStatus === 'ready') {
+            return {
+                runtimeStatus: 'online',
+                status: 'operational',
+                statusLabel: 'Ready',
+                workerCount,
+                activeJobs,
+                queueDepth,
+            };
+        }
+        if (runtimeStatus === 'needs_key') {
+            return {
+                runtimeStatus: 'degraded',
+                status: 'degraded',
+                statusLabel: 'Needs Key',
+                workerCount,
+                activeJobs,
+                queueDepth,
+            };
+        }
+        if (runtimeStatus === 'retired' || runtimeStatus === 'inactive') {
+            return {
+                runtimeStatus: 'offline',
+                status: 'inoperable',
+                statusLabel: runtimeStatus === 'retired' ? 'Retired' : 'Inactive',
+                workerCount,
+                activeJobs,
+                queueDepth,
+            };
+        }
         if (!['online', 'busy', 'degraded', 'offline'].includes(runtimeStatus)) {
             // If health check says operational, treat as online even with 0 workers
             if (healthStatus === 'operational' && workerCount === 0) {
@@ -41303,8 +41516,8 @@ const App = {
             title: 'Invite Team Member',
             content: `
                 <div class="form-group">
-                    <label class="form-label">Email Address</label>
-                    <input type="email" class="form-input" id="new-member-email" placeholder="Enter email address">
+                    <label class="form-label">Username or Email</label>
+                    <input type="text" class="form-input" id="new-member-email" placeholder="Enter username or email">
                 </div>
                 <div class="form-group">
                     <label class="form-label">Role</label>
@@ -41314,7 +41527,7 @@ const App = {
                         <option value="Project Manager">Manager - Full project access</option>
                     </select>
                 </div>
-                <p class="text-xs text-muted">An email invitation will be sent to the user.</p>
+                <p class="text-xs text-muted">They will receive an in-app notification (and an email if mail is configured).</p>
             `,
             confirmText: 'Send Invitation',
             onConfirm: async () => {
@@ -41322,7 +41535,7 @@ const App = {
                 const role = document.getElementById('new-member-role').value;
 
                 if (!email) {
-                    Toast.error('Please enter an email address');
+                    Toast.error('Please enter a username or email');
                     return;
                 }
 
@@ -41348,7 +41561,7 @@ const App = {
         const role = roleSelect?.value;
 
         if (!email) {
-            Toast.error('Please enter an email address');
+            Toast.error('Please enter a username or email');
             return;
         }
 
@@ -41369,7 +41582,7 @@ const App = {
         const textarea = document.getElementById(`invite-emails-${projectId}`);
         const raw = textarea?.value?.trim();
         if (!raw) {
-            Toast.error('Enter at least one student email address');
+            Toast.error('Enter at least one student username or email');
             return;
         }
 

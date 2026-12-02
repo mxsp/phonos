@@ -28,7 +28,7 @@ def fold(seq):
         os.makedirs(out)
         with open(fasta, "w") as fh:
             fh.write(f">query\n{seq}\n")
-        cmd = ["omegafold", fasta, out, "--device", "cuda" if DEVICE == "cuda" else "cpu"]
+        cmd = ["python", "/opt/OmegaFold/main.py", fasta, out, "--device", "cuda" if DEVICE == "cuda" else "cpu"]
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, check=False)
         pdbs = sorted(glob.glob(os.path.join(out, "*.pdb")))
         if run.returncode != 0 or not pdbs:

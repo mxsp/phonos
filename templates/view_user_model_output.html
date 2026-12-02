@@ -399,6 +399,17 @@
                     </div>
                 </div>
 
+                {% elif detected_format == 'sdf' %}
+                <!-- SDF poses -->
+                <div class="dashboard-card">
+                    <div class="card-header">
+                        <h3 class="card-title"><span>Ligand poses</span></h3>
+                    </div>
+                    <div class="card-body">
+                        <div id="sdf-display"></div>
+                    </div>
+                </div>
+
                 {% elif result_data %}
                 <!-- JSON Result -->
                 <div class="dashboard-card">
@@ -554,6 +565,8 @@
                 initViewer();
             } else if (detectedFormat === 'fasta') {
                 renderSequence();
+            } else if (detectedFormat === 'sdf') {
+                renderSdf();
             } else if (resultData && Object.keys(resultData).length > 0) {
                 renderJson();
             }
@@ -937,20 +950,110 @@
             }
         }
 
+        // ---- structured result display -------------------------------------------------------
+        function fmtNum(n) {
+            if (!Number.isFinite(n)) return String(n);
+            const a = Math.abs(n);
+            if (a !== 0 && (a < 0.001 || a >= 1e6)) return n.toExponential(2);
+            return String(Math.round(n * 10000) / 10000);
+        }
+
+        function isNumArray(v) { return Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'number'); }
+
+        function summarizeNums(arr) {
+            const min = Math.min(...arr), max = Math.max(...arr), mean = arr.reduce((a, b) => a + b, 0) / arr.length;
+            return arr.length + ' numbers (min ' + fmtNum(min) + ', max ' + fmtNum(max) + ', mean ' + fmtNum(mean) + ') [' +
+                arr.slice(0, 5).map(fmtNum).join(', ') + ', …]';
+        }
+
+        function cellText(v) {
+            if (v === null || v === undefined) return '';
+            if (typeof v === 'number') return fmtNum(v);
+            if (typeof v === 'string') return v.length > 80 ? v.slice(0, 77) + '…' : v;
+            if (isNumArray(v)) return v.length > 6 ? summarizeNums(v) : '[' + v.map(fmtNum).join(', ') + ']';
+            if (Array.isArray(v)) return v.length > 6 ? v.slice(0, 6).map(cellText).join(', ') + ' … +' + (v.length - 6) + ' more' : v.map(cellText).join(', ');
+            return JSON.stringify(v);
+        }
+
+        function el(tag, text, css) {
+            const e = document.createElement(tag);
+            if (text !== undefined) e.textContent = text;
+            if (css) e.style.cssText = css;
+            return e;
+        }
+
+        function buildTable(rows) {
+            const cols = [];
+            rows.forEach(r => Object.keys(r).forEach(k => { if (!cols.includes(k) && cols.length < 12) cols.push(k); }));
+            const wrap = el('div', undefined, 'overflow:auto;max-height:420px;border:1px solid var(--color-border);');
+            const table = el('table', undefined, 'width:100%;border-collapse:collapse;font-size:0.85rem;');
+            const head = el('tr');
+            cols.forEach(c => head.appendChild(el('th', c, 'text-align:left;padding:6px 10px;position:sticky;top:0;background:var(--color-bg-secondary);border-bottom:1px solid var(--color-border);')));
+            table.appendChild(head);
+            rows.slice(0, 200).forEach(r => {
+                const tr = el('tr');
+                cols.forEach(c => tr.appendChild(el('td', cellText(r[c]), 'padding:5px 10px;border-bottom:1px solid var(--color-border);font-family:var(--font-mono, monospace);vertical-align:top;')));
+                table.appendChild(tr);
+            });
+            wrap.appendChild(table);
+            if (rows.length > 200) wrap.appendChild(el('div', 'Showing 200 of ' + rows.length + ' rows. Download for all.', 'padding:6px 10px;font-size:0.8rem;'));
+            return wrap;
+        }
+
+        function renderValue(key, value, depth) {
+            const block = el('div', undefined, 'margin-bottom:var(--space-4);');
+            block.appendChild(el('div', key.replace(/_/g, ' '), 'font-weight:600;margin-bottom:4px;text-transform:capitalize;'));
+            if (Array.isArray(value) && value.length && value.every(x => x && typeof x === 'object' && !Array.isArray(x))) {
+                block.appendChild(el('div', value.length + (value.length === 1 ? ' entry' : ' entries'), 'font-size:0.8rem;color:var(--color-text-muted);margin-bottom:4px;'));
+                block.appendChild(buildTable(value));
+            } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+                const inner = el('div', undefined, 'padding-left:var(--space-3);border-left:2px solid var(--color-border);');
+                Object.entries(value).forEach(([k, v]) => inner.appendChild(renderValue(k, v, depth + 1)));
+                block.appendChild(inner);
+            } else if (typeof value === 'string' && value.length > 500) {
+                block.appendChild(el('div', '[' + value.length.toLocaleString() + ' characters, see Download]', 'color:var(--color-text-muted);'));
+            } else {
+                block.appendChild(el('div', cellText(value), 'font-family:var(--font-mono, monospace);word-break:break-word;'));
+            }
+            return block;
+        }
+
         function renderJson() {
             const container = document.getElementById('json-display');
             if (!container) return;
+            const host = document.createElement('div');
+            Object.entries(resultData).forEach(([k, v]) => host.appendChild(renderValue(k, v, 0)));
+            const raw = document.createElement('details');
+            raw.appendChild(el('summary', 'Raw JSON', 'cursor:pointer;margin-top:var(--space-3);'));
+            const pre = el('pre', JSON.stringify(resultData, (k, v) => (typeof v === 'string' && v.length > 500 ? '[' + v.length + ' characters]' : v), 2), 'max-height:360px;overflow:auto;');
+            raw.appendChild(pre);
+            host.appendChild(raw);
+            container.replaceWith(host);
+        }
 
-            const filtered = {};
-            for (const [key, value] of Object.entries(resultData)) {
-                if (typeof value === 'string' && value.length > 500) {
-                    filtered[key] = '[' + value.length.toLocaleString() + ' characters]';
-                } else {
-                    filtered[key] = value;
+        function parseSdf(text) {
+            return text.split('$$$$').map(b => b.replace(/^\s*\n/, '')).filter(b => b.trim()).map((block, i) => {
+                const lines = block.split('\n');
+                const counts = (lines[3] || '').match(/^\s*(\d+)\s+(\d+)/);
+                const pose = { pose: i + 1, name: (lines[0] || '').trim(), atoms: counts ? Number(counts[1]) : '' };
+                const tag = /^>\s+<([^>]+)>/;
+                for (let n = 0; n < lines.length; n++) {
+                    const m = lines[n].match(tag);
+                    if (m && lines[n + 1] !== undefined) {
+                        const num = Number(lines[n + 1].trim());
+                        pose[m[1]] = lines[n + 1].trim() !== '' && Number.isFinite(num) ? num : lines[n + 1].trim();
+                    }
                 }
-            }
+                return pose;
+            });
+        }
 
-            container.textContent = JSON.stringify(filtered, null, 2);
+        function renderSdf() {
+            const host = document.getElementById('sdf-display');
+            if (!host || !detectedContent) return;
+            const poses = parseSdf(detectedContent);
+            host.appendChild(el('div', poses.length + (poses.length === 1 ? ' pose' : ' poses') + ' in this file. Download it to open the poses in a molecule viewer.', 'margin-bottom:var(--space-3);'));
+            host.appendChild(buildTable(poses));
         }
 
         function copyContent() {
@@ -964,7 +1067,7 @@
 
         function downloadContent() {
             const content = detectedContent || JSON.stringify(resultData, null, 2);
-            const extMap = { pdb: 'pdb', cif: 'cif', fasta: 'fasta' };
+            const extMap = { pdb: 'pdb', cif: 'cif', fasta: 'fasta', sdf: 'sdf' };
             const ext = extMap[detectedFormat] || 'json';
 
             const blob = new Blob([content], { type: 'text/plain' });

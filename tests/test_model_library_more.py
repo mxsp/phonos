@@ -3,6 +3,7 @@
     .venv/bin/python -m pytest tests/test_model_library_more.py -q
 """
 import os
+import types
 import sys
 from unittest.mock import patch
 
@@ -267,3 +268,169 @@ def test_remove_reports_docker_errors_and_keeps_the_record(monkeypatch):
         returncode=1, stdout="", stderr="Error: No such container: phonos-model-esmfold"))
     assert "Removed" in dep.container_action(None, "esmfold", "remove")  # already gone is fine
     assert ("stop_using", "esmfold") in saved and ("esmfold", None) in saved
+
+
+def test_hugging_face_hosted_models_link_to_their_repo():
+    by = {m["id"]: m for m in cat.public_catalog()}
+    for mid in ("esmfold", "esm2", "evo2", "openfold3", "prott5", "chemberta", "dnabert2", "nucleotide-transformer"):
+        assert by[mid]["hf_url"].startswith("https://huggingface.co/"), mid
+    assert by["openfold3"]["hf_url"].endswith("OpenFold/OpenFold3")
+
+
+def test_text_option_accepts_urls_only():
+    assert cat.validate_options("alphafold2", {"msa_url": "http://host.docker.internal:8120"})["PHONOS_MSA_URL"] == "http://host.docker.internal:8120"
+    assert cat.validate_options("alphafold2", {})["PHONOS_MSA_URL"] == ""
+    for bad in ("file:///etc/passwd", "http://x y", "javascript:alert(1)"):
+        with pytest.raises(ValueError):
+            cat.validate_options("alphafold2", {"msa_url": bad})
+
+
+# What each model container returns (the shape its server.py produces), pushed through the real extraction code
+# that turns a custom-model response into a saved file. ``ext`` is the file type Phonos must end up with.
+PDB_TEXT = "ATOM      1  N   MET A   1      27.340  24.430   2.614  1.00 92.00           N\nEND\n"
+CIF_TEXT = "data_model\nloop_\n_atom_site.group_PDB\n_atom_site.id\nATOM 1\n"
+SDF_TEXT = "mol\n  gnina\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0\nM  END\n$$$$\n"
+RESPONSES = {
+    "esmfold": ({"pdbs": [PDB_TEXT]}, "pdb"),
+    "omegafold": ({"pdbs": [PDB_TEXT]}, "pdb"),
+    "alphafold2": ({"pdbs": ["MODEL        1\n" + PDB_TEXT]}, "pdb"),
+    "rfdiffusion": ({"pdbs": ["REMARK PDBinfo-LINE    1 design\n" + PDB_TEXT]}, "pdb"),
+    "proteinmpnn": ({"mfasta": ">input, score=1.5\nAAAA\n>T=0.1, sample=1\nACDE\n", "scores": [1.5]}, "fasta"),
+    "boltz2": ({"structures": [{"structure": CIF_TEXT, "format": "mmcif"}]}, "cif"),
+    "chai1": ({"structures": [{"structure": CIF_TEXT, "format": "cif"}]}, "cif"),
+    "openfold3": ({"structures": [{"structure": CIF_TEXT, "format": "cif"}]}, "cif"),
+    "alphafold3": ({"structures": [{"structure": CIF_TEXT, "format": "cif"}]}, "cif"),
+    "diffdock": ({"ligand_positions": [SDF_TEXT]}, "sdf"),
+    "gnina": ({"sdf": SDF_TEXT + SDF_TEXT, "ligand_positions": [SDF_TEXT], "scores": []}, "sdf"),
+    "evo2": ({"sequence": "ACGTACGTACGTACGT", "sampled_probs": []}, "fasta"),
+    "esm2": ({"model": "m", "dim": 2, "embeddings": [{"length": 3, "mean": [0.1, 0.2]}]}, "json"),
+    "prott5": ({"model": "m", "dim": 2, "embeddings": [{"length": 3, "mean": [0.1, 0.2]}]}, "json"),
+    "chemberta": ({"model": "m", "dim": 2, "embeddings": [{"smiles": "CCO", "mean": [0.1, 0.2]}]}, "json"),
+    "dnabert2": ({"model": "m", "dim": 2, "embeddings": [{"length": 4, "mean": [0.1, 0.2]}]}, "json"),
+    "nucleotide-transformer": ({"model": "m", "dim": 2, "embeddings": [{"length": 4, "mean": [0.1, 0.2]}]}, "json"),
+    "p2rank": ({"pockets": [{"rank": 1, "score": 9.0, "probability": 0.8, "center": [1, 2, 3], "residues": ["A_1"]}]}, "json"),
+    "foldseek": ({"database": "pdb", "hits": [{"target": "1abc_A", "identity": 0.9, "length": 50, "evalue": 1e-9, "bits": 99.0}]}, "json"),
+}
+
+
+def test_every_deployable_model_output_becomes_the_right_file():
+    from phonos_app.helpers.custom_endpoint_runner import _detect_bio_payload, _extract_dot_path
+
+    deployable = {m["id"] for m in cat.CATALOG if m.get("deployable") or m.get("containers")}
+    assert deployable == set(RESPONSES), sorted(deployable ^ set(RESPONSES))  # a new model needs a sample here
+    for mid, (body, ext) in RESPONSES.items():
+        spec = cat.RUN_SPECS[mid]
+        extracted = _extract_dot_path(body, spec["result_path"]) if spec["result_path"] else body
+        content, got = _detect_bio_payload(extracted, preferred_ext=spec["output"])
+        assert got == ext == spec["output"], (mid, got, ext)
+        assert content and content.strip(), mid
+        if ext == "fasta":
+            assert content.lstrip().startswith(">"), mid  # a FASTA file needs its header line
+        if ext in ("pdb", "cif", "sdf"):
+            assert isinstance(extracted, str), mid  # a file, not JSON text
+
+
+UI_TYPES = {"sequence", "smiles", "file", "number", "text", "textarea", "select", "boolean"}
+
+
+def test_input_forms_use_known_types_and_match_the_containers():
+    models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy", "models")
+    for mid, spec in cat.RUN_SPECS.items():
+        names = [f["name"] for f in spec["schema"]]
+        assert len(names) == len(set(names)), mid
+        server = os.path.join(models_dir, mid, "server.py")
+        for f in spec["schema"]:
+            assert f["type"] in UI_TYPES, (mid, f["name"], f["type"])
+            assert f.get("label"), (mid, f["name"])
+            if f["type"] == "number" and "min" in f:
+                assert f["min"] <= float(f["default"]) <= f["max"], (mid, f["name"])  # defaults inside their own limits
+            if f["type"] == "file":
+                assert f.get("extensions"), (mid, f["name"])
+            if os.path.isfile(server):  # the container must actually read this field
+                assert f'"{f["name"]}"' in open(server).read() or f"'{f['name']}'" in open(server).read(), (mid, f["name"])
+        if spec["schema"] and mid in ("esmfold", "esm2", "omegafold", "alphafold2", "prott5", "boltz2", "chai1", "openfold3"):
+            assert spec["schema"][0]["type"] == "sequence" and spec["schema"][0]["required"], mid
+
+
+def test_plain_sequence_strips_fasta_and_takes_the_first_record():
+    from phonos_app.helpers.custom_endpoint_runner import plain_sequence
+
+    assert plain_sequence(">a\nMKT\nAYI\n>b\nGGG") == "MKTAYI"
+    assert plain_sequence("  mkt ay\n") == "mkt ay"
+    assert plain_sequence("") == ""
+
+
+class _Rows:
+    def __init__(self, rows): self.rows = rows
+    def execute(self, sql, params):
+        self.params = params
+        row = self.rows.get((params[0], params[1]))
+        return types.SimpleNamespace(fetchone=lambda: row)
+
+
+def test_file_inputs_resolve_inside_the_project_only(tmp_path):
+    from phonos_app.helpers.custom_endpoint_runner import resolve_file_inputs
+
+    pdb = tmp_path / "a.pdb"
+    pdb.write_text("ATOM      1  N   MET A   1\n")
+    db = _Rows({(7, 3): {"name": "a.pdb", "path": str(pdb), "size": 10}})
+    model = {"input_schema": [{"name": "protein", "type": "file", "label": "Protein"},
+                              {"name": "sequence", "type": "sequence"}, {"name": "n", "type": "number"}]}
+    out = resolve_file_inputs(db, model, {"protein": 7, "sequence": ">q\nMKT", "n": 5}, 3)
+    assert out == {"protein": "ATOM      1  N   MET A   1\n", "sequence": "MKT", "n": 5}
+    assert resolve_file_inputs(db, model, {"protein": None}, 3) == {"protein": None}
+    with pytest.raises(ValueError, match="not part of this project"):
+        resolve_file_inputs(db, model, {"protein": 7}, 99)  # same id, other project
+    with pytest.raises(ValueError, match="choose a file"):
+        resolve_file_inputs(db, model, {"protein": "abc"}, 3)
+    big = tmp_path / "big.pdb"
+    big.write_bytes(b"A" * (5 * 1024 * 1024 + 1))
+    db2 = _Rows({(8, 3): {"name": "big.pdb", "path": str(big), "size": 1}})
+    with pytest.raises(ValueError, match="larger than"):
+        resolve_file_inputs(db2, model, {"protein": 8}, 3)
+
+
+def _remove_env(monkeypatch, runner):
+    saved = []
+    monkeypatch.setattr(dep, "list_deployments", lambda db: {"esm2": {"target": "local", "container": "phonos-model-esm2"}})
+    monkeypatch.setattr(dep, "get_target", lambda db, tid: dict(dep.LOCAL_TARGET))
+    monkeypatch.setattr(dep, "_save_deployment", lambda db, mid, data: saved.append((mid, data)))
+    monkeypatch.setattr(dep, "stop_using", lambda db, mid: None)
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return runner(cmd)
+
+    monkeypatch.setattr(dep.subprocess, "run", run)
+    return calls, saved
+
+
+def test_removing_a_model_deletes_its_weights_volume(monkeypatch):
+    ok = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    calls, saved = _remove_env(monkeypatch, lambda cmd: ok)
+    msg = dep.container_action(None, "esm2", "remove")
+    assert calls[-1][-3:] == ["volume", "rm", "phonos-model-esm2-cache"]
+    assert calls[0][-3:] == ["rm", "-f", "phonos-model-esm2"]  # the container goes first, then its volume
+    assert "weights deleted" in msg and ("esm2", None) in saved
+
+
+def test_keep_cache_leaves_the_volume(monkeypatch):
+    ok = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    calls, _ = _remove_env(monkeypatch, lambda cmd: ok)
+    msg = dep.container_action(None, "esm2", "remove", keep_cache=True)
+    assert not any("volume" in c for c in calls) and "weights" not in msg
+
+
+def test_volume_problems_never_fail_the_removal(monkeypatch):
+    def runner(cmd):
+        if "volume" in cmd:
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="Error: volume is in use - [abc123]")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    _, saved = _remove_env(monkeypatch, runner)
+    msg = dep.container_action(None, "esm2", "remove")
+    assert "could not be deleted" in msg and "in use" in msg and ("esm2", None) in saved  # still removed
+    _remove_env(monkeypatch, lambda cmd: types.SimpleNamespace(
+        returncode=1 if "volume" in cmd else 0, stdout="", stderr="Error: No such volume: x"))
+    assert "No weights cache was left" in dep.container_action(None, "esm2", "remove")

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="admin.pageTitle">Phonos - Admin Panel</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}?v=6248268e">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=6e8a3deb">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=c4a12e8f">
     {% include '_i18n_scripts.html' %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}?v=9e43b44e">
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}?v=191f838c" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
@@ -31,17 +31,18 @@
 
         <div class="grid grid-2" style="gap: var(--space-4);">
             <div class="card">
-                <div class="card-header">
-                    <h3 class="card-title" data-i18n="admin.activeWorkers">Active Workers</h3>
+                <div class="card-header flex justify-between items-center">
+                    <h3 class="card-title">Model Execution Readiness</h3>
+                    <a href="/admin/settings#endpoints" class="btn btn-secondary btn-sm">Configure Endpoints</a>
                 </div>
-                <div class="card-body" id="workers-list">
-                    <div class="spinner"></div>
+                <div class="card-body" id="workers-list" style="padding: 0;">
+                    <div class="spinner" style="padding: var(--space-4);"></div>
                 </div>
             </div>
 
             <div class="card">
                 <div class="card-header">
-                    <h3 class="card-title" data-i18n="admin.recentActivity">Recent Activity</h3>
+                    <h3 class="card-title">Runtime &amp; Bridge Health</h3>
                 </div>
                 <div class="card-body" id="activity-list">
                     <div class="spinner"></div>
@@ -79,23 +80,30 @@
 
                 const dbStats = stats.database_stats || {};
                 const sysStats = stats.system_stats || {};
+                const execSum = stats.execution_summary || {};
                 const totalUsers = dbStats.total_users ?? stats.total_users ?? 0;
                 const activeWorkers = sysStats.active_workers ?? stats.active_workers ?? 0;
+                const readyModels = execSum.ready_models ?? 0;
+                const activeModels = execSum.active_models ?? 0;
                 const jobsToday = dbStats.jobs_today ?? stats.jobs_today ?? 0;
                 const totalProjects = dbStats.total_projects ?? stats.total_projects ?? 0;
+                const deploymentsRunning = execSum.deployments_running ?? 0;
+                const extKeysActive = execSum.external_worker_keys_active ?? 0;
 
                 document.getElementById('admin-stats').innerHTML = `
                     <div class="card"><div class="card-body">
-                        <div class="text-sm text-muted">${escHtml(totalUsersText)}</div>
-                        <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(totalUsers)}</div>
-                    </div></div>
-                    <div class="card"><div class="card-body">
-                        <div class="text-sm text-muted">${escHtml(activeWorkersText)}</div>
-                        <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(activeWorkers)}</div>
+                        <div class="text-sm text-muted">Ready Models</div>
+                        <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(readyModels)} / ${escHtml(activeModels)}</div>
+                        <div class="text-sm text-muted">${escHtml(activeWorkers)} Redis · ${escHtml(deploymentsRunning)} containers · ${escHtml(extKeysActive)} wk_ keys</div>
                     </div></div>
                     <div class="card"><div class="card-body">
                         <div class="text-sm text-muted">${escHtml(jobsTodayText)}</div>
                         <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(jobsToday)}</div>
+                        <div class="text-sm text-muted">${escHtml(sysStats.jobs_processing ?? 0)} processing · ${escHtml(sysStats.jobs_queued ?? 0)} queued</div>
+                    </div></div>
+                    <div class="card"><div class="card-body">
+                        <div class="text-sm text-muted">${escHtml(totalUsersText)}</div>
+                        <div style="font-size: var(--text-2xl); font-weight: 600;">${escHtml(totalUsers)}</div>
                     </div></div>
                     <div class="card"><div class="card-body">
                         <div class="text-sm text-muted">${escHtml(totalProjectsText)}</div>
@@ -105,27 +113,54 @@
 
                 const workersResp = await fetch('/api/workers');
                 const workers = await workersResp.json();
-                const noActiveWorkersText = window.i18n ? window.i18n.t('admin.noActiveWorkers') : 'No active workers';
-                const workerList = Array.isArray(workers) ? workers : [];
+                const allPools = Array.isArray(stats.model_pools) && stats.model_pools.length
+                    ? stats.model_pools
+                    : (Array.isArray(workers) ? workers : []);
+                const activePools = allPools.filter(m => !m.retired && m.is_active !== false);
+                const visiblePools = activePools.length ? activePools : allPools;
 
-                document.getElementById('workers-list').innerHTML = workerList.length ? workerList.map(w => `
-                    <div class="file-item">
-                        <div class="job-status">
-                            <span class="job-status-dot ${w.runtime_status === 'online' || w.status === 'online' ? 'completed' : 'pending'}"></span>
-                        </div>
-                        <div class="file-info">
-                            <div class="file-name">${escHtml(w.model_name || w.model_id)} (${Number(w.count || 0)} active)</div>
-                            <div class="file-meta">Status: ${escHtml(w.runtime_status || w.status || 'offline')} · Queue: ${Number(w.queue_depth || 0)} · Processing: ${Number(w.processing_jobs || 0)}</div>
-                        </div>
-                    </div>
-                `).join('') : `<p class="text-muted">${escHtml(noActiveWorkersText)}</p>`;
+                const statusBadge = (w) => {
+                    const rs = String(w.runtime_status || w.status || 'offline').toLowerCase();
+                    if (rs === 'online') return ['success', 'ONLINE'];
+                    if (rs === 'busy') return ['info', 'BUSY'];
+                    if (rs === 'ready') return ['success', 'READY'];
+                    if (rs === 'needs_key') return ['warning', 'NEEDS KEY'];
+                    if (rs === 'degraded') return ['warning', 'DEGRADED'];
+                    if (rs === 'retired' || rs === 'inactive') return ['secondary', rs.toUpperCase()];
+                    return ['danger', 'OFFLINE'];
+                };
+
+                document.getElementById('workers-list').innerHTML = visiblePools.length ? `
+                    <table class="table">
+                        <thead><tr><th>Model</th><th>Backend</th><th>Status</th><th>Queue / Proc</th></tr></thead>
+                        <tbody>
+                            ${visiblePools.map(w => {
+                                const [cls, lbl] = statusBadge(w);
+                                const backend = w.location_label || (Number(w.count || 0) > 0 ? `${Number(w.count)} worker(s)` : 'NVIDIA cloud');
+                                return `
+                                    <tr>
+                                        <td><strong>${escHtml(w.model_name || w.model_id)}</strong> <small class="text-muted">(${escHtml(w.model_id)})</small></td>
+                                        <td>${escHtml(backend)}${Number(w.count || 0) > 0 ? ` <small class="text-muted">(${Number(w.count)}w)</small>` : ''}</td>
+                                        <td><span class="badge badge-${cls}">${escHtml(lbl)}</span></td>
+                                        <td>${Number(w.queue_depth || 0)} / ${Number(w.processing_jobs || 0)}</td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                ` : '<p class="text-muted" style="padding: var(--space-4);">No models reported.</p>';
 
                 const issues = Array.isArray(stats.health_issues) ? stats.health_issues : [];
                 const heartbeatNodes = Array.isArray(stats.worker_stats) ? stats.worker_stats : [];
+                const extQ = stats.external_queue || {};
+                const nimKeyText = execSum.nvidia_key_configured ? `Configured (${execSum.nvidia_key_source || 'ok'})` : 'Not set';
                 document.getElementById('activity-list').innerHTML = `
-                    <div class="text-sm text-muted" style="margin-bottom: 8px;">Redis mode: <strong>${escHtml(sysStats.redis_mode || 'unknown')}</strong> · Queued: <strong>${escHtml(sysStats.jobs_queued ?? 0)}</strong> · Processing: <strong>${escHtml(sysStats.jobs_processing ?? 0)}</strong></div>
+                    <div class="text-sm text-muted" style="margin-bottom: 10px; line-height: 1.6;">
+                        <div>Redis: <strong>${escHtml(sysStats.redis_mode || 'unknown')}</strong> · NVIDIA Key: <strong>${escHtml(nimKeyText)}</strong></div>
+                        <div>External bridge queue: <strong>${Number(extQ.pending || 0)}</strong> pending · <strong>${Number(extQ.assigned || 0) + Number(extQ.processing || 0)}</strong> active · <strong>${Number(extQ.completed || 0)}</strong> completed</div>
+                    </div>
                     ${issues.length ? `<ul>${issues.map(i => `<li>${escHtml(i)}</li>`).join('')}</ul>` : '<p class="text-muted">No health alerts reported.</p>'}
-                    ${heartbeatNodes.length ? `<div class="text-sm text-muted" style="margin-top: 10px;">Registered worker nodes: ${heartbeatNodes.map(n => `<code>${escHtml(n.worker_id)}</code> (${escHtml(n.status)})`).join(', ')}</div>` : ''}
+                    ${heartbeatNodes.length ? `<div class="text-sm text-muted" style="margin-top: 10px;">Registered Redis workers: ${heartbeatNodes.map(n => `<code>${escHtml(n.worker_id)}</code> (${escHtml(n.status)})`).join(', ')}</div>` : ''}
                 `;
 
                 const users = Array.isArray(stats.users) ? stats.users : [];
@@ -154,5 +189,6 @@
 
         document.addEventListener('DOMContentLoaded', loadAdminData);
     </script>
+{% include '_phonos_shell.html' %}
 </body>
 </html>

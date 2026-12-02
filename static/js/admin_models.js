@@ -87,12 +87,28 @@ window.HubModels = function (util) {
         error: ['error', () => T('hub.models.hfError', 'Could not check access')],
     };
 
+    function needsHf(m) {
+        const g = m.hf_gated && ((lib.data.hf || {}).models || {})[m.id];
+        return !!g && g.state !== 'granted';
+    }
+
     function gatedBadge(m) {
         const g = m.hf_gated && ((lib.data.hf || {}).models || {})[m.id];
         if (!g) return '';
         const [cls, label] = HFSTATE[g.state] || HFSTATE.error;
-        return `<div class="ml-gated"><span class="hub-badge ${cls}" title="${esc(g.detail || '')}">${esc(T('hub.models.gated', 'Gated'))}: ${esc(label())}</span>
-            <a href="${esc(g.url)}" target="_blank" rel="noopener noreferrer" class="ml-muted">${esc(g.repo)} ↗</a></div>`;
+        const badge = `<span class="hub-badge ${cls}" title="${esc(g.detail || '')}">${esc(T('hub.models.gated', 'Gated'))}: ${esc(label())}</span>`;
+        if (g.state === 'granted') {
+            return `<div class="ml-gated">${badge} <a href="${esc(g.url)}" target="_blank" rel="noopener noreferrer" class="ml-muted">${esc(g.repo)} ↗</a></div>`;
+        }
+        const tokenUrl = (lib.data.hf || {}).token_url || 'https://huggingface.co/settings/tokens';
+        const link = (u, t) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a>`;
+        const hasToken = g.state !== 'no-token';
+        return `<div class="ml-gated">${badge}
+            <ol class="ml-hfsteps">
+                <li>${link(g.url, T('hub.models.hfStep1', 'Open {repo} on Hugging Face and accept its terms ↗', { repo: g.repo }))}</li>
+                <li>${hasToken ? esc(T('hub.models.hfStep2done', 'Token linked.')) : link(tokenUrl, T('hub.models.hfStep2', 'Create a read token ↗')) + ' ' + esc(T('hub.models.hfStep2b', 'and paste it under “Hugging Face account” above.'))}</li>
+                <li><button type="button" class="btn btn-secondary btn-sm" data-m-hf="check">${esc(T('hub.models.hfStep3', 'Check access'))}</button> ${esc(T('hub.models.hfStep3b', 'then download & deploy: Phonos pulls the weights and runs the container.'))}</li>
+            </ol></div>`;
     }
 
     function renderHf() {
@@ -131,7 +147,7 @@ window.HubModels = function (util) {
             lib.data.hf = r;
             renderHf(); renderModels();
             if (kind !== 'clear') {
-                $('ml-hf-out') && ((o) => { o.hidden = false; o.className = 'hub-test-out ' + (r.error ? 'error' : 'ok'); o.textContent = r.error || T('hub.models.hfOk', 'Hugging Face accepted the token.'); })($('ml-hf-out'));
+                $('ml-hf-out') && ((o) => { o.hidden = false; o.className = 'hub-test-out ' + (r.error || !r.token ? 'error' : 'ok'); o.textContent = r.error || (r.token ? T('hub.models.hfOk', 'Hugging Face accepted the token.') : T('hub.models.hfEnter', 'Paste your Hugging Face token first.')); })($('ml-hf-out'));
             }
         } catch (e) { show(false, e.message); }
     }
@@ -163,7 +179,7 @@ window.HubModels = function (util) {
             if (m.deployable && m.recipe_present) {
                 buttons.push(m.job_id
                     ? `<button class="btn btn-primary btn-sm" data-m-job="${esc(m.job_id)}">${esc(T('hub.models.progress', 'Show progress'))}</button>`
-                    : `<button class="btn btn-primary btn-sm" data-m-deploy="${esc(m.id)}">${esc(d ? T('hub.models.redeploy', 'Redeploy') : T('hub.models.deploy', 'Download & deploy'))}</button>`);
+                    : `<button class="btn btn-primary btn-sm" data-m-deploy="${esc(m.id)}"${needsHf(m) ? ` disabled title="${esc(T('hub.models.hfBlocked', 'Accept the terms on Hugging Face and link a token first.'))}"` : ''}>${esc(d ? T('hub.models.redeploy', 'Redeploy') : T('hub.models.deploy', 'Download & deploy'))}</button>`);
             }
             if (d && !m.job_id) {
                 if (d.status !== 'missing') {
@@ -184,7 +200,7 @@ window.HubModels = function (util) {
                 <small class="ml-cat-tag">${esc(T('hub.models.cat.' + m.category, (lib.data.categories || {})[m.category] || ''))}</small>
                 <dl class="hub-kv ml-facts">
                     <dt>${esc(T('hub.models.license', 'License'))}</dt><dd>${esc(m.license)}</dd>
-                    <dt>${esc(T('hub.models.weights', 'Weights'))}</dt><dd>${esc(m.weights)}</dd>
+                    <dt>${esc(T('hub.models.weights', 'Weights'))}</dt><dd>${esc(m.weights)}${m.hf_url ? ` <a href="${esc(m.hf_url)}" target="_blank" rel="noopener noreferrer">${esc(T('hub.models.hfPage', 'Hugging Face page ↗'))}</a>` : ''}</dd>
                     <dt>${esc(T('hub.models.needs', 'Needs'))}</dt><dd>${esc((m.gpu === 'required' ? 'GPU ' + m.min_vram_gb + '+ GB · ' : (m.gpu === 'recommended' ? 'GPU ' + T('hub.models.recommended', 'recommended') + ' · ' : 'CPU · ')) + 'RAM ' + m.min_ram_gb + ' GB · ~' + m.disk_gb + ' GB ' + T('hub.models.disk', 'disk'))}</dd>
                 </dl>
                 <small class="ml-muted">${esc((m.fit_local || {}).reason || '')}</small>
@@ -272,6 +288,7 @@ window.HubModels = function (util) {
                 const help = (o.help ? `<small class="${o.leaves ? 'ml-bad' : 'ml-muted'}">${esc(o.help)}</small>` : '');
                 if (o.type === 'bool') return `<label class="hub-switch"><input type="checkbox" id="${id}" data-opt="${esc(o.key)}" ${v ? 'checked' : ''}><span><strong>${esc(o.label)}</strong>${help}</span></label>`;
                 if (o.type === 'choice') return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><select class="form-select" id="${id}" data-opt="${esc(o.key)}">${o.choices.map((c) => `<option ${String(c) === String(v) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${help}</div>`;
+                if (o.type === 'text') return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><input type="url" class="form-input hub-mono" id="${id}" data-opt="${esc(o.key)}" value="${esc(v || '')}" placeholder="http://host.docker.internal:8120">${help}${o.key === 'msa_url' ? ` <button type="button" class="btn btn-secondary btn-sm" data-m-containers="colabfold-db">${esc(T('hub.models.setupDb', 'Set up the ColabFold database'))}</button>` : ''}</div>`;
                 return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><input type="number" class="form-input" id="${id}" data-opt="${esc(o.key)}" value="${esc(v)}" min="${esc(o.min)}" max="${esc(o.max)}">${help}</div>`;
             }).join('') + '</fieldset>' : '';
     }
@@ -340,7 +357,7 @@ window.HubModels = function (util) {
     }
 
     async function containerAction(id, action) {
-        if (action === 'remove' && !(await hubConfirm(T('hub.models.confirmRemove', 'Remove this model container? Downloaded weights stay cached in its Docker volume.'), { danger: true, ok: T('hub.models.remove', 'Remove') }))) return;
+        if (action === 'remove' && !(await hubConfirm(T('hub.models.confirmRemove', 'Remove this model container and delete its downloaded weights? A redeploy downloads them again.'), { danger: true, ok: T('hub.models.remove', 'Remove') }))) return;
         try {
             const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/action', { action });
             if (action === 'logs') showLog(id + ' · ' + T('hub.models.logs', 'Logs'), r.logs || '—');
@@ -365,6 +382,16 @@ window.HubModels = function (util) {
         const panel = document.querySelector('[data-panel="models"]');
         if (!panel || panel.dataset.wired) return;
         panel.dataset.wired = '1';
+        const dlg = $('m-deploy');
+        if (dlg && !dlg.dataset.wired) {
+            dlg.dataset.wired = '1';
+            dlg.addEventListener('click', (e) => {
+                const t = e.target.closest('button[data-m-containers]');
+                if (!t) return;
+                window.Hub.closeModal('m-deploy');
+                window.Hub.openContainerCreate(t.dataset.mContainers);
+            });
+        }
         panel.addEventListener('click', (e) => {
             const t = e.target.closest('button');
             if (!t) return;

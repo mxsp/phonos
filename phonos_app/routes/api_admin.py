@@ -52,7 +52,7 @@ from plan_service import DEFAULT_PLAN, get_plan_definition, is_valid_plan, norma
 from model_overrides import apply_overrides_to_models, fetch_model_overrides, get_model_state
 
 from ..app import NODE_ID_PATTERN, SUPPORTED_MODEL_IDS, app, get_redis_connection, logger, socketio
-from ..api_cache import api_cache
+from ..api_cache import api_cache, invalidate_api_cache
 from .api import _delete_project_logic
 from ..helpers import (
     admin_required,
@@ -109,139 +109,323 @@ PROJECT_ALLOWED_EXTENSIONS = Config.PROJECT_ALLOWED_EXTENSIONS
 JOB_SUBMISSION_ALLOWED_ROLES = {PROJECT_ROLE_MANAGER, PROJECT_ROLE_CONTRIBUTOR}
 
 
-@app.route('/api/workers', methods=['GET'])
-@login_required
-@api_cache(ttl=30)
-def get_worker_status():
-    """Return dynamic worker uptime/usage status for each model."""
-    def _row_get(row: Any, key: str, default: Any = None) -> Any:
-        if row is None:
-            return default
-        try:
-            return row.get(key, default)
-        except AttributeError:
-            try:
-                return row[key]
-            except Exception:
-                return default
+def _row_to_dict(row: Any) -> dict[str, Any]:
+    if row is None:
+        return {}
+    if isinstance(row, dict):
+        return dict(row)
+    try:
+        return dict(row)
+    except Exception:
+        return {}
 
-    def _normalize_timestamp(value: Any) -> Optional[datetime]:
-        if not value:
-            return None
-        parsed = parse_sqlite_timestamp(value)
-        if not parsed:
-            return None
-        if parsed.tzinfo is not None:
-            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
-        return parsed
 
-    def _collect_processing_job_metrics(db, stuck_threshold_seconds: int) -> dict[str, dict[str, float | int]]:
-        now_utc = datetime.utcnow()
-        metrics_by_model: dict[str, dict[str, float | int]] = {}
+def _normalize_utc(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    parsed = parse_sqlite_timestamp(value)
+    if not parsed:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
 
-        try:
-            processing_rows = db.execute(
-                """
-                SELECT
-                    j.job_id,
-                    j.model,
-                    j.created_at,
-                    j.updated_at,
-                    (
-                        SELECT MAX(jl.timestamp)
-                        FROM job_logs jl
-                        WHERE jl.job_id = j.job_id AND jl.status = 'processing'
-                    ) AS processing_started_at
-                FROM jobs j
-                WHERE j.status = 'processing'
-                """
-            ).fetchall()
-        except Exception as exc:
-            logger.warning("Failed to fetch processing job metrics: %s", exc)
-            return metrics_by_model
 
-        for row in processing_rows:
-            model_id = str(_row_get(row, "model") or "").strip()
-            if not model_id:
-                continue
+def _collect_processing_job_metrics(db, stuck_threshold_seconds: int) -> dict[str, dict[str, float | int]]:
+    now_utc = datetime.utcnow()
+    metrics_by_model: dict[str, dict[str, float | int]] = {}
 
-            started_at = (
-                _normalize_timestamp(_row_get(row, "processing_started_at"))
-                or _normalize_timestamp(_row_get(row, "updated_at"))
-                or _normalize_timestamp(_row_get(row, "created_at"))
-            )
+    try:
+        processing_rows = db.execute(
+            """
+            SELECT
+                j.job_id,
+                j.model,
+                j.created_at,
+                j.updated_at,
+                (
+                    SELECT MAX(jl.timestamp)
+                    FROM job_logs jl
+                    WHERE jl.job_id = j.job_id AND jl.status = 'processing'
+                ) AS processing_started_at
+            FROM jobs j
+            WHERE j.status = 'processing'
+            """
+        ).fetchall()
+    except Exception as exc:
+        logger.warning("Failed to fetch processing job metrics: %s", exc)
+        return metrics_by_model
 
-            age_seconds = 0.0
-            if started_at:
-                age_seconds = max(0.0, (now_utc - started_at).total_seconds())
+    for row in processing_rows:
+        rd = _row_to_dict(row)
+        model_id = str(rd.get("model") or "").strip()
+        if not model_id:
+            continue
 
-            model_metrics = metrics_by_model.setdefault(
-                model_id,
-                {
-                    "processing_jobs": 0,
-                    "stuck_processing_jobs": 0,
-                    "oldest_processing_age_seconds": 0.0,
-                    "oldest_stuck_age_seconds": 0.0,
-                },
-            )
+        started_at = (
+            _normalize_utc(rd.get("processing_started_at"))
+            or _normalize_utc(rd.get("updated_at"))
+            or _normalize_utc(rd.get("created_at"))
+        )
 
-            model_metrics["processing_jobs"] = int(model_metrics["processing_jobs"]) + 1
-            model_metrics["oldest_processing_age_seconds"] = max(
-                float(model_metrics["oldest_processing_age_seconds"]),
+        age_seconds = max(0.0, (now_utc - started_at).total_seconds()) if started_at else 0.0
+        model_metrics = metrics_by_model.setdefault(
+            model_id,
+            {
+                "processing_jobs": 0,
+                "stuck_processing_jobs": 0,
+                "oldest_processing_age_seconds": 0.0,
+                "oldest_stuck_age_seconds": 0.0,
+            },
+        )
+        model_metrics["processing_jobs"] = int(model_metrics["processing_jobs"]) + 1
+        model_metrics["oldest_processing_age_seconds"] = max(
+            float(model_metrics["oldest_processing_age_seconds"]),
+            age_seconds,
+        )
+        if age_seconds >= float(stuck_threshold_seconds):
+            model_metrics["stuck_processing_jobs"] = int(model_metrics["stuck_processing_jobs"]) + 1
+            model_metrics["oldest_stuck_age_seconds"] = max(
+                float(model_metrics["oldest_stuck_age_seconds"]),
                 age_seconds,
             )
 
-            if age_seconds >= float(stuck_threshold_seconds):
-                model_metrics["stuck_processing_jobs"] = int(model_metrics["stuck_processing_jobs"]) + 1
-                model_metrics["oldest_stuck_age_seconds"] = max(
-                    float(model_metrics["oldest_stuck_age_seconds"]),
-                    age_seconds,
-                )
+    return metrics_by_model
 
-        return metrics_by_model
 
-    runtime = collect_model_runtime_status(Config.SUPPORTED_MODELS)
-    model_names = {m.get('id'): m.get('name', m.get('id', '')) for m in Config.SUPPORTED_MODELS}
-    db = get_db()
+def _load_execution_context(db, supported_models: list[dict[str, Any]], runtime: dict[str, Any], user_id: Optional[int] = None) -> dict[str, Any]:
+    """Load endpoint overrides, NVIDIA provider credentials, and container deployments."""
+    overrides: dict[str, str] = {}
+    nim_base = ""
+    nim_has_key = False
+    nim_key_source = "none"
+    deployments: dict[str, dict[str, Any]] = {}
+    ep_rows: dict[str, dict[str, Any]] = {}
+
+    try:
+        from ..helpers.model_providers import ensure_provider_schema, resolve_provider_credentials
+
+        ensure_provider_schema(db)
+        for row in db.execute("SELECT model_id, endpoint_url FROM phonos_model_endpoint_overrides").fetchall():
+            rd = _row_to_dict(row)
+            if rd.get("model_id") and rd.get("endpoint_url"):
+                overrides[str(rd["model_id"])] = str(rd["endpoint_url"])
+        prow = db.execute("SELECT base_url FROM phonos_model_providers WHERE provider_id = %s", ("nvidia-nim",)).fetchone()
+        nim_base = str(_row_to_dict(prow).get("base_url") or "").strip().rstrip("/")
+        creds = resolve_provider_credentials("nvidia-nim", user_id=user_id, db=db) or {}
+        nim_has_key = bool(creds.get("has_key"))
+        nim_key_source = str(creds.get("key_source") or "none")
+    except Exception as exc:
+        logger.debug("Provider/override inspection fell back cleanly: %s", exc)
+
+    try:
+        from ..helpers import model_catalog as cat
+        from ..helpers import model_deploy as dep
+        from ..helpers.model_location import endpoint_table
+
+        deployments = dep.list_deployments(db) or {}
+        models_with_counts = [
+            dict(m, worker_count=int((runtime.get(m.get("id")) or {}).get("worker_count", 0)))
+            for m in supported_models
+            if m.get("id") and not m.get("retired")
+        ]
+        table = endpoint_table(models_with_counts, cat.CATALOG, deployments, overrides=overrides, base=nim_base)
+        ep_rows = {str(r["id"]): r for r in (table.get("rows") or []) if r.get("id")}
+    except Exception as exc:
+        logger.debug("Endpoint table resolution fell back cleanly: %s", exc)
+
+    return {
+        "overrides": overrides,
+        "nim_base": nim_base,
+        "nim_has_key": nim_has_key,
+        "nim_key_source": nim_key_source,
+        "deployments": deployments,
+        "ep_rows": ep_rows,
+    }
+
+
+def _find_deployment_for_model(model_id: str, deployments: dict[str, Any], ep_row: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Find matching deployment metadata by catalog id or direct model id."""
+    lib = ep_row.get("library") or {}
+    lib_id = lib.get("id")
+    if lib_id and isinstance(deployments.get(lib_id), dict):
+        return deployments[lib_id]
+    if isinstance(deployments.get(model_id), dict):
+        return deployments[model_id]
+    return None
+
+
+def _build_worker_model_entries(
+    db,
+    supported_models: list[dict[str, Any]],
+    user_id: Optional[int] = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Build enriched execution/worker readiness entries for all SUPPORTED_MODELS."""
+    runtime = collect_model_runtime_status(supported_models)
     stuck_threshold_seconds = int(getattr(Config, "MODEL_STATUS_STUCK_THRESHOLD_SECONDS", 3600) or 3600)
     processing_metrics = _collect_processing_job_metrics(db, stuck_threshold_seconds)
+    ctx = _load_execution_context(db, supported_models, runtime, user_id=user_id)
+    overrides = ctx["overrides"]
+    nim_base = ctx["nim_base"]
+    nim_has_key = ctx["nim_has_key"]
+    nim_key_source = ctx["nim_key_source"]
+    deployments = ctx["deployments"]
+    ep_rows = ctx["ep_rows"]
 
-    workers_payload = []
-    for model in Config.SUPPORTED_MODELS:
-        model_id = model.get('id')
+    try:
+        from ..helpers.model_location import resolve_run_location
+    except Exception:
+        resolve_run_location = None
+
+    entries: list[dict[str, Any]] = []
+    for model in supported_models:
+        model_id = model.get("id")
         if not model_id:
             continue
+
         entry = runtime.get(model_id, {})
         processing_entry = processing_metrics.get(model_id, {})
-        count = int(entry.get('worker_count', 0))
-        status = entry.get('status', 'offline')
-        status_override = model.get('status_override')
-        if status_override:
-            status = status_override
-        processing_jobs = int(processing_entry.get('processing_jobs', 0))
-        stuck_processing_jobs = int(processing_entry.get('stuck_processing_jobs', 0))
-        workers_payload.append(
+        count = int(entry.get("worker_count", 0))
+        active_jobs = int(entry.get("active_jobs", 0))
+        queue_depth = int(entry.get("queue_depth", 0))
+        processing_jobs = int(processing_entry.get("processing_jobs", 0))
+        stuck_processing_jobs = int(processing_entry.get("stuck_processing_jobs", 0))
+
+        is_retired = bool(model.get("retired"))
+        is_active = bool(model.get("is_active", True)) and not is_retired
+        status_override = model.get("status_override")
+
+        ep_row = ep_rows.get(model_id) or {}
+        loc = ep_row.get("location")
+        if not loc and resolve_run_location is not None:
+            loc = resolve_run_location(dict(model, worker_count=count), overrides=overrides, nim_base=nim_base)
+        loc = loc or {"kind": "cloud", "label": "NVIDIA cloud", "detail": "", "data_leaves": True}
+
+        endpoint_kind = str(loc.get("kind") or "cloud")
+        data_leaves = bool(loc.get("data_leaves", endpoint_kind in ("cloud", "self-hosted")))
+        dep_info = _find_deployment_for_model(model_id, deployments, ep_row)
+        dep_status = str((dep_info or {}).get("status") or "").lower()
+        lib = ep_row.get("library") or {}
+        needs_key = bool(ep_row.get("needs_key")) or (endpoint_kind == "cloud" and is_active)
+        has_key = nim_has_key if needs_key else True
+
+        if is_retired:
+            execution_mode = "retired"
+            location_label = "Retired"
+            ready = False
+            status = "retired"
+            runtime_status = "retired"
+        elif not is_active:
+            execution_mode = "redis_worker" if count > 0 else ("local_container" if endpoint_kind == "local-container" else ("lan_server" if endpoint_kind == "lan" else "inactive"))
+            location_label = loc.get("label") or "Inactive alias"
+            ready = bool(count > 0)
+            status = "online" if count > 0 else "inactive"
+            runtime_status = "online" if count > 0 else "inactive"
+        elif count > 0:
+            execution_mode = "redis_worker"
+            location_label = loc.get("label") or "Local GPU worker"
+            ready = status_override != "offline"
+            if status_override:
+                status = status_override
+                runtime_status = status_override
+            elif active_jobs > 0 or queue_depth > 0 or processing_jobs > 0:
+                status = "online"
+                runtime_status = "busy"
+            else:
+                status = "online"
+                runtime_status = "online"
+        elif endpoint_kind in ("local-container", "lan", "self-hosted", "custom"):
+            mode_map = {
+                "local-container": "local_container",
+                "lan": "lan_server",
+                "self-hosted": "remote_endpoint",
+                "custom": "remote_endpoint",
+            }
+            execution_mode = mode_map.get(endpoint_kind, "self_hosted")
+            location_label = loc.get("label") or "Self-hosted"
+            container_down = bool(dep_info and dep_status in ("stopped", "exited", "error") and ep_row.get("source") != "env")
+            if status_override:
+                status = status_override
+                runtime_status = status_override
+                ready = status_override != "offline" and not container_down
+            elif container_down:
+                ready = False
+                status = "offline"
+                runtime_status = "offline"
+            else:
+                ready = True
+                status = "online"
+                runtime_status = "busy" if (processing_jobs > 0 or queue_depth > 0) else "ready"
+        else:
+            # Default: NVIDIA Cloud NIM (or multi-stage cloud pipeline such as Fold+Dock)
+            if has_key:
+                execution_mode = "cloud_nim"
+                location_label = loc.get("label") or "NVIDIA cloud"
+                if status_override:
+                    status = status_override
+                    runtime_status = status_override
+                    ready = status_override != "offline"
+                else:
+                    ready = True
+                    status = "online"
+                    runtime_status = "busy" if (processing_jobs > 0 or queue_depth > 0) else "ready"
+            else:
+                execution_mode = "needs_api_key"
+                location_label = loc.get("label") or "NVIDIA cloud"
+                ready = False
+                status = "offline"
+                runtime_status = status_override or "needs_key"
+
+        entries.append(
             {
-                'model_id': model_id,
-                'model_name': model_names.get(model_id, str(model_id).upper()),
-                'count': count,
-                'status': status_override or ('online' if count > 0 else 'offline'),
-                'runtime_status': status,
-                'active_jobs': int(entry.get('active_jobs', 0)),
-                'queue_depth': int(entry.get('queue_depth', 0)),
-                'uptime_seconds_avg': float(entry.get('avg_uptime_seconds', 0.0)),
-                'uptime_seconds_max': float(entry.get('uptime_seconds_max', 0.0)),
-                'usage_ratio': entry.get('usage_ratio'),
-                'processing_jobs': processing_jobs,
-                'stuck_processing_jobs': stuck_processing_jobs,
-                'oldest_processing_age_seconds': float(processing_entry.get('oldest_processing_age_seconds', 0.0)),
-                'oldest_stuck_age_seconds': float(processing_entry.get('oldest_stuck_age_seconds', 0.0)),
-                'stuck_threshold_seconds': stuck_threshold_seconds,
-                'has_stuck_processing_jobs': bool(stuck_processing_jobs > 0),
+                "model_id": model_id,
+                "model_name": model.get("name") or str(model_id).upper(),
+                "count": count,
+                "status": status,
+                "runtime_status": runtime_status,
+                "active_jobs": active_jobs,
+                "queue_depth": queue_depth,
+                "uptime_seconds_avg": float(entry.get("avg_uptime_seconds", 0.0)),
+                "uptime_seconds_max": float(entry.get("uptime_seconds_max", 0.0)),
+                "usage_ratio": entry.get("usage_ratio"),
+                "processing_jobs": processing_jobs,
+                "stuck_processing_jobs": stuck_processing_jobs,
+                "oldest_processing_age_seconds": float(processing_entry.get("oldest_processing_age_seconds", 0.0)),
+                "oldest_stuck_age_seconds": float(processing_entry.get("oldest_stuck_age_seconds", 0.0)),
+                "stuck_threshold_seconds": stuck_threshold_seconds,
+                "has_stuck_processing_jobs": bool(stuck_processing_jobs > 0),
+                # Enriched execution & readiness metadata (kept credential-free for /api/workers)
+                "retired": is_retired,
+                "is_active": is_active,
+                "ready": ready,
+                "execution_mode": execution_mode,
+                "endpoint_kind": endpoint_kind,
+                "location_label": location_label,
+                "location_detail": str(loc.get("detail") or ""),
+                "data_leaves": data_leaves,
+                "needs_key": needs_key,
+                "has_key": has_key,
+                "key_source": nim_key_source if needs_key else "none",
+                "endpoint_source": str(ep_row.get("source") or "default"),
+                "library_deployed": bool(lib.get("deployed")),
+                "library_deployable": bool(lib.get("deployable")),
+                "library_name": lib.get("name") if lib else None,
+                "deployment_status": dep_status or None,
+                "restart_pending": bool(ep_row.get("restart_pending")),
             }
         )
 
-    return jsonify(workers_payload)
+    return entries, ctx
+
+
+@app.route('/api/workers', methods=['GET'])
+@login_required
+@api_cache(ttl=30, make_key=lambda: f"workers:{session.get('user_id', 'anon')}")
+def get_worker_status():
+    """Return dynamic execution readiness, worker counts, and queue metrics for each model."""
+    db = get_db()
+    entries, _ctx = _build_worker_model_entries(db, Config.SUPPORTED_MODELS, user_id=session.get('user_id'))
+    return jsonify(entries)
 
 @app.route('/api/dashboard_stats', methods=['GET'])
 @login_required
@@ -437,6 +621,79 @@ def get_dashboard_stats():
         }
     })
 
+def _collect_external_worker_summary(db) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Inspect external worker (`wk_`) API keys and custom model bridge queue counts."""
+    external_workers: list[dict[str, Any]] = []
+    queue_counts = {"pending": 0, "assigned": 0, "processing": 0, "completed": 0, "failed": 0}
+
+    try:
+        rows = db.execute(
+            """
+            SELECT ak.id, ak.key_prefix, ak.name, ak.scope_model_type, ak.is_active,
+                   ak.total_requests, ak.last_used_at, ak.created_at, u.username
+            FROM api_keys ak
+            LEFT JOIN users u ON ak.user_id = u.id
+            WHERE ak.key_type = 'worker'
+            ORDER BY ak.last_used_at DESC, ak.created_at DESC
+            LIMIT 50
+            """
+        ).fetchall()
+        for row in rows:
+            rd = _row_to_dict(row)
+            external_workers.append(
+                {
+                    "id": rd.get("id"),
+                    "key_prefix": rd.get("key_prefix") or "wk_…",
+                    "name": rd.get("name") or "External Worker",
+                    "owner_username": rd.get("username") or "unknown",
+                    "scope_model_type": rd.get("scope_model_type") or "all",
+                    "is_active": bool(rd.get("is_active")),
+                    "total_requests": int(rd.get("total_requests") or 0),
+                    "last_used_at": serialize_datetime(rd.get("last_used_at")),
+                    "created_at": serialize_datetime(rd.get("created_at")),
+                }
+            )
+    except Exception:
+        pass
+
+    try:
+        qrows = db.execute(
+            "SELECT status, COUNT(id) AS cnt FROM external_job_queue GROUP BY status"
+        ).fetchall()
+        for row in qrows:
+            rd = _row_to_dict(row)
+            st = str(rd.get("status") or "").lower()
+            if st:
+                queue_counts[st] = int(rd.get("cnt") or 0)
+    except Exception:
+        pass
+
+    return external_workers, queue_counts
+
+
+def _summarize_deployments(ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build sanitized deployment rows from Model Library state."""
+    out: list[dict[str, Any]] = []
+    deployments = ctx.get("deployments") or {}
+    if not isinstance(deployments, dict):
+        return out
+    for model_id, info in deployments.items():
+        if not isinstance(info, dict):
+            continue
+        out.append(
+            {
+                "model_id": model_id,
+                "status": str(info.get("status") or "unknown"),
+                "target": str(info.get("target") or "local"),
+                "port": info.get("port"),
+                "container_name": info.get("container_name") or info.get("name") or "",
+                "adopted": bool(info.get("adopted")),
+                "updated_at": info.get("updated_at") or "",
+            }
+        )
+    return sorted(out, key=lambda d: str(d.get("model_id") or ""))
+
+
 @app.route('/api/admin/stats', methods=['GET'])
 @admin_required
 def get_admin_stats():
@@ -594,6 +851,67 @@ def get_admin_stats():
             f"Job {str(sj.get('job_id') or '')[:12]} ({sj.get('model') or 'model'}) has been processing for {int((sj.get('age_seconds') or 0) // 60)}m."
         )
 
+    # --- Model Execution Readiness, Self-Hosted Deployments & External Bridge ---
+    model_pools, exec_ctx = _build_worker_model_entries(
+        db, Config.SUPPORTED_MODELS, user_id=session.get('user_id')
+    )
+    external_workers, external_queue = _collect_external_worker_summary(db)
+    deployments_summary = _summarize_deployments(exec_ctx)
+
+    active_pools = [m for m in model_pools if m.get("is_active") and not m.get("retired")]
+    ready_models = [m for m in active_pools if m.get("ready")]
+    needs_key_models = [m for m in active_pools if m.get("runtime_status") == "needs_key"]
+    offline_active_models = [m for m in active_pools if not m.get("ready") and m.get("runtime_status") != "needs_key"]
+    self_hosted_models = [
+        m for m in active_pools
+        if m.get("execution_mode") in ("local_container", "lan_server", "remote_endpoint")
+    ]
+    cloud_nim_models = [
+        m for m in active_pools
+        if m.get("execution_mode") in ("cloud_nim", "needs_api_key")
+    ]
+    redis_worker_models = [m for m in active_pools if int(m.get("count") or 0) > 0]
+    retired_models = [m for m in model_pools if m.get("retired")]
+    inactive_aliases = [m for m in model_pools if not m.get("retired") and not m.get("is_active")]
+    deployments_running = sum(1 for d in deployments_summary if str(d.get("status")).lower() == "running")
+    external_keys_active = sum(1 for k in external_workers if k.get("is_active"))
+
+    for dep_item in deployments_summary:
+        if str(dep_item.get("status")).lower() in ("stopped", "exited", "error"):
+            health_issues.append(
+                f"Self-hosted container for {dep_item.get('model_id')} is {dep_item.get('status')}."
+            )
+
+    if active_pools and not ready_models and (not isinstance(active_workers_count, int) or active_workers_count == 0):
+        health_issues.append(
+            "No active model execution backend is ready: configure an NVIDIA API key, deploy a self-hosted container in Model Library, or start GPU workers."
+        )
+
+    ext_backlog = int(external_queue.get("pending", 0)) + int(external_queue.get("assigned", 0))
+    if ext_backlog > 0 and external_keys_active == 0:
+        health_issues.append(
+            f"{ext_backlog} external bridge job(s) waiting, but no active worker API keys (wk_) exist."
+        )
+
+    execution_summary = {
+        'active_models': len(active_pools),
+        'ready_models': len(ready_models),
+        'needs_key_models': len(needs_key_models),
+        'offline_models': len(offline_active_models),
+        'retired_models': len(retired_models),
+        'inactive_aliases': len(inactive_aliases),
+        'self_hosted_models': len(self_hosted_models),
+        'cloud_nim_models': len(cloud_nim_models),
+        'redis_worker_models': len(redis_worker_models),
+        'nvidia_key_configured': bool(exec_ctx.get('nim_has_key')),
+        'nvidia_key_source': str(exec_ctx.get('nim_key_source') or 'none'),
+        'deployments_running': deployments_running,
+        'deployments_total': len(deployments_summary),
+        'external_worker_keys_total': len(external_workers),
+        'external_worker_keys_active': external_keys_active,
+        'external_queue': external_queue,
+    }
+
     # --- System-level Stats ---
     total_jobs_processed = db.execute("SELECT COUNT(id) as count FROM jobs WHERE status IN ('completed', 'failed')").fetchone()['count']
     failed_jobs = jobs_by_status.get('failed', 0)
@@ -605,6 +923,7 @@ def get_admin_stats():
     uptime_minutes = system_uptime / 60
     throughput = total_jobs_processed / uptime_minutes if uptime_minutes > 0 else 0
     total_queued = int(queue_status.get('new_jobs', 0) or 0) + sum(model_queue_depths.values())
+    db_queued = int(jobs_by_status.get('queued', 0) or 0) + int(jobs_by_status.get('pending', 0) or 0)
     queued_display: int | str = total_queued if queue_status else 'N/A'
 
     return jsonify({
@@ -626,6 +945,7 @@ def get_admin_stats():
         'system_stats': {
             'system_uptime': system_uptime,
             'jobs_queued': queued_display,
+            'db_queued': db_queued,
             'jobs_processing': jobs_by_status.get('processing', 0),
             'active_workers': active_workers_count,
             'throughput': throughput,
@@ -633,6 +953,11 @@ def get_admin_stats():
             'redis_mode': redis_mode,
             'heartbeat_timeout_seconds': heartbeat_timeout,
         },
+        'execution_summary': execution_summary,
+        'model_pools': model_pools,
+        'external_workers': external_workers,
+        'external_queue': external_queue,
+        'deployments': deployments_summary,
         'worker_stats': sorted(worker_stats, key=lambda x: (x['worker_type'], x['worker_id'])),
         'stuck_jobs': stuck_jobs,
         'queue_status': queue_status,
@@ -674,7 +999,8 @@ def prune_stale_workers():
                     removed.append(wid)
     except (redis.RedisError, OSError, TypeError, AttributeError) as exc:
         return jsonify({'status': 'error', 'message': f'Could not prune workers: {exc}'}), 500
-    api_cache.invalidate_prefix('/api/workers')
+    invalidate_api_cache('workers:*')
+    invalidate_api_cache('dashboard:*')
     return jsonify({'status': 'success', 'removed': removed, 'count': len(removed)})
 
 
@@ -708,7 +1034,8 @@ def admin_fail_stuck_job(job_id: str):
         r.hdel('hash:active_jobs', job_id)
     except Exception:
         pass
-    api_cache.invalidate_prefix('/api/workers')
+    invalidate_api_cache('workers:*')
+    invalidate_api_cache('dashboard:*')
     return jsonify({'status': 'success', 'job_id': job_id})
 
 @app.route('/api/admin/user/<int:user_id>', methods=['PATCH'])

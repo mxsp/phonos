@@ -260,3 +260,36 @@ def test_openfold3_query_shape_and_validation():
         server.build_query({"sequence": "MKT", "ligand_smiles": "x y"})
     with pytest.raises(ValueError):
         server.build_query({})
+
+
+def test_alphafold2_picks_msa_source(tmp_path, monkeypatch):
+    server = load_server("alphafold2")
+    assert server.clean(" mkt ") == "MKT"
+    with pytest.raises(ValueError):
+        server.clean("MK-")
+    monkeypatch.setattr(server, "MSA_URL", "")
+    monkeypatch.setattr(server, "PUBLIC_MSA", False)
+    path, extra = server.plan("MKT", str(tmp_path))
+    assert path.endswith("query.fasta") and extra == ["--msa-mode", "single_sequence"]
+    monkeypatch.setattr(server, "PUBLIC_MSA", True)
+    assert server.plan("MKT", str(tmp_path))[1] == ["--msa-mode", "mmseqs2_uniref_env"]
+
+
+def test_alphafold2_uses_local_msa_service(tmp_path, monkeypatch):
+    server = load_server("alphafold2")
+    monkeypatch.setattr(server, "MSA_URL", "http://127.0.0.1:8140")
+    seen = {}
+
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'{"a3m": ">query\\nMKT\\n"}'
+
+    def fake_open(req, timeout):
+        seen["url"] = req.full_url
+        return Resp()
+
+    monkeypatch.setattr(server.urllib.request, "urlopen", fake_open)
+    path, extra = server.plan("MKT", str(tmp_path))
+    assert seen["url"] == "http://127.0.0.1:8140/v1/msa" and extra == []
+    assert path.endswith("query.a3m") and open(path).read().startswith(">query")

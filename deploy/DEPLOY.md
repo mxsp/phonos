@@ -27,6 +27,12 @@ Then open `/setup`, and under **Server Settings → Updates & Instance** choose
 *Automatic updates* (off / notify / install daily). Re-running the script is safe; it
 keeps all data (`/opt/phonos/.data`).
 
+The installer also sets up what the Model Library needs: Docker, the CPU build of `torch` (about 200 MB, used by the
+tests and tooling; the model containers bring their own), and, **when an NVIDIA GPU and driver are detected**, the
+NVIDIA Container Toolkit so GPU models can run. That last step restarts Docker once and only happens if Docker has no
+NVIDIA runtime yet. Opt out with `--skip-nvidia`, `--skip-torch` or `--skip-docker`. The NVIDIA driver itself is not
+installed by the script.
+
 Update by hand: **Check now → Install update** in the same tab, or
 `sudo ./deploy/install-server.sh --ref vX.Y.Z`.
 

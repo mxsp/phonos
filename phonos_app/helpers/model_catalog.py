@@ -164,8 +164,8 @@ CATALOG: List[Dict[str, Any]] = [
         "gpu": "required", "min_vram_gb": 16, "min_ram_gb": 32,
         "cpu_note": "Not practical on CPU.",
         "disk_gb": 80,
-        "deployable": False,
-        "status_note": "Catalog only for now — local MSA databases are very large.",
+        "deployable": True,
+        "status_note": "Runs AlphaFold2 through ColabFold. For good accuracy give it MSAs: the Containers → ColabFold database, or the public ColabFold server (sends sequences out).",
     },
     {
         "id": "genmol",
@@ -256,6 +256,10 @@ RUN_SPECS: Dict[str, Dict[str, Any]] = {
             _field("sequence", "Protein sequence", "textarea", default=_DEMO_SEQ),
             _field("ligand_smiles", "Ligand SMILES (optional)", "text", False),
         ],
+    },
+    "alphafold2": {
+        "output": "pdb", "result_path": "pdbs.0", "runtime_s": 1800,
+        "schema": [_field("sequence", "Protein sequence", "textarea", default=_DEMO_SEQ)],
     },
     "evo2": {
         "output": "fasta", "result_path": "sequence", "runtime_s": 300,

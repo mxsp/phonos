@@ -34,10 +34,22 @@ curl http://localhost:8101/v1/health/ready
 | `omegafold` | OmegaFold | Apache-2.0 | recommended | Single-sequence structure, no MSA; weights download on first start |
 | `chai1` | Chai-1 | Apache-2.0 | required | Protein (+ ligand) complex; no MSA/templates |
 | `openfold3` | OpenFold3 | Apache-2.0 (gated weights) | required (40+ GB) | Needs a Hugging Face token whose account accepted the terms; no MSA server |
+| `alphafold2` | AlphaFold2 (ColabFold) | MIT code, CC-BY-4.0 parameters | required for speed | MSAs from the Containers ColabFold database, the public ColabFold server (opt-in) or none; ~3.5 GB parameters on first start |
 | `rfdiffusion` | RFdiffusion | BSD-3-Clause | required | Backbone design from a contig map; base checkpoint only |
 | `gnina` | GNINA | Apache-2.0 / GPL-2.0 | recommended | Needs a 3D SDF ligand; blind docking unless a centre is given |
 | `p2rank` | P2Rank | MIT | none | Java; pockets from a PDB in seconds |
 | `foldseek` | Foldseek | GPL-3.0 | none | Searches the PDB; the ~1 GB database downloads on first start |
+
+## Models that need a database
+
+| Model | Needs | How to configure |
+|---|---|---|
+| `alphafold2` | MSAs (without them accuracy drops sharply: crambin scored mean pLDDT 42 with none) | Containers → "ColabFold / MMseqs2 databases" (about 1 TB), tick "Expose to LAN", then set the model's *ColabFold database URL* to `http://host.docker.internal:8120` (same machine) or `http://<host>:8120`. Or opt in to the public ColabFold server (sends sequences out). |
+| `alphafold3` | Weights from Google DeepMind plus genetic databases | Containers → AlphaFold 3 (you mount both folders) |
+| `boltz2` | Optional MSAs | "Use the public ColabFold MSA server" deploy option (sends sequences out) |
+| `foldseek` | PDB structure database | Downloads itself on first start (about 1 GB) |
+
+Inside a container `127.0.0.1` is the container itself, so use `host.docker.internal` for services on the same machine.
 
 **Verification status:** the request/response translation of each `server.py` is covered by
 `tests/test_model_containers.py` with the models stubbed out. The images themselves have

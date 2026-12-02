@@ -317,6 +317,11 @@ register_geoblocking(app, enabled=_geoblock_enabled)
 from .helpers.persistent_auth import register_remember_me
 register_remember_me(app)
 
+# Phonos Shell CLI tokens (X-Phonos-Shell): requests from the terminal container run as
+# its owner. After remember-me, before the trusted-tester gate.
+from .helpers.shell_container import register_shell_auth
+register_shell_auth(app)
+
 # Trusted Tester Program gate (TRUSTED_TESTER_GATE=true): applicants only reach the
 # program page until approved. After remember-me, so a restored session is gated too.
 from .helpers.trusted_tester import register_trusted_tester_gate

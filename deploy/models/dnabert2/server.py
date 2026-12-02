@@ -16,9 +16,13 @@ MODEL = {}
 def load():
     import torch
     from transformers import AutoModel, AutoTokenizer
+    from transformers.models.bert.configuration_bert import BertConfig
 
     MODEL["tok"] = AutoTokenizer.from_pretrained(NAME, trust_remote_code=True)
-    model = AutoModel.from_pretrained(NAME, trust_remote_code=True).eval()
+    # The repo's remote code defines its own BertConfig, which recent transformers refuse to pair with the model
+    # class ("config_class ... not consistent"). Passing the library's BertConfig explicitly is the known fix.
+    config = BertConfig.from_pretrained(NAME)
+    model = AutoModel.from_pretrained(NAME, trust_remote_code=True, config=config).eval()
     if DEVICE == "cuda":
         model = model.cuda()
     else:

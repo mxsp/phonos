@@ -9,6 +9,7 @@ before commercial use (marked "check" where code and weights differ).
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
 
 CATEGORIES = {
@@ -30,6 +31,18 @@ CATEGORY_OF = {
     "evo2": "genomics", "dnabert2": "genomics", "nucleotide-transformer": "genomics",
     "esm2": "embeddings", "prott5": "embeddings", "foldseek": "embeddings",
 }
+
+# Models whose weights are hosted on Hugging Face: the Model Library links to the repo so the license,
+# model card and (for gated repos) the terms can be read and accepted there.
+HF_REPOS = {
+    "esmfold": "facebook/esmfold_v1", "esm2": "facebook/esm2_t33_650M_UR50D",
+    "evo2": "arcinstitute/evo2_7b", "openfold3": "OpenFold/OpenFold3",
+    "prott5": "Rostlab/prot_t5_xl_half_uniref50-enc", "chemberta": "DeepChem/ChemBERTa-77M-MTR",
+    "dnabert2": "zhihan1996/DNABERT-2-117M",
+    "nucleotide-transformer": "InstaDeepAI/nucleotide-transformer-v2-100m-multi-species",
+}
+
+_URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/\-]*)?$")
 
 # Gated weights on Hugging Face: a read token plus accepting the model's terms (helpers/hf_access.py).
 HF_GATED = {"openfold3": "OpenFold/OpenFold3"}
@@ -106,6 +119,89 @@ def _field(name: str, label: str, kind: str = "text", required: bool = True, def
     if default is not None:
         out["default"] = default
     return out
+
+
+def _in(name: str, label: str, kind: str = "text", required: bool = True, default: Any = None, **extra: Any) -> Dict[str, Any]:
+    out = _field(name, label, kind, required, default)
+    out.update({k: v for k, v in extra.items() if v is not None})
+    return out
+
+
+_SEQ_HELP = "Amino-acid letters only. A pasted FASTA record is accepted (first record is used)."
+_DNA_HELP = "A, C, G, T/U and N. A pasted FASTA record is accepted (first record is used)."
+_LIG = _in("ligand_smiles", "Ligand (optional)", "smiles", False, placeholder="e.g. CC(=O)Oc1ccccc1C(=O)O",
+           help="SMILES of one small molecule to place in the complex. Leave empty for the protein alone.")
+
+
+def _protein(label="Protein sequence"):
+    return _in("sequence", label, "sequence", True, _DEMO, help=_SEQ_HELP, placeholder="MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ")
+
+
+def _pdb_file(name="protein", label="Protein structure", required=True, extensions=None):
+    return _in(name, label, "file", required, extensions=extensions or [".pdb"],
+               help="Pick a PDB file from this project. Upload one first if the list is empty.")
+
+
+# Input forms shown for every deployable model (type: sequence | smiles | file | number | text | textarea | select).
+# ``file`` fields are turned into the file's text on the server before the container is called.
+INPUTS: Dict[str, List[Dict[str, Any]]] = {
+    "esmfold": [_protein()],
+    "omegafold": [_protein()],
+    "alphafold2": [_protein()],
+    "esm2": [_protein()],
+    "prott5": [_protein()],
+    "boltz2": [_protein(), _LIG],
+    "chai1": [_protein(), _LIG],
+    "openfold3": [_protein(), _LIG],
+    "alphafold3": [_protein(), _LIG],
+    "proteinmpnn": [
+        _pdb_file("input_pdb", "Backbone structure"),
+        _in("num_seq_per_target", "Sequences to design", "number", False, "4", min=1, max=50, step=1,
+            help="How many different sequences to propose for the backbone."),
+        _in("sampling_temp", "Sampling temperature", "number", False, "0.1", min=0.01, max=1.0, step=0.05,
+            help="Low (0.1) stays close to the best sequence; higher is more diverse."),
+    ],
+    "diffdock": [
+        _pdb_file(),
+        _in("ligand", "Ligand", "textarea", True, "CC(=O)Oc1ccccc1C(=O)O", rows=3,
+            help="SMILES, or paste SDF text.", placeholder="SMILES or SDF"),
+        _in("num_poses", "Poses", "number", False, "5", min=1, max=40, step=1, help="Poses to return, best first."),
+    ],
+    "gnina": [
+        _pdb_file(),
+        _in("ligand", "Ligand (3D)", "file", True, extensions=[".sdf", ".mol"],
+            help="A 3D SDF/MOL file from this project (SMILES alone is not enough for GNINA)."),
+        _in("num_poses", "Poses", "number", False, "5", min=1, max=20, step=1, help="Poses to return, best first."),
+        _in("center", "Binding-site centre (optional)", "text", False, placeholder="x, y, z in Å",
+            help="Leave empty to search the whole protein (blind docking, slower and less precise)."),
+        _in("size", "Search box edge (Å)", "number", False, "25", min=5, max=80, step=1,
+            help="Only used together with a centre."),
+    ],
+    "evo2": [
+        _in("sequence", "DNA prompt", "sequence", True, "ATGGCGTAC", help=_DNA_HELP, placeholder="ATGGCGTAC"),
+        _in("num_tokens", "Bases to generate", "number", False, "100", min=1, max=4096, step=1),
+        _in("temperature", "Temperature", "number", False, "0.7", min=0.01, max=2, step=0.05,
+            help="Higher gives more varied sequences."),
+        _in("top_k", "Top-k", "number", False, "3", min=1, max=4, step=1, help="Sample from the k most likely bases."),
+    ],
+    "dnabert2": [_in("sequence", "DNA sequence", "sequence", True, "ATGGCGTACGTTAGC", help=_DNA_HELP)],
+    "nucleotide-transformer": [_in("sequence", "DNA sequence", "sequence", True, "ATGGCGTACGTTAGC", help=_DNA_HELP)],
+    "chemberta": [
+        _in("smiles", "Molecules (SMILES)", "textarea", True, "CC(=O)Oc1ccccc1C(=O)O", rows=5,
+            placeholder="one SMILES per line", help="One molecule per line, up to 64."),
+    ],
+    "rfdiffusion": [
+        _in("contigs", "Contig map", "text", True, "100-100", placeholder="100-100",
+            help="Length range of the new chain, e.g. 100-100. To keep part of an input structure: A1-30/0 70-70."),
+        _in("num_designs", "Designs", "number", False, "1", min=1, max=4, step=1),
+        _pdb_file("input_pdb", "Input structure (optional)", False),
+    ],
+    "p2rank": [_pdb_file()],
+    "foldseek": [
+        _pdb_file("structure", "Query structure"),
+        _in("max_hits", "Maximum hits", "number", False, "25", min=1, max=100, step=1),
+    ],
+}
 
 
 NEW_RUN_SPECS: Dict[str, Dict[str, Any]] = {
@@ -192,6 +288,20 @@ OPTIONS: Dict[str, List[Dict[str, Any]]] = {
                      "esm2_t36_3B_UR50D"],
          "default": "esm2_t33_650M_UR50D", "env": "PHONOS_ESM2_MODEL"},
     ],
+    "alphafold2": [
+        {"key": "msa_url", "label": "ColabFold database URL (local MSAs; leave empty to run without)",
+         "type": "text", "default": "", "env": "PHONOS_MSA_URL",
+         "help": "Set up “ColabFold / MMseqs2 databases” under Containers first, tick “Expose to LAN” there, then use "
+                 "http://host.docker.internal:8120 (database on this server) or http://<its address>:8120. "
+                 "127.0.0.1 would point at the model container itself. Without any MSA source, accuracy is much lower."},
+        {"key": "msa_server", "label": "Use the public ColabFold MSA server (better accuracy, no local database)",
+         "type": "bool", "default": False, "env": "PHONOS_COLABFOLD_MSA_SERVER", "leaves": True,
+         "help": "Sends protein sequences to api.colabfold.com. Ignored when a database URL is set."},
+        {"key": "num_models", "label": "Models to run (1 = fastest)", "type": "number", "default": 1,
+         "min": 1, "max": 5, "env": "PHONOS_AF2_MODELS"},
+        {"key": "num_recycles", "label": "Recycles", "type": "number", "default": 3, "min": 0, "max": 12,
+         "env": "PHONOS_AF2_RECYCLES"},
+    ],
     "nucleotide-transformer": [
         {"key": "model", "label": "Model size", "type": "choice",
          "choices": ["nucleotide-transformer-v2-50m-multi-species", "nucleotide-transformer-v2-100m-multi-species",
@@ -215,6 +325,11 @@ def validate_options(model_id: str, raw: Optional[Dict[str, Any]]) -> Dict[str, 
         val = raw.get(key, o.get("default"))
         if o["type"] == "bool":
             env[o["env"]] = "1" if val in (True, "1", "true", "on", 1) else "0"
+        elif o["type"] == "text":
+            val = str(val or "").strip()
+            if val and not _URL_RE.match(val):
+                raise ValueError(f"{o['label']}: enter an http(s) URL such as http://127.0.0.1:8140.")
+            env[o["env"]] = val
         elif o["type"] == "choice":
             if str(val) not in o["choices"]:
                 raise ValueError(f"{o['label']}: choose one of {', '.join(o['choices'])}.")
@@ -234,8 +349,14 @@ def extend(catalog: List[Dict[str, Any]], run_specs: Dict[str, Dict[str, Any]]) 
     have = {m["id"] for m in catalog}
     catalog.extend(m for m in NEW_MODELS if m["id"] not in have)
     run_specs.update(NEW_RUN_SPECS)
+    run_specs.get("gnina", {}).update(result_path="sdf")  # the container returns all poses as one SDF
+    for mid, fields in INPUTS.items():
+        if mid in run_specs:
+            run_specs[mid]["schema"] = fields
     for m in catalog:
         m.setdefault("category", CATEGORY_OF.get(m["id"], "structure"))
         m.setdefault("options", OPTIONS.get(m["id"], []))
+        if m["id"] in HF_REPOS:
+            m.setdefault("hf_url", "https://huggingface.co/" + HF_REPOS[m["id"]])
         if m["id"] in HF_GATED:
             m.setdefault("hf_gated", {"repo": HF_GATED[m["id"]]})

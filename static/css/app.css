@@ -1833,6 +1833,11 @@ h4 {
   color: var(--color-info);
 }
 
+.badge-secondary {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
 /* Pulsing badge for active/running status */
 
 .badge-pulse {
@@ -9977,6 +9982,24 @@ p, span, div {
   background: rgba(16, 185, 129, 0.2);
   color: #34d399 !important;
   border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.badge-info {
+  background: rgba(6, 182, 212, 0.18);
+  color: #22d3ee !important;
+  border: 1px solid rgba(6, 182, 212, 0.35);
+}
+
+.badge-error {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171 !important;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+.badge-secondary {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8 !important;
+  border: 1px solid rgba(148, 163, 184, 0.35);
 }
 
 /* Enhanced table visibility */

@@ -1464,6 +1464,77 @@ class CollaborationTestCase(MainAppTestCase):
             self.assertEqual(status, 'cancelled')
 
     @patch('phonos_app.routes.api.send_email')
+    def test_local_username_invitation_without_smtp(self, mock_send_email):
+        """Local accounts (synthetic @local.phonos email) can be invited by username without SMTP."""
+        mock_send_email.return_value = False
+
+        from phonos_app.helpers.lab_accounts import create_local_account
+
+        with app.app_context():
+            db = get_db()
+            create_local_account(db, username='localowner', password='Phonos-Test-pw-7!', legal_name='Local Owner')
+            create_local_account(db, username='localmarie', password='Phonos-Test-pw-7!', legal_name='Marie Local')
+
+        self._login('localowner')
+        project_res = self._create_project('Local Username Project')
+        project_id = project_res.get_json()['id']
+
+        # Unknown username returns 404
+        missing_res = self.app.post(
+            f'/api/projects/{project_id}/invitations',
+            json=dict(email='unknown_teammate', role='collaborator'),
+        )
+        self.assertEqual(missing_res.status_code, 404)
+
+        # Invite by plain username succeeds without calling send_email
+        invite_res = self.app.post(
+            f'/api/projects/{project_id}/invitations',
+            json=dict(email='localmarie', role='collaborator'),
+        )
+        self.assertEqual(invite_res.status_code, 200, invite_res.get_data(as_text=True))
+        self.assertIn('localmarie', invite_res.get_json()['message'])
+        mock_send_email.assert_not_called()
+
+        # Duplicate invite by synthetic email or username returns 409
+        dup_res = self.app.post(
+            f'/api/projects/{project_id}/invitations',
+            json=dict(email='localmarie@local.phonos', role='collaborator'),
+        )
+        self.assertEqual(dup_res.status_code, 409)
+
+        # Assignments endpoint exposes username & display_name on pending invitation
+        roster = self.app.get(f'/api/projects/{project_id}/assignments').get_json()
+        self.assertEqual(len(roster['pending_invitations']), 1)
+        inv = roster['pending_invitations'][0]
+        self.assertEqual(inv['username'], 'localmarie')
+        self.assertEqual(inv['display_name'], 'Marie Local')
+
+        # Resend also works without SMTP
+        resend_res = self.app.post(f"/api/projects/{project_id}/invitations/{inv['id']}/resend")
+        self.assertEqual(resend_res.status_code, 200)
+        mock_send_email.assert_not_called()
+
+        # Invitee logs in with local username, sees pending invite, and accepts via API
+        self.app.get('/logout')
+        self._login('localmarie')
+        pending = self.app.get('/api/invitations/pending').get_json()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]['project_id'], project_id)
+
+        accept_res = self.app.post(f"/api/invitations/{pending[0]['id']}/accept")
+        self.assertEqual(accept_res.status_code, 200)
+
+        with app.app_context():
+            db = get_db()
+            member = db.execute(
+                "SELECT pa.role FROM project_assignments pa JOIN users u ON u.id = pa.user_id "
+                "WHERE pa.project_id = ? AND u.username = 'localmarie'",
+                (project_id,),
+            ).fetchone()
+            self.assertIsNotNone(member)
+            self.assertEqual(member['role'], 'Project Contributor')
+
+    @patch('phonos_app.routes.api.send_email')
     def test_role_based_access_control(self, mock_send_email):
         """Test that roles (owner, collaborator, spectator) have correct permissions."""
         mock_send_email.return_value = True
@@ -2634,6 +2705,151 @@ class NodeRegistrationTestCase(CollaborationTestCase):
         call_args = mock_redis_instance.publish.call_args[0]
         self.assertEqual(call_args[0], expected_channel)
         self.assertEqual(json.loads(call_args[1]), expected_payload)
+
+
+class WorkerOversightTestCase(unittest.TestCase):
+
+    def setUp(self):
+        from phonos_app.helpers.lab_accounts import ensure_lab_accounts_schema
+
+        self.db_fd, self.db_path = tempfile.mkstemp()
+        app.config['DATABASE_FILE'] = self.db_path
+        app.config['TESTING'] = True
+        self.app = app.test_client()
+        with app.app_context():
+            init_db()
+            db = get_db()
+            ensure_lab_accounts_schema(db)
+            db.execute(
+                "INSERT INTO users (id, user_id, username, legal_name, plan, credits, is_admin, system_role, is_active) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1, 'admin', 1)",
+                (901, 'uid-oversightadmin', 'oversightadmin', 'Oversight Admin', 'Enterprise', 1000),
+            )
+            db.commit()
+            self.admin_id = 901
+        with self.app.session_transaction() as sess:
+            sess['user_id'] = self.admin_id
+            sess['username'] = 'oversightadmin'
+            sess['is_admin'] = True
+            sess['system_role'] = 'admin'
+            sess['csrf_token'] = 'oversight-csrf'
+
+    def tearDown(self):
+        os.close(self.db_fd)
+        os.unlink(self.db_path)
+
+    def test_workers_reflects_nim_key_local_override_and_retired_models(self):
+        """Verify /api/workers distinguishes needs_key, cloud_nim, local_container, and retired models."""
+        from phonos_app.api_cache import invalidate_api_cache
+        from phonos_app.helpers.model_providers import ensure_provider_schema
+
+        with app.app_context():
+            db = get_db()
+            ensure_provider_schema(db)
+            db.execute("DELETE FROM phonos_model_endpoint_overrides")
+            db.execute("DELETE FROM phonos_model_providers WHERE provider_id = 'nvidia-nim'")
+            db.commit()
+
+        orig_key = os.environ.pop('NVIDIA_API_KEY', None)
+        orig_ngc = os.environ.pop('NGC_API_KEY', None)
+        try:
+            invalidate_api_cache('workers:*')
+            res_nokey = self.app.get('/api/workers')
+            self.assertEqual(res_nokey.status_code, 200)
+            by_id = {m['model_id']: m for m in res_nokey.get_json()}
+
+            self.assertIn('openfold3', by_id)
+            self.assertTrue(by_id['openfold3']['is_active'])
+            self.assertFalse(by_id['openfold3']['retired'])
+            self.assertFalse(by_id['openfold3']['ready'])
+            self.assertEqual(by_id['openfold3']['execution_mode'], 'needs_api_key')
+            self.assertEqual(by_id['openfold3']['runtime_status'], 'needs_key')
+
+            self.assertIn('type-0', by_id)
+            self.assertTrue(by_id['type-0']['retired'])
+            self.assertEqual(by_id['type-0']['execution_mode'], 'retired')
+            self.assertEqual(by_id['type-0']['runtime_status'], 'retired')
+
+            # Configure NVIDIA_API_KEY + local container override for openfold3
+            os.environ['NVIDIA_API_KEY'] = 'nvapi-test-oversight-key'
+            with app.app_context():
+                db = get_db()
+                db.execute(
+                    "INSERT INTO phonos_model_endpoint_overrides (model_id, endpoint_url, provider_id) VALUES (?, ?, ?)",
+                    ('openfold3', 'http://127.0.0.1:8102/biology/openfold/openfold3/predict', 'self-hosted'),
+                )
+                db.commit()
+
+            invalidate_api_cache('workers:*')
+            res_ready = self.app.get('/api/workers')
+            self.assertEqual(res_ready.status_code, 200)
+            by_id_ready = {m['model_id']: m for m in res_ready.get_json()}
+
+            self.assertTrue(by_id_ready['openfold3']['ready'])
+            self.assertEqual(by_id_ready['openfold3']['status'], 'online')
+            self.assertEqual(by_id_ready['openfold3']['runtime_status'], 'ready')
+            self.assertEqual(by_id_ready['openfold3']['execution_mode'], 'local_container')
+            # Public /api/workers must never expose internal override URLs
+            self.assertNotIn('url', by_id_ready['openfold3'])
+            self.assertNotIn('127.0.0.1:8102', json.dumps(by_id_ready['openfold3']))
+
+            self.assertTrue(by_id_ready['evo2']['ready'])
+            self.assertEqual(by_id_ready['evo2']['status'], 'online')
+            self.assertEqual(by_id_ready['evo2']['runtime_status'], 'ready')
+            self.assertEqual(by_id_ready['evo2']['execution_mode'], 'cloud_nim')
+
+            # Admin stats reports accurate execution_summary & model_pools
+            stats_res = self.app.get('/api/admin/stats')
+            self.assertEqual(stats_res.status_code, 200)
+            stats = stats_res.get_json()
+            self.assertIn('execution_summary', stats)
+            self.assertIn('model_pools', stats)
+            self.assertIn('external_workers', stats)
+            self.assertIn('external_queue', stats)
+            self.assertIn('deployments', stats)
+            self.assertTrue(stats['execution_summary']['nvidia_key_configured'])
+            self.assertGreaterEqual(stats['execution_summary']['ready_models'], 2)
+            self.assertEqual(stats['execution_summary']['self_hosted_models'], 1)
+        finally:
+            if orig_key is not None:
+                os.environ['NVIDIA_API_KEY'] = orig_key
+            else:
+                os.environ.pop('NVIDIA_API_KEY', None)
+            if orig_ngc is not None:
+                os.environ['NGC_API_KEY'] = orig_ngc
+            else:
+                os.environ.pop('NGC_API_KEY', None)
+
+    def test_admin_stats_prune_stale_redis_worker(self):
+        """Verify stale Redis workers appear in worker_stats and prune cleanly via /api/admin/workers/prune-stale."""
+        import time
+        from phonos_app.app import get_redis_connection
+
+        r = get_redis_connection()
+        r.hset(
+            'hash:worker_health',
+            'worker-oversight-stale-1',
+            json.dumps({'type': 'openfold3', 'last_seen': time.time() - 9999, 'completed': 3, 'failed': 1}),
+        )
+        try:
+            stats_res = self.app.get('/api/admin/stats')
+            self.assertEqual(stats_res.status_code, 200)
+            stats = stats_res.get_json()
+            self.assertTrue(
+                any(
+                    w['worker_id'] == 'worker-oversight-stale-1' and w['status'] == 'disconnected'
+                    for w in stats['worker_stats']
+                )
+            )
+            prune_res = self.app.post(
+                '/api/admin/workers/prune-stale',
+                json={'worker_id': 'worker-oversight-stale-1'},
+                headers={'X-CSRF-Token': 'oversight-csrf'},
+            )
+            self.assertEqual(prune_res.status_code, 200)
+            self.assertGreaterEqual(prune_res.get_json()['count'], 1)
+        finally:
+            r.hdel('hash:worker_health', 'worker-oversight-stale-1')
 
 
 if __name__ == '__main__':

@@ -1,64 +1,117 @@
-# Phonos self-hosted model containers
+# Phonos Self-Hosted Model Containers
 
-Docker recipes for open-source models. Phonos builds and runs them from
-**Server Settings → Model Library**, on this machine or on any other Docker host on your
-network. The build context is this folder (`deploy/models`); each model has its own
-`Dockerfile` and `server.py`, and all share `common/phonos_server.py`.
+Docker recipes for open-source and bring-your-own-weights bio-AI models (`deploy/models/`). Phonos builds, deploys, monitors, and connects them from **Server Settings → Model Library**, either on this server (`local`) or on any reachable Docker machine (`ssh://user@host` or `tcp://host:2375`).
+
+Each deployable model lives in its own folder (`Dockerfile` + `server.py`) sharing `common/phonos_server.py`. Inside every container, the HTTP server listens on port `8000` and exposes the **exact same path and payload/response shape** as NVIDIA's BioNeMo NIM API, including `/v1/health/ready` readiness probing (`200` when loaded, `503` while weights load).
+
+---
+
+## Manual Build & Run Example
 
 ```bash
 cd deploy/models
 docker build -f esmfold/Dockerfile --build-arg DEVICE=cpu -t phonos/model-esmfold .
-docker run -d -p 8101:8000 -v phonos-model-esmfold-cache:/cache --label phonos.model=esmfold phonos/model-esmfold
+docker run -d \
+  -p 8101:8000 \
+  -v phonos-model-esmfold-cache:/cache \
+  --label phonos.model=esmfold \
+  phonos/model-esmfold
 curl http://localhost:8101/v1/health/ready
 ```
 
-* `DEVICE=cpu` or `DEVICE=cuda` (needs an NVIDIA GPU and nvidia-container-toolkit; run with `--gpus all`).
-* Every container listens on port 8000 and serves the same request/response shape as the
-  NVIDIA cloud endpoint Phonos already uses, at the same path.
-* `GET /v1/health/ready` returns 200 once the weights are downloaded and loaded (503 before).
-* Weights are cached in the `/cache` volume, so they download only once.
-* The containers have **no authentication**. Expose them only on a trusted network.
+- Pass `--build-arg DEVICE=cuda` and `docker run --gpus all` for GPU acceleration (requires NVIDIA Container Toolkit).
+- Weights are stored in persistent `/cache` Docker volumes (`phonos-model-<id>-cache`), downloaded once on first startup.
+- **Security:** Model containers have **no authentication**. Phonos binds local deployments to `127.0.0.1` unless **Expose to LAN** is enabled. Only expose containers on trusted private laboratory networks.
 
-| Folder | Model | License | GPU | Notes |
+---
+
+## Container Catalog, Ports & API Paths
+
+| Folder / ID | Model | Default Port | NIM-Compatible API Path | License | GPU Tier (VRAM / RAM) | Notes |
+|---|---|---|---|---|---|---|
+| `esmfold` | **ESMFold** | `8101` | `/biology/meta/esmfold` | MIT | Recommended (8 GB / 16 GB) | Single-sequence structure; CPU works for short sequences |
+| `proteinmpnn` | **ProteinMPNN** | `8102` | `/biology/ipd/proteinmpnn/predict` | MIT | Optional (0 GB / 4 GB) | Weights bundled (~50 MB); fast on CPU |
+| `boltz2` | **Boltz-2** | `8103` | `/biology/mit/boltz2/predict` | MIT | Recommended (16 GB / 32 GB) | Complex co-folding + optional ligand binding affinity |
+| `diffdock` | **DiffDock-L** | `8104` | `/biology/mit/diffdock` | MIT | Recommended (12 GB / 16 GB) | Built on `rbgcsail/diffdock`; accepts SMILES / SDF / MOL2 |
+| `evo2` | **Evo 2 (7B / 1B)** | `8105` | `/biology/arc/evo2-40b/generate` | Apache-2.0 (check card) | Required (24 GB / 32 GB) | DNA/RNA sequence generation; GPU required |
+| `rfdiffusion` | **RFdiffusion** | `8106` | `/biology/ipd/rfdiffusion/generate` | BSD-3-Clause | Required (12 GB / 16 GB) | De novo backbone design via contig maps |
+| `openfold3` | **OpenFold3** | `8107` | `/biology/openfold/openfold3/predict` | Apache-2.0 (gated weights) | Required (40 GB / 64 GB) | Needs `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms on Hugging Face |
+| `alphafold2` | **AlphaFold2 (ColabFold)** | `8108` | `/biology/deepmind/alphafold2` | Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback |
+| `alphafold3` | **AlphaFold 3** | `8111` | `/biology/deepmind/alphafold3/predict` | CC-BY-NC-SA-4.0 / GDM | Required (40 GB / 64 GB) | Managed via **Server Settings → Containers**; mount user-obtained weights (`af3.bin.zst`) & DBs |
+| `chai1` | **Chai-1** | `8112` | `/biology/chaidiscovery/chai1/predict` | Apache-2.0 | Required (24 GB / 32 GB) | Biomolecular complex prediction (proteins, nucleic acids, ligands) |
+| `esm2` | **ESM-2** | `8113` | `/biology/meta/esm2/embeddings` | MIT | Optional (0 GB / 8 GB) | Variants `8M` to `3B` (default `esm2_t33_650M_UR50D`) |
+| `gnina` | **GNINA** | `8122` | `/biology/gnina/dock` | Apache-2.0 / GPL-2.0 | Recommended (4 GB / 8 GB) | CNN-scored docking; requires 3D `.sdf`/`.mol` ligand input |
+| `dnabert2` | **DNABERT-2** | `8125` | `/biology/magics/dnabert2/embeddings` | Apache-2.0 | Optional (0 GB / 8 GB) | Triton disabled so it runs cleanly on CPU as well |
+| `nucleotide-transformer` | **Nucleotide Transformer v2** | `8126` | `/biology/instadeep/nucleotide-transformer/embeddings` | CC-BY-NC-SA-4.0 | Optional (0 GB / 8 GB) | Non-commercial; `50M`, `100M`, `250M`, or `500M` variants |
+| `foldseek` | **Foldseek** | `8127` | `/biology/steineggerlab/foldseek/search` | GPL-3.0 | None (0 GB / 8 GB CPU) | Downloads ~1 GB PDB search database on first start |
+| `omegafold` | **OmegaFold** | `8128` | `/biology/helixon/omegafold/predict` | Apache-2.0 (check weights) | Recommended (8 GB / 16 GB) | Single-sequence structure prediction without MSAs |
+| `p2rank` | **P2Rank** | `8129` | `/biology/rdk/p2rank/predict` | MIT | None (0 GB / 4 GB CPU) | Java random-forest binding-pocket predictor |
+| `prott5` | **ProtT5-XL** | `8130` | `/biology/rostlab/prott5/embeddings` | MIT (check model card) | Recommended (8 GB / 16 GB) | Half-precision protein language-model encoder embeddings |
+| `chemberta` | **ChemBERTa-2** | `8131` | `/biology/deepchem/chemberta/embeddings` | MIT | Optional (0 GB / 4 GB) | Molecule SMILES embeddings |
+
+---
+
+## Deploy-Time Container Options (`OPTIONS`)
+
+**Server Settings → Model Library** validates these options per model and injects them as container environment variables (`phonos_app/helpers/model_catalog_more.py`):
+
+| Model | Option | Env Variable | Default | Notes |
 |---|---|---|---|---|
-| `esmfold` | ESMFold | MIT | recommended | CPU works for short sequences |
-| `proteinmpnn` | ProteinMPNN | MIT | optional | Weights ship with the repository |
-| `boltz2` | Boltz-2 | MIT | recommended | MSA server off by default (`PHONOS_BOLTZ_MSA_SERVER=1` sends sequences to a public server). No constraints/templates |
-| `diffdock` | DiffDock-L | MIT | recommended | Built on the official `rbgcsail/diffdock` image |
-| `evo2` | Evo 2 7B | check the upstream model card | required | Light install; no sampled probabilities |
-| `esm2` | ESM-2 embeddings | MIT | optional | 8M to 3B models; one mean vector per sequence |
-| `prott5` | ProtT5-XL embeddings | MIT (check model card) | recommended | Half-precision encoder; slow on CPU |
-| `chemberta` | ChemBERTa-2 embeddings | MIT | optional | SMILES in, one vector per molecule |
-| `dnabert2` | DNABERT-2 embeddings | Apache-2.0 | optional | Triton removed so it runs on CPU |
-| `nucleotide-transformer` | Nucleotide Transformer v2 | CC-BY-NC-SA-4.0 (non-commercial) | optional | 50M to 500M models |
-| `omegafold` | OmegaFold | Apache-2.0 | recommended | Single-sequence structure, no MSA; weights download on first start |
-| `chai1` | Chai-1 | Apache-2.0 | required | Protein (+ ligand) complex; no MSA/templates |
-| `openfold3` | OpenFold3 | Apache-2.0 (gated weights) | required (40+ GB) | Needs a Hugging Face token whose account accepted the terms; no MSA server |
-| `alphafold2` | AlphaFold2 (ColabFold) | MIT code, CC-BY-4.0 parameters | required for speed | MSAs from the Containers ColabFold database, the public ColabFold server (opt-in) or none; ~3.5 GB parameters on first start |
-| `rfdiffusion` | RFdiffusion | BSD-3-Clause | required | Backbone design from a contig map; base checkpoint only |
-| `gnina` | GNINA | Apache-2.0 / GPL-2.0 | recommended | Needs a 3D SDF ligand; blind docking unless a centre is given |
-| `p2rank` | P2Rank | MIT | none | Java; pockets from a PDB in seconds |
-| `foldseek` | Foldseek | GPL-3.0 | none | Searches the PDB; the ~1 GB database downloads on first start |
+| `esmfold` | Trunk chunk size | `PHONOS_ESMFOLD_CHUNK` | `64` | Choices: `16`, `32`, `64`, `128` (lower = less VRAM, slower) |
+| `esmfold` | Max sequence length | `PHONOS_ESMFOLD_MAXLEN` | `1024` | Range: `100–2048` residues |
+| `boltz2` | Public ColabFold MSA server | `PHONOS_BOLTZ_MSA_SERVER` | `0` (`False`) | **Sends protein sequences to `api.colabfold.com` when `1`** |
+| `evo2` | Model size | `PHONOS_EVO2_MODEL` | `evo2_7b` | Choices: `evo2_7b`, `evo2_1b_base` |
+| `esm2` | Model size | `PHONOS_ESM2_MODEL` | `esm2_t33_650M_UR50D` | `esm2_t6_8M`, `t12_35M`, `t30_150M`, `t33_650M`, `t36_3B` |
+| `alphafold2` | Local ColabFold DB URL | `PHONOS_MSA_URL` | `""` | e.g. `http://host.docker.internal:8120` or `http://<host>:8120` |
+| `alphafold2` | Public ColabFold MSA server | `PHONOS_COLABFOLD_MSA_SERVER` | `0` (`False`) | Ignored when `PHONOS_MSA_URL` is set; **sends sequences out** |
+| `alphafold2` | Models / Recycles | `PHONOS_AF2_MODELS` / `PHONOS_AF2_RECYCLES` | `1` / `3` | `1–5` models, `0–12` recycles |
+| `nucleotide-transformer` | Model size | `PHONOS_NT_MODEL` | `nucleotide-transformer-v2-100m-multi-species` | `50m`, `100m`, `250m`, or `500m` |
 
-## Models that need a database
+---
 
-| Model | Needs | How to configure |
+## Expanded Inference Parameters (`INPUTS`)
+
+When Phonos activates a self-hosted container via **Use**, the custom model form exposes rich scientific runtime parameters (`phonos_app/helpers/model_catalog_more.py`):
+
+- **`boltz2`**: `sequence`, optional `ligand_smiles`, `recycling_steps` (`1–10`, default `3`), `sampling_steps` (`10–250`, default `50`), `diffusion_samples` (`1–5`, default `1`), `predict_affinity` (boolean).
+- **`proteinmpnn`**: `input_pdb`, `num_seq_per_target` (`1–50`, default `4`), `sampling_temp` (`0.01–1.0`, default `0.1`), `pdb_path_chains`, `seed` (`0–999999`, default `37`), `ca_only` (bool), `use_soluble_model` (bool).
+- **`diffdock`**: `protein` (PDB), `ligand`, `num_poses` (`1–20`, default `5`), `steps` (`2–100`, default `20`), `ligand_file_type` (`""` auto / `smiles` / `sdf` / `mol2`).
+- **`gnina`**: `protein` (PDB), `ligand` (3D `.sdf`/`.mol`), `num_poses` (`1–20`, default `5`), optional `center` (`x, y, z` in Å), `size` (`5–80` Å, default `25`).
+- **`evo2`**: `sequence`, `num_tokens` (`1–4096`, default `100`), `temperature` (`0.01–2.0`, default `0.7`), `top_k` (`1–4`, default `3`), `top_p` (`0.05–1.0`, default `0.95`).
+- **`esm2`, `prott5`, `dnabert2`, `nucleotide-transformer`**: `sequence` plus optional multi-line `sequences` textarea for batch embedding in a single call.
+- **`rfdiffusion`**: `contigs` (`100-100` or `A1-30/0 70-70`), `num_designs` (`1–4`), optional `input_pdb`.
+- **`foldseek`**: `structure` (PDB), `max_hits` (`1–100`, default `25`).
+
+---
+
+## Activation (`Use`), Prioritization & `"Where models run"`
+
+- Clicking **Use** (on either a Phonos-deployed container or a discovered `Use existing server` URL) immediately registers/updates the `(self-hosted)` custom model in **Custom Models** and sets `phonos_model_endpoint_overrides` for any matching built-in model IDs.
+- Self-hosted models and custom self-hosted entries are prioritized ahead of `NVIDIA cloud` entries in job dropdowns via [`phonos_app/helpers/model_location.py`](../../phonos_app/helpers/model_location.py).
+- **Where models run** badges update automatically to `This server` (`127.0.0.1` / `localhost` / single-label service host) or `Lab network` (private LAN IP), rather than showing `NVIDIA cloud`.
+- **Container Reconciliation**: Refreshing **Model Library** reconciles stored deployment records against live `docker inspect` state (`reconcile_deployments`), automatically clearing stale `"failed"` markers when a container is back `"running"` or marking missing containers appropriately.
+
+---
+
+## Models Needing External Reference Databases
+
+| Model | Requirement | How to Configure |
 |---|---|---|
-| `alphafold2` | MSAs (without them accuracy drops sharply: crambin scored mean pLDDT 42 with none) | Containers → "ColabFold / MMseqs2 databases" (about 1 TB), tick "Expose to LAN", then set the model's *ColabFold database URL* to `http://host.docker.internal:8120` (same machine) or `http://<host>:8120`. Or opt in to the public ColabFold server (sends sequences out). |
-| `alphafold3` | Weights from Google DeepMind plus genetic databases | Containers → AlphaFold 3 (you mount both folders) |
-| `boltz2` | Optional MSAs | "Use the public ColabFold MSA server" deploy option (sends sequences out) |
-| `foldseek` | PDB structure database | Downloads itself on first start (about 1 GB) |
+| `alphafold2` | MSAs (single-sequence accuracy drops sharply — crambin ~42 mean pLDDT without MSAs) | Build **Containers → ColabFold / MMseqs2 databases** (`deploy/databases/`, `:8120`), tick **Expose to LAN**, and set `PHONOS_MSA_URL` to `http://host.docker.internal:8120` (same machine) or `http://<host>:8120`. |
+| `alphafold3` | Google DeepMind weights + ~630 GB databases | Configure in **Server Settings → Containers → AlphaFold 3** by mounting your `/root/models` (`af3.bin.zst`) and `/root/public_databases` paths read-only. |
+| `boltz2` | Optional MSAs | Enable `PHONOS_BOLTZ_MSA_SERVER=1` during deploy (**note:** sends protein sequences to `api.colabfold.com`). |
+| `foldseek` | PDB search index | Downloaded automatically into `/cache` on first container start (~1 GB). |
 
-Inside a container `127.0.0.1` is the container itself, so use `host.docker.internal` for services on the same machine.
+> **Container networking reminder:** Inside a container, `127.0.0.1` refers to the container itself. Use `host.docker.internal` (or the host's LAN IP) to reach another service or database container on the same machine.
 
-**Verification status (2026-12):** the request/response translation of every `server.py` is covered by
-`tests/test_model_containers.py` with the models stubbed out, and each model's output is checked against the
-file type Phonos saves (`tests/test_model_library_more.py`). Beyond that:
+---
 
-| Built and run on CPU with real requests | Never run (GPU or very large downloads needed here) |
+## Verification Status (2026-12)
+
+Request/response translation across every `server.py` is tested with models stubbed in `tests/test_model_containers.py`, and output formats are validated against Phonos file persistence in `tests/test_model_library_more.py`.
+
+| Built & Verified on CPU with Real Requests | Untested Live Builds (GPU / Large Checkpoints Needed Locally) |
 |---|---|
-| ChemBERTa-2, P2Rank, OmegaFold, AlphaFold2 (ColabFold, no-MSA mode only), Foldseek, DNABERT-2, GNINA, ESMFold, Boltz-2 | Chai-1, RFdiffusion, OpenFold3, Evo 2, DiffDock, ProteinMPNN, ProtT5, Nucleotide Transformer, ESM-2 (same code path as ProtT5/DNABERT-2, small risk) |
+| ChemBERTa-2, P2Rank, OmegaFold, AlphaFold2 (ColabFold, no-MSA mode), Foldseek, DNABERT-2, GNINA, ESMFold, Boltz-2, ProteinMPNN (CI) | Chai-1, RFdiffusion, OpenFold3, Evo 2, DiffDock, ProtT5, Nucleotide Transformer, ESM-2 (shares ProtT5/DNABERT-2 adapter pattern) |
 
-The images that need a GPU (Chai-1, RFdiffusion, OpenFold3, Evo 2) were written from the upstream install
-instructions and may need version tweaks on the first real build. If a model fails to start, check its logs in
-Model Library → Logs.
+If a GPU model fails to boot on its first build, inspect live container output under **Server Settings → Model Library → Logs** (`docker logs`).

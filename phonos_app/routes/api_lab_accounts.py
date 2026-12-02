@@ -206,6 +206,23 @@ def admin_accounts_page():
     )
 
 
+HUB_PANELS = ("overview", "users", "keys", "models", "containers", "endpoints", "network", "updates")
+
+
+@app.route("/admin/fragment/<panel>", methods=["GET"])
+@admin_required
+def admin_hub_fragment(panel: str):
+    """One Server Settings panel (+ its dialogs) as an HTML fragment for the main app."""
+    if panel not in HUB_PANELS:
+        return jsonify({"status": "error", "message": "Unknown panel."}), 404
+    resp = app.make_response(render_template(
+        "partials/hub/fragment.html", panel=panel, version=APP_VERSION,
+        csrf_token=generate_csrf_token(), me=int(session.get("user_id") or 0),
+    ))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _parse_dt(value: Any):
     """DB timestamps arrive as datetime (PostgreSQL) or ISO/space-separated strings (SQLite)."""
     if isinstance(value, datetime):

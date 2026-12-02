@@ -109,8 +109,7 @@ CATALOG: List[Dict[str, Any]] = [
         "gpu": "required", "min_vram_gb": 12, "min_ram_gb": 16,
         "cpu_note": "Not practical on CPU.",
         "disk_gb": 30,
-        "deployable": False,
-        "status_note": "Catalog only for now — container recipe planned.",
+        "deployable": True,
     },
     {
         "id": "openfold3",
@@ -125,8 +124,8 @@ CATALOG: List[Dict[str, Any]] = [
         "gpu": "required", "min_vram_gb": 40, "min_ram_gb": 64,
         "cpu_note": "Not supported on CPU.",
         "disk_gb": 60,
-        "deployable": False,
-        "status_note": "Catalog only for now — needs a Hugging Face token for the gated weights.",
+        "deployable": True,
+        "status_note": "Needs a Hugging Face token whose account accepted the OpenFold3 terms.",
     },
     {
         "id": "alphafold3",
@@ -251,6 +250,13 @@ RUN_SPECS: Dict[str, Dict[str, Any]] = {
             _field("ligand_smiles", "Ligand SMILES (optional)", "text", False),
         ],
     },
+    "openfold3": {
+        "output": "cif", "result_path": "structures.0.structure", "runtime_s": 1800,
+        "schema": [
+            _field("sequence", "Protein sequence", "textarea", default=_DEMO_SEQ),
+            _field("ligand_smiles", "Ligand SMILES (optional)", "text", False),
+        ],
+    },
     "evo2": {
         "output": "fasta", "result_path": "sequence", "runtime_s": 300,
         "schema": [
@@ -260,6 +266,9 @@ RUN_SPECS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+from .model_catalog_more import CATEGORIES, extend as _extend, validate_options  # noqa: E402,F401
+
+_extend(CATALOG, RUN_SPECS)
 CATALOG_BY_ID = {m["id"]: m for m in CATALOG}
 
 
@@ -417,6 +426,8 @@ def public_catalog() -> List[Dict[str, Any]]:
         d = dict(m)
         d.setdefault("open", True)
         d["recipe_present"] = os.path.isfile(recipe_dockerfile(m["id"]))
+        # "Use existing server" only does something when Phonos can route jobs to it.
+        d["connectable"] = bool(m.get("builtin_ids")) or m["id"] in RUN_SPECS
         out.append(d)
     return out
 

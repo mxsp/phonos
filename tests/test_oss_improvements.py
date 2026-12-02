@@ -260,7 +260,7 @@ class PhonosOSSImprovementsTestCase(unittest.TestCase):
             r_list_vault = self.client.get("/api/model-providers")
             self.assertEqual(r_list_vault.status_code, 200)
             prov_list = r_list_vault.get_json()["providers"]
-            self.assertEqual([p["id"] for p in prov_list], ["nvidia-nim", "wolfram", "ibm-cloud"])
+            self.assertEqual([p["id"] for p in prov_list], ["nvidia-nim", "wolfram", "ibm-cloud", "huggingface"])
             providers = {p["id"]: p for p in prov_list}
             self.assertTrue(providers["nvidia-nim"]["has_key"])
             self.assertEqual(providers["nvidia-nim"]["key_source"], "instance")

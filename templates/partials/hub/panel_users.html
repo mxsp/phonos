@@ -1,0 +1,40 @@
+            <!-- ============ USERS ============ -->
+            <div class="hub-panel" data-panel="users" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.users.title">Users</h1>
+                        <p data-i18n="hub.users.desc">Local accounts with username and password. No email server needed.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <input type="search" class="form-input hub-search" id="u-search" placeholder="Search users…" data-i18n-placeholder="hub.users.search">
+                        <button class="btn btn-primary btn-sm" onclick="Hub.openUserModal()" data-i18n="hub.users.add">+ Add user</button>
+                    </div>
+                </div>
+                <div class="hub-chips" id="u-summary"></div>
+                <div class="card">
+                    <div class="card-body hub-table-wrap">
+                        <table class="table hub-table">
+                            <thead>
+                                <tr>
+                                    <th data-i18n="hub.users.colUser">User</th>
+                                    <th data-i18n="hub.users.colRole">Role</th>
+                                    <th data-i18n="hub.users.colStatus">Status</th>
+                                    <th data-i18n="hub.users.colLastLogin">Last login</th>
+                                    <th class="num" data-i18n="hub.users.colProjects">Projects</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody id="u-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <details class="hub-help">
+                    <summary data-i18n="hub.users.rolesHelp">What do the roles mean?</summary>
+                    <div class="hub-roles">
+                        <div><strong>Admin</strong><span data-i18n="hub.users.roleAdmin">Manages users, API keys, endpoints and updates.</span></div>
+                        <div><strong>Scientist</strong><span data-i18n="hub.users.roleScientist">Creates projects, runs models and notebooks.</span></div>
+                        <div><strong>Operator</strong><span data-i18n="hub.users.roleOperator">Works only inside projects they are assigned to.</span></div>
+                        <div><strong>Viewer</strong><span data-i18n="hub.users.roleViewer">Read-only. Cannot run jobs or notebooks.</span></div>
+                    </div>
+                </details>
+            </div>

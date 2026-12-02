@@ -8,6 +8,7 @@ from ..helpers import admin_required, get_db
 from ..helpers.security import csrf_protect
 from ..helpers import model_catalog as cat
 from ..helpers import model_deploy as dep
+from ..helpers import hf_access
 
 
 def _err(msg: str, code: int = 400):
@@ -76,6 +77,8 @@ def api_model_library():
         ))
     return jsonify({
         "status": "success",
+        "categories": cat.CATEGORIES,
+        "hf": hf_access.status(models, db),
         "hardware": hw,
         "targets": dep.list_targets(db),
         "scan_hosts": dep.get_scan_hosts(db),
@@ -103,6 +106,7 @@ def api_model_deploy(model_id: str):
             use_gpu=None if gpu in (None, "", "auto") else bool(gpu),
             port=int(data["port"]) if data.get("port") else None,
             actor_id=session.get("user_id"),
+            options=data.get("options"),
         )
     except (ValueError, KeyError) as exc:
         return _err(str(exc))
@@ -272,3 +276,11 @@ def api_admin_endpoint_test():
         return jsonify({"ok": False, "kind": kind, "ms": ms, "loading": True,
                         "detail": "Server answers but is still loading the model." + (f" {body.get('error')}" if body.get("error") else "")})
     return jsonify({"ok": False, "kind": kind, "ms": ms, "detail": f"Server answered HTTP {status} on /v1/health/ready."})
+
+
+@app.route("/api/admin/hf/status", methods=["GET"])
+@admin_required
+def api_hf_status():
+    """Token state and per-model access for gated Hugging Face repos (``?fresh=1`` skips the 5 min cache)."""
+    models = [m for m in cat.public_catalog()]
+    return jsonify(dict(hf_access.status(models, get_db(), fresh=request.args.get("fresh") == "1"), status="success"))

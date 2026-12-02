@@ -1,0 +1,62 @@
+/* Server Settings → Endpoints table. Brutalist tokens: hard borders, no radius/shadow. */
+.ep-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--space-3); margin-bottom: var(--space-4); }
+.ep-stat { border: 2px solid var(--border-color); padding: var(--space-3) var(--space-4); display: flex; align-items: baseline; gap: var(--space-3); }
+.ep-stat b { font-size: 1.6rem; line-height: 1; font-variant-numeric: tabular-nums; }
+.ep-stat span { font-size: var(--text-sm); color: var(--text-muted); }
+.ep-stat.ok { border-left: 6px solid var(--color-success); }
+.ep-stat.warn { border-left: 6px solid var(--color-warning); }
+.ep-stat.env { border-left: 6px solid var(--color-info, var(--border-color)); }
+
+.ep-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3); }
+.ep-tools { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.ep-filters { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.ep-chip { border: 2px solid var(--border-color); background: transparent; color: inherit; padding: 2px var(--space-3); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.ep-chip.on { background: var(--text-primary, currentColor); color: var(--bg-primary, #000); }
+.ep-chip:focus-visible, .ep-actions .btn:focus-visible { outline: 3px solid var(--color-warning); outline-offset: 2px; }
+.ep-search { width: 12rem; }
+
+.ep-table td { vertical-align: top; }
+.ep-inactive { opacity: .6; }
+.ep-url { display: block; font-size: var(--text-sm); word-break: break-all; }
+.ep-url b { font-weight: 700; }
+.ep-url span { color: var(--text-muted); }
+.ep-pending { margin-top: var(--space-1); font-size: var(--text-xs, .75rem); color: var(--color-warning); }
+.ep-pending code { word-break: break-all; }
+.ep-src { font-size: var(--text-sm); }
+.ep-src-override { font-weight: 700; }
+.ep-actions { white-space: nowrap; text-align: right; }
+.ep-actions .btn + .btn { margin-left: var(--space-1); }
+.ep-testout { margin-top: var(--space-1); font-size: var(--text-sm); }
+.ep-testout:empty { display: none; }
+.ep-testout.ok { color: var(--color-success); }
+.ep-testout.warn { color: var(--color-warning); }
+.ep-testout.error { color: var(--color-error, var(--color-danger)); }
+
+.ep-editor > td { background: var(--bg-secondary); border-top: 0; padding: var(--space-4); }
+.ep-form { display: grid; gap: var(--space-3); max-width: 46rem; }
+.ep-modes { border: 0; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.ep-modes label { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); cursor: pointer; }
+.ep-modes small { flex-basis: 100%; padding-left: 1.6rem; }
+.ep-disabled { opacity: .6; cursor: default !important; }
+.ep-order { margin-top: var(--space-3); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (max-width: 720px) {
+    .ep-search { width: 100%; }
+    .ep-table thead { display: none; }
+    .ep-table tr { display: block; border-bottom: 2px solid var(--border-color); padding: var(--space-2) 0; }
+    .ep-table td { display: block; border: 0; padding: var(--space-1) var(--space-3); }
+    .ep-actions { text-align: left; }
+}
+
+/* Model Library additions (Hugging Face link, family filter, deploy options) */
+.ml-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.ml-toolbar .ml-cat { width: auto; min-width: 14rem; }
+.ml-toolbar .ml-search { width: 13rem; }
+.ml-hfrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
+.ml-hfform { flex-wrap: wrap; margin-bottom: var(--space-2); }
+.ml-hfform .form-input { flex: 1 1 16rem; }
+.ml-gated { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) 0; font-size: var(--text-sm); }
+.ml-cat-tag { display: inline-block; border: 1px solid var(--border-color); padding: 0 var(--space-2); color: var(--text-muted); }
+.ml-options { border: 2px solid var(--border-color); padding: var(--space-3); margin: var(--space-3) 0; display: grid; gap: var(--space-3); }
+.ml-options legend { padding: 0 var(--space-2); font-weight: 700; }

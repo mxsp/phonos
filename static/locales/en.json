@@ -3312,6 +3312,80 @@
     "users": {
       "search": "Search users…"
     },
-    "title": "Server Settings"
+    "title": "Server Settings",
+    "models": {
+      "search": "Search models",
+      "hfTitle": "Hugging Face access",
+      "allFamilies": "All model families",
+      "shown": "{n} of {total} models",
+      "gated": "Gated",
+      "hfLinked": "Linked",
+      "hfNotLinked": "Not linked",
+      "hfSave": "Link account",
+      "hfUnlink": "Unlink",
+      "hfRecheck": "Re-check access",
+      "hfCreate": "Create a token ↗",
+      "hfGranted": "Access granted",
+      "hfPending": "Access requested, waiting for approval",
+      "hfDenied": "Accept the model terms on Hugging Face",
+      "hfNoToken": "Needs a Hugging Face token",
+      "options": "Model settings",
+      "restart": "Restart",
+      "hReady": "Answering",
+      "hLoading": "Loading model…",
+      "hError": "Model failed to load",
+      "hDown": "Not answering",
+      "adopted": "Found running on this server"
+    },
+    "ep": {
+      "search": "Search models",
+      "colWhere": "Runs on",
+      "colUrl": "Endpoint",
+      "colSource": "Set by",
+      "order": "Order of precedence: environment variable → URL set here → NIM base URL → NVIDIA cloud default.",
+      "kindWorker": "This server · GPU workers",
+      "kindLocal": "This server",
+      "kindLan": "Lab network",
+      "kindExternal": "External server",
+      "kindCloud": "NVIDIA cloud",
+      "change": "Change",
+      "test": "Test",
+      "fAll": "All",
+      "fHere": "On this server / lab",
+      "fLeaves": "Data leaves the lab",
+      "fChanged": "Changed from default",
+      "srcEnv": "Environment variable",
+      "srcOverride": "Set here",
+      "srcBase": "NIM base URL",
+      "srcDefault": "Built-in default",
+      "sumHere": "run on this server or lab network",
+      "sumCloud": "use the NVIDIA cloud",
+      "sumExternal": "use another external server",
+      "sumLeaving": "send inputs outside the lab",
+      "modeDefault": "Default",
+      "modeCustom": "Other server",
+      "modeLibrary": "Model Library container on this server",
+      "pending": "Applies after a restart. Running now:"
+    },
+    "endpoints": {
+      "perModel": "Where each model runs"
+    },
+    "tabs": {
+      "overview": "Overview & Health",
+      "users": "Users",
+      "keys": "API Keys",
+      "models": "Model Library",
+      "containers": "Containers",
+      "endpoints": "Endpoints",
+      "network": "Network & Access",
+      "updates": "Updates & Instance"
+    }
+  },
+  "sv": {
+    "personal": "Personal",
+    "account": "Account & preferences",
+    "infra": "Infrastructure",
+    "fullPage": "Open as full page ↗",
+    "adminOnly": "Only lab administrators can open this page."
   }
 }

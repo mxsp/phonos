@@ -1,5 +1,7 @@
 """Convenience imports for the Phonos application package."""
-__version__ = "v2.6.0-S"
+from .version import APP_VERSION
+
+__version__ = f"v{APP_VERSION}"
 
 from .app import (
     NODE_ID_PATTERN,

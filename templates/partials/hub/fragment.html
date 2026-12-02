@@ -1,0 +1,5 @@
+{# One Server Settings panel for the main app (static/js/server_views.js mounts it). #}
+<div class="hub-embed" data-hub-panel="{{ panel }}" data-csrf="{{ csrf_token }}" data-me="{{ me }}">
+    {% include 'partials/hub/panel_' ~ panel ~ '.html' %}
+    {% include 'partials/hub/modals.html' %}
+</div>

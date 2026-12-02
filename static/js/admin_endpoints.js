@@ -157,9 +157,10 @@ window.HubEndpoints = function (util) {
     }
 
     function wire() {
-        if (st.wired) return;
-        st.wired = true;
+        // Once per panel element: the main app inserts a fresh copy each time the view opens.
         const panel = document.querySelector('[data-panel="endpoints"]');
+        if (!panel || panel.dataset.wired) return;
+        panel.dataset.wired = '1';
         panel.addEventListener('click', (e) => {
             const b = e.target.closest('button');
             if (!b || !st.data) return;

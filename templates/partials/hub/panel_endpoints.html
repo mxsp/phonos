@@ -1,0 +1,50 @@
+            <!-- ============ ENDPOINTS ============ -->
+            <div class="hub-panel" data-panel="endpoints" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.endpoints.title">Model Endpoints</h1>
+                        <p data-i18n="hub.endpoints.desc">Run built-in models against NVIDIA's cloud or your own self-hosted NIM containers.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <a class="btn btn-secondary btn-sm" href="/custom-models" data-i18n="hub.endpoints.byom">Custom models (BYOM) →</a>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.endpoints.baseTitle">NVIDIA NIM base URL</h2></div>
+                    <div class="card-body">
+                        <p class="hub-muted" data-i18n="hub.endpoints.baseHelp">Leave the cloud default, or point to one machine that runs all NIM containers (for example http://gpu-server:8000). Per-model URLs below override this.</p>
+                        <div class="hub-inline">
+                            <input type="url" class="form-input hub-mono" id="nim-base" placeholder="https://health.api.nvidia.com/v1">
+                            <button class="btn btn-secondary btn-sm" onclick="Hub.useCloudBase()" data-i18n="hub.endpoints.useCloud">Use NVIDIA cloud</button>
+                            <button class="btn btn-primary btn-sm" onclick="Hub.saveNimBase()" data-i18n="common.save">Save</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="ep-summary" id="ep-summary" aria-live="polite"></div>
+                <div class="card">
+                    <div class="card-header ep-head">
+                        <h2 class="card-title" data-i18n="hub.endpoints.perModel">Where each model runs</h2>
+                        <div class="ep-tools">
+                            <div class="ep-filters" id="ep-filters" role="group" aria-label="Filter"></div>
+                            <input type="search" class="form-input ep-search" id="ep-search" data-i18n-placeholder="hub.ep.search" placeholder="Search models" aria-label="Search models">
+                        </div>
+                    </div>
+                    <div class="card-body hub-table-wrap">
+                        <table class="table hub-table ep-table">
+                            <thead><tr>
+                                <th data-i18n="hub.endpoints.colModel">Model</th>
+                                <th data-i18n="hub.ep.colWhere">Runs on</th>
+                                <th data-i18n="hub.ep.colUrl">Endpoint</th>
+                                <th data-i18n="hub.ep.colSource">Set by</th>
+                                <th></th>
+                            </tr></thead>
+                            <tbody id="ep-tbody"></tbody>
+                        </table>
+                        <p class="hub-muted ep-order" data-i18n="hub.ep.order">Order of precedence: environment variable → URL set here → NIM base URL → NVIDIA cloud default.</p>
+                    </div>
+                </div>
+                <div class="hub-restart-note" id="ep-restart" hidden>
+                    <span data-i18n="hub.restartNeeded">Endpoint changes apply after a server restart.</span>
+                    <button class="btn btn-primary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.restartNow">Restart now</button>
+                </div>
+            </div>

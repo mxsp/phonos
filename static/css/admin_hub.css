@@ -18,7 +18,9 @@
 
 .hub-main { padding: 24px 28px 64px; max-width: 1180px; width: 100%; }
 .hub-panel { display: grid; gap: 18px; }
-.hub-panel[hidden], [hidden] { display: none !important; }
+/* Scoped: this stylesheet is also loaded inside the main app (server_views.js). */
+.hub-panel[hidden], .hub-shell [hidden], .hub-embed [hidden], .hub-modal[hidden], .hub-modal [hidden],
+.hub-drawer[hidden], .hub-drawer [hidden] { display: none !important; }
 .hub-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap;
     padding-bottom: 12px; border-bottom: 1px solid var(--bz-line); }
 .hub-head h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; }
@@ -191,3 +193,9 @@
 .upd-notes-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }
 .upd-notes-head a { color: var(--accent-primary-light, #34d399); font-size: 12px; text-decoration: none; }
 .upd-notes-body { margin: 8px 0 0; max-height: 180px; overflow-y: auto; white-space: pre-wrap; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; color: var(--text-secondary); }
+
+/* In-page confirm / prompt (static/js/hub_dialog.js) — above every other dialog. */
+.hub-dialog { z-index: 2000; }
+.hub-dialog .hub-modal-box { max-width: 440px; }
+.hub-dialog-msg { margin: 0 0 16px; white-space: pre-wrap; line-height: 1.5; }
+.hub-dialog-input { width: 100%; margin-bottom: 16px; }

@@ -181,7 +181,26 @@
                 {% if session.get('is_admin') %}
                 <div class="nav-section">
                     <div class="nav-section-title" role="heading" aria-level="3" data-i18n="nav.admin">Admin</div>
-                    <button class="nav-item" onclick="window.location.href='/admin/settings'" aria-label="Server Settings" style="--nav-accent-color: #10b981;">
+                    <button class="nav-item" data-view="containers" data-i18n-aria="hub.tabs.containers" aria-label="Containers" style="--nav-accent-color: #38bdf8;">
+                        <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #38bdf8;">
+                            <path d="M21 8l-9-5-9 5 9 5 9-5z"/>
+                            <path d="M3 8v8l9 5 9-5V8"/>
+                            <line x1="12" y1="13" x2="12" y2="21"/>
+                        </svg>
+                        <span data-i18n="hub.tabs.containers">Containers</span>
+                    </button>
+                    <button class="nav-item" data-view="model-library" data-i18n-aria="hub.tabs.models" aria-label="Model Library" style="--nav-accent-color: #a855f7;">
+                        <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #a855f7;">
+                            <rect x="4" y="4" width="16" height="16" rx="2"/>
+                            <rect x="9" y="9" width="6" height="6"/>
+                            <line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/>
+                            <line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>
+                            <line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/>
+                            <line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>
+                        </svg>
+                        <span data-i18n="hub.tabs.models">Model Library</span>
+                    </button>
+                    <button class="nav-item" data-view="server-overview" data-i18n-aria="hub.title" aria-label="Server Settings" style="--nav-accent-color: #10b981;">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #10b981;">
                             <rect x="2" y="3" width="20" height="7" rx="1"/>
                             <rect x="2" y="14" width="20" height="7" rx="1"/>
@@ -538,6 +557,7 @@
         };
     </script>
     <script defer src="{{ url_for('static', filename='js/sidebar-update.js') }}"></script>
+    {% if session.get('is_admin') %}<script defer src="{{ url_for('static', filename='js/server_views.js') }}?v=f376fab6"></script>{% endif %}
     <!-- Legacy monolithic scripts (used when Vite bundle is not active) -->
     <script>
     (function() {
@@ -549,7 +569,7 @@
             document.write('<script defer src="{{ url_for('static', filename='js/theme-manager.js') }}?v=7dd5e1dc"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/model_io.js') }}?v=a2e0a9b5"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/ligand_diagram.js') }}?v=496f5c40"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}?v=939cf732"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}?v=bdab247a"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/app-shell.js') }}?v=c4128740"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/bunches.js') }}?v=42858b45"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/flows_module.js') }}?v=4dfcbd80"><\/script>');

@@ -346,7 +346,7 @@ window.HubContainers = function (util) {
     }
 
     async function initData(id, btn) {
-        if (!confirm(T('hub.containers.initConfirm', 'Start downloading the selected databases? This can take many hours and hundreds of GB.'))) return;
+        if (!(await hubConfirm(T('hub.containers.initConfirm', 'Start downloading the selected databases? This can take many hours and hundreds of GB.')))) return;
         btn.disabled = true;
         try { await post('/api/admin/containers/' + encodeURIComponent(id) + '/data/init'); toast(T('hub.containers.initStarted', 'Download started.')); } catch (e) { toast(e.message, true); }
         loadData(id);
@@ -434,9 +434,11 @@ window.HubContainers = function (util) {
     function closeLog() { clearInterval(st.logTimer); st.logRef = null; const d = $('d-ctlog'); if (d) d.hidden = true; }
 
     function wire() {
-        if (st.wired) return;
-        st.wired = true;
-        document.querySelector('[data-panel="containers"]').addEventListener('click', (e) => {
+        // Once per panel element: the main app inserts a fresh copy each time the view opens.
+        const panel = document.querySelector('[data-panel="containers"]');
+        if (!panel || panel.dataset.wired) return;
+        panel.dataset.wired = '1';
+        panel.addEventListener('click', (e) => {
             const t = e.target.closest('button');
             if (!t) return;
             const d = t.dataset;

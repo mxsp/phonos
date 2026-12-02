@@ -1,0 +1,29 @@
+            <!-- ============ OVERVIEW / HEALTH ============ -->
+            <div class="hub-panel" data-panel="overview" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.overview.title">System Health</h1>
+                        <p data-i18n="hub.overview.desc">Live status of this Phonos server. Refreshes every 15 seconds.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <span class="hub-overall" id="hl-overall">—</span>
+                        <button class="btn btn-secondary btn-sm" onclick="Hub.loadHealth()" data-i18n="common.refresh">Refresh</button>
+                    </div>
+                </div>
+                <div class="hub-tiles" id="health-tiles"><div class="hub-empty" data-i18n="common.loading">Loading...</div></div>
+
+                <div class="hub-grid-2">
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.overview.access">How to connect</h2></div>
+                        <div class="card-body" id="health-access"></div>
+                    </div>
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.overview.keys">API keys</h2></div>
+                        <div class="card-body" id="health-keys"></div>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.overview.versions">Versions</h2></div>
+                    <div class="card-body"><dl class="hub-kv" id="health-versions"></dl></div>
+                </div>
+            </div>

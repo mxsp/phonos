@@ -13,6 +13,8 @@ TESTS=(
   tests/test_container_manager.py
   tests/test_redis_bootstrap.py
   tests/test_dependencies.py
+  tests/test_model_library_more.py
+  tests/test_server_views.py
   tests/test_auto_update.py
   tests/test_usage_limits.py
   tests/test_oss_improvements.py

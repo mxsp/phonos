@@ -158,3 +158,105 @@ def test_esmfold_validates_input():
     pytest.importorskip("torch")
     with pytest.raises(ValueError):
         server.infer({"sequence": "123"})
+
+
+@pytest.mark.parametrize("name", ["prott5", "dnabert2", "nucleotide-transformer"])
+def test_sequence_embedding_servers_validate_input(name):
+    server = load_server(name)
+    with pytest.raises(ValueError):
+        server.collect({})
+    with pytest.raises(ValueError):
+        server.collect({"sequence": "AC GT 123"})
+    with pytest.raises(ValueError):
+        server.collect({"sequences": ["ACGT"] * (server.MAX_SEQS + 1)})
+
+
+def test_prott5_maps_rare_residues_and_spaces_tokens():
+    server = load_server("prott5")
+    assert server.collect({"sequence": " mk tu "}) == ["MKTU"]
+    assert server.to_tokens("MKTUB") == "M K T X X"
+
+
+def test_dna_servers_accept_rna_letters():
+    for name in ("dnabert2", "nucleotide-transformer"):
+        assert load_server(name).collect({"sequences": ["acgu", "NNAC"]}) == ["ACGT", "NNAC"]
+
+
+def test_chemberta_splits_smiles_and_rejects_text():
+    server = load_server("chemberta")
+    assert server.collect({"smiles": "CCO\nc1ccccc1"}) == ["CCO", "c1ccccc1"]
+    assert server.collect({"smiles_list": ["CC(=O)O"]}) == ["CC(=O)O"]
+    with pytest.raises(ValueError):
+        server.collect({"smiles": "hello world!"})
+    with pytest.raises(ValueError):
+        server.collect({})
+
+
+def test_dnabert2_build_removes_triton():
+    assert "pip uninstall -y triton" in (MODELS / "dnabert2" / "Dockerfile").read_text()
+
+
+def test_omegafold_and_chai_validate_sequences():
+    omega, chai = load_server("omegafold"), load_server("chai1")
+    assert omega.clean(" mk t ") == "MKT"
+    with pytest.raises(ValueError):
+        omega.clean("MK1")
+    with pytest.raises(ValueError):
+        omega.clean("A" * (omega.MAX_LEN + 1))
+    fasta = chai.build_fasta({"sequence": "mkt", "ligand_smiles": "CCO"})
+    assert fasta == ">protein|name=A\nMKT\n>ligand|name=L\nCCO\n"
+    with pytest.raises(ValueError):
+        chai.build_fasta({"sequence": "MKT", "ligand_smiles": "bad smiles; rm"})
+
+
+def test_rfdiffusion_refuses_contig_injection():
+    server = load_server("rfdiffusion")
+    assert server.parse({}) == ("100-100", 1, "")
+    assert server.parse({"contigs": "A1-20/0 50-60", "num_designs": "2"})[:2] == ("A1-20/0 50-60", 2)
+    for bad in ({"contigs": "100]; rm -rf /"}, {"num_designs": 99}, {"num_designs": "x"}, {"input_pdb": "hello"}):
+        with pytest.raises(ValueError):
+            server.parse(bad)
+
+
+def test_gnina_parses_request_and_poses():
+    server = load_server("gnina")
+    sdf = "mol\n\n\nM  END\n> <minimizedAffinity>\n-7.5\n\n> <CNNscore>\n0.91\n\n$$$$\nmol2\nM  END\n$$$$\n"
+    blocks, scores = server.split_poses(sdf)
+    assert len(blocks) == 2 and scores[0] == {"affinity": -7.5, "cnn_score": 0.91}
+    assert scores[1] == {"affinity": None, "cnn_score": None}
+    _, _, poses, box = server.parse({"protein": PDB, "ligand": "x\nM  END", "center": [1, 2, 3], "size": 20})
+    assert poses == 5 and box == ([1.0, 2.0, 3.0], 20.0)
+    with pytest.raises(ValueError):
+        server.parse({"protein": PDB, "ligand": "CCO"})
+    with pytest.raises(ValueError):
+        server.parse({"protein": PDB, "ligand": "M  END", "center": [1, 2]})
+
+
+def test_p2rank_parses_padded_csv():
+    server = load_server("p2rank")
+    csv_text = ("name,rank,score,probability,sas_points,surf_atoms,center_x,center_y,center_z,residue_ids,surf_atom_ids\n"
+                "pocket1,1,10.5,0.8,50,30,1.5,2.5,3.5,A_1 A_2 A_3,1 2 3\n")
+    pockets = server.parse_predictions(csv_text)
+    assert pockets == [{"rank": 1, "score": 10.5, "probability": 0.8, "center": [1.5, 2.5, 3.5],
+                        "residues": ["A_1", "A_2", "A_3"]}]
+
+
+def test_foldseek_parses_and_ranks_hits():
+    server = load_server("foldseek")
+    m8 = "q\t1abc_A\t0.9\t100\t1e-20\t200\nq\t2xyz_B\t0.5\t80\t1e-5\t90\nbroken\nq\t3\tx\t1\t1\t1\n"
+    hits = server.parse_hits(m8, 1)
+    assert [h["target"] for h in hits] == ["1abc_A"]
+    with pytest.raises(ValueError):
+        server.infer({"structure": "nope"})
+
+
+def test_openfold3_query_shape_and_validation():
+    server = load_server("openfold3")
+    q = server.build_query({"sequence": "mkt", "ligand_smiles": "CCO"})
+    assert q["queries"]["query"]["chains"] == [
+        {"molecule_type": "protein", "chain_ids": "A", "sequence": "MKT"},
+        {"molecule_type": "ligand", "chain_ids": "B", "smiles": "CCO"}]
+    with pytest.raises(ValueError):
+        server.build_query({"sequence": "MKT", "ligand_smiles": "x y"})
+    with pytest.raises(ValueError):
+        server.build_query({})

@@ -1,0 +1,56 @@
+            <!-- ============ NETWORK ============ -->
+            <div class="hub-panel" data-panel="network" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.network.title">Network &amp; Access</h1>
+                        <p data-i18n="hub.network.desc">Run Phonos on this machine and open it from any computer in your network.</p>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.network.reach">Who can reach this server</h2></div>
+                    <div class="card-body">
+                        <div class="hub-segment" role="radiogroup" aria-label="Network exposure">
+                            <label><input type="radio" name="n-expose" value="0"><span><strong data-i18n="hub.network.localOnly">Local only</strong><small data-i18n="hub.network.localOnlyHelp">Only this machine can open Phonos (listens on 127.0.0.1).</small></span></label>
+                            <label><input type="radio" name="n-expose" value="1"><span><strong data-i18n="hub.network.exposeLan">Expose to LAN</strong><small data-i18n="hub.network.exposeLanHelp">Other computers in your network can open Phonos (listens on 0.0.0.0).</small></span></label>
+                        </div>
+                        <p class="hub-muted" id="n-expose-state"></p>
+                        <div class="hub-restart-note" id="n-expose-restart" hidden>
+                            <span data-i18n="hub.network.restartToApply">Saved. Restart the server to apply it.</span>
+                            <button class="btn btn-primary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.restartNow">Restart now</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.network.addresses">Server addresses</h2></div>
+                    <div class="card-body" id="net-addresses"></div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.network.rules">Access rules</h2></div>
+                    <div class="card-body">
+                        <label class="hub-switch">
+                            <input type="checkbox" id="n-localnet">
+                            <span><strong data-i18n="hub.network.localnet">Local network only</strong>
+                            <small data-i18n="hub.network.localnetHelp">Block every connection that does not come from this machine or a private network (192.168.x.x, 10.x.x.x, 172.16-31.x.x).</small></span>
+                        </label>
+                        <label class="hub-switch">
+                            <input type="checkbox" id="n-signup">
+                            <span><strong data-i18n="hub.network.signup">Open registration</strong>
+                            <small data-i18n="hub.network.signupHelp">Anyone who can reach the server may create an account at /register. Leave off to create accounts yourself under Users.</small></span>
+                        </label>
+                        <label class="hub-switch">
+                            <input type="checkbox" id="n-proxy">
+                            <span><strong data-i18n="hub.network.proxy">Behind a reverse proxy</strong>
+                            <small data-i18n="hub.network.proxyHelp">Only enable when nginx/Caddy/Traefik forwards requests to Phonos. Trusts X-Forwarded-* headers.</small></span>
+                        </label>
+                        <div class="aa-field hub-field">
+                            <label class="form-label" for="n-allow" data-i18n="hub.network.allow">Extra allowed addresses (IPs or networks, comma-separated)</label>
+                            <input type="text" class="form-input hub-mono" id="n-allow" placeholder="100.64.0.0/10, 203.0.113.7">
+                        </div>
+                        <button class="btn btn-primary" onclick="Hub.saveNetwork()" data-i18n="common.save">Save</button>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title">HTTPS</h2></div>
+                    <div class="card-body" id="net-https"></div>
+                </div>
+            </div>

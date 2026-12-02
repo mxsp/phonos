@@ -446,7 +446,16 @@ const BreadcrumbManager = {
         'bunches': 'Batch Jobs',
         'flows': 'Flows',
         'databases': 'Databases',
-        'notebook': 'Notebook'
+        'notebook': 'Notebook',
+        // Server Settings sections mounted by static/js/server_views.js (admins)
+        'containers': 'Containers',
+        'model-library': 'Model Library',
+        'server-overview': 'Server Health',
+        'server-users': 'Users',
+        'server-keys': 'API Keys',
+        'server-endpoints': 'Endpoints',
+        'server-network': 'Network & Access',
+        'server-updates': 'Updates'
     },
 
     // Current context (e.g., project name)
@@ -3102,6 +3111,7 @@ const Views = {
                     break;
                 case 'settings':
                     await this.renderSettings();
+                    if (window.ServerViews) window.ServerViews.decorateSettings(this.contentArea);
                     break;
                 case 'api-tokens':
                     window.location.hash = 'dashboard';
@@ -3141,7 +3151,11 @@ const Views = {
                     await this.renderMyEducation();
                     break;
                 default:
-                    this.renderNotFound();
+                    if (window.ServerViews && window.ServerViews.isView(viewName)) {
+                        await window.ServerViews.render(this.contentArea, viewName);
+                    } else {
+                        this.renderNotFound();
+                    }
             }
                 // Announce view change for screen readers
                 SrAnnouncer.viewChanged(viewName);
@@ -3162,7 +3176,10 @@ const Views = {
 
     updateNavigation() {
         document.querySelectorAll('.nav-item[data-view]').forEach(item => {
-            item.classList.toggle('active', item.dataset.view === this.current);
+            const on = item.dataset.view === this.current;
+            item.classList.toggle('active', on);
+            // Keep aria-current in sync too: it is styled like .active.
+            if (on) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current');
         });
     },
 
@@ -11343,10 +11360,10 @@ console.log(data);`
                         </div>
                     </div>
                     <div class="flex items-center" style="gap: 8px; flex-wrap: wrap;">
-                        <button class="btn btn-secondary btn-sm" onclick="App.renderAdmin()">Refresh</button>
-                        <a class="btn btn-secondary btn-sm" href="/admin/settings#health">System Health</a>
-                        <a class="btn btn-secondary btn-sm" href="/admin/accounts">Manage Users</a>
-                        <a class="btn btn-primary btn-sm" href="/admin/settings#updates">Server Settings &amp; Updates</a>
+                        <button class="btn btn-secondary btn-sm" onclick="Views.renderAdmin()">Refresh</button>
+                        <a class="btn btn-secondary btn-sm" href="#server-overview">System Health</a>
+                        <a class="btn btn-secondary btn-sm" href="#server-users">Manage Users</a>
+                        <a class="btn btn-primary btn-sm" href="#server-updates">Server Settings &amp; Updates</a>
                     </div>
                 </div>
 
@@ -11385,7 +11402,7 @@ console.log(data);`
                 <div class="card" style="margin-bottom: var(--space-6); border-color: rgba(245, 158, 11, 0.55);">
                     <div class="card-header flex justify-between items-center">
                         <h3 class="card-title">Health &amp; Queue Alerts (${healthIssues.length})</h3>
-                        <button class="btn btn-secondary btn-sm" onclick="App.pruneStaleWorkers()">Prune Disconnected Workers</button>
+                        <button class="btn btn-secondary btn-sm" onclick="Views.pruneStaleWorkers()">Prune Disconnected Workers</button>
                     </div>
                     <div class="card-body">
                         <ul style="margin: 0; padding-left: 18px; display: grid; gap: 6px;">
@@ -11417,7 +11434,7 @@ console.log(data);`
                     <div class="card-header flex justify-between items-center">
                         <h3 class="card-title">Worker Nodes &amp; Model Runtime (${workerNodes.length} registered)</h3>
                         <div class="flex items-center" style="gap: 8px;">
-                            ${workerNodes.some(w => w.status === 'disconnected') ? `<button class="btn btn-secondary btn-sm" onclick="App.pruneStaleWorkers()">Prune Stale</button>` : ''}
+                            ${workerNodes.some(w => w.status === 'disconnected') ? `<button class="btn btn-secondary btn-sm" onclick="Views.pruneStaleWorkers()">Prune Stale</button>` : ''}
                         </div>
                     </div>
                     <div class="card-body" style="padding: 0;">
@@ -11441,7 +11458,7 @@ console.log(data);`
                                         <td>${Number(w.jobs_completed || 0)} / ${Number(w.jobs_failed || 0)}</td>
                                         <td>${w.last_seen_ago_seconds != null ? `${Math.round(Number(w.last_seen_ago_seconds))}s ago` : '—'}</td>
                                         <td>
-                                            <button class="btn btn-ghost btn-sm text-danger" onclick="App.pruneStaleWorkers('${escapeHtml(w.worker_id || '')}')">Remove</button>
+                                            <button class="btn btn-ghost btn-sm text-danger" onclick="Views.pruneStaleWorkers('${escapeHtml(w.worker_id || '')}')">Remove</button>
                                         </td>
                                     </tr>
                                 `).join('')}
@@ -11483,7 +11500,7 @@ console.log(data);`
                 <div class="card" style="margin-bottom: var(--space-6);">
                     <div class="card-header flex justify-between items-center">
                         <h3 class="card-title">System Warnings</h3>
-                        <button class="btn btn-primary btn-sm" onclick="App.createSystemWarning()">Add Warning</button>
+                        <button class="btn btn-primary btn-sm" onclick="Views.createSystemWarning()">Add Warning</button>
                     </div>
                     <div class="card-body" style="padding: 0;">
                         <table class="table">
@@ -11548,7 +11565,7 @@ console.log(data);`
                                         <td>${App.formatDate(a.applied_at)}</td>
                                         <td>
                                             ${(ttActions[a.status] || []).map(([action, label]) => `
-                                                <button class="btn btn-ghost btn-sm${action === 'reject' || action === 'revoke' ? ' text-danger' : ''}" onclick="App.reviewTrustedTester(${Number(a.id)}, '${action}')">${escapeHtml(t(action, label))}</button>
+                                                <button class="btn btn-ghost btn-sm${action === 'reject' || action === 'revoke' ? ' text-danger' : ''}" onclick="Views.reviewTrustedTester(${Number(a.id)}, '${action}')">${escapeHtml(t(action, label))}</button>
                                             `).join('')}
                                         </td>
                                     </tr>
@@ -11597,7 +11614,7 @@ console.log(data);`
                     <div class="card-body">
                         <h3 style="margin-top: 0;">Worker Oversight Unavailable</h3>
                         <p class="text-muted">${escapeHtml(error?.message || 'Could not load admin statistics.')}</p>
-                        <button class="btn btn-primary btn-sm" onclick="App.renderAdmin()">Retry</button>
+                        <button class="btn btn-primary btn-sm" onclick="Views.renderAdmin()">Retry</button>
                     </div>
                 </div>
             `;
@@ -11846,7 +11863,7 @@ console.log(data);`
                     </div>
                     ${isAdminUser ? `
                     <div class="settings-headbar__actions">
-                        <a href="/admin/settings" class="btn btn-primary btn-sm">
+                        <a href="#server-overview" class="btn btn-primary btn-sm">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="1"/><rect x="2" y="13" width="20" height="8" rx="1"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
                             Server Settings
                         </a>
@@ -35148,6 +35165,16 @@ const App = {
                 segment.style.opacity = '0.3';
             }
         });
+
+        // Step 1 is a long model grid (self-hosted / custom models sit at the bottom). Moving
+        // to another step keeps the old scroll position, so bring the new step's top into view.
+        if (data._shownStep !== undefined && data._shownStep !== data.currentStep) {
+            const top = form.getBoundingClientRect().top;
+            if (top < 0 || top > window.innerHeight * 0.5) {
+                form.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+            }
+        }
+        data._shownStep = data.currentStep;
     },
 
     async updateJobReviewSummary(projectId) {

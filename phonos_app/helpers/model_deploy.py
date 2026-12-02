@@ -501,6 +501,11 @@ def container_action(db, model_id: str, action: str) -> str:
         raise ValueError("Unknown action.")
     cmd = _docker(target, "rm", "-f", name) if action == "remove" else _docker(target, action, name)
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+    if action == "remove" and out.returncode != 0:
+        err_msg = (out.stderr or out.stdout or "docker rm failed").strip()[:400]
+        # Already gone is fine; anything else would leave a container that shows up again as "found running".
+        if "no such container" not in err_msg.lower():
+            raise RuntimeError(f"Could not remove the container: {err_msg}")
     if out.returncode != 0 and action != "remove":
         err_msg = (out.stderr or out.stdout or "docker failed").strip()[:400]
         if "no such container" in err_msg.lower():
@@ -530,10 +535,24 @@ def active_job_for(model_id: str) -> Optional[str]:
 
 
 def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, use_gpu: Optional[bool],
-                 port: Optional[int], actor_id: Optional[int]) -> str:
+                 port: Optional[int], actor_id: Optional[int], options: Optional[Dict[str, Any]] = None) -> str:
     model = CATALOG_BY_ID.get(model_id)
     if not model or not model.get("deployable"):
         raise ValueError("This model cannot be deployed automatically yet.")
+    from .model_catalog import validate_options
+
+    env_options = validate_options(model_id, options)
+    hf_token = ""
+    if (model.get("hf_gated") or {}).get("repo"):
+        from . import hf_access
+
+        hf_token = hf_access.token(db)
+        if not hf_token:
+            raise ValueError("This model's weights are gated on Hugging Face. Add a Hugging Face token in Server Settings → API Keys first.")
+        access = hf_access.repo_access(model["hf_gated"]["repo"], hf_token, fresh=True)
+        if access.get("state") != "granted":
+            raise ValueError(f"Hugging Face access to {model['hf_gated']['repo']} is not granted yet: "
+                             f"{access.get('detail') or access.get('state')}")
     if not os.path.isfile(recipe_dockerfile(model_id)):
         raise ValueError("Container recipe missing for this model.")
     target = get_target(db, target_id)
@@ -573,7 +592,8 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
                          "step": "Queued", "log": [], "started_at": _now(), "url": None}
     th = threading.Thread(
         target=_run_deploy, name=f"deploy-{model_id}",
-        args=(app, job_id, model, target, expose_lan, use_gpu, port, actor_id), daemon=True,
+        args=(app, job_id, model, target, expose_lan, use_gpu, port, actor_id, env_options, hf_token, options or {}),
+        daemon=True,
     )
     th.start()
     return job_id
@@ -592,8 +612,8 @@ def _log(job_id: str, line: str, *, step: Optional[str] = None, state: Optional[
             j["state"] = state
 
 
-def _stream(job_id: str, cmd: List[str], timeout: float) -> int:
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+def _stream(job_id: str, cmd: List[str], timeout: float, env: Optional[Dict[str, str]] = None) -> int:
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
     t0 = time.monotonic()
     assert proc.stdout is not None
     for line in proc.stdout:
@@ -616,7 +636,8 @@ def _tail_container_logs(target: Dict[str, Any], name: str, tail: int = 30) -> s
         return ""
 
 
-def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id) -> None:  # pragma: no cover - needs Docker
+def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
+                env_options=None, hf_token="", options=None) -> None:  # pragma: no cover - needs Docker
     from .database import get_db
     from .model_catalog import detect_gpus
 
@@ -652,9 +673,16 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id)
         bind = "0.0.0.0" if expose_lan else "127.0.0.1"
         run = ["run", "-d", "--name", name, "--restart", "unless-stopped", "-p", f"{bind}:{port}:{CONTAINER_PORT}",
                "-v", f"phonos-model-{mid}-cache:/cache", "--label", f"phonos.model={mid}", "-e", f"PHONOS_DEVICE={device}"]
+        for k, v in sorted((env_options or {}).items()):
+            run += ["-e", f"{k}={v}"]
+        run_env = None
+        if hf_token:
+            # "-e HF_TOKEN" (no value) copies it from this process, so it stays out of the command line.
+            run += ["-e", "HF_TOKEN"]
+            run_env = dict(os.environ, HF_TOKEN=hf_token)
         if gpu:
             run += ["--gpus", "all"]
-        rc = _stream(job_id, _docker(target, *run, image), 600)
+        rc = _stream(job_id, _docker(target, *run, image), 600, env=run_env)
         if rc != 0:
             raise RuntimeError(f"docker run failed (exit {rc}).")
 
@@ -713,7 +741,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id)
             db = get_db()
             _set_override(db, model, url, actor_id)
             runnable = _register_custom_model(db, model, url, actor_id)
-            _save_deployment(db, mid, {"target": target["id"], "port": port, "expose_lan": expose_lan, "device": device,
+            _save_deployment(db, mid, {"target": target["id"], "port": port, "expose_lan": expose_lan, "device": device, "options": options or {},
                                        "status": "running", "live_state": "running", "container": name, "image": image,
                                        "url": url, "error": ""})
         with _JOBS_LOCK:

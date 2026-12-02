@@ -3336,13 +3336,14 @@
       "settings": "Server-Einstellungen"
     },
     "tabs": {
-      "overview": "Übersicht & Status",
+      "overview": "Übersicht & Zustand",
       "users": "Benutzer",
       "keys": "API-Schlüssel",
       "endpoints": "Endpunkte",
       "network": "Netzwerk & Zugriff",
       "updates": "Updates & Instanz",
-      "models": "Modellbibliothek"
+      "models": "Modellbibliothek",
+      "containers": "Container"
     },
     "status": {
       "ok": "ALLES OK",
@@ -3455,7 +3456,7 @@
       "baseTitle": "NVIDIA NIM Basis-URL",
       "baseHelp": "Cloud-Standard beibehalten oder auf einen Rechner zeigen, der alle NIM-Container ausführt (z. B. http://gpu-server:8000). URLs pro Modell unten haben Vorrang.",
       "useCloud": "NVIDIA-Cloud verwenden",
-      "perModel": "URLs pro Modell",
+      "perModel": "Wo jedes Modell läuft",
       "colModel": "Modell",
       "colUrl": "Endpunkt-URL (leer = Standard)",
       "default": "Standard",
@@ -3584,7 +3585,59 @@
       "confirmDelTarget": "Diesen Rechner aus der Liste entfernen?",
       "connectPrompt": "Adresse des laufenden {model}-Servers (ohne Pfad):",
       "targetAdded": "Rechner hinzugefügt. Docker ist erreichbar.",
-      "targetUnreachable": "Rechner hinzugefügt, aber Docker ist nicht erreichbar: "
+      "targetUnreachable": "Rechner hinzugefügt, aber Docker ist nicht erreichbar: ",
+      "search": "Modelle suchen",
+      "hfTitle": "Hugging-Face-Zugang",
+      "allFamilies": "Alle Modellfamilien",
+      "shown": "{n} von {total} Modellen",
+      "gated": "Zugangsbeschränkt",
+      "hfLinked": "Verknüpft",
+      "hfNotLinked": "Nicht verknüpft",
+      "hfSave": "Konto verknüpfen",
+      "hfUnlink": "Trennen",
+      "hfRecheck": "Zugang erneut prüfen",
+      "hfCreate": "Token erstellen ↗",
+      "hfGranted": "Zugang gewährt",
+      "hfPending": "Zugang angefragt, wartet auf Freigabe",
+      "hfDenied": "Modellbedingungen auf Hugging Face akzeptieren",
+      "hfNoToken": "Hugging-Face-Token erforderlich",
+      "options": "Modelleinstellungen",
+      "restart": "Neustart",
+      "hReady": "Antwortet",
+      "hLoading": "Modell lädt…",
+      "hError": "Modell konnte nicht geladen werden",
+      "hDown": "Antwortet nicht",
+      "adopted": "Läuft bereits auf diesem Server"
+    },
+    "ep": {
+      "search": "Modelle suchen",
+      "colWhere": "Läuft auf",
+      "colUrl": "Endpunkt",
+      "colSource": "Festgelegt durch",
+      "order": "Rangfolge: Umgebungsvariable → hier gesetzte URL → NIM-Basis-URL → NVIDIA-Cloud-Standard.",
+      "kindWorker": "Dieser Server · GPU-Worker",
+      "kindLocal": "Dieser Server",
+      "kindLan": "Labornetzwerk",
+      "kindExternal": "Externer Server",
+      "kindCloud": "NVIDIA-Cloud",
+      "change": "Ändern",
+      "test": "Testen",
+      "fAll": "Alle",
+      "fHere": "Auf diesem Server / im Labor",
+      "fLeaves": "Daten verlassen das Labor",
+      "fChanged": "Vom Standard abweichend",
+      "srcEnv": "Umgebungsvariable",
+      "srcOverride": "Hier festgelegt",
+      "srcBase": "NIM-Basis-URL",
+      "srcDefault": "Eingebauter Standard",
+      "sumHere": "laufen auf diesem Server oder im Labornetzwerk",
+      "sumCloud": "nutzen die NVIDIA-Cloud",
+      "sumExternal": "nutzen einen anderen externen Server",
+      "sumLeaving": "senden Eingaben aus dem Labor",
+      "modeDefault": "Standard",
+      "modeCustom": "Anderer Server",
+      "modeLibrary": "Modellbibliothek-Container auf diesem Server",
+      "pending": "Gilt nach einem Neustart. Aktuell aktiv:"
     }
   },
   "byom": {
@@ -3650,5 +3703,12 @@
       "huggingface": "Ein Hugging-Face-Inference-Endpunkt oder TGI-Server. Benötigt meist ein Bearer-Token.",
       "webhook_bridge": "Keine URL nötig: Ein externer Worker holt Jobs mit einem Worker-Schlüssel ab und liefert Ergebnisse zurück."
     }
+  },
+  "sv": {
+    "personal": "Persönlich",
+    "account": "Konto & Einstellungen",
+    "infra": "Infrastruktur",
+    "fullPage": "Als ganze Seite öffnen ↗",
+    "adminOnly": "Nur Lab-Administratoren können diese Seite öffnen."
   }
 }

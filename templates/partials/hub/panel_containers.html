@@ -1,0 +1,15 @@
+            <!-- ============ CONTAINERS ============ -->
+            <div class="hub-panel" data-panel="containers" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.containers.title">Containers</h1>
+                        <p data-i18n="hub.containers.desc">Databases, notebook runtimes and model servers running in Docker on this server. New containers are created from predefined templates only.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <span class="hub-overall" id="ct-docker">—</span>
+                        <button class="btn btn-secondary btn-sm" onclick="Hub.loadContainers()" data-i18n="hub.containers.refresh">Refresh</button>
+                    </div>
+                </div>
+                <div class="hub-test-out error ct-unavailable" id="ct-unavailable" hidden></div>
+                <div id="ct-sections"><div class="hub-empty" data-i18n="common.loading">Loading...</div></div>
+            </div>

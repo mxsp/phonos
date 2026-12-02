@@ -1,0 +1,22 @@
+/* Server Settings sections inside the main app (static/js/server_views.js). */
+.sv-shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: var(--space-5, 24px); align-items: start; }
+.sv-nav { position: sticky; top: var(--space-4, 16px); display: flex; flex-direction: column; gap: 2px;
+    border: 1px solid var(--border-color); padding: var(--space-2, 8px); }
+.sv-nav-title { margin: var(--space-3, 12px) var(--space-2, 8px) var(--space-1, 4px); font-family: var(--font-mono);
+    font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-muted); }
+.sv-nav-title:first-child { margin-top: var(--space-1, 4px); }
+.sv-nav-item { display: block; padding: 6px 10px; color: var(--text-secondary); text-decoration: none; font-size: var(--text-sm, 14px);
+    border-left: 3px solid transparent; }
+.sv-nav-item:hover { color: var(--text-primary); background: rgba(255, 255, 255, .04); }
+.sv-nav-item.active { color: var(--text-primary); border-left-color: var(--accent-primary, #0F9960); background: rgba(16, 185, 129, .10); font-weight: 600; }
+.sv-nav-item:focus-visible { outline: 2px solid var(--accent-primary, #0F9960); outline-offset: 1px; }
+.sv-nav-ext { margin-top: var(--space-3, 12px); font-size: 12px; color: var(--text-muted); }
+.sv-main { min-width: 0; }
+.sv-main > .hub-embed > .hub-panel, .sv-solo > .hub-embed > .hub-panel { padding: 0; }
+.sv-denied { max-width: 36rem; }
+
+@media (max-width: 900px) {
+    .sv-shell { grid-template-columns: 1fr; }
+    .sv-nav { position: static; flex-direction: row; flex-wrap: wrap; }
+    .sv-nav-title { flex-basis: 100%; }
+}

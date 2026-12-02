@@ -4,7 +4,7 @@ window.HubModels = function (util) {
     const { api, esc, toast, T, $ } = util;
     const post = (url, body) => api(url, { method: 'POST', body: JSON.stringify(body || {}) });
 
-    const lib = { data: null, found: null, jobTimer: null };
+    const lib = { data: null, found: null, jobTimer: null, cat: 'all', q: '' };
 
     const FIT = {
         good: ['ok', () => T('hub.models.fitGood', 'Runs on this server')],
@@ -66,15 +66,93 @@ window.HubModels = function (util) {
             }
             if (d.adopted) parts.push(`<small class="ml-muted">${esc(T('hub.models.adopted', 'Found running on this server'))}</small>`);
         }
-        if (m.active_url) parts.push(`<span class="hub-badge ok">${esc(T('hub.models.inUse', 'In use'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`);
+        if (m.active_url) {
+            // Only "In use" when the server behind the URL is actually up; otherwise jobs would fail.
+            const down = d && (d.status === 'stopped' || d.status === 'missing' || d.status === 'failed'
+                || (m.health && (m.health.state === 'down' || m.health.state === 'error')));
+            parts.push(down
+                ? `<span class="hub-badge error" title="${esc(T('hub.models.endpointDownHelp', 'Jobs for this model are sent here and will fail until the server runs again. Start it, or switch back to the cloud.'))}">${esc(T('hub.models.endpointDown', 'Set as endpoint, but not running'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`
+                : `<span class="hub-badge ok">${esc(T('hub.models.inUse', 'In use'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`);
+        }
         if (!parts.length) parts.push(`<span class="hub-badge none">${esc(T('hub.models.cloud', 'Using cloud default'))}</span>`);
         if (d && (d.status === 'failed' || d.status === 'missing') && d.error) parts.push(`<div class="hub-test-out error">${esc(d.error)}</div>`);
         return parts.join(' ');
     }
 
+    const HFSTATE = {
+        granted: ['ok', () => T('hub.models.hfGranted', 'Access granted')],
+        pending: ['warn', () => T('hub.models.hfPending', 'Access requested, waiting for approval')],
+        denied: ['error', () => T('hub.models.hfDenied', 'Accept the model terms on Hugging Face')],
+        'no-token': ['warn', () => T('hub.models.hfNoToken', 'Needs a Hugging Face token')],
+        error: ['error', () => T('hub.models.hfError', 'Could not check access')],
+    };
+
+    function gatedBadge(m) {
+        const g = m.hf_gated && ((lib.data.hf || {}).models || {})[m.id];
+        if (!g) return '';
+        const [cls, label] = HFSTATE[g.state] || HFSTATE.error;
+        return `<div class="ml-gated"><span class="hub-badge ${cls}" title="${esc(g.detail || '')}">${esc(T('hub.models.gated', 'Gated'))}: ${esc(label())}</span>
+            <a href="${esc(g.url)}" target="_blank" rel="noopener noreferrer" class="ml-muted">${esc(g.repo)} ↗</a></div>`;
+    }
+
+    function renderHf() {
+        const hf = lib.data.hf || {};
+        const gated = Object.keys(hf.models || {}).length;
+        const state = hf.token
+            ? (hf.error ? `<span class="hub-badge error">${esc(hf.error)}</span>`
+                : `<span class="hub-badge ok">${esc(T('hub.models.hfLinked', 'Linked'))}${hf.user ? ': ' + esc(hf.user) : ''}</span>`)
+            : `<span class="hub-badge none">${esc(T('hub.models.hfNotLinked', 'Not linked'))}</span>`;
+        $('ml-hf').innerHTML = `<div class="ml-hfrow">${state}
+            <small class="ml-muted">${esc(T('hub.models.hfHelp', 'Some model weights are gated: you need a Hugging Face account, a read token, and to accept each model’s terms on its page. Phonos stores the token encrypted and only sends it to huggingface.co and to the model container you deploy.'))}</small></div>
+            <div class="hub-inline ml-hfform">
+                <input type="password" class="form-input hub-mono" id="ml-hf-token" placeholder="hf_…" autocomplete="off" aria-label="${esc(T('hub.models.hfToken', 'Hugging Face access token'))}">
+                <button class="btn btn-primary btn-sm" data-m-hf="save">${esc(T('hub.models.hfSave', 'Link account'))}</button>
+                ${hf.token ? `<button class="btn btn-secondary btn-sm" data-m-hf="check">${esc(T('hub.models.hfRecheck', 'Re-check access'))}</button>
+                <button class="btn btn-danger btn-sm" data-m-hf="clear">${esc(T('hub.models.hfUnlink', 'Unlink'))}</button>` : ''}
+                <a class="btn btn-secondary btn-sm" href="${esc(hf.token_url || 'https://huggingface.co/settings/tokens')}" target="_blank" rel="noopener noreferrer">${esc(T('hub.models.hfCreate', 'Create a token ↗'))}</a>
+            </div>
+            <div class="hub-test-out" id="ml-hf-out" hidden></div>
+            ${gated ? `<small class="ml-muted">${esc(T('hub.models.hfGatedCount', '{n} model(s) in the library need this.', { n: gated }))}</small>` : ''}`;
+    }
+
+    async function hfAction(kind) {
+        const out = $('ml-hf-out');
+        const show = (ok, msg) => { out.hidden = false; out.className = 'hub-test-out ' + (ok ? 'ok' : 'error'); out.textContent = msg; };
+        try {
+            if (kind === 'save') {
+                const tok = $('ml-hf-token').value.trim();
+                if (!tok) { show(false, T('hub.models.hfEnter', 'Paste your Hugging Face token first.')); return; }
+                await post('/api/model-providers/huggingface', { api_key: tok });
+            } else if (kind === 'clear') {
+                if (!(await hubConfirm(T('hub.models.hfConfirmUnlink', 'Remove the stored Hugging Face token?'), { danger: true, ok: T('hub.models.hfUnlink', 'Unlink') }))) return;
+                await post('/api/model-providers/huggingface', { clear_key: true });
+            }
+            const r = await api('/api/admin/hf/status?fresh=1');
+            lib.data.hf = r;
+            renderHf(); renderModels();
+            if (kind !== 'clear') {
+                $('ml-hf-out') && ((o) => { o.hidden = false; o.className = 'hub-test-out ' + (r.error ? 'error' : 'ok'); o.textContent = r.error || T('hub.models.hfOk', 'Hugging Face accepted the token.'); })($('ml-hf-out'));
+            }
+        } catch (e) { show(false, e.message); }
+    }
+
+    function renderCats() {
+        const cats = lib.data.categories || {};
+        const counts = {};
+        (lib.data.models || []).forEach((m) => { counts[m.category] = (counts[m.category] || 0) + 1; });
+        const sel = $('ml-cat');
+        sel.innerHTML = `<option value="all">${esc(T('hub.models.allFamilies', 'All model families'))}</option>`
+            + Object.keys(cats).filter((k) => counts[k]).map((k) => `<option value="${esc(k)}">${esc(T('hub.models.cat.' + k, cats[k]))} (${counts[k]})</option>`).join('');
+        sel.value = lib.cat;
+    }
+
     function renderModels() {
         const onlyOpen = $('ml-only-open').checked;
-        const list = (lib.data.models || []).filter((m) => !onlyOpen || m.open);
+        const q = (lib.q || '').toLowerCase();
+        const list = (lib.data.models || []).filter((m) => (!onlyOpen || m.open)
+            && (lib.cat === 'all' || m.category === lib.cat)
+            && (!q || (m.name + ' ' + m.task + ' ' + m.id).toLowerCase().includes(q)));
+        $('ml-count').textContent = T('hub.models.shown', '{n} of {total} models', { n: list.length, total: (lib.data.models || []).length });
         $('ml-grid').innerHTML = list.map((m) => {
             const [cls, label] = FIT[(m.fit_local || {}).level] || FIT.no;
             const d = m.deployment;
@@ -98,17 +176,19 @@ window.HubModels = function (util) {
                 }
                 buttons.push(`<button class="btn btn-danger btn-sm" data-m-action="remove" data-m-id="${esc(m.id)}">${esc(T('hub.models.remove', 'Remove'))}</button>`);
             }
-            buttons.push(`<button class="btn btn-secondary btn-sm" data-m-connect="${esc(m.id)}">${esc(T('hub.models.connect', 'Use existing server…'))}</button>`);
+            if (m.connectable) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-connect="${esc(m.id)}">${esc(T('hub.models.connect', 'Use existing server…'))}</button>`);
             if (m.active_url) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-unuse="${esc(m.id)}">${esc(T('hub.models.useCloud', 'Back to cloud'))}</button>`);
             return `<article class="ml-card">
                 <header><h3>${esc(m.name)}</h3><span class="hub-badge ${cls}" title="${esc((m.fit_local || {}).reason || '')}">${esc(label())}</span></header>
                 <p>${esc(m.task)}</p>
+                <small class="ml-cat-tag">${esc(T('hub.models.cat.' + m.category, (lib.data.categories || {})[m.category] || ''))}</small>
                 <dl class="hub-kv ml-facts">
                     <dt>${esc(T('hub.models.license', 'License'))}</dt><dd>${esc(m.license)}</dd>
                     <dt>${esc(T('hub.models.weights', 'Weights'))}</dt><dd>${esc(m.weights)}</dd>
                     <dt>${esc(T('hub.models.needs', 'Needs'))}</dt><dd>${esc((m.gpu === 'required' ? 'GPU ' + m.min_vram_gb + '+ GB · ' : (m.gpu === 'recommended' ? 'GPU ' + T('hub.models.recommended', 'recommended') + ' · ' : 'CPU · ')) + 'RAM ' + m.min_ram_gb + ' GB · ~' + m.disk_gb + ' GB ' + T('hub.models.disk', 'disk'))}</dd>
                 </dl>
                 <small class="ml-muted">${esc((m.fit_local || {}).reason || '')}</small>
+                ${gatedBadge(m)}
                 <div class="ml-status">${statusBlock(m)}</div>
                 ${!m.deployable && m.status_note ? `<small class="ml-muted">${esc(m.status_note)}</small>` : ''}
                 <div class="hub-actions">${buttons.join('')}</div>
@@ -143,6 +223,8 @@ window.HubModels = function (util) {
         lib.data = await api('/api/admin/models');
         renderHardware();
         renderTargets();
+        renderHf();
+        renderCats();
         renderModels();
     }
 
@@ -155,7 +237,7 @@ window.HubModels = function (util) {
 
     async function useServer(modelId, baseUrl) {
         const m = modelById(modelId);
-        if (!confirm(T('hub.models.confirmUse', 'Send {model} job data (sequences, structures) to {url}?', { model: m ? m.name : modelId, url: baseUrl }))) return;
+        if (!(await hubConfirm(T('hub.models.confirmUse', 'Send {model} job data (sequences, structures) to {url}?', { model: m ? m.name : modelId, url: baseUrl }), { ok: T('hub.models.use', 'Use') }))) return;
         try {
             await post('/api/admin/models/' + encodeURIComponent(modelId) + '/use', { base_url: baseUrl });
             toast(T('hub.models.nowUsed', 'Connected. Runnable now under Custom Models; built-in pages switch after a restart.'));
@@ -173,10 +255,31 @@ window.HubModels = function (util) {
         $('md-port').value = (m.deployment && m.deployment.port) || m.default_port;
         $('md-device').value = 'auto';
         $('md-lan').checked = !!(m.deployment && m.deployment.expose_lan);
+        renderOptions(m);
         $('md-info').textContent = T('hub.models.deployInfo', 'Downloads about {gb} GB (code, libraries, weights) onto the target machine. First start can take a long time.', { gb: m.disk_gb });
         $('md-err').classList.remove('show');
         syncDeployForm();
         $('m-deploy').hidden = false;
+    }
+
+    function renderOptions(m) {
+        const saved = (m.deployment && m.deployment.options) || {};
+        const opts = m.options || [];
+        $('md-options').innerHTML = opts.length ? `<fieldset class="ml-options"><legend>${esc(T('hub.models.options', 'Model settings'))}</legend>`
+            + opts.map((o) => {
+                const v = saved[o.key] !== undefined ? saved[o.key] : o.default;
+                const id = 'mo-' + o.key;
+                const help = (o.help ? `<small class="${o.leaves ? 'ml-bad' : 'ml-muted'}">${esc(o.help)}</small>` : '');
+                if (o.type === 'bool') return `<label class="hub-switch"><input type="checkbox" id="${id}" data-opt="${esc(o.key)}" ${v ? 'checked' : ''}><span><strong>${esc(o.label)}</strong>${help}</span></label>`;
+                if (o.type === 'choice') return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><select class="form-select" id="${id}" data-opt="${esc(o.key)}">${o.choices.map((c) => `<option ${String(c) === String(v) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${help}</div>`;
+                return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><input type="number" class="form-input" id="${id}" data-opt="${esc(o.key)}" value="${esc(v)}" min="${esc(o.min)}" max="${esc(o.max)}">${help}</div>`;
+            }).join('') + '</fieldset>' : '';
+    }
+
+    function readOptions() {
+        const out = {};
+        document.querySelectorAll('#md-options [data-opt]').forEach((el) => { out[el.dataset.opt] = el.type === 'checkbox' ? el.checked : el.value; });
+        return out;
     }
 
     function syncDeployForm() {
@@ -199,6 +302,7 @@ window.HubModels = function (util) {
                 expose_lan: $('md-lan').checked,
                 port: Number($('md-port').value),
                 gpu: device === 'auto' ? 'auto' : device === 'gpu',
+                options: readOptions(),
             });
             $('m-deploy').hidden = true;
             await refresh();
@@ -236,7 +340,7 @@ window.HubModels = function (util) {
     }
 
     async function containerAction(id, action) {
-        if (action === 'remove' && !confirm(T('hub.models.confirmRemove', 'Remove this model container? Downloaded weights stay cached in its Docker volume.'))) return;
+        if (action === 'remove' && !(await hubConfirm(T('hub.models.confirmRemove', 'Remove this model container? Downloaded weights stay cached in its Docker volume.'), { danger: true, ok: T('hub.models.remove', 'Remove') }))) return;
         try {
             const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/action', { action });
             if (action === 'logs') showLog(id + ' · ' + T('hub.models.logs', 'Logs'), r.logs || '—');
@@ -257,26 +361,30 @@ window.HubModels = function (util) {
     }
 
     function wire() {
-        if (lib.wired) return;
-        lib.wired = true;
+        // Once per panel element: the main app inserts a fresh copy each time the view opens.
         const panel = document.querySelector('[data-panel="models"]');
+        if (!panel || panel.dataset.wired) return;
+        panel.dataset.wired = '1';
         panel.addEventListener('click', (e) => {
             const t = e.target.closest('button');
             if (!t) return;
             const d = t.dataset;
-            if (d.mContainers) window.Hub.openContainerCreate(d.mContainers);
+            if (d.mHf) hfAction(d.mHf);
+            else if (d.mContainers) window.Hub.openContainerCreate(d.mContainers);
             else if (d.mDeploy) openDeploy(d.mDeploy);
             else if (d.mJob) watchJob(d.mJob);
             else if (d.mAction) containerAction(d.mId, d.mAction);
             else if (d.mCheck) checkTarget(d.mCheck);
             else if (d.mDeltarget) {
-                if (confirm(T('hub.models.confirmDelTarget', 'Remove this machine from the list?'))) {
-                    api('/api/admin/model-targets/' + encodeURIComponent(d.mDeltarget), { method: 'DELETE' }).then(refresh).catch((err) => toast(err.message, true));
-                }
+                hubConfirm(T('hub.models.confirmDelTarget', 'Remove this machine from the list?'), { danger: true, ok: T('hub.models.remove', 'Remove') }).then((ok) => {
+                    if (ok) api('/api/admin/model-targets/' + encodeURIComponent(d.mDeltarget), { method: 'DELETE' }).then(refresh).catch((err) => toast(err.message, true));
+                });
             } else if (d.mConnect) {
                 const m = modelById(d.mConnect);
-                const url = prompt(T('hub.models.connectPrompt', 'Address of the running {model} server (without path):', { model: m.name }), 'http://192.168.1.50:' + m.default_port);
-                if (url) useServer(d.mConnect, url.trim().replace(/\/+$/, ''));
+                hubPrompt(T('hub.models.connectPrompt', 'Address of the running {model} server (without path):', { model: m.name }), 'http://192.168.1.50:' + m.default_port,
+                    { ok: T('hub.models.connectOk', 'Connect') }).then((url) => {
+                    if (url && url.trim()) useServer(d.mConnect, url.trim().replace(/\/+$/, ''));
+                });
             } else if (d.mUse !== undefined) {
                 const f = lib.found[Number(d.mUse)];
                 useServer(f.model_id || $('ml-pick-' + d.mUse).value, f.base_url);
@@ -285,6 +393,8 @@ window.HubModels = function (util) {
             }
         });
         $('ml-only-open').addEventListener('change', renderModels);
+        $('ml-cat').addEventListener('change', () => { lib.cat = $('ml-cat').value; renderModels(); });
+        $('ml-search').addEventListener('input', () => { lib.q = $('ml-search').value.trim(); renderModels(); });
         $('f-target').addEventListener('submit', async (e) => {
             e.preventDefault();
             try {

@@ -4,6 +4,8 @@ import os
 from phonos_server import DEVICE, create_app
 
 MODEL = {}
+CHUNK = int(os.environ.get("PHONOS_ESMFOLD_CHUNK", "64" if DEVICE == "cuda" else "32"))
+MAX_LEN = int(os.environ.get("PHONOS_ESMFOLD_MAXLEN", "1024"))
 
 
 def load():
@@ -14,10 +16,10 @@ def load():
     if DEVICE == "cuda":
         model = model.cuda()
         model.esm = model.esm.half()
-        model.trunk.set_chunk_size(64)
+        model.trunk.set_chunk_size(CHUNK)
     else:
         torch.set_num_threads(max(1, os.cpu_count() or 1))
-        model.trunk.set_chunk_size(32)
+        model.trunk.set_chunk_size(CHUNK)
     model.eval()
     MODEL["model"] = model
 
@@ -28,8 +30,8 @@ def infer(body):
     seq = "".join(str(body.get("sequence") or "").split()).upper()
     if not seq or not seq.isalpha():
         raise ValueError("'sequence' must be an amino-acid sequence.")
-    if len(seq) > 1024:
-        raise ValueError("Sequence too long (max 1024 residues).")
+    if len(seq) > MAX_LEN:
+        raise ValueError(f"Sequence too long (max {MAX_LEN} residues).")
     with torch.no_grad():
         pdb = MODEL["model"].infer_pdb(seq)
     return {"pdbs": [pdb]}

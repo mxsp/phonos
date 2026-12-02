@@ -26,6 +26,18 @@ curl http://localhost:8101/v1/health/ready
 | `boltz2` | Boltz-2 | MIT | recommended | MSA server off by default (`PHONOS_BOLTZ_MSA_SERVER=1` sends sequences to a public server). No constraints/templates |
 | `diffdock` | DiffDock-L | MIT | recommended | Built on the official `rbgcsail/diffdock` image |
 | `evo2` | Evo 2 7B | check the upstream model card | required | Light install; no sampled probabilities |
+| `esm2` | ESM-2 embeddings | MIT | optional | 8M to 3B models; one mean vector per sequence |
+| `prott5` | ProtT5-XL embeddings | MIT (check model card) | recommended | Half-precision encoder; slow on CPU |
+| `chemberta` | ChemBERTa-2 embeddings | MIT | optional | SMILES in, one vector per molecule |
+| `dnabert2` | DNABERT-2 embeddings | Apache-2.0 | optional | Triton removed so it runs on CPU |
+| `nucleotide-transformer` | Nucleotide Transformer v2 | CC-BY-NC-SA-4.0 (non-commercial) | optional | 50M to 500M models |
+| `omegafold` | OmegaFold | Apache-2.0 | recommended | Single-sequence structure, no MSA; weights download on first start |
+| `chai1` | Chai-1 | Apache-2.0 | required | Protein (+ ligand) complex; no MSA/templates |
+| `openfold3` | OpenFold3 | Apache-2.0 (gated weights) | required (40+ GB) | Needs a Hugging Face token whose account accepted the terms; no MSA server |
+| `rfdiffusion` | RFdiffusion | BSD-3-Clause | required | Backbone design from a contig map; base checkpoint only |
+| `gnina` | GNINA | Apache-2.0 / GPL-2.0 | recommended | Needs a 3D SDF ligand; blind docking unless a centre is given |
+| `p2rank` | P2Rank | MIT | none | Java; pockets from a PDB in seconds |
+| `foldseek` | Foldseek | GPL-3.0 | none | Searches the PDB; the ~1 GB database downloads on first start |
 
 **Verification status:** the request/response translation of each `server.py` is covered by
 `tests/test_model_containers.py` with the models stubbed out. The images themselves have

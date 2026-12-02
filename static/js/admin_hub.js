@@ -2,7 +2,10 @@
 (function () {
     'use strict';
 
-    const CSRF = window.HUB_CSRF;
+    // Standalone page (/admin/settings) or panels mounted inside the main app (server_views.js).
+    const STANDALONE = !!document.querySelector('.hub-shell');
+    const csrf = () => window.HUB_CSRF || ((document.querySelector('.hub-embed') || {}).dataset || {}).csrf
+        || (window.PHONOS_CONFIG || {}).csrfToken || '';
     const ME = Number(window.HUB_ME || 0);
     const NIM_CLOUD = 'https://health.api.nvidia.com/v1';
     const $ = (id) => document.getElementById(id);
@@ -25,6 +28,7 @@
 
     function toast(msg, isError) {
         const t = $('toast');
+        if (!t) { if (window.Toast) window.Toast[isError ? 'error' : 'success'](msg); return; }
         t.textContent = msg;
         t.classList.toggle('error', !!isError);
         t.style.display = 'block';
@@ -34,7 +38,7 @@
 
     async function api(url, opts) {
         opts = opts || {};
-        const headers = Object.assign({ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }, opts.headers || {});
+        const headers = Object.assign({ 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() }, opts.headers || {});
         const res = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -84,9 +88,24 @@
         showTab(name) {
             const valid = ['overview', 'users', 'keys', 'models', 'containers', 'endpoints', 'network', 'updates'];
             if (!valid.includes(name)) name = 'overview';
+            if (!STANDALONE) {  // inside the main app: switch the app view instead
+                if (window.ServerViews) window.ServerViews.open(name);
+                return;
+            }
             document.querySelectorAll('.hub-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
             document.querySelectorAll('.hub-panel').forEach((p) => { p.hidden = p.dataset.panel !== name; });
             if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+            this.runLoader(name);
+        },
+
+        /** Mount a panel that server_views.js inserted into the main app. */
+        mount(name) {
+            wirePanel();
+            document.querySelectorAll('.hub-panel').forEach((p) => { p.hidden = p.dataset.panel !== name; });
+            this.runLoader(name);
+        },
+
+        runLoader(name) {
             clearInterval(this.healthTimer);
             const loaders = {
                 overview: () => { this.loadHealth(); this.healthTimer = setInterval(() => this.loadHealth(true), 15000); },
@@ -371,7 +390,7 @@
             } catch (e) { $('da-list').innerHTML = `<li>${esc(e.message)}</li>`; }
         },
 
-        closeDrawer() { $('d-audit').hidden = true; },
+        closeDrawer() { const d = $('d-audit'); if (d) d.hidden = true; },
 
         genPassword(...ids) {
             const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
@@ -387,7 +406,7 @@
         togglePw(ids, show) { ids.forEach((id) => { $(id).type = show ? 'text' : 'password'; }); },
 
         openModal(id) { $(id).hidden = false; },
-        closeModal(id) { $(id).hidden = true; },
+        closeModal(id) { const m = $(id); if (m) m.hidden = true; },
 
         /* ---------------- API keys ---------------- */
         async loadProviders() {
@@ -472,7 +491,7 @@
         },
 
         async clearProvider(pid) {
-            if (!confirm(T('hub.keys.confirmRemove', 'Remove the stored key? Features that need it stop working until a new key is saved.'))) return;
+            if (!(await hubConfirm(T('hub.keys.confirmRemove', 'Remove the stored key? Features that need it stop working until a new key is saved.'), { danger: true, ok: T('hub.remove', 'Remove') }))) return;
             try {
                 await api('/api/model-providers/' + encodeURIComponent(pid), { method: 'POST', body: JSON.stringify({ clear_key: true }) });
                 toast(T('hub.keys.removed', 'Key removed.'));
@@ -536,7 +555,7 @@
                 toast(T('hub.network.exposureSaved', 'Saved. Applies after a restart.'));
             } catch (e) {
                 if (e.data && e.data.code === 'confirm_lockout') {
-                    if (confirm(T('hub.network.lockoutWarn', 'You are connected over the network. After the restart you can only open Phonos on the server machine itself. Continue?'))) {
+                    if (await hubConfirm(T('hub.network.lockoutWarn', 'You are connected over the network. After the restart you can only open Phonos on the server machine itself. Continue?'), { danger: true })) {
                         return this.saveExposure(expose, true);
                     }
                 } else { toast(e.message, true); }
@@ -590,7 +609,7 @@
             const gb = parseFloat($('s-default-storage').value);
             if (!(gb >= 0.1)) { toast(T('hub.usage.badStorage', 'Enter a storage limit of at least 0.1 GB.'), true); return; }
             const applyAll = $('s-apply-storage-all').checked;
-            if (applyAll && !confirm(T('hub.usage.confirmAll', 'Set the storage limit of every user to ') + gb + ' GB?')) return;
+            if (applyAll && !(await hubConfirm(T('hub.usage.confirmAll', 'Set the storage limit of every user to ') + gb + ' GB?'))) return;
             try {
                 const r = await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({
                     credits_enabled: $('s-credits-enabled').checked,
@@ -753,12 +772,12 @@
             const msg = allowDowngrade
                 ? `Roll back Phonos to release ${tag}? The server restarts afterwards.`
                 : `Download, verify SHA-256 and install release ${tag}? The server restarts afterwards.`;
-            if (!confirm(msg)) return;
+            if (!(await hubConfirm(msg))) return;
             return this._runUpdateApply({ tag, allow_downgrade: Boolean(allowDowngrade), auto_restart: true });
         },
 
         async applyUpdate() {
-            if (!confirm(T('hub.updates.confirm', 'Download, verify and install the latest release? The server restarts afterwards.'))) return;
+            if (!(await hubConfirm(T('hub.updates.confirm', 'Download, verify and install the latest release? The server restarts afterwards.')))) return;
             return this._runUpdateApply({ auto_restart: true });
         },
 
@@ -790,7 +809,7 @@
         },
 
         async restartServer() {
-            if (!confirm(T('hub.updates.confirmRestart', 'Restart the Phonos server now? Running notebook sessions are interrupted.'))) return;
+            if (!(await hubConfirm(T('hub.updates.confirmRestart', 'Restart the Phonos server now? Running notebook sessions are interrupted.'), { ok: T('hub.restartNow', 'Restart now') }))) return;
             try {
                 const r = await api('/api/updates/restart', { method: 'POST', body: '{}' });
                 toast(r.detail || T('hub.updates.restarting', 'Restarting…'));
@@ -805,17 +824,29 @@
     window.Hub = Hub;
 
     /* ---------------- wiring ---------------- */
-    document.querySelectorAll('.hub-tab').forEach((b) => b.addEventListener('click', () => Hub.showTab(b.dataset.tab)));
-    window.addEventListener('hashchange', () => Hub.showTab(location.hash.slice(1)));
-
-    document.querySelectorAll('input[name="n-expose"]').forEach((r) => r.addEventListener('change', () => Hub.saveExposure(r.value === '1')));
-
+    // Per-panel listeners: run again whenever server_views.js inserts a fresh copy of the markup.
     let searchT;
-    $('u-search').addEventListener('input', () => { clearTimeout(searchT); searchT = setTimeout(() => Hub.loadUsers(), 250); });
+    function on(id, evt, fn) {
+        const el = $(id);
+        if (el && !el.dataset.hubWired) { el.dataset.hubWired = '1'; el.addEventListener(evt, fn); }
+    }
+    function wirePanel() {
+        document.querySelectorAll('input[name="n-expose"]').forEach((r) => {
+            if (r.dataset.hubWired) return;
+            r.dataset.hubWired = '1';
+            r.addEventListener('change', () => Hub.saveExposure(r.value === '1'));
+        });
+        on('u-search', 'input', () => { clearTimeout(searchT); searchT = setTimeout(() => Hub.loadUsers(), 250); });
+        on('f-user', 'submit', (e) => Hub.submitUser(e));
+        on('f-pw', 'submit', (e) => Hub.submitPw(e));
+        on('f-del', 'submit', (e) => Hub.submitDelete(e));
+    }
 
-    $('f-user').addEventListener('submit', (e) => Hub.submitUser(e));
-    $('f-pw').addEventListener('submit', (e) => Hub.submitPw(e));
-    $('f-del').addEventListener('submit', (e) => Hub.submitDelete(e));
+    if (STANDALONE) {
+        document.querySelectorAll('.hub-tab').forEach((b) => b.addEventListener('click', () => Hub.showTab(b.dataset.tab)));
+        window.addEventListener('hashchange', () => Hub.showTab(location.hash.slice(1)));
+        wirePanel();
+    }
 
     document.addEventListener('click', (e) => {
         const menuBtn = e.target.closest('[data-menu]');
@@ -844,12 +875,14 @@
         if (e.key !== 'Escape') return;
         document.querySelectorAll('.hub-modal:not([hidden])').forEach((m) => { m.hidden = true; });
         Hub.closeDrawer();
-        Hub.closeModelLog();
+        if (document.getElementById('d-modellog')) Hub.closeModelLog();
     });
 
-    // Legacy deep links (/admin/accounts#api-keys) & default /admin/accounts -> users tab
-    const legacy = { 'api-keys': 'keys', accounts: 'users' };
-    const start = location.hash.slice(1);
-    const defaultTab = location.pathname.replace(/\/+$/, '').endsWith('/admin/accounts') ? 'users' : 'overview';
-    Hub.showTab(legacy[start] || start || defaultTab);
+    if (STANDALONE) {
+        // Legacy deep links (/admin/accounts#api-keys) & default /admin/accounts -> users tab
+        const legacy = { 'api-keys': 'keys', accounts: 'users' };
+        const start = location.hash.slice(1);
+        const defaultTab = location.pathname.replace(/\/+$/, '').endsWith('/admin/accounts') ? 'users' : 'overview';
+        Hub.showTab(legacy[start] || start || defaultTab);
+    }
 })();

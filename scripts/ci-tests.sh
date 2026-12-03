@@ -40,6 +40,7 @@ TESTS=(
   tests/test_user_model_security.py
   tests/test_user_models_logic.py
   tests/test_agent_lab.py
+  tests/test_agent_cowork.py
   tests/test_bunches.py
   tests/test_education.py
   tests/test_education_grading.py

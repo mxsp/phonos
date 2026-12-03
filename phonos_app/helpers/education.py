@@ -14,12 +14,17 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import resource
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import os
+
+try:
+    import resource  # POSIX only; the sandbox limits are skipped on Windows
+except ImportError:  # pragma: no cover - Windows
+    resource = None
 from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -261,12 +266,49 @@ def _apply_sandbox_rlimits():
             pass
 
 
+def _nobody_can_execute(path: str) -> bool:
+    """Whether a user other than the owner (here: "nobody") can reach and run ``path``."""
+    try:
+        if not os.stat(path).st_mode & stat.S_IXOTH:
+            return False
+        parent = os.path.dirname(os.path.abspath(path))
+        while True:
+            if not os.stat(parent).st_mode & stat.S_IXOTH:
+                return False
+            up = os.path.dirname(parent)
+            if up == parent:
+                return True
+            parent = up
+    except OSError:
+        return False
+
+
+def _sandbox_python() -> Optional[str]:
+    """The interpreter for student code, or None when "nobody" cannot run any.
+
+    A root server drops student code to "nobody". When Phonos runs from a private
+    folder (a venv under /root, say), "nobody" cannot reach ``sys.executable``, so
+    every submission would fail with "Permission denied". The venv's interpreter is
+    a link to a system Python, which runs the stdlib-only student code just as well.
+    """
+    if os.name != 'posix' or os.geteuid() != 0:
+        return sys.executable
+    for candidate in (sys.executable, os.path.realpath(sys.executable)):
+        if candidate and _nobody_can_execute(candidate):
+            return candidate
+    return None
+
+
 def _run_python_sandbox(code: str, timeout: int) -> Tuple[bool, str, str]:
     """Run ``code`` in a throwaway, resource-limited subprocess; return (ok, stdout, error).
 
     See the module-level ``_SANDBOX_*`` comment for what is and isn't covered.
     """
     timeout = max(1, min(int(timeout), _SANDBOX_MAX_TIMEOUT_SEC))
+    python = _sandbox_python()
+    if python is None:
+        return False, '', ('The grading sandbox cannot run Python: the server runs as root and the '
+                           'unprivileged sandbox user cannot reach its interpreter.')
     tmpdir = tempfile.mkdtemp(prefix='edu_grade_')
     path = os.path.join(tmpdir, 'submission.py')
     with open(path, 'w') as f:
@@ -279,13 +321,13 @@ def _run_python_sandbox(code: str, timeout: int) -> Tuple[bool, str, str]:
     safe_env['HOME'] = tmpdir
     try:
         proc = subprocess.run(
-            [sys.executable, '-I', path],
+            [python, '-I', path],
             capture_output=True,
             text=True,
             timeout=timeout,
             env=safe_env,
             cwd=tmpdir,
-            preexec_fn=_apply_sandbox_rlimits if os.name == 'posix' else None,
+            preexec_fn=_apply_sandbox_rlimits if resource is not None else None,
         )
         stdout = (proc.stdout or '')[:_SANDBOX_MAX_OUTPUT_CHARS]
         if proc.returncode == 0:

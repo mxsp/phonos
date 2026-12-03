@@ -76,3 +76,23 @@ def test_allowlist_entries_still_needed(rel):
                 hits.add(name)
     stale = ALLOWLIST[rel] - hits
     assert not stale, f'{rel}: allowlisted but not present any more: {sorted(stale)}'
+
+
+def test_sqlite_layer_translates_epoch_and_string_agg():
+    """EXTRACT(EPOCH FROM ...) and STRING_AGG are rewritten so they run on any SQLite."""
+    import sqlite3
+
+    from phonos_app.helpers.database import _normalize_sqlite_query
+
+    sql = _normalize_sqlite_query(
+        "SELECT (EXTRACT(EPOCH FROM NOW()) - EXTRACT(EPOCH FROM COALESCE(t.a, t.b))) / 86400.0 AS days, "
+        "STRING_AGG(t.name, ',') AS names FROM t WHERE t.name LIKE %s"
+    )
+    assert 'EXTRACT' not in sql.upper() and 'STRING_AGG' not in sql.upper()
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE t (a TEXT, b TEXT, name TEXT)')
+    conn.execute("INSERT INTO t VALUES (NULL, datetime('now', '-2 days'), 'x')")
+    conn.execute("INSERT INTO t VALUES (datetime('now', '-2 days'), NULL, 'y')")
+    days, names = conn.execute(sql, ('%',)).fetchone()
+    assert 1.99 < days < 2.01
+    assert names == 'x,y'

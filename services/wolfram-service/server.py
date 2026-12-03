@@ -174,7 +174,7 @@ _NON_ASCII_NAMED = {
 
 
 def _encode_code_for_wolframscript(code):
-    """Transliterate non-ASCII chars to Wolfram ASCII-safe syntax.
+    r"""Transliterate non-ASCII chars to Wolfram ASCII-safe syntax.
 
     Walks the code character-by-character, tracking whether we're inside a
     string literal (so we don't disturb user string contents). For non-ASCII

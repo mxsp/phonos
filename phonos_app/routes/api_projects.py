@@ -1264,8 +1264,10 @@ def get_public_projects():
         query += ' ORDER BY p.vote_score DESC, p.created_at DESC'
     else:  # hot (default)
         # Reddit-style hot algorithm: score / time_decay
-        # Age in days via EXTRACT(EPOCH ...) (PostgreSQL; julianday() is SQLite-only).
-        query += (' ORDER BY (p.vote_score * 1.0) / (1 + (EXTRACT(EPOCH FROM (NOW() - COALESCE(p.published_at, p.created_at))) / 86400.0) / 7) DESC')
+        # Age in days as a difference of epochs: valid PostgreSQL, and the SQLite layer
+        # rewrites EXTRACT(EPOCH FROM x) (an interval, NOW() - x, has no SQLite form).
+        query += (' ORDER BY (p.vote_score * 1.0) / (1 + ((EXTRACT(EPOCH FROM NOW())'
+                  ' - EXTRACT(EPOCH FROM COALESCE(p.published_at, p.created_at))) / 86400.0) / 7) DESC')
 
     query += ' LIMIT %s OFFSET %s'
     params.extend([limit, offset])

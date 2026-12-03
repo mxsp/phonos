@@ -1,11 +1,12 @@
 """API routes for project export operations."""
 from __future__ import annotations
 
+import csv
 import io
 import json
 import os
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import jsonify, request, send_file, session
 
@@ -224,8 +225,13 @@ def export_analytics():
         user_id = session['user_id']
 
         # Get date range
-        days = int(request.args.get('days', 30))
+        try:
+            days = max(1, min(int(request.args.get('days', 30)), 3650))
+        except (TypeError, ValueError):
+            return jsonify({'status': 'error', 'message': 'days must be a whole number.'}), 400
         format_type = request.args.get('format', 'csv')
+        # Cutoff computed here: `INTERVAL %s DAY` is MySQL syntax and fails on PostgreSQL and SQLite.
+        since = (datetime.utcnow() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
 
         # Fetch analytics data
         rows = db.execute("""
@@ -242,9 +248,9 @@ def export_analytics():
             LEFT JOIN projects p ON ua.project_id = p.id
             LEFT JOIN jobs j ON ua.job_id = j.id
             WHERE ua.user_id = %s
-                AND ua.created_at >= CURRENT_TIMESTAMP - INTERVAL %s DAY
+                AND ua.created_at >= %s
             ORDER BY ua.created_at DESC
-        """, (user_id, days)).fetchall()
+        """, (user_id, since)).fetchall()
 
         if format_type == 'json':
             data = [
@@ -267,20 +273,21 @@ def export_analytics():
             })
 
         # CSV format
-        csv_lines = ['Event Type,Credits Used,Storage Delta,Compute Time,Project,Job,Model,Date']
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator='\n')
+        writer.writerow(['Event Type', 'Credits Used', 'Storage Delta', 'Compute Time', 'Project', 'Job', 'Model', 'Date'])
         for r in rows:
-            csv_lines.append(','.join([
-                str(r['event_type'] or ''),
-                str(r['credits_used'] or 0),
-                str(r['storage_delta'] or 0),
-                str(r['compute_time'] or ''),
-                f'"{r["project_name"] or ""}"',
-                f'"{r["job_name"] or ""}"',
-                str(r['model'] or ''),
-                serialize_datetime(r['created_at']) or ''
-            ]))
-
-        csv_content = '\n'.join(csv_lines)
+            writer.writerow([
+                r['event_type'] or '',
+                r['credits_used'] or 0,
+                r['storage_delta'] or 0,
+                r['compute_time'] or '',
+                r['project_name'] or '',
+                r['job_name'] or '',
+                r['model'] or '',
+                serialize_datetime(r['created_at']) or '',
+            ])
+        csv_content = out.getvalue()
 
         return send_file(
             io.BytesIO(csv_content.encode()),

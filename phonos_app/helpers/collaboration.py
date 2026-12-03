@@ -139,7 +139,7 @@ def create_collaboration_session(resource_type: str, resource_id: int, creator_i
 
     db.execute(
         """
-        INSERT INTO collaboration_sessions (session_id, resource_type, resource_id, creator_id, created_at)
+        INSERT INTO collaboration_sessions (session_id, resource_type, resource_id, host_user_id, created_at)
         VALUES (%s, %s, %s, %s, %s)
         """,
         (session_id, resource_type, resource_id, creator_id, datetime.utcnow())
@@ -167,11 +167,11 @@ def get_active_sessions_for_resource(resource_type: str, resource_id: int) -> li
             cs.session_id,
             cs.resource_type,
             cs.resource_id,
-            cs.creator_id,
+            cs.host_user_id AS creator_id,
             cs.created_at,
             u.username as creator_name
         FROM collaboration_sessions cs
-        JOIN users u ON cs.creator_id = u.id
+        JOIN users u ON cs.host_user_id = u.id
         WHERE cs.resource_type = %s AND cs.resource_id = %s AND cs.ended_at IS NULL
         ORDER BY cs.created_at DESC
         """,
@@ -228,12 +228,12 @@ def get_user_active_sessions(user_id: int) -> list[dict]:
             cs.session_id,
             cs.resource_type,
             cs.resource_id,
-            cs.creator_id,
+            cs.host_user_id AS creator_id,
             cs.created_at,
             u.username as creator_name
         FROM collaboration_sessions cs
         JOIN collaboration_participants cp ON cs.session_id = cp.session_id
-        JOIN users u ON cs.creator_id = u.id
+        JOIN users u ON cs.host_user_id = u.id
         WHERE cp.user_id = %s AND cp.left_at IS NULL AND cs.ended_at IS NULL
         ORDER BY cs.created_at DESC
         """,

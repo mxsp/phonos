@@ -684,20 +684,20 @@ def handle_video_call_start(data):
 
     # Create call session
     call_type = 'voice' if voice_only else 'video'
-    call_id = create_call_session(Config.DATABASE_FILE, call_type, user_id, project_id)
+    call_id = create_call_session(call_type, user_id, project_id)
 
     if not call_id:
         emit('error', {'message': 'Failed to create call session'})
         return
 
     # Add initiator as participant
-    add_call_participant(Config.DATABASE_FILE, call_id, user_id)
+    add_call_participant(call_id, user_id)
 
     # Join call room
     join_room(f'call_{call_id}')
 
     # Get all participants
-    participants = get_call_participants(Config.DATABASE_FILE, call_id)
+    participants = get_call_participants(call_id)
 
     # Send confirmation to initiator
     emit('video_call_joined', {
@@ -730,7 +730,7 @@ def handle_video_call_toggle_audio(data):
     user_id = session.get('user_id')
 
     # Update participant state in database
-    update_participant_state(Config.DATABASE_FILE, call_id, user_id, is_muted=is_muted)
+    update_participant_state(call_id, user_id, is_muted=is_muted)
 
     # Broadcast to all participants in the call
     emit('video_call_audio_toggled', {
@@ -754,7 +754,7 @@ def handle_video_call_toggle_video(data):
     user_id = session.get('user_id')
 
     # Update participant state in database
-    update_participant_state(Config.DATABASE_FILE, call_id, user_id, is_video_on=not is_video_off)
+    update_participant_state(call_id, user_id, is_video_on=not is_video_off)
 
     # Broadcast to all participants in the call
     emit('video_call_video_toggled', {
@@ -778,7 +778,7 @@ def handle_video_call_leave(data):
     username = session.get('username', f'User {user_id}')
 
     # Remove participant from call
-    remove_call_participant(Config.DATABASE_FILE, call_id, user_id)
+    remove_call_participant(call_id, user_id)
 
     # Leave call room
     leave_room(f'call_{call_id}')
@@ -790,9 +790,9 @@ def handle_video_call_leave(data):
     }, room=f'call_{call_id}')
 
     # Check if call is now empty and end it
-    participants = get_call_participants(Config.DATABASE_FILE, call_id)
+    participants = get_call_participants(call_id)
     if not participants or len(participants) == 0:
-        end_call_session(Config.DATABASE_FILE, call_id)
+        end_call_session(call_id)
         logger.info(f"Call {call_id} ended (no participants remaining)")
 
     logger.info(f"User {username} left call {call_id}")

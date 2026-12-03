@@ -620,6 +620,16 @@ def enabled_source(rows: dict | None = None) -> str:
     return "environment" if _env_enabled() is not None else "settings"
 
 
+def copilot_ui_visible() -> bool:
+    """Whether Phonos shows Copilot's entry points (sidebar, project tab, buttons).
+
+    Copilot is hidden from the UI for now. ``PHONOS_SHOW_COPILOT=1`` shows the entry
+    points again; ``/agent`` itself and its API are unchanged.
+    """
+    raw = os.environ.get("PHONOS_SHOW_COPILOT", "")
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 def copilot_enabled(db=None, rows: dict | None = None) -> bool:
     """Whether Copilot is switched on for every signed-in user."""
     env = _env_enabled()

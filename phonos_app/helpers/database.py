@@ -35,6 +35,37 @@ MAX_RETRIES = 3
 RETRY_DELAY = 0.5  # seconds
 
 
+_EXTRACT_EPOCH_RE = re.compile(r"\bEXTRACT\s*\(\s*EPOCH\s+FROM\s+", re.IGNORECASE)
+
+
+def _rewrite_extract_epoch(sql: str) -> str:
+    """``EXTRACT(EPOCH FROM expr)`` -> ``CAST(strftime('%s', expr) AS REAL)``.
+
+    ``expr`` may contain parentheses (``COALESCE(a, b)``), so the closing
+    parenthesis is found by counting rather than with a regex.
+    """
+    out, pos = [], 0
+    while True:
+        match = _EXTRACT_EPOCH_RE.search(sql, pos)
+        if not match:
+            out.append(sql[pos:])
+            return "".join(out)
+        depth, i = 1, match.end()
+        while i < len(sql) and depth:
+            if sql[i] == "(":
+                depth += 1
+            elif sql[i] == ")":
+                depth -= 1
+            i += 1
+        if depth:  # unbalanced: leave the rest untouched
+            out.append(sql[pos:])
+            return "".join(out)
+        expr = _rewrite_extract_epoch(sql[match.end():i - 1].strip())
+        out.append(sql[pos:match.start()])
+        out.append(f"CAST(strftime('%s', {expr}) AS REAL)")
+        pos = i
+
+
 def _normalize_sqlite_query(query: str) -> str:
     """Translate PostgreSQL-oriented SQL into SQLite-friendly syntax."""
     normalized = query.replace("%s", "?")
@@ -59,6 +90,8 @@ def _normalize_sqlite_query(query: str) -> str:
     normalized = re.sub(r"\bJSONB\b", "TEXT", normalized, flags=re.IGNORECASE)
     normalized = re.sub(r"\bTIMESTAMPTZ\b", "TIMESTAMP", normalized, flags=re.IGNORECASE)
     normalized = re.sub(r"\bNOW\(\)", "CURRENT_TIMESTAMP", normalized, flags=re.IGNORECASE)
+    # STRING_AGG needs SQLite 3.44+; GROUP_CONCAT(x, sep) works everywhere.
+    normalized = re.sub(r"\bSTRING_AGG\s*\(", "GROUP_CONCAT(", normalized, flags=re.IGNORECASE)
     # PostgreSQL JSONB text extraction -> SQLite json_extract
     normalized = re.sub(
         r"(\w+)::jsonb->>'([^']+)'",
@@ -85,6 +118,7 @@ def _normalize_sqlite_query(query: str) -> str:
         normalized,
         flags=re.IGNORECASE,
     )
+    normalized = _rewrite_extract_epoch(normalized)
     return normalized
 
 

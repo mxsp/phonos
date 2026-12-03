@@ -122,7 +122,7 @@ def handle_project_calls(project_id):
     if request.method == 'GET':
         # Get active calls
         try:
-            calls = get_active_calls_for_project(Config.DATABASE_FILE, project_id)
+            calls = get_active_calls_for_project(project_id)
             return jsonify({
                 'status': 'success',
                 'calls': calls
@@ -139,22 +139,22 @@ def handle_project_calls(project_id):
         try:
             # STEP 1: Aggressive cleanup - clear stale calls first
             logger.info(f"User {user_id} starting call for project {project_id}")
-            clear_stale_calls_for_user(Config.DATABASE_FILE, user_id)
+            clear_stale_calls_for_user(user_id)
 
             # STEP 2: Force leave ALL active calls to ensure clean state
-            calls_left = force_leave_all_calls(Config.DATABASE_FILE, user_id)
+            calls_left = force_leave_all_calls(user_id)
             if calls_left > 0:
                 logger.info(f"Force-left user {user_id} from {calls_left} active call(s)")
 
             # STEP 3: Cleanup any empty calls
-            cleanup_empty_calls(Config.DATABASE_FILE)
+            cleanup_empty_calls()
 
             # STEP 4: Create new call session
-            call_id = create_call_session(Config.DATABASE_FILE, call_type, user_id, project_id)
+            call_id = create_call_session(call_type, user_id, project_id)
             logger.info(f"Created call session {call_id} for project {project_id}")
 
             # STEP 5: Add user as participant (idempotent)
-            participant_id, was_already_in = add_call_participant(Config.DATABASE_FILE, call_id, user_id)
+            participant_id, was_already_in = add_call_participant(call_id, user_id)
             logger.info(f"Added participant {participant_id} to call {call_id} (already_in={was_already_in})")
 
             # STEP 6: Notify project members
@@ -199,7 +199,7 @@ def join_call(call_id):
 
     try:
         # STEP 1: Verify call exists and is active
-        call = get_call_session(Config.DATABASE_FILE, call_id)
+        call = get_call_session(call_id)
         if not call:
             logger.warning(f"User {user_id} tried to join non-existent call {call_id}")
             return jsonify({'status': 'error', 'message': 'Call not found.'}), 404
@@ -210,22 +210,22 @@ def join_call(call_id):
 
         # STEP 2: Aggressive cleanup - clear all stale participations
         logger.info(f"User {user_id} joining call {call_id}")
-        stale_cleared = clear_stale_calls_for_user(Config.DATABASE_FILE, user_id)
+        stale_cleared = clear_stale_calls_for_user(user_id)
         if stale_cleared > 0:
             logger.info(f"Cleared {stale_cleared} stale participation(s) for user {user_id}")
 
         # STEP 3: Force leave ALL OTHER calls (not this one)
-        calls_left = force_leave_all_calls(Config.DATABASE_FILE, user_id, exclude_call_id=call_id)
+        calls_left = force_leave_all_calls(user_id, exclude_call_id=call_id)
         if calls_left > 0:
             logger.info(f"Force-left user {user_id} from {calls_left} other active call(s)")
 
         # STEP 4: Cleanup any empty calls created by leaving
-        empty_calls = cleanup_empty_calls(Config.DATABASE_FILE)
+        empty_calls = cleanup_empty_calls()
         if empty_calls > 0:
             logger.info(f"Cleaned up {empty_calls} empty call(s)")
 
         # STEP 5: Add participant (IDEMPOTENT - won't fail if already in call)
-        participant_id, was_already_in = add_call_participant(Config.DATABASE_FILE, call_id, user_id)
+        participant_id, was_already_in = add_call_participant(call_id, user_id)
 
         if was_already_in:
             logger.info(f"User {user_id} re-joined call {call_id} (already participant)")
@@ -269,15 +269,15 @@ def leave_call(call_id):
         logger.info(f"User {user_id} leaving call {call_id}")
 
         # Remove participant from call
-        remove_call_participant(Config.DATABASE_FILE, call_id, user_id)
+        remove_call_participant(call_id, user_id)
 
         # Check if call is empty
-        participants = get_call_participants(Config.DATABASE_FILE, call_id)
+        participants = get_call_participants(call_id)
 
         if len(participants) == 0:
             # End call if no one left
             logger.info(f"Call {call_id} is now empty, ending call")
-            end_call_session(Config.DATABASE_FILE, call_id)
+            end_call_session(call_id)
             socketio.emit('call_ended', {'call_id': call_id}, room=f'call_{call_id}')
         else:
             # Notify other participants
@@ -301,7 +301,7 @@ def get_call_participants_route(call_id):
     """Get all participants in a call"""
     from ..helpers.calls import get_call_participants
 
-    participants = get_call_participants(Config.DATABASE_FILE, call_id)
+    participants = get_call_participants(call_id)
 
     return jsonify({
         'status': 'success',
@@ -322,7 +322,7 @@ def update_call_state(call_id):
     is_muted = data.get('is_muted')
     is_video_on = data.get('is_video_on')
 
-    update_participant_state(Config.DATABASE_FILE, call_id, user_id, is_muted, is_video_on)
+    update_participant_state(call_id, user_id, is_muted, is_video_on)
 
     # Notify other participants
     socketio.emit('participant_state_changed', {
@@ -377,7 +377,7 @@ def get_all_active_calls():
     logger = logging.getLogger(__name__)
 
     try:
-        calls = get_user_active_calls(Config.DATABASE_FILE, user_id)
+        calls = get_user_active_calls(user_id)
         return jsonify({
             'success': True,
             'calls': calls
@@ -403,19 +403,19 @@ def create_instant_meeting():
 
     try:
         # Cleanup existing calls
-        clear_stale_calls_for_user(Config.DATABASE_FILE, user_id)
-        calls_left = force_leave_all_calls(Config.DATABASE_FILE, user_id)
+        clear_stale_calls_for_user(user_id)
+        calls_left = force_leave_all_calls(user_id)
         if calls_left > 0:
             logger.info(f"Force-left user {user_id} from {calls_left} active call(s) before instant meeting")
 
-        cleanup_empty_calls(Config.DATABASE_FILE)
+        cleanup_empty_calls()
 
         # Create instant meeting (no project)
-        call_id = create_call_session(Config.DATABASE_FILE, 'instant', user_id, None)
+        call_id = create_call_session('instant', user_id, None)
         logger.info(f"Created instant meeting {call_id}")
 
         # Add user as participant
-        participant_id, was_already_in = add_call_participant(Config.DATABASE_FILE, call_id, user_id)
+        participant_id, was_already_in = add_call_participant(call_id, user_id)
         logger.info(f"Added participant {participant_id} to instant meeting {call_id}")
 
         return jsonify({
@@ -511,19 +511,19 @@ def start_direct_call(target_user_id):
 
     try:
         # Cleanup
-        clear_stale_calls_for_user(Config.DATABASE_FILE, user_id)
-        force_leave_all_calls(Config.DATABASE_FILE, user_id)
-        cleanup_empty_calls(Config.DATABASE_FILE)
+        clear_stale_calls_for_user(user_id)
+        force_leave_all_calls(user_id)
+        cleanup_empty_calls()
 
         # Create direct call session
-        call_id = create_call_session(Config.DATABASE_FILE, 'direct', user_id, None)
+        call_id = create_call_session('direct', user_id, None)
         logger.info(f"Created direct call {call_id} from user {user_id} to user {target_user_id}")
 
         # Add initiator as participant
-        add_call_participant(Config.DATABASE_FILE, call_id, user_id)
+        add_call_participant(call_id, user_id)
 
         # Create invitation for target user
-        invitation_id = create_call_invitation(Config.DATABASE_FILE, call_id, user_id, target_user_id)
+        invitation_id = create_call_invitation(call_id, user_id, target_user_id)
 
         # Send real-time notification to target user
         socketio.emit('incoming_call', {
@@ -575,20 +575,20 @@ def start_group_call():
 
     try:
         # Cleanup
-        clear_stale_calls_for_user(Config.DATABASE_FILE, user_id)
-        force_leave_all_calls(Config.DATABASE_FILE, user_id)
-        cleanup_empty_calls(Config.DATABASE_FILE)
+        clear_stale_calls_for_user(user_id)
+        force_leave_all_calls(user_id)
+        cleanup_empty_calls()
 
         # Create group call session
-        call_id = create_call_session(Config.DATABASE_FILE, 'group', user_id, None)
+        call_id = create_call_session('group', user_id, None)
         logger.info(f"Created group call {call_id} by user {user_id}")
 
         # Add initiator as participant
-        add_call_participant(Config.DATABASE_FILE, call_id, user_id)
+        add_call_participant(call_id, user_id)
 
         # Create invitations for all invited users
         for invited_user_id in invited_user_ids:
-            invitation_id = create_call_invitation(Config.DATABASE_FILE, call_id, user_id, invited_user_id)
+            invitation_id = create_call_invitation(call_id, user_id, invited_user_id)
 
             # Send real-time notification
             socketio.emit('incoming_call', {
@@ -627,7 +627,7 @@ def get_call_invitations():
     from ..helpers.call_invitations import get_pending_invitations
 
     user_id = session['user_id']
-    invitations = get_pending_invitations(Config.DATABASE_FILE, user_id)
+    invitations = get_pending_invitations(user_id)
 
     return jsonify({
         'success': True,
@@ -657,7 +657,7 @@ def respond_to_call_invitation(invitation_id):
 
     try:
         # Get invitation details
-        invitation = get_invitation_by_id(Config.DATABASE_FILE, invitation_id)
+        invitation = get_invitation_by_id(invitation_id)
         if not invitation or invitation['invitee_id'] != user_id:
             return jsonify({
                 'success': False,
@@ -665,11 +665,11 @@ def respond_to_call_invitation(invitation_id):
             }), 404
 
         # Update invitation status
-        respond_to_invitation(Config.DATABASE_FILE, invitation_id, response)
+        respond_to_invitation(invitation_id, response)
 
         if response == 'accepted':
             # Add user to call
-            add_call_participant(Config.DATABASE_FILE, invitation['call_id'], user_id)
+            add_call_participant(invitation['call_id'], user_id)
 
             # Notify call participants
             socketio.emit('participant_joined', {

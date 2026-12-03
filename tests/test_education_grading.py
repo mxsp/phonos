@@ -109,5 +109,36 @@ class SandboxHardeningTests(unittest.TestCase):
         self.assertNotIn('FORK OK', out)
 
 
+class SandboxInterpreterTests(unittest.TestCase):
+    """A root server runs student code as "nobody", who must be able to reach the interpreter."""
+
+    def test_non_root_uses_own_interpreter(self):
+        with patch.object(edu.os, 'geteuid', return_value=1000):
+            self.assertEqual(edu._sandbox_python(), sys.executable)
+
+    def test_root_with_private_venv_falls_back_to_resolved_python(self):
+        real = '/usr/bin/python3'
+        with patch.object(edu.os, 'geteuid', return_value=0), \
+                patch.object(edu.os.path, 'realpath', return_value=real), \
+                patch.object(edu, '_nobody_can_execute', side_effect=lambda p: p == real):
+            self.assertEqual(edu._sandbox_python(), real)
+
+    def test_root_without_reachable_python_reports_it(self):
+        with patch.object(edu.os, 'geteuid', return_value=0), \
+                patch.object(edu, '_nobody_can_execute', return_value=False):
+            ok, out, err = edu._run_python_sandbox('print(1)', 5)
+        self.assertFalse(ok)
+        self.assertIn('cannot run Python', err)
+
+    def test_private_directory_is_not_reachable(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = os.path.join(tmp, 'python')
+            open(exe, 'w').close()
+            os.chmod(exe, 0o755)
+            os.chmod(tmp, 0o700)
+            self.assertFalse(edu._nobody_can_execute(exe))
+
+
 if __name__ == '__main__':
     unittest.main()

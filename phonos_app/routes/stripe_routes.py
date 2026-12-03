@@ -192,7 +192,7 @@ def register_stripe_routes(app):
             return jsonify({"error": "Not authenticated"}), 401
 
         try:
-            from ..helpers.database import get_db
+            from phonos_app.helpers.database import get_db
             from datetime import datetime
 
             user_id = session['user_id']
@@ -478,7 +478,7 @@ def register_stripe_routes(app):
             return jsonify({"error": "Not authenticated"}), 401
 
         try:
-            from ..helpers.database import get_db
+            from phonos_app.helpers.database import get_db
 
             user_id = session['user_id']
             db = get_db()

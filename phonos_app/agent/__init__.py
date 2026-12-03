@@ -44,8 +44,10 @@ def register_agent_routes(app):
             def copilot_nav() -> str:
                 from flask import session
 
-                from .settings import copilot_enabled
+                from .settings import copilot_enabled, copilot_ui_visible
 
+                if not copilot_ui_visible():
+                    return ""  # hidden from the UI for now
                 try:
                     if copilot_enabled():
                         return "on"

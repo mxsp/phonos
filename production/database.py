@@ -2393,6 +2393,26 @@ def _create_schema(cursor):
         )
     """)
 
+    # Request log of the public API keys (helpers/api_keys.log_api_usage); read by the
+    # API Keys settings (/api/keys, /api/keys/stats) and /api/external/v1/usage.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS api_usage (
+            id SERIAL PRIMARY KEY,
+            api_key_id INTEGER,
+            user_id INTEGER NOT NULL,
+            endpoint TEXT NOT NULL,
+            model_type TEXT,
+            status_code INTEGER,
+            response_time_ms INTEGER,
+            credits_used INTEGER DEFAULT 0,
+            ip_address TEXT,
+            user_agent TEXT,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_api_usage_key_time ON api_usage(api_key_id, timestamp)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_api_usage_user_time ON api_usage(user_id, timestamp)")
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS usage_analytics (
             id SERIAL PRIMARY KEY,

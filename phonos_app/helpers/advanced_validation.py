@@ -114,7 +114,7 @@ class SchemaValidator:
 
 
 def validate_request_schema(schema: Dict) -> Callable:
-    """
+    r"""
     Decorator to validate request JSON against a schema.
 
     Example:

@@ -22,6 +22,7 @@ jobs:
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       publish: ${{ steps.plan.outputs.publish }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
       - id: plan
@@ -31,9 +32,15 @@ jobs:
           set -euo pipefail
           VERSION=$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' phonos_app/version.py)
           PROJECT=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "APP_VERSION '$VERSION' is not X.Y.Z"; exit 1; }
-          [[ "$VERSION" == "$PROJECT" ]] || { echo "version.py ($VERSION) and pyproject.toml ($PROJECT) differ"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]] || { echo "APP_VERSION '$VERSION' is not valid semver (X.Y.Z or X.Y.Z-prerelease)"; exit 1; }
+          BASE_VERSION="${VERSION%%-*}"
+          [[ "$VERSION" == "$PROJECT" || "$BASE_VERSION" == "$PROJECT" ]] || { echo "version.py ($VERSION) and pyproject.toml ($PROJECT) differ"; exit 1; }
           TAG="v$VERSION"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
           if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "$TAG" ]]; then
             echo "Tag $GITHUB_REF_NAME does not match APP_VERSION $VERSION"; exit 1
           fi
@@ -47,6 +54,7 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: plan
@@ -108,11 +116,17 @@ jobs:
           push: true
           tags: |
             ${{ steps.image.outputs.name }}:${{ needs.plan.outputs.tag }}
-            ${{ steps.image.outputs.name }}:latest
+            ${{ needs.plan.outputs.prerelease == 'true' && '' || format('{0}:latest', steps.image.outputs.name) }}
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
-          gh release create "$TAG" release-assets/phonos-linux-x64.tar.gz release-assets/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Phonos $TAG" --generate-notes --latest
+          FLAGS=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Phonos $TAG" --generate-notes)
+          if [[ "$PRERELEASE" == "true" ]]; then
+            FLAGS+=(--prerelease)
+          else
+            FLAGS+=(--latest)
+          fi
+          gh release create "$TAG" release-assets/phonos-linux-x64.tar.gz release-assets/SHA256SUMS.txt "${FLAGS[@]}"

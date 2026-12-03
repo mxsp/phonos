@@ -29,7 +29,7 @@ jobs:
             echo "A token or private key is committed (see lines above)."; exit 1
           fi
       - name: Undefined names (would crash at runtime)
-        run: python -m flake8 --select=F821,F822,F823 phonos_app production node1-esm --exclude=__pycache__
+        run: python -m flake8 --select=F821,F822,F823 phonos_app production apps/worker/node1-esm --exclude=__pycache__
       - name: Syntax-check the installer
         run: bash -n deploy/install-server.sh scripts/ci-tests.sh
       - name: Run test suites

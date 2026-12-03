@@ -14,7 +14,7 @@ version: '3.8'
 services:
   esmfold-worker:
     build:
-      context: ../../../node1-esm
+      context: ../../../apps/worker/node1-esm
       dockerfile: Dockerfile
     image: phonos/esmfold-worker:latest
     container_name: phonos-esmfold-worker
@@ -84,7 +84,7 @@ services:
 
   diffdock-worker:
     build:
-      context: ../../../diffdock
+      context: ../../../apps/worker/diffdock
       dockerfile: Dockerfile
     image: phonos/diffdock-worker:latest
     container_name: phonos-diffdock-worker

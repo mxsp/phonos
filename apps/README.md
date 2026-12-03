@@ -10,7 +10,7 @@ baked into systemd units, `PYTHONPATH`, nginx, and `wsgi.py`. Moving them is a
 | App (target) | Lives today at | What it is |
 |---|---|---|
 | `apps/main-app` | `phonos_app/`, `production/`, `static/`, `templates/`, `wsgi.py`, `gunicorn_config.py` | The Flask + Socket.IO web application served by gunicorn (eventlet). |
-| `apps/worker`   | `phonos_worker.py`, `production/*_worker.py`, `production/mrs*.py`, `node1-esm/`, `diffdock/` | The job/model workers and the MRS router that dispatch and execute compute jobs via Redis. |
+| `apps/worker`   | `phonos_worker.py`, `production/*_worker.py`, `production/mrs*.py`, `apps/worker/node1-esm/`, `apps/worker/diffdock/` | The job/model workers and the MRS router that dispatch and execute compute jobs via Redis. |
 
 ## Why the core is not moved yet
 

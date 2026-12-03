@@ -28,7 +28,7 @@ phonos/
 │   │   └── gunicorn_config.py
 │   └── worker/                # job/model workers + MRS router
 │       ├── mrs/               #   production/mrs*.py
-│       ├── workers/           #   production/*_worker.py, node1-esm/, diffdock/
+│       ├── workers/           #   production/*_worker.py, apps/worker/{node1-esm,diffdock}/
 │       └── phonos_worker.py   #   user-hosted bridge worker
 │
 ├── services/                  # ✅ DONE — independently-deployable containers
@@ -70,7 +70,7 @@ Legend: ✅ done in this pass · 🚧 scaffolded (README + plan, code not yet mo
 | `phonos-main/` (empty mirror) | — | ✅ deleted |
 | `test_files/test.smi` | — | ✅ deleted |
 | `phonos_app/` + `static/` + `templates/` + `wsgi.py` | `apps/main-app/` | 🚧 staged (see doc 6) |
-| `production/*_worker.py`, `node1-esm/`, `diffdock/` | `apps/worker/` | 🚧 staged |
+| `production/*_worker.py`, `node1-esm/`, `diffdock/` | `apps/worker/` | 🚧 staged (`node1-esm/`, `diffdock/` moved) |
 | `production/database.py`, `production/config.py`, `helpers/*` shared | `platform/` | 🚧 staged (see doc 4) |
 | `deploy/` | `infrastructure/deploy/` | 🚧 staged |
 | `/etc/systemd/system/phonos.service` | `infrastructure/systemd/` | 🚧 track it |

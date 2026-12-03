@@ -116,11 +116,11 @@ build_images() {
 
     # Build ESMFold worker
     log_info "Building ESMFold worker image..."
-    docker build -t phonos/esmfold-worker:latest "$ROOT_DIR/node1-esm"
+    docker build -t phonos/esmfold-worker:latest "$ROOT_DIR/apps/worker/node1-esm"
 
     # Build DiffDock worker
     log_info "Building DiffDock worker image..."
-    docker build -t phonos/diffdock-worker:latest "$ROOT_DIR/diffdock"
+    docker build -t phonos/diffdock-worker:latest "$ROOT_DIR/apps/worker/diffdock"
 
     log_info "Docker images built successfully"
 }

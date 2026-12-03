@@ -133,8 +133,16 @@ def api_save_builtin_model_override():
     if not model_id:
         return jsonify({"status": "error", "message": "model_id is required."}), 400
 
+    # Sync all alias IDs (e.g. diffdock-re + type-3) so retired aliases are never left orphaned.
+    try:
+        from ..helpers.model_location import _endpoint_ids
+        target_ids = list(dict.fromkeys(_endpoint_ids(model_id))) or [model_id]
+    except Exception:  # noqa: BLE001
+        target_ids = [model_id]
+
     if not endpoint_url:
-        db.execute("DELETE FROM phonos_model_endpoint_overrides WHERE model_id = %s", (model_id,))
+        for mid in target_ids:
+            db.execute("DELETE FROM phonos_model_endpoint_overrides WHERE model_id = %s", (mid,))
         db.commit()
         _reset_nim_cache()
         return jsonify({"status": "success", "cleared": True})
@@ -144,17 +152,18 @@ def api_save_builtin_model_override():
     except ValueError as ve:
         return jsonify({"status": "error", "message": str(ve)}), 400
 
-    existing = db.execute("SELECT 1 FROM phonos_model_endpoint_overrides WHERE model_id = %s", (model_id,)).fetchone()
-    if existing:
-        db.execute(
-            "UPDATE phonos_model_endpoint_overrides SET endpoint_url = %s, provider_id = %s, updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE model_id = %s",
-            (clean_url, provider_id, uid, model_id),
-        )
-    else:
-        db.execute(
-            "INSERT INTO phonos_model_endpoint_overrides (model_id, endpoint_url, provider_id, updated_by) VALUES (%s, %s, %s, %s)",
-            (model_id, clean_url, provider_id, uid),
-        )
+    for mid in target_ids:
+        existing = db.execute("SELECT 1 FROM phonos_model_endpoint_overrides WHERE model_id = %s", (mid,)).fetchone()
+        if existing:
+            db.execute(
+                "UPDATE phonos_model_endpoint_overrides SET endpoint_url = %s, provider_id = %s, updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE model_id = %s",
+                (clean_url, provider_id, uid, mid),
+            )
+        else:
+            db.execute(
+                "INSERT INTO phonos_model_endpoint_overrides (model_id, endpoint_url, provider_id, updated_by) VALUES (%s, %s, %s, %s)",
+                (mid, clean_url, provider_id, uid),
+            )
     db.commit()
     _reset_nim_cache()
     return jsonify({"status": "success", "model_id": model_id, "endpoint_url": clean_url})

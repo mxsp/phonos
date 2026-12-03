@@ -243,11 +243,13 @@ window.HubModels = function (util) {
         }).join('') + '</ul>';
     }
 
-    async function refresh() {
+    async function refresh(isAuto) {
         lib.data = await api('/api/admin/models');
         renderHardware();
-        renderTargets();
-        renderHf();
+        if (!isAuto) {
+            renderTargets();
+            renderHf();
+        }
         renderCats();
         renderModels();
     }
@@ -321,7 +323,7 @@ window.HubModels = function (util) {
         renderOptions(m);
         $('md-options').insertAdjacentHTML('beforeend', licenseBlock(m));
         $('md-info').textContent = T('hub.models.deployInfo', 'Downloads about {gb} GB (code, libraries, weights) onto the target machine. First start can take a long time.', { gb: m.disk_gb });
-        $('md-err').classList.remove('show');
+        $('mdeploy-err').classList.remove('show');
         syncDeployForm();
         $('m-deploy').hidden = false;
     }
@@ -364,8 +366,8 @@ window.HubModels = function (util) {
         const accept = !!($('md-accept') && $('md-accept').checked);
         const mm = modelById(id);
         if (mm && mm.requires_acceptance && !accept) {
-            $('md-err').textContent = T('hub.models.acceptFirst', 'Accept the license terms to continue.');
-            $('md-err').classList.add('show');
+            $('mdeploy-err').textContent = T('hub.models.acceptFirst', 'Accept the license terms to continue.');
+            $('mdeploy-err').classList.add('show');
             return;
         }
         try {
@@ -381,8 +383,8 @@ window.HubModels = function (util) {
             await refresh();
             watchJob(r.job_id);
         } catch (err) {
-            $('md-err').textContent = err.message;
-            $('md-err').classList.add('show');
+            $('mdeploy-err').textContent = err.message;
+            $('mdeploy-err').classList.add('show');
         }
     }
 
@@ -505,7 +507,7 @@ window.HubModels = function (util) {
         lib.autoTimer = setTimeout(async () => {
             const panel = document.querySelector('[data-panel="models"]');
             if (panel && !panel.hidden && !document.hidden && !document.querySelector('#m-deploy:not([hidden])')) {
-                try { await refresh(); } catch (e) { /* keep the last view */ }
+                try { await refresh(true); } catch (e) { /* keep the last view */ }
             }
             if (panel && !panel.hidden) autoRefresh();
         }, 8000);

@@ -14,8 +14,9 @@
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}?v=191f838c" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
 <body>
-    <div style="padding: var(--space-6); max-width: 1200px; margin: 0 auto;">
-        <div class="flex justify-between items-center" style="margin-bottom: var(--space-6);">
+    {% include '_beta_banner.html' %}
+    <main style="padding: var(--space-6); max-width: 1200px; margin: 0 auto;">
+        <div class="flex justify-between items-center" style="margin-bottom: var(--space-6); flex-wrap: wrap; gap: 12px;">
             <div>
                 <h1 data-i18n="helpdesk.adminTitle">Admin Help Desk</h1>
                 <p class="text-muted" data-i18n="helpdesk.manageTickets">Manage support tickets</p>
@@ -38,7 +39,7 @@
             </div>
             <div class="card">
                 <div class="card-body">
-                    <div class="text-sm text-muted" data-i18n="helpdesk.resolvedToday">Resolved Today</div>
+                    <div class="text-sm text-muted" data-i18n="helpdesk.closed">Closed</div>
                     <div style="font-size: var(--text-2xl); font-weight: 600;" id="resolved-count">0</div>
                 </div>
             </div>
@@ -54,16 +55,16 @@
             <div class="card-header">
                 <h3 class="card-title" data-i18n="helpdesk.allTickets">All Tickets</h3>
                 <div class="flex gap-2">
-                    <select class="form-select" id="status-filter" style="width: 150px;">
+                    <select class="form-select" id="status-filter" aria-label="Filter tickets by status" style="width: 190px;">
                         <option value="" data-i18n="helpdesk.allStatus">All Status</option>
-                        <option value="open" data-i18n="helpdesk.open">Open</option>
-                        <option value="in_progress" data-i18n="helpdesk.inProgress">In Progress</option>
-                        <option value="resolved" data-i18n="helpdesk.resolved">Resolved</option>
-                        <option value="closed" data-i18n="helpdesk.closed">Closed</option>
+                        <option value="Open" data-i18n="helpdesk.open">Open</option>
+                        <option value="In Progress" data-i18n="helpdesk.inProgress">In Progress</option>
+                        <option value="Awaiting User Response">Awaiting User Response</option>
+                        <option value="Closed" data-i18n="helpdesk.closed">Closed</option>
                     </select>
                 </div>
             </div>
-            <div class="card-body" style="padding: 0;">
+            <div class="card-body" style="padding: 0; overflow-x: auto;">
                 <table class="table">
                     <thead>
                         <tr>
@@ -86,27 +87,30 @@
                 </table>
             </div>
         </div>
-    </div>
+    </main>
 
     <script>
         async function loadTickets() {
+            const tbody = document.getElementById('tickets-body');
+            const statusFilter = document.getElementById('status-filter')?.value || '';
+            const url = statusFilter ? `/api/tickets?status=${encodeURIComponent(statusFilter)}` : '/api/tickets';
             try {
-                const response = await fetch('/api/admin/helpdesk/tickets');
-                const data = await response.json();
+                const response = await fetch(url, { credentials: 'same-origin' });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`);
 
-                // Update stats
-                document.getElementById('open-count').textContent = data.stats?.open || 0;
-                document.getElementById('progress-count').textContent = data.stats?.in_progress || 0;
-                document.getElementById('resolved-count').textContent = data.stats?.resolved_today || 0;
-                document.getElementById('total-count').textContent = data.tickets?.length || 0;
+                const byStatus = data.summary?.by_status || {};
+                document.getElementById('open-count').textContent = byStatus['Open'] || 0;
+                document.getElementById('progress-count').textContent = byStatus['In Progress'] || 0;
+                document.getElementById('resolved-count').textContent = byStatus['Closed'] || 0;
+                document.getElementById('total-count').textContent = data.summary?.total ?? (data.tickets?.length || 0);
 
-                // Render tickets
                 if (!data.tickets || data.tickets.length === 0) {
                     const noTicketsText = window.i18n ? window.i18n.t('helpdesk.noTicketsFound') : 'No tickets found';
-                    document.getElementById('tickets-body').innerHTML = `
+                    tbody.innerHTML = `
                         <tr>
                             <td colspan="7" class="text-center text-muted" style="padding: var(--space-6);">
-                                ${noTicketsText}
+                                ${escapeHtml(noTicketsText)}
                             </td>
                         </tr>
                     `;
@@ -115,35 +119,48 @@
 
                 const viewText = window.i18n ? window.i18n.t('helpdesk.view') : 'View';
 
-                document.getElementById('tickets-body').innerHTML = data.tickets.map(t => `
+                tbody.innerHTML = data.tickets.map(t => `
                     <tr>
-                        <td>#${t.id}</td>
-                        <td>${escapeHtml(t.username)}</td>
+                        <td>#${Number(t.id)}</td>
+                        <td>${escapeHtml(t.requester || t.username || '—')}</td>
                         <td>${escapeHtml(t.subject)}</td>
-                        <td>${escapeHtml(t.category)}</td>
+                        <td>${escapeHtml(t.category || '—')}</td>
                         <td><span class="badge badge-${getStatusBadge(t.status)}">${escapeHtml(t.status)}</span></td>
-                        <td>${new Date(t.created_at).toLocaleDateString()}</td>
+                        <td>${t.created_at ? escapeHtml(new Date(t.created_at).toLocaleDateString()) : '—'}</td>
                         <td>
-                            <a href="/admin/helpdesk/${t.id}" class="btn btn-ghost btn-sm">${viewText}</a>
+                            <a href="/admin/helpdesk/${Number(t.id)}" class="btn btn-ghost btn-sm">${escapeHtml(viewText)}</a>
                         </td>
                     </tr>
                 `).join('');
             } catch (error) {
                 console.error('Error loading tickets:', error);
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="7" class="text-center text-muted" style="padding: var(--space-6);">
+                            ${escapeHtml(error.message || 'Failed to load tickets')}
+                        </td>
+                    </tr>
+                `;
             }
         }
 
         function getStatusBadge(status) {
+            const key = String(status || '').toLowerCase();
             const badges = {
                 'open': 'warning',
+                'in progress': 'info',
                 'in_progress': 'info',
+                'awaiting user response': 'secondary',
                 'resolved': 'success',
                 'closed': 'primary'
             };
-            return badges[status] || 'primary';
+            return badges[key] || 'primary';
         }
 
-        document.addEventListener('DOMContentLoaded', loadTickets);
+        document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('status-filter')?.addEventListener('change', loadTickets);
+            loadTickets();
+        });
     </script>
 </body>
 </html>

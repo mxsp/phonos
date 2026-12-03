@@ -125,6 +125,7 @@
 
         /* ---------------- overview ---------------- */
         async loadHealth(quiet) {
+            if (!$('hl-overall')) { clearInterval(this.healthTimer); this.healthTimer = null; return; }
             try {
                 const h = await api('/api/admin/system-health');
                 this.renderHealth(h);
@@ -136,6 +137,7 @@
         renderHealth(h) {
             const st = h.status || 'unknown';
             const overall = $('hl-overall');
+            if (!overall) { clearInterval(this.healthTimer); this.healthTimer = null; return; }
             overall.className = 'hub-overall ' + st;
             overall.textContent = { ok: T('hub.status.ok', 'ALL SYSTEMS OK'), warn: T('hub.status.warn', 'NEEDS ATTENTION'), error: T('hub.status.error', 'PROBLEM') }[st] || '—';
             setDot('nav-dot-overview', st);
@@ -210,7 +212,9 @@
 
         /* ---------------- users ---------------- */
         async loadUsers() {
-            const q = encodeURIComponent(($('u-search').value || '').trim());
+            const searchEl = $('u-search');
+            if (!searchEl || !$('u-tbody')) return;
+            const q = encodeURIComponent((searchEl.value || '').trim());
             try {
                 const [sum, res] = await Promise.all([api('/api/accounts/summary'), api('/api/accounts?q=' + q)]);
                 this.accounts = res.accounts || [];
@@ -469,7 +473,7 @@
             if (extra) body.instance_crn = extra.value.trim();
             try {
                 await api('/api/model-providers/' + encodeURIComponent(pid), { method: 'POST', body: JSON.stringify(body) });
-                toast(T('hub.keys.saved', 'Saved. Testing connection…'));
+                toast(body.api_key ? T('hub.keys.saved', 'Saved. Testing connection…') : T('common.saved', 'Saved.'));
                 await this.loadProviders();
                 if (body.api_key) this.testProvider(pid);
             } catch (e) { toast(e.message, true); }
@@ -600,24 +604,39 @@
                     ? T('hub.usage.creditsOnHint', 'Jobs are checked against and charged from each user\'s credit balance.')
                     : T('hub.usage.creditsOffHint', 'Off: jobs run without credit checks and credit counters are hidden.');
             }
+            const sl = $('s-storage-limits-enabled');
+            if (sl) sl.checked = !!u.storage_limits_enabled;
             const ds = $('s-default-storage');
             if (ds && document.activeElement !== ds) ds.value = u.default_storage_quota_gb;
+            this.toggleStorageLimitFields();
             const all = $('s-apply-storage-all');
             if (all) all.checked = false;
             const cr = $('mu-credits-row');
             if (cr) cr.hidden = !u.credits_enabled;
         },
 
+        toggleStorageLimitFields() {
+            const on = !!($('s-storage-limits-enabled') || {}).checked;
+            const hint = $('s-storage-limits-hint');
+            if (hint) {
+                hint.textContent = on
+                    ? T('hub.usage.storageOnHint', 'Uploads and job outputs stop when a user reaches their limit.')
+                    : T('hub.usage.storageOffHint', 'Off: users can store files until the server disk is full.');
+            }
+            ['s-storage-fields', 's-apply-storage-all-row'].forEach((id) => { const el = $(id); if (el) el.hidden = !on; });
+        },
+
         async saveUsage() {
+            const limitsOn = !!($('s-storage-limits-enabled') || {}).checked;
             const gb = parseFloat($('s-default-storage').value);
-            if (!(gb >= 0.1)) { toast(T('hub.usage.badStorage', 'Enter a storage limit of at least 0.1 GB.'), true); return; }
-            const applyAll = $('s-apply-storage-all').checked;
+            if (limitsOn && !(gb >= 0.1)) { toast(T('hub.usage.badStorage', 'Enter a storage limit of at least 0.1 GB.'), true); return; }
+            const applyAll = limitsOn && $('s-apply-storage-all').checked;
             if (applyAll && !(await hubConfirm(T('hub.usage.confirmAll', 'Set the storage limit of every user to ') + gb + ' GB?'))) return;
             try {
                 const r = await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({
                     credits_enabled: $('s-credits-enabled').checked,
-                    default_storage_gb: gb,
-                    apply_storage_to_all: applyAll,
+                    storage_limits_enabled: limitsOn,
+                    ...(limitsOn ? { default_storage_gb: gb, apply_storage_to_all: applyAll } : {}),
                 }) });
                 this.applyUsage(r.usage);
                 toast(applyAll ? T('hub.usage.savedAll', 'Saved. Every user now has the new storage limit.') : T('hub.usage.saved', 'Usage settings saved.'));
@@ -755,7 +774,7 @@
                         : '<span class="hub-badge">Earlier</span>');
                 const btn = r.is_current
                     ? ''
-                    : `<button type="button" class="btn btn-secondary btn-sm" onclick="Hub.applyTag('${esc(r.tag_name)}', ${r.relation === 'older' ? 'true' : 'false'})">${r.relation === 'older' ? 'Rollback' : 'Install'}</button>`;
+                    : `<button type="button" class="btn btn-secondary btn-sm" data-upd-tag="${esc(r.tag_name)}" data-upd-downgrade="${r.relation === 'older' ? '1' : '0'}">${r.relation === 'older' ? 'Rollback' : 'Install'}</button>`;
                 const dt = r.published_at ? r.published_at.slice(0, 10) : '';
                 return `<li>
                     <span style="flex:1"><code>${esc(r.tag_name)}</code> <small>${esc(r.name !== r.tag_name ? r.name : '')} ${dt ? '· ' + esc(dt) : ''}</small></span>
@@ -846,7 +865,22 @@
     }
 
     if (STANDALONE) {
-        document.querySelectorAll('.hub-tab').forEach((b) => b.addEventListener('click', () => Hub.showTab(b.dataset.tab)));
+        const tabs = Array.from(document.querySelectorAll('.hub-tab'));
+        tabs.forEach((b, idx) => {
+            b.addEventListener('click', () => Hub.showTab(b.dataset.tab));
+            b.addEventListener('keydown', (e) => {
+                let next = -1;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+                else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+                else if (e.key === 'Home') next = 0;
+                else if (e.key === 'End') next = tabs.length - 1;
+                if (next !== -1) {
+                    e.preventDefault();
+                    tabs[next].focus();
+                    Hub.showTab(tabs[next].dataset.tab);
+                }
+            });
+        });
         window.addEventListener('hashchange', () => Hub.showTab(location.hash.slice(1)));
         wirePanel();
     }
@@ -854,7 +888,25 @@
     document.addEventListener('click', (e) => {
         const menuBtn = e.target.closest('[data-menu]');
         document.querySelectorAll('.hub-menu.open').forEach((m) => { if (!menuBtn || m !== menuBtn.parentElement) m.classList.remove('open'); });
-        if (menuBtn) { menuBtn.parentElement.classList.toggle('open'); return; }
+        if (menuBtn) {
+            const menu = menuBtn.parentElement;
+            const willOpen = !menu.classList.contains('open');
+            menu.classList.toggle('open', willOpen);
+            if (willOpen) {
+                const list = menu.querySelector('.hub-menu-list');
+                if (list) {
+                    const rect = menuBtn.getBoundingClientRect();
+                    list.style.left = '';
+                    list.style.right = Math.max(8, window.innerWidth - rect.right) + 'px';
+                    list.style.top = (rect.bottom + 4) + 'px';
+                    const lh = list.offsetHeight || 240;
+                    if (rect.bottom + 4 + lh > window.innerHeight - 8 && rect.top - 4 - lh > 8) {
+                        list.style.top = (rect.top - 4 - lh) + 'px';
+                    }
+                }
+            }
+            return;
+        }
         const act = e.target.closest('.hub-menu-list button');
         if (act) {
             const tr = act.closest('tr');
@@ -862,13 +914,18 @@
             Hub.onUserAction(Number(tr.dataset.id), act.dataset.act);
             return;
         }
+        const updBtn = e.target.closest('[data-upd-tag]');
+        if (updBtn) {
+            Hub.applyTag(updBtn.dataset.updTag, updBtn.dataset.updDowngrade === '1');
+            return;
+        }
         const t = e.target.closest('[data-copy],[data-eye],[data-prov-save],[data-prov-test],[data-prov-clear]');
         if (!t) {
-            if (e.target.classList && e.target.classList.contains('hub-modal')) e.target.hidden = true;
+            if (e.target.classList && e.target.classList.contains('hub-modal') && !e.target.classList.contains('hub-dialog')) e.target.hidden = true;
             return;
         }
         if (t.dataset.copy) copy(t.dataset.copy);
-        else if (t.dataset.eye) { const i = $(t.dataset.eye); i.type = i.type === 'password' ? 'text' : 'password'; }
+        else if (t.dataset.eye) { const i = $(t.dataset.eye); if (i) i.type = i.type === 'password' ? 'text' : 'password'; }
         else if (t.dataset.provSave) Hub.saveProvider(t.dataset.provSave);
         else if (t.dataset.provTest) Hub.testProvider(t.dataset.provTest);
         else if (t.dataset.provClear) Hub.clearProvider(t.dataset.provClear);
@@ -876,8 +933,9 @@
 
     document.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape') return;
-        document.querySelectorAll('.hub-modal:not([hidden])').forEach((m) => { m.hidden = true; });
-        Hub.closeDrawer();
+        document.querySelectorAll('.hub-modal:not(.hub-dialog):not([hidden])').forEach((m) => { m.hidden = true; });
+        document.querySelectorAll('.hub-menu.open').forEach((m) => { m.classList.remove('open'); });
+        if ($('d-audit')) Hub.closeDrawer();
         if (document.getElementById('d-modellog')) Hub.closeModelLog();
     });
 

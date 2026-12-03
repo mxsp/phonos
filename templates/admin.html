@@ -13,8 +13,8 @@
 </head>
 <body>
     {% include '_beta_banner.html' %}
-    <div style="padding: var(--space-6); max-width: 1400px; margin: 0 auto;">
-        <div class="flex justify-between items-center" style="margin-bottom: var(--space-6);">
+    <main style="padding: var(--space-6); max-width: 1400px; margin: 0 auto;">
+        <div class="flex justify-between items-center" style="margin-bottom: var(--space-6); flex-wrap: wrap; gap: 12px;">
             <div>
                 <h1 data-i18n="admin.title">Admin Panel</h1>
                 <p class="text-muted" data-i18n="admin.monitoring">System monitoring and management</p>
@@ -36,7 +36,7 @@
                     <h3 class="card-title">Model Execution Readiness</h3>
                     <a href="/admin/settings#endpoints" class="btn btn-secondary btn-sm">Configure Endpoints</a>
                 </div>
-                <div class="card-body" id="workers-list" style="padding: 0;">
+                <div class="card-body" id="workers-list" style="padding: 0; overflow-x: auto;">
                     <div class="spinner" style="padding: var(--space-4);"></div>
                 </div>
             </div>
@@ -55,11 +55,11 @@
             <div class="card-header">
                 <h3 class="card-title" data-i18n="admin.userManagement">User Management</h3>
             </div>
-            <div class="card-body" style="padding: 0;" id="users-table">
+            <div class="card-body" style="padding: 0; overflow-x: auto;" id="users-table">
                 <div class="spinner" style="padding: var(--space-4);"></div>
             </div>
         </div>
-    </div>
+    </main>
 
     <script>
         function escHtml(v) {
@@ -112,8 +112,14 @@
                     </div></div>
                 `;
 
-                const workersResp = await fetch('/api/workers');
-                const workers = await workersResp.json();
+                let workers = [];
+                try {
+                    const workersResp = await fetch('/api/workers');
+                    if (workersResp.ok) {
+                        const parsed = await workersResp.json();
+                        if (Array.isArray(parsed)) workers = parsed;
+                    }
+                } catch (_) { /* fallback to stats.model_pools */ }
                 const allPools = Array.isArray(stats.model_pools) && stats.model_pools.length
                     ? stats.model_pools
                     : (Array.isArray(workers) ? workers : []);
@@ -184,7 +190,10 @@
 
             } catch (error) {
                 console.error('Error loading admin data:', error);
-                document.getElementById('workers-list').innerHTML = `<p class="text-muted">${escHtml(error.message || 'Failed to load admin data')}</p>`;
+                const msg = `<p class="text-muted" style="padding: var(--space-4);">${escHtml(error.message || 'Failed to load admin data')}</p>`;
+                document.getElementById('workers-list').innerHTML = msg;
+                document.getElementById('activity-list').innerHTML = msg;
+                document.getElementById('users-table').innerHTML = msg;
             }
         }
 

@@ -171,7 +171,16 @@ window.HubEndpoints = function (util) {
             else if (d.epTestform) {
                 const form = b.closest('form');
                 const r = st.data.rows.find((x) => x.id === d.epTestform);
-                test(formUrl(form, r) || r.default, 'ep-fout-' + r.id);
+                const mode = (form.querySelector('input[name="ep-mode"]:checked') || {}).value;
+                const url = formUrl(form, r);
+                if (mode === 'custom' && !url) {
+                    out('ep-fout-' + r.id, { ok: false, detail: T('hub.ep.urlNeeded', 'Enter the endpoint URL.') });
+                    return;
+                }
+                const defaultTarget = (!st.data.base_is_cloud && st.data.base_url && r.display && r.display.path)
+                    ? st.data.base_url.replace(/\/+$/, '') + r.display.path
+                    : r.default;
+                test(url || defaultTarget, 'ep-fout-' + r.id);
             }
         });
         panel.addEventListener('change', (e) => {

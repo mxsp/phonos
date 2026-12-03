@@ -618,7 +618,18 @@ def test_provider_connection(provider_id: str, user_id: Optional[int] = None, db
         except Exception as exc:
             return {"ok": False, "error": f"Wolfram service at {target_url} unreachable: {exc}"}
 
-    target_url = (custom_url or "").strip() or preset.get("test_url") or creds["base_url"]
+    if provider_id == "huggingface":
+        if not api_key:
+            return {"ok": False, "error": "No Hugging Face token configured."}
+        base = (custom_url or "").strip() or creds["base_url"] or preset.get("base_url") or "https://huggingface.co"
+        target_url = base.rstrip("/") + "/api/whoami-v2"
+    else:
+        default_base = (preset.get("base_url") or "").strip().rstrip("/")
+        clean_custom = (custom_url or "").strip()
+        if clean_custom and clean_custom.rstrip("/") != default_base:
+            target_url = clean_custom
+        else:
+            target_url = preset.get("test_url") or clean_custom or creds["base_url"]
     if not target_url:
         return {"ok": False, "error": "No test URL configured for this provider."}
     try:

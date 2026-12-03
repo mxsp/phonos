@@ -117,7 +117,18 @@
     function notify(msg, isError) {
         if (window.Toast && (isError ? window.Toast.error : window.Toast.success)) {
             (isError ? window.Toast.error : window.Toast.success).call(window.Toast, msg);
-        } else if (isError) {
+            return;
+        }
+        const hubToast = document.getElementById('toast');
+        if (hubToast) {
+            hubToast.textContent = msg;
+            hubToast.classList.toggle('error', !!isError);
+            hubToast.style.display = 'block';
+            clearTimeout(notify._t);
+            notify._t = setTimeout(() => { hubToast.style.display = 'none'; }, isError ? 6000 : 3500);
+            return;
+        }
+        if (isError) {
             console.error(msg); // eslint-disable-line no-console
         }
     }
@@ -137,14 +148,16 @@
         const pw = root.querySelector('[data-deps="pw"]');
         const body = { items: items, restart: !!opts.restartAfter };
         if (pw && pw.value) body.password = pw.value;
-        root.querySelectorAll('.deps-actions button').forEach((b) => { b.disabled = true; });
+        const actionButtons = Array.from(root.querySelectorAll('.deps-actions button'));
+        const prevDisabled = actionButtons.map((b) => b.disabled);
+        actionButtons.forEach((b) => { b.disabled = true; });
         try {
             const r = await api(opts, '/api/admin/dependencies/fix', { method: 'POST', body: JSON.stringify(body) });
             if (pw) pw.value = '';
             follow(root, opts, r.job_id);
         } catch (e) {
             notify(e.message, true);
-            root.querySelectorAll('.deps-actions button').forEach((b) => { b.disabled = false; });
+            actionButtons.forEach((b, idx) => { b.disabled = prevDisabled[idx]; });
         }
     }
 

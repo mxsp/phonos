@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="{{ user_language|default('en') }}" data-theme="dark">
 <head>
     <script>(function(){document.documentElement.setAttribute("data-theme","dark");})();</script>
     <meta charset="UTF-8">
@@ -22,17 +22,19 @@
     {% include 'partials/_admin_topbar.html' %}
 
     <main class="hub-shell">
-        <aside class="hub-nav" role="tablist" aria-label="Server settings sections">
+        <aside class="hub-nav" aria-label="Server settings navigation">
             <div class="hub-nav-title" data-i18n="hub.title">Server Settings</div>
-            <button class="hub-tab" role="tab" data-tab="overview"><span class="hub-dot" id="nav-dot-overview"></span><span data-i18n="hub.tabs.overview">Overview &amp; Health</span></button>
-            <button class="hub-tab" role="tab" data-tab="users"><span class="hub-dot"></span><span data-i18n="hub.tabs.users">Users</span></button>
-            <button class="hub-tab" role="tab" data-tab="keys"><span class="hub-dot" id="nav-dot-keys"></span><span data-i18n="hub.tabs.keys">API Keys</span></button>
-            <button class="hub-tab" role="tab" data-tab="models"><span class="hub-dot"></span><span data-i18n="hub.tabs.models">Model Library</span></button>
-            <button class="hub-tab" role="tab" data-tab="containers"><span class="hub-dot" id="nav-dot-containers"></span><span data-i18n="hub.tabs.containers">Containers</span></button>
-            <button class="hub-tab" role="tab" data-tab="endpoints"><span class="hub-dot"></span><span data-i18n="hub.tabs.endpoints">Endpoints</span></button>
-            <button class="hub-tab" role="tab" data-tab="network"><span class="hub-dot"></span><span data-i18n="hub.tabs.network">Network &amp; Access</span></button>
-            <button class="hub-tab" role="tab" data-tab="updates"><span class="hub-dot"></span><span data-i18n="hub.tabs.updates">Updates &amp; Instance</span></button>
-            <button class="hub-tab" role="tab" data-tab="dependencies"><span class="hub-dot"></span><span data-i18n="hub.tabs.dependencies">Dependencies</span></button>
+            <div class="hub-tablist" role="tablist" aria-label="Server settings sections">
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="overview"><span class="hub-dot" id="nav-dot-overview"></span><span data-i18n="hub.tabs.overview">Overview &amp; Health</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="users"><span class="hub-dot"></span><span data-i18n="hub.tabs.users">Users</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="keys"><span class="hub-dot" id="nav-dot-keys"></span><span data-i18n="hub.tabs.keys">API Keys</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="models"><span class="hub-dot"></span><span data-i18n="hub.tabs.models">Model Library</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="containers"><span class="hub-dot" id="nav-dot-containers"></span><span data-i18n="hub.tabs.containers">Containers</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="endpoints"><span class="hub-dot"></span><span data-i18n="hub.tabs.endpoints">Endpoints</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="network"><span class="hub-dot"></span><span data-i18n="hub.tabs.network">Network &amp; Access</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="updates"><span class="hub-dot"></span><span data-i18n="hub.tabs.updates">Updates &amp; Instance</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="dependencies"><span class="hub-dot"></span><span data-i18n="hub.tabs.dependencies">Dependencies</span></button>
+            </div>
             <div class="hub-nav-foot">v{{ version }}</div>
         </aside>
 
@@ -64,7 +66,7 @@
     <script src="{{ url_for('static', filename='js/admin_containers.js') }}?v=f376fab6"></script>
     <script src="{{ url_for('static', filename='js/admin_endpoints.js') }}?v=f376fab6"></script>
     <script src="{{ url_for('static', filename='js/deps_installer.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/admin_hub.js') }}?v=f376fab6"></script>
+    <script src="{{ url_for('static', filename='js/admin_hub.js') }}?v=2fdac738"></script>
 {% include '_phonos_shell.html' %}
 </body>
 </html>

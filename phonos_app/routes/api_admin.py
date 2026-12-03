@@ -1191,9 +1191,11 @@ def get_admin_warnings():
 @csrf_protect
 def create_system_warning():
     """Create a new system warning."""
-    data = request.json
-    message = data.get('message')
-    level = data.get('level', 'warning')
+    data = request.json or {}
+    message = (data.get('message') or '').strip()
+    level = str(data.get('level', 'warning') or 'warning').strip().lower()
+    if level not in ('info', 'warning', 'error'):
+        return jsonify({'status': 'error', 'message': 'Invalid warning level'}), 400
     is_active = int(data.get('is_active', 1))
 
     if not message:
@@ -1213,7 +1215,7 @@ def create_system_warning():
 @csrf_protect
 def update_system_warning(warning_id):
     """Update a system warning."""
-    data = request.json
+    data = request.json or {}
     db = get_db()
     
     # Build update query dynamically based on provided fields
@@ -1223,8 +1225,11 @@ def update_system_warning(warning_id):
         fields.append('message = %s')
         values.append(data['message'])
     if 'level' in data:
+        lvl = str(data['level'] or '').strip().lower()
+        if lvl not in ('info', 'warning', 'error'):
+            return jsonify({'status': 'error', 'message': 'Invalid warning level'}), 400
         fields.append('level = %s')
-        values.append(data['level'])
+        values.append(lvl)
     if 'is_active' in data:
         fields.append('is_active = %s')
         values.append(int(data['is_active']))

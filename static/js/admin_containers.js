@@ -312,7 +312,7 @@ window.HubContainers = function (util) {
         const box = $('mst-data');
         try {
             const d = (await api('/api/admin/containers/' + encodeURIComponent(id) + '/data')).data;
-            if (!d.available) { box.innerHTML = `<div class="hub-note">${esc(d.detail)}</div>`; return; }
+            if (!d.available) { box.innerHTML = `<div class="hub-note">${esc(d.detail)}</div>`; box.hidden = false; return; }
             const label = { ready: ['ok', T('hub.containers.dbReady', 'Ready')], downloading: ['env', T('hub.containers.dbDownloading', 'Downloading')],
                 failed: ['error', T('hub.containers.dbFailed', 'Failed')], missing: ['none', T('hub.containers.dbMissing', 'Not downloaded')] };
             box.innerHTML = `<div class="ct-data-head"><strong>${esc(T('hub.containers.dbStatus', 'Database status'))}</strong>
@@ -432,9 +432,11 @@ window.HubContainers = function (util) {
     async function loadLog() {
         if (!st.logRef) return;
         const pre = $('ct-log');
+        const tailEl = $('ct-log-tail');
+        if (!pre || !tailEl) { closeLog(); return; }
         try {
             const [lg, info] = await Promise.all([
-                api('/api/admin/containers/' + encodeURIComponent(st.logRef) + '/logs?tail=' + encodeURIComponent($('ct-log-tail').value)),
+                api('/api/admin/containers/' + encodeURIComponent(st.logRef) + '/logs?tail=' + encodeURIComponent(tailEl.value)),
                 api('/api/admin/containers/' + encodeURIComponent(st.logRef)),
             ]);
             const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
@@ -491,7 +493,10 @@ window.HubContainers = function (util) {
             if (b) initData(b.dataset.ctInit, b);
         });
         $('ct-log-tail').addEventListener('change', loadLog);
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLog(); });
+        if (!st.keyWired) {
+            st.keyWired = true;
+            document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLog(); });
+        }
     }
 
     return {

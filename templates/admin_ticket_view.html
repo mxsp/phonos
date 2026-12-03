@@ -14,25 +14,28 @@
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}?v=191f838c" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
 <body>
-    <div style="padding: var(--space-6); max-width: 900px; margin: 0 auto;">
-        <div class="flex justify-between items-center" style="margin-bottom: var(--space-6);">
+    {% include '_beta_banner.html' %}
+    <main style="padding: var(--space-6); max-width: 900px; margin: 0 auto;">
+        <div class="flex justify-between items-center" style="margin-bottom: var(--space-6); flex-wrap: wrap; gap: 12px;">
             <h1><span data-i18n="adminTicketView.ticket">Ticket</span> #{{ ticket_id }}</h1>
             <a href="{{ url_for('admin_helpdesk') }}" class="btn btn-secondary" data-i18n="helpdesk.backToHelpdesk">Back to Help Desk</a>
         </div>
+
+        <div id="ticket-feedback" role="alert" aria-live="polite" style="display: none; margin-bottom: var(--space-4); padding: 10px 14px; border: 1px solid rgba(239,68,68,0.45); background: rgba(239,68,68,0.1); color: #fca5a5; font-size: 0.875rem;"></div>
 
         <div class="grid" style="gap: var(--space-4);">
             <div class="card">
                 <div class="card-header">
                     <h3 class="card-title" id="ticket-subject" data-i18n="common.loading">Loading...</h3>
-                    <select class="form-select" id="status-select" style="width: 150px;">
-                        <option value="open" data-i18n="helpdesk.open">Open</option>
-                        <option value="in_progress" data-i18n="helpdesk.inProgress">In Progress</option>
-                        <option value="resolved" data-i18n="helpdesk.resolved">Resolved</option>
-                        <option value="closed" data-i18n="helpdesk.closed">Closed</option>
+                    <select class="form-select" id="status-select" aria-label="Ticket status" style="width: 190px;">
+                        <option value="Open" data-i18n="helpdesk.open">Open</option>
+                        <option value="In Progress" data-i18n="helpdesk.inProgress">In Progress</option>
+                        <option value="Awaiting User Response">Awaiting User Response</option>
+                        <option value="Closed" data-i18n="helpdesk.closed">Closed</option>
                     </select>
                 </div>
                 <div class="card-body">
-                    <div class="flex gap-4" style="margin-bottom: var(--space-4);">
+                    <div class="flex gap-4" style="margin-bottom: var(--space-4); flex-wrap: wrap;">
                         <div>
                             <span class="text-sm text-muted" data-i18n="helpdesk.user">User:</span>
                             <span id="ticket-user">-</span>
@@ -60,78 +63,112 @@
                 <div class="card-footer">
                     <form id="response-form">
                         <div class="form-group" style="margin-bottom: var(--space-3);">
-                            <textarea class="form-textarea" name="message" data-i18n-placeholder="helpdesk.writeResponse" placeholder="Write your response..." required></textarea>
+                            <label class="sr-only" for="response-message">Response message</label>
+                            <textarea id="response-message" class="form-textarea" name="message" aria-label="Response message" data-i18n-placeholder="helpdesk.writeResponse" placeholder="Write your response..." required></textarea>
                         </div>
                         <button type="submit" class="btn btn-primary" data-i18n="helpdesk.sendResponse">Send Response</button>
                     </form>
                 </div>
             </div>
         </div>
-    </div>
+    </main>
 
     <script>
-        const ticketId = {{ ticket_id }};
+        const ticketId = {{ ticket_id | int }};
+        const csrfToken = {{ csrf_token | tojson }};
+
+        function showFeedback(msg, isError) {
+            const el = document.getElementById('ticket-feedback');
+            if (!el) return;
+            if (!msg) { el.style.display = 'none'; return; }
+            el.textContent = msg;
+            el.style.borderColor = isError ? 'rgba(239,68,68,0.45)' : 'rgba(16,185,129,0.45)';
+            el.style.background = isError ? 'rgba(239,68,68,0.1)' : 'rgba(16,185,129,0.1)';
+            el.style.color = isError ? '#fca5a5' : '#6ee7b7';
+            el.style.display = 'block';
+        }
 
         async function loadTicket() {
             try {
-                const response = await fetch(`/api/admin/helpdesk/tickets/${ticketId}`);
-                const ticket = await response.json();
+                const response = await fetch(`/api/tickets/${ticketId}`, { credentials: 'same-origin' });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`);
 
-                document.getElementById('ticket-subject').textContent = ticket.subject;
-                if (ticket.subject) document.getElementById('ticket-subject').removeAttribute('data-i18n');
-                
-                document.getElementById('ticket-user').textContent = ticket.username;
-                document.getElementById('ticket-category').textContent = ticket.category;
-                document.getElementById('ticket-created').textContent = new Date(ticket.created_at).toLocaleString();
-                document.getElementById('ticket-description').textContent = ticket.description;
-                document.getElementById('status-select').value = ticket.status;
+                const ticket = data.ticket || data;
+                const replies = Array.isArray(data.replies) ? data.replies : (Array.isArray(ticket.responses) ? ticket.responses : []);
 
-                if (ticket.responses && ticket.responses.length > 0) {
+                document.getElementById('ticket-subject').textContent = ticket.subject || `Ticket #${ticketId}`;
+                document.getElementById('ticket-subject').removeAttribute('data-i18n');
+
+                document.getElementById('ticket-user').textContent = ticket.requester_username || ticket.requester || ticket.username || '—';
+                document.getElementById('ticket-category').textContent = ticket.category || '—';
+                document.getElementById('ticket-created').textContent = ticket.created_at ? new Date(ticket.created_at).toLocaleString() : '—';
+                document.getElementById('ticket-description').textContent = ticket.message || ticket.description || '';
+                if (ticket.status) document.getElementById('status-select').value = ticket.status;
+
+                const listEl = document.getElementById('responses-list');
+                if (replies.length > 0) {
                     const adminText = window.i18n ? window.i18n.t('helpdesk.admin') : 'Admin';
                     const userText = window.i18n ? window.i18n.t('helpdesk.user') : 'User';
-                    
-                    document.getElementById('responses-list').innerHTML = ticket.responses.map(r => `
+
+                    listEl.innerHTML = replies.map(r => `
                         <div style="padding: var(--space-3); background: var(--color-bg-tertiary); border-radius: var(--radius-md); margin-bottom: var(--space-3);">
                             <div class="flex justify-between" style="margin-bottom: var(--space-2);">
-                                <strong>${r.is_admin ? adminText : userText}</strong>
-                                <span class="text-xs text-muted">${new Date(r.created_at).toLocaleString()}</span>
+                                <strong>${escapeHtml(r.username || (r.is_admin ? adminText : userText))}${r.is_admin ? ` (${escapeHtml(adminText)})` : ''}</strong>
+                                <span class="text-xs text-muted">${r.created_at ? escapeHtml(new Date(r.created_at).toLocaleString()) : ''}</span>
                             </div>
                             <p class="text-sm">${escapeHtml(r.message)}</p>
                         </div>
                     `).join('');
+                } else {
+                    const noResp = window.i18n ? window.i18n.t('helpdesk.noResponses') : 'No responses yet';
+                    listEl.innerHTML = `<p class="text-muted">${escapeHtml(noResp)}</p>`;
                 }
             } catch (error) {
                 console.error('Error loading ticket:', error);
+                document.getElementById('ticket-subject').textContent = 'Error loading ticket';
+                showFeedback(error.message || 'Failed to load ticket.', true);
             }
         }
 
         document.getElementById('status-select').addEventListener('change', async (e) => {
             try {
-                await fetch(`/api/admin/helpdesk/tickets/${ticketId}/status`, {
+                const res = await fetch(`/api/tickets/${ticketId}`, {
                     method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
                     body: JSON.stringify({ status: e.target.value })
                 });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
+                showFeedback('Ticket status updated.', false);
             } catch (error) {
                 console.error('Error updating status:', error);
+                showFeedback(error.message || 'Failed to update status.', true);
             }
         });
 
         document.getElementById('response-form').addEventListener('submit', async (e) => {
             e.preventDefault();
             const formData = new FormData(e.target);
+            if (!String(formData.get('message') || '').trim()) return;
 
             try {
-                await fetch(`/api/admin/helpdesk/tickets/${ticketId}/responses`, {
+                const res = await fetch(`/api/tickets/${ticketId}/replies`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ message: formData.get('message') })
+                    credentials: 'same-origin',
+                    headers: { 'X-CSRF-Token': csrfToken },
+                    body: formData
                 });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
 
                 e.target.reset();
+                showFeedback('Response sent.', false);
                 loadTicket();
             } catch (error) {
                 console.error('Error sending response:', error);
+                showFeedback(error.message || 'Failed to send response.', true);
             }
         });
 

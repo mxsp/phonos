@@ -11782,16 +11782,16 @@ console.log(data);`
                                 ${(warnings || []).map(w => `
                                     <tr>
                                         <td>${escapeHtml(w.message)}</td>
-                                        <td><span class="badge badge-${w.level === 'error' ? 'danger' : (w.level === 'warning' ? 'warning' : 'info')}">${w.level}</span></td>
+                                        <td><span class="badge badge-${w.level === 'error' ? 'danger' : (w.level === 'warning' ? 'warning' : 'info')}">${escapeHtml(w.level)}</span></td>
                                         <td>
                                             <span class="badge badge-${w.is_active ? 'success' : 'secondary'}">${w.is_active ? 'Active' : 'Inactive'}</span>
                                         </td>
                                         <td>${App.formatDate(w.created_at)}</td>
                                         <td>
-                                            <button class="btn btn-ghost btn-sm" onclick="App.toggleSystemWarning(${w.id}, ${!w.is_active})">
+                                            <button type="button" class="btn btn-ghost btn-sm" onclick="Views.toggleSystemWarning(${w.id}, ${!w.is_active})">
                                                 ${w.is_active ? 'Deactivate' : 'Activate'}
                                             </button>
-                                            <button class="btn btn-ghost btn-sm text-danger" onclick="App.deleteSystemWarning(${w.id})">Delete</button>
+                                            <button type="button" class="btn btn-ghost btn-sm text-danger" onclick="Views.deleteSystemWarning(${w.id})">Delete</button>
                                         </td>
                                     </tr>
                                 `).join('')}

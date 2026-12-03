@@ -261,3 +261,18 @@ def test_auto_run_token(agent_client):
     assert action["auto_token"]
     assert jobtokens.verify(action["auto_token"], user_id, chat["id"], action["draft"])
     assert jobtokens.verify(action["auto_token"], user_id, chat["id"] + 1, action["draft"]) is False
+
+
+def test_copilot_hidden_from_ui_unless_shown(agent_client, monkeypatch):
+    """Copilot is enabled here, but its UI entry points stay hidden until PHONOS_SHOW_COPILOT is set."""
+    client, _, _ = agent_client
+    monkeypatch.delenv("PHONOS_SHOW_COPILOT", raising=False)
+    page = client.get("/dashboard").get_data(as_text=True)
+    assert 'copilot: ""' in page
+    assert 'aria-label="Copilot"' not in page
+    assert client.get("/agent").status_code == 200  # the page itself still works
+
+    monkeypatch.setenv("PHONOS_SHOW_COPILOT", "1")
+    page = client.get("/dashboard").get_data(as_text=True)
+    assert 'copilot: "on"' in page
+    assert 'aria-label="Copilot"' in page

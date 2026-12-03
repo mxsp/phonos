@@ -361,6 +361,10 @@ commands, plans and thinking effort. It also lives *inside projects*.
 Copilot is off for users but administrators always see the Copilot tab (with a
 "setup" badge) and switch it on in **Copilot → Settings → Enable Copilot for all users**.
 
+**Hidden for now.** Copilot's entry points (sidebar item, project tab and button, `.mxt`
+"open" badge) are hidden from the Phonos UI unless `PHONOS_SHOW_COPILOT=1` is set. The
+`/agent` page and its API are unchanged, so an administrator can still open it directly.
+
 ### Projects
 
 Every chat belongs to a Phonos project (a "Personal" chat without project still works).

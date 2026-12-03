@@ -116,13 +116,13 @@ build_images() {
     
     # Build existing workers
     log_info "Building ESMFold worker image..."
-    docker build -t phonos/esmfold-worker:latest "$ROOT_DIR/node1-esm"
+    docker build -t phonos/esmfold-worker:latest "$ROOT_DIR/apps/worker/node1-esm"
     
     log_info "Building AlphaFold2 worker image..."
     docker build -t phonos/alphafold-worker:latest "$ROOT_DIR/phonos-main/phonos_app"
     
     log_info "Building DiffDock worker image..."
-    docker build -t phonos/diffdock-worker:latest "$ROOT_DIR/diffdock"
+    docker build -t phonos/diffdock-worker:latest "$ROOT_DIR/apps/worker/diffdock"
     
     log_info "Building Boltz2 worker image..."
     docker build -t phonos/boltz2-worker:latest "$ROOT_DIR/production"

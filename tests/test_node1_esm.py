@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip('torch', reason='the ESMFold worker needs PyTorch')
 
-MODULE_PATH = Path(__file__).resolve().parents[1] / 'node1-esm' / 'node1-esm.py'
+MODULE_PATH = Path(__file__).resolve().parents[1] / 'apps' / 'worker' / 'node1-esm' / 'node1-esm.py'
 ROOT_PATH = MODULE_PATH.parent
 if str(ROOT_PATH) not in sys.path:
     sys.path.insert(0, str(ROOT_PATH))

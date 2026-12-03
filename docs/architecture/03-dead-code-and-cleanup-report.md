@@ -100,6 +100,8 @@ Removed after confirming that nothing imported, registered, or referenced them:
 | `production/test_*.py` (6), `production/{public_node,socket_utils,approve_node,update_user_plan,migrate_dm_attachments}.py`, `node1-esm/production_worker.py` | Ad-hoc scripts shipped inside the `production` package, unreferenced |
 | `scripts/utils/*` one-offs (9), `scripts/migrations/*` one-offs (5) | Single-use debugging and already-applied migrations |
 | `tests/test_node5_esm2.py` | Tested a file that no longer exists |
+| `production/setup_diffdock.sh` | Byte-identical copy of `diffdock/setup_diffdock.sh`; nothing referenced the `production/` copy |
+| `tests/run.py` | Not a test; launched scripts from the CWD that no longer exist (`node2-alphafold.py`, `node3-rosettafold.py`, …) |
 | "Coming soon" buttons (team Manage, user Edit, webhook Edit) | Only showed a toast; removed with their handlers |
 
 Bugs found on the way and fixed: undefined names in `helpers/database.py`,

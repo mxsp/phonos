@@ -3343,7 +3343,8 @@
       "network": "Netzwerk & Zugriff",
       "updates": "Updates & Instanz",
       "models": "Modellbibliothek",
-      "containers": "Container"
+      "containers": "Container",
+      "dependencies": "Abhängigkeiten"
     },
     "status": {
       "ok": "ALLES OK",
@@ -3638,6 +3639,11 @@
       "modeCustom": "Anderer Server",
       "modeLibrary": "Modellbibliothek-Container auf diesem Server",
       "pending": "Gilt nach einem Neustart. Aktuell aktiv:"
+    },
+    "deps": {
+      "title": "Abhängigkeiten",
+      "status": "Dieser Rechner",
+      "desc": "Was Phonos auf diesem Rechner braucht: Docker, Redis, die NVIDIA-Runtime und Python-Pakete. Phonos installiert Fehlendes und startet seine Dienste neu, ganz ohne Terminal."
     }
   },
   "byom": {
@@ -3705,10 +3711,17 @@
     }
   },
   "sv": {
-    "personal": "Persönlich",
-    "account": "Konto & Einstellungen",
-    "infra": "Infrastruktur",
     "fullPage": "Als ganze Seite öffnen ↗",
+    "fullPageShort": "Ganze Seite",
+    "tab": {
+      "overview": "Übersicht",
+      "users": "Benutzer",
+      "keys": "API-Schlüssel",
+      "endpoints": "Endpunkte",
+      "network": "Netzwerk",
+      "updates": "Updates",
+      "dependencies": "Abhängigkeiten"
+    },
     "adminOnly": "Nur Lab-Administratoren können diese Seite öffnen."
   },
   "hub.models.hfPage": "Hugging-Face-Seite ↗",
@@ -3745,5 +3758,43 @@
     "stateNoXterm": "Terminal-Bibliothek konnte nicht geladen werden (offline?)",
     "ended": "Sitzung beendet — Neu verbinden drücken",
     "confirmReset": "Shell zurücksetzen? Der Container und alles in seinem Home-Ordner werden gelöscht und ein frischer erstellt. Phonos-Daten (Projekte, Jobs, Dateien) bleiben unberührt."
+  },
+  "deps": {
+    "state": {
+      "ok": "Bereit",
+      "missing": "Fehlt",
+      "optional": "Nicht installiert"
+    },
+    "access": {
+      "root": "läuft als root",
+      "sudoNopass": "sudo ohne Passwort",
+      "sudo": "sudo (Passwort nötig)",
+      "none": "kein Root-Zugriff"
+    },
+    "summary": {
+      "missing": "{n} erforderlich fehlen",
+      "ok": "Alles Erforderliche vorhanden"
+    },
+    "meta": {
+      "pm": "Paketmanager",
+      "access": "Root",
+      "bundled": "Python enthalten (Standalone-Binary)"
+    },
+    "optional": "optional",
+    "willDo": "Phonos wird: ",
+    "sudoPw": "sudo-Passwort",
+    "sudoPwHint": "nur für diese Installation, wird nie gespeichert",
+    "fixAll": "Fehlendes installieren & neu starten",
+    "nothing": "Nichts zu installieren",
+    "relaunch": "Dienste neu starten",
+    "auto": "Fehlende Abhängigkeiten beim Start von Phonos automatisch installieren und starten",
+    "loadFail": "Abhängigkeiten konnten nicht geprüft werden: ",
+    "waitRestart": "Warte, bis Phonos wieder da ist…",
+    "done": "Abhängigkeiten installiert und Dienste neu gestartet.",
+    "failed": "Installation mit Problemen beendet: siehe Protokoll.",
+    "wizardTitle": "Installieren, was Phonos braucht",
+    "wizardDesc": "Phonos prüft diesen Rechner und installiert Docker, Redis und den Rest für Sie. Sie können das überspringen und später unter Servereinstellungen → Abhängigkeiten erledigen.",
+    "skip": "Jetzt überspringen",
+    "continue": "Weiter"
   }
 }

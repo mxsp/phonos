@@ -12,8 +12,8 @@ AppId={{B4E82C91-9A41-4D7E-8C10-5F3B2E9A7D64}
 AppName=Phonos
 AppVersion={#AppVersion}
 AppVerName=Phonos {#AppVersion}
-AppPublisher=mxsp / FyreFly Systems GbR
-AppPublisherURL=https://github.com/mxsp/phonos
+AppPublisher=FyreFlySystems GbR
+AppPublisherURL=https://fyreflysystems.de
 AppSupportURL=https://github.com/mxsp/phonos/issues
 AppUpdatesURL=https://github.com/mxsp/phonos/releases
 DefaultDirName={autopf}\Phonos
@@ -46,6 +46,8 @@ Source: "..\dist\phonos\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 Source: "install-deps.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\DISCLAIMER.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Phonos Production (:5041)"; Filename: "{app}\Phonos.exe"; Parameters: "--mode production"

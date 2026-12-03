@@ -193,6 +193,7 @@ window.HubContainers = function (util) {
         $('mc-info').innerHTML = `${esc(t.description)}<br><code>${esc(t.image)}</code> · ${t.ports.map((p) => esc(p.label + ' ' + p.container)).join(', ')}`
             + (t.pull ? '' : `<br><small>${esc(t.build_hint)}</small>`);
         if (t.license_note) $('mc-info').innerHTML += `<div class="hub-note">${esc(t.license_note)}</div>`;
+        $('mc-license').innerHTML = licenseBlock(t);
         $('mc-settings').innerHTML = settingsFields(t.settings, null, 'mc');
         $('mc-port').value = t.default_port;
         $('mc-mem').innerHTML = t.memory_mb.map((m) => `<option value="${m}" ${m === t.default_memory_mb ? 'selected' : ''}>${m >= 1024 ? m / 1024 + ' GB' : m + ' MB'}</option>`).join('');
@@ -201,6 +202,15 @@ window.HubContainers = function (util) {
         $('mc-gpu').checked = t.gpu === 'required';
         $('mc-gpu').disabled = t.gpu === 'required';
         if (!$('mc-name').dataset.touched) $('mc-name').value = t.id.replace(/^model-/, '').slice(0, 24);
+    }
+
+    /** Terms block for templates whose license must be accepted (same pattern as the Model Library deploy dialog). */
+    function licenseBlock(t) {
+        if (!t.requires_acceptance) return '';
+        return `<fieldset class="ml-options"><legend>${esc(T('hub.models.licenseTerms', 'License terms'))}</legend>
+            <p class="ml-muted">${esc(t.license || '')}${t.license_note ? ' — ' + esc(t.license_note) : ''}</p>
+            ${t.terms_url ? `<p><a href="${esc(t.terms_url)}" target="_blank" rel="noopener noreferrer">${esc(T('hub.models.readTerms', 'Read the terms ↗'))}</a></p>` : ''}
+            <label class="hub-switch"><input type="checkbox" id="mc-accept"><span><strong>${esc(T('hub.models.acceptLabel', 'I have read these terms and my use complies with them.'))}</strong></span></label></fieldset>`;
     }
 
     function openCreate(kind, templateId) {
@@ -231,11 +241,32 @@ window.HubContainers = function (util) {
             expose_lan: $('mc-lan').checked,
             settings: readSettings((tplById($('mc-template').value) || {}).settings, 'mc'),
         };
+        const tpl = tplById(body.template) || {};
+        const accept = !!($('mc-accept') && $('mc-accept').checked);
+        if (tpl.requires_acceptance && !accept) {
+            err.textContent = T('hub.models.acceptFirst', 'Accept the license terms to continue.'); err.classList.add('show');
+            return;
+        }
+        if (accept) body.accept_license = true;
         $('mc-submit').disabled = true;
-        try {
+        const start = async () => {
             const r = await post('/api/admin/containers', body);
             watchJob(r.job_id, $('mc-progress'), $('mc-submit'), (j) => { $('m-ct-create').hidden = true; showConnection(j.result); });
+        };
+        try {
+            await start();
         } catch (ex) {
+            const lic = ex.data && ex.data.license;
+            if (lic && !body.accept_license) {
+                // HTTP 409: the server wants the terms accepted first. Show them and retry with the flag.
+                const msg = [lic.name, lic.license, lic.license_note, lic.terms_url].filter(Boolean).join('\n\n')
+                    + '\n\n' + T('hub.models.acceptLabel', 'I have read these terms and my use complies with them.');
+                if (await hubConfirm(msg, { ok: T('hub.containers.acceptCreate', 'Accept & create') })) {
+                    body.accept_license = true;
+                    if ($('mc-accept')) $('mc-accept').checked = true;
+                    try { await start(); return; } catch (ex2) { ex = ex2; }
+                } else { $('mc-submit').disabled = false; return; }
+            }
             err.textContent = ex.message; err.classList.add('show');
             $('mc-submit').disabled = false;
         }

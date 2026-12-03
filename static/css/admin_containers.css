@@ -1,7 +1,7 @@
 /* Server Settings → Containers (static/js/admin_containers.js). Builds on admin_hub.css. */
 .ct-unavailable { line-height: 1.5; }
 .ct-unavailable small { color: var(--text-secondary); }
-#ct-sections { display: grid; gap: 18px; }
+#ct-sections { display: grid; gap: var(--ff-gap, 32px); }
 .ct-section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .ct-section-head .card-title { display: flex; align-items: center; gap: 8px; }
 .ct-section-head .hub-muted { margin: 4px 0 0; }

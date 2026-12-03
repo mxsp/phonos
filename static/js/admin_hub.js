@@ -9,6 +9,8 @@
     const ME = Number(window.HUB_ME || 0);
     const NIM_CLOUD = 'https://health.api.nvidia.com/v1';
     const $ = (id) => document.getElementById(id);
+    // The nav status dots exist only on the standalone page, not when a panel is mounted in the app.
+    const setDot = (id, st) => { const el = $(id); if (el) el.className = 'hub-dot ' + st; };
 
     function T(key, fallback, params) {
         try {
@@ -86,7 +88,7 @@
 
         /* ---------------- tabs ---------------- */
         showTab(name) {
-            const valid = ['overview', 'users', 'keys', 'models', 'containers', 'endpoints', 'network', 'updates'];
+            const valid = ['overview', 'users', 'keys', 'models', 'containers', 'endpoints', 'network', 'updates', 'dependencies'];
             if (!valid.includes(name)) name = 'overview';
             if (!STANDALONE) {  // inside the main app: switch the app view instead
                 if (window.ServerViews) window.ServerViews.open(name);
@@ -116,6 +118,7 @@
                 endpoints: () => this.loadEndpoints(),
                 network: () => this.loadNetwork(),
                 updates: () => { this.loadInstance(); this.checkUpdates(false); },
+                dependencies: () => { if (window.PhonosDeps) window.PhonosDeps.mount($('deps-root'), { csrf: csrf() }); },
             };
             loaders[name]();
         },
@@ -135,7 +138,7 @@
             const overall = $('hl-overall');
             overall.className = 'hub-overall ' + st;
             overall.textContent = { ok: T('hub.status.ok', 'ALL SYSTEMS OK'), warn: T('hub.status.warn', 'NEEDS ATTENTION'), error: T('hub.status.error', 'PROBLEM') }[st] || '—';
-            $('nav-dot-overview').className = 'hub-dot ' + st;
+            setDot('nav-dot-overview', st);
             const c = h.checks || {};
             const tile = (cls, label, value, sub, pct) => `
                 <div class="hub-tile ${esc(cls)}">
@@ -171,7 +174,7 @@
 
             const prov = h.providers || [];
             const worst = prov.some((p) => p.status === 'error') ? 'error' : (prov.some((p) => p.status === 'warn') ? 'warn' : (prov.some((p) => p.has_key) ? 'ok' : ''));
-            $('nav-dot-keys').className = 'hub-dot ' + worst;
+            setDot('nav-dot-keys', worst);
             $('health-keys').innerHTML = '<ul class="hub-list">' + prov.map((p) => {
                 const badge = !p.has_key ? `<span class="hub-badge none">${esc(T('hub.keys.notSet', 'Not set'))}</span>`
                     : (p.last_test && p.last_test.at

@@ -1,9 +1,13 @@
 /* Server Settings inside the main app.
  *
  * Containers and Model Library get their own sidebar entries; the other Server Settings
- * sections (health, users, API keys, endpoints, network, updates) appear as admin sections
- * of Settings. Each view fetches one panel from /admin/fragment/<panel> (same markup as
- * /admin/settings) and mounts it with the existing hub scripts, loaded on first use.
+ * sections (health, users, API keys, endpoints, network, updates) share one "Server Settings"
+ * sidebar entry and switch through a section tab bar (the same .settings-subnav component the
+ * personal Settings page uses). Each view fetches one panel from /admin/fragment/<panel>
+ * (same markup as /admin/settings) and mounts it with the existing hub scripts, loaded on first use.
+ *
+ * Adding a section: one VIEWS entry (group 'settings' puts it in the tab bar), one ICONS entry,
+ * a panel_<name>.html partial and a breadcrumb label in app.js.
  */
 (function () {
     'use strict';
@@ -26,33 +30,52 @@
         'server-endpoints': ['endpoints', 'hub.tabs.endpoints', 'Endpoints', 'settings'],
         'server-network': ['network', 'hub.tabs.network', 'Network & Access', 'settings'],
         'server-updates': ['updates', 'hub.tabs.updates', 'Updates & Instance', 'settings'],
+        'server-dependencies': ['dependencies', 'hub.tabs.dependencies', 'Dependencies', 'settings'],
     };
+    // 14 px stroke icons for the section tabs (same style as the Settings page tabs).
+    const ICONS = {
+        overview: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+        users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        keys: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
+        endpoints: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
+        network: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+        updates: '<polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"/>',
+        dependencies: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+        external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
+    };
+    const SHORT = { overview: 'Overview', users: 'Users', keys: 'API Keys', endpoints: 'Endpoints', network: 'Network', updates: 'Updates', dependencies: 'Dependencies' };
+    const icon = (name) => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${ICONS[name] || ''}</svg>`;
     const VIEW_OF_PANEL = Object.fromEntries(Object.entries(VIEWS).map(([v, d]) => [d[0], v]));
-    const CSS = ['admin_hub.css', 'admin_containers.css', 'admin_endpoints.css', 'server_views.css'];
-    const JS = ['hub_dialog.js', 'admin_models.js', 'admin_containers.js', 'admin_endpoints.js', 'admin_hub.js'];
-    // Cache-buster: the ?v= of this script's own tag (static files are cached hard by the service worker).
-    const V = (() => { try { return new URL(document.currentScript.src).searchParams.get('v') || ''; } catch (e) { return ''; } })();
-    const q = V ? `?v=${V}` : '';
+    const CSS = ['admin_hub.css', 'admin_containers.css', 'admin_endpoints.css', 'server_views.css', 'deps_installer.css'];
+    const JS = ['hub_dialog.js', 'admin_models.js', 'admin_containers.js', 'admin_endpoints.js', 'deps_installer.js', 'admin_hub.js'];
+    // Fallback cache-buster: this script's own query string (?m=<mtime> from url_for). The fragment
+    // normally sends mtime-stamped URLs for every hub file (data-assets), so each file busts on its own.
+    const OWN_QUERY = (() => { try { return new URL(document.currentScript.src).search; } catch (e) { return ''; } })();
     let scriptsReady = null;
 
     const isAdmin = () => !!(window.PHONOS_CONFIG && (window.PHONOS_CONFIG.isAdmin || window.PHONOS_CONFIG.systemRole === 'admin'));
+    const assetUrl = (assets, dir, f) => (assets && assets[f]) || `/static/${dir}/${f}${OWN_QUERY}`;
 
-    function ensureCss() {
-        CSS.forEach((f) => {
-            if (document.querySelector(`link[data-sv-css="${f}"]`)) return;
-            const l = document.createElement('link');
-            l.rel = 'stylesheet';
-            l.href = `/static/css/${f}${q}`;
-            l.dataset.svCss = f;
-            document.head.appendChild(l);
-        });
+    /** Adds the hub stylesheets once; resolves when they are loaded so the panel never renders unstyled. */
+    function ensureCss(assets) {
+        return Promise.all(CSS.map((f) => {
+            if (document.querySelector(`link[data-sv-css="${f}"]`)) return null;
+            return new Promise((resolve) => {
+                const l = document.createElement('link');
+                l.rel = 'stylesheet';
+                l.href = assetUrl(assets, 'css', f);
+                l.dataset.svCss = f;
+                l.onload = l.onerror = resolve;
+                document.head.appendChild(l);
+            });
+        }));
     }
 
-    function ensureScripts() {
+    function ensureScripts(assets) {
         if (!scriptsReady) {
             scriptsReady = JS.reduce((p, f) => p.then(() => new Promise((resolve, reject) => {
                 const s = document.createElement('script');
-                s.src = `/static/js/${f}${q}`;
+                s.src = assetUrl(assets, 'js', f);
                 s.onload = resolve;
                 s.onerror = () => reject(new Error('Could not load ' + f));
                 document.body.appendChild(s);
@@ -62,17 +85,25 @@
         return scriptsReady;
     }
 
-    function settingsNav(active) {
-        const item = (view, key, fallback) => `<a href="#${view}" class="sv-nav-item${active === view ? ' active' : ''}"${active === view ? ' aria-current="page"' : ''}>${esc(T(key, fallback))}</a>`;
-        return `<nav class="sv-nav" aria-label="${esc(T('settings.title', 'Settings'))}">
-            <div class="sv-nav-title">${esc(T('sv.personal', 'Personal'))}</div>
-            ${item('settings', 'sv.account', 'Account & preferences')}
-            <div class="sv-nav-title">${esc(T('hub.title', 'Server Settings'))}</div>
-            ${Object.entries(VIEWS).filter(([, d]) => d[3] === 'settings').map(([v, d]) => item(v, d[1], d[2])).join('')}
-            <div class="sv-nav-title">${esc(T('sv.infra', 'Infrastructure'))}</div>
-            ${item('containers', 'hub.tabs.containers', 'Containers')}
-            ${item('model-library', 'hub.tabs.models', 'Model Library')}
-            <a href="/admin/settings" class="sv-nav-item sv-nav-ext">${esc(T('sv.fullPage', 'Open as full page ↗'))}</a>
+    function readAssets(html) {
+        const m = /data-assets='([^']*)'/.exec(html);
+        if (!m) return null;
+        try {
+            const t = document.createElement('textarea');
+            t.innerHTML = m[1];  // undo the HTML escaping of the attribute value
+            return JSON.parse(t.value);
+        } catch (e) { return null; }
+    }
+
+    /** Section tab bar for the Server Settings group (reuses the Settings page's .settings-subnav). */
+    function sectionTabs(active) {
+        const tabs = Object.entries(VIEWS).filter(([, d]) => d[3] === 'settings').map(([v, d]) => {
+            const on = v === active;
+            // Short tab labels (the panel header carries the full title), so one more section still fits.
+            return `<a href="#${v}" class="settings-subnav-link${on ? ' active' : ''}"${on ? ' aria-current="page"' : ''} title="${esc(T(d[1], d[2]))}">${icon(d[0])}<span>${esc(T('sv.tab.' + d[0], SHORT[d[0]] || d[2]))}</span></a>`;
+        }).join('');
+        return `<nav class="settings-subnav sv-tabs" aria-label="${esc(T('hub.title', 'Server Settings'))}">${tabs}
+            <a href="/admin/settings" class="settings-subnav-link sv-tabs-ext" title="${esc(T('sv.fullPage', 'Open as full page'))}">${icon('external')}<span>${esc(T('sv.fullPageShort', 'Full page'))}</span></a>
         </nav>`;
     }
 
@@ -91,47 +122,40 @@
         const def = VIEWS[view];
         const title = T(def[1], def[2]);
         const pageTitle = document.getElementById('page-title');
-        if (pageTitle) pageTitle.textContent = title;
+        if (pageTitle) { pageTitle.removeAttribute('data-i18n'); pageTitle.textContent = title; }
         highlight(view);
         if (!isAdmin()) {
-            contentArea.innerHTML = `<div class="sv-denied card"><div class="card-body"><h2>${esc(title)}</h2><p>${esc(T('sv.adminOnly', 'Only lab administrators can open this page.'))}</p></div></div>`;
+            contentArea.innerHTML = `<div class="sv-page"><div class="sv-denied card"><div class="card-header"><h2 class="card-title">${esc(title)}</h2></div><div class="card-body"><p>${esc(T('sv.adminOnly', 'Only lab administrators can open this page.'))}</p></div></div></div>`;
             return;
         }
-        ensureCss();
         const res = await fetch(`/admin/fragment/${def[0]}`, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const html = await res.text();
-        const body = def[3] === 'settings'
-            ? `<div class="sv-shell">${settingsNav(view)}<div class="sv-main">${html}</div></div>`
-            : `<div class="sv-solo">${html}</div>`;
-        contentArea.innerHTML = body;
+        const assets = readAssets(html);
+        await ensureCss(assets);
+        contentArea.innerHTML = `<div class="sv-page">${def[3] === 'settings' ? sectionTabs(view) : ''}${html}</div>`;
         const embed = contentArea.querySelector('.hub-embed');
         if (embed) {
             window.HUB_CSRF = embed.dataset.csrf;
             window.HUB_ME = Number(embed.dataset.me || 0);
         }
-        await ensureScripts();
+        await ensureScripts(assets);
         if (window.i18n && window.i18n.updateUI) window.i18n.updateUI(contentArea);
         window.Hub.mount(def[0]);
         highlight(view);
     }
 
-    /** Wraps the existing Settings view (rendered by app.js) with the admin section nav. */
-    function decorateSettings(contentArea) {
-        if (!isAdmin() || contentArea.querySelector('.sv-shell')) return;
-        const wrap = document.createElement('div');
-        wrap.className = 'sv-shell';
-        wrap.innerHTML = settingsNav('settings') + '<div class="sv-main"></div>';
-        const main = wrap.querySelector('.sv-main');
-        while (contentArea.firstChild) main.appendChild(contentArea.firstChild);
-        contentArea.appendChild(wrap);
-        ensureCss();
+    /** Called after app.js renders the personal Settings view. Its header already links to
+     *  Server Settings, so it only keeps the sidebar highlight in sync (no second nav). */
+    function decorateSettings() {
         highlight('settings');
     }
 
     window.ServerViews = {
         VIEWS,
         isView: (v) => Object.prototype.hasOwnProperty.call(VIEWS, v),
+        /** True for the views that share the Server Settings tab bar (breadcrumbs treat them as siblings). */
+        isSection: (v) => (VIEWS[v] || [])[3] === 'settings',
         render,
         decorateSettings,
         /** Open a hub panel by its panel name (used by hub links such as "Set up in Containers"). */

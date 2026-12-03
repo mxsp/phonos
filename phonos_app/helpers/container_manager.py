@@ -122,6 +122,9 @@ def _model_templates() -> List[Dict[str, Any]]:
             "settings": settings,
             "catalog_id": m["id"],
             "license_note": m.get("weights", "") if m.get("containers") else "",
+            "license": m.get("license", ""),
+            "requires_acceptance": bool(m.get("requires_acceptance")),
+            "terms_url": m.get("terms_url", ""),
         })
     return out
 

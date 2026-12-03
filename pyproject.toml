@@ -9,7 +9,14 @@ description = "Self-hosted computational biology, 3D molecular structure, Python
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
-authors = [{ name = "mxsp / FyreFly Systems GbR" }]
+keywords = ["bioinformatics", "protein structure", "docking", "research use only", "self-hosted"]
+classifiers = [
+  "License :: Other/Proprietary License",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+  "Programming Language :: Python :: 3",
+]
+authors = [{ name = "FyreFlySystems GbR" }]
 dependencies = [
   "Flask>=3.1.0,<4.0",
   "Werkzeug>=3.1.0,<4.0",
@@ -40,6 +47,10 @@ dependencies = [
   "pandas>=2.2.0",
   "scipy>=1.13.0",
 ]
+
+[project.urls]
+Homepage = "https://fyreflysystems.de"
+Source = "https://github.com/mxsp/phonos"
 
 [project.optional-dependencies]
 dev = [

@@ -1,0 +1,50 @@
+/* Dependencies widget (static/js/deps_installer.js): setup wizard + Server Settings → Dependencies.
+   Uses the platform tokens from variables.css / brutalist.css; falls back to plain values elsewhere. */
+.deps-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 14px;
+    font-size: 12px; color: var(--text-secondary, #a8b3bd); }
+.deps-meta-item b { color: var(--text-primary, #f5f8fa); font-weight: 500; }
+.deps-badge { font-family: var(--font-mono, monospace); font-size: 11px; letter-spacing: .1em; text-transform: uppercase;
+    padding: 4px 10px; border: 1px solid var(--bz-line-strong, rgba(255,255,255,.4)); }
+.deps-badge.ok { color: #34d399; border-color: rgba(16,185,129,.6); }
+.deps-badge.missing { color: #fbbf24; border-color: rgba(245,158,11,.6); }
+
+.deps-list { display: grid; border: 1px solid var(--bz-line, rgba(255,255,255,.16)); }
+.deps-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 12px; align-items: start;
+    padding: 10px 14px; border-bottom: 1px solid var(--bz-line, rgba(255,255,255,.16)); }
+.deps-row:last-child { border-bottom: 0; }
+.deps-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--bz-line-strong, #666); }
+.deps-row.ok .deps-dot { background: #10b981; }
+.deps-row.missing .deps-dot { background: #f59e0b; }
+.deps-row-name { font-size: 14px; color: var(--text-primary, #f5f8fa); }
+.deps-row-name small { font-family: var(--font-mono, monospace); font-size: 10px; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--text-muted, #7d8a96); margin-left: 6px; }
+.deps-row-detail { font-size: 12px; color: var(--text-secondary, #a8b3bd); margin-top: 2px; word-break: break-word; }
+.deps-row-how { font-size: 12px; color: var(--text-muted, #7d8a96); margin-top: 4px; }
+.deps-row-state { font-family: var(--font-mono, monospace); font-size: 10px; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--text-muted, #7d8a96); padding-top: 3px; white-space: nowrap; }
+.deps-row.ok .deps-row-state { color: #34d399; }
+.deps-row.missing .deps-row-state { color: #fbbf24; }
+
+.deps-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
+.deps-pw { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary, #a8b3bd); }
+.deps-pw input { width: 240px; }
+.deps-auto { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary, #a8b3bd);
+    flex-basis: 100%; margin-top: 4px; cursor: pointer; }
+.deps-auto input { width: 16px; height: 16px; accent-color: var(--accent-primary, #10b981); }
+
+.deps-job { margin-top: 16px; border: 1px solid var(--bz-line, rgba(255,255,255,.16)); }
+.deps-job.running { border-color: rgba(34,211,238,.45); }
+.deps-job.done { border-color: rgba(16,185,129,.55); }
+.deps-job.failed { border-color: rgba(239,68,68,.55); }
+.deps-job-head { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px;
+    font-family: var(--font-mono, monospace); font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+    border-bottom: 1px solid var(--bz-line, rgba(255,255,255,.16)); color: var(--text-secondary, #a8b3bd); }
+.deps-job.running .deps-job-step::before { content: "● "; color: #22d3ee; }
+.deps-job.done .deps-job-step::before { content: "✓ "; color: #34d399; }
+.deps-job.failed .deps-job-step::before { content: "✕ "; color: #f87171; }
+.deps-log { margin: 0; padding: 10px 12px; max-height: 320px; overflow: auto; font-size: 12px; line-height: 1.5;
+    font-family: var(--font-mono, monospace); color: var(--text-secondary, #a8b3bd); background: var(--bz-field, rgba(0,0,0,.25));
+    white-space: pre-wrap; word-break: break-word; }
+.deps-empty { padding: 16px; font-size: 13px; color: var(--text-muted, #7d8a96); }
+.deps-empty.error { color: #fca5a5; }
+@media (max-width: 640px) { .deps-pw { flex-basis: 100%; } .deps-pw input { flex: 1; width: auto; } }

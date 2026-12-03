@@ -2,7 +2,7 @@
 
 > **Beta Release (`v1.3.3`):** Phonos is currently in active Beta (indicated by the top `Beta Release` banner across web views). Core workflows are functional and tested, while self-hosted GPU model containers and new discovery integrations continue to evolve rapidly.  
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
-> **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE).
+> **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
 
 **Phonos** is a local-first, self-hosted computational biology, protein structure prediction, molecular docking, scientific notebook, and Bio-AI orchestration platform engineered for wet/dry laboratories and computational drug discovery teams.
 
@@ -50,7 +50,7 @@
 |---|---|---|---|---|---|---|
 | **Structure** | **ESMFold** | `8101` | MIT | Recommended (8 GB+ VRAM) | Yes (`esmfold`) | Single-sequence structure; CPU works for short sequences |
 | **Structure** | **AlphaFold2 (ColabFold)** | `8108` | Apache-2.0 code / CC-BY-4.0 weights | Required (16 GB+ VRAM) | Yes (`alphafold2`) | Supports local `Containers → ColabFold / MMseqs2` DB (`:8120`) or opt-in public MSA server |
-| **Structure** | **OmegaFold** | `8128` | Apache-2.0 (check weights) | Recommended (8 GB+ VRAM) | Yes (`omegafold`) | Single-sequence folding without MSAs; CPU supported for short chains |
+| **Structure** | **OmegaFold** | `8128` | Apache-2.0 code; weights license not stated upstream (verify) | Recommended (8 GB+ VRAM) | Yes (`omegafold`) | Single-sequence folding without MSAs; CPU supported for short chains |
 | **Complexes** | **Boltz-2** | `8103` | MIT (code & weights) | Recommended (16 GB+ VRAM) | Yes (`boltz2`) | Protein–ligand co-folding + affinity estimation |
 | **Complexes** | **Chai-1** | `8112` | Apache-2.0 | Required (24 GB+ VRAM) | Yes (`chai1`) | Protein/nucleic-acid/ligand complexes |
 | **Complexes** | **OpenFold3** | `8107` | Apache-2.0 (gated HF weights) | Required (40 GB+ VRAM) | Yes (`openfold3`) | Requires `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms |
@@ -59,16 +59,20 @@
 | **Protein Design** | **ProteinMPNN** | `8102` | MIT | Optional (fast on CPU) | Yes (`proteinmpnn`) | Weights shipped with repo (~50 MB) |
 | **Protein Design** | **RFdiffusion** | `8106` | BSD-3-Clause | Required (12 GB+ VRAM) | Yes (`rfdiffusion`) | De novo backbone design via contig maps |
 | **Docking** | **DiffDock-L** | `8104` | MIT | Recommended (12 GB+ VRAM) | Yes (`diffdock`) | Ligand pose prediction from SMILES, SDF, or MOL2 |
-| **Docking** | **GNINA** | `8122` | Apache-2.0 / GPL-2.0 | Recommended (4 GB+ VRAM) | Yes (`gnina`) | CNN-scored docking requiring 3D `.sdf`/`.mol` ligand input |
+| **Docking** | **GNINA** | `8122` | Apache-2.0 OR GPL-2.0 (image bundles GPL OpenBabel; CNN weights unstated, verify) | Recommended (4 GB+ VRAM) | Yes (`gnina`) | CNN-scored docking requiring 3D `.sdf`/`.mol` ligand input |
 | **Docking** | **P2Rank** | `8129` | MIT | None (CPU Java) | Yes (`p2rank`) | Binding-pocket detection in seconds |
 | **Docking** | **AutoDock Vina** / **Uni-Mol V2** | `8115` / `8123` | Apache-2.0 / MIT | Optional / Recommended | Catalog / External | Connect external REST servers |
-| **Small Molecules** | **ChemBERTa-2** | `8131` | MIT | Optional (CPU friendly) | Yes (`chemberta`) | Molecular embeddings from SMILES lists (up to 64 lines) |
+| **Small Molecules** | **ChemBERTa-2** | `8131` | MIT code; no license on the Hugging Face weights page (verify) | Optional (CPU friendly) | Yes (`chemberta`) | Molecular embeddings from SMILES lists (up to 64 lines) |
 | **Small Molecules** | **GenMol** / **MolMIM** | `8109` / `8110` | NVIDIA Open Model / Proprietary | Recommended / Required | Cloud NIM / External | Cloud NVIDIA NIM (`MolMIM` non-commercial; `GenMol` NGC weights) |
-| **Genomics** | **Evo 2 (7B / 1B)** | `8105` | Apache-2.0 (check model card) | Required (24 GB+ VRAM) | Yes (`evo2`) | DNA/RNA autoregressive sequence generation |
-| **Genomics** | **DNABERT-2** | `8125` | Apache-2.0 | Optional (CPU supported) | Yes (`dnabert2`) | DNA sequence embeddings |
-| **Genomics** | **Nucleotide Transformer v2** | `8126` | CC-BY-NC-SA-4.0 (non-commercial) | Optional (CPU supported) | Yes (`nucleotide-transformer`) | 50M / 100M / 250M / 500M genomic embeddings |
-| **Embeddings / Search** | **ESM-2** / **ProtT5-XL** | `8113` / `8130` | MIT | Optional / Recommended | Yes (`esm2`, `prott5`) | Protein language-model vector embeddings |
+| **Genomics** | **Evo 2 (7B / 1B)** | `8105` | Apache-2.0 (code and weights) | Required (24 GB+ VRAM) | Yes (`evo2`) | DNA/RNA autoregressive sequence generation |
+| **Genomics** | **DNABERT-2** | `8125` | Apache-2.0 (Hugging Face page declares none; verify) | Optional (CPU supported) | Yes (`dnabert2`) | DNA sequence embeddings |
+| **Genomics** | **Nucleotide Transformer v2** | `8126` | CC-BY-NC-SA-4.0 (non-commercial; terms must be accepted before deploy) | Optional (CPU supported) | Yes (`nucleotide-transformer`) | 50M / 100M / 250M / 500M genomic embeddings |
+| **Embeddings / Search** | **ESM-2** / **ProtT5-XL** | `8113` / `8130` | MIT / MIT code + AFL-3.0 weights | Optional / Recommended | Yes (`esm2`, `prott5`) | Protein language-model vector embeddings |
 | **Embeddings / Search** | **Foldseek** | `8127` | GPL-3.0 | None (CPU tool) | Yes (`foldseek`) | Fast structural similarity search against PDB (~1 GB auto-fetched) |
+
+> **How Phonos relates to these models.** Phonos is a launcher for other people's models ("Ollama for biotech"). It does **not** distribute model weights: when an operator asks, the server downloads code and weights from the original upstream source (or the operator mounts them). The operator is responsible for complying with each model's license, citation and attribution duties; Phonos' own license covers only Phonos. Every catalog entry links its original sources (`links.code`, `links.code_license`, `links.weights`, `links.weights_license`, `links.terms`, `links.paper`) plus a `citation` and `notes` (restrictions, gating, dual-use remarks); they appear in `GET /api/admin/models`, the Model Library and the in-app Licenses page. Using the public ColabFold MSA server sends sequences to a third party under its informal fair-use rules (serial single-IP queries, no large-scale runs).
+>
+> **Model licenses & the terms gate.** Code and weights are licensed separately upstream; the catalog records both (`license_code`, `license_weights`, `commercial_use`, `terms_url`, `requires_acceptance`, `license_verify`, `links`, `citation`, `notes` in `phonos_app/helpers/model_licenses.py`). Models with restrictive terms or no stated weights terms (AlphaFold 3, Nucleotide Transformer, GenMol, MolMIM, OmegaFold, GNINA, ChemBERTa-2, DNABERT-2, Uni-Mol) are only deployed after an admin sends `accept_license: true` to `POST /api/admin/models/<id>/deploy` (or the Containers create call); who accepted and when is stored in `phonos_model_license_acceptances` and the audit log. Hugging Face gated models (OpenFold3) keep using the token/terms flow. "Verify" marks upstream licenses that are ambiguous. The full table is on the in-app **Licenses** page and in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md).
 
 ### Expanded Runtime Inference Parameters
 

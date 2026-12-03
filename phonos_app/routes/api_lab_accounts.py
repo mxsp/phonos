@@ -206,7 +206,7 @@ def admin_accounts_page():
     )
 
 
-HUB_PANELS = ("overview", "users", "keys", "models", "containers", "endpoints", "network", "updates")
+HUB_PANELS = ("overview", "users", "keys", "models", "containers", "endpoints", "network", "updates", "dependencies")
 
 
 @app.route("/admin/fragment/<panel>", methods=["GET"])

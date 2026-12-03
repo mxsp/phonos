@@ -11850,7 +11850,7 @@ window.NotebookDocs = {
                     '</tbody></table>' +
                     '<h3>5. Quick checklist</h3>' +
                     '<p>Project selected &rarr; Wolfram account connected &amp; tested &rarr; notebook created from the Wolfram starter &rarr; kernel shows <em>Ready</em> &rarr; run a cell &rarr; save (<code>Ctrl</code>+<code>S</code>).</p>' +
-                    '<div class="nb-docs-callout tip">' + this._icon('help') + '<p>Prefer a document? <a href="/static/docs/Getting_Started_Wolfram_Notebooks.pdf" download>Download the full Getting Started PDF</a> — the same guide in printable form.</p></div>'
+                    '<div class="nb-docs-callout tip">' + this._icon('help') + '<p>Want the full guide? <a href="https://reference.wolfram.com/language/workflowguide/GettingStartedWithWolframNotebooks.html" target="_blank" rel="noopener noreferrer">Getting Started with Wolfram Notebooks</a> in the official Wolfram documentation.</p></div>'
             },
             {
                 id: 'files', group: basics, icon: 'folder',

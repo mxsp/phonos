@@ -450,12 +450,13 @@ const BreadcrumbManager = {
         // Server Settings sections mounted by static/js/server_views.js (admins)
         'containers': 'Containers',
         'model-library': 'Model Library',
-        'server-overview': 'Server Health',
+        'server-overview': 'Server Settings',
         'server-users': 'Users',
         'server-keys': 'API Keys',
         'server-endpoints': 'Endpoints',
         'server-network': 'Network & Access',
-        'server-updates': 'Updates'
+        'server-updates': 'Updates',
+        'server-dependencies': 'Dependencies'
     },
 
     // Current context (e.g., project name)
@@ -518,9 +519,14 @@ const BreadcrumbManager = {
             item.view === viewName && JSON.stringify(item.context) === JSON.stringify(context)
         );
 
+        const last = this.history[this.history.length - 1];
+        const isSection = (v) => !!(window.ServerViews && window.ServerViews.isSection && window.ServerViews.isSection(v));
         if (existingIndex !== -1) {
             // Truncate history to this point
             this.history = this.history.slice(0, existingIndex + 1);
+        } else if (last && isSection(viewName) && isSection(last.view)) {
+            // Server Settings tabs are siblings: switching tabs replaces the crumb instead of stacking one per tab.
+            this.history[this.history.length - 1] = { view: viewName, label, context };
         } else {
             // Add new item
             this.history.push({ view: viewName, label, context });
@@ -3220,7 +3226,7 @@ const Views = {
             'batch': 'Batch',
             'viewer': '3D Viewer',
             'teams': 'Teams',
-            'admin': 'Admin Panel',
+            'admin': 'Worker Oversight',
             'settings': 'Settings',
             'usage': 'Usage Analytics',
             'search': 'Search',
@@ -3229,9 +3235,13 @@ const Views = {
             'bunches': 'Batch Jobs',
             'databases': 'Public Databases',
             'notebook': 'Notebook IDE',
+            'user-models': 'Custom Models',
             'my-education': 'My Education'
         };
-        document.getElementById('page-title').textContent = titles[this.current] || (window.i18n ? window.i18n.t('app.phonos') : 'Phonos');
+        const pageTitle = document.getElementById('page-title');
+        // The static data-i18n="dashboard.title" made every later i18n pass reset the header to "Dashboard".
+        pageTitle.removeAttribute('data-i18n');
+        pageTitle.textContent = titles[this.current] || (window.i18n ? window.i18n.t('app.phonos') : 'Phonos');
     },
 
     // Helper: Generate Hero Banner
@@ -11467,52 +11477,53 @@ console.log(data);`
                 : '<span class="badge badge-warning">Not Set</span>';
 
             this.contentArea.innerHTML = `
-                <div class="flex justify-between items-center" style="flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-5);">
-                    <div>
-                        <h2 style="margin: 0;">Worker &amp; Execution Oversight</h2>
-                        <div class="text-sm text-muted" style="margin-top: 4px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                <!-- Same header and stat cards as the Dashboard (.dash-v4-command-bar / .dash-v4-stat-card) -->
+                <div class="dash-v4-command-bar oversight-command-bar" style="margin-bottom: var(--ff-gap, 32px);">
+                    <div class="dash-v4-greeting">
+                        <h1>Worker &amp; Execution Oversight</h1>
+                        <span class="dash-v4-greeting-meta" style="flex-wrap: wrap; gap: 8px;">
                             <span>Uptime ${escapeHtml(fmtUptime(sys.system_uptime))}</span>
-                            <span>· Redis: <span class="badge badge-${sys.redis_mode === 'connected' ? 'success' : (sys.redis_mode === 'error' ? 'danger' : 'secondary')}">${escapeHtml(sys.redis_mode || 'unknown')}</span></span>
-                            <span>· NVIDIA Key: ${nimKeyLabel}</span>
+                            <span>· Redis <span class="badge badge-${sys.redis_mode === 'connected' ? 'success' : (sys.redis_mode === 'error' ? 'danger' : 'secondary')}">${escapeHtml(sys.redis_mode || 'unknown')}</span></span>
+                            <span>· NVIDIA key ${nimKeyLabel}</span>
                             <span>· Error rate ${(Number(sys.error_rate || 0) * 100).toFixed(1)}%</span>
-                        </div>
+                        </span>
                     </div>
-                    <div class="flex items-center" style="gap: 8px; flex-wrap: wrap;">
-                        <button class="btn btn-secondary btn-sm" onclick="Views.renderAdmin()">Refresh</button>
-                        <a class="btn btn-secondary btn-sm" href="#server-overview">System Health</a>
-                        <a class="btn btn-secondary btn-sm" href="#model-library">Model Library</a>
-                        <a class="btn btn-secondary btn-sm" href="#server-endpoints">Endpoints</a>
-                        <a class="btn btn-primary btn-sm" href="#server-keys">API Keys</a>
+                    <div class="dash-v4-actions" style="flex-wrap: wrap;">
+                        <button class="dash-v4-btn" onclick="Views.renderAdmin()"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg> Refresh</button>
+                        <a class="dash-v4-btn" href="#server-overview">System Health</a>
+                        <a class="dash-v4-btn" href="#model-library">Model Library</a>
+                        <a class="dash-v4-btn" href="#server-endpoints">Endpoints</a>
+                        <a class="dash-v4-btn dash-v4-btn-primary" href="#server-keys">API Keys</a>
                     </div>
                 </div>
 
-                <div class="grid grid-4" style="margin-bottom: var(--space-6);">
-                    <div class="card">
-                        <div class="card-body">
-                            <div class="text-sm text-muted">Ready Models</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${readyCount} <span class="text-sm text-muted" style="font-weight: 400;">/ ${activeCount}</span></div>
-                            <div class="text-sm text-muted">${selfHostedCount} self-hosted · ${cloudNimCount} Cloud NIM${needsKeyCount > 0 ? ` · ${needsKeyCount} need key` : ''}</div>
+                <div class="dash-v4-stats-row oversight-stats" style="margin-bottom: var(--ff-gap, 32px);">
+                    <div class="dash-v4-stat-card">
+                        <div class="dash-v4-stat-header"><span class="dash-v4-stat-title">Ready Models</span></div>
+                        <div class="dash-v4-stat-body">
+                            <span class="dash-v4-stat-value">${readyCount} / ${activeCount}</span>
+                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">${selfHostedCount} self-hosted · ${cloudNimCount} Cloud NIM${needsKeyCount > 0 ? ` · ${needsKeyCount} need key` : ''}</div>
                         </div>
                     </div>
-                    <div class="card">
-                        <div class="card-body">
-                            <div class="text-sm text-muted">Execution Nodes</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(sys.active_workers ?? 0))} <span class="text-sm text-muted" style="font-weight: 400;">Redis</span></div>
-                            <div class="text-sm text-muted">${deploymentsRunning} container(s) · ${extKeysActive} external wk_ key(s)</div>
+                    <div class="dash-v4-stat-card">
+                        <div class="dash-v4-stat-header"><span class="dash-v4-stat-title">Execution Nodes</span></div>
+                        <div class="dash-v4-stat-body">
+                            <span class="dash-v4-stat-value">${escapeHtml(String(sys.active_workers ?? 0))} Redis</span>
+                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">${deploymentsRunning} container(s) · ${extKeysActive} external wk_ key(s)</div>
                         </div>
                     </div>
-                    <div class="card">
-                        <div class="card-body">
-                            <div class="text-sm text-muted">Queues &amp; Jobs</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(totalQueuedDisplay))} <span class="text-sm text-muted" style="font-weight: 400;">queued</span></div>
-                            <div class="text-sm text-muted">${sys.jobs_processing || 0} processing · ${dbStats.jobs_today || 0} today · ${stuckJobs.length} stuck</div>
+                    <div class="dash-v4-stat-card">
+                        <div class="dash-v4-stat-header"><span class="dash-v4-stat-title">Queues &amp; Jobs</span></div>
+                        <div class="dash-v4-stat-body">
+                            <span class="dash-v4-stat-value">${escapeHtml(String(totalQueuedDisplay))} queued</span>
+                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">${sys.jobs_processing || 0} processing · ${dbStats.jobs_today || 0} today · ${stuckJobs.length} stuck</div>
                         </div>
                     </div>
-                    <div class="card">
-                        <div class="card-body">
-                            <div class="text-sm text-muted">Storage &amp; Workspace</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(dbStats.total_storage_used_formatted || '0 B')}</div>
-                            <div class="text-sm text-muted">${dbStats.total_users || 0} users · ${dbStats.total_projects || 0} projects · ${dbStats.total_jobs || 0} jobs</div>
+                    <div class="dash-v4-stat-card">
+                        <div class="dash-v4-stat-header"><span class="dash-v4-stat-title">Storage &amp; Workspace</span></div>
+                        <div class="dash-v4-stat-body">
+                            <span class="dash-v4-stat-value">${escapeHtml(dbStats.total_storage_used_formatted || '0 B')}</span>
+                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">${dbStats.total_users || 0} users · ${dbStats.total_projects || 0} projects · ${dbStats.total_jobs || 0} jobs</div>
                         </div>
                     </div>
                 </div>
@@ -12631,7 +12642,7 @@ console.log(data);`
                                         <line x1="2" y1="12" x2="22" y2="12"/>
                                         <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
                                     </svg>
-                                    FyreFly Systems
+                                    FyreFlySystems GbR
                                 </a>
                             </div>
                         </div>

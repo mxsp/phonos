@@ -141,8 +141,7 @@
                 <div class="legal-section">
                     <h3 style="margin-bottom: var(--space-3);">
                         ESMFold
-                        <span class="badge badge-apache">Apache 2.0</span>
-                        <span class="badge badge-cc">CC BY 4.0</span>
+                        <span class="badge badge-mit">MIT</span>
                     </h3>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
                         <strong>Description:</strong> Protein structure prediction from amino acid sequences
@@ -151,7 +150,7 @@
                         <strong>Creators:</strong> Meta Fundamental AI Research Protein Team (FAIR)
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>License:</strong> Code is licensed under Apache 2.0; Model parameters are licensed under CC BY 4.0
+                        <strong>License:</strong> Code (facebookresearch/esm) and the esmfold_v1 weights on Hugging Face are licensed under the MIT License. (ESM3 / ESM C are different models with different terms.)
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
                         <strong>Citation:</strong> Lin, Zeming et al. "Evolutionary-scale prediction of atomic-level protein structure with a language model." Science 379.6637 (2023): 1123-1130.
@@ -429,7 +428,7 @@
                         <strong>Purpose:</strong> Runs inference for all AI/ML models on Phonos. Inputs submitted to a model (sequences, structures, ligands, parameters) are transmitted to NVIDIA NIM for processing; results are returned to and stored on our server in Germany.
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Research Preview:</strong> NVIDIA's hosted models are used only during the Research Preview, for testing; NVIDIA provides this API for testing and evaluation. Paid plans run the models on machines operated by FyreFly Systems. MolMIM is available in the Research Preview for testing only (see MolMIM above).
+                        <strong>Research Preview:</strong> NVIDIA's hosted models are used only during the Research Preview, for testing; NVIDIA provides this API for testing and evaluation. Paid plans run the models on machines operated by FyreFlySystems GbR. MolMIM is available in the Research Preview for testing only (see MolMIM above).
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
                         <strong>Location:</strong> USA (EU Standard Contractual Clauses + EU–US Data Privacy Framework)
@@ -639,6 +638,8 @@
                         <strong>Website:</strong> <a href="https://redis.io/" target="_blank" rel="noopener noreferrer">https://redis.io/</a>
                     </p>
                 </div>
+
+                {% include 'partials/_model_license_table.html' %}
 
                 <h2 style="margin: var(--space-6) 0 var(--space-4);">License Summaries</h2>
 

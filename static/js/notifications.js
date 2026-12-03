@@ -69,12 +69,9 @@ const DesktopNotifications = {
     },
 
     preloadSound() {
-        try {
-            this.notificationSound = new Audio('/static/sounds/notification.wav');
-            this.notificationSound.volume = 0.5;
-        } catch (e) {
-            // Sound not available
-        }
+        // No sound file is shipped (its license could not be established), so notifications are
+        // silent. Every caller treats a null notificationSound as "no sound", so nothing is requested.
+        this.notificationSound = null;
     },
 
     // Browsers block programmatic Audio.play() until the page receives a user
@@ -190,8 +187,7 @@ const DesktopNotifications = {
             tag: options.tag || 'phonos-notification',
             renotify: true,
             requireInteraction: false,
-            // We always play our own notification.wav (see playSound above), so
-            // keep the OS notification silent to avoid a double beep.
+            // Notifications are silent (no sound asset is shipped).
             silent: true
         };
 

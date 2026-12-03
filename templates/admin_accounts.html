@@ -13,6 +13,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_hub.css') }}?v=f376fab6">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_containers.css') }}?v=f376fab6">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_endpoints.css') }}?v=f376fab6">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/deps_installer.css') }}">
     {% include '_i18n_scripts.html' %}
 </head>
 <body>
@@ -31,6 +32,7 @@
             <button class="hub-tab" role="tab" data-tab="endpoints"><span class="hub-dot"></span><span data-i18n="hub.tabs.endpoints">Endpoints</span></button>
             <button class="hub-tab" role="tab" data-tab="network"><span class="hub-dot"></span><span data-i18n="hub.tabs.network">Network &amp; Access</span></button>
             <button class="hub-tab" role="tab" data-tab="updates"><span class="hub-dot"></span><span data-i18n="hub.tabs.updates">Updates &amp; Instance</span></button>
+            <button class="hub-tab" role="tab" data-tab="dependencies"><span class="hub-dot"></span><span data-i18n="hub.tabs.dependencies">Dependencies</span></button>
             <div class="hub-nav-foot">v{{ version }}</div>
         </aside>
 
@@ -50,6 +52,7 @@
             {% include 'partials/hub/panel_network.html' %}
 
             {% include 'partials/hub/panel_updates.html' %}
+            {% include 'partials/hub/panel_dependencies.html' %}
         </section>
     </main>
 
@@ -60,6 +63,7 @@
     <script src="{{ url_for('static', filename='js/admin_models.js') }}?v=d34b912e"></script>
     <script src="{{ url_for('static', filename='js/admin_containers.js') }}?v=f376fab6"></script>
     <script src="{{ url_for('static', filename='js/admin_endpoints.js') }}?v=f376fab6"></script>
+    <script src="{{ url_for('static', filename='js/deps_installer.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_hub.js') }}?v=f376fab6"></script>
 {% include '_phonos_shell.html' %}
 </body>

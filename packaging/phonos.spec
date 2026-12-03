@@ -53,7 +53,7 @@ for direct_py, dest_dir in (
     if py_src.is_file():
         datas.append((str(py_src), dest_dir))
 
-for doc_name in ("LICENSE", "DISCLAIMER.md", "THIRD_PARTY_LICENSES.md"):
+for doc_name in ("LICENSE", "DISCLAIMER.md", "THIRD_PARTY_LICENSES.md", "NOTICE"):
     doc_path = ROOT / doc_name
     if doc_path.is_file():
         datas.append((str(doc_path), "."))

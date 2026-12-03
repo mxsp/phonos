@@ -63,7 +63,7 @@ def _notify(db, user_id, title, message):
     if email:
         body = (f'<p>Hello {escape(username)},</p><p>{escape(message)}</p>'
                 f'<p><a href="{url_for("trusted_tester_page", _external=True)}">Trusted Tester Program</a></p>'
-                '<p>— The Phonos team, FyreFly Systems GbR</p>')
+                '<p>— The Phonos team, FyreFlySystems GbR</p>')
         try:
             send_email(email, f'Phonos: {title}', body)
         except Exception:

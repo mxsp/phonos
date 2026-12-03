@@ -313,6 +313,10 @@ NEW_RUN_SPECS: Dict[str, Dict[str, Any]] = {
 
 # Deploy-time options, handed to the container as environment variables.
 # type: choice | bool | number. ``leaves`` marks options that send inputs to a third party.
+from .model_licenses import EXTERNAL_SERVICES as _EXT  # noqa: E402
+
+_MSA_TERMS = "Server terms: " + _EXT["colabfold-msa"]["terms"]
+
 OPTIONS: Dict[str, List[Dict[str, Any]]] = {
     "esmfold": [
         {"key": "chunk_size", "label": "Trunk chunk size (lower = less memory, slower)", "type": "choice",
@@ -323,7 +327,7 @@ OPTIONS: Dict[str, List[Dict[str, Any]]] = {
     "boltz2": [
         {"key": "msa_server", "label": "Use the public ColabFold MSA server (better accuracy)", "type": "bool",
          "default": False, "env": "PHONOS_BOLTZ_MSA_SERVER", "leaves": True,
-         "help": "Sends protein sequences to api.colabfold.com."},
+         "help": "Sends protein sequences to api.colabfold.com. " + _MSA_TERMS},
     ],
     "evo2": [
         {"key": "model", "label": "Model size", "type": "choice", "choices": ["evo2_7b", "evo2_1b_base"],
@@ -343,7 +347,7 @@ OPTIONS: Dict[str, List[Dict[str, Any]]] = {
                  "127.0.0.1 would point at the model container itself. Without any MSA source, accuracy is much lower."},
         {"key": "msa_server", "label": "Use the public ColabFold MSA server (better accuracy, no local database)",
          "type": "bool", "default": False, "env": "PHONOS_COLABFOLD_MSA_SERVER", "leaves": True,
-         "help": "Sends protein sequences to api.colabfold.com. Ignored when a database URL is set."},
+         "help": "Sends protein sequences to api.colabfold.com. Ignored when a database URL is set. " + _MSA_TERMS},
         {"key": "num_models", "label": "Models to run (1 = fastest)", "type": "number", "default": 1,
          "min": 1, "max": 5, "env": "PHONOS_AF2_MODELS"},
         {"key": "num_recycles", "label": "Recycles", "type": "number", "default": 3, "min": 0, "max": 12,
@@ -407,3 +411,6 @@ def extend(catalog: List[Dict[str, Any]], run_specs: Dict[str, Dict[str, Any]]) 
             m.setdefault("hf_url", "https://huggingface.co/" + HF_REPOS[m["id"]])
         if m["id"] in HF_GATED:
             m.setdefault("hf_gated", {"repo": HF_GATED[m["id"]]})
+    from .model_licenses import apply as _apply_licenses
+
+    _apply_licenses(catalog)  # structured code/weights licenses, commercial flag, terms URL, acceptance gate

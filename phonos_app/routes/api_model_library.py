@@ -10,6 +10,7 @@ from ..helpers.security import csrf_protect
 from ..helpers import model_catalog as cat
 from ..helpers import model_deploy as dep
 from ..helpers import hf_access
+from ..helpers import model_licenses as lic
 
 
 def _err(msg: str, code: int = 400):
@@ -67,6 +68,7 @@ def api_model_library():
     deployments = dep.reconcile_deployments(db)
     health = _deployment_health(db, deployments)
     models = []
+    accepted = lic.acceptances(db)
     for m in cat.public_catalog():
         has_builtin = bool(m["builtin_ids"])
         active = next((overrides[b] for b in m["builtin_ids"] if b in overrides), None) or custom_urls.get(m["id"])
@@ -78,11 +80,13 @@ def api_model_library():
             active_url=active,
             has_builtin=has_builtin,
             job_id=dep.active_job_for(m["id"]),
+            license_accepted=accepted.get(m["id"]),
         ))
     return jsonify({
         "status": "success",
         "categories": cat.CATEGORIES,
         "hf": hf_access.status(models, db),
+        "terms_version": lic.TERMS_VERSION,
         "hardware": hw,
         "targets": dep.list_targets(db),
         "scan_hosts": dep.get_scan_hosts(db),
@@ -103,9 +107,19 @@ def api_model_scan():
 def api_model_deploy(model_id: str):
     data = request.get_json(silent=True) or {}
     gpu = data.get("gpu")
+    db = get_db()
+    model = cat.CATALOG_BY_ID.get(model_id)
+    if model:  # unknown ids fall through to start_deploy's own error
+        try:
+            lic.require_acceptance(db, model, data.get("accept_license") is True, session.get("user_id"),
+                                   str(session.get("username") or ""))
+        except lic.LicenseNotAccepted as exc:
+            return jsonify({"status": "error", "message": str(exc), "license": exc.payload}), 409
+        except ValueError as exc:
+            return _err(str(exc), 500)
     try:
         job_id = dep.start_deploy(
-            app, get_db(), model_id, str(data.get("target") or "local"),
+            app, db, model_id, str(data.get("target") or "local"),
             expose_lan=bool(data.get("expose_lan")),
             use_gpu=None if gpu in (None, "", "auto") else bool(gpu),
             port=int(data["port"]) if data.get("port") else None,

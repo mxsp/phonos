@@ -72,7 +72,22 @@ def api_containers_list():
 @csrf_protect
 def api_containers_create():
     def run():
-        spec = cm.validate_create(request.get_json(silent=True) or {})
+        body = dict(request.get_json(silent=True) or {})
+        accept = body.pop("accept_license", False) is True
+        tpl_id = str(body.get("template") or "")
+        if tpl_id.startswith("model-"):  # Model Library recipe: restricted weights need accepted terms
+            from ..helpers import model_licenses as lic
+            from ..helpers.model_catalog import CATALOG_BY_ID
+            from ..helpers import get_db
+
+            model = CATALOG_BY_ID.get(tpl_id[len("model-"):])
+            if model:
+                try:
+                    lic.require_acceptance(get_db(), model, accept, session.get("user_id"),
+                                           str(session.get("username") or ""))
+                except lic.LicenseNotAccepted as exc:
+                    return jsonify({"status": "error", "message": str(exc), "license": exc.payload}), 409
+        spec = cm.validate_create(body)
         job_id = cm.start_create_job(spec, actor=_actor())
         _audit("create", spec["container_name"], template=spec["template"]["id"], host_port=spec["host_port"],
                expose_lan=spec["expose_lan"], memory_mb=spec["memory_mb"], cpus=spec["cpus"], gpu=spec["gpu"])

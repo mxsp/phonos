@@ -108,7 +108,13 @@ def submit_job_helper(user_id: int, project_id: int, model_type: str, sequence: 
             if custom_params:
                 job_payload['params'].update(custom_params)
 
-            redis_client.lpush(NEW_JOBS_QUEUE, json.dumps(job_payload))
+            from flask import current_app
+
+            from .inprocess_runner import should_run_in_process, start
+            if should_run_in_process(model_type):
+                start(current_app._get_current_object(), job_payload)
+            else:
+                redis_client.lpush(NEW_JOBS_QUEUE, json.dumps(job_payload))
 
         except Exception as redis_error:
             # Log the error but don't fail the request since job is already in DB

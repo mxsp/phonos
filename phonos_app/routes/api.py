@@ -1115,8 +1115,9 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
             job_payload['artifacts'] = job_artifacts
         if target_queue:
             job_payload['target_queue'] = target_queue
-        r = get_redis_connection()
-        r.lpush("queue:new_jobs", json.dumps(job_payload))
+        # No worker for this model: the server runs it itself (helpers/inprocess_runner.py).
+        from ..helpers.inprocess_runner import dispatch
+        dispatch(app, job_payload, get_redis_connection())
     except Exception:
         logger.error(f"Failed to queue job {job_id} for user {user_id} after DB insert.", exc_info=True)
         db.execute('DELETE FROM jobs WHERE job_id = %s', (job_id,))

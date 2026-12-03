@@ -28,9 +28,11 @@ Docker/GPU host, a second computer, or a product decision. Items already finishe
 
 ## Job execution
 
-- [ ] Standalone `phonos production` does not run queued dashboard jobs for built-in models:
-      they need Redis, the MRS broker and workers. Add an in-process runner, or start these
-      with the server. (Deployed models already run through Custom Models.)
+- [ ] Built-in jobs now run on the server itself when no worker sends heartbeats for the model
+      (`helpers/inprocess_runner.py`; `PHONOS_INPROCESS_JOBS=0` turns it off). Tested with a stub
+      Boltz-2 endpoint; run each built-in model once against its real container.
+- [ ] Two diverged copies of `_handle_job_submission` (`routes/api.py`, used by the dashboard's
+      `/submit_job`, and `routes/api_jobs.py`, used by the project API and pipelines). Merge them.
 - [ ] Apply endpoint changes to built-in model pages without a server restart.
 - [ ] Bridge API: enforce the per-key `rate_limit_per_minute` (`api_bridge.py`,
       `authenticate_bridge_request`). The value is stored and returned but never checked. Workers

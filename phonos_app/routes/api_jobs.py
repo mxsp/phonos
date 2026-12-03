@@ -1151,11 +1151,16 @@ def retry_job(job_id):
                 job_payload['artifacts'] = artifacts_for_worker
         if target_queue:
             job_payload['target_queue'] = target_queue
+        from ..helpers.inprocess_runner import dispatch, should_run_in_process
         r = get_redis_connection()
         # The retry reuses job_id; drop the previous run's terminal-status lock
         # (helpers/listeners.py) or this run's result is skipped as a duplicate.
-        r.delete(f"job_terminal_lock:{job_id}")
-        r.lpush("queue:new_jobs", json.dumps(job_payload))
+        try:
+            r.delete(f"job_terminal_lock:{job_id}")
+        except redis.RedisError:
+            if not should_run_in_process(job['model'], r):
+                raise  # no Redis and no in-process runner: the job cannot run
+        dispatch(app, job_payload, r)
     except redis.RedisError:
         # If queuing fails, roll back the DB transaction
         logger.error(f"Redis error while re-queuing job {job_id} for user {user_id}.", exc_info=True)
@@ -4731,8 +4736,9 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
                     value_len = len(value) if value else 0
                     logger.info(f"[DiffDock Job {job_id}] {key}: length={value_len}, has_content={bool(value)}")
 
-        r = get_redis_connection()
-        r.lpush("queue:new_jobs", json.dumps(job_payload))
+        # No worker for this model: the server runs it itself (helpers/inprocess_runner.py).
+        from ..helpers.inprocess_runner import dispatch
+        dispatch(app, job_payload, get_redis_connection())
     except Exception:
         logger.error(f"Failed to queue job {job_id} for user {user_id} after DB insert.", exc_info=True)
         db.execute('DELETE FROM jobs WHERE job_id = %s', (job_id,))

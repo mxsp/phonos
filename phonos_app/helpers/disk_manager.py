@@ -148,7 +148,11 @@ class DiskManager:
                     logger.warning(f"Could not create path {path}: {e}")
                     return None
 
-            stat = shutil.disk_usage(path)
+            try:
+                from phonos_app.helpers.disk_space import disk_usage as _du
+            except Exception:  # noqa: BLE001 - tooling outside the app
+                _du = shutil.disk_usage
+            stat = _du(path)
 
             # Check if writable
             is_writable = os.access(path, os.W_OK)

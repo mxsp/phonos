@@ -125,8 +125,12 @@ def report(base_dir: Optional[Path] = None, ensure: bool = False) -> Dict[str, A
         base_dir = _default_base_dir()
     items = [check_python()] + check_packages() + [check_redis(Path(base_dir), ensure), check_docker(), check_gpu()]
     try:
-        free = shutil.disk_usage(base_dir if Path(base_dir).exists() else Path.home()).free
-        items.append(_item("Disk space", free > 5 * 1024 ** 3, f"{free / 1024 ** 3:.0f} GB free in {base_dir}", False,
+        from .disk_space import disk_usage
+
+        du = disk_usage(base_dir if Path(base_dir).exists() else Path.home())
+        free = du.free
+        where = f"on Windows drive {du.limited_by} (WSL disk)" if du.limited_by else f"in {base_dir}"
+        items.append(_item("Disk space", free > 5 * 1024 ** 3, f"{free / 1024 ** 3:.1f} GB free {where}", False,
                            "" if free > 5 * 1024 ** 3 else "Free some disk space (models and databases need a lot)."))
     except OSError:
         pass

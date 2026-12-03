@@ -211,6 +211,41 @@ class CommandPalette {
 document.addEventListener('DOMContentLoaded', () => {
     window.CommandPaletteInstance = new CommandPalette();
     window.DrawerInstance = new Drawer();
+
+    // Mobile & tablet sidebar drawer wiring
+    const mobileToggle = document.getElementById('mobile-menu-toggle');
+    const sidebar = document.getElementById('sidebar');
+    const sidebarOverlay = document.getElementById('sidebar-overlay');
+    if (mobileToggle && sidebar) {
+        const setSidebarOpen = (open) => {
+            sidebar.classList.toggle('open', open);
+            mobileToggle.classList.toggle('open', open);
+            mobileToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (sidebarOverlay) sidebarOverlay.classList.toggle('active', open);
+        };
+        mobileToggle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setSidebarOpen(!sidebar.classList.contains('open'));
+        });
+        if (sidebarOverlay) {
+            sidebarOverlay.addEventListener('click', () => setSidebarOpen(false));
+        }
+        sidebar.addEventListener('click', (e) => {
+            if (window.innerWidth <= 900 && e.target.closest('.nav-item, a')) {
+                setSidebarOpen(false);
+            }
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && sidebar.classList.contains('open')) {
+                setSidebarOpen(false);
+            }
+        });
+        window.addEventListener('resize', () => {
+            if (window.innerWidth > 900 && sidebar.classList.contains('open')) {
+                setSidebarOpen(false);
+            }
+        });
+    }
 });
 
 /**
@@ -260,6 +295,7 @@ class Drawer {
         if (width === 'full') this.drawer.classList.add('drawer-full');
 
         // Show
+        this.overlay.setAttribute('aria-hidden', 'false');
         this.overlay.classList.add('active');
         this.drawer.classList.add('active');
         document.body.style.overflow = 'hidden'; // Prevent scrolling
@@ -268,6 +304,7 @@ class Drawer {
     close() {
         if (!this.drawer) return;
         this.overlay.classList.remove('active');
+        this.overlay.setAttribute('aria-hidden', 'true');
         this.drawer.classList.remove('active');
         document.body.style.overflow = '';
         

@@ -50,13 +50,54 @@ body[data-page="dashboard"]::before {
     box-shadow: 4px 0 24px rgba(0, 0, 0, 0.3);
 }
 
-@media (min-width: 769px) {
+.mobile-menu-toggle {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    flex-shrink: 0;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: var(--r-ui, 0px);
+    color: var(--text-primary);
+    cursor: pointer;
+}
+.mobile-menu-toggle svg {
+    width: 18px;
+    height: 18px;
+}
+.mobile-menu-toggle .close-icon {
+    display: none;
+}
+.mobile-menu-toggle.open .hamburger-icon {
+    display: none;
+}
+.mobile-menu-toggle.open .close-icon {
+    display: block;
+}
+
+body[data-page="dashboard"] .header {
+    gap: 10px;
+}
+body[data-page="dashboard"] .header-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (min-width: 901px) {
     body[data-page="dashboard"] .sidebar {
         position: relative;
         top: auto;
         left: auto;
         height: 100%;
         flex-shrink: 0;
+        transform: none;
+        visibility: visible;
+        pointer-events: auto;
     }
     body[data-page="dashboard"] .main-content,
     body.standalone-analytics .main-content {
@@ -66,16 +107,38 @@ body[data-page="dashboard"]::before {
     }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 900px) {
+    .mobile-menu-toggle {
+        display: inline-flex;
+    }
     body[data-page="dashboard"] .sidebar {
+        position: fixed;
         top: 28px;
+        left: 0;
         height: calc(100vh - 28px);
+        z-index: 120;
+        transform: translateX(-100%);
+        visibility: hidden;
+        pointer-events: none;
+        transition: transform 0.25s ease, visibility 0.25s ease;
+    }
+    body[data-page="dashboard"] .sidebar.open {
+        transform: translateX(0);
+        visibility: visible;
+        pointer-events: auto;
+    }
+    .sidebar-overlay {
+        z-index: 110;
+    }
+    .sidebar-overlay.active {
+        display: block;
     }
     body[data-page="dashboard"] .main-content,
     body.standalone-analytics .main-content {
         margin-left: 0;
         min-height: 0;
         height: 100%;
+        width: 100%;
     }
 }
 

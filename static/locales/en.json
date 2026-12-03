@@ -250,7 +250,12 @@
     "taskDocking": "Docking",
     "taskGenomics": "Genomics",
     "taskChemistry": "Chemistry",
-    "tableNote": "ESMFold and AlphaFold2 are offline: NVIDIA retired their endpoints in 2026."
+    "tableNote": "ESMFold and AlphaFold2 are offline: NVIDIA retired their endpoints in 2026.",
+    "streamTitle": "Molecular discovery workbench",
+    "streamSubtitle": "Predict structures, dock ligands, design proteins and analyse results in 3D — on your lab's own server.",
+    "setupCta": "Set up this server",
+    "signIn": "Sign in",
+    "accountHint": "No account yet? Ask your lab administrator to create one for you."
   },
   "disclaimer": {
     "title": "Important Notice",

@@ -3365,6 +3365,7 @@
       "memory": "Arbeitsspeicher",
       "free": "frei von",
       "freeShort": "frei",
+      "wslLimit": "Windows-Laufwerk",
       "diskData": "Speicher (Daten)",
       "diskJobs": "Speicher (Ergebnisse)"
     },

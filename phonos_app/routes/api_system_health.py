@@ -62,10 +62,15 @@ def _cpu() -> Dict[str, Any]:
 def _disk(path: Path) -> Dict[str, Any]:
     try:
         path.mkdir(parents=True, exist_ok=True)
-        du = shutil.disk_usage(str(path))
+        from ..helpers.disk_space import disk_usage
+
+        du = disk_usage(path)
         free_pct = round(100 * du.free / du.total, 1) if du.total else None
+        low = du.free < 5 * 1024 ** 3  # models and databases need tens of GB
         return {"path": str(path), "total": du.total, "free": du.free, "free_pct": free_pct,
-                "status": _status(free_pct is None or free_pct > 5, warn=bool(free_pct is not None and free_pct < 15))}
+                "limited_by": du.limited_by,
+                "status": _status(free_pct is None or (free_pct > 5 and du.free > 1024 ** 3),
+                                  warn=bool(low or (free_pct is not None and free_pct < 15)))}
     except Exception as exc:  # noqa: BLE001
         return {"path": str(path), "status": "error", "error": str(exc)}
 

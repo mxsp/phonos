@@ -161,9 +161,9 @@
                 tile(mem.status, T('hub.overview.memory', 'Memory'), mem.used_pct != null ? esc(mem.used_pct + '%') : '—',
                     esc(fmtBytes(mem.available) + ' ' + T('hub.overview.free', 'free of') + ' ' + fmtBytes(mem.total)), mem.used_pct),
                 tile(dd.status, T('hub.overview.diskData', 'Disk (data)'), dd.free_pct != null ? esc(fmtBytes(dd.free)) : '—',
-                    esc(T('hub.overview.freeShort', 'free') + (dd.free_pct != null ? ' · ' + dd.free_pct + '%' : '')), dd.free_pct != null ? 100 - dd.free_pct : null),
+                    esc(T('hub.overview.freeShort', 'free') + (dd.free_pct != null ? ' · ' + dd.free_pct + '%' : '') + (dd.limited_by ? ' · ' + T('hub.overview.wslLimit', 'Windows drive') + ' ' + dd.limited_by : '')), dd.free_pct != null ? 100 - dd.free_pct : null),
                 tile(dj.status, T('hub.overview.diskJobs', 'Disk (job results)'), dj.free_pct != null ? esc(fmtBytes(dj.free)) : '—',
-                    esc(T('hub.overview.freeShort', 'free') + (dj.free_pct != null ? ' · ' + dj.free_pct + '%' : '')), dj.free_pct != null ? 100 - dj.free_pct : null),
+                    esc(T('hub.overview.freeShort', 'free') + (dj.free_pct != null ? ' · ' + dj.free_pct + '%' : '') + (dj.limited_by ? ' · ' + T('hub.overview.wslLimit', 'Windows drive') + ' ' + dj.limited_by : '')), dj.free_pct != null ? 100 - dj.free_pct : null),
                 tile((c.redis || {}).status, 'Redis', esc((c.redis || {}).label || '—'), esc((c.redis || {}).detail || '')),
                 tile((c.docker || {}).status, 'Docker', esc(((c.docker || {}).status === 'ok') ? 'OK' : '—'), esc((c.docker || {}).detail || '')),
             ];

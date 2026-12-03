@@ -52,7 +52,7 @@ PROJECT_ROLE_CONTRIBUTOR = Config.PROJECT_ROLE_CONTRIBUTOR
 PROJECT_ROLE_MANAGER = Config.PROJECT_ROLE_MANAGER
 PROJECT_ROLE_VIEWER = Config.PROJECT_ROLE_VIEWER
 from ..helpers.projects import PROJECT_ROLE_STUDENT  # the role education.py grades against
-from plan_service import DEFAULT_PLAN, get_plan_definition, get_plan_max_projects, is_valid_plan, normalize_plan
+from plan_service import DEFAULT_PLAN, get_plan_definition, get_plan_max_projects, is_valid_plan, normalize_plan, plan_limits_enabled
 from model_overrides import apply_overrides_to_models, fetch_model_overrides, get_model_state
 
 from ..app import NODE_ID_PATTERN, SUPPORTED_MODEL_IDS, app, get_redis_connection, logger, socketio
@@ -235,8 +235,8 @@ def handle_projects():
         if db.execute('SELECT 1 FROM projects WHERE team_id = %s AND lower(name) = lower(%s)', (team_id, project_name)).fetchone():
             return jsonify({'status': 'error', 'message': f'A project named "{project_name}" already exists in this team'}), 409
 
-        # Check user's current project count against their plan limit (unlocked in LOCAL_LAB_MODE)
-        if not getattr(Config, 'LOCAL_LAB_MODE', True):
+        # Check user's current project count against their plan limit (off on a self-hosted lab)
+        if plan_limits_enabled():
             count_result = db.execute(
                 'SELECT COUNT(*) as count FROM project_assignments WHERE user_id = %s AND role = %s',
                 (user_id, Config.PROJECT_ROLE_MANAGER)
@@ -671,6 +671,50 @@ def _create_single_invitation(db, project_id, project_name, inviter_id, inviter_
     if invitee:
         return 'invited', f'Invitation sent to {display_target}.'
     return 'invited', f'Invitation emailed to {display_target}. They will need to create an account with that address.'
+
+
+@app.route('/api/projects/<int:project_id>/invite-suggestions', methods=['GET'])
+@login_required
+@project_role_required({PROJECT_ROLE_MANAGER})
+def project_invite_suggestions(project_id):
+    """Usernames a project manager can invite (autocomplete for the invite box).
+
+    Matches active accounts by username or display name and leaves out current
+    members and people who already have a pending invitation. Emails are never
+    returned, so this works on labs without any mail setup.
+    """
+    query = (request.args.get('q') or '').strip().lower()[:64]
+    db = get_db()
+    like = f"%{query}%"
+    prefix = f"{query}%"
+    rows = db.execute(
+        """
+        SELECT u.id AS user_id, u.username, u.legal_name
+        FROM users u
+        WHERE COALESCE(u.is_active, 1) = 1
+          AND u.id <> %s
+          AND (lower(u.username) LIKE %s OR lower(COALESCE(u.legal_name, '')) LIKE %s)
+          AND NOT EXISTS (
+              SELECT 1 FROM project_assignments pa WHERE pa.project_id = %s AND pa.user_id = u.id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM invitations i
+              WHERE i.project_id = %s AND i.status = 'pending'
+                AND (lower(i.invitee_email) = lower(u.username)
+                     OR lower(i.invitee_email) IN (
+                         SELECT lower(uc.email) FROM user_credentials uc WHERE uc.user_id = u.id
+                     ))
+          )
+        ORDER BY CASE WHEN lower(u.username) LIKE %s THEN 0 ELSE 1 END, lower(u.username)
+        LIMIT 8
+        """,
+        (session['user_id'], like, like, project_id, project_id, prefix),
+    ).fetchall()
+    users = []
+    for row in rows:
+        name = (row['legal_name'] or '').strip()
+        users.append({'username': row['username'], 'name': name if name != row['username'] else ''})
+    return jsonify({'status': 'success', 'users': users})
 
 
 @app.route('/api/projects/<int:project_id>/invitations', methods=['POST'])

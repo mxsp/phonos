@@ -376,7 +376,7 @@
 
         invite: function (project) {
             var self = this;
-            var email = global.prompt(t('invitePrompt', 'Email address to invite'));
+            var email = global.prompt(t('invitePrompt', 'Username to invite (or an email address)'));
             if (!email || !email.trim()) return;
             jsonRequest('/api/projects/' + project.id + '/invitations', 'POST', {
                 email: email.trim(),

@@ -638,9 +638,91 @@ def resolve_bind_host(requested: str | None) -> tuple[str, str]:
     return DEFAULT_HOST, "default"
 
 
+def _port_in_use(port: int) -> bool:
+    """True when something already accepts connections on this port on this machine."""
+    import socket
+
+    for family, addr in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.5)
+                if sock.connect_ex((addr, port)) == 0:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _running_phonos_url(port: int) -> str | None:
+    """Base URL of a Phonos server already answering on ``port`` (``/api/version``), else None."""
+    import ssl
+    import urllib.request
+
+    insecure = ssl.create_default_context()
+    insecure.check_hostname = False
+    insecure.verify_mode = ssl.CERT_NONE  # self-signed local certificate
+    for scheme in ("http", "https"):
+        url = f"{scheme}://{LOOPBACK_HOST}:{port}"
+        try:
+            with urllib.request.urlopen(f"{url}/api/version", timeout=1.5,
+                                        context=insecure if scheme == "https" else None) as resp:
+                data = json.loads(resp.read(4096).decode("utf-8", "replace") or "{}")
+            if isinstance(data, dict) and data.get("version"):
+                return url
+        except Exception:  # noqa: BLE001 - not Phonos, or not this scheme
+            continue
+    return None
+
+
+def _wait_for_port(port: int, seconds: float = 20.0) -> bool:
+    """Wait until ``port`` is free (used after an in-app restart). True when it freed up."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not _port_in_use(port):
+            return True
+        time.sleep(0.25)
+    return not _port_in_use(port)
+
+
+def resolve_launch_port(port: int, *, explicit: bool, avoid: tuple[int, ...] = (), label: str = "Phonos",
+                        no_browser: bool = False) -> int | None:
+    """Pick the port to serve on, or return None when there is nothing left to start.
+
+    * Port free: use it.
+    * A Phonos server already answers there: say so, open it in the browser, return None.
+    * Another program holds a default port: use the next free one (and say so).
+    * Another program holds a port the user chose: explain and fail (``-1``).
+    """
+    if not _port_in_use(port):
+        return port
+    existing = _running_phonos_url(port)
+    if existing:
+        print("=" * 68)
+        print(f"  {label} is already running: {existing}")
+        print("  Opening it instead of starting a second copy.")
+        print("=" * 68)
+        if not no_browser and os.environ.get("PHONOS_NO_BROWSER") != "1":
+            webbrowser.open(existing)
+        return None
+    if explicit:
+        print(f"ERROR: Port {port} is already used by another program. "
+              f"Stop that program or start Phonos with a different --port.", file=sys.stderr)
+        return -1
+    for candidate in range(port + 1, port + 50):
+        if candidate in avoid or _port_in_use(candidate):
+            continue
+        print(f"[Phonos] Port {port} is used by another program; using port {candidate} instead.", file=sys.stderr)
+        return candidate
+    print(f"ERROR: No free port found between {port} and {port + 49}. Start Phonos with --port.", file=sys.stderr)
+    return -1
+
+
 def _restart_argv(mode: str, port: int, base_dir: Path, requested_host: str | None) -> list[str]:
     prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "phonos_app.launcher"]
-    argv = prefix + ["--mode", mode, "--port", str(port), "--data-dir", str(base_dir), "--no-browser"]
+    argv = prefix + ["--mode", mode, "--port", str(port), "--data-dir", str(base_dir), "--no-browser",
+                     "--wait-for-port"]
     if requested_host:
         argv += ["--host", requested_host]
     return argv
@@ -659,9 +741,26 @@ def run_single(
     admin_password: str = "",
     admin_name: str = "Administrator",
     lab_name: str = "Phonos Lab",
+    explicit_port: bool | None = None,
+    wait_for_port: bool = False,
 ) -> int:
     original_env = dict(os.environ)
     requested_host = host
+    if not init_only:
+        if wait_for_port:
+            if not _wait_for_port(port):
+                print(f"ERROR: Port {port} did not become free after the restart.", file=sys.stderr)
+                return 1
+        else:
+            if explicit_port is None:
+                explicit_port = port not in (PLAYGROUND_PORT, PRODUCTION_PORT)
+            label = "Phonos Playground" if mode == "playground" else "Phonos Production"
+            resolved = resolve_launch_port(port, explicit=explicit_port, label=label, no_browser=no_browser)
+            if resolved is None:
+                return 0
+            if resolved == -1:
+                return 1
+            port = resolved
     _ensure_valid_stdio(base_dir)
     data_dir = _mode_data_dir(base_dir, mode)
     _configure_env_before_import(mode, data_dir)
@@ -777,6 +876,20 @@ def run_both(
     admin_name: str = "",
 ) -> int:
     _ensure_valid_stdio(base_dir)
+    pg_port = resolve_launch_port(playground_port, explicit=playground_port != PLAYGROUND_PORT,
+                                  avoid=(production_port,), label="Phonos Playground", no_browser=no_browser)
+    prod_port = resolve_launch_port(production_port, explicit=production_port != PRODUCTION_PORT,
+                                    avoid=(playground_port, pg_port or 0), label="Phonos Production",
+                                    no_browser=no_browser)
+    if pg_port == -1 or prod_port == -1:
+        return 1
+    if pg_port is None and prod_port is None:
+        return 0
+    if pg_port is None or prod_port is None:
+        print("ERROR: One of the two Phonos servers is already running. Stop it first, or start the "
+              "other one on its own (phonos playground / phonos production).", file=sys.stderr)
+        return 1
+    playground_port, production_port = pg_port, prod_port
     # Stop any APScheduler started when phonos_app was imported in this supervisor process
     app_mod = sys.modules.get("phonos_app.app")
     if app_mod and hasattr(app_mod, "scheduler"):
@@ -880,6 +993,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--admin-name", default="Administrator")
     p.add_argument("--lab-name", default=os.environ.get("PHONOS_LAB_NAME", "Phonos Lab"))
     p.add_argument("--https", action="store_true", help="Serve over HTTPS with an auto-generated self-signed certificate")
+    # Internal: set by the in-app restart, which relaunches while the old process is still exiting.
+    p.add_argument("--wait-for-port", action="store_true", help=argparse.SUPPRESS)
     return p
 
 
@@ -927,6 +1042,8 @@ def main(argv: list[str] | None = None) -> int:
         admin_password=args.admin_password,
         admin_name=args.admin_name,
         lab_name=args.lab_name,
+        explicit_port=bool(args.port),
+        wait_for_port=args.wait_for_port,
     )
 
 

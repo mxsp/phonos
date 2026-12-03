@@ -900,8 +900,11 @@ def register():
     Presents itself as the Trusted Tester application while the gate is on
     (new accounts only reach regular access after admin review)."""
     tt_mode = gate_enabled()
+    # Without email verification (the self-hosted default) an email address is optional:
+    # local accounts sign in with their username and get invited to projects by username.
+    email_required = bool(Config.ENABLE_2FA)
     if request.method == 'GET':
-        return render_template('register.html', trusted_tester_mode=tt_mode)
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required)
 
     # POST - Process registration
     username = (request.form.get('username') or '').strip()
@@ -915,25 +918,25 @@ def register():
     accept_tos = request.form.get('accept_tos')
 
     # Validation
-    if not username or not email or not legal_name or not password:
-        return render_template('register.html', trusted_tester_mode=tt_mode, error='Please fill in all required fields.')
+    if not username or not password or (email_required and (not email or not legal_name)):
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='Please fill in all required fields.')
 
     if password != confirm_password:
-        return render_template('register.html', trusted_tester_mode=tt_mode, error='Passwords do not match.')
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='Passwords do not match.')
 
     if len(password) < 8:
-        return render_template('register.html', trusted_tester_mode=tt_mode, error='Password must be at least 8 characters.')
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='Password must be at least 8 characters.')
 
     if not accept_tos:
-        return render_template('register.html', trusted_tester_mode=tt_mode, error='You must accept the Terms and Privacy Policy.')
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='You must accept the Terms and Privacy Policy.')
 
     # Check if user already exists
     db = get_db()
     if db.execute('SELECT id FROM users WHERE username = %s', (username,)).fetchone():
-        return render_template('register.html', trusted_tester_mode=tt_mode, error='This username is already taken.')
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='This username is already taken.')
 
-    if db.execute('SELECT id FROM user_credentials WHERE email = %s', (email,)).fetchone():
-        return render_template('register.html', trusted_tester_mode=tt_mode, error='This email is already registered.')
+    if email and db.execute('SELECT id FROM user_credentials WHERE email = %s', (email,)).fetchone():
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='This email is already registered.')
 
     # Direct account creation when 2FA/email-verification is disabled (all 2FA/email code preserved below as dormant code)
     if not Config.ENABLE_2FA:
@@ -942,7 +945,7 @@ def register():
             cnt_row = db.execute('SELECT COUNT(*) as cnt FROM users').fetchone()
             cnt = cnt_row['cnt'] if isinstance(cnt_row, dict) or hasattr(cnt_row, 'keys') else cnt_row[0]
             if int(cnt or 0) > 0:
-                return render_template('register.html', trusted_tester_mode=tt_mode, error='Public registration is disabled on this lab instance. Please ask your Lab Administrator to create your account.')
+                return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='Public registration is disabled on this lab instance. Please ask your Lab Administrator to create your account.')
         try:
             cnt_row = db.execute('SELECT COUNT(*) as cnt FROM users').fetchone()
             cnt = int((cnt_row['cnt'] if isinstance(cnt_row, dict) or hasattr(cnt_row, 'keys') else cnt_row[0]) or 0)
@@ -952,7 +955,7 @@ def register():
                 username=username,
                 password=password,
                 system_role=assigned_role,
-                email=email,
+                email=email or None,
                 legal_name=legal_name or username,
                 actor=username,
             )
@@ -972,10 +975,10 @@ def register():
             session['system_role'] = acct['system_role']
             return redirect(url_for('oversight', auto=1))
         except ValueError as ve:
-            return render_template('register.html', trusted_tester_mode=tt_mode, error=str(ve))
+            return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error=str(ve))
         except Exception as exc:
             logger.error(f"Direct registration error: {exc}", exc_info=True)
-            return render_template('register.html', trusted_tester_mode=tt_mode, error='An internal error occurred during account creation.')
+            return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='An internal error occurred during account creation.')
 
     # Hash password (dormant email-verification / 2FA branch when ENABLE_2FA=true)
     hashed_password = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt())
@@ -998,7 +1001,7 @@ def register():
         r.setex(f"verification:{verification_token}", 86400, json.dumps(user_data))  # 24 hours
     except redis.RedisError as e:
         logger.error(f"Redis error during registration: {e}", exc_info=True)
-        return render_template('register.html', trusted_tester_mode=tt_mode, error='An internal error occurred. Please try again later.')
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='An internal error occurred. Please try again later.')
 
     # Send verification email
     verification_url = url_for('verify_email', token=verification_token, _external=True)
@@ -1011,7 +1014,7 @@ def register():
 
     if not send_email(email, subject, body, async_=False):
         logger.error(f"Failed to send verification email to {email}")
-        return render_template('register.html', trusted_tester_mode=tt_mode, error='Failed to send verification email. Please contact support.')
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='Failed to send verification email. Please contact support.')
 
     # Show success message with disclaimer modal
     return render_template('register_success.html')
@@ -1106,6 +1109,48 @@ def _password_reset_mail_ready() -> bool:
     return bool(app.config.get("MAIL_SERVER") and (app.config.get("MAIL_DEFAULT_SENDER") or app.config.get("MAIL_USERNAME")))
 
 
+def _request_admin_password_reset(username: str) -> None:
+    """Tell every admin (in-app) that ``username`` needs a new password.
+
+    For labs without mail. Silent when the user does not exist (no account enumeration)
+    and throttled to one request per user per hour.
+    """
+    clean = (username or '').strip()[:150]
+    if not clean:
+        return
+    db = get_db()
+    from ..helpers.lab_accounts import ensure_lab_accounts_schema
+    ensure_lab_accounts_schema(db)  # system_role / is_active on older databases
+    user = db.execute(
+        'SELECT id, username FROM users WHERE lower(username) = lower(%s) AND COALESCE(is_active, 1) = 1',
+        (clean,),
+    ).fetchone()
+    if not user:
+        return
+    try:
+        if not get_redis_connection().set(f"pwreset_admin_request:{user['id']}", '1', nx=True, ex=3600):
+            return
+    except Exception as exc:  # noqa: BLE001 - throttling is best effort
+        logger.warning(f"Password reset request throttle unavailable: {exc}")
+    from ..helpers.notifications import create_user_notification
+
+    admins = db.execute(
+        "SELECT id FROM users WHERE (is_admin = 1 OR system_role = 'admin') AND COALESCE(is_active, 1) = 1"
+    ).fetchall()
+    for admin in admins:
+        if admin['id'] == user['id']:
+            continue
+        create_user_notification(
+            db,
+            admin['id'],
+            'Password reset requested',
+            f"{user['username']} asked for a new password. Set one in Server Settings → Accounts → Edit.",
+            category='system',
+            metadata={'kind': 'password_reset_request', 'user_id': user['id'], 'username': user['username']},
+        )
+    db.commit()
+
+
 def _forgot_password_page(**ctx):
     return render_template('forgot_password.html', mail_ready=_password_reset_mail_ready(),
                            admin_contact=(os.environ.get('PHONOS_ADMIN_CONTACT') or '').strip()[:200], **ctx)
@@ -1114,6 +1159,13 @@ def _forgot_password_page(**ctx):
 @app.route('/forgot_password', methods=['GET', 'POST'])
 def forgot_password():
     if request.method == 'POST':
+        if request.form.get('action') == 'admin_request':
+            # Same answer whether or not the username exists (no account enumeration).
+            try:
+                _request_admin_password_reset(request.form.get('username') or '')
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"Could not record password reset request: {exc}", exc_info=True)
+            return _forgot_password_page(admin_requested=True)
         email = (request.form.get('email') or '').strip()
         # Same answer whether or not the address has an account (no account enumeration).
         sent_ctx = {'sent': True}

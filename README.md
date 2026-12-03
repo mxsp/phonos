@@ -136,6 +136,10 @@ Then start Phonos:
 .venv/bin/phonos both                            # Run Playground (:5040) + Production (:5041) side by side
 ```
 
+Starting Phonos when it is already running opens the running instance in your browser instead of failing. If another program holds the default port, Phonos picks the next free one and prints the URL; a port you choose with `--port` is never changed silently.
+
+**Self-hosted defaults:** a self-hosted lab (`LOCAL_LAB_MODE=true`, no Stripe key) has no plan caps, no credits, no per-user storage quotas and no email verification. Accounts need only a username and password, and project invitations go by username (the invite box suggests matching users). The real limit is the server's disk; admins can switch storage quotas or credits on in **Server Settings → Updates & Instance → Usage & limits**.
+
 ### Option 3: Docker Compose (Playground + Production + PostgreSQL + Redis + MRS)
 
 ```bash
@@ -326,7 +330,8 @@ phonos update --apply [--tag vX.Y.Z] [--allow-downgrade]
 
 Key environment variables (`.env.example`):
 - `SECRET_KEY`, `ENCRYPTION_KEY`: Session signing and AES/Fernet vault keys (auto-generated in `.data/` if blank in standalone mode).
-- `PHONOS_MODE`, `PHONOS_BIND_HOST`, `PHONOS_LOCALNET_ONLY` (`1` blocks non-private IPs by default), `PHONOS_TRUST_PROXY`, `PHONOS_HTTPS`, `LOCAL_LAB_MODE`, `ENABLE_2FA`, `ALLOW_PUBLIC_SIGNUP`.
+- `PHONOS_MODE`, `PHONOS_BIND_HOST`, `PHONOS_LOCALNET_ONLY` (`1` blocks non-private IPs by default), `PHONOS_TRUST_PROXY`, `PHONOS_HTTPS`, `LOCAL_LAB_MODE`, `ENABLE_2FA` (email verification + login codes; off by default), `ALLOW_PUBLIC_SIGNUP`.
+- `PHONOS_PLAN_LIMITS_ENABLED`, `PHONOS_STORAGE_LIMITS_ENABLED`, `PHONOS_CREDITS_ENABLED`: force plan caps, per-user storage quotas or credits on (`1`) or off (`0`); by default they are off on a self-hosted lab and on for hosted instances.
 - `DATABASE_URL` (PostgreSQL 16 in Docker Compose; SQLite default standalone), `REDIS_HOST`, `REDIS_PORT`.
 - `NOTEBOOK_BACKEND` (`auto` prefers Docker container isolation when available and falls back to the local Python kernel).
 - `PHONOS_UPDATE_REPO` (default `mxsp/phonos`).

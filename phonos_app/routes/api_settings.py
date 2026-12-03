@@ -43,7 +43,7 @@ PROJECT_MUTABLE_ROLES = Config.PROJECT_MUTABLE_ROLES
 PROJECT_ROLE_CONTRIBUTOR = Config.PROJECT_ROLE_CONTRIBUTOR
 PROJECT_ROLE_MANAGER = Config.PROJECT_ROLE_MANAGER
 PROJECT_ROLE_VIEWER = Config.PROJECT_ROLE_VIEWER
-from plan_service import DEFAULT_PLAN, get_plan_definition, is_valid_plan, normalize_plan
+from plan_service import DEFAULT_PLAN, get_plan_definition, is_valid_plan, normalize_plan, plan_allows_premium_features
 from model_overrides import apply_overrides_to_models, fetch_model_overrides, get_model_state
 
 from ..app import NODE_ID_PATTERN, SUPPORTED_MODEL_IDS, app, get_redis_connection, logger, socketio
@@ -394,7 +394,7 @@ def handle_settings():
             return jsonify({'status': 'error', 'message': 'User not found.'}), 404
 
         current_plan = normalize_plan(plan_row['plan'])
-        drawing_board_allowed = current_plan in {'Premium', 'Enterprise'}
+        drawing_board_allowed = plan_allows_premium_features(current_plan)
         if request.method == 'POST':
             data = request.json or {}
 
@@ -403,7 +403,7 @@ def handle_settings():
                 # Get current plan for drawing board validation
                 plan_row = db.execute('SELECT plan FROM users WHERE id = %s', (user_id,)).fetchone()
                 current_plan = normalize_plan(plan_row['plan']) if plan_row else 'Standard'
-                drawing_board_allowed = current_plan in {'Premium', 'Enterprise'}
+                drawing_board_allowed = plan_allows_premium_features(current_plan)
 
                 # Apply basic settings
                 primary_color = data.get('primary_color')
@@ -553,7 +553,7 @@ def handle_settings():
             except (TypeError, ValueError):
                 drawing_board_layout = []
             plan_from_row = normalize_plan(user['plan']) if 'plan' in user.keys() else current_plan
-            plan_allows_drawing_board = plan_from_row in {'Premium', 'Enterprise'}
+            plan_allows_drawing_board = plan_allows_premium_features(plan_from_row)
             vignette_val = bool(prefs['vignette_enabled'])
             edu_row = get_education_settings(db, user_id)
             return jsonify({
@@ -616,7 +616,7 @@ def verify_settings_2fa(token):
                 # Get current plan for drawing board validation
                 plan_row = db.execute('SELECT plan FROM users WHERE id = %s', (user_id,)).fetchone()
                 current_plan = normalize_plan(plan_row['plan']) if plan_row else 'Standard'
-                drawing_board_allowed = current_plan in {'Premium', 'Enterprise'}
+                drawing_board_allowed = plan_allows_premium_features(current_plan)
 
                 # Apply basic settings
                 primary_color = data.get('primary_color')
@@ -835,7 +835,7 @@ def drawing_board_layout():
         session.clear()
         return jsonify({'status': 'error', 'message': 'User not found.'}), 404
     current_plan = normalize_plan(plan_row['plan'])
-    drawing_board_allowed = current_plan in {'Premium', 'Enterprise'}
+    drawing_board_allowed = plan_allows_premium_features(current_plan)
     ensure_theme_preferences_table(db)
     if request.method == 'GET':
         if not drawing_board_allowed:
@@ -881,6 +881,9 @@ def drawing_board_layout():
     return jsonify({'status': 'success', 'layout': sanitized})
 
 
+NOTIFICATION_WINDOW_DAYS = 30
+
+
 @app.route('/api/notifications', methods=['GET'])
 @login_required
 def get_notifications():
@@ -893,12 +896,14 @@ def get_notifications():
     except (TypeError, ValueError):
         limit = 20
 
-    twenty_minutes_ago = datetime.utcnow() - timedelta(minutes=20)
+    # Keep notifications for a month: invitations and job results must still be there
+    # when someone comes back (this used to be a 20-minute window).
+    notification_cutoff = datetime.utcnow() - timedelta(days=NOTIFICATION_WINDOW_DAYS)
     user = db.execute('SELECT notifications_last_cleared FROM users WHERE id = %s', (user_id,)).fetchone()
     last_cleared_time = parse_sqlite_timestamp(user['notifications_last_cleared']) if user and user['notifications_last_cleared'] else None
 
     query = 'SELECT id, title, message, category, related_job_id, is_read, created_at, metadata FROM notifications WHERE user_id = %s AND created_at > %s'
-    params = [user_id, twenty_minutes_ago]
+    params = [user_id, notification_cutoff]
 
     if last_cleared_time:
         query += ' AND created_at > %s'
@@ -910,7 +915,7 @@ def get_notifications():
     rows = db.execute(query, tuple(params)).fetchall()
 
     unread_query = 'SELECT COUNT(*) as count FROM notifications WHERE user_id = %s AND is_read = 0 AND created_at > %s'
-    unread_params = [user_id, twenty_minutes_ago]
+    unread_params = [user_id, notification_cutoff]
     if last_cleared_time:
         unread_query += ' AND created_at > %s'
         unread_params.append(last_cleared_time)

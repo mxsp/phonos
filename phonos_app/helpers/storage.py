@@ -30,14 +30,42 @@ def format_storage_bytes(num_bytes: int) -> str:
     return f"{value:.2f} {units[power]}"
 
 
+def _server_free_bytes() -> int:
+    """Free space on the disk that holds user files (WSL-aware)."""
+    from .disk_space import disk_usage
+
+    candidates = [app.config.get("UPLOAD_FOLDER"), app.config.get("JOB_OUTPUT_DIR"), os.getcwd()]
+    for path in candidates:
+        if path and os.path.isdir(path):
+            try:
+                return max(0, int(disk_usage(path).free))
+            except OSError:
+                continue
+    return 0
+
+
 def get_user_storage_state(db, user_id: int) -> dict:
     row = db.execute(
         "SELECT storage_used, storage_quota FROM users WHERE id = %s", (user_id,)
     ).fetchone()
     if not row:
         return {"used": 0, "quota": 0, "available": 0, "overage": 0}
-    quota = max(0, int(row["storage_quota"] or 0))
     used = max(0, int(row["storage_used"] or 0))
+
+    from .usage_limits import storage_limits_enabled
+
+    if not storage_limits_enabled(db):
+        # Self-hosted lab without per-user quotas: the only limit is the server disk.
+        available = _server_free_bytes()
+        return {
+            "used": used,
+            "quota": used + available,
+            "available": available,
+            "overage": 0,
+            "unlimited": True,
+        }
+
+    quota = max(0, int(row["storage_quota"] or 0))
     available = max(0, quota - used)
     overage = max(0, used - quota)
     return {
@@ -45,6 +73,7 @@ def get_user_storage_state(db, user_id: int) -> dict:
         "quota": quota,
         "available": available,
         "overage": overage,
+        "unlimited": False,
     }
 
 

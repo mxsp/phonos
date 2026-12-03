@@ -8,6 +8,7 @@ import shutil
 import hashlib
 import re
 
+from datetime import datetime, timedelta
 from unittest.mock import patch, Mock
 
 # Ensure the project root is available for module imports before patching
@@ -1385,6 +1386,102 @@ class CollaborationTestCase(MainAppTestCase):
             ).fetchone()
             self.assertIsNotNone(owner_notification)
             self.assertIn('accepted the invitation', owner_notification['message'])
+
+    @patch('phonos_app.routes.api.send_email')
+    def test_invite_suggestions_by_username(self, mock_send_email):
+        """Managers get username suggestions; members and pending invitees are left out."""
+        mock_send_email.return_value = True
+        self._register_and_verify_user('owner_sugg', 'owner_sugg@test.com', 'Owner Sugg')
+        self._register_and_verify_user('alice_lab', 'alice_lab@test.com', 'Alice Lab')
+        self._register_and_verify_user('alina_lab', 'alina_lab@test.com', 'Alina Lab')
+
+        self._login('owner_sugg')
+        project_id = self._create_project('Suggestion Project').get_json()['id']
+
+        res = self.app.get(f'/api/projects/{project_id}/invite-suggestions?q=ali')
+        self.assertEqual(res.status_code, 200)
+        names = [u['username'] for u in res.get_json()['users']]
+        self.assertIn('alice_lab', names)
+        self.assertIn('alina_lab', names)
+        self.assertNotIn('owner_sugg', names)
+        self.assertNotIn('email', res.get_json()['users'][0])
+
+        invite = self.app.post(f'/api/projects/{project_id}/invitations', json=dict(username='alice_lab', role='collaborator'))
+        self.assertEqual(invite.status_code, 200, invite.get_json())
+
+        names = [u['username'] for u in self.app.get(f'/api/projects/{project_id}/invite-suggestions?q=ali').get_json()['users']]
+        self.assertNotIn('alice_lab', names)
+        self.assertIn('alina_lab', names)
+
+        # Non-managers cannot list users.
+        self._login('alina_lab')
+        self.assertEqual(self.app.get(f'/api/projects/{project_id}/invite-suggestions?q=a').status_code, 403)
+
+    def test_password_reset_request_notifies_admins(self):
+        """Without mail, 'Ask an administrator' leaves an in-app notification for admins."""
+        self._register_and_verify_user('reset_admin', 'reset_admin@test.com', 'Reset Admin')
+        self._register_and_verify_user('forgetful', 'forgetful@test.com', 'Forgetful User')
+        with app.app_context():
+            db = get_db()
+            db.execute("UPDATE users SET is_admin = 1 WHERE username = 'reset_admin'")
+            db.commit()
+            admin_id = db.execute("SELECT id FROM users WHERE username = 'reset_admin'").fetchone()['id']
+            forgetful_id = db.execute("SELECT id FROM users WHERE username = 'forgetful'").fetchone()['id']
+        from phonos_app.app import get_redis_connection
+        get_redis_connection().delete(f"pwreset_admin_request:{forgetful_id}")  # throttle from an earlier test run
+
+        def admin_notes():
+            with app.app_context():
+                return get_db().execute(
+                    "SELECT message FROM notifications WHERE user_id = ? AND title = 'Password reset requested'",
+                    (admin_id,),
+                ).fetchall()
+
+        res = self.app.post('/forgot_password', data={'action': 'admin_request', 'username': 'forgetful'})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(admin_notes()), 1)
+        self.assertIn('forgetful', admin_notes()[0]['message'])
+
+        # Throttled: a second request within the hour adds nothing.
+        self.app.post('/forgot_password', data={'action': 'admin_request', 'username': 'forgetful'})
+        self.assertEqual(len(admin_notes()), 1)
+
+        # Unknown usernames get the same answer and notify nobody.
+        res = self.app.post('/forgot_password', data={'action': 'admin_request', 'username': 'nobody_here'})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(admin_notes()), 1)
+
+    def test_notifications_survive_longer_than_twenty_minutes(self):
+        self._register_and_verify_user('note_user', 'note_user@test.com', 'Note User')
+        self._login('note_user')
+        with app.app_context():
+            db = get_db()
+            uid = db.execute("SELECT id FROM users WHERE username = 'note_user'").fetchone()['id']
+            db.execute("UPDATE users SET notifications_last_cleared = NULL WHERE id = ?", (uid,))
+            db.execute(
+                "INSERT INTO notifications (user_id, title, message, category, created_at) VALUES (?, ?, ?, ?, ?)",
+                (uid, 'Old invite', 'from two days ago', 'project',
+                 (datetime.utcnow() - timedelta(days=2)).strftime('%Y-%m-%d %H:%M:%S')),
+            )
+            db.commit()
+        titles = [n['title'] for n in self.app.get('/api/notifications').get_json()['notifications']]
+        self.assertIn('Old invite', titles)
+
+    def test_register_without_email_when_verification_is_off(self):
+        """Self-hosted default (no email verification): username + password is enough."""
+        with patch('production.config.Config.ENABLE_2FA', False),              patch('production.config.Config.ALLOW_PUBLIC_SIGNUP', True, create=True):
+            page = self.app.get('/register')
+            self.assertNotIn(b'id="email" name="email" required', page.data)
+            res = self.app.post('/register', data=dict(
+                username='nomail_user',
+                password='Phonos-Test-pw-7!',
+                confirm_password='Phonos-Test-pw-7!',
+                accept_tos='on',
+            ))
+        self.assertIn(res.status_code, (302, 303), res.data[:500])
+        with app.app_context():
+            row = get_db().execute('SELECT id FROM users WHERE username = ?', ('nomail_user',)).fetchone()
+        self.assertIsNotNone(row)
 
     @patch('phonos_app.routes.api.send_email')
     def test_project_assignments_include_pending_invitations(self, mock_send_email):

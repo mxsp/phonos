@@ -5,6 +5,7 @@
     "direction": "ltr"
   },
   "common": {
+    "optionalParen": "(optional)",
     "phonos": "Phonos",
     "version": "v2.5.1 Research Preview",
     "loading": "Loading...",
@@ -156,6 +157,8 @@
     "markAllRead": "Mark all read"
   },
   "auth": {
+    "askAdminReset": "Ask an administrator to reset it",
+    "adminResetRequested": "Done. If that username exists, your Lab Administrators got a notification and can set a new password for you.",
     "signIn": "Sign in",
     "signUp": "Sign up",
     "signOut": "Sign out",
@@ -3215,7 +3218,7 @@
     "renamePrompt": "New project name",
     "projectRenamed": "Project renamed",
     "renameFailed": "Could not rename: ",
-    "invitePrompt": "Email address to invite",
+    "invitePrompt": "Username to invite (or an email address)",
     "inviteSent": "Invitation sent",
     "inviteFailed": "Could not invite: ",
     "switchToPhonos": "Switch to Phonos",

@@ -5779,7 +5779,7 @@ const Views = {
                                 <div class="card-body">
                                     <p class="text-sm text-muted" style="margin-bottom: var(--space-3);">Invite someone to collaborate on this project by username or email.</p>
                                     <div class="form-group">
-                                        <input type="text" class="form-input" id="invite-email-${projectId}" placeholder="Enter username or email">
+                                        <input type="text" class="form-input" id="invite-email-${projectId}" placeholder="Start typing a username (or enter an email)" autocomplete="off" data-invite-project="${projectId}">
                                     </div>
                                     <div class="form-group">
                                         <select class="form-select" id="invite-role-${projectId}">
@@ -41247,7 +41247,7 @@ const App = {
                     <div style="margin-bottom: var(--space-4);">
                         <label class="form-label">Add Collaborator</label>
                         <div class="flex gap-2">
-                            <input type="text" class="form-input" id="member-email" placeholder="Enter email or username" style="flex: 1;">
+                            <input type="text" class="form-input" id="member-email" placeholder="Username (or email)" autocomplete="off" data-invite-project="${projectId}" style="flex: 1;">
                             <select class="form-select" id="member-role" style="width: 120px;">
                                 <option value="collaborator">Contributor</option>
                                 <option value="spectator">Viewer</option>
@@ -41676,8 +41676,8 @@ const App = {
             title: 'Invite Team Member',
             content: `
                 <div class="form-group">
-                    <label class="form-label">Username or Email</label>
-                    <input type="text" class="form-input" id="new-member-email" placeholder="Enter username or email">
+                    <label class="form-label">Username</label>
+                    <input type="text" class="form-input" id="new-member-email" placeholder="Start typing a username (or enter an email)" autocomplete="off" data-invite-project="${projectId}">
                 </div>
                 <div class="form-group">
                     <label class="form-label">Role</label>
@@ -50755,6 +50755,43 @@ document.addEventListener('DOMContentLoaded', () => {
     App.init();
     App.updateThemeIcon();
 });
+// Username autocomplete for project invite boxes. Any input with
+// data-invite-project="<projectId>" gets a <datalist> of matching local users
+// (members and already-invited users are left out by the server).
+(function setupInviteAutocomplete() {
+    let timer = null;
+    let seq = 0;
+    document.addEventListener('input', (event) => {
+        const input = event.target;
+        if (!(input instanceof HTMLInputElement) || !input.dataset.inviteProject) return;
+        const projectId = input.dataset.inviteProject;
+        const query = input.value.trim();
+        if (query.includes('@') || query.length > 64) return;
+        let list = document.getElementById(input.getAttribute('list') || '');
+        if (!list) {
+            list = document.createElement('datalist');
+            list.id = `${input.id || 'invite'}-suggestions`;
+            input.setAttribute('list', list.id);
+            input.insertAdjacentElement('afterend', list);
+        }
+        clearTimeout(timer);
+        const mine = ++seq;
+        timer = setTimeout(async () => {
+            try {
+                const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}/invite-suggestions?q=${encodeURIComponent(query)}`, {
+                    credentials: 'same-origin',
+                    headers: { 'Accept': 'application/json' },
+                });
+                if (!resp.ok || mine !== seq) return;
+                const data = await resp.json();
+                list.innerHTML = (data.users || []).map((u) =>
+                    `<option value="${escapeHtml(u.username)}">${u.name ? escapeHtml(u.name) : ''}</option>`
+                ).join('');
+            } catch (_) { /* suggestions are optional */ }
+        }, 150);
+    });
+})();
+
 
 // Logic to handle duplicated job data in the submission wizard
 document.addEventListener('DOMContentLoaded', () => {

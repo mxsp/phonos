@@ -141,7 +141,7 @@
             }
 
             this.list.innerHTML = notifications.map(n => `
-                <div class="notification-item ${n.is_read ? '' : 'unread'}" data-id="${this.escapeHtml(n.id)}"${n.related_job_id ? ` data-job-id="${this.escapeHtml(n.related_job_id)}"` : ''}>
+                <div class="notification-item ${n.is_read ? '' : 'unread'}" data-id="${this.escapeHtml(n.id)}"${n.related_job_id ? ` data-job-id="${this.escapeHtml(n.related_job_id)}"` : ''}${this.targetAttr(n)}>
                     <div class="notification-icon ${this.escapeHtml(n.category) || 'system'}">
                         ${this.getIcon(n.category)}
                     </div>
@@ -162,9 +162,32 @@
                     const jobId = item.dataset.jobId;
                     if (jobId) {
                         window.location.href = `/view_output/${encodeURIComponent(jobId)}`;
+                        return;
                     }
+                    this.openTarget(item.dataset.target);
                 });
             });
+        },
+
+        // Where a click on a non-job notification goes: project invitations open the
+        // dashboard (accept / decline there), password-reset requests open Accounts.
+        targetAttr(n) {
+            const meta = n.metadata || {};
+            if (meta.kind === 'password_reset_request') return ' data-target="accounts" style="cursor: pointer;"';
+            if (meta.invitation_id || meta.invitation_token) return ' data-target="invitations" style="cursor: pointer;"';
+            return '';
+        },
+
+        openTarget(target) {
+            if (target === 'accounts') {
+                this.close();
+                if (window.ServerViews && typeof window.ServerViews.open === 'function') window.ServerViews.open('users');
+                else window.location.href = '/admin/accounts#users';
+            } else if (target === 'invitations') {
+                this.close();
+                if (window.Views && typeof window.Views.load === 'function') window.Views.load('dashboard');
+                else window.location.href = '/dashboard';
+            }
         },
 
         async markRead(id) {

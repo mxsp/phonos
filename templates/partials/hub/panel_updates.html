@@ -27,12 +27,19 @@
                                     <small id="s-credits-hint">Off on a local lab: jobs run without credit checks and credit counters are hidden.</small>
                                 </span>
                             </label>
-                            <div class="aa-field hub-field">
+                            <label class="hub-switch">
+                                <input type="checkbox" id="s-storage-limits-enabled" onchange="Hub.toggleStorageLimitFields()">
+                                <span>
+                                    <strong data-i18n="hub.usage.storageLimits">Enforce per-user storage limits</strong>
+                                    <small id="s-storage-limits-hint">Off on a self-hosted lab: users can store files until the server disk is full.</small>
+                                </span>
+                            </label>
+                            <div class="aa-field hub-field" id="s-storage-fields">
                                 <label class="form-label" for="s-default-storage" data-i18n="hub.usage.defaultStorage">Default storage limit per user (GB)</label>
                                 <input type="number" class="form-input" id="s-default-storage" min="0.1" max="102400" step="0.1" inputmode="decimal">
                                 <small class="hub-muted" data-i18n="hub.usage.defaultStorageHint">Used for new accounts. Change one user's limit in Users &rarr; Edit.</small>
                             </div>
-                            <label class="hub-switch">
+                            <label class="hub-switch" id="s-apply-storage-all-row">
                                 <input type="checkbox" id="s-apply-storage-all">
                                 <span><strong data-i18n="hub.usage.applyAll">Apply this limit to every existing user now</strong></span>
                             </label>

@@ -18,6 +18,10 @@ TESTS=(
   tests/test_server_views.py
   tests/test_auto_update.py
   tests/test_usage_limits.py
+  tests/test_selfhosted_limits.py
+  tests/test_launch_port.py
+  tests/test_disk_space.py
+  tests/test_model_licenses.py
   tests/test_oss_improvements.py
   tests/test_custom_models.py
   tests/test_custom_output.py

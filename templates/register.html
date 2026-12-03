@@ -268,13 +268,13 @@
                         <input type="text" class="form-input" id="username" name="username" required data-i18n-placeholder="auth.enterUsername" placeholder="jdoe">
                     </div>
                     <div class="form-group">
-                        <label class="form-label" for="email" data-i18n="auth.email">Email</label>
-                        <input type="email" class="form-input" id="email" name="email" required data-i18n-placeholder="auth.enterEmail" placeholder="john@example.com">
+                        <label class="form-label" for="email"><span data-i18n="auth.email">Email</span>{% if not email_required %} <span class="text-muted" data-i18n="common.optionalParen">(optional)</span>{% endif %}</label>
+                        <input type="email" class="form-input" id="email" name="email"{% if email_required %} required{% endif %} data-i18n-placeholder="auth.enterEmail" placeholder="john@example.com">
                     </div>
 
                     <div class="form-group full-width">
-                        <label class="form-label" for="legal_name" data-i18n="auth.legalName">Legal Name</label>
-                        <input type="text" class="form-input" id="legal_name" name="legal_name" required data-i18n-placeholder="auth.legalName" placeholder="John Doe">
+                        <label class="form-label" for="legal_name"><span data-i18n="auth.legalName">Legal Name</span>{% if not email_required %} <span class="text-muted" data-i18n="common.optionalParen">(optional)</span>{% endif %}</label>
+                        <input type="text" class="form-input" id="legal_name" name="legal_name"{% if email_required %} required{% endif %} data-i18n-placeholder="auth.legalName" placeholder="John Doe">
                     </div>
 
                     <div class="form-group">

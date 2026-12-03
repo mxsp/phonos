@@ -201,6 +201,40 @@ PLAN_ALIASES: Dict[str, str] = {
 }
 
 
+def plan_limits_enabled() -> bool:
+    """True when subscription-plan caps apply.
+
+    A self-hosted lab (``LOCAL_LAB_MODE``, the default, without a Stripe key) has no
+    plans to sell, so every account gets the full feature set and no project cap.
+    ``PHONOS_PLAN_LIMITS_ENABLED`` overrides this either way.
+    """
+    import os
+
+    env = (os.environ.get("PHONOS_PLAN_LIMITS_ENABLED") or "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    self_hosted = bool(getattr(Config, "LOCAL_LAB_MODE", True)) and not (
+        getattr(Config, "STRIPE_SECRET_KEY", None) or os.environ.get("STRIPE_SECRET_KEY")
+    )
+    return not self_hosted
+
+
+UNLIMITED_PROJECTS = 1_000_000
+
+
+def plan_allows_premium_features(plan: Optional[str]) -> bool:
+    """Premium-tier features (e.g. the drawing board); always on without plan limits."""
+
+    if not plan_limits_enabled():
+        return True
+    try:
+        return resolve_plan(plan) in {"Premium", "Enterprise"}
+    except KeyError:
+        return False
+
+
 def resolve_plan(plan: Optional[str]) -> str:
     """Return the canonical plan key or raise ``KeyError`` if unknown."""
 
@@ -267,6 +301,8 @@ def get_plan_storage_quota(plan: Optional[str]) -> int:
 def get_plan_max_projects(plan: Optional[str]) -> int:
     """Return the maximum number of projects allowed for a plan label."""
 
+    if not plan_limits_enabled():
+        return UNLIMITED_PROJECTS
     return get_plan_definition(plan).max_projects
 
 
@@ -279,6 +315,8 @@ def list_plan_keys() -> Iterable[str]:
 def is_enterprise_plan(plan: Optional[str]) -> bool:
     """Check whether a plan label corresponds to the Enterprise tier."""
 
+    if not plan_limits_enabled():
+        return True
     try:
         return resolve_plan(plan) == "Enterprise"
     except KeyError:
@@ -288,6 +326,8 @@ def is_enterprise_plan(plan: Optional[str]) -> bool:
 def plan_supports_organizations(plan: Optional[str]) -> bool:
     """Return ``True`` when the plan grants organization governance controls."""
 
+    if not plan_limits_enabled():
+        return True
     try:
         return resolve_plan(plan) in {"Managed Premium", "Enterprise"}
     except KeyError:

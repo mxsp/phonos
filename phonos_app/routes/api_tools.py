@@ -66,7 +66,11 @@ def iot_page():
         # Continue with temporary key
 
     from flask import make_response
-    response = make_response(render_template('iot.html', api_key=api_key))
+    from jinja2 import TemplateNotFound
+    try:
+        response = make_response(render_template('iot.html', api_key=api_key))
+    except TemplateNotFound:
+        return render_template('404.html'), 404
     response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     response.headers['Pragma'] = 'no-cache'
     response.headers['Expires'] = '0'

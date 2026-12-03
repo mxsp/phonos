@@ -62,6 +62,7 @@ class AuditEventType:
     USER_CREATED = "system.user.created"
     USER_DELETED = "system.user.deleted"
     ADMIN_ACTION = "system.admin.action"
+    MODEL_LICENSE_ACCEPTED = "system.model.license_accepted"
 
     # Consent Events (GDPR Art. 7(1) — proof of consent)
     CONSENT_GRANTED = "consent.analytics.granted"

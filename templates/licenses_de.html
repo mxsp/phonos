@@ -140,8 +140,7 @@
                 <div class="legal-section">
                     <h3 style="margin-bottom: var(--space-3);">
                         ESMFold
-                        <span class="badge badge-apache">Apache 2.0</span>
-                        <span class="badge badge-cc">CC BY 4.0</span>
+                        <span class="badge badge-mit">MIT</span>
                     </h3>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
                         <strong>Beschreibung:</strong> Vorhersage von Proteinstrukturen aus Aminosäuresequenzen
@@ -150,7 +149,7 @@
                         <strong>Ersteller:</strong> Meta Fundamental AI Research Protein Team (FAIR)
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Lizenz:</strong> Der Code ist unter Apache 2.0 lizenziert; die Modellparameter sind unter CC BY 4.0 lizenziert
+                        <strong>Lizenz:</strong> Der Code (facebookresearch/esm) und die esmfold_v1-Gewichte auf Hugging Face stehen unter der MIT-Lizenz. (ESM3 / ESM C sind andere Modelle mit anderen Bedingungen.)
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
                         <strong>Zitation:</strong> Lin, Zeming et al. "Evolutionary-scale prediction of atomic-level protein structure with a language model." Science 379.6637 (2023): 1123-1130.
@@ -428,7 +427,7 @@
                         <strong>Zweck:</strong> Führt die Inferenz für alle KI/ML-Modelle auf Phonos aus. An ein Modell übermittelte Eingaben (Sequenzen, Strukturen, Liganden, Parameter) werden zur Verarbeitung an NVIDIA NIM gesendet; die Ergebnisse werden an unseren Server in Deutschland zurückgegeben und dort gespeichert.
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Research Preview:</strong> Die bei NVIDIA gehosteten Modelle werden nur während der Research Preview zum Testen genutzt; NVIDIA stellt diese API zum Testen und Evaluieren bereit. Bezahlte Tarife führen die Modelle auf Rechnern aus, die FyreFly Systems betreibt. MolMIM steht in der Research Preview nur zum Testen bereit (siehe MolMIM oben).
+                        <strong>Research Preview:</strong> Die bei NVIDIA gehosteten Modelle werden nur während der Research Preview zum Testen genutzt; NVIDIA stellt diese API zum Testen und Evaluieren bereit. Bezahlte Tarife führen die Modelle auf Rechnern aus, die FyreFlySystems GbR betreibt. MolMIM steht in der Research Preview nur zum Testen bereit (siehe MolMIM oben).
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
                         <strong>Standort:</strong> USA (EU-Standardvertragsklauseln + EU-US Data Privacy Framework)
@@ -639,6 +638,8 @@
                     </p>
                 </div>
 
+                {% include 'partials/_model_license_table.html' %}
+
                 <h2 style="margin: var(--space-6) 0 var(--space-4);">Lizenzzusammenfassungen</h2>
 
                 <div class="legal-section">
@@ -686,14 +687,13 @@
                 </p>
 
                 <p class="text-secondary" style="margin-bottom: var(--space-4);">
-                    <strong>Kommerzielle Nutzung:</strong> Alle oben aufgeführten Modelle sind im Rahmen ihrer jeweiligen Lizenzen für die kommerzielle Nutzung verfügbar.
-                    Sie sind jedoch selbst dafür verantwortlich, die Einhaltung sämtlicher Lizenzbedingungen sicherzustellen.
+                    <strong>Kommerzieller &amp; Forschungsumfang:</strong> Phonos selbst wird unter der <em>Phonos Non-Commercial Source License (v1.0)</em> für persönliche, akademische und nicht-kommerzielle Forschung bereitgestellt. Angebundene KI-Modelle unterliegen jeweils eigenen Upstream-Lizenzen — insbesondere ist NVIDIA <strong>MolMIM</strong> auf nicht-kommerzielle Forschung und Entwicklung beschränkt, sofern keine gesonderte NVIDIA-Enterprise-Vereinbarung besteht. Prüfen Sie vor jeder kommerziellen oder klinischen F&amp;E-Nutzung stets die Lizenz des jeweiligen Modells.
                 </p>
 
-                <h2 style="margin: var(--space-6) 0 var(--space-4);">Kontakt</h2>
+                <h2 style="margin: var(--space-6) 0 var(--space-4);">Repository &amp; Hinweise</h2>
 
                 <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                    Bei Fragen zu Lizenzen oder Attributionen kontaktieren Sie uns bitte unter: <a href="mailto:help@fyreflysystems.de">help@fyreflysystems.de</a>
+                    Vollständige Lizenztexte, Modellattributionen und Sicherheitshinweise finden Sie unter <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener noreferrer">github.com/mxsp/phonos</a>.
                 </p>
 
                 <!-- Footer Links -->

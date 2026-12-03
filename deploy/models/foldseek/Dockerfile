@@ -10,5 +10,20 @@ WORKDIR /app
 COPY common/phonos_server.py foldseek/server.py /app/
 VOLUME ["/cache"]
 EXPOSE 8000
+# OCI + Phonos license metadata (generated from phonos_app/helpers/model_licenses.py; keep in sync, tests check it)
+LABEL org.opencontainers.image.title="Phonos model server: Foldseek" \
+      org.opencontainers.image.description="Fast structure similarity search" \
+      org.opencontainers.image.vendor="FyreFlySystems GbR" \
+      org.opencontainers.image.url="https://fyreflysystems.de" \
+      org.opencontainers.image.licenses="GPL-3.0-only AND LicenseRef-Phonos-NC-1.0" \
+      org.opencontainers.image.source="https://github.com/mxsp/phonos" \
+      org.opencontainers.image.documentation="https://github.com/mxsp/phonos/blob/main/deploy/models/README.md" \
+      io.phonos.model.id="foldseek" \
+      io.phonos.model.upstream="https://github.com/steineggerlab/foldseek" \
+      io.phonos.license.code="GPL-3.0-only" \
+      io.phonos.license.weights="none" \
+      io.phonos.license.commercial-use="yes" \
+      io.phonos.license.terms-url="https://github.com/steineggerlab/foldseek/blob/master/LICENSE.md" \
+      io.phonos.notice="Phonos server code: Phonos Non-Commercial Source License v1.0 (LicenseRef-Phonos-NC-1.0). Model code and weights keep their upstream licenses; see io.phonos.license.*"
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60m CMD curl -fsS http://127.0.0.1:8000/v1/health/ready || exit 1
 CMD ["python", "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]

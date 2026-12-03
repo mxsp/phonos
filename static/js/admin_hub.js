@@ -9,6 +9,8 @@
     const ME = Number(window.HUB_ME || 0);
     const NIM_CLOUD = 'https://health.api.nvidia.com/v1';
     const $ = (id) => document.getElementById(id);
+    // The nav status dots exist only on the standalone page, not when a panel is mounted in the app.
+    const setDot = (id, st) => { const el = $(id); if (el) el.className = 'hub-dot ' + st; };
 
     function T(key, fallback, params) {
         try {
@@ -86,7 +88,7 @@
 
         /* ---------------- tabs ---------------- */
         showTab(name) {
-            const valid = ['overview', 'users', 'keys', 'models', 'containers', 'endpoints', 'network', 'updates'];
+            const valid = ['overview', 'users', 'keys', 'models', 'containers', 'endpoints', 'network', 'updates', 'dependencies'];
             if (!valid.includes(name)) name = 'overview';
             if (!STANDALONE) {  // inside the main app: switch the app view instead
                 if (window.ServerViews) window.ServerViews.open(name);
@@ -116,6 +118,7 @@
                 endpoints: () => this.loadEndpoints(),
                 network: () => this.loadNetwork(),
                 updates: () => { this.loadInstance(); this.checkUpdates(false); },
+                dependencies: () => { if (window.PhonosDeps) window.PhonosDeps.mount($('deps-root'), { csrf: csrf() }); },
             };
             loaders[name]();
         },
@@ -135,7 +138,7 @@
             const overall = $('hl-overall');
             overall.className = 'hub-overall ' + st;
             overall.textContent = { ok: T('hub.status.ok', 'ALL SYSTEMS OK'), warn: T('hub.status.warn', 'NEEDS ATTENTION'), error: T('hub.status.error', 'PROBLEM') }[st] || '—';
-            $('nav-dot-overview').className = 'hub-dot ' + st;
+            setDot('nav-dot-overview', st);
             const c = h.checks || {};
             const tile = (cls, label, value, sub, pct) => `
                 <div class="hub-tile ${esc(cls)}">
@@ -158,9 +161,9 @@
                 tile(mem.status, T('hub.overview.memory', 'Memory'), mem.used_pct != null ? esc(mem.used_pct + '%') : '—',
                     esc(fmtBytes(mem.available) + ' ' + T('hub.overview.free', 'free of') + ' ' + fmtBytes(mem.total)), mem.used_pct),
                 tile(dd.status, T('hub.overview.diskData', 'Disk (data)'), dd.free_pct != null ? esc(fmtBytes(dd.free)) : '—',
-                    esc(T('hub.overview.freeShort', 'free') + (dd.free_pct != null ? ' · ' + dd.free_pct + '%' : '')), dd.free_pct != null ? 100 - dd.free_pct : null),
+                    esc(T('hub.overview.freeShort', 'free') + (dd.free_pct != null ? ' · ' + dd.free_pct + '%' : '') + (dd.limited_by ? ' · ' + T('hub.overview.wslLimit', 'Windows drive') + ' ' + dd.limited_by : '')), dd.free_pct != null ? 100 - dd.free_pct : null),
                 tile(dj.status, T('hub.overview.diskJobs', 'Disk (job results)'), dj.free_pct != null ? esc(fmtBytes(dj.free)) : '—',
-                    esc(T('hub.overview.freeShort', 'free') + (dj.free_pct != null ? ' · ' + dj.free_pct + '%' : '')), dj.free_pct != null ? 100 - dj.free_pct : null),
+                    esc(T('hub.overview.freeShort', 'free') + (dj.free_pct != null ? ' · ' + dj.free_pct + '%' : '') + (dj.limited_by ? ' · ' + T('hub.overview.wslLimit', 'Windows drive') + ' ' + dj.limited_by : '')), dj.free_pct != null ? 100 - dj.free_pct : null),
                 tile((c.redis || {}).status, 'Redis', esc((c.redis || {}).label || '—'), esc((c.redis || {}).detail || '')),
                 tile((c.docker || {}).status, 'Docker', esc(((c.docker || {}).status === 'ok') ? 'OK' : '—'), esc((c.docker || {}).detail || '')),
             ];
@@ -171,7 +174,7 @@
 
             const prov = h.providers || [];
             const worst = prov.some((p) => p.status === 'error') ? 'error' : (prov.some((p) => p.status === 'warn') ? 'warn' : (prov.some((p) => p.has_key) ? 'ok' : ''));
-            $('nav-dot-keys').className = 'hub-dot ' + worst;
+            setDot('nav-dot-keys', worst);
             $('health-keys').innerHTML = '<ul class="hub-list">' + prov.map((p) => {
                 const badge = !p.has_key ? `<span class="hub-badge none">${esc(T('hub.keys.notSet', 'Not set'))}</span>`
                     : (p.last_test && p.last_test.at

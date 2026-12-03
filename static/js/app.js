@@ -450,12 +450,13 @@ const BreadcrumbManager = {
         // Server Settings sections mounted by static/js/server_views.js (admins)
         'containers': 'Containers',
         'model-library': 'Model Library',
-        'server-overview': 'Server Health',
+        'server-overview': 'Server Settings',
         'server-users': 'Users',
         'server-keys': 'API Keys',
         'server-endpoints': 'Endpoints',
         'server-network': 'Network & Access',
-        'server-updates': 'Updates'
+        'server-updates': 'Updates',
+        'server-dependencies': 'Dependencies'
     },
 
     // Current context (e.g., project name)
@@ -513,14 +514,34 @@ const BreadcrumbManager = {
         const label = options.label || this.labels[viewName] || viewName;
         const context = options.context || {};
 
+        // Top-level sidebar views are siblings under Dashboard — reset the trail
+        // instead of stacking unrelated views endlessly.
+        const topLevelViews = new Set([
+            'dashboard', 'projects', 'jobs', 'submit-job', 'databases', 'files',
+            'usage', 'visualizer', 'settings', 'user-models', 'api-docs', 'bunches',
+            'flows', 'teams', 'search', 'api-tokens', 'admin'
+        ]);
+
         // Check if navigating back to an existing item
         const existingIndex = this.history.findIndex(item =>
             item.view === viewName && JSON.stringify(item.context) === JSON.stringify(context)
         );
 
-        if (existingIndex !== -1) {
+        const last = this.history[this.history.length - 1];
+        const isSection = (v) => !!(window.ServerViews && window.ServerViews.isSection && window.ServerViews.isSection(v));
+        if (viewName === 'dashboard') {
+            this.history = [{ view: 'dashboard', label: this.labels.dashboard || 'Dashboard', context: {} }];
+        } else if (topLevelViews.has(viewName)) {
+            this.history = [
+                { view: 'dashboard', label: this.labels.dashboard || 'Dashboard', context: {} },
+                { view: viewName, label, context }
+            ];
+        } else if (existingIndex !== -1) {
             // Truncate history to this point
             this.history = this.history.slice(0, existingIndex + 1);
+        } else if (last && isSection(viewName) && isSection(last.view)) {
+            // Server Settings tabs are siblings: switching tabs replaces the crumb instead of stacking one per tab.
+            this.history[this.history.length - 1] = { view: viewName, label, context };
         } else {
             // Add new item
             this.history.push({ view: viewName, label, context });
@@ -2713,10 +2734,19 @@ const Modal = {
         });
         this.confirmBtn.addEventListener('click', async () => {
             if (this.onConfirm) {
-                const result = this.onConfirm();
-                // Await the result if it's a promise (async callback)
-                if (result && typeof result.then === 'function') {
-                    await result;
+                try {
+                    let result = this.onConfirm();
+                    // Await the result if it's a promise (async callback)
+                    if (result && typeof result.then === 'function') {
+                        result = await result;
+                    }
+                    // Keep modal open when validation or submission explicitly returns false
+                    if (result === false) {
+                        return;
+                    }
+                } catch (err) {
+                    console.error('Modal onConfirm error:', err);
+                    return;
                 }
             }
             this.close();
@@ -2764,7 +2794,7 @@ const Modal = {
         return true;
     },
 
-    open({ title, content, confirmText = 'Confirm', cancelText = 'Cancel', onConfirm = null, onCancel = null, showFooter = true, showCancel = true, size = 'default', sticky = false }) {
+    open({ title, content, confirmText = 'Confirm', cancelText = 'Cancel', onConfirm = null, onCancel = null, showFooter = true, showCancel = true, size = 'default', sticky = false, confirmDanger = false }) {
         // The title is set dynamically per modal, so drop the static i18n binding;
         // otherwise the translation pass overwrites it with the generic placeholder.
         this.titleEl.removeAttribute('data-i18n');
@@ -2805,12 +2835,18 @@ const Modal = {
         if (sticky) {
             this.modal.classList.add('modal-sticky');
         }
+        this.confirmBtn.classList.remove('btn-primary', 'btn-danger');
+        this.confirmBtn.classList.add(confirmDanger ? 'btn-danger' : 'btn-primary');
 
+        this.overlay.setAttribute('aria-hidden', 'false');
         this.overlay.classList.add('active');
     },
 
     close() {
         this.overlay.classList.remove('active');
+        this.overlay.setAttribute('aria-hidden', 'true');
+        this.confirmBtn.classList.remove('btn-danger');
+        this.confirmBtn.classList.add('btn-primary');
         this.onConfirm = null;
         this.onCancel = null;
         this._sticky = false;
@@ -3220,7 +3256,7 @@ const Views = {
             'batch': 'Batch',
             'viewer': '3D Viewer',
             'teams': 'Teams',
-            'admin': 'Admin Panel',
+            'admin': 'Worker Oversight',
             'settings': 'Settings',
             'usage': 'Usage Analytics',
             'search': 'Search',
@@ -3229,9 +3265,13 @@ const Views = {
             'bunches': 'Batch Jobs',
             'databases': 'Public Databases',
             'notebook': 'Notebook IDE',
+            'user-models': 'Custom Models',
             'my-education': 'My Education'
         };
-        document.getElementById('page-title').textContent = titles[this.current] || (window.i18n ? window.i18n.t('app.phonos') : 'Phonos');
+        const pageTitle = document.getElementById('page-title');
+        // The static data-i18n="dashboard.title" made every later i18n pass reset the header to "Dashboard".
+        pageTitle.removeAttribute('data-i18n');
+        pageTitle.textContent = titles[this.current] || (window.i18n ? window.i18n.t('app.phonos') : 'Phonos');
     },
 
     // Helper: Generate Hero Banner
@@ -3321,7 +3361,7 @@ const Views = {
                         <span class="dash-v4-greeting-meta">${this.escapeHtml(username)}</span>
                     </div>
                     <div class="dash-v4-actions">
-                        <button class="dash-v4-btn" onclick="app.renderDashboard()" title="Refresh Data">
+                        <button type="button" class="dash-v4-btn" onclick="if (typeof API !== 'undefined' && API.invalidateCache) { API.invalidateCache('/api/dashboard'); API.invalidateCache('/api/projects'); API.invalidateCache('/api/jobs'); API.invalidateCache('/api/analytics'); API.invalidateCache('/api/user'); } Views.renderDashboard();" title="Refresh Data">
                             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
                             Refresh
                         </button>
@@ -3824,8 +3864,8 @@ const Views = {
             }
         }
 
-        // Compute avg compute time (mocking based on success rate logic if no real data)
-        let avgTime = '45s';
+        // Compute avg compute time from real completed jobs (show em-dash when none)
+        let avgTime = '—';
         if (jobs && jobs.length > 0) {
             let totalTime = 0;
             let count = 0;
@@ -11467,52 +11507,53 @@ console.log(data);`
                 : '<span class="badge badge-warning">Not Set</span>';
 
             this.contentArea.innerHTML = `
-                <div class="flex justify-between items-center" style="flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-5);">
-                    <div>
-                        <h2 style="margin: 0;">Worker &amp; Execution Oversight</h2>
-                        <div class="text-sm text-muted" style="margin-top: 4px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                <!-- Same header and stat cards as the Dashboard (.dash-v4-command-bar / .dash-v4-stat-card) -->
+                <div class="dash-v4-command-bar oversight-command-bar" style="margin-bottom: var(--ff-gap, 32px);">
+                    <div class="dash-v4-greeting">
+                        <h1>Worker &amp; Execution Oversight</h1>
+                        <span class="dash-v4-greeting-meta" style="flex-wrap: wrap; gap: 8px;">
                             <span>Uptime ${escapeHtml(fmtUptime(sys.system_uptime))}</span>
-                            <span>· Redis: <span class="badge badge-${sys.redis_mode === 'connected' ? 'success' : (sys.redis_mode === 'error' ? 'danger' : 'secondary')}">${escapeHtml(sys.redis_mode || 'unknown')}</span></span>
-                            <span>· NVIDIA Key: ${nimKeyLabel}</span>
+                            <span>· Redis <span class="badge badge-${sys.redis_mode === 'connected' ? 'success' : (sys.redis_mode === 'error' ? 'danger' : 'secondary')}">${escapeHtml(sys.redis_mode || 'unknown')}</span></span>
+                            <span>· NVIDIA key ${nimKeyLabel}</span>
                             <span>· Error rate ${(Number(sys.error_rate || 0) * 100).toFixed(1)}%</span>
-                        </div>
+                        </span>
                     </div>
-                    <div class="flex items-center" style="gap: 8px; flex-wrap: wrap;">
-                        <button class="btn btn-secondary btn-sm" onclick="Views.renderAdmin()">Refresh</button>
-                        <a class="btn btn-secondary btn-sm" href="#server-overview">System Health</a>
-                        <a class="btn btn-secondary btn-sm" href="#model-library">Model Library</a>
-                        <a class="btn btn-secondary btn-sm" href="#server-endpoints">Endpoints</a>
-                        <a class="btn btn-primary btn-sm" href="#server-keys">API Keys</a>
+                    <div class="dash-v4-actions" style="flex-wrap: wrap;">
+                        <button class="dash-v4-btn" onclick="Views.renderAdmin()"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg> Refresh</button>
+                        <a class="dash-v4-btn" href="#server-overview">System Health</a>
+                        <a class="dash-v4-btn" href="#model-library">Model Library</a>
+                        <a class="dash-v4-btn" href="#server-endpoints">Endpoints</a>
+                        <a class="dash-v4-btn dash-v4-btn-primary" href="#server-keys">API Keys</a>
                     </div>
                 </div>
 
-                <div class="grid grid-4" style="margin-bottom: var(--space-6);">
-                    <div class="card">
-                        <div class="card-body">
-                            <div class="text-sm text-muted">Ready Models</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${readyCount} <span class="text-sm text-muted" style="font-weight: 400;">/ ${activeCount}</span></div>
-                            <div class="text-sm text-muted">${selfHostedCount} self-hosted · ${cloudNimCount} Cloud NIM${needsKeyCount > 0 ? ` · ${needsKeyCount} need key` : ''}</div>
+                <div class="dash-v4-stats-row oversight-stats" style="margin-bottom: var(--ff-gap, 32px);">
+                    <div class="dash-v4-stat-card">
+                        <div class="dash-v4-stat-header"><span class="dash-v4-stat-title">Ready Models</span></div>
+                        <div class="dash-v4-stat-body">
+                            <span class="dash-v4-stat-value">${readyCount} / ${activeCount}</span>
+                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">${selfHostedCount} self-hosted · ${cloudNimCount} Cloud NIM${needsKeyCount > 0 ? ` · ${needsKeyCount} need key` : ''}</div>
                         </div>
                     </div>
-                    <div class="card">
-                        <div class="card-body">
-                            <div class="text-sm text-muted">Execution Nodes</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(sys.active_workers ?? 0))} <span class="text-sm text-muted" style="font-weight: 400;">Redis</span></div>
-                            <div class="text-sm text-muted">${deploymentsRunning} container(s) · ${extKeysActive} external wk_ key(s)</div>
+                    <div class="dash-v4-stat-card">
+                        <div class="dash-v4-stat-header"><span class="dash-v4-stat-title">Execution Nodes</span></div>
+                        <div class="dash-v4-stat-body">
+                            <span class="dash-v4-stat-value">${escapeHtml(String(sys.active_workers ?? 0))} Redis</span>
+                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">${deploymentsRunning} container(s) · ${extKeysActive} external wk_ key(s)</div>
                         </div>
                     </div>
-                    <div class="card">
-                        <div class="card-body">
-                            <div class="text-sm text-muted">Queues &amp; Jobs</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(String(totalQueuedDisplay))} <span class="text-sm text-muted" style="font-weight: 400;">queued</span></div>
-                            <div class="text-sm text-muted">${sys.jobs_processing || 0} processing · ${dbStats.jobs_today || 0} today · ${stuckJobs.length} stuck</div>
+                    <div class="dash-v4-stat-card">
+                        <div class="dash-v4-stat-header"><span class="dash-v4-stat-title">Queues &amp; Jobs</span></div>
+                        <div class="dash-v4-stat-body">
+                            <span class="dash-v4-stat-value">${escapeHtml(String(totalQueuedDisplay))} queued</span>
+                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">${sys.jobs_processing || 0} processing · ${dbStats.jobs_today || 0} today · ${stuckJobs.length} stuck</div>
                         </div>
                     </div>
-                    <div class="card">
-                        <div class="card-body">
-                            <div class="text-sm text-muted">Storage &amp; Workspace</div>
-                            <div style="font-size: var(--text-2xl); font-weight: 600;">${escapeHtml(dbStats.total_storage_used_formatted || '0 B')}</div>
-                            <div class="text-sm text-muted">${dbStats.total_users || 0} users · ${dbStats.total_projects || 0} projects · ${dbStats.total_jobs || 0} jobs</div>
+                    <div class="dash-v4-stat-card">
+                        <div class="dash-v4-stat-header"><span class="dash-v4-stat-title">Storage &amp; Workspace</span></div>
+                        <div class="dash-v4-stat-body">
+                            <span class="dash-v4-stat-value">${escapeHtml(dbStats.total_storage_used_formatted || '0 B')}</span>
+                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">${dbStats.total_users || 0} users · ${dbStats.total_projects || 0} projects · ${dbStats.total_jobs || 0} jobs</div>
                         </div>
                     </div>
                 </div>
@@ -12631,7 +12672,7 @@ console.log(data);`
                                         <line x1="2" y1="12" x2="22" y2="12"/>
                                         <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
                                     </svg>
-                                    FyreFly Systems
+                                    FyreFlySystems GbR
                                 </a>
                             </div>
                         </div>
@@ -32458,18 +32499,18 @@ const App = {
         Modal.open({
             title: 'Create New Project',
             content: `
-                <form id="create-project-form">
+                <form id="create-project-form" onsubmit="event.preventDefault(); document.getElementById('modal-confirm')?.click();">
                     <div class="form-group">
-                        <label class="form-label">Project Name</label>
-                        <input type="text" class="form-input" name="name" required placeholder="My Project">
+                        <label class="form-label" for="create-project-name">Project Name</label>
+                        <input type="text" id="create-project-name" class="form-input" name="name" required placeholder="My Project">
                     </div>
                     <div class="form-group">
-                        <label class="form-label">Description</label>
-                        <textarea class="form-textarea" name="description" placeholder="Project description"></textarea>
+                        <label class="form-label" for="create-project-desc">Description</label>
+                        <textarea id="create-project-desc" class="form-textarea" name="description" placeholder="Project description"></textarea>
                     </div>
                     <div class="form-group">
-                        <label class="form-label">Project Type</label>
-                        <select class="form-input" name="project_type">
+                        <label class="form-label" for="create-project-type">Project Type</label>
+                        <select id="create-project-type" class="form-input" name="project_type">
                             ${typeOptions}
                         </select>
                         <div style="margin-top:6px;">${typeHint}</div>
@@ -32480,20 +32521,29 @@ const App = {
             onConfirm: async () => {
                 const form = document.getElementById('create-project-form');
                 const formData = new FormData(form);
+                const name = String(formData.get('name') || '').trim();
+                if (!name) {
+                    Toast.error('Project name is required');
+                    form?.querySelector('[name="name"]')?.focus();
+                    return false;
+                }
 
                 try {
                     const project = await API.post('/api/projects', {
-                        name: formData.get('name'),
-                        description: formData.get('description'),
+                        name: name,
+                        description: String(formData.get('description') || '').trim(),
                         project_type: formData.get('project_type') || 'private',
                         // All projects are private for now; public projects are disabled.
                         is_private: true
                     });
                     Toast.success('Project created successfully');
                     API.invalidateCache('/api/projects');
+                    API.invalidateCache('/api/dashboard');
                     App.selectProject(project.id);
+                    return true;
                 } catch (error) {
                     Toast.error(error.message || 'Failed to create project');
+                    return false;
                 }
             }
         });
@@ -33200,6 +33250,16 @@ const App = {
     ],
 
     async submitJobForProject(projectId, cardElement = null) {
+        if (!projectId || String(projectId).trim() === '') {
+            if (cardElement) {
+                cardElement.innerHTML = `
+                    <div class="empty-state" style="padding: var(--space-8); text-align: center;">
+                        <p class="text-muted">Select a project above to configure and submit a job.</p>
+                    </div>
+                `;
+            }
+            return;
+        }
         try {
             // Fetch models, project files, user info, usage analytics, and user models
             const [modelsResponse, filesResponse, userInfoResponse, usageResponse, userModelsResponse] = await Promise.all([
@@ -33531,22 +33591,22 @@ const App = {
                     </div>
 
                     <!-- Footer Actions -->
-                    <div style="padding: var(--space-4) var(--space-6); background: var(--color-bg-secondary); border-top: 1px solid var(--color-border); display: flex; justify-content: space-between; align-items: center;">
-                        <button type="button" class="btn btn-secondary" id="inline-prev-btn-${projectId}" onclick="App.inlineJobPrevStep(${projectId})" style="display: none;">
+                    <div class="inline-job-footer" style="padding: var(--space-4) var(--space-6); background: var(--color-bg-secondary); border-top: 1px solid var(--color-border); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3);">
+                        <button type="button" class="btn btn-secondary" id="inline-prev-btn-${projectId}" onclick="App.inlineJobPrevStep(${projectId})" style="display: none; flex-shrink: 0;">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><polyline points="15 18 9 12 15 6"/></svg>
                             Back
                         </button>
-                        <div style="flex: 1; display: flex; justify-content: center; align-items: center;">
-                            <button type="button" class="btn btn-ghost" id="model-card-btn-${projectId}" onclick="App.showDetailedModelCard(${projectId})" style="display: none; font-size: 13px; color: var(--color-text-secondary); border: 1px dashed var(--color-border); padding: 4px 12px; border-radius: var(--r-ui, 0px); transition: all 0.2s;">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px;"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-                                Model Card with In-depth Description, Help and Author Links
+                        <div style="flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; align-items: center;">
+                            <button type="button" class="btn btn-ghost" id="model-card-btn-${projectId}" onclick="App.showDetailedModelCard(${projectId})" title="Model Card with In-depth Description, Help and Author Links" style="display: none; font-size: 13px; color: var(--color-text-secondary); border: 1px dashed var(--color-border); padding: 4px 12px; border-radius: var(--r-ui, 0px); transition: all 0.2s; max-width: 100%; white-space: normal; text-align: center;">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px; flex-shrink: 0;"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                                Model Card &amp; Docs
                             </button>
                         </div>
-                        <button type="button" class="btn btn-primary" id="inline-next-btn-${projectId}" onclick="App.inlineJobNextStep(${projectId})">
+                        <button type="button" class="btn btn-primary" id="inline-next-btn-${projectId}" onclick="App.inlineJobNextStep(${projectId})" style="flex-shrink: 0;">
                             Next Step
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: 8px;"><polyline points="9 18 15 12 9 6"/></svg>
                         </button>
-                        <button type="button" class="btn btn-success" id="inline-submit-btn-${projectId}" onclick="App.submitInlineJob(${projectId})" style="display: none; padding-left: 2rem; padding-right: 2rem; font-weight: 600;">
+                        <button type="button" class="btn btn-success" id="inline-submit-btn-${projectId}" onclick="App.submitInlineJob(${projectId})" style="display: none; flex-shrink: 0; padding-left: 2rem; padding-right: 2rem; font-weight: 600;">
                             Submit Job
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: 8px;"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
                         </button>
@@ -35432,8 +35492,10 @@ const App = {
         // Update step indicators
         form.querySelectorAll('.inline-job-step').forEach(step => {
             const stepNum = parseInt(step.dataset.step);
-            step.classList.toggle('active', stepNum === data.currentStep);
+            const isActive = stepNum === data.currentStep;
+            step.classList.toggle('active', isActive);
             step.classList.toggle('completed', stepNum < data.currentStep);
+            step.setAttribute('aria-selected', isActive ? 'true' : 'false');
         });
 
         // Update step content
@@ -38012,6 +38074,7 @@ const App = {
 
     closeInlineJobForm(projectId) {
         const form = document.getElementById(`inline-job-form-${projectId}`);
+        const wizardContainer = form ? form.closest('#wizard-container') : null;
         if (form) {
             const card = form.closest('.project-card-v2');
             form.remove();
@@ -38025,6 +38088,19 @@ const App = {
                 el.style.display = '';
                 el.removeAttribute('data-hidden-by-form');
             });
+
+            // On standalone #submit-job view, show a recovery CTA instead of a blank dead-end
+            if (wizardContainer && !card && !document.querySelector('.project-workspace')) {
+                wizardContainer.innerHTML = `
+                    <div class="empty-state" style="padding: var(--space-8); text-align: center;">
+                        <p class="text-muted" style="margin-bottom: var(--space-4);">Job configuration form closed.</p>
+                        <div style="display: flex; gap: var(--space-3); justify-content: center; flex-wrap: wrap;">
+                            <button type="button" class="btn btn-primary" onclick="App.submitJobForProject(${projectId}, document.getElementById('wizard-container'))">Start New Job</button>
+                            <button type="button" class="btn btn-secondary" onclick="Router.navigate('dashboard')">Back to Dashboard</button>
+                        </div>
+                    </div>
+                `;
+            }
         }
         if (window._inlineJobData) {
             delete window._inlineJobData[projectId];
@@ -41771,8 +41847,10 @@ const App = {
             }
 
             await API.patch(`/api/projects/${projectId}`, payload);
+            API.invalidateCache('/api/projects');
+            API.invalidateCache('/api/dashboard');
             Toast.success('Project settings saved');
-            Views.load('project');
+            App.selectProject(projectId);
         } catch (error) {
             Toast.error(error.message || 'Failed to save project settings');
         }
@@ -41797,20 +41875,26 @@ const App = {
             content: `
                 <p style="margin-bottom: var(--space-4);">This will permanently delete this project and all associated files and jobs. This action cannot be undone.</p>
                 <div class="form-group">
-                    <label class="form-label">Type "DELETE" to confirm</label>
-                    <input type="text" class="form-input" id="delete-project-confirm" placeholder="DELETE">
+                    <label class="form-label" for="delete-project-confirm">Type "DELETE" to confirm</label>
+                    <input type="text" class="form-input" id="delete-project-confirm" placeholder="DELETE" style="border: 1px solid rgba(255,255,255,0.35); background: rgba(0,0,0,0.35);">
                 </div>
             `,
             confirmText: 'Delete Project',
+            confirmDanger: true,
             onConfirm: async () => {
                 const confirmText = document.getElementById('delete-project-confirm').value;
                 if (confirmText !== 'DELETE') {
                     Toast.error('Please type DELETE to confirm');
+                    document.getElementById('delete-project-confirm')?.focus();
                     return false; // Prevent modal from closing
                 }
 
                 try {
                     await API.delete(`/api/projects/${projectId}`);
+                    API.invalidateCache('/api/projects');
+                    API.invalidateCache('/api/dashboard');
+                    API.invalidateCache('/api/analytics');
+                    API.invalidateCache('/api/user_info');
                     Toast.success('Project deleted');
                     sessionStorage.removeItem('selectedProject');
                     Views.load('projects');

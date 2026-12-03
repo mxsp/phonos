@@ -1,0 +1,86 @@
+{# Self-hostable Model Library: sources and code vs weights licenses, generated from phonos_app/helpers/model_licenses.py. #}
+{% set _de = (lang|default('en')) == 'de' %}
+{% set _lbl = {
+    'code': ('Code', 'Code'),
+    'code_license': ('Code-Lizenz', 'Code license'),
+    'weights': ('Gewichte / Modellkarte', 'Weights / model card'),
+    'weights_license': ('Gewichte-Lizenz', 'Weights license'),
+    'terms': ('Nutzungsbedingungen', 'Terms of use'),
+    'paper': ('Paper', 'Paper')} %}
+<h2 style="margin: var(--space-6) 0 var(--space-4);">{{ 'Wie Phonos zu diesen Modellen steht' if _de else 'How Phonos Relates to These Models' }}</h2>
+<div class="legal-section">
+    <p class="text-secondary">
+        {% if _de %}
+        Phonos ist ein Starter für Modelle anderer (etwa „Ollama für Biotech“). Phonos liefert <strong>keine Modellgewichte</strong> aus: Auf Ihre Anweisung lädt Ihr Server
+        Code und Gewichte direkt von der Originalquelle (GitHub, Hugging Face, NVIDIA, Google DeepMind …) oder Sie stellen sie selbst bereit. Es gelten die Lizenzen und
+        Nutzungsbedingungen des jeweiligen Anbieters. <strong>Der Betreiber der Instanz ist dafür verantwortlich, sie einzuhalten</strong> (einschließlich Zitier- und
+        Namensnennungspflichten, Ausschluss kommerzieller Nutzung, Weitergabeverbote). Die Phonos-Lizenz gilt ausschließlich für Phonos selbst und verleiht keinerlei Rechte an Modellen.
+        Bei Modellen mit einschränkenden oder fehlenden Gewichte-Bedingungen verlangt die Model Library eine ausdrückliche Bestätigung durch einen Administrator (wer und wann wird protokolliert).
+        {% else %}
+        Phonos is a launcher for other people's models (think "Ollama for biotech"). It ships <strong>no model weights</strong>: when an operator asks, the server downloads code and
+        weights straight from the original source (GitHub, Hugging Face, NVIDIA, Google DeepMind, ...), or the operator supplies them. The upstream licenses and terms apply.
+        <strong>The operator of the instance is responsible for complying with each model's license</strong> (including citation and attribution duties, non-commercial limits and
+        redistribution bans). Phonos' own license covers only Phonos and grants no rights in any model. For models with restrictive or missing weights terms the Model Library requires
+        an explicit acceptance by an administrator (who and when is recorded in the audit log).
+        {% endif %}
+    </p>
+</div>
+<h2 style="margin: var(--space-6) 0 var(--space-4);">{{ 'Selbst gehostete Modelle (Model Library)' if _de else 'Self-Hosted Models (Model Library)' }}</h2>
+<div class="legal-section">
+    <p class="text-secondary">
+        {% if _de %}
+        Code und Gewichte eines Modells stehen oft unter verschiedenen Lizenzen. „Prüfen“ = die Angabe des Anbieters ist uneindeutig oder fehlt; lesen Sie die Modellkarte selbst.
+        Dies ist keine Rechtsberatung. Stand der Bedingungen: {{ model_terms_version }}.
+        {% else %}
+        A model's code and weights are often licensed differently. "Verify" means upstream is ambiguous or silent: read the model card yourself.
+        This is not legal advice. Terms version: {{ model_terms_version }}.
+        {% endif %}
+    </p>
+    <div style="overflow-x:auto;">
+    <table style="width:100%; border-collapse:collapse; font-size:0.9em;" class="text-secondary">
+        <thead>
+            <tr style="text-align:left; border-bottom:1px solid var(--border-color, #444);">
+                <th style="padding:6px;">{{ 'Modell' if _de else 'Model' }}</th>
+                <th style="padding:6px;">Code</th>
+                <th style="padding:6px;">{{ 'Gewichte' if _de else 'Weights' }}</th>
+                <th style="padding:6px;">{{ 'Kommerziell' if _de else 'Commercial use' }}</th>
+                <th style="padding:6px;">{{ 'Originalquellen' if _de else 'Original sources' }}</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for m in model_licenses %}
+            <tr style="vertical-align:top;">
+                <td style="padding:6px;"><strong>{{ m.name }}</strong>{% if m.requires_acceptance %} <em>({{ 'Bestätigung nötig' if _de else 'acceptance required' }})</em>{% endif %}{% if m.license_copyleft %} <em>(Copyleft)</em>{% endif %}</td>
+                <td style="padding:6px;">{{ m.license_code }}</td>
+                <td style="padding:6px;">{{ m.license_weights }}</td>
+                <td style="padding:6px;">
+                    {%- if m.commercial_use == 'yes' %}{{ 'ja' if _de else 'yes' }}
+                    {%- elif m.commercial_use == 'no' %}<strong>{{ 'nein' if _de else 'no (non-commercial)' }}</strong>
+                    {%- elif m.commercial_use == 'conditional' %}{{ 'unter Bedingungen' if _de else 'under conditions' }}
+                    {%- else %}{{ 'unklar' if _de else 'unclear' }}{% endif %}
+                    {%- if m.license_verify %} <em>({{ 'prüfen' if _de else 'verify' }})</em>{% endif %}
+                </td>
+                <td style="padding:6px;">
+                    {%- for key in ['code','code_license','weights','weights_license','terms','paper'] %}{% if m.links and m.links[key] %}
+                    <a href="{{ m.links[key] }}" target="_blank" rel="noopener noreferrer">{{ _lbl[key][0] if _de else _lbl[key][1] }}</a>{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}
+                </td>
+            </tr>
+            <tr style="border-bottom:1px solid var(--border-color, #333);">
+                <td></td>
+                <td colspan="4" style="padding:0 6px 8px; font-size:0.9em;">
+                    {% if m.citation %}<div><strong>{{ 'Zitieren' if _de else 'Cite' }}:</strong> {{ m.citation }}</div>{% endif %}
+                    {% if m.notes %}<div>{{ m.notes }}</div>{% endif %}
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>
+<div class="legal-section">
+    <h3 style="margin-bottom: var(--space-3);">{{ 'Externe Dienste, die ein Modell nutzen kann' if _de else 'External services a model option can use' }}</h3>
+    <p class="text-secondary">
+        <strong>ColabFold public MSA server (api.colabfold.com)</strong> — {{ 'nur wenn der Administrator die Option aktiviert; Ihre Sequenzen werden an Dritte gesendet. Nutzung: leichte, serielle Anfragen von einer einzelnen IP, keine Anfragen von mehreren Rechnern, keine großen Läufe (lokale MMseqs2-Datenbank verwenden). Es gibt keine förmlichen Nutzungsbedingungen und keine genauen Limits; bitte Mirdita et al., Nature Methods 2022 zitieren.' if _de else 'only when the administrator enables the option; your sequences are sent to a third party. Usage: light, serial queries from a single IP, no queries from several computers, no large-scale runs (use a local MMseqs2 database). There is no formal terms page and no numeric limit. Cite Mirdita et al., Nature Methods 2022.' }}
+        <a href="https://github.com/sokrypton/ColabFold#faq" target="_blank" rel="noopener noreferrer">ColabFold FAQ</a>
+    </p>
+</div>

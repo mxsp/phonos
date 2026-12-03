@@ -1,19 +1,24 @@
 /* Server Settings → Endpoints table. Brutalist tokens: hard borders, no radius/shadow. */
-.ep-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--space-3); margin-bottom: var(--space-4); }
-.ep-stat { border: 2px solid var(--border-color); padding: var(--space-3) var(--space-4); display: flex; align-items: baseline; gap: var(--space-3); }
-.ep-stat b { font-size: 1.6rem; line-height: 1; font-variant-numeric: tabular-nums; }
-.ep-stat span { font-size: var(--text-sm); color: var(--text-muted); }
-.ep-stat.ok { border-left: 6px solid var(--color-success); }
-.ep-stat.warn { border-left: 6px solid var(--color-warning); }
-.ep-stat.env { border-left: 6px solid var(--color-info, var(--border-color)); }
+/* Summary = the dashboard stat cards: surface, 1 px border, status colour on the top rule. */
+.ep-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--ff-gap, 32px); }
+.ep-stat { background: var(--bg-surface); border: 1px solid var(--bz-line, var(--border-color)); border-top: 2px solid var(--bz-line-strong, var(--border-color));
+    padding: var(--ff-pad, 16px); display: flex; flex-direction: column; gap: 6px; }
+.ep-stat b { font-family: var(--font-mono); font-size: clamp(1.15rem, 1.45vw, 1.75rem); font-weight: 500; line-height: 1.2; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.ep-stat span { font-family: var(--font-mono); font-size: var(--bz-label, 11px); letter-spacing: .1em; text-transform: uppercase; color: var(--text-secondary); line-height: 1.4; }
+.ep-stat.ok { border-top-color: #10b981; }
+.ep-stat.warn { border-top-color: #f59e0b; }
+.ep-stat.env { border-top-color: #22d3ee; }
 
 .ep-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3); }
 .ep-tools { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
-.ep-filters { display: flex; flex-wrap: wrap; gap: var(--space-1); }
-.ep-chip { border: 2px solid var(--border-color); background: transparent; color: inherit; padding: 2px var(--space-3); font: inherit; font-size: var(--text-sm); cursor: pointer; }
-.ep-chip.on { background: var(--text-primary, currentColor); color: var(--bg-primary, #000); }
+.ep-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+/* Filter chips = the dashboard feed filters (.dash-v4-feed-filter). */
+.ep-chip { min-height: 28px; box-sizing: border-box; border: 1px solid var(--bz-line, var(--border-color)); background: transparent; color: var(--text-secondary); padding: 0 10px;
+    font-family: var(--font-mono); font-size: var(--bz-label, 11px); letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
+.ep-chip:hover { color: var(--text-primary); border-color: var(--bz-line-strong, var(--border-color)); }
+.ep-chip.on { background: var(--accent-primary, #0F9960); border-color: var(--accent-primary-light, #34d399); color: #fff; }
 .ep-chip:focus-visible, .ep-actions .btn:focus-visible { outline: 3px solid var(--color-warning); outline-offset: 2px; }
-.ep-search { width: 12rem; }
+.ep-search { width: 12rem; min-height: 28px; box-sizing: border-box; padding: 0 10px; }
 
 .ep-table td { vertical-align: top; }
 .ep-inactive { opacity: .6; }
@@ -58,6 +63,6 @@
 .ml-hfform .form-input { flex: 1 1 16rem; }
 .ml-gated { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) 0; font-size: var(--text-sm); }
 .ml-cat-tag { display: inline-block; border: 1px solid var(--border-color); padding: 0 var(--space-2); color: var(--text-muted); }
-.ml-options { border: 2px solid var(--border-color); padding: var(--space-3); margin: var(--space-3) 0; display: grid; gap: var(--space-3); }
+.ml-options { border: 1px solid var(--bz-line, var(--border-color)); padding: var(--space-3); margin: var(--space-3) 0; display: grid; gap: var(--space-3); }
 .ml-options legend { padding: 0 var(--space-2); font-weight: 700; }
 .ml-hfsteps { flex-basis: 100%; margin: var(--space-1) 0 0; padding-left: var(--space-5); display: grid; gap: var(--space-1); }

@@ -1,0 +1,20 @@
+Phonos
+Copyright (c) 2026 FyreFlySystems GbR (https://fyreflysystems.de). All rights reserved.
+
+Phonos is distributed under the Phonos Non-Commercial Source License v1.0 (see LICENSE).
+Research Use Only. See DISCLAIMER.md.
+
+This product includes third-party software and fonts. Their copyright notices and license
+terms are listed in THIRD_PARTY_LICENSES.md and travel with the files where required:
+
+  static/vendor/chart.min.js        Chart.js 4.4.0, MIT, (c) 2023 Chart.js Contributors
+                                    (license header kept inside the file)
+  static/fonts/ibm-plex-mono-*      IBM Plex Mono, SIL OFL 1.1, (c) 2017 IBM Corp.
+                                    (static/fonts/IBMPlex-OFL.txt)
+  static/fonts/inter-*.ttf          Inter, SIL OFL 1.1, (c) 2016 The Inter Project Authors
+                                    (static/fonts/Inter-OFL.txt)
+
+Phonos ships no AI model weights. Models connected through the Model Library keep the
+license of their code and of their weights; see THIRD_PARTY_LICENSES.md section 5 and the
+in-app Licenses page. AlphaFold 3 weights, Nucleotide Transformer and similar non-commercial
+assets must never be redistributed with Phonos.

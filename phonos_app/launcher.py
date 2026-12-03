@@ -205,6 +205,18 @@ def _ensure_redis(base_dir: Path, mode: str | None) -> None:
         _rebind_redis()
 
 
+def _autofix_dependencies(base_dir: Path, mode: str | None) -> None:
+    """When "install automatically at start" is on (Server Settings → Dependencies or PHONOS_AUTO_INSTALL=1),
+    install missing dependencies and relaunch services before the app starts. Never blocks startup on errors."""
+    _ensure_sys_path()
+    try:
+        from phonos_app.helpers.dep_installer import autofix_on_launch
+
+        autofix_on_launch(base_dir, mode)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Phonos] Automatic dependency install skipped: {exc}", file=sys.stderr)
+
+
 def _rebind_redis() -> None:
     """phonos_app.app may already be imported (helpers import it); point its pool at the new Redis."""
     for mod_name in ("production.config", "config"):
@@ -285,7 +297,9 @@ def _configure_env_before_import(mode: Literal["playground", "production"], data
     if use_sqlite:
         os.environ["DATABASE_URL"] = sqlite_url
 
-    _ensure_redis(data_dir.parent if data_dir.name in ("playground", "production") else data_dir, mode)
+    base_for_services = data_dir.parent if data_dir.name in ("playground", "production") else data_dir
+    _autofix_dependencies(base_for_services, mode)
+    _ensure_redis(base_for_services, mode)
 
     # Sync already-imported Config / Flask app if cli.py was invoked via `python -m phonos_app.cli`
     _ensure_sys_path()

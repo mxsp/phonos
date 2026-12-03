@@ -16,7 +16,7 @@ setup(
     description='Python SDK for the Phonos computational biology platform',
     long_description=read_file('README.md'),
     long_description_content_type='text/markdown',
-    author='FyreFlySystems',
+    author='FyreFlySystems GbR',
     author_email='support@fyreflysystems.de',
     url='https://github.com/FyreFly-Systems/phonos-sdk-python',
     project_urls={

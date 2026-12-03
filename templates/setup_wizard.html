@@ -164,6 +164,9 @@
             color: #10B981;
             text-transform: uppercase;
         }
+        .visual-stack { width: 100%; max-width: 540px; display: grid; gap: 28px; }
+        .deps-panel .deps-actions .btn-primary { width: auto; padding: 0.6rem 1rem; }
+        .deps-panel .deps-row-name { font-size: 13px; }
         .rbac-table tr:last-child td { border-bottom: 0; }
         .rbac-table th:last-child, .rbac-table td:last-child { border-right: 0; }
 
@@ -174,6 +177,7 @@
         }
     </style>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/deps_installer.css') }}">
 </head>
 <body>
     <div class="split-layout">
@@ -229,6 +233,21 @@
         </section>
 
         <section class="visual-side" aria-label="Phonos Architecture Summary">
+          <div class="visual-stack">
+            <div class="spec-panel deps-panel" aria-labelledby="deps-head">
+                <div class="spec-panel-head">
+                    <span id="deps-head">SYSTEM CHECK // DEPENDENCIES</span>
+                    <span style="color:#10B981;">DOCKER · REDIS · GPU</span>
+                </div>
+                <div class="spec-panel-body">
+{% if is_local %}
+                    <p class="spec-note">Phonos checks this machine and installs Docker, Redis and the rest for you, then starts them. You can do this now while you create the account, or later in Server Settings → Dependencies.</p>
+                    <div id="deps-root"></div>
+{% else %}
+                    <p class="spec-note">Dependencies can only be installed from the server itself during setup. After you sign in, open Server Settings → Dependencies to install Docker, Redis and the rest with one click.</p>
+{% endif %}
+                </div>
+            </div>
             <div class="spec-panel">
                 <div class="spec-panel-head">
                     <span>ACCESS ARCHITECTURE // 2-LAYER RBAC</span>
@@ -266,9 +285,16 @@
                     </table>
                 </div>
             </div>
+          </div>
         </section>
     </div>
 
+{% if is_local %}
+    <script src="{{ url_for('static', filename='js/deps_installer.js') }}"></script>
+    <script>
+        PhonosDeps.mount(document.getElementById('deps-root'), { csrf: {{ csrf_token|tojson }}, compact: true });
+    </script>
+{% endif %}
     <script>
         document.getElementById('setup-form').addEventListener('submit', async function(e) {
             e.preventDefault();

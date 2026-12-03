@@ -7,7 +7,7 @@ with open("README.md", "r", encoding="utf-8") as fh:
 setup(
     name="phonos-cli",
     version="1.0.0",
-    author="FyreFly Systems",
+    author="FyreFlySystems GbR",
     author_email="support@fyreflysystems.de",
     description="Command-line interface for the Phonos scientific computing platform",
     long_description=long_description,

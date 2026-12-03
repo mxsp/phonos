@@ -353,10 +353,10 @@
 
                 <div class="nb-header-right">
                     <!-- Kernel Status -->
-                    <div class="nb-kernel-status" id="kernel-status-widget" role="button" tabindex="0">
+                    <div class="nb-kernel-status" id="kernel-status-widget">
                         <span class="nb-status-dot" id="kernel-indicator"></span>
                         <span class="nb-kernel-name" id="kernel-text" data-i18n="notebook.noKernel">No Kernel</span>
-                        <button class="nb-kernel-action-btn" id="kernel-action-btn" title="Click to connect/disconnect" data-i18n="[title]notebook.kernelActionTooltip">
+                        <button type="button" class="nb-kernel-action-btn" id="kernel-action-btn" aria-label="Connect or disconnect kernel" title="Click to connect/disconnect" data-i18n="[title]notebook.kernelActionTooltip">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
                         </button>
                     </div>

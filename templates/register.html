@@ -39,7 +39,7 @@
         .split-layout {
             display: flex;
             flex: 1;
-            min-height: 100vh;
+            min-height: 0;
         }
 
         /* Content Side */
@@ -48,13 +48,11 @@
             display: flex;
             flex-direction: column;
             justify-content: center;
-            padding: 4rem;
+            padding: 2.5rem 3.5rem;
             max-width: 600px;
             position: relative;
             z-index: 10;
             background: var(--color-bg);
-            overflow-y: auto; /* Allow scrolling for long form */
-            max-height: 100vh;
         }
 
         .brand-header {
@@ -245,7 +243,7 @@
         <!-- Content Side (Left) -->
         <div class="content-side">
             <header class="brand-header">
-                <div class="brand-name" data-i18n="common.phonos">Phonos</div>
+                <a href="{{ url_for('index') }}" class="brand-name" style="text-decoration: none;" data-i18n="common.phonos">Phonos</a>
             </header>
 
             {% if trusted_tester_mode %}
@@ -253,10 +251,12 @@
                 <h1 style="font-size: 1.5rem; margin-bottom: 0.5rem;" data-i18n="register.trustedTesterTitle">Apply for Early Access</h1>
                 <p style="color: var(--color-text-muted); font-size: 0.9rem; line-height: 1.5;" data-i18n="register.trustedTesterIntro">Phonos is currently open through the Trusted Tester Program. Create your account below, then tell us what you'd like to test — we review applications and email you the result.</p>
             </div>
+            {% else %}
+            <h1 style="font-size: 1.5rem; margin-bottom: 1.25rem;" data-i18n="auth.signUpCta">Create Account</h1>
             {% endif %}
 
             {% if error %}
-            <div style="background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.2); color: #fca5a5; padding: 1rem; border-radius: var(--r-ui, 0px); margin-bottom: 1.5rem; font-size: 0.875rem;">
+            <div role="alert" aria-live="assertive" style="background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.2); color: #fca5a5; padding: 1rem; border-radius: var(--r-ui, 0px); margin-bottom: 1.5rem; font-size: 0.875rem;">
                 {{ error }}
             </div>
             {% endif %}
@@ -304,7 +304,7 @@
                 <div class="form-group">
                     <label class="checkbox-label">
                         <input type="checkbox" name="accept_tos" required>
-                        <span data-i18n="auth.acceptTerms">I agree to the <a href="{{ url_for('terms_of_service') }}" target="_blank">Terms</a> and <a href="{{ url_for('datenschutz') }}" target="_blank">Privacy Policy</a></span>
+                        <span>I agree to the <a href="{{ url_for('terms_of_service') }}" target="_blank" rel="noopener">Terms of Service</a> and <a href="{{ url_for('datenschutz') }}" target="_blank" rel="noopener">Privacy Policy</a></span>
                     </label>
                 </div>
 
@@ -316,11 +316,11 @@
                 <div class="auth-footer">
                     <span data-i18n="auth.alreadyHaveAccount">Already have an account?</span> <a href="{{ url_for('login') }}" data-i18n="auth.signIn">Sign in</a>
                 </div>
-                <div style="margin-top: 1rem; display: flex; justify-content: center;">
-                    <button class="lang-toggle" id="lang-toggle" onclick="window.i18n.toggleLanguage()" title="Switch language" data-i18n-title="register.switchLanguage">DE</button>
-                </div>
-                {% include 'partials/_legal_footer.html' %}
             </form>
+            <div style="margin-top: 1rem; display: flex; justify-content: center;">
+                <button type="button" class="lang-toggle" id="lang-toggle" onclick="window.i18n && window.i18n.toggleLanguage()" title="Switch language" data-i18n-title="register.switchLanguage">DE</button>
+            </div>
+            {% include 'partials/_legal_footer.html' %}
 
             <script>
                 (function() {
@@ -348,11 +348,11 @@
     </main>
 
     <!-- Disclaimer Modal (simplified) -->
-    <div id="disclaimer-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); backdrop-filter: blur(8px); z-index: 100; align-items: center; justify-content: center;">
+    <div id="disclaimer-modal" role="dialog" aria-modal="true" aria-labelledby="disclaimer-modal-title" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); backdrop-filter: blur(8px); z-index: 100; align-items: center; justify-content: center;">
         <div style="background: #18181b; padding: 2rem; border-radius: var(--r-ui, 0px); border: 1px solid rgba(255,255,255,0.1); max-width: 440px;">
-            <h3 style="color: #fff; margin-bottom: 1rem; font-size: 1.25rem;" data-i18n="register.importantNotice">Important Notice</h3>
+            <h3 id="disclaimer-modal-title" style="color: #fff; margin-bottom: 1rem; font-size: 1.25rem;" data-i18n="register.importantNotice">Important Notice</h3>
             <p style="color: #a1a1aa; font-size: 0.875rem; line-height: 1.6; margin-bottom: 1.5rem;" data-i18n="register.disclaimerText">AI models can make mistakes. Always verify important results.</p>
-            <button id="disclaimer-accept" style="width: 100%; padding: 0.75rem; background: #fafafa; border: none; border-radius: var(--r-ui, 0px); font-weight: 600; cursor: pointer;" data-i18n="register.iUnderstand">I Understand</button>
+            <button type="button" id="disclaimer-accept" style="width: 100%; padding: 0.75rem; background: #fafafa; border: none; border-radius: var(--r-ui, 0px); font-weight: 600; cursor: pointer;" data-i18n="register.iUnderstand">I Understand</button>
         </div>
     </div>
 
@@ -360,12 +360,16 @@
         window.addEventListener('DOMContentLoaded', () => {
             const modal = document.getElementById('disclaimer-modal');
             const acceptBtn = document.getElementById('disclaimer-accept');
+            const dismiss = () => {
+                sessionStorage.setItem('disclaimer-accepted', 'true');
+                modal.style.display = 'none';
+            };
             if (!sessionStorage.getItem('disclaimer-accepted')) {
                 modal.style.display = 'flex';
             }
-            acceptBtn.addEventListener('click', () => {
-                sessionStorage.setItem('disclaimer-accepted', 'true');
-                modal.style.display = 'none';
+            acceptBtn.addEventListener('click', dismiss);
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && modal.style.display === 'flex') dismiss();
             });
         });
     </script>

@@ -33,23 +33,27 @@ curl http://localhost:8101/v1/health/ready
 | `proteinmpnn` | **ProteinMPNN** | `8102` | `/biology/ipd/proteinmpnn/predict` | MIT | Optional (0 GB / 4 GB) | Weights bundled (~50 MB); fast on CPU |
 | `boltz2` | **Boltz-2** | `8103` | `/biology/mit/boltz2/predict` | MIT | Recommended (16 GB / 32 GB) | Complex co-folding + optional ligand binding affinity |
 | `diffdock` | **DiffDock-L** | `8104` | `/biology/mit/diffdock` | MIT | Recommended (12 GB / 16 GB) | Built on `rbgcsail/diffdock`; accepts SMILES / SDF / MOL2 |
-| `evo2` | **Evo 2 (7B / 1B)** | `8105` | `/biology/arc/evo2-40b/generate` | Apache-2.0 (check card) | Required (24 GB / 32 GB) | DNA/RNA sequence generation; GPU required |
+| `evo2` | **Evo 2 (7B / 1B)** | `8105` | `/biology/arc/evo2-40b/generate` | Apache-2.0 | Required (24 GB / 32 GB) | DNA/RNA sequence generation; GPU required |
 | `rfdiffusion` | **RFdiffusion** | `8106` | `/biology/ipd/rfdiffusion/generate` | BSD-3-Clause | Required (12 GB / 16 GB) | De novo backbone design via contig maps |
 | `openfold3` | **OpenFold3** | `8107` | `/biology/openfold/openfold3/predict` | Apache-2.0 (gated weights) | Required (40 GB / 64 GB) | Needs `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms on Hugging Face |
 | `alphafold2` | **AlphaFold2 (ColabFold)** | `8108` | `/biology/deepmind/alphafold2` | Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback |
-| `alphafold3` | **AlphaFold 3** | `8111` | `/biology/deepmind/alphafold3/predict` | CC-BY-NC-SA-4.0 / GDM | Required (40 GB / 64 GB) | Managed via **Server Settings → Containers**; mount user-obtained weights (`af3.bin.zst`) & DBs |
+| `alphafold3` | **AlphaFold 3** | `8111` | `/biology/deepmind/alphafold3/predict` | CC-BY-NC-SA-4.0 code / DeepMind weights terms (non-commercial; terms must be accepted) | Required (40 GB / 64 GB) | Managed via **Server Settings → Containers**; mount user-obtained weights (`af3.bin.zst`) & DBs |
 | `chai1` | **Chai-1** | `8112` | `/biology/chaidiscovery/chai1/predict` | Apache-2.0 | Required (24 GB / 32 GB) | Biomolecular complex prediction (proteins, nucleic acids, ligands) |
 | `esm2` | **ESM-2** | `8113` | `/biology/meta/esm2/embeddings` | MIT | Optional (0 GB / 8 GB) | Variants `8M` to `3B` (default `esm2_t33_650M_UR50D`) |
-| `gnina` | **GNINA** | `8122` | `/biology/gnina/dock` | Apache-2.0 / GPL-2.0 | Recommended (4 GB / 8 GB) | CNN-scored docking; requires 3D `.sdf`/`.mol` ligand input |
+| `gnina` | **GNINA** | `8122` | `/biology/gnina/dock` | Apache-2.0 OR GPL-2.0 (GPL OpenBabel in image; weights unstated, verify) | Recommended (4 GB / 8 GB) | CNN-scored docking; requires 3D `.sdf`/`.mol` ligand input |
 | `dnabert2` | **DNABERT-2** | `8125` | `/biology/magics/dnabert2/embeddings` | Apache-2.0 | Optional (0 GB / 8 GB) | Triton disabled so it runs cleanly on CPU as well |
-| `nucleotide-transformer` | **Nucleotide Transformer v2** | `8126` | `/biology/instadeep/nucleotide-transformer/embeddings` | CC-BY-NC-SA-4.0 | Optional (0 GB / 8 GB) | Non-commercial; `50M`, `100M`, `250M`, or `500M` variants |
+| `nucleotide-transformer` | **Nucleotide Transformer v2** | `8126` | `/biology/instadeep/nucleotide-transformer/embeddings` | CC-BY-NC-SA-4.0 (terms must be accepted) | Optional (0 GB / 8 GB) | Non-commercial; `50M`, `100M`, `250M`, or `500M` variants |
 | `foldseek` | **Foldseek** | `8127` | `/biology/steineggerlab/foldseek/search` | GPL-3.0 | None (0 GB / 8 GB CPU) | Downloads ~1 GB PDB search database on first start |
-| `omegafold` | **OmegaFold** | `8128` | `/biology/helixon/omegafold/predict` | Apache-2.0 (check weights) | Recommended (8 GB / 16 GB) | Single-sequence structure prediction without MSAs |
+| `omegafold` | **OmegaFold** | `8128` | `/biology/helixon/omegafold/predict` | Apache-2.0 code; weights unstated (verify) | Recommended (8 GB / 16 GB) | Single-sequence structure prediction without MSAs |
 | `p2rank` | **P2Rank** | `8129` | `/biology/rdk/p2rank/predict` | MIT | None (0 GB / 4 GB CPU) | Java random-forest binding-pocket predictor |
-| `prott5` | **ProtT5-XL** | `8130` | `/biology/rostlab/prott5/embeddings` | MIT (check model card) | Recommended (8 GB / 16 GB) | Half-precision protein language-model encoder embeddings |
+| `prott5` | **ProtT5-XL** | `8130` | `/biology/rostlab/prott5/embeddings` | MIT code / AFL-3.0 weights | Recommended (8 GB / 16 GB) | Half-precision protein language-model encoder embeddings |
 | `chemberta` | **ChemBERTa-2** | `8131` | `/biology/deepchem/chemberta/embeddings` | MIT | Optional (0 GB / 4 GB) | Molecule SMILES embeddings |
 
 ---
+
+## Licenses
+
+Every image carries OCI labels (`org.opencontainers.image.licenses`, `.source`, plus `io.phonos.license.*` for the model's code license, weights license, commercial-use flag and terms URL). `org.opencontainers.image.licenses` lists the upstream code license **and** `LicenseRef-Phonos-NC-1.0` (the Phonos server wrapper). Weights are downloaded or mounted at runtime and keep their own terms: see [THIRD_PARTY_LICENSES.md](../../THIRD_PARTY_LICENSES.md). The `gnina` image is built on an image that bundles GPL OpenBabel and the `foldseek` image contains a GPL-3.0 binary; both run as separate processes behind HTTP and Phonos links no GPL code. Restricted models (`alphafold3`, `nucleotide-transformer`) are refused until an admin accepts their terms.
 
 ## Deploy-Time Container Options (`OPTIONS`)
 

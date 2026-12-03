@@ -5,7 +5,8 @@
     'privacy': ('Datenschutz & Lokale Datenhaltung' if _de else 'Privacy & Self-Hosted Data Governance'),
     'terms': ('Nutzungsbedingungen & Forschungshinweis (RUO)' if _de else 'Terms of Use & Research-Use-Only Disclaimer')
 } %}
-{% set _name = _titles.get(moved_to, 'Legal Notice') %}
+{% set _name = _titles.get(moved_to, 'Rechtlicher Hinweis' if _de else 'Legal Notice') %}
+{% set _self_url = url_for('datenschutz') if moved_to == 'privacy' else (url_for('impressum') if moved_to == 'impressum' else url_for('terms_of_service')) %}
 <!DOCTYPE html>
 <html lang="{{ 'de' if _de else 'en' }}">
 <head>
@@ -15,60 +16,112 @@
     <style>
         :root { --bg: #09090b; --card: #121216; --border: rgba(255,255,255,0.09); --text: #f4f4f5; --muted: #a1a1aa; --accent: #10b981; --warn: #f59e0b; }
         * { box-sizing: border-box; }
-        body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.65 'Inter', system-ui, sans-serif; padding: 3rem 1.25rem; }
-        main { max-width: 52rem; margin: 0 auto; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 2.5rem; }
-        h1 { margin: 0 0 0.5rem; font-size: 1.65rem; letter-spacing: -0.02em; }
+        body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.65 'Inter', system-ui, sans-serif; padding: 2.5rem 1.25rem; }
+        main { max-width: 52rem; margin: 0 auto; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: clamp(1.25rem, 4vw, 2.5rem); }
+        h1 { margin: 0 0 0.5rem; font-size: clamp(1.35rem, 4.5vw, 1.65rem); letter-spacing: -0.02em; overflow-wrap: break-word; word-break: break-word; hyphens: auto; }
         h2 { margin: 1.75rem 0 0.5rem; font-size: 1.1rem; color: #fff; }
         p, li { color: var(--muted); }
         a { color: var(--accent); text-decoration: none; }
         a:hover { text-decoration: underline; }
         .badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: rgba(16,185,129,0.14); color: var(--accent); margin-bottom: 1rem; }
         .ruo-box { border: 1px solid rgba(245,158,11,0.35); background: rgba(245,158,11,0.08); border-radius: 8px; padding: 1rem 1.25rem; margin: 1.25rem 0; color: #fde68a; font-size: 0.92rem; }
-        .top-links { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; font-size: 0.88rem; }
+        .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; font-size: 0.88rem; }
+        .top-links { display: flex; gap: 1rem; flex-wrap: wrap; }
+        .top-links a[aria-current="page"] { color: #fff; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+        .lang-switch { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: var(--muted); }
+        .lang-switch a { color: var(--muted); font-weight: 600; }
+        .lang-switch a.is-active { color: var(--accent); }
+        footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); }
     </style>
 </head>
 <body>
     <main>
-        <div class="top-links">
-            <a href="/">← Back to Phonos</a>
-            <a href="{{ url_for('terms_of_service') }}">Terms & RUO</a>
-            <a href="{{ url_for('datenschutz') }}">Privacy</a>
-            <a href="{{ url_for('impressum') }}">Operator Notice</a>
-            <a href="{{ url_for('licenses') }}">Model & OSS Licenses</a>
+        <div class="top-bar">
+            <nav class="top-links" aria-label="{{ 'Rechtliche Navigation' if _de else 'Legal navigation' }}">
+                <a href="/">&larr; {{ 'Zurück zu Phonos' if _de else 'Back to Phonos' }}</a>
+                <a href="{{ url_for('terms_of_service') }}{{ '?lang=de' if _de else '?lang=en' }}"{% if moved_to == 'terms' %} aria-current="page"{% endif %}>{{ 'Nutzungsbedingungen & RUO' if _de else 'Terms & RUO' }}</a>
+                <a href="{{ url_for('datenschutz') }}{{ '?lang=de' if _de else '?lang=en' }}"{% if moved_to == 'privacy' %} aria-current="page"{% endif %}>{{ 'Datenschutz' if _de else 'Privacy' }}</a>
+                <a href="{{ url_for('impressum') }}{{ '?lang=de' if _de else '?lang=en' }}"{% if moved_to == 'impressum' %} aria-current="page"{% endif %}>{{ 'Betreiberhinweis' if _de else 'Operator Notice' }}</a>
+                <a href="{{ url_for('licenses') }}{{ '?lang=de' if _de else '?lang=en' }}">{{ 'Modell- & OSS-Lizenzen' if _de else 'Model & OSS Licenses' }}</a>
+            </nav>
+            <div class="lang-switch" aria-label="{{ 'Sprache wechseln' if _de else 'Switch language' }}">
+                <a href="{{ _self_url }}?lang=de" class="{{ 'is-active' if _de else '' }}">DE</a>
+                <span aria-hidden="true">|</span>
+                <a href="{{ _self_url }}?lang=en" class="{{ '' if _de else 'is-active' }}">EN</a>
+            </div>
         </div>
-        <span class="badge">Self-Hosted Open-Source Edition</span>
+        <span class="badge">{{ 'Self-Hosted Open-Source-Edition' if _de else 'Self-Hosted Open-Source Edition' }}</span>
         <h1>{{ _name }}</h1>
 
         <div class="ruo-box">
+            {% if _de %}
+            <strong>NUR FÜR FORSCHUNGSZWECKE (RUO) — KEINE MEDIZINISCHE ODER KLINISCHE BERATUNG.</strong><br>
+            Ausgaben von Phonos (3D-Protein-/Nukleinsäurestrukturen, Docking-Posen, Bindungsscores, entworfene Sequenzen und generierte Moleküle) sind probabilistische rechnergestützte Vorhersagen. Sie sind NICHT für klinische, diagnostische, therapeutische oder sicherheitskritische Nasslabor-Entscheidungen validiert.
+            {% else %}
             <strong>FOR RESEARCH USE ONLY (RUO) — NOT MEDICAL OR CLINICAL ADVICE.</strong><br>
             Phonos outputs (3D protein/nucleic-acid structures, docking poses, binding scores, designed sequences, and generated molecules) are probabilistic computational predictions. They are NOT validated for clinical, diagnostic, therapeutic, or wet-lab safety decisions.
+            {% endif %}
         </div>
 
         {% if moved_to == 'privacy' %}
-        <h2>1. Local Data Residency & Zero Telemetry</h2>
-        <p>This Phonos instance runs as self-hosted software. The Phonos open-source authors (FyreFly Systems GbR / mxsp) receive <strong>zero telemetry, zero analytics, and zero biological data</strong> from your installation.</p>
-        <h2>2. Data Controller</h2>
-        <p>The administrator or organization operating this server is the sole Data Controller for local user accounts, session cookies, audit logs, uploaded sequences/structures, and notebooks stored in this instance's database.</p>
-        <h2>3. External Model & AI Provider Calls</h2>
-        <p>When an administrator or user configures external API keys (e.g., NVIDIA NIM <code>health.api.nvidia.com</code>, Google Gemini, OpenAI, Anthropic, or custom HTTP endpoints), inputs submitted to those models are sent directly from this server to the configured endpoint under the operator's own API terms.</p>
+            {% if _de %}
+            <h2>1. Lokale Datenhaltung &amp; Keine Telemetrie</h2>
+            <p>Diese Phonos-Instanz läuft als selbst gehostete Software. Die Phonos-Open-Source-Autoren (FyreFly Systems GbR / mxsp) erhalten <strong>keine Telemetrie, keine Analysedaten und keine biologischen Daten</strong> aus Ihrer Installation.</p>
+            <h2>2. Verantwortliche Stelle</h2>
+            <p>Die Administratorin, der Administrator oder die Organisation, die diesen Server betreibt, ist alleinige datenschutzrechtlich verantwortliche Stelle für lokale Benutzerkonten, Session-Cookies, Audit-Logs, hochgeladene Sequenzen/Strukturen und Notebooks in der Datenbank dieser Instanz.</p>
+            <h2>3. Externe Modell- &amp; KI-Anbieter</h2>
+            <p>Wenn Administratorinnen, Administratoren oder Nutzende externe API-Schlüssel konfigurieren (z. B. NVIDIA NIM <code>health.api.nvidia.com</code>, Google Gemini, OpenAI, Anthropic oder eigene HTTP-Endpunkte), werden die an diese Modelle übermittelten Eingaben direkt von diesem Server gemäß den API-Bedingungen der Betreibenden an den konfigurierten Endpunkt gesendet.</p>
+            {% else %}
+            <h2>1. Local Data Residency &amp; Zero Telemetry</h2>
+            <p>This Phonos instance runs as self-hosted software. The Phonos open-source authors (FyreFly Systems GbR / mxsp) receive <strong>zero telemetry, zero analytics, and zero biological data</strong> from your installation.</p>
+            <h2>2. Data Controller</h2>
+            <p>The administrator or organization operating this server is the sole Data Controller for local user accounts, session cookies, audit logs, uploaded sequences/structures, and notebooks stored in this instance's database.</p>
+            <h2>3. External Model &amp; AI Provider Calls</h2>
+            <p>When an administrator or user configures external API keys (e.g., NVIDIA NIM <code>health.api.nvidia.com</code>, Google Gemini, OpenAI, Anthropic, or custom HTTP endpoints), inputs submitted to those models are sent directly from this server to the configured endpoint under the operator's own API terms.</p>
+            {% endif %}
         {% elif moved_to == 'impressum' %}
-        <h2>1. Self-Hosted Instance Operator</h2>
-        <p>This Phonos installation is operated independently by the administrator of this host/network. Contact your local lab or IT administrator for account, data-protection, or operational inquiries.</p>
-        <h2>2. Open-Source Software Attribution</h2>
-        <p>Powered by <strong>Phonos</strong> (Copyright © 2026 FyreFly Systems GbR / mxsp), distributed under the <em>Phonos Non-Commercial Source License (v1.0)</em> at <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener">github.com/mxsp/phonos</a>.</p>
+            {% if _de %}
+            <h2>1. Betreiber der Self-Hosted-Instanz</h2>
+            <p>Diese Phonos-Installation wird eigenverantwortlich von der Administration dieses Hosts/Netzwerks betrieben. Wenden Sie sich bei Fragen zu Konten, Datenschutz oder dem Betrieb an Ihre lokale Labor- oder IT-Administration.</p>
+            <h2>2. Open-Source-Software-Attribution</h2>
+            <p>Bereitgestellt mit <strong>Phonos</strong> (Copyright &copy; 2026 FyreFly Systems GbR / mxsp), veröffentlicht unter der <em>Phonos Non-Commercial Source License (v1.0)</em> auf <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener">github.com/mxsp/phonos</a>.</p>
+            {% else %}
+            <h2>1. Self-Hosted Instance Operator</h2>
+            <p>This Phonos installation is operated independently by the administrator of this host/network. Contact your local lab or IT administrator for account, data-protection, or operational inquiries.</p>
+            <h2>2. Open-Source Software Attribution</h2>
+            <p>Powered by <strong>Phonos</strong> (Copyright &copy; 2026 FyreFly Systems GbR / mxsp), distributed under the <em>Phonos Non-Commercial Source License (v1.0)</em> at <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener">github.com/mxsp/phonos</a>.</p>
+            {% endif %}
         {% else %}
-        <h2>1. License & Non-Commercial Research Scope</h2>
-        <p>Phonos is licensed under the <strong>Phonos Non-Commercial Source License (v1.0)</strong> for personal use, academic research, education, and non-commercial scientific experimentation. Commercial deployment requires a separate written license.</p>
-        <h2>2. Biosecurity, Biosafety & Chemical Safety</h2>
-        <ul>
-            <li>Users must never use Phonos or connected models to design, optimize, or screen regulated pathogens, biological toxins, bioweapons, or hazardous agents.</li>
-            <li>Generated molecules and sequences have unknown toxicity and reactivity; any wet-lab synthesis or assay is performed solely at the user's and operating institution's own risk under qualified biosafety oversight.</li>
-        </ul>
-        <h2>3. Upstream Model Terms</h2>
-        <p>Connected models carry their own upstream licenses (see <a href="{{ url_for('licenses') }}">Licenses & Models</a>). Notably, NVIDIA <strong>MolMIM</strong> is restricted to non-commercial research & development under the NVIDIA AI Foundation Models Community License unless covered by an NVIDIA Enterprise agreement.</p>
-        <h2>4. No Warranty</h2>
-        <p>THE SOFTWARE AND ALL PREDICTIONS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.</p>
+            {% if _de %}
+            <h2>1. Lizenz &amp; Nicht-kommerzieller Forschungsumfang</h2>
+            <p>Phonos ist unter der <strong>Phonos Non-Commercial Source License (v1.0)</strong> für persönliche Nutzung, akademische Forschung, Lehre und nicht-kommerzielle wissenschaftliche Experimente lizenziert. Eine kommerzielle Nutzung erfordert eine gesonderte schriftliche Lizenz.</p>
+            <h2>2. Biosicherheit, Biologische &amp; Chemische Sicherheit</h2>
+            <ul>
+                <li>Nutzende dürfen Phonos oder angebundene Modelle niemals verwenden, um regulierte Krankheitserreger, biologische Toxine, Biowaffen oder gefährliche Agenzien zu entwerfen, zu optimieren oder zu screenen.</li>
+                <li>Generierte Moleküle und Sequenzen weisen unbekannte Toxizität und Reaktivität auf; jede Nasslabor-Synthese oder experimentelle Prüfung erfolgt ausschließlich auf eigenes Risiko der Nutzenden und der betreibenden Institution unter qualifizierter Biosicherheitsaufsicht.</li>
+            </ul>
+            <h2>3. Lizenzbedingungen angebundener Modelle</h2>
+            <p>Angebundene Modelle unterliegen ihren eigenen Upstream-Lizenzen (siehe <a href="{{ url_for('licenses') }}?lang=de">Modell- &amp; OSS-Lizenzen</a>). Insbesondere ist NVIDIA <strong>MolMIM</strong> gemäß der NVIDIA AI Foundation Models Community License auf nicht-kommerzielle Forschung &amp; Entwicklung beschränkt, sofern keine gesonderte NVIDIA-Enterprise-Vereinbarung besteht.</p>
+            <h2>4. Haftungsausschluss</h2>
+            <p>DIE SOFTWARE UND ALLE VORHERSAGEN WERDEN OHNE MÄNGELGEWÄHR („AS IS“) UND OHNE AUSDRÜCKLICHE ODER STILLSCHWEIGENDE GARANTIEN JEGLICHER ART BEREITGESTELLT.</p>
+            {% else %}
+            <h2>1. License &amp; Non-Commercial Research Scope</h2>
+            <p>Phonos is licensed under the <strong>Phonos Non-Commercial Source License (v1.0)</strong> for personal use, academic research, education, and non-commercial scientific experimentation. Commercial deployment requires a separate written license.</p>
+            <h2>2. Biosecurity, Biosafety &amp; Chemical Safety</h2>
+            <ul>
+                <li>Users must never use Phonos or connected models to design, optimize, or screen regulated pathogens, biological toxins, bioweapons, or hazardous agents.</li>
+                <li>Generated molecules and sequences have unknown toxicity and reactivity; any wet-lab synthesis or assay is performed solely at the user's and operating institution's own risk under qualified biosafety oversight.</li>
+            </ul>
+            <h2>3. Upstream Model Terms</h2>
+            <p>Connected models carry their own upstream licenses (see <a href="{{ url_for('licenses') }}?lang=en">Licenses &amp; Models</a>). Notably, NVIDIA <strong>MolMIM</strong> is restricted to non-commercial research &amp; development under the NVIDIA AI Foundation Models Community License unless covered by an NVIDIA Enterprise agreement.</p>
+            <h2>4. No Warranty</h2>
+            <p>THE SOFTWARE AND ALL PREDICTIONS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.</p>
+            {% endif %}
         {% endif %}
+
+        <footer>
+            Phonos &middot; <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener">github.com/mxsp/phonos</a>
+        </footer>
     </main>
 </body>
 </html>

@@ -850,9 +850,13 @@ def terms_of_service():
 @app.route('/licenses')
 def licenses():
     """Render the licenses and attributions page in the user's language."""
+    from ..helpers import model_catalog, model_licenses
+
     return _render_legal(
         default_template='licenses.html',
         lang_overrides={'de': 'licenses_de.html'},
+        model_licenses=model_catalog.public_catalog(),
+        model_terms_version=model_licenses.TERMS_VERSION,
     )
 
 

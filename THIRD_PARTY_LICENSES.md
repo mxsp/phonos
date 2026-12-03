@@ -1,58 +1,164 @@
 # Third-Party Licenses & Model Attributions
 
-Phonos builds on open-source scientific libraries, web frameworks, and external bio-AI model integrations. Full license texts for Python and JavaScript dependencies ship inside their respective package distributions.
+Phonos is copyright (c) 2026 FyreFlySystems GbR (https://fyreflysystems.de) and is distributed under the **Phonos Non-Commercial Source License v1.0** ([LICENSE](./LICENSE)). It builds on open-source libraries, vendored front-end assets and external bio-AI models, each under its own terms. This file lists them. Redistribution of Phonos must include this file, [NOTICE](./NOTICE) and [DISCLAIMER.md](./DISCLAIMER.md) (LICENSE section 3(c)).
+
+Last reviewed: December 2026. This is an engineering inventory, not legal advice. Entries marked **verify** could not be confirmed against a primary upstream source or upstream is ambiguous: read the upstream license before relying on them. The authoritative per-model data lives in `phonos_app/helpers/model_licenses.py` (also shown on the in-app Licenses page); a test keeps this file and the catalog in sync.
+
+Full license texts of Python packages ship inside their distributions (`pip-licenses` lists the complete transitive set). Run `pip install pip-licenses && pip-licenses --format=markdown` in the deployed environment for an exact bill of materials of that install.
 
 ---
 
-## 1. Python Runtime Dependencies
-- **Flask, Werkzeug, Jinja2, Click, ItsDangerous** — BSD-3-Clause
-- **Flask-SocketIO, python-socketio, python-engineio, Flask-Compress, Flask-Mail** — MIT
-- **Eventlet, Gunicorn** — MIT
-- **PostgreSQL Driver (`psycopg2-binary`), `psycogreen`** — LGPL-3.0 (with OpenSSL/linking exception) / BSD
-- **Redis (`redis-py`), PyJWT, Bleach, Requests** — MIT / Apache-2.0
-- **Cryptography, bcrypt, Authlib** — Apache-2.0 / BSD-3-Clause
-- **PyCryptodome** — BSD-2-Clause / Public Domain
-- **APScheduler, Pillow, python-dotenv** — MIT / HPND-PIL / BSD-3-Clause
-- **Biopython** — Biopython License Agreement / BSD-3-Clause
-- **RDKit** — BSD-3-Clause
-- **NumPy, Pandas, SciPy** — BSD-3-Clause
-- **Qiskit, Qiskit Aer, Qiskit IBM Runtime** — Apache-2.0
-- **PyZMQ** — BSD-3-Clause / LGPL-3.0
-- **Stripe Python SDK** *(optional billing integration)* — MIT
+## 1. Python runtime dependencies (`requirements.txt`, `pyproject.toml`)
 
-## 2. Optional Extras (Not Required or Bundled by Default)
-- **OpenBabel (`openbabel-wheel`)** — **GPL-2.0-only**. *Not installed by default in Phonos builds, containers, or binaries.* RDKit (BSD-3-Clause) handles standard chemical informatics. Operators who manually install OpenBabel in their own environment must comply with GPL-2.0 if redistributing combined binaries.
-- **MaxMind GeoIP2 (`geoip2` + `GeoLite2-Country.mmdb`)** — Code is Apache-2.0; `.mmdb` databases are **not included** in this repository and require the operator's own MaxMind account/license if geoblocking is enabled.
-- **Wolfram Engine (`services/wolfram-service`)** — Optional separate microservice pulling `wolframresearch/wolframengine`; governed by the proprietary **Wolfram Engine Software License Agreement** (personal/non-production developer terms unless licensed from Wolfram Research).
-- **PyWebView** *(optional native desktop window wrapper)* — BSD-3-Clause.
+| Package | License | Notes |
+|---|---|---|
+| Flask, Werkzeug (with Jinja2, Click, ItsDangerous, MarkupSafe) | BSD-3-Clause | |
+| Flask-SocketIO, python-socketio, python-engineio | MIT | |
+| Flask-Compress | MIT | |
+| Flask-Mail | BSD-3-Clause | |
+| gunicorn | MIT | Linux/macOS |
+| waitress | ZPL-2.1 | Windows |
+| eventlet (with greenlet, dnspython) | MIT (greenlet MIT, dnspython ISC) | |
+| psycopg2-binary | **LGPL-3.0-or-later** with OpenSSL exception | Copyleft, see section 6 |
+| psycogreen | BSD-3-Clause | |
+| redis (redis-py) | MIT | |
+| bcrypt | Apache-2.0 | |
+| cryptography | Apache-2.0 OR BSD-3-Clause | Wheels bundle OpenSSL (Apache-2.0) |
+| pycryptodome | BSD-2-Clause (some parts public domain) | |
+| PyJWT | MIT | |
+| Authlib | BSD-3-Clause | |
+| APScheduler | MIT | |
+| bleach | Apache-2.0 | |
+| Pillow | MIT-CMU (HPND) | Wheels bundle libjpeg, libtiff, freetype, etc. under permissive licenses |
+| python-dotenv | BSD-3-Clause | |
+| requests | Apache-2.0 | |
+| pyzmq | BSD-3-Clause; wheels bundle libzmq (**LGPL-3.0-or-later with static-linking exception**, verify current upstream relicensing) | Copyleft, see section 6 |
+| stripe (optional billing) | MIT | |
+| Biopython | BSD-3-Clause (alternatively the "Biopython License Agreement") | |
+| RDKit | BSD-3-Clause | |
+| NumPy, pandas, SciPy | BSD-3-Clause | |
+| pytest, flake8 (dev only) | MIT | not shipped |
+| torch (`[models]` extra, dev) | BSD-3-Clause | CPU wheel in dev; model containers install their own |
 
-## 3. Frontend & Visualization Libraries
-- **Mol\* (`pdbe-molstar`)** — MIT License (PDBe / RCSB / CEITEC Mol\* contributors)
-- **BlueprintJS (`@blueprintjs/core`, `@blueprintjs/icons`)** — Apache-2.0
-- **CodeMirror 5** — MIT License
-- **xterm.js** — MIT License
-- **Chart.js** — MIT License
-- **Socket.IO Client, Marked** — MIT License
-- **DOMPurify** — Apache-2.0 / MPL-2.0
-- **MediaPipe Tasks / Hands** *(experimental gesture viewer)* — Apache-2.0
-- **Font Awesome Free** — CC BY 4.0 (Icons) / SIL OFL 1.1 (Fonts) / MIT (CSS)
-- **Inter & IBM Plex Mono Fonts** — SIL Open Font License 1.1
+### Optional extras (not installed or bundled by default)
 
----
+| Component | License | Notes |
+|---|---|---|
+| Qiskit, Qiskit Aer, Qiskit IBM Runtime (`[quantum]`) | Apache-2.0 | |
+| docker SDK (`[docker]`) | Apache-2.0 | |
+| geoip2 (`[geoip]`) | Apache-2.0 | `GeoLite2-Country.mmdb` is **not included**: it needs the operator's own MaxMind account and license |
+| OpenBabel (`openbabel-wheel`) | **GPL-2.0-only** | Imported lazily in `phonos_app/helpers/databases.py` only if the operator installs it, never bundled. See section 6 |
+| PyWebView (optional desktop window) | BSD-3-Clause | |
+| Wolfram Engine (`services/wolfram-service`) | Proprietary (Wolfram Engine Software License Agreement) | Separate optional microservice; operator needs their own license/key |
 
-## 4. Scientific Bio-AI Models (External API / Self-Hosted Worker Integrations)
+### Companion packages in this repository
 
-Phonos does **not** redistribute third-party AI model weights in this repository. When invoking models via NVIDIA NIM or self-hosted endpoints, the respective upstream model licenses and terms apply:
+| Package | License |
+|---|---|
+| `packages/sdk` (phonos-sdk) | MIT (`packages/sdk/LICENSE`). **Differs from the core platform license on purpose, as noted in LICENSE.** |
+| `packages/cli` (phonos-cli) | MIT (`packages/cli/LICENSE`, same text as the SDK) |
 
-| Model | Upstream Authors | Upstream Code / Weight License | Notes |
+## 2. Front-end libraries
+
+Phonos pages load most of these from public CDNs (jsDelivr, cdnjs, unpkg, cdn.socket.io). Only Chart.js is vendored in the repository. For offline or strictly private deployments, mirror them locally (see section 6).
+
+| Library | Version loaded | License | Where |
 |---|---|---|---|
-| **Boltz-2** | MIT CSAIL (Passaro, Wohlwend et al.) | MIT License | Biomolecular complex & affinity prediction |
-| **OpenFold3** | OpenFold Consortium / AlQuraishi Lab | Apache-2.0 | Biomolecular structure prediction |
-| **DiffDock** | MIT CSAIL (Corso et al.) | MIT License | Diffusion-based molecular blind docking |
-| **RFdiffusion** | Institute for Protein Design / RosettaCommons | BSD-3-Clause | *De novo* protein backbone generation |
-| **ProteinMPNN** | Institute for Protein Design (Dauparas et al.) | MIT License | Structure-conditioned sequence design |
-| **Evo 2** | Arc Institute / NVIDIA / Stanford | Apache-2.0 | Genomic DNA/RNA foundation model |
-| **GenMol** | NVIDIA Corporation | NVIDIA Open Model License | Fragment-based molecule generation |
-| **MolMIM** | NVIDIA Corporation | **NVIDIA AI Foundation Models Community License** | **Non-Commercial R&D Only** (unless covered by NVIDIA Enterprise license) |
-| **ESMFold** *(self-hosted)* | Meta FAIR (Lin et al.) | Apache-2.0 (code) / CC BY 4.0 (weights) | Retired on hosted NIM; optional local worker |
-| **AlphaFold2** *(self-hosted)* | Google DeepMind (Jumper et al.) | Apache-2.0 (code) / CC BY 4.0 (AF2 params) | Retired on hosted NIM; note AF3 weights carry separate non-commercial terms |
+| Chart.js | 4.4.0 (vendored `static/vendor/chart.min.js`), 4.4.0 / 4.4.3 via CDN | MIT | header kept in the vendored file |
+| Mol* (`pdbe-molstar`) | 3.11.0 | MIT | CDN |
+| Socket.IO client | 4.7.2 | MIT | CDN |
+| CodeMirror | 5.65.16 | MIT | CDN |
+| xterm.js, xterm-addon-fit | 5.3.0 / 0.8.0 (also `@xterm/*` 5.5.0 / 0.10.0) | MIT | CDN |
+| Marked | 9.1.2 | MIT | CDN |
+| DOMPurify | 3.0.6 | Apache-2.0 OR MPL-2.0 (Phonos uses it under Apache-2.0) | CDN |
+| BlueprintJS core and icons | 5.x | Apache-2.0 | CDN (unpkg) |
+| MediaPipe Hands, camera_utils, drawing_utils (experimental gestures) | latest | Apache-2.0 | CDN |
+| Font Awesome Free | 6.4.0 | Icons CC-BY-4.0, fonts SIL OFL 1.1, CSS MIT. Attribution required (license comment in the CSS satisfies this when served unmodified) | CDN |
+
+No 3Dmol.js or NGL Viewer is bundled. A search of `static/` found no other copied third-party JavaScript or CSS (everything else is Phonos code).
+
+## 3. Fonts (vendored in `static/fonts/`)
+
+| Font | License | Notice file |
+|---|---|---|
+| IBM Plex Mono (400, 500, latin subset) | SIL OFL 1.1, (c) 2017 IBM Corp., Reserved Font Name "Plex" | `static/fonts/IBMPlex-OFL.txt` |
+| Inter (300 to 800) | SIL OFL 1.1, (c) 2016 The Inter Project Authors | `static/fonts/Inter-OFL.txt` (copyright line confirmed by the rights holder) |
+
+The OFL allows bundling with software but forbids selling the fonts by themselves. The Reserved Font Name "Plex" means modified copies must not be called Plex.
+
+## 4. Other bundled assets
+
+| Asset | Status |
+|---|---|
+| Wolfram Getting Started PDF | **Removed.** Its redistribution rights were not documented; the notebook help now links to Wolfram's own page: https://reference.wolfram.com/language/workflowguide/GettingStartedWithWolframNotebooks.html |
+| Notification sound | **Removed** (origin and license were not documented). Notifications are silent; no audio file is shipped or requested. |
+| `static/img/login-visual.png`, `register-visual.png`, logos | Treated as Phonos artwork of FyreFlySystems GbR. **Verify** that none were generated by third-party tools or taken from stock sources whose terms forbid this use. |
+
+## 5. Bio-AI models (Model Library and NVIDIA NIM)
+
+**How Phonos relates to these models.** Phonos is a launcher for other people's models ("Ollama for biotech"). It does **not** distribute weights: at an operator's request the server downloads code and weights from the original source (or the operator mounts them). The operator is responsible for complying with each model's license, citation and attribution duties. The Phonos license covers only Phonos. Models whose weights are restricted, non-commercial, or have no stated terms are refused until an administrator accepts them (**Gate**: user, time and terms version are recorded and written to the audit log).
+
+Each catalog entry exposes these fields in `GET /api/admin/models` and in `phonos_app/helpers/model_licenses.py`: `license_code`, `license_weights`, `commercial_use`, `requires_acceptance`, `license_verify`, `license_copyleft`, `terms_via`, `terms_url`, `citation`, `notes` and `links{code, code_license, weights, weights_license, terms, paper}`.
+
+Code and weights often differ. `Commercial` refers to the model's own terms; Phonos itself is non-commercial regardless. Checked against upstream pages in December 2026; "unclear" means upstream is silent on the weights.
+
+| Model | Code license | Weights license | Commercial | Gate | Sources |
+|---|---|---|---|---|---|
+| ESMFold | MIT | MIT (HF card) | yes | no | [code](https://github.com/facebookresearch/esm) · [license](https://github.com/facebookresearch/esm/blob/main/LICENSE) · [weights](https://huggingface.co/facebook/esmfold_v1) · [paper](https://doi.org/10.1126/science.ade2574) |
+| ESM-2 | MIT | MIT (HF card) | yes | no | [weights](https://huggingface.co/facebook/esm2_t33_650M_UR50D) · same code and paper as ESMFold. ESM3 / ESM C are different models |
+| ProteinMPNN | MIT | MIT (weights in the repo, no separate license) | yes | no | [code](https://github.com/dauparas/ProteinMPNN) · [paper](https://doi.org/10.1126/science.add2187) |
+| Boltz-2 | MIT | MIT | yes | no | [code](https://github.com/jwohlwend/boltz) · [paper](https://doi.org/10.1101/2025.06.14.659707) |
+| DiffDock-L | MIT | MIT ("code and model weights" per README) | yes | no | [code](https://github.com/gcorso/DiffDock) · [paper](https://arxiv.org/abs/2402.18396) |
+| Evo 2 | Apache-2.0 | Apache-2.0 (HF card) | yes | no | [code](https://github.com/ArcInstitute/evo2) · [weights](https://huggingface.co/arcinstitute/evo2_7b) · [paper](https://doi.org/10.1101/2025.02.18.638918) |
+| RFdiffusion | BSD-3-Clause | BSD-3-Clause per upstream, **verify** (SE(3)-Transformer / RoseTTAFold-derived parts not itemised) | yes (README) | no | [code](https://github.com/RosettaCommons/RFdiffusion) · [license](https://github.com/RosettaCommons/RFdiffusion/blob/main/LICENSE) · [paper](https://doi.org/10.1038/s41586-023-06415-8) |
+| OpenFold3 | Apache-2.0 | Apache-2.0, HF repo gated | yes | via Hugging Face | [code](https://github.com/aqlaboratory/openfold-3) · [weights](https://huggingface.co/OpenFold/OpenFold3) |
+| **AlphaFold 3** | CC-BY-NC-SA-4.0 | **AF3 Model Parameters Terms**: non-commercial organizations, request required, no redistribution | **no** | **yes** | [code](https://github.com/google-deepmind/alphafold3) · [weights terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) · [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) · [paper](https://doi.org/10.1038/s41586-024-07487-w) |
+| AlphaFold2 (via ColabFold) | Apache-2.0 (ColabFold MIT) | CC-BY-4.0 | yes | no | [AF2](https://github.com/google-deepmind/alphafold#model-parameters-license) · [ColabFold](https://github.com/sokrypton/ColabFold) · [paper](https://doi.org/10.1038/s41586-021-03819-2) |
+| Chai-1 | Apache-2.0 | Apache-2.0 | yes | no | [code](https://github.com/chaidiscovery/chai-lab) · [paper](https://doi.org/10.1101/2024.10.10.615955) |
+| Protenix (catalog only) | Apache-2.0 | Apache-2.0 for v0.5 / v1; **protenix-v2 weights proprietary** | conditional | no | [code](https://github.com/bytedance/Protenix) · [paper](https://doi.org/10.1101/2025.01.08.631967) |
+| OmegaFold | Apache-2.0 | **not stated** (repo Apache-2.0, checkpoint terms silent), **verify** | unclear | **yes** | [code](https://github.com/HeliXonProtein/OmegaFold) · [license](https://github.com/HeliXonProtein/OmegaFold/blob/main/LICENSE) |
+| AutoDock Vina (catalog only) | Apache-2.0 | none | yes | no | [code](https://github.com/ccsb-scripps/AutoDock-Vina) |
+| GNINA | Apache-2.0 OR **GPL-2.0** (OpenBabel) | **not stated** (gnina/models repo Apache-2.0; training data terms unstated), **verify** | unclear | **yes** | [code](https://github.com/gnina/gnina) · [models](https://github.com/gnina/models) · [paper](https://doi.org/10.1186/s13321-021-00522-2) |
+| Uni-Mol Docking V2 (catalog only) | MIT | **not stated**, **verify** | unclear | yes | [code](https://github.com/deepmodeling/Uni-Mol) · [paper](https://arxiv.org/abs/2405.11769) |
+| P2Rank | MIT | MIT (bundled models) | yes | no | [code](https://github.com/rdk/p2rank) · [paper](https://doi.org/10.1186/s13321-018-0285-8) |
+| Foldseek | **GPL-3.0** | none | yes | no | [code](https://github.com/steineggerlab/foldseek) · [paper](https://doi.org/10.1038/s41587-023-01773-0) |
+| ProtT5-XL | MIT | **AFL-3.0** (ProtTrans README); HF cards declare none | yes | no | [code](https://github.com/agemagician/ProtTrans) · [weights](https://huggingface.co/Rostlab/prot_t5_xl_uniref50) · [paper](https://doi.org/10.1109/TPAMI.2021.3095381) |
+| ChemBERTa-2 | MIT | **not declared** (HF page has no card), **verify** | unclear | **yes** | [code](https://github.com/seyonechithrananda/bert-loves-chemistry) · [weights](https://huggingface.co/DeepChem/ChemBERTa-77M-MTR) · [paper](https://arxiv.org/abs/2209.01712) |
+| DNABERT-2 | Apache-2.0 | **not declared on HF**, **verify** | unclear | **yes** | [code](https://github.com/MAGICS-LAB/DNABERT_2) · [weights](https://huggingface.co/zhihan1996/DNABERT-2-117M) · [paper](https://arxiv.org/abs/2306.15006) |
+| **Nucleotide Transformer v2** | CC-BY-NC-SA-4.0 | **CC-BY-NC-SA-4.0** (share-alike) | **no** | **yes** | [code](https://github.com/instadeepai/nucleotide-transformer) · [weights](https://huggingface.co/InstaDeepAI/nucleotide-transformer-v2-100m-multi-species) · [paper](https://doi.org/10.1038/s41592-024-02523-z) |
+| GenMol (NVIDIA NIM) | Apache-2.0 | **NVIDIA Open Model License** | conditional | yes | [code](https://github.com/NVIDIA-Digital-Bio/genmol) · [license](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) · [paper](https://arxiv.org/abs/2501.06158) |
+| **MolMIM** (NVIDIA NIM) | proprietary | **NVIDIA AI Foundation Models Community License**, "research and development only" | **no** | yes | [NGC page](https://catalog.ngc.nvidia.com/orgs/nvidia/clara/models/molmim) · [paper](https://arxiv.org/abs/2208.09016) |
+
+Changes against earlier versions of this file: ESMFold is MIT, not Apache-2.0 / CC-BY-4.0; DiffDock, ProteinMPNN, ProtT5, Chai-1 and AlphaFold2 are now confirmed against upstream; OmegaFold, GNINA, Uni-Mol, ChemBERTa-2 and DNABERT-2 are gated because no weights terms are stated; Protenix-v2 weights are proprietary.
+
+Databases and services used by the models:
+
+| Resource | Terms |
+|---|---|
+| ColabFold databases (UniRef30, ColabFoldDB, PDB100) | colabfold.mmseqs.com: "All files are available under a Creative Commons Attribution 4.0 International (CC BY 4.0) License" (https://colabfold.mmseqs.com). The underlying UniRef / BFD / PDB sources keep their own terms. Cite Mirdita et al., Nature Methods 2022 |
+| ColabFold public MSA server `api.colabfold.com` | No formal terms page. Project guidance (https://github.com/sokrypton/ColabFold#faq): free, rate-limited; queries must be serial from a single IP, do not use several computers, large-scale predictions should not use it (run a local MMseqs2 database). Your sequences leave your server. Phonos shows this next to the "use the public MSA server" option |
+| AlphaFold DB, UniProt | CC-BY-4.0 (credit EMBL-EBI / DeepMind / UniProt) |
+| RCSB PDB | CC0-1.0 |
+| PubChem | NCBI public data; some records carry depositor terms |
+| NVIDIA NIM hosted APIs | NVIDIA API Trial / NIM terms; each operator brings their own key |
+| Hugging Face Hub | https://huggingface.co/terms-of-service plus per-repo terms for gated models |
+
+## 6. Copyleft components and how Phonos complies
+
+| Component | License | Where | How it is handled | Action for redistributors |
+|---|---|---|---|---|
+| psycopg2-binary | LGPL-3.0+ (OpenSSL exception) | core dependency | Unmodified, installed by pip, imported dynamically. Phonos is not a derivative work. | If you ship a bundled build (PyInstaller / installer), keep the **onedir** layout (Windows default) so users can replace the library. Do not use `--onefile` without providing a way to swap it or offering the source. Keep this notice. |
+| libzmq inside pyzmq wheels | LGPL-3.0+ with static-linking exception | core dependency | Same as above | Same as above |
+| OpenBabel | GPL-2.0-only | optional, lazy import, **never bundled or pinned** | Operator opt-in only; RDKit is the default engine. | Do not ship OpenBabel inside Phonos builds or images. If you do, the combined distribution must comply with GPL-2.0. |
+| GNINA image (`gnina/gnina`) | Apache-2.0 OR GPL-2.0 (OpenBabel) | `deploy/models/gnina` | Separate container; Phonos talks to it over HTTP only. Treated as GPL-2.0. | Phonos does not distribute the image (built locally by the operator). If you publish a built image, offer its corresponding source and keep the labels. |
+| Foldseek | GPL-3.0 | `deploy/models/foldseek` | Unmodified upstream binary downloaded at build time into its own container; no linking. | Same as above. |
+| MMseqs2 | GPL-3.0 | `deploy/databases/colabfold` | Unmodified static binary downloaded at build time, separate process. | Same as above. |
+| CC-BY-NC-SA / non-commercial assets | CC-BY-NC-SA-4.0 and others | AlphaFold 3 code, Nucleotide Transformer | Not included in the repository. Gated in the product (acceptance required). | Never redistribute AF3 weights; keep share-alike for derivatives of NT. |
+
+No AGPL dependencies were found. The Phonos license is itself not OSI open source (source-available, non-commercial). Its non-commercial restriction applies to Phonos code only and does not change third-party licenses above.
+
+CDN loading note: pages fetch some libraries from third-party CDNs, which means visitors' browsers contact those hosts. If you advertise "no external requests" for your deployment, mirror the assets under `static/vendor/` together with their license headers.
+
+## 7. Container image labels
+
+Every Dockerfile in `deploy/models/*` and `deploy/databases/colabfold` carries OCI labels: `org.opencontainers.image.licenses` (upstream code license AND `LicenseRef-Phonos-NC-1.0`), `.source`, `.title`, `.documentation`, plus `io.phonos.license.code`, `io.phonos.license.weights`, `io.phonos.license.commercial-use`, `io.phonos.license.terms-url`. `LicenseRef-Phonos-NC-1.0` denotes the license in [LICENSE](./LICENSE).

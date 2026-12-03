@@ -179,7 +179,8 @@ def handle_projects():
         if not data.get('name') or not data.get('name').strip():
             return jsonify({'status': 'error', 'message': 'Project name is required'}), 400
 
-        project_name = sanitize_input(data['name'].strip(), max_length=200)
+        # Store plain text (trimmed, null-byte stripped, length-capped); frontend escapes on render.
+        project_name = data['name'].replace('\x00', '').strip()[:200]
         raw_project_type = data.get('project_type')
         has_team_identifier = any(
             data.get(key) is not None for key in ('team_id', 'organization_id')
@@ -261,7 +262,8 @@ def handle_projects():
         }
 
         insert_columns = ['team_id', 'name', 'description', 'is_private', 'display_anonymous']
-        description = sanitize_html(data.get('description', '')) if data.get('description') else None
+        raw_desc = data.get('description')
+        description = raw_desc.replace('\x00', '').strip()[:5000] if isinstance(raw_desc, str) and raw_desc.strip() else None
         insert_values = [team_id, project_name, description, is_private, 1 if data.get('display_anonymous') else 0]
 
         if 'organization_id' in project_columns:
@@ -2719,8 +2721,8 @@ def update_project(project_id):
         return jsonify({'status': 'error', 'message': 'Project not found.'}), 404
 
     data = request.json or {}
-    new_name = sanitize_input(data.get('name', project_info['name']).strip(), max_length=200)
-    new_description = sanitize_html(data.get('description', project_info['description'] or '').strip())
+    new_name = str(data.get('name', project_info['name']) or '').replace('\x00', '').strip()[:200]
+    new_description = str(data.get('description', project_info['description'] or '') or '').replace('\x00', '').strip()[:5000]
     new_notes = sanitize_html(data.get('notes', project_info['notes'] or '').strip()) if 'notes' in data else None
     new_billing_model = data.get('collaboration_billing_model')
     new_auto_open_chat = data.get('auto_open_chat')

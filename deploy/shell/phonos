@@ -46,8 +46,17 @@ phonos — every Phonos function from the command line
   phonos describe <name>                details of one function
   phonos call <name> [k=v ...]          call a function by name
   phonos get|post|put|patch|delete <path> [k=v ...] [-d JSON|@file] [-F field=@file]
-  phonos download <path> [-o file]      save a file answer to disk
+  phonos download <path> [-o file]      save a file to disk (live size / speed / ETA)
   phonos jobs | projects                shortcuts
+
+Models (administrators)
+  phonos models [text]                  catalog: status, fit for this machine, disk size
+  phonos model <id>                     details: weights, licence, GPU/RAM needs, URL
+  phonos model <id>                     also lists the original code/weights licences, terms and paper
+  phonos deploy <id> [gpu=auto|true|false] [port=N] [target=local] [--lan] [--detach] [--accept-license]
+                                        download + build + start, with live steps and log
+                                        (--accept-license: you accept the model's terms, recorded with your name)
+  phonos deploy-log <job> [-f]          show (or follow) a deploy job's log
   phonos version
 
   k=v  string field    k:=json  raw JSON field    -d  whole JSON body
@@ -312,6 +321,260 @@ def cmd_call(args: list) -> int:
     return send(method, r["path"], opts)
 
 
+# --------------------------------------------------------------------------- progress
+def _tty() -> bool:
+    return sys.stderr.isatty()
+
+
+def _human(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def _bar(done: int, total: int, width: int = 28) -> str:
+    if total <= 0:
+        return ""
+    filled = int(width * min(done, total) / total)
+    return "[" + "#" * filled + "-" * (width - filled) + f"] {100 * done / total:5.1f}%"
+
+
+def cmd_download(args: list) -> int:
+    """Stream a file answer to disk with a live progress line (size, speed, ETA)."""
+    if not args:
+        raise CliError("usage: phonos download <path> [-o file] [k=v …]")
+    opts = parse_fields(args[1:])
+    path = args[0] if args[0].startswith("/") else "/" + args[0]
+    out = opts["output"] or os.path.basename(urllib.parse.urlparse(path).path) or "download"
+    url = _base() + path
+    if opts["fields"]:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(opts["fields"])
+    req = urllib.request.Request(url, headers={"X-Phonos-Shell": os.environ.get("PHONOS_SHELL_TOKEN", ""),
+                                               "User-Agent": f"phonos-shell/{VERSION}"})
+    try:
+        resp = urllib.request.urlopen(req, timeout=300, context=_ssl_context(url))
+    except urllib.error.HTTPError as exc:
+        raise CliError(f"HTTP {exc.code}: download failed ({path})") from exc
+    except urllib.error.URLError as exc:
+        raise CliError(f"Phonos is not reachable at {_base()}: {exc.reason}") from exc
+    total = int(resp.headers.get("Content-Length") or 0)
+    if not opts["quiet"]:
+        print(f"Downloading {path}\n  to   {out}\n  size {_human(total) if total else 'unknown'}", file=sys.stderr)
+    done, t0, last = 0, time.monotonic(), 0.0
+    with resp, open(out, "wb") as fh:
+        while True:
+            chunk = resp.read(256 * 1024)
+            if not chunk:
+                break
+            fh.write(chunk)
+            done += len(chunk)
+            now = time.monotonic()
+            if not opts["quiet"] and _tty() and now - last > 0.2:
+                last = now
+                speed = done / max(now - t0, 1e-6)
+                eta = f" ETA {int((total - done) / speed)}s" if total and speed else ""
+                sys.stderr.write(f"\r  {_bar(done, total) or _human(done)}  {_human(speed)}/s{eta}   ")
+                sys.stderr.flush()
+    if not opts["quiet"]:
+        secs = time.monotonic() - t0
+        if _tty():
+            sys.stderr.write("\r" + " " * 70 + "\r")
+        print(f"Saved {_human(done)} to {out} in {secs:.1f}s", file=sys.stderr)
+    return 0
+
+
+# --------------------------------------------------------------------------- models
+FIT = {"good": "ok", "slow": "slow", "no": "no"}
+COMMERCIAL = {"yes": "allowed", "no": "not allowed (non-commercial / research only)",
+              "conditional": "conditional — read the terms", "unknown": "unknown — weights terms not stated upstream"}
+LINK_LABELS = (("code", "code"), ("code_license", "code licence"), ("weights", "weights"),
+               ("weights_license", "weights lic."), ("terms", "terms of use"), ("paper", "paper"))
+
+
+def _models() -> list:
+    return api_json("GET", "/api/admin/models").get("models", [])
+
+
+def _find_model(name: str) -> dict:
+    models = _models()
+    for m in models:
+        if name.lower() in (m["id"].lower(), m["name"].lower()):
+            return m
+    close = [m["id"] for m in models if name.lower() in (m["id"] + " " + m["name"]).lower()]
+    hint = f" Did you mean: {', '.join(close[:6])}?" if close else " See: phonos models"
+    raise CliError(f"No model called {name!r}.{hint}")
+
+
+def cmd_models(args: list) -> int:
+    words = [a.lower() for a in args if not a.startswith("--")]
+    rows = [m for m in _models()
+            if all(w in (m["id"] + " " + m["name"] + " " + (m.get("task") or "")).lower() for w in words)]
+    if "--json" in args:
+        print(json.dumps(rows, indent=2))
+        return 0
+    print(f"{'ID':<24} {'STATUS':<10} {'FIT':<5} {'COMM':<5} {'DISK':>6}  TASK")
+    for m in rows:
+        dep = m.get("deployment") or {}
+        status = "deploying" if m.get("job_id") else (dep.get("status") or ("ready" if m.get("active_url") else "-"))
+        fit = FIT.get((m.get("fit_local") or {}).get("level"), "?")
+        comm = {"yes": "yes", "no": "no", "conditional": "cond", "unknown": "?"}.get(m.get("commercial_use"), "?")
+        if m.get("requires_acceptance"):
+            comm += "*"
+        disk = f"{m['disk_gb']}G" if m.get("disk_gb") else ""
+        print(f"{m['id']:<24} {status:<10} {fit:<5} {comm:<5} {disk:>6}  {m.get('task') or ''}")
+    print(f"\n{len(rows)} model(s). COMM = commercial use allowed (* = terms must be accepted before deploy).\n"
+          "Details, licences and original sources: phonos model <id>   Deploy: phonos deploy <id>", file=sys.stderr)
+    return 0
+
+
+def cmd_model(args: list) -> int:
+    if not args:
+        raise CliError("usage: phonos model <id>")
+    m = _find_model(args[0])
+    if "--json" in args:
+        print(json.dumps(m, indent=2))
+        return 0
+    dep = m.get("deployment") or {}
+    fit = m.get("fit_local") or {}
+    acc = m.get("license_accepted") or {}
+    gate = None
+    if m.get("requires_acceptance"):
+        gate = (f"accepted by {acc.get('by')} on {str(acc.get('at') or '')[:10]}" if acc.get("current")
+                else "must be accepted before deploying (phonos deploy … --accept-license)")
+    lines = [
+        (m["name"], m.get("task") or ""),
+        ("id", m["id"]),
+        ("license", m.get("license")),
+        ("code licence", m.get("license_code")),
+        ("weights lic.", m.get("license_weights")),
+        ("commercial", COMMERCIAL.get(m.get("commercial_use"), m.get("commercial_use"))),
+        ("terms", gate),
+        ("verify", "licence not fully confirmed upstream — check before commercial use" if m.get("license_verify") else None),
+        ("copyleft", "yes (GPL-family component)" if m.get("license_copyleft") else None),
+        ("weights", m.get("weights")),
+        ("code", m.get("code")),
+        ("disk", f"about {m['disk_gb']} GB (image + weights)" if m.get("disk_gb") else None),
+        ("gpu", f"{m.get('gpu')}" + (f", {m['min_vram_gb']}+ GB VRAM" if m.get("min_vram_gb") else "")),
+        ("ram", f"{m['min_ram_gb']}+ GB" if m.get("min_ram_gb") else None),
+        ("this machine", f"{FIT.get(fit.get('level'), '?')} — {fit.get('reason', '')}"),
+        ("deployable", "yes" if m.get("deployable") and m.get("recipe_present") else "no (no container recipe)"),
+        ("status", "deploying (job " + m["job_id"] + ")" if m.get("job_id") else (dep.get("status") or "not deployed")),
+        ("url", m.get("active_url") or dep.get("url")),
+        ("error", dep.get("error")),
+    ]
+    head, task = lines[0]
+    print(f"{head} — {task}")
+    for k, v in lines[1:]:
+        if v:
+            print(f"  {k:<13} {v}")
+    links = m.get("links") or {}
+    if any(links.values()) or m.get("terms_url"):
+        print("\nOriginal sources & terms")
+        for key, label in LINK_LABELS:
+            url = links.get(key) or (m.get("terms_url") if key == "terms" else None)
+            if url:
+                print(f"  {label:<13} {url}")
+    if m.get("citation"):
+        print(f"\nCitation\n  {m['citation']}")
+    if m.get("notes"):
+        print(f"\nNotes\n  {m['notes']}")
+    print("\nPhonos downloads this model from its upstream source; you are responsible for complying "
+          "with its licence and terms.", file=sys.stderr)
+    if not m.get("job_id") and not dep.get("status"):
+        accept = " --accept-license" if m.get("requires_acceptance") and not acc.get("current") else ""
+        print(f"\nDeploy it with: phonos deploy {m['id']}{accept}   (options: gpu=auto|true|false port=N --lan)")
+    return 0
+
+
+def follow_job(job_id: str, quiet: bool = False) -> int:
+    """Print a deploy job's steps and new log lines until it finishes."""
+    shown, step, t0 = 0, None, time.monotonic()
+    while True:
+        job = api_json("GET", f"/api/admin/models/jobs/{urllib.parse.quote(job_id, safe='')}").get("job") or {}
+        log, start = job.get("log") or [], int(job.get("log_start") or 0)
+        if not quiet:
+            if job.get("step") != step:
+                step = job.get("step")
+                print(f"\n==> [{int(time.monotonic() - t0):>4}s] {step}", flush=True)
+            if start > shown:
+                print(f"    … {start - shown} earlier line(s) skipped", flush=True)
+                shown = start
+            for line in log[shown - start:]:
+                print(f"    {line}", flush=True)
+            shown = start + len(log)
+        state = job.get("state")
+        if state == "done":
+            print(f"\nDeployed {job.get('model_id')} in {int(time.monotonic() - t0)}s"
+                  + (f" — {job['url']}" if job.get("url") else ""))
+            return 0
+        if state == "failed":
+            print(f"\nDeploy of {job.get('model_id')} failed. Full log: phonos deploy-log {job_id}", file=sys.stderr)
+            return 1
+        time.sleep(1.5)
+
+
+def cmd_deploy(args: list) -> int:
+    if not args:
+        raise CliError("usage: phonos deploy <id> [target=local] [gpu=auto|true|false] [port=N] [--lan] [--detach]")
+    flags = {a for a in args[1:] if a in ("--lan", "--detach", "--accept-license")}
+    opts = parse_fields([a for a in args[1:] if a not in flags])
+    m = _find_model(args[0])
+    needs_accept = m.get("requires_acceptance") and not (m.get("license_accepted") or {}).get("current")
+    if needs_accept and "--accept-license" not in flags:
+        links = m.get("links") or {}
+        terms = links.get("terms") or m.get("terms_url") or links.get("weights_license") or ""
+        print(f"{m['name']} has licence terms that must be accepted before it is deployed:", file=sys.stderr)
+        print(f"  licence  {m.get('license') or '?'}", file=sys.stderr)
+        print(f"  commercial use: {COMMERCIAL.get(m.get('commercial_use'), m.get('commercial_use'))}", file=sys.stderr)
+        if terms:
+            print(f"  terms    {terms}", file=sys.stderr)
+        if m.get("notes"):
+            print(f"  notes    {m['notes']}", file=sys.stderr)
+        print(f"\nRead the terms, then run:  phonos deploy {m['id']} --accept-license", file=sys.stderr)
+        return 3
+    if m.get("job_id"):
+        print(f"{m['name']} is already deploying (job {m['job_id']}); following it.", file=sys.stderr)
+        return follow_job(m["job_id"], opts["quiet"])
+    f = opts["fields"]
+    fit = m.get("fit_local") or {}
+    if not opts["quiet"]:
+        print(f"Deploying {m['name']} ({m['id']})")
+        print(f"  target  {f.get('target', 'local')}")
+        if m.get("disk_gb"):
+            print(f"  disk    about {m['disk_gb']} GB will be downloaded (code, libraries, weights)")
+        if m.get("weights"):
+            print(f"  weights {m['weights']}")
+        print(f"  fit     {FIT.get(fit.get('level'), '?')} — {fit.get('reason', '')}")
+    body = {"target": f.get("target", "local"), "gpu": f.get("gpu", "auto"), "expose_lan": "--lan" in flags}
+    if "--accept-license" in flags:
+        body["accept_license"] = True
+    if f.get("port"):
+        body["port"] = f["port"]
+    job_id = api_json("POST", f"/api/admin/models/{urllib.parse.quote(m['id'], safe='')}/deploy",
+                      body=body).get("job_id")
+    if not job_id:
+        raise CliError("The server did not start a deploy job.")
+    if "--detach" in flags:
+        print(f"Started job {job_id}. Follow it with: phonos deploy-log {job_id} -f")
+        return 0
+    print(f"  job     {job_id}  (Ctrl-C stops watching, not the deploy)")
+    return follow_job(job_id, opts["quiet"])
+
+
+def cmd_deploy_log(args: list) -> int:
+    if not args:
+        raise CliError("usage: phonos deploy-log <job> [-f]")
+    if "-f" in args or "--follow" in args:
+        return follow_job(args[0])
+    job = api_json("GET", f"/api/admin/models/jobs/{urllib.parse.quote(args[0], safe='')}").get("job") or {}
+    print(f"{job.get('model_id')} — {job.get('state')} — {job.get('step')}")
+    for line in job.get("log") or []:
+        print(f"  {line}")
+    return 0
+
+
 def main(argv: list) -> int:
     if not argv or argv[0] in ("help", "-h", "--help"):
         print(HELP)
@@ -321,11 +584,15 @@ def main(argv: list) -> int:
         print(f"phonos shell cli {VERSION}")
         return 0
     if cmd == "_commands":
-        print(" ".join(("help", "whoami", "routes", "describe", "call", "download", "version")
+        print(" ".join(("help", "whoami", "routes", "describe", "call", "download", "version",
+                        "models", "model", "deploy", "deploy-log")
                        + METHODS + tuple(SHORTCUTS)))
         return 0
     if cmd == "_endpoints":
         print(" ".join(r["endpoint"] for r in routes()))
+        return 0
+    if cmd == "_models":
+        print(" ".join(m["id"] for m in _models()))
         return 0
     if cmd == "_paths":
         print(" ".join(sorted({r["path"] for r in routes() if "<" not in r["path"]})))
@@ -343,11 +610,15 @@ def main(argv: list) -> int:
             raise CliError(f"usage: phonos {cmd} <path> [key=value …]")
         return send(cmd.upper(), rest[0], parse_fields(rest[1:]))
     if cmd == "download":
-        if not rest:
-            raise CliError("usage: phonos download <path> [-o file]")
-        opts = parse_fields(rest[1:])
-        opts["output"] = opts["output"] or os.path.basename(urllib.parse.urlparse(rest[0]).path) or "download"
-        return send("GET", rest[0], opts)
+        return cmd_download(rest)
+    if cmd == "models":
+        return cmd_models(rest)
+    if cmd == "model":
+        return cmd_model(rest)
+    if cmd == "deploy":
+        return cmd_deploy(rest)
+    if cmd == "deploy-log":
+        return cmd_deploy_log(rest)
     if cmd in SHORTCUTS:
         method, path = SHORTCUTS[cmd]
         return send(method, path, parse_fields(rest))

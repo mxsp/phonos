@@ -11,5 +11,20 @@ WORKDIR /app
 COPY common/phonos_server.py esm2/server.py /app/
 VOLUME ["/cache"]
 EXPOSE 8000
+# OCI + Phonos license metadata (generated from phonos_app/helpers/model_licenses.py; keep in sync, tests check it)
+LABEL org.opencontainers.image.title="Phonos model server: ESM-2 embeddings" \
+      org.opencontainers.image.description="Protein language-model embeddings (one vector per sequence)" \
+      org.opencontainers.image.vendor="FyreFlySystems GbR" \
+      org.opencontainers.image.url="https://fyreflysystems.de" \
+      org.opencontainers.image.licenses="MIT AND LicenseRef-Phonos-NC-1.0" \
+      org.opencontainers.image.source="https://github.com/mxsp/phonos" \
+      org.opencontainers.image.documentation="https://github.com/mxsp/phonos/blob/main/deploy/models/README.md" \
+      io.phonos.model.id="esm2" \
+      io.phonos.model.upstream="https://github.com/facebookresearch/esm" \
+      io.phonos.license.code="MIT" \
+      io.phonos.license.weights="MIT" \
+      io.phonos.license.commercial-use="yes" \
+      io.phonos.license.terms-url="https://huggingface.co/facebook/esm2_t33_650M_UR50D" \
+      io.phonos.notice="Phonos server code: Phonos Non-Commercial Source License v1.0 (LicenseRef-Phonos-NC-1.0). Model code and weights keep their upstream licenses; see io.phonos.license.*"
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20m CMD curl -fsS http://127.0.0.1:8000/v1/health/ready || exit 1
 CMD ["python", "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]

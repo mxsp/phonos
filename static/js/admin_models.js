@@ -206,7 +206,8 @@ window.HubModels = function (util) {
                 <p>${esc(m.task)}</p>
                 <small class="ml-cat-tag">${esc(T('hub.models.cat.' + m.category, (lib.data.categories || {})[m.category] || ''))}</small>
                 <dl class="hub-kv ml-facts">
-                    <dt>${esc(T('hub.models.license', 'License'))}</dt><dd>${esc(m.license)}</dd>
+                    <dt>${esc(T('hub.models.license', 'License'))}</dt><dd>${esc(m.license)}${licenseBadges(m)}</dd>
+                    <dt>${esc(T('hub.models.sourcesShort', 'Sources'))}</dt><dd>${sourceLinks(m)}</dd>
                     <dt>${esc(T('hub.models.weights', 'Weights'))}</dt><dd>${esc(m.weights)}${m.hf_url ? ` <a href="${esc(m.hf_url)}" target="_blank" rel="noopener noreferrer">${esc(T('hub.models.hfPage', 'Hugging Face page ↗'))}</a>` : ''}</dd>
                     <dt>${esc(T('hub.models.needs', 'Needs'))}</dt><dd>${esc((m.gpu === 'required' ? 'GPU ' + m.min_vram_gb + '+ GB · ' : (m.gpu === 'recommended' ? 'GPU ' + T('hub.models.recommended', 'recommended') + ' · ' : 'CPU · ')) + 'RAM ' + m.min_ram_gb + ' GB · ~' + m.disk_gb + ' GB ' + T('hub.models.disk', 'disk'))}</dd>
                 </dl>
@@ -273,6 +274,42 @@ window.HubModels = function (util) {
         } catch (e) { toast(e.message, true); }
     }
 
+    function licenseBadges(m) {
+        const out = [];
+        if (m.commercial_use === 'no') out.push(`<span class="hub-badge warn" title="${esc(T('hub.models.ncTip', 'Non-commercial terms: research use only.'))}">${esc(T('hub.models.nc', 'Non-commercial'))}</span>`);
+        else if (m.commercial_use === 'unknown' || m.license_verify) out.push(`<span class="hub-badge" title="${esc(T('hub.models.verifyTip', 'Upstream terms are unclear. Read the model card before relying on this model.'))}">${esc(T('hub.models.verify', 'Verify terms'))}</span>`);
+        if (m.license_copyleft) out.push(`<span class="hub-badge" title="${esc(T('hub.models.copyleftTip', 'Copyleft component (GPL family). Phonos only talks to it over HTTP.'))}">${esc(T('hub.models.copyleft', 'Copyleft'))}</span>`);
+        if (m.requires_acceptance) out.push(`<span class="hub-badge" title="${esc(T('hub.models.acceptTip', 'An admin must accept the license terms before deploying.'))}">${esc(m.license_accepted && m.license_accepted.current ? T('hub.models.accepted', 'Terms accepted') : T('hub.models.needsAccept', 'Terms required'))}</span>`);
+        const link = m.terms_url ? ` <a href="${esc(m.terms_url)}" target="_blank" rel="noopener noreferrer">${esc(T('hub.models.terms', 'Terms ↗'))}</a>` : '';
+        return (out.length ? ' ' + out.join(' ') : '') + link;
+    }
+
+    const LINK_LABELS = [
+        ['code', 'Code', 'hub.models.lnkCode'], ['code_license', 'Code license', 'hub.models.lnkCodeLic'],
+        ['weights', 'Weights / model card', 'hub.models.lnkWeights'], ['weights_license', 'Weights license', 'hub.models.lnkWeightsLic'],
+        ['terms', 'Terms of use', 'hub.models.lnkTerms'], ['paper', 'Paper', 'hub.models.lnkPaper'],
+    ];
+
+    function sourceLinks(m) {
+        const l = m.links || {};
+        return LINK_LABELS.filter(([k]) => l[k])
+            .map(([k, label, key]) => `<a href="${esc(l[k])}" target="_blank" rel="noopener noreferrer">${esc(T(key, label))} ↗</a>`).join(' · ');
+    }
+
+    function licenseBlock(m) {
+        const links = sourceLinks(m);
+        const info = (links || m.notes || m.citation) ? `<fieldset class="ml-options"><legend>${esc(T('hub.models.sources', 'Original sources & terms'))}</legend>
+            <p>${links}</p>
+            ${m.citation ? `<p class="ml-muted">${esc(T('hub.models.cite', 'Please cite'))}: ${esc(m.citation)}</p>` : ''}
+            ${m.notes ? `<p class="ml-muted">${esc(m.notes)}</p>` : ''}
+            <p class="ml-muted">${esc(T('hub.models.relation', 'Phonos downloads this model from its upstream source at your request. You are responsible for complying with its license; Phonos’ own license covers only Phonos.'))}</p></fieldset>` : '';
+        if (!m.requires_acceptance) return info;
+        const done = m.license_accepted && m.license_accepted.current;
+        return info + `<fieldset class="ml-options"><legend>${esc(T('hub.models.licenseTerms', 'License terms'))}</legend>
+            <p class="ml-muted">${esc(m.license)}</p>
+            <label class="hub-switch"><input type="checkbox" id="md-accept" ${done ? 'checked' : ''}><span><strong>${esc(T('hub.models.acceptLabel', 'I have read these terms and my use complies with them.'))}</strong>${done ? `<small class="ml-muted">${esc(T('hub.models.acceptedBy', 'Accepted by {who} on {when}.', { who: m.license_accepted.by, when: m.license_accepted.at }))}</small>` : ''}</span></label></fieldset>`;
+    }
+
     function openDeploy(modelId) {
         const m = modelById(modelId);
         $('md-model').value = modelId;
@@ -282,6 +319,7 @@ window.HubModels = function (util) {
         $('md-device').value = 'auto';
         $('md-lan').checked = !!(m.deployment && m.deployment.expose_lan);
         renderOptions(m);
+        $('md-options').insertAdjacentHTML('beforeend', licenseBlock(m));
         $('md-info').textContent = T('hub.models.deployInfo', 'Downloads about {gb} GB (code, libraries, weights) onto the target machine. First start can take a long time.', { gb: m.disk_gb });
         $('md-err').classList.remove('show');
         syncDeployForm();
@@ -323,6 +361,13 @@ window.HubModels = function (util) {
         e.preventDefault();
         const id = $('md-model').value;
         const device = $('md-device').value;
+        const accept = !!($('md-accept') && $('md-accept').checked);
+        const mm = modelById(id);
+        if (mm && mm.requires_acceptance && !accept) {
+            $('md-err').textContent = T('hub.models.acceptFirst', 'Accept the license terms to continue.');
+            $('md-err').classList.add('show');
+            return;
+        }
         try {
             const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/deploy', {
                 target: $('md-target').value,
@@ -330,6 +375,7 @@ window.HubModels = function (util) {
                 port: Number($('md-port').value),
                 gpu: device === 'auto' ? 'auto' : device === 'gpu',
                 options: readOptions(),
+                accept_license: accept,
             });
             $('m-deploy').hidden = true;
             await refresh();

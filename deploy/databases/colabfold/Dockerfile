@@ -18,5 +18,15 @@ WORKDIR /app
 COPY colabfold/server.py /app/
 VOLUME ["/data"]
 EXPOSE 8000
+# OCI + Phonos license metadata. MMseqs2 (GPL-3.0) runs as a separate process; the databases are CC-BY-4.0 per colabfold.mmseqs.com (see io.phonos.license.data).
+LABEL org.opencontainers.image.title="Phonos reference database: ColabFold / MMseqs2" \
+      org.opencontainers.image.vendor="FyreFlySystems GbR" \
+      org.opencontainers.image.url="https://fyreflysystems.de" \
+      org.opencontainers.image.licenses="MIT AND GPL-3.0-only AND LicenseRef-Phonos-NC-1.0" \
+      org.opencontainers.image.source="https://github.com/mxsp/phonos" \
+      io.phonos.license.code="ColabFold MIT; MMseqs2 GPL-3.0-only (unmodified static binary, separate process)" \
+      io.phonos.license.data="ColabFold databases: CC-BY-4.0 per colabfold.mmseqs.com (underlying UniRef, BFD, PDB sources keep their own terms; cite Mirdita et al. 2022)" \
+      io.phonos.license.terms-url="https://colabfold.mmseqs.com" \
+      io.phonos.notice="Phonos server code: Phonos Non-Commercial Source License v1.0 (LicenseRef-Phonos-NC-1.0)."
 HEALTHCHECK --interval=60s --timeout=5s --start-period=2m CMD curl -fsS http://127.0.0.1:8000/v1/health/live || exit 1
 CMD ["python", "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]

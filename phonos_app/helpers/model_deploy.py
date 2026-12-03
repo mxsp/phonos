@@ -611,7 +611,13 @@ def container_action(db, model_id: str, action: str, keep_cache: bool = False) -
 def get_job(job_id: str) -> Optional[Dict[str, Any]]:
     with _JOBS_LOCK:
         j = _JOBS.get(job_id)
-        return dict(j, log=list(j["log"][-400:])) if j else None
+        if not j:
+            return None
+        log = list(j["log"][-400:])
+        # log_total counts every line ever logged, so a follower (the shell CLI) can tell which
+        # lines are new even after the in-memory log has been trimmed.
+        total = j.get("log_total", len(j["log"]))
+        return dict(j, log=log, log_total=total, log_start=total - len(log))
 
 
 def active_job_for(model_id: str) -> Optional[str]:
@@ -692,6 +698,7 @@ def _log(job_id: str, line: str, *, step: Optional[str] = None, state: Optional[
         j = _JOBS[job_id]
         if line:
             j["log"].append(line.rstrip()[:500])
+            j["log_total"] = j.get("log_total", 0) + 1
             if len(j["log"]) > 2000:
                 del j["log"][:500]
         if step:

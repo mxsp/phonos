@@ -13,7 +13,7 @@ sys.path.insert(0, ROOT)
 
 from tests.test_container_manager import _client, flask_app  # noqa: E402,F401
 
-PANELS = ("overview", "users", "keys", "models", "containers", "endpoints", "network", "updates")
+PANELS = ("overview", "users", "keys", "models", "containers", "endpoints", "network", "updates", "dependencies")
 
 
 @pytest.mark.parametrize("panel", PANELS)

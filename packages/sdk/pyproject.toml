@@ -10,10 +10,10 @@ readme = "README.md"
 requires-python = ">=3.7"
 license = {text = "MIT"}
 authors = [
-    {name = "FyreFlySystems", email = "support@fyreflysystems.de"}
+    {name = "FyreFlySystems GbR", email = "support@fyreflysystems.de"}
 ]
 maintainers = [
-    {name = "FyreFlySystems", email = "support@fyreflysystems.de"}
+    {name = "FyreFlySystems GbR", email = "support@fyreflysystems.de"}
 ]
 keywords = [
     "phonos",

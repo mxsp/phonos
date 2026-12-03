@@ -250,7 +250,12 @@
     "taskDocking": "Docking",
     "taskGenomics": "Genomics",
     "taskChemistry": "Chemistry",
-    "tableNote": "ESMFold and AlphaFold2 are offline: NVIDIA retired their endpoints in 2026."
+    "tableNote": "ESMFold and AlphaFold2 are offline: NVIDIA retired their endpoints in 2026.",
+    "streamTitle": "Molecular discovery workbench",
+    "streamSubtitle": "Predict structures, dock ligands, design proteins and analyse results in 3D — on your lab's own server.",
+    "setupCta": "Set up this server",
+    "signIn": "Sign in",
+    "accountHint": "No account yet? Ask your lab administrator to create one for you."
   },
   "disclaimer": {
     "title": "Important Notice",
@@ -3378,14 +3383,27 @@
       "containers": "Containers",
       "endpoints": "Endpoints",
       "network": "Network & Access",
-      "updates": "Updates & Instance"
+      "updates": "Updates & Instance",
+      "dependencies": "Dependencies"
+    },
+    "deps": {
+      "title": "Dependencies",
+      "status": "This machine",
+      "desc": "What Phonos needs on this machine: Docker, Redis, the NVIDIA runtime and Python packages. Phonos installs what is missing and relaunches its services, no terminal needed."
     }
   },
   "sv": {
-    "personal": "Personal",
-    "account": "Account & preferences",
-    "infra": "Infrastructure",
     "fullPage": "Open as full page ↗",
+    "fullPageShort": "Full page",
+    "tab": {
+      "overview": "Overview",
+      "users": "Users",
+      "keys": "API Keys",
+      "endpoints": "Endpoints",
+      "network": "Network",
+      "updates": "Updates",
+      "dependencies": "Dependencies"
+    },
     "adminOnly": "Only lab administrators can open this page."
   },
   "hub.models.hfPage": "Hugging Face page ↗",
@@ -3422,5 +3440,43 @@
     "stateNoXterm": "terminal library could not load (offline?)",
     "ended": "session ended — press Reconnect",
     "confirmReset": "Reset the shell? The container and everything in its home folder are deleted and a fresh one is created. Phonos data (projects, jobs, files) is not touched."
+  },
+  "deps": {
+    "state": {
+      "ok": "Ready",
+      "missing": "Missing",
+      "optional": "Not installed"
+    },
+    "access": {
+      "root": "running as root",
+      "sudoNopass": "passwordless sudo",
+      "sudo": "sudo (password needed)",
+      "none": "no root access"
+    },
+    "summary": {
+      "missing": "{n} required missing",
+      "ok": "All required pieces in place"
+    },
+    "meta": {
+      "pm": "Package manager",
+      "access": "Root",
+      "bundled": "Python bundled (standalone binary)"
+    },
+    "optional": "optional",
+    "willDo": "Phonos will: ",
+    "sudoPw": "sudo password",
+    "sudoPwHint": "only used for this install, never stored",
+    "fixAll": "Install missing & relaunch",
+    "nothing": "Nothing to install",
+    "relaunch": "Relaunch services",
+    "auto": "Install and relaunch missing dependencies automatically when Phonos starts",
+    "loadFail": "Could not check dependencies: ",
+    "waitRestart": "Waiting for Phonos to come back…",
+    "done": "Dependencies installed and services relaunched.",
+    "failed": "Install finished with problems: see the log.",
+    "wizardTitle": "Install what Phonos needs",
+    "wizardDesc": "Phonos checks this machine and installs Docker, Redis and the rest for you. You can skip this and do it later in Server Settings → Dependencies.",
+    "skip": "Skip for now",
+    "continue": "Continue"
   }
 }

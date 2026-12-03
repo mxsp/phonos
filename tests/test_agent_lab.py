@@ -17,6 +17,7 @@ from phonos_app.helpers.database import get_db
 
 @pytest.fixture()
 def agent_client(monkeypatch):
+    monkeypatch.setitem(app.config, "ENABLE_COPILOT_ENV", True)
     fd, path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     app.config.update(TESTING=True, DATABASE_FILE=path, DATABASE_URL="sqlite:///" + path)

@@ -36,7 +36,20 @@ DEFAULTS = {
     "history_messages": "24",
     "web_enabled": "1",
     "system_prompt": "",
+    # Cowork defaults
+    "reasoning_effort": "",
+    "subagent_profile": "",
+    "subagent_model": "",
+    "shell_enabled": "1",
+    "permission_default": "ask",
+    "enabled": "0",
 }
+
+DEFAULT_PROFILE = "default"
+PROFILE_PREFIX = "profile:"
+PROFILE_KEY_LABEL = "phonos_agent.profile_key"
+EFFORTS = ("", "low", "medium", "high")
+PERMISSION_MODES = ("ask", "auto")
 
 PRESETS = [
     {
@@ -294,6 +307,13 @@ def read_settings(db) -> dict:
         "keyless": keyless,
         "key_managed": False,
         "env_locked": bool(_env("PHONOS_AGENT_BASE_URL") or _env("PHONOS_AGENT_API_KEY")),
+        "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
+        "subagent_profile": rows.get("subagent_profile") or "",
+        "subagent_model": rows.get("subagent_model") or "",
+        "shell_enabled": rows.get("shell_enabled", DEFAULTS["shell_enabled"]) == "1",
+        "permission_default": rows.get("permission_default") if rows.get("permission_default") in PERMISSION_MODES else "ask",
+        "enabled": copilot_enabled(db, rows),
+        "enabled_source": enabled_source(rows),
     }
 
 
@@ -317,8 +337,36 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "history_messages",
         "web_enabled",
         "system_prompt",
+        "reasoning_effort",
+        "subagent_profile",
+        "subagent_model",
+        "shell_enabled",
+        "permission_default",
+        "enabled",
     }
     updates: dict[str, str] = {}
+    if "reasoning_effort" in payload:
+        effort = _strip(payload.get("reasoning_effort")).lower()
+        if effort not in EFFORTS:
+            raise SettingsError("Thinking effort must be off, low, medium or high.")
+        updates["reasoning_effort"] = effort
+    if "subagent_profile" in payload:
+        profile_id = _strip(payload.get("subagent_profile"))
+        if profile_id and profile_id != DEFAULT_PROFILE and not get_profile(db, profile_id):
+            raise SettingsError("The subagent endpoint profile does not exist.")
+        updates["subagent_profile"] = profile_id
+    if "subagent_model" in payload:
+        updates["subagent_model"] = _strip(payload.get("subagent_model"))[:160]
+    if "shell_enabled" in payload:
+        updates["shell_enabled"] = "1" if payload.get("shell_enabled") else "0"
+    if "permission_default" in payload:
+        mode = _strip(payload.get("permission_default")).lower()
+        if mode not in PERMISSION_MODES:
+            raise SettingsError("Permission mode must be ask or auto.")
+        updates["permission_default"] = mode
+    if "enabled" in payload:
+        updates["enabled"] = "1" if payload.get("enabled") else "0"
+        _ENABLED_CACHE.clear()
     if "base_url" in payload:
         updates["base_url"] = validate_url(payload.get("base_url"), field="Base URL")
     if "models_url" in payload and _strip(payload.get("models_url")):
@@ -335,7 +383,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if not 0 <= temperature <= 2:
             raise SettingsError("Temperature must be between 0 and 2.")
         updates["temperature"] = str(temperature)
-    for name, low, high in (("max_steps", 1, 20), ("timeout_s", 15, 180), ("history_messages", 4, 100)):
+    for name, low, high in (("max_steps", 1, 20), ("timeout_s", 15, 600), ("history_messages", 4, 100)):
         if name in payload:
             try:
                 value = int(payload.get(name))
@@ -394,7 +442,12 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
     return public_settings(db)
 
 
-def provider(db) -> dict:
+def provider(db, profile_id: str | None = None) -> dict:
+    """Connection details for the default endpoint or a named profile."""
+    if profile_id and profile_id != DEFAULT_PROFILE:
+        profile = get_profile(db, profile_id, with_key=True)
+        if profile:
+            return profile_provider(profile)
     settings = read_settings(db)
     base_url = validate_url(settings["base_url"])
     keyless = is_keyless_url(base_url)
@@ -434,9 +487,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def fetch_models(db, *, refresh: bool = False) -> list[dict]:
+def fetch_models(db, *, refresh: bool = False, profile_id: str | None = None) -> list[dict]:
     """Return the endpoint's model list, cached for ten minutes."""
-    info = provider(db)
+    info = provider(db, profile_id)
     key = info["models_url"]
     base_url = info["base_url"]
     now = time.time()
@@ -490,13 +543,13 @@ def fetch_models(db, *, refresh: bool = False) -> list[dict]:
     return models
 
 
-def test_provider(db) -> dict:
-    info = provider(db)
+def test_provider(db, profile_id: str | None = None) -> dict:
+    info = provider(db, profile_id)
     if not info["api_key"] and not info.get("keyless"):
         raise SettingsError(
             "No API key is configured. Set one in Settings, Models & Endpoints, or the server environment."
         )
-    models = fetch_models(db, refresh=True)
+    models = fetch_models(db, refresh=True, profile_id=profile_id)
     return {
         "ok": True,
         "base_url": info["base_url"],
@@ -539,3 +592,214 @@ def build_chat_url(base_url: str) -> str:
     if base.endswith("/chat/completions"):
         return base
     return base + "/chat/completions"
+
+
+# ---------------------------------------------------------------------------
+# Enable switch (environment wins; otherwise the admin toggle in the UI)
+# ---------------------------------------------------------------------------
+_ENABLED_CACHE: dict[str, tuple[float, bool]] = {}
+
+
+def _env_enabled() -> bool | None:
+    try:
+        from flask import current_app
+
+        if "ENABLE_COPILOT_ENV" in current_app.config:
+            # Read once at startup (routes/__init__.py); None means "not set".
+            value = current_app.config.get("ENABLE_COPILOT_ENV")
+            return None if value is None else bool(value)
+    except RuntimeError:
+        pass
+    raw = os.environ.get("ENABLE_COPILOT")
+    if raw is None or not raw.strip():
+        return None
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def enabled_source(rows: dict | None = None) -> str:
+    return "environment" if _env_enabled() is not None else "settings"
+
+
+def copilot_enabled(db=None, rows: dict | None = None) -> bool:
+    """Whether Copilot is switched on for every signed-in user."""
+    env = _env_enabled()
+    if env is not None:
+        return env
+    if rows is not None:
+        return rows.get("enabled") == "1"
+    now = time.time()
+    cached = _ENABLED_CACHE.get("value")
+    if cached and now - cached[0] < 5:
+        return cached[1]
+    try:
+        from ..helpers import get_db
+
+        value = _read_rows(db or get_db()).get("enabled") == "1"
+    except Exception:  # noqa: BLE001
+        value = False
+    _ENABLED_CACHE["value"] = (now, value)
+    return value
+
+
+# ---------------------------------------------------------------------------
+# Endpoint profiles (mxgpt-style: several named endpoints, one per chat)
+# ---------------------------------------------------------------------------
+def _profile_id(value) -> str:
+    text = "".join(ch for ch in _strip(value).lower() if ch.isalnum() or ch in "-_")[:40]
+    if not text:
+        raise SettingsError("A profile id (letters, digits, - or _) is required.")
+    if text == DEFAULT_PROFILE:
+        raise SettingsError('"default" is reserved for the main endpoint.')
+    return text
+
+
+def _upsert_setting(db, key: str, value: str, user_id: int | None) -> None:
+    existing = db.execute(
+        "SELECT setting_key FROM phonos_agent_settings WHERE setting_key = %s", (key,)
+    ).fetchone()
+    if existing:
+        db.execute(
+            "UPDATE phonos_agent_settings SET setting_value = %s, updated_by = %s, "
+            "updated_at = CURRENT_TIMESTAMP WHERE setting_key = %s",
+            (value, user_id, key),
+        )
+    else:
+        db.execute(
+            "INSERT INTO phonos_agent_settings (setting_key, setting_value, updated_by, updated_at) "
+            "VALUES (%s, %s, %s, CURRENT_TIMESTAMP)",
+            (key, value, user_id),
+        )
+
+
+def _profile_public(item: dict) -> dict:
+    base_url = item.get("base_url") or ""
+    sealed = item.get("api_key") or ""
+    env = env_key(base_url) if item.get("use_env_key", True) else ""
+    keyless = is_keyless_url(base_url)
+    return {
+        "id": item.get("id"),
+        "label": item.get("label") or item.get("id"),
+        "base_url": base_url,
+        "models_url": item.get("models_url") or (base_url.rstrip("/") + "/models" if base_url else ""),
+        "model": item.get("model") or "",
+        "fast_model": item.get("fast_model") or "",
+        "api_key_set": bool(sealed or env or keyless),
+        "api_key_source": "database" if sealed else ("environment" if env else ("keyless" if keyless else "none")),
+        "keyless": keyless,
+    }
+
+
+def list_profiles(db) -> list[dict]:
+    """The main endpoint (``default``) plus every saved profile, without keys."""
+    rows = _read_rows(db)
+    current = read_settings(db)
+    out = [{
+        "id": DEFAULT_PROFILE,
+        "label": (current.get("provider_label") or "Main endpoint") + " (main)",
+        "base_url": current.get("base_url"),
+        "models_url": current.get("models_url"),
+        "model": current.get("model"),
+        "fast_model": rows.get("subagent_model") or "",
+        "api_key_set": bool(current.get("api_key_set")),
+        "api_key_source": current.get("api_key_source"),
+        "keyless": bool(current.get("keyless")),
+        "main": True,
+    }]
+    for key in sorted(rows):
+        if not key.startswith(PROFILE_PREFIX):
+            continue
+        try:
+            item = json.loads(rows[key] or "{}")
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("id"):
+            out.append(_profile_public(item))
+    return out
+
+
+def get_profile(db, profile_id: str, *, with_key: bool = False) -> dict | None:
+    if not profile_id or profile_id == DEFAULT_PROFILE:
+        return None
+    rows = _read_rows(db)
+    raw = rows.get(PROFILE_PREFIX + str(profile_id))
+    if not raw:
+        return None
+    try:
+        item = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(item, dict):
+        return None
+    if with_key:
+        item = dict(item)
+        sealed = item.get("api_key") or ""
+        try:
+            item["api_key_plain"] = data_crypto.unseal(PROFILE_KEY_LABEL, sealed) if sealed else ""
+        except Exception:  # noqa: BLE001
+            item["api_key_plain"] = ""
+        return item
+    return _profile_public(item)
+
+
+def profile_provider(item: dict) -> dict:
+    base_url = validate_url(item.get("base_url") or "")
+    key = item.get("api_key_plain") or env_key(base_url)
+    keyless = is_keyless_url(base_url)
+    models_url = item.get("models_url") or (base_url + "/models")
+    try:
+        models_url = validate_url(models_url, field="Models URL")
+    except SettingsError:
+        models_url = base_url + "/models"
+    source = "database" if item.get("api_key_plain") else ("environment" if key else ("keyless" if keyless else "none"))
+    return {
+        "base_url": base_url,
+        "model": _strip(item.get("model")),
+        "models_url": models_url,
+        "api_key": key,
+        "keyless": keyless,
+        "api_key_source": source,
+        "profile": item.get("id"),
+    }
+
+
+def save_profile(db, user_id: int, payload: dict) -> dict:
+    ensure_schema(db)
+    profile_id = _profile_id(payload.get("id") or payload.get("label"))
+    existing = get_profile(db, profile_id, with_key=True) or {}
+    base_url = validate_url(payload.get("base_url") or existing.get("base_url") or "", field="Base URL")
+    models_url = _strip(payload.get("models_url"))
+    item = {
+        "id": profile_id,
+        "label": _strip(payload.get("label") or existing.get("label") or profile_id)[:80],
+        "base_url": base_url,
+        "models_url": validate_url(models_url, field="Models URL") if models_url else base_url + "/models",
+        "model": _strip(payload.get("model") if "model" in payload else existing.get("model"))[:160],
+        "fast_model": _strip(payload.get("fast_model") if "fast_model" in payload else existing.get("fast_model"))[:160],
+        "api_key": existing.get("api_key") or "",
+    }
+    if payload.get("clear_api_key"):
+        item["api_key"] = ""
+    if _strip(payload.get("api_key")):
+        try:
+            item["api_key"] = data_crypto.seal(PROFILE_KEY_LABEL, _strip(payload.get("api_key")))
+        except Exception as exc:  # noqa: BLE001
+            raise SettingsError(f"The API key could not be stored: {exc}") from exc
+    _upsert_setting(db, PROFILE_PREFIX + profile_id, json.dumps(item), user_id)
+    db.commit()
+    model_cache_clear()
+    return _profile_public(item)
+
+
+def delete_profile(db, profile_id: str) -> bool:
+    ensure_schema(db)
+    if not profile_id or profile_id == DEFAULT_PROFILE:
+        return False
+    cursor = db.execute(
+        "DELETE FROM phonos_agent_settings WHERE setting_key = %s", (PROFILE_PREFIX + profile_id,)
+    )
+    rows = _read_rows(db)
+    if rows.get("subagent_profile") == profile_id:
+        _upsert_setting(db, "subagent_profile", "", None)
+    db.commit()
+    model_cache_clear()
+    return bool(cursor.rowcount)

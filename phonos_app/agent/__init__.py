@@ -11,10 +11,46 @@ from __future__ import annotations
 __all__ = ["register_agent_routes"]
 
 
+def _unbuffer_sse(app) -> None:
+    """Send Copilot's SSE events immediately.
+
+    eventlet's WSGI server batches response writes until 4 KB.  A turn that waits
+    for the user's approval would then never show the approval card.  eventlet
+    reads a per-request override from the *server's* environ (Flask hands views a
+    copy), so it is set here, at the WSGI layer, for the chat stream only.
+    """
+    inner = app.wsgi_app
+
+    def wsgi(environ, start_response):
+        path = environ.get("PATH_INFO") or ""
+        if path.startswith("/api/agent/chats/") and path.endswith("/messages"):
+            environ["eventlet.minimum_write_chunk_size"] = 0
+        return inner(environ, start_response)
+
+    app.wsgi_app = wsgi
+
+
 def register_agent_routes(app):
     """Register the assistant blueprint and its page on ``app``."""
     from .router import agent_bp
 
     if "agent" not in app.blueprints:
         app.register_blueprint(agent_bp)
+        _unbuffer_sse(app)
+
+        @app.context_processor
+        def _copilot_nav():  # noqa: ANN202
+            """``copilot_nav()`` in templates: 'on', 'setup' (admin, still off) or ''."""
+            def copilot_nav() -> str:
+                from flask import session
+
+                from .settings import copilot_enabled
+
+                try:
+                    if copilot_enabled():
+                        return "on"
+                except Exception:  # noqa: BLE001
+                    return ""
+                return "setup" if session.get("is_admin") else ""
+            return {"copilot_nav": copilot_nav}
     return agent_bp

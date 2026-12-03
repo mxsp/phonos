@@ -3,24 +3,28 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from collections.abc import Iterator
 
 from flask import (
     Blueprint,
     Response,
+    abort,
+    current_app,
     jsonify,
     render_template,
     request,
+    send_file,
     session,
     stream_with_context,
 )
 
 from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
-from . import jobtokens, locks, page_context
+from . import approvals, jobtokens, locks, notes, page_context
 from . import settings as agent_settings
-from . import store, viewer_context
+from . import project_scope, shell_exec, store, transcripts, viewer_context, workspace
 from .db import ensure_schema, independent_db
 from .runner import run_stream
 from .tools import (
@@ -40,7 +44,23 @@ _ACTIVE: dict[int, threading.Event] = {}
 _ACTIVE_LOCK = threading.Lock()
 
 
+@agent_bp.before_request
+def _copilot_gate():
+    """Copilot is opt-in: users see it once it is enabled; admins can always open it to set it up."""
+    if not request.path.startswith(("/agent", "/api/agent")):
+        return None
+    if session.get("user_id") is None:
+        return None  # login_required answers
+    if agent_settings.copilot_enabled():
+        return None
+    if session.get("is_admin"):
+        return None
+    abort(404)
+
+
 def _sse(event: dict) -> str:
+    if event.get("type") == "ping":
+        return ": ping\n\n"
     name = event.get("type") or "message"
     data = json.dumps(event, ensure_ascii=False, default=str)
     return f"event: {name}\ndata: {data}\n\n"
@@ -140,9 +160,13 @@ def config():
         },
         "settings": settings,
         "presets": agent_settings.preset_list(),
+        "profiles": agent_settings.list_profiles(db),
+        "shell": shell_exec.availability(bool(user.get("is_admin"))),
+        "efforts": list(agent_settings.EFFORTS),
+        "permission_modes": list(agent_settings.PERMISSION_MODES),
         "tools": tool_summary(),
         "limits": {
-            "max_steps": 20,
+            "max_steps": 30,
             "max_history": 100,
             "max_text_chars": 24000,
         },
@@ -180,8 +204,11 @@ def write_settings():
 def models():
     db = get_db()
     try:
+        profile = request.args.get("profile") or None
+        if profile == agent_settings.DEFAULT_PROFILE:
+            profile = None
         rows = agent_settings.fetch_models(
-            db, refresh=request.args.get("refresh") in ("1", "true", "yes")
+            db, refresh=request.args.get("refresh") in ("1", "true", "yes"), profile_id=profile,
         )
     except agent_settings.SettingsError as exc:
         return _error(str(exc), 502)
@@ -213,7 +240,8 @@ def chats():
     db = get_db()
     user = _user(db)
     ensure_schema(db)
-    return _json({"status": "success", "chats": store.list_chats(db, user["id"])})
+    project_id = request.args.get("project", type=int)
+    return _json({"status": "success", "chats": store.list_chats(db, user["id"], project_id=project_id)})
 
 
 @agent_bp.route("/api/agent/chats", methods=["POST"])
@@ -224,13 +252,27 @@ def create_chat():
     user = _user(db)
     payload = request.get_json(silent=True) or {}
     settings = agent_settings.read_settings(db)
+    provider = str(payload.get("provider") or "")
+    profile = agent_settings.get_profile(db, provider) if provider else None
+    default_model = (profile or {}).get("model") or settings.get("model") or ""
+    project_id = payload.get("project_id")
+    if project_id not in (None, ""):
+        try:
+            project_id = project_scope.resolve(db, user, project_id).project_id
+        except project_scope.ScopeError as exc:
+            return _error(str(exc), 403)
+    else:
+        project_id = None
     chat = store.create_chat(
         db,
         user["id"],
         title=payload.get("title") or "",
-        model=payload.get("model") or settings.get("model") or "",
-        provider=payload.get("provider") or settings.get("provider_label") or "",
+        model=payload.get("model") or default_model,
+        provider=provider if profile else (settings.get("provider_label") or ""),
+        project_id=project_id,
     )
+    if profile:
+        store.set_prefs(db, user["id"], chat["id"], {"profile": provider})
     return _json({"status": "success", "chat": chat}, 201)
 
 
@@ -245,6 +287,7 @@ def get_chat(chat_id: int):
     return _json({
         "status": "success",
         "chat": chat,
+        "prefs": _public_prefs(store.get_prefs(db, chat_id)),
         "messages": store.messages_for(db, chat_id),
     })
 
@@ -304,6 +347,10 @@ def post_message(chat_id: int):
         cancel = threading.Event()
         _ACTIVE[chat_id] = cancel
     token = locks.CancelToken(chat_id, cancel)
+    from ..helpers import shell_container as _sc
+
+    extras = {"phonos_url": _sc.phonos_url(request.environ)}
+    flask_app = current_app._get_current_object()
 
     def events() -> Iterator[str]:
         try:
@@ -316,6 +363,8 @@ def post_message(chat_id: int):
                     prompt=prompt,
                     context=context,
                     cancel_event=token,
+                    extras=extras,
+                    app=flask_app,
                 ):
                     yield _sse(event)
         except GeneratorExit:  # client disconnected
@@ -382,8 +431,11 @@ def rewind(chat_id: int):
 @login_required
 def tools():
     db = get_db()
+    user = _user(db)
     settings = agent_settings.read_settings(db)
-    catalog = public_catalog(web_enabled=bool(settings.get("web_enabled")))
+    catalog = public_catalog(web_enabled=bool(settings.get("web_enabled")),
+                             is_admin=bool(user.get("is_admin")),
+                             shell_enabled=bool(settings.get("shell_enabled", True)))
     return _json({
         "status": "success",
         "tools": catalog,
@@ -400,12 +452,31 @@ def run_tool(name: str):
     payload = request.get_json(silent=True) or {}
     context = page_context.sanitize(payload.get("context"))
     settings = agent_settings.read_settings(db)
+    from ..helpers import shell_container as _sc
+
     ctx = ToolContext(
         db=db,
         user_id=user["id"],
         is_admin=bool(user.get("is_admin")),
         context=context,
+        user=user,
+        extras={
+            "phonos_url": _sc.phonos_url(request.environ),
+            "username": user.get("username"),
+            "shell_enabled": bool(settings.get("shell_enabled", True)),
+            "web_enabled": bool(settings.get("web_enabled")),
+            "sub_profile": settings.get("subagent_profile") or None,
+            "sub_model": settings.get("subagent_model") or settings.get("model"),
+        },
     )
+    if payload.get("project_id") not in (None, ""):
+        try:
+            scope = project_scope.resolve(db, user, payload.get("project_id"))
+        except project_scope.ScopeError as exc:
+            return _json({"status": "error", "message": str(exc), "result": {"ok": False}}, 403)
+        ctx.extras["scope"] = scope
+        ctx.context = dict(ctx.context or {})
+        ctx.context.setdefault("entity", {"type": "project", "id": scope.project_id, "label": scope.name})
     try:
         result = execute_tool(
             ctx, name, payload.get("arguments") or {},
@@ -715,3 +786,464 @@ def clear_viewer_context():
     user = _user(get_db())
     viewer_context.clear(user["id"])
     return _json({"status": "success", "viewer": {"attached": False}})
+
+
+
+# ---------------------------------------------------------------------------
+# cowork: enable switch, chat prefs, approvals
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/enabled", methods=["POST"])
+@login_required
+@csrf_protect
+def set_enabled():
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    if agent_settings.enabled_source() == "environment":
+        return _error("ENABLE_COPILOT is set in the server environment; change it there.", 409)
+    payload = request.get_json(silent=True) or {}
+    settings = agent_settings.save_settings(db, user["id"], {"enabled": bool(payload.get("enabled"))})
+    return _json({"status": "success", "enabled": settings.get("enabled")})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/prefs", methods=["GET"])
+@login_required
+def chat_prefs(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    return _json({"status": "success", "prefs": _public_prefs(store.get_prefs(db, chat_id))})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/prefs", methods=["PUT"])
+@login_required
+@csrf_protect
+def update_chat_prefs(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    payload = request.get_json(silent=True) or {}
+    updates = {}
+    if "permission" in payload:
+        mode = str(payload.get("permission") or "")
+        if mode and mode not in agent_settings.PERMISSION_MODES:
+            return _error("permission must be ask or auto.", 422)
+        if mode == "auto" and not user.get("is_admin"):
+            return _error("Only administrators can let commands run without approval.", 403)
+        updates["permission"] = mode
+    if "effort" in payload:
+        effort = str(payload.get("effort") or "")
+        if effort not in agent_settings.EFFORTS:
+            return _error("effort must be empty, low, medium or high.", 422)
+        updates["effort"] = effort
+    if "profile" in payload:
+        profile = str(payload.get("profile") or "")
+        if profile and profile != agent_settings.DEFAULT_PROFILE and not agent_settings.get_profile(db, profile):
+            return _error("Unknown endpoint profile.", 422)
+        updates["profile"] = profile
+        store.update_chat(db, user["id"], chat_id, provider=profile or "")
+    if payload.get("clear_plan"):
+        updates["plan"] = None
+    prefs = store.set_prefs(db, user["id"], chat_id, updates)
+    return _json({"status": "success", "prefs": _public_prefs(prefs), "chat": store.get_chat(db, user["id"], chat_id)})
+
+
+@agent_bp.route("/api/agent/approvals/<approval_id>", methods=["POST"])
+@login_required
+@csrf_protect
+def decide_approval(approval_id: str):
+    db = get_db()
+    user = _user(db)
+    payload = request.get_json(silent=True) or {}
+    try:
+        chat_id = int(payload.get("chat_id"))
+    except (TypeError, ValueError):
+        return _error("chat_id is required.", 422)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    decision = str(payload.get("decision") or "").lower()
+    if not approvals.decide(approval_id, chat_id, decision):
+        return _error("This approval is unknown, expired or already decided.", 409)
+    return _json({"status": "success", "decision": decision})
+
+
+# ---------------------------------------------------------------------------
+# cowork: workspace files and change log
+# ---------------------------------------------------------------------------
+def _public_prefs(prefs: dict) -> dict:
+    """Chat prefs for the browser: no server-side file paths."""
+    out = dict(prefs or {})
+    transcript = out.get("transcript")
+    if isinstance(transcript, dict):
+        out["transcript"] = {k: v for k, v in transcript.items() if k != "path"}
+    return out
+
+
+def _ws_error(exc: Exception):
+    return _error(str(exc), 400)
+
+
+def _ws_owner():
+    """``?project=`` / ``project_id`` selects the project's copilot folder, else the personal one."""
+    payload = request.get_json(silent=True) if request.is_json else None
+    project_id = request.args.get("project") or request.form.get("project_id") or (payload or {}).get("project_id")
+    if project_id in (None, ""):
+        return int(session["user_id"])
+    db = get_db()
+    return project_scope.resolve(db, _user(db), project_id)
+
+
+@agent_bp.route("/api/agent/workspace", methods=["GET"])
+@login_required
+def workspace_list():
+    try:
+        owner = _ws_owner()
+        data = workspace.list_dir(owner, request.args.get("path") or "",
+                                  recursive=request.args.get("recursive") in ("1", "true"))
+    except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
+        return _ws_error(exc)
+    extra = {}
+    if not isinstance(owner, int):
+        extra = {"project": {"id": owner.project_id, "name": owner.name, "role": owner.role,
+                             "writable": owner.writable, "folder": "copilot"}}
+    return _json({"status": "success", **data, "usage": workspace.usage(owner), **extra})
+
+
+@agent_bp.route("/api/agent/workspace/file", methods=["GET"])
+@login_required
+def workspace_read():
+    path = request.args.get("path") or ""
+    try:
+        user_id = _ws_owner()
+        if request.args.get("download") in ("1", "true"):
+            full, clean = workspace.resolve(user_id, path)
+            if not clean or not os.path.isfile(full):
+                return _error("No such file.", 404)
+            return send_file(full, as_attachment=True, download_name=clean.rsplit("/", 1)[-1])
+        data = workspace.read_text(user_id, path, max_chars=400000)
+    except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
+        return _ws_error(exc)
+    return _json({"status": "success", **data})
+
+
+@agent_bp.route("/api/agent/workspace/file", methods=["PUT"])
+@login_required
+@csrf_protect
+def workspace_write():
+    db = get_db()
+    payload = request.get_json(silent=True) or {}
+    try:
+        user_id = _ws_owner()
+        data = workspace.write_text(db, user_id, payload.get("path") or "", str(payload.get("content") or ""),
+                                    tool="user_edit")
+    except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
+        return _ws_error(exc)
+    return _json({"status": "success", **data})
+
+
+@agent_bp.route("/api/agent/workspace/file", methods=["DELETE"])
+@login_required
+@csrf_protect
+def workspace_delete():
+    db = get_db()
+    payload = request.get_json(silent=True) or {}
+    try:
+        user_id = _ws_owner()
+        data = workspace.delete(db, user_id, payload.get("path") or request.args.get("path") or "")
+    except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
+        return _ws_error(exc)
+    return _json({"status": "success", **data})
+
+
+@agent_bp.route("/api/agent/workspace/folder", methods=["POST"])
+@login_required
+@csrf_protect
+def workspace_mkdir():
+    payload = request.get_json(silent=True) or {}
+    try:
+        user_id = _ws_owner()
+        if not isinstance(user_id, int) and not user_id.writable:
+            return _error("Your role in this project is read-only.", 403)
+        full, clean = workspace.resolve(user_id, payload.get("path") or "")
+        if not clean:
+            return _error("A folder name is required.", 422)
+        os.makedirs(full, exist_ok=True)
+    except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
+        return _ws_error(exc)
+    return _json({"status": "success", "path": clean})
+
+
+@agent_bp.route("/api/agent/workspace/upload", methods=["POST"])
+@login_required
+@csrf_protect
+def workspace_upload():
+    db = get_db()
+    folder = request.form.get("path") or ""
+    stored = []
+    try:
+        user_id = _ws_owner()
+        for upload in request.files.getlist("files"):
+            name = (upload.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+            if not name:
+                continue
+            data = upload.read(workspace.MAX_UPLOAD_BYTES + 1)
+            rel = (folder.rstrip("/") + "/" + name) if folder else name
+            stored.append(workspace.store_bytes(db, user_id, rel, data, tool="upload"))
+    except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
+        return _ws_error(exc)
+    if not stored:
+        return _error("No file was uploaded.", 422)
+    return _json({"status": "success", "files": stored})
+
+
+@agent_bp.route("/api/agent/changes", methods=["GET"])
+@login_required
+def changes_list():
+    db = get_db()
+    try:
+        owner = _ws_owner()
+    except project_scope.ScopeError as exc:
+        return _error(str(exc), 403)
+    chat_id = request.args.get("chat_id", type=int)
+    return _json({"status": "success", "changes": workspace.list_changes(db, owner, chat_id=chat_id)})
+
+
+@agent_bp.route("/api/agent/changes/<int:change_id>/revert", methods=["POST"])
+@login_required
+@csrf_protect
+def changes_revert(change_id: int):
+    db = get_db()
+    try:
+        data = workspace.revert(db, _ws_owner(), change_id)
+    except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
+        return _error(str(exc), 409)
+    return _json({"status": "success", **data})
+
+
+# ---------------------------------------------------------------------------
+# cowork: memory notes
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/notes", methods=["GET"])
+@login_required
+def notes_list():
+    db = get_db()
+    items = notes.search(db, int(session["user_id"]), request.args.get("q") or "", limit=500)
+    return _json({"status": "success", "notes": items})
+
+
+@agent_bp.route("/api/agent/notes/<int:note_id>", methods=["GET"])
+@login_required
+def notes_get(note_id: int):
+    db = get_db()
+    note = notes.get_by_id(db, int(session["user_id"]), note_id)
+    if not note:
+        return _error("Note not found.", 404)
+    return _json({"status": "success", "note": note})
+
+
+@agent_bp.route("/api/agent/notes", methods=["POST"])
+@agent_bp.route("/api/agent/notes/<int:note_id>", methods=["PUT"])
+@login_required
+@csrf_protect
+def notes_save(note_id: int | None = None):
+    db = get_db()
+    payload = request.get_json(silent=True) or {}
+    try:
+        note = notes.save(db, int(session["user_id"]), payload.get("title"), payload.get("content") or "",
+                          tags=payload.get("tags"), pinned=payload.get("pinned"), note_id=note_id)
+    except notes.NoteError as exc:
+        return _error(str(exc), 422)
+    return _json({"status": "success", "note": note}, 200 if note_id else 201)
+
+
+@agent_bp.route("/api/agent/notes/<int:note_id>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def notes_delete(note_id: int):
+    db = get_db()
+    if not notes.delete(db, int(session["user_id"]), note_id=note_id):
+        return _error("Note not found.", 404)
+    return _json({"status": "success", "deleted": True})
+
+
+# ---------------------------------------------------------------------------
+# cowork: endpoint profiles and terminal status
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/profiles", methods=["GET"])
+@login_required
+def profiles_list():
+    db = get_db()
+    return _json({"status": "success", "profiles": agent_settings.list_profiles(db)})
+
+
+@agent_bp.route("/api/agent/profiles", methods=["POST"])
+@login_required
+@csrf_protect
+def profiles_save():
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    try:
+        profile = agent_settings.save_profile(db, user["id"], request.get_json(silent=True) or {})
+    except agent_settings.SettingsError as exc:
+        return _error(str(exc), 422)
+    return _json({"status": "success", "profile": profile, "profiles": agent_settings.list_profiles(db)})
+
+
+@agent_bp.route("/api/agent/profiles/<profile_id>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def profiles_delete(profile_id: str):
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    if not agent_settings.delete_profile(db, profile_id):
+        return _error("Profile not found (the main endpoint cannot be deleted).", 404)
+    return _json({"status": "success", "profiles": agent_settings.list_profiles(db)})
+
+
+@agent_bp.route("/api/agent/profiles/<profile_id>/test", methods=["POST"])
+@login_required
+@csrf_protect
+def profiles_test(profile_id: str):
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    try:
+        result = agent_settings.test_provider(db, None if profile_id == agent_settings.DEFAULT_PROFILE else profile_id)
+    except agent_settings.SettingsError as exc:
+        return _error(str(exc), 502)
+    return _json({"status": "success", **result})
+
+
+@agent_bp.route("/api/agent/shell/status", methods=["GET"])
+@login_required
+def shell_status():
+    db = get_db()
+    user = _user(db)
+    settings = agent_settings.read_settings(db)
+    info = shell_exec.availability(bool(user.get("is_admin")))
+    info["enabled"] = bool(settings.get("shell_enabled", True))
+    if info["available"]:
+        try:
+            from ..helpers import shell_container as _sc
+
+            info["container"] = _sc.status(int(user["id"]))
+        except Exception as exc:  # noqa: BLE001
+            info["container"] = {"error": str(exc)}
+    return _json({"status": "success", **info})
+
+
+
+# ---------------------------------------------------------------------------
+# projects: picker data and .mxt transcripts
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/projects", methods=["GET"])
+@login_required
+def projects_list():
+    """Projects the user can open, with their role and whether Copilot may write there."""
+    db = get_db()
+    ensure_schema(db)
+    user = _user(db)
+    if user.get("is_admin"):
+        rows = db.execute(
+            "SELECT p.id, p.name, p.is_archived, p.updated_at FROM projects p "
+            "ORDER BY p.updated_at DESC, p.id DESC LIMIT 300"
+        ).fetchall()
+    else:
+        uid = user["id"]
+        rows = db.execute(
+            "SELECT DISTINCT p.id, p.name, p.is_archived, p.updated_at FROM projects p "
+            "LEFT JOIN project_assignments pa ON pa.project_id = p.id AND pa.user_id = %s "
+            "LEFT JOIN team_members tm ON tm.team_id = p.team_id AND tm.user_id = %s "
+            "WHERE p.creator_id = %s OR pa.user_id IS NOT NULL OR tm.user_id IS NOT NULL "
+            "ORDER BY p.updated_at DESC, p.id DESC LIMIT 300",
+            (uid, uid, uid),
+        ).fetchall()
+    out = []
+    counts = {}
+    for row in db.execute(
+        "SELECT project_id, COUNT(*) AS n FROM phonos_agent_chats WHERE user_id = %s AND deleted_at IS NULL "
+        "AND project_id IS NOT NULL GROUP BY project_id", (user["id"],)
+    ).fetchall():
+        item = dict(row)
+        counts[item["project_id"]] = item["n"]
+    for row in rows:
+        item = dict(row)
+        try:
+            scope = project_scope.resolve(db, user, item["id"])
+        except project_scope.ScopeError:
+            continue
+        out.append({"id": item["id"], "name": item.get("name"), "archived": bool(item.get("is_archived")),
+                    "role": scope.role or ("admin" if scope.is_admin else None), "writable": scope.writable,
+                    "chats": counts.get(item["id"], 0)})
+    return _json({"status": "success", "projects": out})
+
+
+def _sqlite() -> bool:
+    from .db import _is_sqlite
+
+    return _is_sqlite()
+
+
+@agent_bp.route("/agent/transcript/<int:file_id>", methods=["GET"])
+@login_required
+def open_transcript(file_id: int):
+    """Open a ``.mxt`` from the project's files: resume the chat if it is yours, else import a copy."""
+    from flask import redirect
+
+    db = get_db()
+    user = _user(db)
+    row = transcripts.file_row(db, file_id)
+    if not row:
+        return _error("File not found.", 404)
+    try:
+        scope = project_scope.resolve(db, user, row["project_id"])
+    except project_scope.ScopeError as exc:
+        return _error(str(exc), 403)
+    from ..helpers import resolve_file_path
+
+    path = resolve_file_path(row.get("path") or "") or row.get("path")
+    try:
+        data = transcripts.load_file(path)
+    except (OSError, ValueError) as exc:
+        return _error(f"This file cannot be opened in Copilot: {exc}", 422)
+    chat_id = data.get("chat_id")
+    own = store.get_chat(db, user["id"], int(chat_id)) if str(chat_id or "").isdigit() else None
+    if own and own.get("project_id") == scope.project_id:
+        return redirect(f"/agent?project={scope.project_id}&chat={own['id']}")
+    chat = transcripts.import_copy(db, user, data, scope.project_id)
+    return redirect(f"/agent?project={scope.project_id}&chat={chat['id']}")
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/transcript", methods=["POST"])
+@login_required
+@csrf_protect
+def save_transcript(chat_id: int):
+    """Write the chat's .mxt into its project now (it is also written after every turn)."""
+    db = get_db()
+    user = _user(db)
+    chat = store.get_chat(db, user["id"], chat_id)
+    if not chat:
+        return _error("Chat not found.", 404)
+    if not chat.get("project_id"):
+        return _error("Only project chats are saved as .mxt files.", 422)
+    try:
+        scope = project_scope.resolve(db, user, chat["project_id"])
+    except project_scope.ScopeError as exc:
+        return _error(str(exc), 403)
+    info = transcripts.save(db, chat, scope, user.get("username") or "")
+    if not info:
+        return _error("Your role in this project is read-only; the transcript cannot be written.", 403)
+    return _json({"status": "success", "transcript": {"file_id": info["file_id"], "name": info["name"],
+                                                      "folder": project_scope.CHAT_DIR}})

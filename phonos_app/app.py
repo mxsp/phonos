@@ -256,7 +256,8 @@ def add_security_headers(response):
     # Add caching headers for GET API responses to improve performance
     if flask_request and flask_request.path.startswith('/api/') and response.status_code == 200 and flask_request.method == 'GET':
         ct = response.headers.get('Content-Type', '')
-        if ct.startswith('application/json'):
+        # A view that marked its answer no-store (live data such as Copilot chats) keeps it.
+        if ct.startswith('application/json') and 'no-store' not in (response.headers.get('Cache-Control') or ''):
             # Let the browser cache JSON GETs briefly, but do NOT emit a 304
             # here: a 304 carries an empty body while keeping the
             # `application/json` Content-Type, and the fetch() wrapper then

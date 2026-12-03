@@ -169,12 +169,14 @@
                         </svg>
                         <span data-i18n="hub.nav.models">Custom Models</span>
                     </button>
-{% if config.get('ENABLE_COPILOT') %}
+{% set _copilot_state = copilot_nav() if copilot_nav is defined else '' %}
+{% if _copilot_state %}
                     <button class="nav-item" onclick="window.location.href='/agent'" aria-label="Copilot" style="--nav-accent-color: #22d3ee;">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #22d3ee;">
                             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                         </svg>
                         <span>Copilot</span>
+                        {% if _copilot_state == 'setup' %}<span class="badge" style="margin-left:auto;font-size:10px;padding:1px 6px;opacity:.75;" title="Copilot is off for users. Open it to set it up.">setup</span>{% endif %}
                     </button>
 {% endif %}
                 </div>
@@ -540,6 +542,7 @@
             supportedModels: {{ supported_models | tojson }},
             storageSummary: {{ storage_summary | tojson }},
             pendingInvitations: {{ pending_invitations | length }},
+            copilot: {{ (copilot_nav() if copilot_nav is defined else '') | tojson }},
             csrfToken: {{ csrf_token | tojson }}
         };
     </script>
@@ -556,7 +559,7 @@
             document.write('<script defer src="{{ url_for('static', filename='js/theme-manager.js') }}?v=7dd5e1dc"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/model_io.js') }}?v=a2e0a9b5"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/ligand_diagram.js') }}?v=496f5c40"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}?v=e4f1a09b"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}?v=cop20261203"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/app-shell.js') }}?v=c4128740"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/bunches.js') }}?v=42858b45"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/flows_module.js') }}?v=4dfcbd80"><\/script>');

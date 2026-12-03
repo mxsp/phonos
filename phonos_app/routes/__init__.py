@@ -83,16 +83,19 @@ try:
     except Exception as edu_exc:  # noqa: BLE001
         import logging
         logging.getLogger(__name__).warning("Education routes unavailable: %s", edu_exc)
-    # Phonos Copilot is disabled by default; opt in via ENABLE_COPILOT=true.
+    # Phonos Copilot is opt-in. ENABLE_COPILOT=true/false in the environment decides when set;
+    # otherwise an administrator switches it on in the Copilot tab (Settings → Enable Copilot).
+    # The routes are always registered; a blueprint gate answers 404 to non-admins while it is off.
     import os as _os
-    app.config["ENABLE_COPILOT"] = _os.environ.get("ENABLE_COPILOT", "").strip().lower() in ("1", "true", "yes")
-    if app.config["ENABLE_COPILOT"]:
-        try:
-            from ..agent import register_agent_routes
-            register_agent_routes(app)
-        except Exception as agent_exc:  # noqa: BLE001
-            import logging
-            logging.getLogger(__name__).warning("Phonos Copilot routes unavailable: %s", agent_exc)
+    _raw_copilot = _os.environ.get("ENABLE_COPILOT", "").strip().lower()
+    app.config["ENABLE_COPILOT_ENV"] = (_raw_copilot in ("1", "true", "yes", "on")) if _raw_copilot else None
+    app.config["ENABLE_COPILOT"] = bool(app.config["ENABLE_COPILOT_ENV"])
+    try:
+        from ..agent import register_agent_routes
+        register_agent_routes(app)
+    except Exception as agent_exc:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).warning("Phonos Copilot routes unavailable: %s", agent_exc)
     # Don't register user model routes here - it causes circular import
     # They will be registered in app.py after initialization
 except ImportError:

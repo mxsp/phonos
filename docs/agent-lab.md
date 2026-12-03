@@ -301,7 +301,7 @@ cached for ten minutes.
 
 ## 10. Security boundaries
 
-- No shell, arbitrary HTTP or arbitrary SQL from the model.
+- No arbitrary HTTP or SQL from the model. Shell commands run only in the administrator's own Phonos Shell container, each one approved in the chat (section 13).
 - Tools are allow-listed and typed; arguments are parsed and validated.
 - Every project/file/job read passes the same membership checks as the UI.
 - Web fetch blocks loopback/private/link-local addresses, credentials in URLs,
@@ -335,6 +335,8 @@ new Python package.
 
 ## 12. Known limits
 
+(The limits below predate section 13; the workspace, terminal and project features there lift several of them.)
+
 - Tool outputs are truncated to keep prompts bounded; large PDBs and FASTA
   files return summaries or the first requested characters. The live 3D
   snapshot bypasses prompt size by staying on the server and is read on demand.
@@ -345,3 +347,85 @@ new Python package.
 - The agent has no background scheduler and no automatic retries.
 - If `GEMINI_API_KEY` is absent and no admin key is stored, the assistant
   answers with a clear configuration error instead of guessing.
+
+
+## 13. Cowork features (mxgpt parity) and project scope
+
+Phonos Copilot now follows the agent design of [mxgpt / mx-Cowork](https://github.com/mxsp/mxgpt):
+endpoint profiles, subagents, memory, a writable workspace, approval-gated terminal
+commands, plans and thinking effort. It also lives *inside projects*.
+
+### Enabling it
+
+`ENABLE_COPILOT=true|false` in the environment still decides when set. Without it,
+Copilot is off for users but administrators always see the Copilot tab (with a
+"setup" badge) and switch it on in **Copilot → Settings → Enable Copilot for all users**.
+
+### Projects
+
+Every chat belongs to a Phonos project (a "Personal" chat without project still works).
+
+| What | Where |
+| --- | --- |
+| Chat transcript | `<project>/chat/<title>-<id>.mxt` — JSON (`"format": "phonos-copilot-transcript"`), rewritten after every turn, registered as a project file |
+| Copilot workspace | `<project>/copilot/` — files written by Copilot or the user in the Workspace tab become project files (job inputs, downloads) |
+| Database imports | `<project>/database-imports/` via `database_import` |
+
+- Access is the project's own: anyone who can open the project can chat; only
+  Project Managers / Contributors (and admins) may write. Viewers get a read-only
+  workspace; archived projects are read-only.
+- Tools default to the chat's project (jobs, files, models, outputs). Job outputs and
+  project files are copied into the workspace with `ws_import_job_output` /
+  `ws_import_project_file`; originals stay untouched.
+- Every workspace write is logged in `phonos_agent_changes` (now with `project_id`)
+  and can be undone compare-and-set from the Changes list.
+- UI: project picker in the Copilot sidebar; a **Copilot** tab and button on every
+  project page (the tab embeds `/agent?project=<id>&embed=1`); `.mxt` files in the
+  project's Files have **Open in Copilot** (`/agent/transcript/<file_id>` resumes your
+  chat, or imports a copy of a colleague's).
+
+### New tools (catalog now ~105)
+
+- **Workspace**: `ws_list`, `ws_read`, `ws_write`, `ws_edit`, `ws_search`, `ws_delete`,
+  `ws_import_project_file`, `ws_import_job_output`
+- **Memory**: `save_note`, `list_notes`, `read_note`, `delete_note` (pinned notes are in
+  every prompt; Memory tab)
+- **Terminal** (admins with Docker): `run_command`, `run_python`, `phonos_cli` — run in
+  the user's Phonos Shell container with the workspace synced to `~/copilot` and back
+- **Planning**: `update_plan` (live plan card), `delegate_task`, `delegate_parallel`
+  (2–4 subagents with read-only tools, streamed as role cards)
+- **Science**: `pubmed_search`, `pubmed_abstract`, `uniprot_search`, `uniprot_entry`,
+  `pdb_search`, `pdb_entry`, `pubchem_compound`, `wiki_lookup`, `deep_research`
+- **Phonos databases**: `database_list`, `database_search`, `database_import`
+- **Lab maths**: `convert_units` (incl. mM↔mg/mL with MW, kcal/mol↔kJ/mol, Å…),
+  `solution_calc`, `protein_extinction`, `statistics_summary` (with Welch t-test),
+  `get_datetime`
+
+### Approvals
+
+`run_command`, `run_python` and `phonos_cli` pause the turn and show an approval card
+with the exact command. The decision (`POST /api/agent/approvals/<id>`) is mirrored in
+Redis so it works across Gunicorn workers. A chat can be switched to *auto* (admins only);
+the server default is in Settings. Every run is written to the audit log (`agent.shell`).
+
+### Endpoint profiles
+
+Besides the main endpoint, admins add named OpenAI-compatible profiles (local Ollama /
+LM Studio / vLLM, OpenRouter, Groq, …) with sealed keys and an optional fast model.
+Each chat picks one in the composer; subagents can use a separate profile/model.
+Thinking effort (low/medium/high) is sent as `reasoning_effort` and dropped automatically
+for endpoints that reject it.
+
+### Streaming fix
+
+eventlet's WSGI server batches response writes until 4 KB, so SSE events used to
+arrive only at the end of a turn. The chat stream now sets
+`eventlet.minimum_write_chunk_size = 0` on the server environ (`agent/__init__.py`),
+and JSON GETs marked `no-store` keep that header (`app.py`), so chat lists are never
+served from the browser cache.
+
+### Tests
+
+`tests/test_agent_cowork.py` covers workspace + undo, privacy, memory, lab maths, plans,
+approvals (deny/approve/auto), parallel subagents, profiles, the enable gate, shell
+sync/demux, project chats + `.mxt`, viewer read-only access and database import.

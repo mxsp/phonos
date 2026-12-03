@@ -50,6 +50,10 @@ class ToolContext:
     chat_id: int | None = None
     context: dict | None = None
     auto_run: bool = False
+    user: dict | None = None
+    # Runtime details for cowork tools: phonos_url / username for the shell,
+    # shell_enabled, web_enabled, subagent profile/model, should_stop callback.
+    extras: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -63,6 +67,13 @@ class ToolSpec:
     network: bool = False
     action: bool = False
     tags: tuple[str, ...] = field(default_factory=tuple)
+    # Cowork flags: ``mutates`` changes the user's workspace or memory (logged),
+    # ``approval`` pauses the turn for the user's OK, ``admin_only`` hides the
+    # tool from non-admins, ``special`` is executed by the runner itself.
+    mutates: bool = False
+    approval: bool = False
+    admin_only: bool = False
+    special: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -1450,13 +1461,27 @@ TOOL_SPECS: list[ToolSpec] = [
 TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in TOOL_SPECS}
 
 
-def schemas_for(*, web_enabled: bool = True, write_mode: bool = False) -> list[dict]:
+def tool_available(spec: ToolSpec, *, web_enabled: bool = True, is_admin: bool = True,
+                   shell_enabled: bool = True) -> bool:
+    if spec.network and not web_enabled:
+        return False
+    if spec.admin_only and not is_admin:
+        return False
+    if spec.category == "Terminal" and not shell_enabled:
+        return False
+    return True
+
+
+def schemas_for(*, web_enabled: bool = True, write_mode: bool = False, is_admin: bool = True,
+                shell_enabled: bool = True, exclude: set[str] | None = None) -> list[dict]:
     """Return OpenAI-compatible function schemas for the active tools."""
     out = []
     for spec in TOOL_SPECS:
-        if spec.network and not web_enabled:
+        if not tool_available(spec, web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled):
             continue
         if spec.write and not write_mode:
+            continue
+        if exclude and spec.name in exclude:
             continue
         out.append({
             "type": "function",
@@ -1469,7 +1494,7 @@ def schemas_for(*, web_enabled: bool = True, write_mode: bool = False) -> list[d
     return out
 
 
-def public_catalog(*, web_enabled: bool = True) -> list[dict]:
+def public_catalog(*, web_enabled: bool = True, is_admin: bool = True, shell_enabled: bool = True) -> list[dict]:
     return [
         {
             "name": spec.name,
@@ -1479,7 +1504,11 @@ def public_catalog(*, web_enabled: bool = True) -> list[dict]:
             "write": spec.write,
             "network": spec.network,
             "action": spec.action,
-            "available": not (spec.network and not web_enabled),
+            "mutates": spec.mutates,
+            "approval": spec.approval,
+            "admin_only": spec.admin_only,
+            "available": tool_available(spec, web_enabled=web_enabled, is_admin=is_admin,
+                                        shell_enabled=shell_enabled),
         }
         for spec in TOOL_SPECS
     ]
@@ -1494,6 +1523,8 @@ def tool_summary() -> dict:
         "categories": categories,
         "actions": sum(1 for spec in TOOL_SPECS if spec.action),
         "network": sum(1 for spec in TOOL_SPECS if spec.network),
+        "mutating": sum(1 for spec in TOOL_SPECS if spec.mutates),
+        "approval": sum(1 for spec in TOOL_SPECS if spec.approval),
     }
 
 
@@ -1503,6 +1534,8 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
         raise ToolError(f"Unknown tool: {name}")
     if spec.network and not web_enabled:
         raise ToolError("Web access is switched off in the assistant settings.")
+    if spec.admin_only and not ctx.is_admin:
+        raise ToolError(f"{name} is available to administrators only.")
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments or "{}")
@@ -1530,4 +1563,11 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
 from .bio_tools import BIO_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(BIO_SPECS)
+
+# Cowork (mxgpt parity) and science tools live in their own modules too.
+from .science_tools import SCIENCE_SPECS  # noqa: E402
+from .cowork_tools import COWORK_SPECS  # noqa: E402
+
+TOOL_SPECS.extend(SCIENCE_SPECS)
+TOOL_SPECS.extend(COWORK_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}

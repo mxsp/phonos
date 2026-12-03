@@ -395,9 +395,17 @@ class PhonosOSSImprovementsTestCase(unittest.TestCase):
             self.assertIn(">A1K", mut["fasta"])
 
         self._login_as(u["id"], "copilotuser", role="scientist")
-        # Copilot routes are unmounted (404) by default unless ENABLE_COPILOT=true
-        self.assertEqual(self.client.get("/agent").status_code, 404)
-        self.assertEqual(self.client.get("/api/agent/routines").status_code, 404)
+        # Copilot is off by default (no ENABLE_COPILOT, admin toggle off): non-admins get 404.
+        # Other test modules set ENABLE_COPILOT at import, so pin "not set" here.
+        from phonos_app.agent import settings as agent_settings
+        previous = app.config.get("ENABLE_COPILOT_ENV")
+        app.config["ENABLE_COPILOT_ENV"] = None
+        agent_settings._ENABLED_CACHE.clear()
+        try:
+            self.assertEqual(self.client.get("/agent").status_code, 404)
+            self.assertEqual(self.client.get("/api/agent/routines").status_code, 404)
+        finally:
+            app.config["ENABLE_COPILOT_ENV"] = previous
 
     def test_zero_docker_local_notebook_kernel(self) -> None:
         backend = LocalPythonBackend()

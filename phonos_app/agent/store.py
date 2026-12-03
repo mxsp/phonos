@@ -28,6 +28,8 @@ def _chat_out(row) -> dict:
         "provider": item.get("provider"),
         "model": item.get("model"),
         "write_mode": bool(item.get("write_mode")),
+        "project_id": item.get("project_id"),
+        "project_name": item.get("project_name"),
         "created_at": jsonable(item.get("created_at")),
         "updated_at": jsonable(item.get("updated_at")),
         "last_message_at": jsonable(item.get("last_message_at")),
@@ -35,27 +37,34 @@ def _chat_out(row) -> dict:
     }
 
 
-def list_chats(db, user_id: int, limit: int = 100) -> list[dict]:
+def list_chats(db, user_id: int, limit: int = 100, project_id: int | None = None) -> list[dict]:
     ensure_schema(db)
+    where = "c.user_id = %s AND c.deleted_at IS NULL"
+    params: list = [user_id]
+    if project_id:
+        where += " AND c.project_id = %s"
+        params.append(project_id)
+    params.append(max(1, min(int(limit or 100), 200)))
     rows = db.execute(
         "SELECT c.id, c.title, c.provider, c.model, c.write_mode, c.created_at, "
-        "c.updated_at, c.last_message_at, "
+        "c.updated_at, c.last_message_at, c.project_id, p.name AS project_name, "
         "(SELECT COUNT(*) FROM phonos_agent_messages m "
         " WHERE m.chat_id = c.id AND m.hidden_at IS NULL) AS message_count "
-        "FROM phonos_agent_chats c WHERE c.user_id = %s AND c.deleted_at IS NULL "
+        "FROM phonos_agent_chats c LEFT JOIN projects p ON p.id = c.project_id WHERE " + where + " "
         "ORDER BY COALESCE(c.last_message_at, c.created_at) DESC LIMIT %s",
-        (user_id, max(1, min(int(limit or 100), 200))),
+        tuple(params),
     ).fetchall()
     return [_chat_out(row) for row in rows]
 
 
-def create_chat(db, user_id: int, *, title: str = "", model: str = "", provider: str = "") -> dict:
+def create_chat(db, user_id: int, *, title: str = "", model: str = "", provider: str = "",
+                project_id: int | None = None) -> dict:
     ensure_schema(db)
     clean_title = " ".join(str(title or "").split())[:120] or "New chat"
     cursor = db.execute(
-        "INSERT INTO phonos_agent_chats (user_id, title, provider, model, created_at, updated_at) "
-        "VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-        (user_id, clean_title, provider[:120], model[:160]),
+        "INSERT INTO phonos_agent_chats (user_id, title, provider, model, project_id, created_at, updated_at) "
+        "VALUES (%s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        (user_id, clean_title, provider[:120], model[:160], project_id),
     )
     chat_id = cursor.lastrowid
     db.commit()
@@ -65,9 +74,10 @@ def create_chat(db, user_id: int, *, title: str = "", model: str = "", provider:
 def get_chat(db, user_id: int, chat_id: int, *, include_deleted: bool = False) -> dict | None:
     ensure_schema(db)
     row = db.execute(
-        "SELECT id, user_id, title, provider, model, write_mode, created_at, updated_at, "
-        "last_message_at, deleted_at FROM phonos_agent_chats "
-        "WHERE id = %s AND user_id = %s" + ("" if include_deleted else " AND deleted_at IS NULL"),
+        "SELECT c.id, c.user_id, c.title, c.provider, c.model, c.write_mode, c.created_at, c.updated_at, "
+        "c.last_message_at, c.deleted_at, c.project_id, p.name AS project_name FROM phonos_agent_chats c "
+        "LEFT JOIN projects p ON p.id = c.project_id "
+        "WHERE c.id = %s AND c.user_id = %s" + ("" if include_deleted else " AND c.deleted_at IS NULL"),
         (chat_id, user_id),
     ).fetchone()
     item = as_dict(row)
@@ -355,3 +365,49 @@ def auto_title(chat: dict, prompt: str) -> str:
     if title and title not in ("New chat", "Untitled"):
         return title
     return _title_from(prompt)
+
+
+# ---------------------------------------------------------------------------
+# per-chat preferences (cowork): permission mode, thinking effort, endpoint
+# profile, the latest plan.  Kept in their own table so the chat table stays
+# as it was.
+# ---------------------------------------------------------------------------
+PREF_KEYS = ("permission", "effort", "profile", "plan", "transcript")
+
+
+def get_prefs(db, chat_id: int) -> dict:
+    ensure_schema(db)
+    row = db.execute(
+        "SELECT prefs FROM phonos_agent_chat_prefs WHERE chat_id = %s", (chat_id,)
+    ).fetchone()
+    data = load_json((as_dict(row) or {}).get("prefs"), {}) if row else {}
+    return data if isinstance(data, dict) else {}
+
+
+def set_prefs(db, user_id: int, chat_id: int, updates: dict) -> dict:
+    ensure_schema(db)
+    current = get_prefs(db, chat_id)
+    for key, value in (updates or {}).items():
+        if key not in PREF_KEYS:
+            continue
+        if value is None or value == "":
+            current.pop(key, None)
+        else:
+            current[key] = value
+    text = json.dumps(current, ensure_ascii=False)
+    existing = db.execute(
+        "SELECT chat_id FROM phonos_agent_chat_prefs WHERE chat_id = %s", (chat_id,)
+    ).fetchone()
+    if existing:
+        db.execute(
+            "UPDATE phonos_agent_chat_prefs SET prefs = %s, updated_at = CURRENT_TIMESTAMP WHERE chat_id = %s",
+            (text, chat_id),
+        )
+    else:
+        db.execute(
+            "INSERT INTO phonos_agent_chat_prefs (chat_id, user_id, prefs, updated_at) "
+            "VALUES (%s, %s, %s, CURRENT_TIMESTAMP)",
+            (chat_id, user_id, text),
+        )
+    db.commit()
+    return current

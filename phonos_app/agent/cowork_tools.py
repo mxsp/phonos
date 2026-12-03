@@ -1,0 +1,529 @@
+"""Cowork tools (mxgpt parity): workspace files, memory notes, terminal, plan, delegation.
+
+* Workspace tools change only the user's private Copilot workspace; every write
+  is logged and undoable (``workspace.py``).
+* Memory tools keep notes across chats (``notes.py``).
+* ``run_command`` / ``run_python`` / ``phonos_cli`` run in the administrator's
+  Phonos Shell container (``shell_exec.py``) and always pause for approval
+  unless the chat's permission mode is *auto*.  The runner does the pausing;
+  these handlers assume the call is approved.
+* ``update_plan`` keeps a visible step list for multi-step work.
+* ``delegate_task`` / ``delegate_parallel`` are executed by the runner so their
+  progress streams live; the handlers below are the synchronous fallback used
+  by the Tools tab.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import secrets
+from datetime import datetime
+
+from . import notes as notes_store
+from . import shell_exec, subagents, workspace
+from .tools import (
+    ToolContext,
+    ToolError,
+    ToolSpec,
+    _int,
+    _job_artifacts,
+    _job_ref,
+    _require_file,
+    _require_job,
+    _require_project,
+    _schema,
+    _text,
+    resolve_file_path,
+)
+
+
+def _owner(ctx: ToolContext):
+    """The workspace owner: the chat's project scope, else the user's personal folder."""
+    return (ctx.extras or {}).get("scope") or ctx.user_id
+
+
+def _ws(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except workspace.WorkspaceError as exc:
+        raise ToolError(str(exc)) from exc
+    except OSError as exc:
+        raise ToolError(f"Workspace I/O failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# workspace
+# ---------------------------------------------------------------------------
+def ws_list(ctx: ToolContext, args: dict) -> dict:
+    data = _ws(workspace.list_dir, _owner(ctx), args.get("path") or "", recursive=bool(args.get("recursive")))
+    info = workspace.usage(_owner(ctx))
+    data.update({"ok": True, "usage": info,
+                 "summary": f"{len(data['entries'])} entries in /{data['path']}" + (" (truncated)" if data["truncated"] else "")})
+    return data
+
+
+def ws_read(ctx: ToolContext, args: dict) -> dict:
+    path = _text(args.get("path"), 600)
+    if not path:
+        raise ToolError('Parameter "path" is required.')
+    data = _ws(workspace.read_text, _owner(ctx), path,
+               start_line=_int(args.get("start_line")), end_line=_int(args.get("end_line")))
+    data["ok"] = True
+    data["summary"] = (f"Read {data['path']}" + (f" lines {data.get('start_line')}-{data.get('end_line')} of {data.get('total_lines')}"
+                                                 if not data.get("binary") else " (binary)"))
+    return data
+
+
+def ws_write(ctx: ToolContext, args: dict) -> dict:
+    path = _text(args.get("path"), 600)
+    if not path:
+        raise ToolError('Parameter "path" is required.')
+    if "content" not in args:
+        raise ToolError('Parameter "content" is required.')
+    data = _ws(workspace.write_text, ctx.db, _owner(ctx), path, str(args.get("content") or ""), chat_id=ctx.chat_id)
+    data.update({"ok": True, "summary": f"{'Created' if data['created'] else 'Updated'} {data['path']} ({data['bytes']} bytes). Undo is available in Changes."})
+    return data
+
+
+def ws_edit(ctx: ToolContext, args: dict) -> dict:
+    path = _text(args.get("path"), 600)
+    if not path:
+        raise ToolError('Parameter "path" is required.')
+    data = _ws(workspace.edit_text, ctx.db, _owner(ctx), path, str(args.get("find") or ""),
+               str(args.get("replace") if args.get("replace") is not None else ""),
+               replace_all=bool(args.get("all")), chat_id=ctx.chat_id)
+    data.update({"ok": True, "summary": f"Edited {data['path']} ({data['replacements']} replacement(s))."})
+    return data
+
+
+def ws_search(ctx: ToolContext, args: dict) -> dict:
+    data = _ws(workspace.search, _owner(ctx), str(args.get("query") or ""), args.get("path") or "",
+               content=args.get("content", True) is not False)
+    data.update({"ok": True, "summary": f"{len(data['hits'])} match(es) for {data['query']!r}."})
+    return data
+
+
+def ws_delete(ctx: ToolContext, args: dict) -> dict:
+    path = _text(args.get("path"), 600)
+    if not path:
+        raise ToolError('Parameter "path" is required.')
+    data = _ws(workspace.delete, ctx.db, _owner(ctx), path, chat_id=ctx.chat_id)
+    data.update({"ok": True, "summary": f"Deleted {data['path']}" + (" (undoable)." if data.get("undoable") else ".")})
+    return data
+
+
+def _dest(args: dict, fallback: str) -> str:
+    dest = _text(args.get("dest") or args.get("path"), 600) or fallback
+    return dest
+
+
+def ws_import_project_file(ctx: ToolContext, args: dict) -> dict:
+    """Copy a project file (read access checked) into the workspace."""
+    file_id = _int(args.get("file_id"))
+    if file_id is None:
+        entity = (ctx.context or {}).get("entity") or {}
+        if entity.get("type") == "file":
+            file_id = _int(entity.get("id"))
+    row = _require_file(ctx, file_id)
+    path = resolve_file_path(row.get("path") or "")
+    if not path or not os.path.isfile(path):
+        raise ToolError("The stored file is not available on disk.")
+    if os.path.getsize(path) > workspace.MAX_UPLOAD_BYTES:
+        raise ToolError("The file is larger than 25 MB.")
+    with open(path, "rb") as handle:
+        data = handle.read()
+    name = re.sub(r"[\\/]+", "_", str(row.get("name") or f"file_{file_id}"))
+    result = _ws(workspace.store_bytes, ctx.db, _owner(ctx), _dest(args, f"imports/{name}"), data,
+                 chat_id=ctx.chat_id, tool="ws_import_project_file")
+    result.update({"ok": True, "source": {"file_id": row.get("id"), "name": row.get("name"),
+                                          "project": row.get("project_name")},
+                   "summary": f"Copied {row.get('name')} into the workspace as {result['path']}."})
+    return result
+
+
+def ws_import_job_output(ctx: ToolContext, args: dict) -> dict:
+    """Copy one output artifact of a job into the workspace."""
+    job = _require_job(ctx, _job_ref(ctx, args))
+    project = _require_project(ctx, job.get("project_id"))
+    artifacts = _job_artifacts(project, job)
+    if not artifacts:
+        raise ToolError("This job has no output files yet.")
+    name = _text(args.get("name"), 200)
+    chosen = next((a for a in artifacts if a["name"] == name), None) if name else artifacts[0]
+    if not chosen:
+        raise ToolError(f"No artifact named {name}. Available: {', '.join(a['name'] for a in artifacts[:20])}")
+    source = chosen.get("path")
+    if not source or not os.path.isfile(source):
+        raise ToolError("The artifact is not available on disk.")
+    if os.path.getsize(source) > workspace.MAX_UPLOAD_BYTES:
+        raise ToolError("The artifact is larger than 25 MB.")
+    with open(source, "rb") as handle:
+        data = handle.read()
+    job_id = str(job.get("job_id") or job.get("id"))
+    result = _ws(workspace.store_bytes, ctx.db, _owner(ctx),
+                 _dest(args, f"jobs/{job_id}/{chosen['name']}"), data, chat_id=ctx.chat_id,
+                 tool="ws_import_job_output")
+    result.update({"ok": True, "job_id": job_id, "artifact": chosen["name"],
+                   "summary": f"Copied {chosen['name']} of job {job_id} into the workspace as {result['path']}."})
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Phonos public databases (same connectors as the Databases view)
+# ---------------------------------------------------------------------------
+def _db_manager():
+    try:
+        from ..routes.api_databases import get_db_manager
+
+        return get_db_manager()
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Database integration is not available: {exc}") from exc
+
+
+def database_list(ctx: ToolContext, args: dict) -> dict:
+    items = _db_manager().get_available_databases()
+    return {"ok": True, "databases": items, "summary": f"{len(items)} public databases available."}
+
+
+def database_search(ctx: ToolContext, args: dict) -> dict:
+    database = _text(args.get("database"), 40).lower()
+    query = _text(args.get("query"), 300)
+    if not database or not query:
+        raise ToolError('Parameters "database" and "query" are required. Use database_list for the names.')
+    limit = max(1, min(_int(args.get("limit"), default=10) or 10, 50))
+    try:
+        results = _db_manager().search(database, query, limit)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Search in {database} failed: {exc}") from exc
+    return {"ok": True, "database": database, "query": query, "results": results[:limit],
+            "summary": f"{len(results[:limit])} result(s) in {database} for {query!r}."}
+
+
+def database_import(ctx: ToolContext, args: dict) -> dict:
+    """Import an entry (structure, sequence, compound) into the chat's project."""
+    scope = (ctx.extras or {}).get("scope")
+    if scope is None:
+        raise ToolError("Importing needs a project chat; open Copilot inside a project.")
+    if not scope.writable:
+        raise ToolError("Your role in this project is read-only; imports need Project Manager or Contributor.")
+    database = _text(args.get("database"), 40).lower()
+    identifier = _text(args.get("identifier"), 120)
+    if not database or not identifier:
+        raise ToolError('Parameters "database" and "identifier" are required.')
+    try:
+        content, original = _db_manager().fetch_file(database, identifier, args.get("file_format") or None)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Fetching {identifier} from {database} failed: {exc}") from exc
+    from werkzeug.utils import secure_filename
+
+    from . import project_scope
+
+    if len(content) > workspace.MAX_UPLOAD_BYTES:
+        raise ToolError("The entry is larger than 25 MB.")
+    available = project_scope.storage_available(ctx.db, ctx.user_id)
+    if available is not None and len(content) > available:
+        raise ToolError("Not enough storage left in your Phonos quota for this import.")
+    folder = os.path.join(scope.project_path, "database-imports")
+    os.makedirs(folder, exist_ok=True)
+    name = secure_filename(original) or f"{database}_{identifier}"
+    path = os.path.join(folder, name)
+    if os.path.exists(path):
+        stem, ext = os.path.splitext(name)
+        path = os.path.join(folder, f"{stem}_{datetime.now().strftime('%Y%m%d_%H%M%S')}{ext}")
+    try:
+        from ..helpers.file_scanner import scan_upload
+
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as handle:
+            handle.write(content)
+        safe, message = scan_upload(tmp, os.path.basename(path), ctx.user_id, "copilot")
+        if not safe:
+            raise ToolError(f"The imported file was rejected by the scanner: {message}")
+        os.replace(tmp, path)
+    except ToolError:
+        raise
+    except ImportError:
+        with open(path, "wb") as handle:
+            handle.write(content)
+    file_id = project_scope.register_file(ctx.db, scope, path,
+                                          notes=f"Imported from {database.upper()}: {identifier} (Phonos Copilot)")
+    return {"ok": True, "file_id": file_id, "name": os.path.basename(path), "bytes": len(content),
+            "project_id": scope.project_id, "folder": "database-imports",
+            "summary": f"Imported {identifier} from {database} into {scope.name}/database-imports/{os.path.basename(path)}.",
+            "client_action": {"type": "open_file", "file_id": file_id} if file_id else None}
+
+
+# ---------------------------------------------------------------------------
+# memory
+# ---------------------------------------------------------------------------
+def save_note(ctx: ToolContext, args: dict) -> dict:
+    try:
+        note = notes_store.save(ctx.db, ctx.user_id, args.get("title"), args.get("content") or "",
+                                tags=args.get("tags"), pinned=args.get("pinned"),
+                                append=bool(args.get("append")))
+    except notes_store.NoteError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"ok": True, "note": {"id": note["id"], "title": note["title"], "pinned": note["pinned"]},
+            "summary": f"{'Saved' if note.get('created') else 'Updated'} note “{note['title']}”."}
+
+
+def list_notes(ctx: ToolContext, args: dict) -> dict:
+    items = notes_store.search(ctx.db, ctx.user_id, str(args.get("query") or ""), limit=_int(args.get("limit"), default=50) or 50)
+    return {"ok": True, "notes": items, "summary": f"{len(items)} note(s)."}
+
+
+def read_note(ctx: ToolContext, args: dict) -> dict:
+    try:
+        note = notes_store.get(ctx.db, ctx.user_id, args.get("title"))
+    except notes_store.NoteError as exc:
+        raise ToolError(str(exc)) from exc
+    if not note:
+        raise ToolError(f"No note titled {args.get('title')!r}. Use list_notes.")
+    return {"ok": True, "note": note, "summary": f"Read note “{note['title']}”."}
+
+
+def delete_note(ctx: ToolContext, args: dict) -> dict:
+    try:
+        deleted = notes_store.delete(ctx.db, ctx.user_id, title=args.get("title"))
+    except notes_store.NoteError as exc:
+        raise ToolError(str(exc)) from exc
+    if not deleted:
+        raise ToolError(f"No note titled {args.get('title')!r}.")
+    return {"ok": True, "summary": f"Deleted note “{args.get('title')}”."}
+
+
+# ---------------------------------------------------------------------------
+# terminal (Phonos Shell container)
+# ---------------------------------------------------------------------------
+def _shell_context(ctx: ToolContext) -> dict:
+    extras = ctx.extras or {}
+    if not extras.get("shell_enabled", True):
+        raise ToolError("Terminal tools are switched off in the Copilot settings.")
+    available = shell_exec.availability(ctx.is_admin)
+    if not available["available"]:
+        raise ToolError(available["reason"])
+    phonos_url = extras.get("phonos_url")
+    if not phonos_url:
+        raise ToolError("The server address for the shell is unknown; open Copilot in the browser.")
+    return {"phonos_url": phonos_url, "username": extras.get("username") or (ctx.user or {}).get("username") or f"user{ctx.user_id}"}
+
+
+def _run(ctx: ToolContext, command: str, timeout_s, sync: bool = True) -> dict:
+    info = _shell_context(ctx)
+    stop = (ctx.extras or {}).get("should_stop")
+    try:
+        result = shell_exec.run(ctx.db, user_id=ctx.user_id, owner=_owner(ctx), username=info["username"],
+                                phonos_url=info["phonos_url"], command=command,
+                                timeout_s=_int(timeout_s, default=shell_exec.DEFAULT_TIMEOUT) or shell_exec.DEFAULT_TIMEOUT,
+                                sync=sync, chat_id=ctx.chat_id, should_stop=stop)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - Docker errors become readable tool errors
+        raise ToolError(f"The shell command could not run: {exc}") from exc
+    code = result.get("exit_code")
+    state = "timed out" if result.get("timed_out") else ("stopped" if result.get("stopped") else f"exit {code}")
+    changed = result.get("files_changed") or []
+    result["ok"] = code == 0
+    result["summary"] = (f"`{command[:80]}` → {state} in {result.get('duration_s')}s"
+                         + (f"; {len(changed)} workspace file(s) changed" if changed else ""))
+    return result
+
+
+def run_command(ctx: ToolContext, args: dict) -> dict:
+    command = str(args.get("command") or "").strip()
+    if not command:
+        raise ToolError('Parameter "command" is required.')
+    return _run(ctx, command, args.get("timeout_s"), sync=args.get("sync_workspace", True) is not False)
+
+
+def run_python(ctx: ToolContext, args: dict) -> dict:
+    code = str(args.get("code") or "")
+    if not code.strip():
+        raise ToolError('Parameter "code" is required.')
+    name = f".copilot/run_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}.py"
+    _ws(workspace.write_text, ctx.db, _owner(ctx), name, code, chat_id=ctx.chat_id, tool="run_python")
+    result = _run(ctx, f"python3 {name}", args.get("timeout_s"))
+    result["script"] = name
+    return result
+
+
+def phonos_cli(ctx: ToolContext, args: dict) -> dict:
+    raw = args.get("args")
+    if isinstance(raw, list):
+        import shlex
+
+        line = " ".join(shlex.quote(str(part)) for part in raw)
+    else:
+        line = str(raw or "").strip()
+    if not line:
+        raise ToolError('Parameter "args" is required, e.g. "models" or "routes jobs".')
+    if line.startswith("phonos "):
+        line = line[len("phonos "):]
+    if re.search(r"[;&|`$<>\n]", line):
+        raise ToolError("phonos_cli takes CLI arguments only; use run_command for shell syntax.")
+    return _run(ctx, "phonos " + line, args.get("timeout_s"))
+
+
+# ---------------------------------------------------------------------------
+# plan + delegation
+# ---------------------------------------------------------------------------
+PLAN_STATES = ("pending", "in_progress", "done", "skipped")
+
+
+def update_plan(ctx: ToolContext, args: dict) -> dict:
+    steps = args.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise ToolError('Parameter "steps" must be a non-empty list of {"step", "status"}.')
+    clean = []
+    for item in steps[:20]:
+        if isinstance(item, str):
+            item = {"step": item, "status": "pending"}
+        if not isinstance(item, dict):
+            continue
+        text = _text(item.get("step") or item.get("title"), 200)
+        status = str(item.get("status") or "pending").lower()
+        if status not in PLAN_STATES:
+            status = "pending"
+        if text:
+            clean.append({"step": text, "status": status})
+    if not clean:
+        raise ToolError("The plan has no steps.")
+    done = sum(1 for item in clean if item["status"] in ("done", "skipped"))
+    return {"ok": True, "plan": clean, "summary": f"Plan: {done}/{len(clean)} steps done.",
+            "client_action": {"type": "plan", "steps": clean}}
+
+
+def _delegate_sync(ctx: ToolContext, tasks: list[dict]) -> dict:
+    from flask import current_app
+
+    extras = ctx.extras or {}
+    results = []
+    for event in subagents.run_many(
+        app=current_app._get_current_object(), user=ctx.user or {"id": ctx.user_id, "is_admin": ctx.is_admin},
+        tasks=tasks, profile_id=extras.get("sub_profile"), model=extras.get("sub_model") or "",
+        web_enabled=bool(extras.get("web_enabled", True)), reasoning_effort=None,
+        should_stop=extras.get("should_stop") or (lambda: False), page_context=ctx.context,
+    ):
+        if event.get("type") == "_results":
+            results = event["results"]
+    return delegate_result(results)
+
+
+def delegate_result(results: list[dict]) -> dict:
+    ok = sum(1 for item in results if item.get("ok"))
+    return {"ok": ok > 0, "results": results,
+            "summary": f"{ok}/{len(results)} subagent(s) finished."}
+
+
+def parse_delegate_args(name: str, args: dict) -> list[dict]:
+    if name == "delegate_task":
+        task = str(args.get("task") or "").strip()
+        if not task:
+            raise ToolError('Parameter "task" is required.')
+        return [{"task": task, "role": args.get("role"), "context": args.get("context")}]
+    tasks = args.get("tasks")
+    if not isinstance(tasks, list) or not 2 <= len(tasks) <= subagents.MAX_PARALLEL:
+        raise ToolError("delegate_parallel needs 2 to 4 tasks.")
+    clean = []
+    for item in tasks:
+        if not isinstance(item, dict) or not str(item.get("task") or "").strip():
+            raise ToolError('Every task needs a "task" text.')
+        clean.append({"task": str(item["task"]), "role": item.get("role"), "context": item.get("context")})
+    return clean
+
+
+def delegate_task(ctx: ToolContext, args: dict) -> dict:
+    return _delegate_sync(ctx, parse_delegate_args("delegate_task", args))
+
+
+def delegate_parallel(ctx: ToolContext, args: dict) -> dict:
+    return _delegate_sync(ctx, parse_delegate_args("delegate_parallel", args))
+
+
+_PATH = {"path": {"type": "string", "description": "Path relative to the workspace root, e.g. analysis/plot.py"}}
+_ROLE = {"type": "string", "enum": list(subagents.ROLES)}
+
+COWORK_SPECS = [
+    # workspace
+    ToolSpec("ws_list", "List files in the user's private Copilot workspace (the only place you may create or change files).",
+             _schema({"path": {"type": "string"}, "recursive": {"type": "boolean"}}), ws_list, "Workspace"),
+    ToolSpec("ws_read", "Read a text file from the Copilot workspace, optionally a line range.",
+             _schema({**_PATH, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, ["path"]),
+             ws_read, "Workspace"),
+    ToolSpec("ws_write", "Create or overwrite a text file in the Copilot workspace (max 1 MB). Logged and undoable by the user.",
+             _schema({**_PATH, "content": {"type": "string"}}, ["path", "content"]),
+             ws_write, "Workspace", mutates=True),
+    ToolSpec("ws_edit", "Search-and-replace inside a workspace text file. 'find' must match exactly once unless all=true. Undoable.",
+             _schema({**_PATH, "find": {"type": "string"}, "replace": {"type": "string"}, "all": {"type": "boolean"}},
+                     ["path", "find", "replace"]),
+             ws_edit, "Workspace", mutates=True),
+    ToolSpec("ws_search", "Search workspace file names and text content.",
+             _schema({"query": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "boolean"}}, ["query"]),
+             ws_search, "Workspace"),
+    ToolSpec("ws_delete", "Delete a workspace file (or an empty folder). Undoable for text files.",
+             _schema(_PATH, ["path"]), ws_delete, "Workspace", mutates=True),
+    ToolSpec("ws_import_project_file", "Copy a Phonos project file (by file_id; default: the open file) into the workspace so it can be edited or used by commands. The original is not changed.",
+             _schema({"file_id": {"type": "integer"}, "dest": {"type": "string"}}),
+             ws_import_project_file, "Workspace", mutates=True),
+    ToolSpec("ws_import_job_output", "Copy one output artifact of a job (default: first artifact) into the workspace for analysis.",
+             _schema({"job_id": {"type": "string"}, "name": {"type": "string"}, "dest": {"type": "string"}}),
+             ws_import_job_output, "Workspace", mutates=True),
+
+    # Phonos public databases
+    ToolSpec("database_list", "List the public databases Phonos can search and import from (e.g. pdb, uniprot, pubchem, alphafold …).",
+             _schema({}), database_list, "Databases", network=True),
+    ToolSpec("database_search", "Search one Phonos public database (same connectors as the Databases view). Returns identifiers to import.",
+             _schema({"database": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}},
+                     ["database", "query"]),
+             database_search, "Databases", network=True),
+    ToolSpec("database_import", "Import an entry from a public database into the chat's project (folder database-imports/) as a real project file usable as job input. Needs Project Manager/Contributor.",
+             _schema({"database": {"type": "string"}, "identifier": {"type": "string"},
+                      "file_format": {"type": "string", "description": "optional, e.g. pdb, cif, fasta, sdf"}},
+                     ["database", "identifier"]),
+             database_import, "Databases", network=True, mutates=True),
+
+    # memory
+    ToolSpec("save_note", "Save something to the user's persistent memory (preferences, project facts, protocols). Same title updates the note; append=true adds to it; pinned notes are always in your context.",
+             _schema({"title": {"type": "string"}, "content": {"type": "string"},
+                      "tags": {"type": "array", "items": {"type": "string"}}, "pinned": {"type": "boolean"},
+                      "append": {"type": "boolean"}}, ["title", "content"]),
+             save_note, "Memory", mutates=True),
+    ToolSpec("list_notes", "List or search the user's memory notes.",
+             _schema({"query": {"type": "string"}, "limit": {"type": "integer"}}), list_notes, "Memory"),
+    ToolSpec("read_note", "Read one memory note by title.",
+             _schema({"title": {"type": "string"}}, ["title"]), read_note, "Memory"),
+    ToolSpec("delete_note", "Delete one memory note by title (only when the user asks).",
+             _schema({"title": {"type": "string"}}, ["title"]), delete_note, "Memory", mutates=True),
+
+    # terminal
+    ToolSpec("run_command", "Run a bash command in the user's Phonos Shell container (Alpine, python3, curl, jq, the `phonos` CLI) with the workspace as working directory (~/copilot). Files written there sync back to the workspace. The user approves each run. Use for data processing, quick scripts and the phonos CLI.",
+             _schema({"command": {"type": "string"}, "timeout_s": {"type": "integer", "description": "5-900, default 120"},
+                      "sync_workspace": {"type": "boolean"}}, ["command"]),
+             run_command, "Terminal", approval=True, admin_only=True, mutates=True),
+    ToolSpec("run_python", "Run a Python 3 script (stdlib) in the Phonos Shell container, working directory = workspace. The script is saved under .copilot/. Print results; write output files to the working directory. The user approves each run.",
+             _schema({"code": {"type": "string"}, "timeout_s": {"type": "integer"}}, ["code"]),
+             run_python, "Terminal", approval=True, admin_only=True, mutates=True),
+    ToolSpec("phonos_cli", "Run the `phonos` CLI in the Phonos Shell as the user (e.g. 'models', 'routes jobs', 'describe <route>', 'call GET /api/...', 'deploy <model>'). Arguments only, no shell syntax. The user approves each run.",
+             _schema({"args": {"type": "string"}, "timeout_s": {"type": "integer"}}, ["args"]),
+             phonos_cli, "Terminal", approval=True, admin_only=True, mutates=True),
+
+    # planning + delegation
+    ToolSpec("update_plan", "Show or update a step list for multi-step work (3+ steps). Send the whole list each time with status pending/in_progress/done/skipped.",
+             _schema({"steps": {"type": "array", "items": {"type": "object", "properties": {
+                 "step": {"type": "string"}, "status": {"type": "string", "enum": list(PLAN_STATES)}},
+                 "required": ["step"]}}}, ["steps"]),
+             update_plan, "Planning"),
+    ToolSpec("delegate_task", "Delegate one focused sub-task to a subagent (roles: coder, researcher, analyst, summarizer, general). It has read-only tools and returns a written answer. Give it all context it needs.",
+             _schema({"task": {"type": "string"}, "role": _ROLE, "context": {"type": "string"}}, ["task"]),
+             delegate_task, "Planning", special="delegate"),
+    ToolSpec("delegate_parallel", "Run 2-4 independent sub-tasks in parallel subagents (e.g. literature + UniProt + structure check at once). Each returns a written answer.",
+             _schema({"tasks": {"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "properties": {
+                 "task": {"type": "string"}, "role": _ROLE, "context": {"type": "string"}}, "required": ["task"]}}},
+                 ["tasks"]),
+             delegate_parallel, "Planning", special="delegate"),
+]

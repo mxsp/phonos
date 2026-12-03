@@ -23,7 +23,7 @@
         <a href="/dashboard" data-i18n="hub.nav.workbench">Workbench</a>
         <a href="/dashboard#settings" data-i18n="nav.settings">Settings</a>
         <a href="/custom-models" class="{{ 'active' if admin_active == 'models' }}" data-i18n="hub.nav.models">Custom Models</a>
-        {% if config.get('ENABLE_COPILOT') or admin_active == 'copilot' %}<a href="/agent" class="{{ 'active' if admin_active == 'copilot' }}">Copilot</a>{% endif %}
+        {% if (copilot_nav is defined and copilot_nav()) or admin_active == 'copilot' %}<a href="/agent" class="{{ 'active' if admin_active == 'copilot' }}">Copilot</a>{% endif %}
         {% if session.get('is_admin') or session.get('system_role') == 'admin' %}
         <a href="/dashboard#admin">Worker Oversight</a>
         <a href="/admin/settings" class="{{ 'active' if admin_active == 'settings' }}" data-i18n="hub.nav.settings">Server Settings</a>

@@ -39,6 +39,21 @@
         speaking: false,
         chatListEls: [],
         stageEls: {},
+        // cowork (mxgpt parity)
+        prefs: {},
+        pendingPrefs: {},
+        subCards: {},
+        approvalCards: {},
+        wsPath: localStorage.getItem('phonos-agent-ws-path') || '',
+        wsFile: null,
+        wsDirty: false,
+        projects: [],
+        projectId: (function () {
+            const fromUrl = Number(new URLSearchParams(window.location.search).get('project'));
+            if (fromUrl) return fromUrl;
+            const stored = localStorage.getItem('phonos-agent-project');
+            return stored === 'personal' ? null : (Number(stored) || null);
+        })(),
     };
 
     // ---------------------------------------------------------------------
@@ -90,6 +105,17 @@
             check: ['M20 6L9 17l-5-5'],
             file: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M8 13h8', 'M8 17h5'],
             warn: ['M12 9v4', 'M12 17h.01', 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'],
+            folder: ['M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z'],
+            terminal: ['M4 17l6-6-6-6', 'M12 19h8'],
+            memory: ['M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-2.04z', 'M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-2.04z'],
+            undo: ['M3 7v6h6', 'M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13'],
+            users: ['M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
+            list: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01'],
+            upload: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M17 8l-5-5-5 5', 'M12 3v12'],
+            download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'],
+            shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'],
+            pin: ['M12 17v5', 'M9 10.76V6h6v4.76l2 3.24H7z', 'M8 2h8'],
+            save: ['M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z', 'M17 21v-8H7v8', 'M7 3v5h8'],
         };
         const list = paths[name] || paths.spark;
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -486,9 +512,80 @@
         state.config = await api('GET', '/config');
     }
 
+    function projectQuery(prefix) {
+        const pid = (state.chat && state.chat.project_id) || state.projectId;
+        return pid ? (prefix || '&') + 'project=' + pid : '';
+    }
+
+    function projectPayload(payload) {
+        const pid = (state.chat && state.chat.project_id) || state.projectId;
+        return pid ? Object.assign({ project_id: pid }, payload || {}) : (payload || {});
+    }
+
+    function currentProject() {
+        const pid = (state.chat && state.chat.project_id) || state.projectId;
+        return (state.projects || []).find(function (p) { return p.id === pid; }) || (pid ? { id: pid, name: (state.chat && state.chat.project_name) || ('Project ' + pid), writable: true } : null);
+    }
+
+    async function loadProjects() {
+        try {
+            const data = await api('GET', '/projects');
+            state.projects = data.projects || [];
+        } catch (err) { state.projects = []; }
+        if (state.projectId && !state.projects.some(function (p) { return p.id === state.projectId; })) state.projectId = null;
+        if (!state.projectId && state.projects.length && localStorage.getItem('phonos-agent-project') !== 'personal') {
+            state.projectId = state.projects[0].id;
+        }
+        renderProjectPicker();
+    }
+
+    function renderProjectPicker() {
+        const select = state.stageEls.projectPicker;
+        if (!select) return;
+        clear(select);
+        (state.projects || []).forEach(function (project) {
+            select.appendChild(h('option', { value: String(project.id), text: project.name + (project.writable ? '' : ' (read-only)') + (project.chats ? '  ·  ' + project.chats : '') }));
+        });
+        select.appendChild(h('option', { value: 'personal', text: 'Personal (no project)' }));
+        select.value = state.projectId ? String(state.projectId) : 'personal';
+        const link = state.stageEls.projectLink;
+        if (link) {
+            link.hidden = !state.projectId;
+            link.href = state.projectId ? '/dashboard?project=' + state.projectId : '#';
+        }
+    }
+
+    async function selectProject(value) {
+        state.projectId = value === 'personal' ? null : Number(value);
+        try { localStorage.setItem('phonos-agent-project', state.projectId ? String(state.projectId) : 'personal'); } catch (err) { /* ignore */ }
+        const params = new URLSearchParams(window.location.search);
+        if (state.projectId) params.set('project', String(state.projectId)); else params.delete('project');
+        params.delete('chat');
+        history.replaceState(null, '', window.location.pathname + (params.toString() ? '?' + params : ''));
+        state.chat = null;
+        state.messages = [];
+        state.prefs = {};
+        state.wsPath = '';
+        state.wsFile = null;
+        renderProjectPicker();
+        renderMessages();
+        await loadChats();
+        if (state.chats.length) await openChat(state.chats[0].id, { focus: false });
+        if (state.tab === 'workspace' && state.stageEls.panels) renderWorkspacePanel(state.stageEls.panels.workspace);
+        renderRail();
+    }
+
+    function activeProfile() {
+        return (state.prefs && state.prefs.profile) || (state.pendingPrefs && state.pendingPrefs.profile) || 'default';
+    }
+
     async function loadModels(refresh) {
         try {
-            const data = await api('GET', '/models' + (refresh ? '?refresh=1' : ''));
+            const params = new URLSearchParams();
+            if (refresh) params.set('refresh', '1');
+            if (activeProfile() !== 'default') params.set('profile', activeProfile());
+            const query = params.toString();
+            const data = await api('GET', '/models' + (query ? '?' + query : ''));
             state.models = data.models || [];
         } catch (err) {
             state.models = [];
@@ -498,7 +595,7 @@
     }
 
     async function loadChats() {
-        const data = await api('GET', '/chats');
+        const data = await api('GET', '/chats' + (state.projectId ? '?project=' + state.projectId : ''));
         state.chats = data.chats || [];
         renderChatLists();
     }
@@ -511,22 +608,54 @@
         state.pendingModel = null;
         state.localJobCards = [];
         state.messages = data.messages || [];
+        if ((data.chat.project_id || null) !== (state.projectId || null)) {
+            state.projectId = data.chat.project_id || null;
+            renderProjectPicker();
+        }
+        const previousProfile = activeProfile();
+        state.prefs = data.prefs || {};
+        state.pendingPrefs = {};
         try { localStorage.setItem(STORE_CHAT, String(chatId)); } catch (err) { /* ignore */ }
         renderChatLists();
         renderMessages();
         renderModelPicker();
         renderAutoRun();
+        renderPrefControls();
+        if (previousProfile !== activeProfile()) loadModels();
         if (!options || options.focus !== false) focusComposer();
     }
 
     async function newChat() {
         if (state.busy) await stopStream();
         const body = {};
+        if (state.projectId) body.project_id = state.projectId;
         if (state.pendingModel) body.model = state.pendingModel;
+        // New chats keep the endpoint the user picked last (mxgpt-style sticky endpoint).
+        let profileForChat = state.pendingPrefs && state.pendingPrefs.profile;
+        if (!profileForChat) {
+            const last = localStorage.getItem('phonos-agent-profile');
+            const known = ((state.config && state.config.profiles) || []).some(function (p) { return p.id === last && p.id !== 'default'; });
+            if (known) profileForChat = last;
+        }
+        if (profileForChat) {
+            body.provider = profileForChat;
+            if (state.pendingPrefs) delete state.pendingPrefs.profile;
+        }
         const data = await api('POST', '/chats', body);
         state.chat = data.chat;
         state.messages = [];
         state.localJobCards = [];
+        state.prefs = body.provider ? { profile: body.provider } : {};
+        const pending = Object.assign({}, state.pendingPrefs || {});
+        state.pendingPrefs = {};
+        if (Object.keys(pending).length) {
+            try {
+                const saved = await api('PUT', '/chats/' + data.chat.id + '/prefs', pending);
+                state.prefs = saved.prefs || {};
+            } catch (err) { showError(err.message); }
+        }
+        renderPrefControls();
+        if (body.provider) loadModels();
         state.chats.unshift(data.chat);
         try { localStorage.setItem(STORE_CHAT, String(data.chat.id)); } catch (err) { /* ignore */ }
         renderChatLists();
@@ -849,6 +978,7 @@
 
     function renderMessages() {
         renderContextBar();
+        renderPlanCard();
         const list = state.stageEls.messages;
         if (!list) return;
         clear(list);
@@ -883,6 +1013,7 @@
             });
             const toolTable = renderToolTable(allCalls, toolResultFor);
             if (toolTable) bubble.appendChild(toolTable);
+            renderCoworkHistory(allCalls, toolResultFor).forEach(function (node) { bubble.appendChild(node); });
             if (combinedText) bubble.appendChild(renderMarkdown(combinedText));
             const interrupted = group.some(function (message) { return message.interrupted; });
             if (interrupted) bubble.appendChild(h('div', { class: 'pa-interrupted', text: 'Stopped' }));
@@ -1009,6 +1140,7 @@
             h('div', { class: 'pa-msg-avatar' }, [icon('spark', 16)]),
             h('div', { class: 'pa-msg-bubble' }, [
                 h('div', { class: 'pa-stream-tools' }),
+                h('div', { class: 'pa-stream-extras' }),
                 h('div', { class: 'pa-stream-text', text: '' }),
             ]),
         ]);
@@ -1019,6 +1151,9 @@
             list.appendChild(assistantWrap);
         }
         state.streamEl = assistantWrap.querySelector('.pa-stream-text');
+        state.streamExtras = assistantWrap.querySelector('.pa-stream-extras');
+        state.subCards = {};
+        state.approvalCards = {};
         const streamTools = assistantWrap.querySelector('.pa-stream-tools');
 
         state.abort = new AbortController();
@@ -1066,6 +1201,8 @@
                 const data = await api('GET', '/chats/' + state.chat.id);
                 state.chat = data.chat;
                 state.messages = data.messages || [];
+                if (data.prefs) state.prefs = data.prefs;
+                state.streamExtras = null;
                 renderMessages();
                 loadChats().catch(function () { /* ignore */ });
             } catch (err) { /* keep the streamed text visible */ }
@@ -1081,6 +1218,7 @@
         if (!data) return;
         let event;
         try { event = JSON.parse(data); } catch (err) { return; }
+        if (handleCoworkEvent(event)) return;
         if (event.type === 'delta') {
             state.streamText += event.text || '';
             if (state.streamEl) state.streamEl.textContent = state.streamText;
@@ -1325,7 +1463,22 @@
         const modelPicker = h('select', { class: 'pa-model-picker', 'aria-label': 'Model for this chat' });
         modelPicker.addEventListener('change', function () { selectChatModel(modelPicker.value); });
         state.stageEls.modelPicker = modelPicker;
+        const profilePicker = h('select', { class: 'pa-model-picker pa-profile-picker', 'aria-label': 'Endpoint for this chat', title: 'Endpoint profile for this chat' });
+        profilePicker.addEventListener('change', function () { setPref('profile', profilePicker.value === 'default' ? '' : profilePicker.value); });
+        const effortPicker = h('select', { class: 'pa-model-picker pa-effort-picker', 'aria-label': 'Thinking effort', title: 'Thinking effort (sent as reasoning_effort when the endpoint supports it)' });
+        [['', 'Think: default'], ['low', 'Think: low'], ['medium', 'Think: medium'], ['high', 'Think: high']].forEach(function (pair) {
+            effortPicker.appendChild(h('option', { value: pair[0], text: pair[1] }));
+        });
+        effortPicker.addEventListener('change', function () { setPref('effort', effortPicker.value); });
+        const permBtn = button('Ask first', 'pa-mini-btn pa-perm-btn', function () { togglePermission(); }, 'shield');
+        permBtn.title = 'Terminal commands: ask before each run (default) or run automatically in this chat (admins).';
+        state.stageEls.profilePicker = profilePicker;
+        state.stageEls.effortPicker = effortPicker;
+        state.stageEls.permBtn = permBtn;
+        voiceBar.appendChild(profilePicker);
         voiceBar.appendChild(modelPicker);
+        voiceBar.appendChild(effortPicker);
+        voiceBar.appendChild(permBtn);
         const liveBtn = button('Live', 'pa-mini-btn', function () { toggleLive(); }, 'mic');
         const speakBtn = button('Speak', 'pa-mini-btn' + (state.autoSpeak ? ' is-active' : ''), function () {
             state.autoSpeak = !state.autoSpeak;
@@ -1353,6 +1506,315 @@
         return box;
     }
 
+    // ---------------------------------------------------------------------
+    // cowork: per-chat preferences (endpoint profile, thinking effort, permission)
+    // ---------------------------------------------------------------------
+    function effectivePref(key) {
+        if (state.chat) return (state.prefs || {})[key] || '';
+        return (state.pendingPrefs || {})[key] || '';
+    }
+
+    function renderPrefControls() {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const profilePicker = state.stageEls.profilePicker;
+        if (profilePicker) {
+            clear(profilePicker);
+            const profiles = config.profiles || [];
+            profiles.forEach(function (profile) {
+                profilePicker.appendChild(h('option', { value: profile.id, text: profile.label || profile.id }));
+            });
+            profilePicker.value = effectivePref('profile') || 'default';
+            profilePicker.hidden = profiles.length < 2;
+        }
+        const effortPicker = state.stageEls.effortPicker;
+        if (effortPicker) {
+            effortPicker.value = effectivePref('effort') || '';
+            if (!effectivePref('effort') && settings.reasoning_effort) {
+                effortPicker.options[0].textContent = 'Think: ' + settings.reasoning_effort + ' (default)';
+            }
+        }
+        const permBtn = state.stageEls.permBtn;
+        if (permBtn) {
+            const shell = config.shell || {};
+            const mode = effectivePref('permission') || settings.permission_default || 'ask';
+            permBtn.hidden = !(shell.available && settings.shell_enabled !== false);
+            permBtn.classList.toggle('is-active', mode === 'auto');
+            permBtn.classList.toggle('is-warn', mode === 'auto');
+            const label = permBtn.querySelector('span');
+            if (label) label.textContent = mode === 'auto' ? 'Auto-run commands' : 'Ask before commands';
+        }
+    }
+
+    async function setPref(key, value) {
+        const payload = {};
+        payload[key] = value;
+        if (key === 'profile') {
+            try { localStorage.setItem('phonos-agent-profile', value || 'default'); } catch (err) { /* ignore */ }
+        }
+        if (!state.chat) {
+            state.pendingPrefs = Object.assign({}, state.pendingPrefs || {}, payload);
+            renderPrefControls();
+            if (key === 'profile') {
+                const profile = ((state.config && state.config.profiles) || []).find(function (p) { return p.id === (value || 'default'); });
+                state.pendingModel = (profile && profile.model) || null;
+                loadModels();
+            }
+            return;
+        }
+        try {
+            const data = await api('PUT', '/chats/' + state.chat.id + '/prefs', payload);
+            state.prefs = data.prefs || {};
+            if (data.chat) state.chat = data.chat;
+            if (key === 'profile') {
+                // A new endpoint usually has other models: fall back to its default model.
+                const profile = ((state.config && state.config.profiles) || []).find(function (p) { return p.id === (value || 'default'); });
+                if (profile && profile.model) {
+                    const patched = await api('PATCH', '/chats/' + state.chat.id, { model: profile.model });
+                    state.chat = patched.chat;
+                }
+                await loadModels();
+            }
+        } catch (err) { showError(err.message); }
+        renderPrefControls();
+    }
+
+    function togglePermission() {
+        const settings = (state.config && state.config.settings) || {};
+        const mode = effectivePref('permission') || settings.permission_default || 'ask';
+        if (mode !== 'auto' && !window.confirm('Let Copilot run terminal commands in your Phonos Shell without asking each time (this chat only)?\n\nCommands run inside your own shell container with your permissions. Workspace changes stay undoable; actions through the phonos CLI may not be.')) return;
+        setPref('permission', mode === 'auto' ? 'ask' : 'auto');
+    }
+
+    // ---------------------------------------------------------------------
+    // cowork: live cards (approval, subagents, plan, terminal output)
+    // ---------------------------------------------------------------------
+    function streamExtras() {
+        return state.streamExtras || null;
+    }
+
+    function renderApprovalCard(event) {
+        const card = h('div', { class: 'pa-approval' });
+        const head = h('div', { class: 'pa-approval-head' }, [
+            icon('shield', 16),
+            h('strong', { text: event.name === 'phonos_cli' ? 'Run Phonos CLI?' : (event.name === 'run_python' ? 'Run Python script?' : 'Run command?') }),
+            h('span', { class: 'pa-muted', text: 'in your Phonos Shell · ~/copilot' }),
+        ]);
+        const code = h('pre', { class: 'pa-approval-code', text: event.summary || '' });
+        const status = h('span', { class: 'pa-approval-status' });
+        const approve = button('Approve', 'pa-btn pa-btn-primary pa-btn-sm', function () { decide('approve'); }, 'check');
+        const deny = button('Deny', 'pa-btn pa-btn-sm', function () { decide('deny'); }, 'close');
+        const actions = h('div', { class: 'pa-approval-actions' }, [approve, deny, status]);
+        async function decide(decision) {
+            approve.disabled = true;
+            deny.disabled = true;
+            status.textContent = decision === 'approve' ? 'Approved — running…' : 'Denied';
+            try {
+                await api('POST', '/approvals/' + encodeURIComponent(event.approval_id), { chat_id: state.chat && state.chat.id, decision: decision });
+            } catch (err) {
+                status.textContent = err.message;
+            }
+        }
+        card.appendChild(head);
+        card.appendChild(code);
+        card.appendChild(actions);
+        card._finish = function (decision) {
+            approve.disabled = true;
+            deny.disabled = true;
+            card.classList.add('is-' + decision);
+            status.textContent = { approve: 'Approved', deny: 'Denied', timeout: 'Timed out — not run', stopped: 'Stopped' }[decision] || decision;
+        };
+        return card;
+    }
+
+    function subGrid() {
+        const extras = streamExtras();
+        if (!extras) return null;
+        let grid = extras.querySelector('.pa-sub-grid');
+        if (!grid) {
+            grid = h('div', { class: 'pa-sub-grid' });
+            extras.appendChild(grid);
+        }
+        return grid;
+    }
+
+    function renderSubCard(event) {
+        const card = h('div', { class: 'pa-sub-card role-' + (event.role || 'general') + ' is-running' });
+        const text = h('div', { class: 'pa-sub-text' });
+        const chips = h('div', { class: 'pa-sub-chips' });
+        const meta = h('span', { class: 'pa-sub-meta', text: 'working…' });
+        card.appendChild(h('div', { class: 'pa-sub-head' }, [
+            h('span', { class: 'pa-sub-role', text: event.role_label || event.role || 'Helper' }),
+            meta,
+        ]));
+        card.appendChild(h('div', { class: 'pa-sub-task', text: event.task || '' }));
+        card.appendChild(chips);
+        card.appendChild(text);
+        card._text = '';
+        card._els = { text: text, chips: chips, meta: meta };
+        return card;
+    }
+
+    function handleCoworkEvent(event) {
+        const extras = streamExtras();
+        if (event.type === 'approval') {
+            const card = renderApprovalCard(event);
+            state.approvalCards[event.approval_id] = card;
+            if (extras) extras.appendChild(card);
+            scrollMessages();
+            return true;
+        }
+        if (event.type === 'approval_result') {
+            const card = state.approvalCards[event.approval_id];
+            if (card && card._finish) card._finish(event.decision);
+            return true;
+        }
+        if (event.type === 'subagent_start') {
+            const grid = subGrid();
+            const card = renderSubCard(event);
+            state.subCards[event.sub_id] = card;
+            if (grid) grid.appendChild(card);
+            scrollMessages();
+            return true;
+        }
+        if (event.type === 'subagent_delta' || event.type === 'subagent_tool' || event.type === 'subagent_done') {
+            const card = state.subCards[event.sub_id];
+            if (!card) return true;
+            if (event.type === 'subagent_delta') {
+                card._text += event.text || '';
+                card._els.text.textContent = card._text.slice(-1800);
+            } else if (event.type === 'subagent_tool') {
+                card._els.chips.appendChild(h('span', { class: 'pa-sub-chip' + (event.ok ? '' : ' is-error'), text: (event.name || 'tool').replace(/_/g, ' '), title: event.summary || '' }));
+            } else {
+                card.classList.remove('is-running');
+                card.classList.add(event.ok ? 'is-done' : 'is-error');
+                card._els.meta.textContent = event.ok
+                    ? ('done · ' + (event.duration_s != null ? event.duration_s + 's' : '') + (event.tools_used ? ' · ' + event.tools_used + ' tools' : ''))
+                    : ('failed' + (event.error ? ': ' + event.error : ''));
+                if (event.answer) {
+                    clear(card._els.text);
+                    card._els.text.appendChild(renderMarkdown(event.answer));
+                }
+            }
+            scrollMessages();
+            return true;
+        }
+        if (event.type === 'plan') {
+            state.prefs = Object.assign({}, state.prefs || {}, { plan: event.steps || [] });
+            renderPlanCard();
+            return true;
+        }
+        if (event.type === 'workspace_changed') {
+            state.wsStale = true;
+            if (state.tab === 'workspace' && state.stageEls.panels && state.stageEls.panels.workspace) {
+                renderWorkspacePanel(state.stageEls.panels.workspace);
+            }
+            return true;
+        }
+        if (event.type === 'start') {
+            return false;
+        }
+        return false;
+    }
+
+    function renderPlanCard() {
+        const host = state.stageEls.planHost;
+        if (!host) return;
+        clear(host);
+        const plan = (state.prefs && state.prefs.plan) || [];
+        if (!state.chat || !plan.length) { host.hidden = true; return; }
+        host.hidden = false;
+        const done = plan.filter(function (item) { return item.status === 'done' || item.status === 'skipped'; }).length;
+        const list = h('ol', { class: 'pa-plan-list' });
+        plan.forEach(function (item) {
+            list.appendChild(h('li', { class: 'is-' + (item.status || 'pending') }, [
+                h('span', { class: 'pa-plan-dot' }),
+                h('span', { text: item.step || '' }),
+            ]));
+        });
+        const details = h('details', { class: 'pa-plan', open: done < plan.length ? true : null });
+        details.appendChild(h('summary', {}, [icon('list', 14), h('strong', { text: 'Plan' }), h('span', { class: 'pa-muted', text: done + '/' + plan.length + ' done' }),
+            button('Clear', 'pa-link-btn', async function (event) {
+                event.preventDefault();
+                if (!state.chat) return;
+                const data = await api('PUT', '/chats/' + state.chat.id + '/prefs', { clear_plan: true });
+                state.prefs = data.prefs || {};
+                renderPlanCard();
+            })]));
+        details.appendChild(list);
+        host.appendChild(details);
+    }
+
+    function parsePreview(result) {
+        if (!result) return null;
+        if (result.preview && typeof result.preview === 'string') {
+            try { return JSON.parse(result.preview); } catch (err) { /* truncated preview */ }
+        }
+        return result;
+    }
+
+    function renderCommandCard(call, result) {
+        const fn = call.function || {};
+        let args = fn.arguments;
+        if (typeof args === 'string') { try { args = JSON.parse(args); } catch (err) { args = {}; } }
+        args = args || {};
+        const data = parsePreview(result) || {};
+        const command = data.command || args.command || (fn.name === 'phonos_cli' ? 'phonos ' + (args.args || '') : (fn.name === 'run_python' ? 'python3 (script)' : ''));
+        const card = h('div', { class: 'pa-term-card' + (result && result.ok === false ? ' is-error' : '') });
+        const head = h('div', { class: 'pa-term-head' }, [icon('terminal', 14), h('code', { text: command })]);
+        if (data.exit_code != null || data.timed_out) {
+            head.appendChild(h('span', { class: 'pa-term-exit', text: data.timed_out ? 'timeout' : 'exit ' + data.exit_code }));
+        }
+        card.appendChild(head);
+        if (data.output) card.appendChild(h('pre', { class: 'pa-term-out', text: String(data.output).slice(-8000) }));
+        else if (result && result.error) card.appendChild(h('div', { class: 'pa-term-note', text: result.error }));
+        const files = (data.files_changed || []).concat((data.files_deleted || []).map(function (f) { return f + ' (deleted)'; }));
+        if (files.length) {
+            const row = h('div', { class: 'pa-term-files' }, [h('span', { class: 'pa-muted', text: 'Workspace: ' })]);
+            files.slice(0, 12).forEach(function (f) {
+                row.appendChild(button(f, 'pa-chip-btn', function () { openWorkspaceFile(f.replace(/ \(deleted\)$/, '')); }));
+            });
+            card.appendChild(row);
+        }
+        return card;
+    }
+
+    function renderSubagentSummary(result) {
+        const data = parsePreview(result) || {};
+        const rows = data.results || [];
+        if (!rows.length) return null;
+        const grid = h('div', { class: 'pa-sub-grid is-history' });
+        rows.forEach(function (row) {
+            const card = h('details', { class: 'pa-sub-card role-' + (row.role || 'general') + (row.ok ? ' is-done' : ' is-error') });
+            card.appendChild(h('summary', { class: 'pa-sub-head' }, [
+                h('span', { class: 'pa-sub-role', text: (row.role || 'helper') }),
+                h('span', { class: 'pa-sub-meta', text: (row.ok ? 'done' : 'failed') + (row.duration_s != null ? ' · ' + row.duration_s + 's' : '') + ((row.tools_used || []).length ? ' · ' + row.tools_used.length + ' tools' : '') }),
+            ]));
+            card.appendChild(h('div', { class: 'pa-sub-task', text: row.task || '' }));
+            const body = h('div', { class: 'pa-sub-text' });
+            if (row.answer) body.appendChild(renderMarkdown(row.answer));
+            else if (row.error) body.textContent = row.error;
+            card.appendChild(body);
+            grid.appendChild(card);
+        });
+        return grid;
+    }
+
+    function renderCoworkHistory(calls, resultFor) {
+        const nodes = [];
+        (calls || []).forEach(function (call) {
+            const name = (call.function || {}).name;
+            const result = resultFor ? resultFor(call.id) : null;
+            if (name === 'run_command' || name === 'run_python' || name === 'phonos_cli') {
+                nodes.push(renderCommandCard(call, result));
+            } else if ((name === 'delegate_task' || name === 'delegate_parallel') && result) {
+                const node = renderSubagentSummary(result);
+                if (node) nodes.push(node);
+            }
+        });
+        return nodes;
+    }
+
     function contextBarText(context) {
         const viewer = context && context.viewer;
         if (viewer && viewer.attached) {
@@ -1377,6 +1839,14 @@
         if (!bar) return;
         const context = state.context || currentContext();
         clear(bar);
+        const project = currentProject();
+        if (project) {
+            bar.appendChild(h('span', { class: 'pa-project-chip' + (project.writable === false ? ' is-ro' : ''), title: 'All tools, files and outputs of this chat are scoped to this project' }, [icon('folder', 12), h('span', { text: project.name })]));
+            const transcript = state.prefs && state.prefs.transcript;
+            if (transcript && transcript.file_id) {
+                bar.appendChild(h('span', { class: 'pa-badge', title: 'Saved in the project as chat/' + transcript.name, text: 'saved · chat/' + transcript.name }));
+            }
+        }
         const viewer = context && context.viewer;
         bar.appendChild(h('span', { class: 'pa-context-dot' + (viewer && viewer.attached ? ' is-live' : '') }));
         bar.appendChild(h('span', { class: 'pa-context-bar-text', text: contextBarText(context) }));
@@ -1393,6 +1863,8 @@
         host.appendChild(state.stageEls.error);
         state.stageEls.contextBar = h('div', { class: 'pa-context-bar' });
         host.appendChild(state.stageEls.contextBar);
+        state.stageEls.planHost = h('div', { class: 'pa-plan-host', hidden: true });
+        host.appendChild(state.stageEls.planHost);
         host.appendChild(state.stageEls.messages);
         host.appendChild(buildComposer());
         return host;
@@ -2088,7 +2560,490 @@
         clearKey.disabled = !isAdmin;
         form.appendChild(h('div', { class: 'pa-settings-actions' }, [save, test, refreshModels, clearKey]));
         form.appendChild(status);
+        host.insertBefore(renderEnableCard(), host.children[1] || null);
         host.appendChild(form);
+        host.appendChild(renderProfilesSection());
+        host.appendChild(renderCoworkSettings());
+    }
+
+    function renderEnableCard() {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const isAdmin = config.user && config.user.is_admin;
+        const card = h('div', { class: 'pa-enable-card' + (settings.enabled ? ' is-on' : '') });
+        const status = h('span', { class: 'pa-muted' });
+        const toggle = h('input', { type: 'checkbox', checked: !!settings.enabled, disabled: !isAdmin || settings.enabled_source === 'environment' });
+        toggle.addEventListener('change', async function () {
+            status.textContent = 'Saving…';
+            try {
+                const data = await api('POST', '/enabled', { enabled: toggle.checked });
+                state.config.settings.enabled = data.enabled;
+                card.classList.toggle('is-on', !!data.enabled);
+                status.textContent = data.enabled ? 'Copilot is on for every signed-in user.' : 'Copilot is off: only administrators can open it.';
+                renderDisabledBanner();
+            } catch (err) { status.textContent = err.message; toggle.checked = !toggle.checked; }
+        });
+        card.appendChild(h('label', { class: 'pa-check pa-enable-toggle' }, [toggle, h('strong', { text: 'Enable Copilot for all users' })]));
+        card.appendChild(h('p', { class: 'pa-muted', text: settings.enabled_source === 'environment'
+            ? 'Set by ENABLE_COPILOT in the server environment.'
+            : 'Off by default. While off, only administrators see the Copilot tab (to set it up).' }));
+        card.appendChild(status);
+        return card;
+    }
+
+    function renderProfilesSection() {
+        const config = state.config || {};
+        const isAdmin = config.user && config.user.is_admin;
+        const section = h('section', { class: 'pa-settings-section' });
+        section.appendChild(h('h3', { text: 'Endpoint profiles' }));
+        section.appendChild(h('p', { class: 'pa-muted', text: 'Add more OpenAI-compatible endpoints (local Ollama / LM Studio / vLLM on this machine or the LAN, OpenRouter, Groq, Gemini, OpenAI, Anthropic …). Each chat picks one in the composer; subagents can use a separate, faster one.' }));
+        const list = h('div', { class: 'pa-profile-list' });
+        (config.profiles || []).forEach(function (profile) {
+            const row = h('div', { class: 'pa-profile-row' }, [
+                h('div', {}, [
+                    h('strong', { text: profile.label || profile.id }),
+                    h('div', { class: 'pa-muted', text: (profile.base_url || '') + ' · ' + (profile.model || 'no default model') + (profile.fast_model ? ' · fast: ' + profile.fast_model : '') }),
+                ]),
+                h('span', { class: 'pa-badge' + (profile.api_key_set ? '' : ' is-warn'), text: profile.api_key_set ? (profile.api_key_source === 'keyless' ? 'keyless' : 'key: ' + profile.api_key_source) : 'no key' }),
+            ]);
+            const status = h('span', { class: 'pa-muted' });
+            const actions = h('div', { class: 'pa-profile-actions' }, [
+                button('Test', 'pa-btn pa-btn-sm', async function () {
+                    status.textContent = 'Testing…';
+                    try { const data = await api('POST', '/profiles/' + encodeURIComponent(profile.id) + '/test', {}); status.textContent = 'OK · ' + data.models + ' models'; }
+                    catch (err) { status.textContent = err.message; }
+                }, 'check'),
+                !profile.main ? button('Edit', 'pa-btn pa-btn-sm', function () { openProfileForm(profile); }) : null,
+                !profile.main ? button('Delete', 'pa-btn pa-btn-sm pa-btn-danger', async function () {
+                    if (!window.confirm('Delete the endpoint profile "' + (profile.label || profile.id) + '"?')) return;
+                    try { const data = await api('DELETE', '/profiles/' + encodeURIComponent(profile.id)); state.config.profiles = data.profiles; refreshSettings(); }
+                    catch (err) { status.textContent = err.message; }
+                }, 'trash') : null,
+                status,
+            ]);
+            if (isAdmin) row.appendChild(actions);
+            list.appendChild(row);
+        });
+        section.appendChild(list);
+        const formHost = h('div', { class: 'pa-profile-form-host' });
+        section.appendChild(formHost);
+        if (isAdmin) section.appendChild(button('Add endpoint', 'pa-btn', function () { openProfileForm(null); }, 'plus'));
+
+        function openProfileForm(profile) {
+            clear(formHost);
+            const presets = h('select', { class: 'pa-select' });
+            presets.appendChild(h('option', { value: '', text: 'Start from a preset…' }));
+            (config.presets || []).forEach(function (preset) { presets.appendChild(h('option', { value: preset.id, text: preset.label })); });
+            const id = h('input', { type: 'text', placeholder: 'id, e.g. local-ollama', value: profile ? profile.id : '', disabled: !!profile });
+            const label = h('input', { type: 'text', placeholder: 'Label', value: profile ? profile.label : '' });
+            const baseUrl = h('input', { type: 'url', placeholder: 'http://127.0.0.1:11434/v1', value: profile ? profile.base_url : '' });
+            const modelsUrl = h('input', { type: 'url', placeholder: 'optional, default <base>/models', value: profile ? profile.models_url : '' });
+            const model = h('input', { type: 'text', placeholder: 'default model id', value: profile ? profile.model : '' });
+            const fastModel = h('input', { type: 'text', placeholder: 'fast model for subagents (optional)', value: profile ? profile.fast_model : '' });
+            const key = h('input', { type: 'password', placeholder: profile && profile.api_key_set ? 'Key is set — leave empty to keep' : 'API key (empty for local / keyless)' });
+            const status = h('span', { class: 'pa-muted' });
+            presets.addEventListener('change', function () {
+                const preset = (config.presets || []).find(function (p) { return p.id === presets.value; });
+                if (!preset) return;
+                if (!profile) id.value = preset.id;
+                label.value = preset.label;
+                baseUrl.value = preset.base_url;
+                modelsUrl.value = preset.models_url;
+                model.value = preset.model;
+            });
+            const form = h('div', { class: 'pa-settings-form pa-profile-form' }, [
+                field('Preset', presets),
+                h('div', { class: 'pa-field-row' }, [field('Id', id), field('Label', label)]),
+                field('Base URL', baseUrl, 'Any OpenAI-compatible /v1 endpoint.'),
+                field('Models URL', modelsUrl),
+                h('div', { class: 'pa-field-row' }, [field('Model', model), field('Fast model', fastModel)]),
+                field('API key', key, 'Sealed on the server and never shown again.'),
+                h('div', { class: 'pa-settings-actions' }, [
+                    button('Save endpoint', 'pa-btn pa-btn-primary', async function () {
+                        status.textContent = 'Saving…';
+                        const payload = { id: id.value, label: label.value, base_url: baseUrl.value, models_url: modelsUrl.value, model: model.value, fast_model: fastModel.value };
+                        if (key.value.trim()) payload.api_key = key.value.trim();
+                        try {
+                            const data = await api('POST', '/profiles', payload);
+                            state.config.profiles = data.profiles;
+                            refreshSettings();
+                        } catch (err) { status.textContent = err.message; }
+                    }, 'check'),
+                    button('Cancel', 'pa-btn', function () { clear(formHost); }),
+                    status,
+                ]),
+            ]);
+            formHost.appendChild(form);
+        }
+        return section;
+    }
+
+    function renderCoworkSettings() {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const isAdmin = config.user && config.user.is_admin;
+        const shell = config.shell || {};
+        const section = h('section', { class: 'pa-settings-section' });
+        section.appendChild(h('h3', { text: 'Agent behaviour' }));
+        const subProfile = h('select', { class: 'pa-select', disabled: !isAdmin });
+        subProfile.appendChild(h('option', { value: '', text: 'Same endpoint as the chat' }));
+        (config.profiles || []).forEach(function (p) { subProfile.appendChild(h('option', { value: p.id, text: p.label || p.id })); });
+        subProfile.value = settings.subagent_profile || '';
+        const subModel = h('input', { type: 'text', value: settings.subagent_model || '', placeholder: 'empty = the profile\'s fast model, else the chat model', disabled: !isAdmin });
+        const effort = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['', 'Off / provider default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']].forEach(function (pair) { effort.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        effort.value = settings.reasoning_effort || '';
+        const shellOn = h('input', { type: 'checkbox', checked: settings.shell_enabled !== false, disabled: !isAdmin });
+        const permission = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['ask', 'Ask before every command (recommended)'], ['auto', 'Run commands without asking']].forEach(function (pair) { permission.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        permission.value = settings.permission_default || 'ask';
+        const status = h('span', { class: 'pa-muted' });
+        section.appendChild(h('div', { class: 'pa-settings-form' }, [
+            h('div', { class: 'pa-field-row' }, [field('Subagent endpoint', subProfile), field('Subagent model', subModel)]),
+            field('Default thinking effort', effort, 'Sent as reasoning_effort; endpoints that do not support it are retried without it.'),
+            h('label', { class: 'pa-check' }, [shellOn, h('span', { text: 'Terminal tools: let Copilot run commands in the administrator\'s Phonos Shell container' })]),
+            h('p', { class: 'pa-muted', text: shell.available ? 'Phonos Shell: available on this server.' : ('Phonos Shell: ' + (shell.reason || 'not available')) }),
+            field('Default permission for commands', permission),
+            h('div', { class: 'pa-settings-actions' }, [
+                button('Save', 'pa-btn pa-btn-primary', async function () {
+                    status.textContent = 'Saving…';
+                    try {
+                        const data = await api('PUT', '/settings', {
+                            subagent_profile: subProfile.value, subagent_model: subModel.value,
+                            reasoning_effort: effort.value, shell_enabled: shellOn.checked, permission_default: permission.value,
+                        });
+                        state.config.settings = data.settings;
+                        status.textContent = 'Saved.';
+                        renderPrefControls();
+                    } catch (err) { status.textContent = err.message; }
+                }, 'check'),
+                status,
+            ]),
+        ]));
+        return section;
+    }
+
+    async function refreshSettings() {
+        await loadConfig();
+        renderPrefControls();
+        if (state.stageEls.panels && state.stageEls.panels.settings) renderSettingsPanel(state.stageEls.panels.settings);
+    }
+
+    function renderDisabledBanner() {
+        const host = state.stageEls.banner;
+        if (!host) return;
+        clear(host);
+        const config = state.config || {};
+        const settings = config.settings || {};
+        host.hidden = !!settings.enabled || !(config.user && config.user.is_admin);
+        if (host.hidden) return;
+        host.appendChild(icon('warn', 16));
+        host.appendChild(h('span', { text: 'Copilot is off for users — only administrators can open this tab. Configure an endpoint, try it, then switch it on.' }));
+        host.appendChild(button('Open settings', 'pa-btn pa-btn-sm', function () { setTab('settings'); }));
+    }
+
+    // ---------------------------------------------------------------------
+    // cowork: workspace (files the assistant may change) + change log
+    // ---------------------------------------------------------------------
+    function formatBytes(n) {
+        n = Number(n || 0);
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1024 / 1024).toFixed(1) + ' MB';
+    }
+
+    function askAbout(text) {
+        setTab('chat');
+        if (state.stageEls.input) {
+            state.stageEls.input.value = text;
+            focusComposer();
+        }
+    }
+
+    function openWorkspaceFile(path) {
+        state.wsFile = { path: path };
+        const parts = String(path || '').split('/');
+        parts.pop();
+        state.wsPath = parts.join('/');
+        setTab('workspace');
+    }
+
+    async function renderWorkspacePanel(host) {
+        clear(host);
+        const wrap = h('div', { class: 'pa-ws' });
+        host.appendChild(wrap);
+        const head = h('div', { class: 'pa-panel-head' }, [
+            h('div', {}, [
+                h('h2', { text: currentProject() ? 'Project files · ' + currentProject().name + ' / copilot' : 'Personal workspace' }),
+                h('p', { class: 'pa-muted', text: currentProject()
+                    ? 'The project\'s copilot/ folder. Files Copilot writes here become project files (visible in the project\'s Files, usable as job inputs); every change is logged and can be undone. Chats are saved to chat/*.mxt, database imports to database-imports/.'
+                    : 'Your private Copilot folder (no project selected). Pick a project in the sidebar to work on its models, outputs and databases.' }),
+            ]),
+        ]);
+        wrap.appendChild(head);
+        const toolbar = h('div', { class: 'pa-ws-toolbar' });
+        const crumbs = h('div', { class: 'pa-ws-crumbs' });
+        const usage = h('span', { class: 'pa-muted pa-ws-usage' });
+        const fileInput = h('input', { type: 'file', multiple: true, hidden: true });
+        fileInput.addEventListener('change', async function () {
+            if (!fileInput.files || !fileInput.files.length) return;
+            const form = new FormData();
+            form.append('path', state.wsPath || '');
+            Array.prototype.forEach.call(fileInput.files, function (f) { form.append('files', f); });
+            try {
+                if (projectQuery()) form.append('project_id', String((state.chat && state.chat.project_id) || state.projectId));
+                const response = await fetch('/api/agent/workspace/upload', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': CSRF }, body: form });
+                const data = await response.json().catch(function () { return {}; });
+                if (!response.ok) throw new Error(data.message || 'Upload failed');
+            } catch (err) { showError(err.message); }
+            fileInput.value = '';
+            renderWorkspacePanel(host);
+        });
+        toolbar.appendChild(crumbs);
+        toolbar.appendChild(h('div', { class: 'pa-ws-actions' }, [
+            button('New file', 'pa-btn pa-btn-sm', async function () {
+                const name = window.prompt('File name (e.g. analysis/plot.py)', (state.wsPath ? state.wsPath + '/' : '') + 'untitled.md');
+                if (!name) return;
+                try {
+                    await api('PUT', '/workspace/file', projectPayload({ path: name, content: '' }));
+                    openWorkspaceFile(name);
+                } catch (err) { showError(err.message); }
+            }, 'plus'),
+            button('New folder', 'pa-btn pa-btn-sm', async function () {
+                const name = window.prompt('Folder name', state.wsPath ? state.wsPath + '/' : '');
+                if (!name) return;
+                try { await api('POST', '/workspace/folder', projectPayload({ path: name })); state.wsPath = name.replace(/\/+$/, ''); renderWorkspacePanel(host); }
+                catch (err) { showError(err.message); }
+            }, 'folder'),
+            button('Upload', 'pa-btn pa-btn-sm', function () { fileInput.click(); }, 'upload'),
+            (state.config && state.config.shell && state.config.shell.available && window.PhonosShell)
+                ? button('Terminal', 'pa-btn pa-btn-sm', function () { window.PhonosShell.open(); }, 'terminal') : null,
+            button('', 'pa-icon-btn', function () { renderWorkspacePanel(host); }, 'refresh'),
+            fileInput,
+        ]));
+        wrap.appendChild(toolbar);
+        const body = h('div', { class: 'pa-ws-body' });
+        const tree = h('div', { class: 'pa-ws-tree' });
+        const editor = h('div', { class: 'pa-ws-editor' });
+        body.appendChild(tree);
+        body.appendChild(editor);
+        wrap.appendChild(body);
+        wrap.appendChild(usage);
+        const changesHost = h('div', { class: 'pa-ws-changes' });
+        wrap.appendChild(changesHost);
+
+        // breadcrumbs
+        const parts = (state.wsPath || '').split('/').filter(Boolean);
+        crumbs.appendChild(button('workspace', 'pa-crumb', function () { state.wsPath = ''; renderWorkspacePanel(host); }, 'folder'));
+        parts.forEach(function (part, index) {
+            crumbs.appendChild(h('span', { class: 'pa-crumb-sep', text: '/' }));
+            const target = parts.slice(0, index + 1).join('/');
+            crumbs.appendChild(button(part, 'pa-crumb', function () { state.wsPath = target; renderWorkspacePanel(host); }));
+        });
+        try { localStorage.setItem('phonos-agent-ws-path', state.wsPath || ''); } catch (err) { /* ignore */ }
+
+        let listing;
+        try {
+            listing = await api('GET', '/workspace?path=' + encodeURIComponent(state.wsPath || '') + projectQuery());
+        } catch (err) {
+            if (state.wsPath) { state.wsPath = ''; return renderWorkspacePanel(host); }
+            tree.appendChild(h('p', { class: 'pa-muted', text: err.message }));
+            return;
+        }
+        if (listing.usage) usage.textContent = listing.usage.files + ' files · ' + formatBytes(listing.usage.bytes) + ' of ' + formatBytes(listing.usage.limit_bytes);
+        if (state.wsPath) {
+            tree.appendChild(button('..', 'pa-ws-item is-dir', function () {
+                state.wsPath = parts.slice(0, -1).join('/');
+                renderWorkspacePanel(host);
+            }, 'folder'));
+        }
+        if (!listing.entries.length) {
+            tree.appendChild(h('p', { class: 'pa-muted pa-ws-empty', text: 'Empty. Ask Copilot to draft a script or report, upload files, or import a project file (“copy this file into my workspace”).' }));
+        }
+        listing.entries.forEach(function (entry) {
+            const item = button('', 'pa-ws-item ' + (entry.type === 'dir' ? 'is-dir' : 'is-file') + (state.wsFile && state.wsFile.path === entry.path ? ' is-active' : ''), function () {
+                if (entry.type === 'dir') { state.wsPath = entry.path; renderWorkspacePanel(host); }
+                else { state.wsFile = { path: entry.path }; renderWorkspacePanel(host); }
+            }, entry.type === 'dir' ? 'folder' : 'file');
+            item.appendChild(h('span', { class: 'pa-ws-name', text: entry.name }));
+            if (entry.type !== 'dir') item.appendChild(h('span', { class: 'pa-ws-size', text: formatBytes(entry.size) }));
+            tree.appendChild(item);
+        });
+
+        // editor
+        if (state.wsFile && state.wsFile.path) {
+            renderWorkspaceEditor(editor, state.wsFile.path, function () { renderWorkspacePanel(host); });
+        } else {
+            editor.appendChild(h('div', { class: 'pa-ws-placeholder' }, [
+                icon('folder', 28),
+                h('p', { text: 'Select a file to view or edit it.' }),
+                h('p', { class: 'pa-muted', text: state.config && state.config.shell && state.config.shell.available
+                    ? 'This folder is ~/copilot in your Phonos Shell when Copilot runs a command; results sync back here.'
+                    : 'Copilot drafts code and data here; download files or run them where you work.' }),
+            ]));
+        }
+        renderChanges(changesHost, function () { renderWorkspacePanel(host); });
+    }
+
+    async function renderWorkspaceEditor(editor, path, refresh) {
+        clear(editor);
+        let data;
+        try {
+            data = await api('GET', '/workspace/file?path=' + encodeURIComponent(path) + projectQuery());
+        } catch (err) {
+            state.wsFile = null;
+            editor.appendChild(h('p', { class: 'pa-muted', text: err.message }));
+            return;
+        }
+        const download = h('a', { class: 'pa-btn pa-btn-sm', href: '/api/agent/workspace/file?download=1&path=' + encodeURIComponent(path) + projectQuery() }, [icon('download', 14), h('span', { text: 'Download' })]);
+        const status = h('span', { class: 'pa-muted pa-ws-status' });
+        const head = h('div', { class: 'pa-ws-editor-head' }, [
+            h('code', { class: 'pa-ws-path', text: data.path }),
+            h('span', { class: 'pa-muted', text: formatBytes(data.size) + (data.total_lines != null ? ' · ' + data.total_lines + ' lines' : '') }),
+            status,
+        ]);
+        editor.appendChild(head);
+        if (data.binary) {
+            editor.appendChild(h('p', { class: 'pa-muted', text: 'Binary file — download it to open.' }));
+            editor.appendChild(h('div', { class: 'pa-ws-editor-actions' }, [download]));
+            return;
+        }
+        const area = h('textarea', { class: 'pa-ws-textarea', spellcheck: 'false', 'aria-label': 'File content' });
+        area.value = data.content || '';
+        if (data.truncated) status.textContent = 'Large file: only the beginning is shown; saving is disabled.';
+        area.addEventListener('input', function () { status.textContent = 'Unsaved changes'; });
+        area.addEventListener('keydown', function (event) {
+            if ((event.ctrlKey || event.metaKey) && event.key === 's') { event.preventDefault(); save(); }
+        });
+        async function save() {
+            if (data.truncated) return;
+            status.textContent = 'Saving…';
+            try {
+                await api('PUT', '/workspace/file', projectPayload({ path: data.path, content: area.value }));
+                status.textContent = 'Saved · undo is in Changes';
+                const changes = editor.parentNode && editor.parentNode.parentNode && editor.parentNode.parentNode.querySelector('.pa-ws-changes');
+                if (changes) renderChanges(changes, refresh);
+            } catch (err) { status.textContent = err.message; }
+        }
+        editor.appendChild(area);
+        const saveBtn = button('Save', 'pa-btn pa-btn-primary pa-btn-sm', save, 'save');
+        saveBtn.disabled = !!data.truncated;
+        editor.appendChild(h('div', { class: 'pa-ws-editor-actions' }, [
+            saveBtn,
+            download,
+            button('Ask Copilot', 'pa-btn pa-btn-sm', function () {
+                askAbout('Look at the workspace file ' + data.path + ' and ');
+            }, 'spark'),
+            button('Delete', 'pa-btn pa-btn-sm pa-btn-danger', async function () {
+                if (!window.confirm('Delete ' + data.path + '? You can undo this in Changes.')) return;
+                try { await api('DELETE', '/workspace/file', projectPayload({ path: data.path })); state.wsFile = null; refresh(); }
+                catch (err) { showError(err.message); }
+            }, 'trash'),
+        ]));
+    }
+
+    async function renderChanges(host, refresh) {
+        clear(host);
+        let data;
+        try { data = await api('GET', '/changes' + projectQuery('?')); } catch (err) { return; }
+        const changes = data.changes || [];
+        const details = h('details', { class: 'pa-changes', open: changes.length ? true : null });
+        details.appendChild(h('summary', {}, [icon('undo', 14), h('strong', { text: 'Changes' }), h('span', { class: 'pa-muted', text: changes.length ? changes.length + ' recent' : 'none yet' })]));
+        const table = h('div', { class: 'pa-changes-list' });
+        changes.slice(0, 60).forEach(function (change) {
+            const what = !change.before_exists ? 'created' : (!change.after_exists ? 'deleted' : 'changed');
+            const row = h('div', { class: 'pa-change-row' + (change.reverted_at ? ' is-reverted' : '') }, [
+                h('span', { class: 'pa-change-what is-' + what, text: what }),
+                button(change.path, 'pa-link-btn pa-change-path', function () { if (change.after_exists) openWorkspaceFile(change.path); }),
+                h('span', { class: 'pa-muted', text: (change.tool || '').replace(/_/g, ' ') }),
+                h('span', { class: 'pa-muted', text: relativeTime(change.created_at) }),
+            ]);
+            if (change.reverted_at) row.appendChild(h('span', { class: 'pa-muted', text: 'undone' }));
+            else if (change.undoable) {
+                row.appendChild(button('Undo', 'pa-btn pa-btn-sm', async function () {
+                    try { await api('POST', '/changes/' + change.id + '/revert', projectPayload({})); refresh(); }
+                    catch (err) { showError(err.message); }
+                }, 'undo'));
+            }
+            table.appendChild(row);
+        });
+        details.appendChild(table);
+        host.appendChild(details);
+    }
+
+    // ---------------------------------------------------------------------
+    // cowork: memory notes
+    // ---------------------------------------------------------------------
+    async function renderMemoryPanel(host) {
+        clear(host);
+        host.appendChild(h('div', { class: 'pa-panel-head' }, [
+            h('div', {}, [
+                h('h2', { text: 'Memory' }),
+                h('p', { class: 'pa-muted', text: 'Notes Copilot keeps across chats — protocols, preferences, project facts. Pinned notes are always in its context; it reads the others when relevant. Only you can see them.' }),
+            ]),
+        ]));
+        const search = h('input', { type: 'search', class: 'pa-input-line', placeholder: 'Search notes…' });
+        const list = h('div', { class: 'pa-notes' });
+        const editorHost = h('div', { class: 'pa-note-editor' });
+        host.appendChild(h('div', { class: 'pa-notes-toolbar' }, [
+            search,
+            button('New note', 'pa-btn pa-btn-primary pa-btn-sm', function () { editNote(null); }, 'plus'),
+        ]));
+        host.appendChild(h('div', { class: 'pa-notes-body' }, [list, editorHost]));
+
+        async function load() {
+            clear(list);
+            let data;
+            try { data = await api('GET', '/notes?q=' + encodeURIComponent(search.value || '')); }
+            catch (err) { list.appendChild(h('p', { class: 'pa-muted', text: err.message })); return; }
+            const notes = data.notes || [];
+            if (!notes.length) list.appendChild(h('p', { class: 'pa-muted', text: search.value ? 'No matching notes.' : 'No notes yet. Ask “remember that we use 50 mM HEPES pH 7.4 for this project”.' }));
+            notes.forEach(function (note) {
+                const item = button('', 'pa-note-item' + (note.pinned ? ' is-pinned' : ''), function () { editNote(note.id); });
+                item.appendChild(h('strong', { text: (note.pinned ? '📌 ' : '') + note.title }));
+                item.appendChild(h('span', { class: 'pa-muted', text: (note.preview || '').slice(0, 140) }));
+                if ((note.tags || []).length) item.appendChild(h('span', { class: 'pa-note-tags', text: note.tags.map(function (t) { return '#' + t; }).join(' ') }));
+                list.appendChild(item);
+            });
+        }
+
+        async function editNote(noteId) {
+            clear(editorHost);
+            let note = { title: '', content: '', tags: [], pinned: false };
+            if (noteId) {
+                try { note = (await api('GET', '/notes/' + noteId)).note; } catch (err) { showError(err.message); return; }
+            }
+            const title = h('input', { type: 'text', class: 'pa-input-line', placeholder: 'Title', value: note.title || '' });
+            const content = h('textarea', { class: 'pa-ws-textarea pa-note-content', placeholder: 'What should Copilot remember?' });
+            content.value = note.content || '';
+            const tags = h('input', { type: 'text', class: 'pa-input-line', placeholder: 'tags, comma separated', value: (note.tags || []).join(', ') });
+            const pinned = h('input', { type: 'checkbox', checked: !!note.pinned });
+            const status = h('span', { class: 'pa-muted' });
+            editorHost.appendChild(field('Title', title));
+            editorHost.appendChild(field('Content', content));
+            editorHost.appendChild(field('Tags', tags));
+            editorHost.appendChild(h('label', { class: 'pa-check' }, [pinned, h('span', { text: 'Pin: always include in Copilot\'s context' })]));
+            editorHost.appendChild(h('div', { class: 'pa-settings-actions' }, [
+                button('Save', 'pa-btn pa-btn-primary', async function () {
+                    try {
+                        const payload = { title: title.value, content: content.value, tags: tags.value, pinned: pinned.checked };
+                        const data = noteId ? await api('PUT', '/notes/' + noteId, payload) : await api('POST', '/notes', payload);
+                        noteId = data.note.id;
+                        status.textContent = 'Saved.';
+                        load();
+                    } catch (err) { status.textContent = err.message; }
+                }, 'check'),
+                noteId ? button('Delete', 'pa-btn pa-btn-danger', async function () {
+                    if (!window.confirm('Delete this note?')) return;
+                    try { await api('DELETE', '/notes/' + noteId); clear(editorHost); load(); }
+                    catch (err) { status.textContent = err.message; }
+                }, 'trash') : null,
+                status,
+            ]));
+        }
+        let timer = null;
+        search.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(load, 250); });
+        load();
     }
 
     // ---------------------------------------------------------------------
@@ -2113,6 +3068,8 @@
             else if (tab === 'stats') renderStatsPanel(panel);
             else if (tab === 'settings') renderSettingsPanel(panel);
             else if (tab === 'context') renderContextPanel(panel);
+            else if (tab === 'workspace') renderWorkspacePanel(panel);
+            else if (tab === 'memory') renderMemoryPanel(panel);
         }
     }
 
@@ -2245,11 +3202,13 @@
         state.stageEls.launcher = launcher;
 
         // First load in the background so the context/tools are ready when opened.
-        Promise.all([loadConfig(), loadChats(), loadTools()]).then(function () {
+        Promise.all([loadConfig(), loadProjects().then(loadChats), loadTools()]).then(function () {
             state.context = currentContext();
             renderMessages();
             renderModelPicker();
             renderAutoRun();
+            renderPrefControls();
+            renderDisabledBanner();
             loadModels();
             const last = Number(localStorage.getItem(STORE_CHAT));
             if (last) openChat(last, { focus: false }).catch(function () { /* ignore */ });
@@ -2287,14 +3246,30 @@
                 h('div', { class: 'pa-side-brand' }, [icon('spark', 20), h('strong', { text: 'Copilot' })]),
                 button('New', 'pa-btn pa-btn-primary pa-btn-sm', newChat, 'plus'),
             ]),
-            h('div', { class: 'pa-side-section-title', text: 'Recents' }),
+            h('div', { class: 'pa-side-project' }, [
+                h('label', { class: 'pa-side-section-title', for: 'pa-project-picker', text: 'Project' }),
+                (function () {
+                    const select = h('select', { id: 'pa-project-picker', class: 'pa-select pa-project-picker', 'aria-label': 'Project for Copilot' });
+                    select.addEventListener('change', function () { selectProject(select.value); });
+                    state.stageEls.projectPicker = select;
+                    return select;
+                })(),
+                (function () {
+                    const link = h('a', { class: 'pa-link pa-project-link', href: '#', hidden: true, text: 'Open project in Phonos' });
+                    state.stageEls.projectLink = link;
+                    return link;
+                })(),
+            ]),
+            h('div', { class: 'pa-side-section-title', text: 'Chats in this project' }),
             h('div', { class: 'pa-side-list', id: 'pa-chat-list' }),
             h('div', { class: 'pa-side-foot' }, [
-                h('span', { class: 'pa-muted', text: 'Tools are read-only.' }),
+                h('span', { class: 'pa-muted', text: 'Phonos data is read-only; workspace edits are undoable.' }),
                 h('a', { href: '/dashboard', class: 'pa-link', text: 'Back to workspace' }),
             ]),
         ]);
         const chatPanel = tabPanel('chat', buildChatPanel());
+        const workspacePanel = tabPanel('workspace', h('div'));
+        const memoryPanel = tabPanel('memory', h('div'));
         const modelsPanel = tabPanel('models', h('div'));
         const runsPanel = tabPanel('runs', h('div'));
         const toolsPanel = tabPanel('tools', h('div'));
@@ -2305,14 +3280,16 @@
             h('div', { class: 'pa-topbar-title' }, [h('h1', { text: 'Phonos Copilot' }),
                 h('span', { class: 'pa-muted', text: 'Cowork with your projects, models and 3D context' })]),
             h('nav', { class: 'pa-tabs' }, [
-                tabButton('chat', 'Chat'), tabButton('models', 'Models'), tabButton('runs', 'Runs'),
+                tabButton('chat', 'Chat'), tabButton('workspace', 'Workspace'), tabButton('memory', 'Memory'),
+                tabButton('models', 'Models'), tabButton('runs', 'Runs'),
                 tabButton('tools', 'Tools'), tabButton('context', 'Context'),
                 tabButton('stats', 'Usage'), tabButton('settings', 'Settings'),
             ]),
-            h('a', { href: '/dashboard', class: 'pa-btn', text: 'Workspace' }),
+            h('a', { href: '/dashboard', class: 'pa-btn', text: 'Back to Phonos' }),
         ]);
-        const main = h('main', { class: 'pa-main' }, [topbar,
-            h('div', { class: 'pa-main-body' }, [chatPanel, modelsPanel, runsPanel, toolsPanel, contextPanel, statsPanel, settingsPanel])]);
+        state.stageEls.banner = h('div', { class: 'pa-disabled-banner', hidden: true });
+        const main = h('main', { class: 'pa-main' }, [topbar, state.stageEls.banner,
+            h('div', { class: 'pa-main-body' }, [chatPanel, workspacePanel, memoryPanel, modelsPanel, runsPanel, toolsPanel, contextPanel, statsPanel, settingsPanel])]);
         const rail = h('aside', { class: 'pa-rail' }, [
             h('div', { class: 'pa-rail-head' }, [h('h2', { text: 'Context' }),
                 button('', 'pa-icon-btn', function () {
@@ -2323,19 +3300,31 @@
             h('div', { class: 'pa-rail-body', id: 'pa-rail-body' }),
         ]);
         const stage = h('div', { class: 'pa-shell' }, [sidebar, main, rail]);
+        if (body.dataset.embedded === '1') {
+            // Inside a project's Copilot tab: the project is fixed, Phonos is around us.
+            stage.classList.add('is-embedded');
+            const picker = sidebar.querySelector('.pa-side-project');
+            if (picker) picker.hidden = true;
+            topbar.querySelectorAll('a.pa-btn').forEach(function (a) { a.hidden = true; });
+        }
         ROOT.appendChild(stage);
         state.chatListEls.push(document.getElementById('pa-chat-list'));
         setTab(state.tab);
         renderRail();
 
-        Promise.all([loadConfig(), loadChats(), loadTools()]).then(function () {
+        Promise.all([loadConfig(), loadProjects().then(loadChats), loadTools()]).then(function () {
             state.context = currentContext();
             renderMessages();
             renderModelPicker();
             renderAutoRun();
+            renderPrefControls();
+            renderDisabledBanner();
             loadModels();
             const params = new URLSearchParams(window.location.search);
-            const last = Number(params.get('chat') || localStorage.getItem(STORE_CHAT));
+            // ?chat= wins; otherwise resume the last chat only if it belongs to the selected project.
+            const fromUrl = Number(params.get('chat'));
+            const stored = Number(localStorage.getItem(STORE_CHAT));
+            const last = fromUrl || (state.chats.some(function (c) { return c.id === stored; }) ? stored : 0);
             if (last) openChat(last, { focus: false }).catch(function () { /* ignore */ });
             state.context = currentContext();
             renderContextPanel(contextPanel);
@@ -2399,8 +3388,8 @@
         ]));
 
         // Gimel-style Discovery Playbooks / Routines
-        const routinesWrap = h('div', { class: 'pa-routines-section', style: 'margin-top:12px;' });
-        routinesWrap.appendChild(h('h3', { class: 'pa-section-title', text: 'Discovery Routines' }));
+        const routinesWrap = h('details', { class: 'pa-routines-section', style: 'margin-top:12px;' });
+        routinesWrap.appendChild(h('summary', { class: 'pa-section-title', text: 'Discovery Routines' }));
         const routinesList = h('div', { class: 'pa-suggestions pa-suggestions-stack' });
         routinesWrap.appendChild(routinesList);
         host.appendChild(routinesWrap);

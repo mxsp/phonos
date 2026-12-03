@@ -1,0 +1,244 @@
+"""Run commands for the assistant inside the user's Phonos Shell container.
+
+This is the bridge between Copilot and the terminal drawer: the same per-admin
+container (``phonos-shell-u<id>``), the same ``phonos`` CLI, the same user
+permissions.  Nothing runs on the Phonos host itself.
+
+A command run:
+
+1. starts the container if needed (the terminal does the same),
+2. copies the Copilot workspace in as ``~/copilot`` (tar over the Docker API),
+3. runs ``bash -lc`` in ``~/copilot`` with a hard ``timeout -s KILL``, without a
+   TTY, collecting stdout/stderr (capped),
+4. copies ``~/copilot`` back, so files the command wrote appear in the
+   workspace and in the Changes list (undoable).
+
+Every run is approved by the user in the chat unless the chat's permission mode
+is *auto*, and each run is written to the audit log.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import socket
+import time
+from typing import Callable
+
+from ..helpers import container_manager as cm
+from ..helpers import shell_container as sc
+from . import workspace
+
+logger = logging.getLogger(__name__)
+
+MAX_OUTPUT = 64 * 1024
+DEFAULT_TIMEOUT = 120
+MAX_TIMEOUT = 900
+WORKDIR = "/home/phonos/copilot"
+SHELL_UID = 1000
+
+
+class ShellUnavailable(Exception):
+    """The shell cannot be used (not an admin, no Docker, …)."""
+
+
+def availability(is_admin: bool) -> dict:
+    if not is_admin:
+        return {"available": False, "reason": "The Phonos Shell is available to administrators only."}
+    try:
+        docker = cm.status()
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": f"Docker status failed: {exc}"}
+    if not docker.get("available"):
+        return {"available": False, "reason": docker.get("detail") or "Docker is not available on this server."}
+    return {"available": True, "reason": ""}
+
+
+def _put_archive(cid: str, data: bytes, path: str = "/home/phonos") -> None:
+    api = cm.client()
+    conn = api._conn(120)
+    try:
+        conn.request("PUT", f"/containers/{cid}/archive?path={path}", body=data,
+                     headers={"Content-Type": "application/x-tar"})
+        resp = conn.getresponse()
+        body = resp.read()
+    except OSError as exc:
+        raise cm.DockerUnavailable(f"Docker daemon not reachable: {exc}") from exc
+    finally:
+        conn.close()
+    if resp.status != 200:
+        raise cm.DockerError(resp.status, f"Copying the workspace failed: {body[:200]!r}")
+
+
+def _get_archive(cid: str, path: str = WORKDIR) -> bytes | None:
+    status, raw = cm.client().request("GET", f"/containers/{cid}/archive", params={"path": path}, timeout=120)
+    if status == 404:
+        return None
+    if status != 200:
+        raise cm.DockerError(status, f"Reading the workspace back failed: {raw[:200]!r}")
+    return raw
+
+
+def _demux(buffer: bytearray, out: list[bytes]) -> bytearray:
+    """Split Docker's multiplexed stream frames (8-byte header) into payloads."""
+    while len(buffer) >= 8:
+        stream_type = buffer[0]
+        size = int.from_bytes(buffer[4:8], "big")
+        if stream_type not in (0, 1, 2) or size > 16 * 1024 * 1024:
+            # Not a multiplexed stream (TTY or a proxy): treat the rest as raw.
+            out.append(bytes(buffer))
+            return bytearray()
+        if len(buffer) < 8 + size:
+            break
+        out.append(bytes(buffer[8:8 + size]))
+        del buffer[:8 + size]
+    return buffer
+
+
+def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, timeout_s: int,
+          should_stop: Callable[[], bool] | None = None) -> dict:
+    info = cm.client().json("GET", f"/containers/{cid}/json")
+    nonce = ((info.get("Config") or {}).get("Labels") or {}).get(sc.NONCE_LABEL, "")
+    body = {
+        "AttachStdin": False, "AttachStdout": True, "AttachStderr": True, "Tty": False,
+        "Cmd": ["timeout", "-s", "KILL", str(int(timeout_s)), "/bin/bash", "-lc", command],
+        "WorkingDir": WORKDIR,
+        "Env": [f"PHONOS_URL={phonos_url}", f"PHONOS_SHELL_TOKEN={sc.make_token(user_id, nonce)}",
+                f"PHONOS_USER={username}", "TERM=dumb", "NO_COLOR=1", "PHONOS_COPILOT=1"],
+    }
+    exec_id = cm.client().json("POST", f"/containers/{cid}/exec", body=body, ok=(201,))["Id"]
+    sock = sc._raw_socket()
+    payload = b'{"Detach":false,"Tty":false}'
+    sock.sendall((f"POST /exec/{exec_id}/start HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\n"
+                  f"Connection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: {len(payload)}\r\n\r\n").encode()
+                 + payload)
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = sock.recv(4096)
+        if not chunk:
+            sock.close()
+            raise cm.DockerUnavailable("Docker closed the exec connection.")
+        head += chunk
+        if len(head) > 65536:
+            sock.close()
+            raise cm.DockerUnavailable("Docker sent an oversized answer.")
+    header, rest = head.split(b"\r\n\r\n", 1)
+    status_line = header.split(b"\r\n", 1)[0].decode("latin-1")
+    code = status_line.split(" ")[1] if " " in status_line else ""
+    if code not in ("101", "200"):
+        sock.close()
+        raise cm.DockerError(500, f"exec start: {status_line}")
+    chunks: list[bytes] = []
+    pending = _demux(bytearray(rest), chunks)
+    total = sum(len(c) for c in chunks)
+    truncated = False
+    deadline = time.monotonic() + timeout_s + 15
+    stopped = False
+    sock.settimeout(1.0)
+    try:
+        while True:
+            if should_stop and should_stop():
+                stopped = True
+                break
+            if time.monotonic() > deadline:
+                break
+            try:
+                data = sock.recv(65536)
+            except socket.timeout:
+                continue
+            if not data:
+                break
+            pending.extend(data)
+            before = len(chunks)
+            pending = _demux(pending, chunks)
+            for chunk in chunks[before:]:
+                total += len(chunk)
+            if total > MAX_OUTPUT * 4:
+                truncated = True
+                break
+    finally:
+        sock.close()
+    output = b"".join(chunks).decode("utf-8", "replace")
+    if len(output) > MAX_OUTPUT:
+        head_part = output[: MAX_OUTPUT // 2]
+        tail_part = output[-MAX_OUTPUT // 2:]
+        output = head_part + "\n… (output truncated) …\n" + tail_part
+        truncated = True
+    exit_code = None
+    for _ in range(10):
+        state = cm.client().json("GET", f"/exec/{exec_id}/json")
+        if not state.get("Running"):
+            exit_code = state.get("ExitCode")
+            break
+        time.sleep(0.2)
+    timed_out = exit_code == 137
+    return {"exit_code": exit_code, "output": output, "truncated": truncated,
+            "timed_out": timed_out, "stopped": stopped}
+
+
+def run(db, *, user_id: int, username: str, phonos_url: str, command: str, timeout_s: int = DEFAULT_TIMEOUT,
+        sync: bool = True, chat_id: int | None = None, should_stop: Callable[[], bool] | None = None,
+        owner=None) -> dict:
+    """``owner`` is the workspace owner (a project scope or the user id)."""
+    owner = owner if owner is not None else user_id
+    command = str(command or "").strip()
+    if not command:
+        raise ValueError("The command is empty.")
+    if len(command) > 16000:
+        raise ValueError("The command is longer than 16,000 characters; write a script to the workspace instead.")
+    timeout_s = max(5, min(int(timeout_s or DEFAULT_TIMEOUT), MAX_TIMEOUT))
+    started = time.monotonic()
+    cid = sc.ensure(user_id, username, phonos_url)
+    pushed: set[str] = set()
+    if sync:
+        pushed = workspace.snapshot(owner)
+        _put_archive(cid, workspace.pack(owner, uid=SHELL_UID, gid=SHELL_UID))
+    else:
+        # Make sure the working directory exists even without a sync.
+        _put_archive(cid, _empty_dir_tar())
+    result = _exec(cid, user_id, username, phonos_url, command, timeout_s, should_stop)
+    synced = {"changed": [], "deleted": [], "skipped": []}
+    if sync:
+        data = _get_archive(cid)
+        if data:
+            synced = workspace.unpack(db, owner, data, chat_id=chat_id, pushed=pushed)
+    result.update({
+        "command": command,
+        "duration_s": round(time.monotonic() - started, 2),
+        "workdir": "~/copilot",
+        "files_changed": synced.get("changed", []),
+        "files_deleted": synced.get("deleted", []),
+        "files_skipped": synced.get("skipped", []),
+    })
+    _audit(user_id, command, result)
+    return result
+
+
+def _empty_dir_tar() -> bytes:
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        info = tarfile.TarInfo("copilot")
+        info.type = tarfile.DIRTYPE
+        info.mode = 0o755
+        info.uid = info.gid = SHELL_UID
+        tar.addfile(info)
+    return buffer.getvalue()
+
+
+def _audit(user_id: int, command: str, result: dict) -> None:
+    try:
+        from ..helpers.audit_log import log_audit_event
+
+        log_audit_event(
+            "agent.shell", "run_command",
+            result="success" if result.get("exit_code") == 0 else "failure",
+            resource_type="container", resource_id=sc.container_name(user_id),
+            details={"command": command[:500], "exit_code": result.get("exit_code"),
+                     "duration_s": result.get("duration_s"),
+                     "files_changed": len(result.get("files_changed") or [])},
+        )
+    except Exception as exc:  # noqa: BLE001 - auditing must never break the run
+        logger.debug("Copilot shell audit failed: %s", json.dumps(str(exc)))

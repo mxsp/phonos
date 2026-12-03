@@ -95,9 +95,17 @@ def stream_completion(
     temperature: float = 0.2,
     timeout_s: int = 180,
     session_id: str = "",
+    profile_id: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> Iterator[dict]:
-    """Yield ``text`` / ``reasoning`` / ``done`` events from the provider."""
-    info = provider_config(db)
+    """Yield ``text`` / ``reasoning`` / ``done`` events from the provider.
+
+    ``profile_id`` selects a saved endpoint profile (default: the main
+    endpoint).  ``reasoning_effort`` (low / medium / high) is sent as the
+    OpenAI-compatible ``reasoning_effort`` field; endpoints that reject it are
+    retried once without it.
+    """
+    info = provider_config(db, profile_id)
     if not info.get("api_key") and not info.get("keyless"):
         raise ProviderError(
             "No API key is configured. Add one in Copilot Settings, Models & Endpoints (/custom-models), "
@@ -114,6 +122,8 @@ def stream_completion(
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+    if reasoning_effort in ("low", "medium", "high"):
+        payload["reasoning_effort"] = reasoning_effort
 
     timeout = max(15, min(int(timeout_s or 180), 900))
     try:
@@ -121,8 +131,10 @@ def stream_completion(
     except ProviderError as exc:
         # Some compatible endpoints reject stream_options. Retry once without
         # it rather than failing the whole turn.
-        if "stream_options" in str(exc.detail).lower() or "HTTP 400" in str(exc.detail):
+        detail = str(exc.detail).lower()
+        if "stream_options" in detail or "reasoning" in detail or "http 400" in detail or "http 422" in detail:
             payload.pop("stream_options", None)
+            payload.pop("reasoning_effort", None)
             response = _post(info, payload, timeout=timeout, session_id=session_id)
         else:
             raise

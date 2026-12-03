@@ -53,6 +53,11 @@ Docker/GPU host, a second computer, or a product decision. Items already finishe
 - [ ] Review Server Settings and Custom Models in German in the browser.
 - [ ] QR codes for the LAN addresses on the Network & Access tab.
 - [ ] Use the shared top bar on the Copilot page.
+- [ ] Copilot terminal tools (`run_command`, `run_python`, `phonos_cli`): run once against a real
+      Docker host. The approval flow and result cards were tested with the shell call stubbed, and
+      the tar sync / stream demux with unit tests; the real `docker exec` path has not run yet.
+- [ ] Copilot: try a real model endpoint (Gemini / Ollama) end to end; the UI flow was verified with
+      a scripted OpenAI-compatible endpoint.
 - [ ] The Wolfram key test only checks that the service responds, not that the license is valid.
 - [ ] Missing features whose placeholder buttons were removed: edit a webhook, team detail
       page, edit a user in the admin list.

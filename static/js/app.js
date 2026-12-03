@@ -5121,6 +5121,11 @@ const Views = {
                             </svg>
                             Upload
                         </button>
+                        ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
+                        <a class="btn btn-secondary" href="/agent?project=${projectId}" title="Open Copilot for this project in its own tab" target="_blank" rel="noopener">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                            Copilot
+                        </a>` : ''}
                         <button class="btn btn-primary" onclick="App.submitJobForProject(${projectId})">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
@@ -5213,6 +5218,14 @@ const Views = {
                         Chat
                     </div>
                     -->
+                    ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
+                    <div class="tab-v2" data-tab="copilot" style="--tab-accent: #22d3ee;"
+                         onclick="(function(){var f=document.getElementById('project-copilot-frame-${projectId}'); if(f && !f.getAttribute('src')) f.setAttribute('src', f.dataset.src);})()">
+                        <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #22d3ee;">
+                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                        </svg>
+                        Copilot
+                    </div>` : ''}
                     <div class="tab-v2" data-tab="history" style="--tab-accent: #f59e0b;">
                         <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #f59e0b;">
                             <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
@@ -5346,6 +5359,7 @@ const Views = {
                                                                 </svg>
                                                             `}
                                                             <span>${escapeHtml(f.filename)}</span>
+                                                            ${(ext === 'mxt' && window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `<a class="badge badge-sm" href="/agent/transcript/${f.id}" target="_blank" rel="noopener" title="Open this Copilot chat" style="background:#22d3ee20;color:#22d3ee;border:1px solid #22d3ee40;text-decoration:none;">Open in Copilot</a>` : ''}
                                                         </div>
                                                     </td>
                                                     <td>
@@ -5612,6 +5626,16 @@ const Views = {
                     </div>
 
                     <!-- Team Tab -->
+                    ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
+                    <div class="tab-pane" data-pane="copilot" style="display: none;">
+                        <div class="project-copilot-frame-wrap" style="height: calc(100vh - 230px); min-height: 560px; border: 1px solid var(--color-border, rgba(255,255,255,.15)); border-radius: 10px; overflow: hidden;">
+                            <iframe id="project-copilot-frame-${projectId}" title="Phonos Copilot for this project"
+                                data-src="/agent?project=${projectId}&embed=1"
+                                style="width: 100%; height: 100%; border: 0; display: block;"
+                                allow="microphone; clipboard-write"></iframe>
+                        </div>
+                        <p class="text-xs text-muted" style="margin-top: 6px;">Copilot works inside this project: its chats are saved to <code>chat/*.mxt</code>, its files to <code>copilot/</code>, database imports to <code>database-imports/</code>. <a href="/agent?project=${projectId}" target="_blank" rel="noopener">Open in its own tab</a></p>
+                    </div>` : ''}
                     <div class="tab-pane" data-pane="team" style="display: none;">
                         <div class="grid grid-2" style="gap: var(--space-4);">
                             <div>

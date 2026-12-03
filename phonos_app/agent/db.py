@@ -97,6 +97,48 @@ def ensure_schema(db=None) -> None:
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
             """,
+            # Cowork additions: persistent memory notes, the reversible change
+            # log of workspace writes, and per-chat preferences (permission mode,
+            # thinking effort, endpoint profile, plan).
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_notes (
+                id {pk},
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                content TEXT,
+                tags TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_changes (
+                id {pk},
+                user_id INTEGER NOT NULL,
+                chat_id INTEGER,
+                tool TEXT,
+                path TEXT NOT NULL,
+                before_exists INTEGER NOT NULL DEFAULT 0,
+                before_text TEXT,
+                after_exists INTEGER NOT NULL DEFAULT 1,
+                after_text TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                reverted_at TIMESTAMP
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS phonos_agent_chat_prefs (
+                chat_id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                prefs TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_notes_user "
+            "ON phonos_agent_notes(user_id, updated_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_changes_user "
+            "ON phonos_agent_changes(user_id, id DESC)",
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_chats_user "
             "ON phonos_agent_chats(user_id, last_message_at DESC)",
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_messages_chat "
@@ -105,7 +147,41 @@ def ensure_schema(db=None) -> None:
         for statement in statements:
             conn.execute(statement)
         conn.commit()
+        # Additive columns for project-scoped Copilot (chats and changes belong to a project).
+        for table, column in (("phonos_agent_chats", "project_id"), ("phonos_agent_changes", "project_id")):
+            _add_column(conn, table, column, "INTEGER")
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_phonos_agent_chats_project "
+                         "ON phonos_agent_chats(project_id, last_message_at DESC)")
+            conn.commit()
+        except Exception:  # noqa: BLE001
+            conn.rollback()
         _READY.add(key)
+
+
+def _has_column(conn, table: str, column: str) -> bool:
+    try:
+        if _is_sqlite():
+            rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+            return any((dict(row).get("name") if not isinstance(row, tuple) else row[1]) == column for row in rows)
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = %s AND column_name = %s",
+            (table, column),
+        ).fetchone()
+        return row is not None
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        return False
+
+
+def _add_column(conn, table: str, column: str, kind: str) -> None:
+    if _has_column(conn, table, column):
+        return
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        conn.commit()
+    except Exception:  # noqa: BLE001 - another worker may have added it first
+        conn.rollback()
 
 
 def as_dict(row) -> dict | None:

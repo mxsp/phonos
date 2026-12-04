@@ -2239,6 +2239,28 @@ const Socket = {
 
         this.socket.on('connect', () => {
             console.log('[Socket] Connected to server');
+            if (this._hasConnectedOnce) {
+                // Reconnected after a drop/restart — invalidate cached job lists and
+                // re-sync whichever view is active so no missed terminal event leaves
+                // a job stuck in 'running' or 'queued'.
+                API.invalidateCache('/api/jobs');
+                API.invalidateCache('/api/projects');
+                API.invalidateCache('/api/dashboard');
+                if (typeof Views !== 'undefined') {
+                    if (Views.current === 'jobs' && typeof Views.refreshJobsInPlace === 'function') {
+                        Views.refreshJobsInPlace();
+                    } else if (Views.current === 'dashboard' && typeof Views.fetchRecentJobs === 'function') {
+                        Views.fetchRecentJobs().then(fresh => {
+                            if (Array.isArray(fresh)) {
+                                Views._activityFeedJobs = fresh;
+                                Views._renderActivityFeedItems();
+                                Views.renderRecentResults(fresh);
+                            }
+                        }).catch(() => {});
+                    }
+                }
+            }
+            this._hasConnectedOnce = true;
         });
 
         this.socket.on('disconnect', (reason) => {
@@ -2252,57 +2274,124 @@ const Socket = {
         // Job status updates
         this.socket.on('job_update', (data) => {
             console.log('[Socket] Job update:', data);
-            const job = data.job;
-            if (job) {
-                // Show notification — include batch context when relevant
+            // Accept both canonical { job: {...} } and flat { job_id, status, ... } payloads
+            const job = (data && data.job) ? data.job : (data && data.job_id ? data : null);
+            if (!job || !job.job_id) return;
+
+            // Always invalidate cached job/project/dashboard snapshots so navigating
+            // or opening Job Details never serves a stale 'running' state from the 30s cache.
+            API.invalidateCache('/api/jobs');
+            API.invalidateCache('/api/projects');
+            API.invalidateCache('/api/dashboard');
+            API.invalidateCache('/api/analytics');
+
+            const isTerminal = (s) => s === 'completed' || s === 'failed';
+            const isActive = (s) => ['submitted', 'queued', 'processing', 'running'].includes(s);
+
+            // Guard client-side against an out-of-order active event overwriting a completed job
+            if (isActive(job.status)) {
+                const existing = (App.currentJobsDataRaw || []).find(j => j.job_id === job.job_id)
+                    || ((typeof Views !== 'undefined' && Views._activityFeedJobs) || []).find(j => j.job_id === job.job_id);
+                if (existing && existing.status === 'completed') {
+                    return;
+                }
+            }
+
+            // Show notification — include batch context when relevant
+            if (job.status === 'completed') {
+                const batchCtx = job.batch_name ? ' (' + job.batch_name + ')' : '';
+                Toast.success('Job completed' + batchCtx + ': ' + (job.output_display_name || job.name || job.job_id));
+            } else if (job.status === 'failed') {
+                Toast.error('Job failed: ' + (job.message || job.error || job.job_id));
+            } else if (job.status === 'processing') {
+                Toast.info('Job processing: ' + (job.name || job.job_id));
+            }
+
+            // Desktop notification + sound for terminal states. Driven from
+            // here because this handler is reliably bound to the live socket;
+            // notifications.js's own listener raced with socket setup and
+            // could silently no-op. show() plays the sound before its
+            // permission gate, so sound works even without desktop permission.
+            if (window.DesktopNotifications) {
                 if (job.status === 'completed') {
-                    const batchCtx = job.batch_name ? ' (' + job.batch_name + ')' : '';
-                    Toast.success('Job completed' + batchCtx + ': ' + (job.output_display_name || job.job_id));
+                    window.DesktopNotifications.jobCompleted(job);
                 } else if (job.status === 'failed') {
-                    Toast.error('Job failed: ' + (job.message || job.job_id));
-                } else if (job.status === 'processing') {
-                    Toast.info('Job processing: ' + job.job_id);
+                    window.DesktopNotifications.jobFailed(job);
                 }
+            }
 
-                // Desktop notification + sound for terminal states. Driven from
-                // here because this handler is reliably bound to the live socket;
-                // notifications.js's own listener raced with socket setup and
-                // could silently no-op. show() plays the sound before its
-                // permission gate, so sound works even without desktop permission.
-                if (window.DesktopNotifications) {
-                    if (job.status === 'completed') {
-                        window.DesktopNotifications.jobCompleted(job);
-                    } else if (job.status === 'failed') {
-                        window.DesktopNotifications.jobFailed(job);
-                    }
-                }
+            // Update job status in-place across table rows, cards, and dashboard feed
+            App.updateJobStatusInDOM(job);
 
-                // Update job status in-place without full page reload
-                App.updateJobStatusInDOM(job);
+            // When a job reaches a terminal state it may have produced (or
+            // removed) output files — refresh the file manager live if the
+            // user is looking at it, so they don't have to reload the page.
+            if (isTerminal(job.status) && Views && Views.current === 'files') {
+                Views.refreshFileManager();
+            }
 
-                // When a job reaches a terminal state it may have produced (or
-                // removed) output files — refresh the file manager live if the
-                // user is looking at it, so they don't have to reload the page.
-                if ((job.status === 'completed' || job.status === 'failed')
-                    && Views && Views.current === 'files') {
-                    Views.refreshFileManager();
-                }
-
-                // If on the jobs view and this job belongs to a batch,
-                // patch the raw data and re-render so the batch summary row updates live
-                if (job.batch_id && Views && Views.current === 'jobs' && App.currentJobsDataRaw) {
+            // Keep Jobs view list, tab counts, and action buttons live for ALL jobs (not just batches)
+            if (Views && Views.current === 'jobs') {
+                if (Array.isArray(App.currentJobsDataRaw)) {
                     const idx = App.currentJobsDataRaw.findIndex(j => j.job_id === job.job_id);
                     if (idx >= 0) {
                         App.currentJobsDataRaw[idx] = Object.assign({}, App.currentJobsDataRaw[idx], {
                             status: job.status,
-                            message: job.message,
-                            output_file: job.output_file,
-                            output_display_name: job.output_display_name,
-                            execution_time: job.execution_time
+                            message: job.message !== undefined ? job.message : App.currentJobsDataRaw[idx].message,
+                            output_file: job.output_file !== undefined ? job.output_file : App.currentJobsDataRaw[idx].output_file,
+                            output_display_name: job.output_display_name || App.currentJobsDataRaw[idx].output_display_name,
+                            execution_time: job.execution_time !== undefined ? job.execution_time : App.currentJobsDataRaw[idx].execution_time,
+                            model_name: job.model_name || App.currentJobsDataRaw[idx].model_name
                         });
                         App.currentJobsData = App.currentJobsDataRaw;
                         Views.sortAndFilterJobs();
+                        if (typeof Views._updateJobTabCounts === 'function') {
+                            Views._updateJobTabCounts();
+                        }
+                    } else if (typeof Views.refreshJobsInPlace === 'function') {
+                        Views.refreshJobsInPlace();
                     }
+                } else if (typeof Views.refreshJobsInPlace === 'function') {
+                    Views.refreshJobsInPlace();
+                }
+            }
+
+            // Keep Dashboard Activity Feed, Recent Results, and Quick Insights live
+            if (Views && Views.current === 'dashboard') {
+                if (Array.isArray(Views._activityFeedJobs)) {
+                    const fidx = Views._activityFeedJobs.findIndex(j => j.job_id === job.job_id);
+                    if (fidx >= 0) {
+                        Views._activityFeedJobs[fidx] = Object.assign({}, Views._activityFeedJobs[fidx], {
+                            status: job.status,
+                            message: job.message !== undefined ? job.message : Views._activityFeedJobs[fidx].message,
+                            output_file: job.output_file !== undefined ? job.output_file : Views._activityFeedJobs[fidx].output_file,
+                            execution_time: job.execution_time !== undefined ? job.execution_time : Views._activityFeedJobs[fidx].execution_time,
+                            model_name: job.model_name || Views._activityFeedJobs[fidx].model_name
+                        });
+                    } else {
+                        Views._activityFeedJobs.unshift(job);
+                    }
+                    Views._renderActivityFeedItems();
+                    Views.renderRecentResults(Views._activityFeedJobs);
+                }
+                if (isTerminal(job.status) && typeof Views.fetchRecentJobs === 'function') {
+                    Views.fetchRecentJobs().then(fresh => {
+                        if (Array.isArray(fresh) && Views.current === 'dashboard') {
+                            Views._activityFeedJobs = fresh;
+                            Views._renderActivityFeedItems();
+                            Views.renderRecentResults(fresh);
+                        }
+                    }).catch(() => {});
+                }
+            }
+
+            // If currently viewing the Job Details modal for this job, refresh it live on terminal transition
+            if (App._openJobDetailId === job.job_id && isTerminal(job.status)) {
+                const openModal = document.querySelector('.modal-overlay');
+                if (openModal) {
+                    App.showJobDetails(job.job_id);
+                } else {
+                    App._openJobDetailId = null;
                 }
             }
         });
@@ -2486,8 +2575,47 @@ const ModelRegistry = {
 
     /** Load once from /api/available_models; also merges the result into PHONOS_CONFIG.supportedModels. */
     _customModels: [],
+    _customByKey: new Map(),
+    _USER_MODEL_RE: /^(?:user[-_]?model[-_]|custom[-_])(\d+)$/i,
     setCustomModels(list) {
         this._customModels = Array.isArray(list) ? list.filter(m => m && m.id) : [];
+        this._customByKey = new Map();
+        this._customModels.forEach(um => {
+            const id = String(um.id);
+            const keys = [
+                'user-model-' + id,
+                'user_model_' + id,
+                'custom-' + id,
+                'custom_' + id,
+                id
+            ];
+            if (um.model_id) {
+                const slug = String(um.model_id).trim();
+                keys.push(slug, slug.toLowerCase());
+            }
+            if (um.model_name) {
+                const nm = String(um.model_name).trim();
+                keys.push(nm, nm.toLowerCase());
+            }
+            keys.forEach(k => {
+                if (k && !this._customByKey.has(k)) this._customByKey.set(k, um);
+            });
+        });
+    },
+    parseUserModelId(id) {
+        if (id == null) return null;
+        const m = String(id).trim().match(this._USER_MODEL_RE);
+        return m ? Number(m[1]) : null;
+    },
+    getCustom(id) {
+        if (id == null) return null;
+        const raw = String(id).trim();
+        if (!raw) return null;
+        const direct = this._customByKey.get(raw) || this._customByKey.get(raw.toLowerCase());
+        if (direct) return direct;
+        const num = this.parseUserModelId(raw);
+        if (num !== null) return this._customByKey.get('user-model-' + num) || null;
+        return null;
     },
     localityRank(idOrModel) {
         const loc = this.runsOn(idOrModel);
@@ -2537,16 +2665,47 @@ const ModelRegistry = {
     },
     state(id) { const m = this.get(id); return m ? m.ui_state : 'active'; },
     isRetired(id) { return this.state(id) === 'retired'; },
-    label(id) { const m = this.get(id); return (m && ((m.ui && m.ui.short_name) || m.short_name || m.name)) || id || 'Unknown'; },
-    token(id) { const m = this.get(id); return (m && m.ui && m.ui.color) || 'indigo'; },
+    label(id) {
+        const m = this.get(id);
+        if (m) return (m.ui && m.ui.short_name) || m.short_name || m.name || id;
+        const um = this.getCustom(id);
+        if (um) return um.model_name || um.name || ('Custom Model #' + um.id);
+        const num = this.parseUserModelId(id);
+        if (num !== null) return 'Custom Model #' + num;
+        return id || 'Unknown';
+    },
+    token(id) {
+        const m = this.get(id);
+        if (m && m.ui && m.ui.color) return m.ui.color;
+        if (this.getCustom(id) || this.parseUserModelId(id) !== null) return 'cyan';
+        return 'indigo';
+    },
     color(id) {
         const m = this.get(id);
-        if (!m || !m.ui) return '#6b7280';
-        return (this.PALETTE[m.ui.color] || this.PALETTE.gray)[0];
+        if (m && m.ui) return (this.PALETTE[m.ui.color] || this.PALETTE.gray)[0];
+        if (this.getCustom(id) || this.parseUserModelId(id) !== null) {
+            return (this.PALETTE.cyan || this.PALETTE.indigo)[0];
+        }
+        return '#6b7280';
     },
     /** Everything a card needs: c (colour), g (gradient), n (chip), d (tagline), p (SVG pattern), icon. */
     theme(id) {
         const m = this.get(id);
+        if (!m) {
+            const um = this.getCustom(id);
+            if (um || this.parseUserModelId(id) !== null) {
+                const pal = this.PALETTE.cyan || this.PALETTE.indigo;
+                const glyph = this.GLYPHS.generic;
+                return {
+                    c: pal[0],
+                    g: 'linear-gradient(135deg,' + pal[0] + ',' + pal[1] + ')',
+                    n: 'BYOM',
+                    d: (um && (um.model_name || um.description)) || 'Custom Model',
+                    p: glyph.pattern.replace(/"C"/g, '"' + pal[0] + '"'),
+                    icon: glyph.icon
+                };
+            }
+        }
         const ui = (m && m.ui) || {};
         const pal = this.PALETTE[ui.color] || this.PALETTE.indigo;
         const glyph = this.GLYPHS[ui.glyph] || this.GLYPHS.generic;
@@ -2634,6 +2793,24 @@ const ModelRegistry = {
         return Array.from(seen).join(', ');
     },
     cost(id) { const m = this.get(id); return m && Number.isFinite(Number(m.credit_cost)) ? Number(m.credit_cost) : null; },
+    isLocal(idOrModel) {
+        if (!idOrModel) return false;
+        const obj = typeof idOrModel === 'object' ? idOrModel : (this.get(idOrModel) || this.getCustom(idOrModel));
+        const loc = (obj && obj.runs_on && obj.runs_on.kind) ? obj.runs_on : this.runsOn(obj || idOrModel);
+        if (loc && ['local-worker', 'local-container', 'lan', 'self-hosted'].includes(loc.kind)) return true;
+        if (obj) {
+            const url = String(obj.worker_endpoint_url || '').toLowerCase();
+            if (/^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url)) return true;
+            const name = String(obj.model_name || obj.name || '').toLowerCase();
+            if (name.includes('(self-hosted)') || name.includes('(local)')) return true;
+        }
+        return false;
+    },
+    showCreditsFor(idOrModel) {
+        if (window.PHONOS_CONFIG?.creditsEnabled === false) return false;
+        if (idOrModel && this.isLocal(idOrModel)) return false;
+        return true;
+    },
     replacement(id) { const m = this.get(id); return m && m.replacement ? this.get(m.replacement) : null; },
     /** Localised state label: Retired / Offline / Degraded / Online. */
     stateLabel(id) {
@@ -2659,12 +2836,12 @@ const ModelRegistry = {
     apiDocRows() {
         return this.listVisible().filter(m => m.ui_state === 'active').map(m => {
             const c = this.color(m.id);
-            const cost = this.cost(m.id);
-            return '<div style="display: grid; grid-template-columns: 1fr auto auto; gap: 16px; padding: 16px; background: var(--color-bg-secondary); border-radius: var(--r-ui, 0px); border: 1px solid var(--color-border); align-items: center;">'
+            const cost = this.showCreditsFor(m) ? this.cost(m.id) : null;
+            return '<div style="display: grid; grid-template-columns: 1fr auto' + (cost != null ? ' auto' : '') + '; gap: 16px; padding: 16px; background: var(--color-bg-secondary); border-radius: var(--r-ui, 0px); border: 1px solid var(--color-border); align-items: center;">'
                 + '<div><div style="font-weight: 600; margin-bottom: 2px;">' + escapeHtml(this.label(m.id)) + '</div>'
                 + '<div class="text-sm text-muted">' + escapeHtml((m.ui && m.ui.tagline) || '') + ' &middot; ' + escapeHtml(this.runsAt(m.id)) + '</div></div>'
                 + '<code style="background: ' + c + '26; color: ' + c + '; padding: 4px 10px; border-radius: var(--r-ui, 0px); font-size: 12px;">' + escapeHtml(m.id) + '</code>'
-                + '<div style="font-weight: 600; color: var(--color-primary);">' + (cost == null ? '' : cost + ' ' + this._t('models.credits', 'credits')) + '</div>'
+                + (cost != null ? '<div data-credits-ui style="font-weight: 600; color: var(--color-primary);">' + cost + ' ' + this._t('models.credits', 'credits') + '</div>' : '')
                 + '</div>';
         }).join('');
     },
@@ -3309,15 +3486,12 @@ const Views = {
         `;
     },
 
-    // Dashboard View
+    // Dashboard View (v5 — single-scroll bento workbench aligned with Submit Job & Model Library)
     async renderDashboard() {
         if (this.contentArea) {
-            // Full-frame mode (like the File Manager / 3D Visualizer): strips the
-            // content-area padding + outer scroll so the dashboard fits the frame
-            // instead of growing a page scrollframe. Removed in Views.load.
-            this.contentArea.classList.add('dash-fullframe');
+            this.contentArea.classList.remove('dash-fullframe');
             this.contentArea.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: center; height: 100%; flex-direction: column; gap: 1rem;">
+                <div style="display: flex; align-items: center; justify-content: center; min-height: 60vh; flex-direction: column; gap: 1rem;">
                     <div class="spinner"></div>
                     <div style="color: var(--color-text-secondary);">Loading dashboard…</div>
                 </div>
@@ -3325,18 +3499,17 @@ const Views = {
         }
 
         try {
-            // Use Promise.allSettled to handle partial failures gracefully
             const results = await Promise.allSettled([
                 API.get('/api/dashboard_stats'),
                 API.get('/api/projects'),
                 this.fetchRecentJobs(),
                 API.get('/api/user_info'),
                 API.get('/api/analytics/usage?days=30'),
-                API.get('/api/workers'),
-                API.get('/api/invitations/pending')
+                API.get('/api/invitations/pending'),
+                typeof ModelRegistry !== 'undefined' && ModelRegistry.load ? ModelRegistry.load() : Promise.resolve(null),
             ]);
 
-        const [statsResult, projectsResult, jobsResult, userResult, usageResult, workersResult, invResult] = results;
+        const [statsResult, projectsResult, jobsResult, userResult, usageResult, invResult] = results;
         const invitations = invResult && invResult.status === 'fulfilled' && invResult.value ? invResult.value : [];
 
         const stats = statsResult.status === 'fulfilled' && statsResult.value ? statsResult.value : null;
@@ -3344,285 +3517,294 @@ const Views = {
         const jobsData = jobsResult.status === 'fulfilled' && jobsResult.value ? jobsResult.value : [];
         const user = userResult.status === 'fulfilled' && userResult.value ? userResult.value : null;
         const usageData = usageResult.status === 'fulfilled' && usageResult.value ? usageResult.value : null;
-        const workers = workersResult.status === 'fulfilled' && workersResult.value ? workersResult.value : [];
 
-        const username = user ? (user.username || user.email.split('@')[0]) : 'User';
-        const isVerified = user ? user.is_verified : false;
-        // Workers removed from UI but kept in logic if needed for background
-        const onlineWorkers = workers.filter(w => w.status === 'online').length;
+        const username = user ? (user.username || (user.email ? user.email.split('@')[0] : 'User')) : 'User';
+        const isAdmin = !!(user && (user.is_admin || user.system_role === 'admin' || user.role === 'admin'))
+            || !!document.querySelector('.nav-item[data-view="model-library"]');
 
-        // Command Bar + Stats + Grid
+        const totalProjects = stats ? (stats.total_projects || 0) : projects.length;
+        const totalJobs = stats ? (stats.total_jobs || 0) : jobsData.length;
+        const activeJobsCount = jobsData.filter(j => ['running', 'queued', 'submitted', 'pending', 'processing'].includes(String(j.status || '').toLowerCase())).length;
+        const completedCount = jobsData.filter(j => j.status === 'completed' || j.status === 'success').length;
+        const failedCount = jobsData.filter(j => j.status === 'failed' || j.status === 'error').length;
+        const finishedCount = completedCount + failedCount;
+        const successPct = finishedCount > 0 ? Math.round((completedCount / finishedCount) * 100) : null;
+
+        const creditsRem = stats && stats.credits_remaining != null
+            ? Number(stats.credits_remaining)
+            : (user ? Number(user.credits || 0) : 0);
+        const creditsTot = stats && stats.credits_total ? Number(stats.credits_total) : 0;
+        const creditsPct = creditsTot > 0 ? Math.min(100, Math.round((creditsRem / creditsTot) * 100)) : 100;
+
+        const storageUsedGb = stats && stats.storage_used_gb != null
+            ? Number(stats.storage_used_gb)
+            : (user ? Number((user.storage_used || 0) / (1024 * 1024 * 1024)) : 0);
+        const storageQuotaGb = stats && stats.storage_quota_gb
+            ? Number(stats.storage_quota_gb)
+            : (user && user.storage_quota ? Number(user.storage_quota / (1024 * 1024 * 1024)) : 0);
+        const storagePct = storageQuotaGb > 0 ? Math.min(100, Math.round((storageUsedGb / storageQuotaGb) * 100)) : 0;
+
+        const refreshCmd = "if (typeof API !== 'undefined' && API.invalidateCache) { API.invalidateCache('/api/dashboard'); API.invalidateCache('/api/projects'); API.invalidateCache('/api/jobs'); API.invalidateCache('/api/analytics'); API.invalidateCache('/api/user'); } Views.renderDashboard();";
+
         let html = `
-            <div class="dash-v4 dash-v4-fit">
-                <!-- Command Bar -->
-                <div class="dash-v4-command-bar">
-                    <div class="dash-v4-greeting">
-                        <h1>Overview</h1>
-                        <span class="dash-v4-greeting-meta">${this.escapeHtml(username)}</span>
+            <div class="dash-v5">
+                <!-- Hero Command Strip -->
+                <header class="dash-v5-hero">
+                    <svg class="dash-v5-hero-pattern" viewBox="0 0 120 120" preserveAspectRatio="xMaxYMin meet" aria-hidden="true">
+                        <path d="M60 12 L104 36 L104 84 L60 108 L16 84 L16 36 Z" fill="none" stroke="#10b981" stroke-width="1.5" opacity="0.16"/>
+                        <circle cx="60" cy="60" r="18" fill="none" stroke="#06b6d4" stroke-width="1.5" opacity="0.22"/>
+                        <circle cx="60" cy="60" r="5" fill="#10b981" opacity="0.32"/>
+                    </svg>
+                    <div class="dash-v5-hero-left">
+                        <h1>Workspace Overview</h1>
+                        <p class="dash-v5-hero-sub">${totalProjects} ${totalProjects === 1 ? 'project' : 'projects'} · ${totalJobs} total ${totalJobs === 1 ? 'job' : 'jobs'}${activeJobsCount > 0 ? ` · ${activeJobsCount} running` : ''}${successPct !== null ? ` · ${successPct}% success rate` : ''}</p>
                     </div>
-                    <div class="dash-v4-actions">
-                        <button type="button" class="dash-v4-btn" onclick="if (typeof API !== 'undefined' && API.invalidateCache) { API.invalidateCache('/api/dashboard'); API.invalidateCache('/api/projects'); API.invalidateCache('/api/jobs'); API.invalidateCache('/api/analytics'); API.invalidateCache('/api/user'); } Views.renderDashboard();" title="Refresh Data">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
-                            Refresh
+                    <div class="dash-v5-hero-actions">
+                        <button type="button" class="dash-v5-btn" onclick="${refreshCmd}" title="Refresh Data">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+                            <span>Refresh</span>
                         </button>
-                        <button class="dash-v4-btn" onclick="App.createProject()">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                            New Project
+                        <button type="button" class="dash-v5-btn" onclick="App.createProject()">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                            <span>New Project</span>
                         </button>
-                        <button class="dash-v4-btn dash-v4-btn-primary" onclick="Views.load('submit-job')">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                            Run Job
+                        <button type="button" class="dash-v5-btn dash-v5-btn--primary" onclick="Views.load('submit-job')">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                            <span>Run Job</span>
                         </button>
                     </div>
-                </div>
+                </header>
 
-                <!-- Stats Row -->
-                <div class="dash-v4-stats-row">
-                    <!-- Projects -->
-                    <div class="dash-v4-stat-card clickable" onclick="Views.load('projects')">
-                        <div class="dash-v4-stat-header">
-                            <span class="dash-v4-stat-title">Total Projects</span>
-                            <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                        </div>
-                        <div class="dash-v4-stat-body">
-                            <span class="dash-v4-stat-value">${stats ? stats.total_projects : 0}</span>
-                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">in this workspace</div>
-                        </div>
-                        <canvas id="sparkline-projects" class="dash-v4-stat-sparkline"></canvas>
-                    </div>
-
-                    <!-- Jobs -->
-                    <div class="dash-v4-stat-card clickable" onclick="Views.load('jobs')">
-                        <div class="dash-v4-stat-header">
-                            <span class="dash-v4-stat-title">Jobs Completed</span>
-                            <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-                        </div>
-                        <div class="dash-v4-stat-body">
-                            <span class="dash-v4-stat-value">${stats ? stats.total_jobs : 0}</span>
-                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">all time</div>
-                        </div>
-                        <canvas id="sparkline-jobs" class="dash-v4-stat-sparkline"></canvas>
-                    </div>
-
-                    <!-- Credits (hidden on local labs where credits are off) -->
-                    <div class="dash-v4-stat-card clickable" data-credits-ui onclick="Views.load('usage')">
-                        <div class="dash-v4-stat-header">
-                            <span class="dash-v4-stat-title">Credits Remaining</span>
-                            <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-                        </div>
-                        <div class="dash-v4-stat-body">
-                            <span class="dash-v4-stat-value">${stats ? (stats.credits_remaining != null ? Number(stats.credits_remaining).toFixed(1) : (user ? Number(user.credits || 0).toFixed(1) : '0.0')) : '0.0'}</span>
-                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">
-                                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                                of ${stats && stats.credits_total ? stats.credits_total : (user && user.credits ? 'plan' : '...')}
+                <!-- KPI Strip -->
+                <section class="dash-v5-kpis" aria-label="Workspace metrics">
+                    <article class="dash-v5-kpi clickable" style="--kpi-c:#3b82f6;--kpi-c2:#2563eb;" onclick="Views.load('projects')">
+                        <div class="dash-v5-kpi-head">
+                            <span class="dash-v5-kpi-label">Total Projects</span>
+                            <div class="dash-v5-kpi-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                             </div>
                         </div>
-                        <canvas id="sparkline-credits" class="dash-v4-stat-sparkline"></canvas>
-                    </div>
+                        <div class="dash-v5-kpi-val">${totalProjects}</div>
+                        <div class="dash-v5-kpi-meta">Active research workspaces</div>
+                    </article>
 
-                    <!-- Storage -->
-                    <div class="dash-v4-stat-card clickable" onclick="Views.load('files')">
-                        <div class="dash-v4-stat-header">
-                            <span class="dash-v4-stat-title">Storage</span>
-                            <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
-                        </div>
-                        <div class="dash-v4-stat-body">
-                            <span class="dash-v4-stat-value">${stats ? stats.storage_used_gb : (user ? (user.storage_used / (1024*1024*1024)).toFixed(2) : '0.0')} GB</span>
-                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">
-                                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                                of ${stats && stats.storage_quota_gb ? stats.storage_quota_gb + ' GB' : (user && user.storage_quota ? (user.storage_quota / (1024*1024*1024)).toFixed(1) + ' GB' : '...')}
+                    <article class="dash-v5-kpi clickable" style="--kpi-c:#10b981;--kpi-c2:#059669;" onclick="Views.load('jobs')">
+                        <div class="dash-v5-kpi-head">
+                            <span class="dash-v5-kpi-label">Jobs Run</span>
+                            <div class="dash-v5-kpi-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
                             </div>
                         </div>
-                        <canvas id="sparkline-storage" class="dash-v4-stat-sparkline"></canvas>
-                    </div>
-                </div>
+                        <div class="dash-v5-kpi-val">${totalJobs}</div>
+                        <div class="dash-v5-kpi-meta">${activeJobsCount > 0 ? `${activeJobsCount} running now` : (completedCount > 0 ? `${completedCount} completed` : 'All time')}</div>
+                    </article>
 
-                <!-- Body Grid -->
-                <div class="dash-v4-body-grid">
-                    <!-- Main Column -->
-                    <div class="dash-v4-main">
-                        <!-- Charts Row -->
-                        <div class="dash-v4-charts-row">
-                            <!-- Usage Trends (Area Chart) -->
-                            <div class="dash-v4-chart-container">
-                                <div class="dash-v4-panel-header">
-                                    <h3 class="dash-v4-panel-title">Usage Trends</h3>
-                                    <div class="dash-v4-chart-tabs" id="usage-tabs">
-                                        ${window.PHONOS_CONFIG?.creditsEnabled === false ? '' : '<button class="dash-v4-chart-tab active" data-target="credits">Credits</button>'}
-                                        <button class="dash-v4-chart-tab${window.PHONOS_CONFIG?.creditsEnabled === false ? ' active' : ''}" data-target="jobs">Jobs</button>
+                    <article class="dash-v5-kpi clickable" data-credits-ui style="--kpi-c:#f59e0b;--kpi-c2:#d97706;" onclick="Views.load('usage')">
+                        <div class="dash-v5-kpi-head">
+                            <span class="dash-v5-kpi-label">Credits Remaining</span>
+                            <div class="dash-v5-kpi-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                            </div>
+                        </div>
+                        <div class="dash-v5-kpi-val">${creditsRem.toFixed(1)}</div>
+                        <div class="dash-v5-kpi-meta">of ${creditsTot ? creditsTot : 'plan'}</div>
+                        <div class="dash-v5-meter"><div class="dash-v5-meter-fill" style="width:${creditsPct}%"></div></div>
+                    </article>
+
+                    <article class="dash-v5-kpi clickable" style="--kpi-c:#06b6d4;--kpi-c2:#0891b2;" onclick="Views.load('files')">
+                        <div class="dash-v5-kpi-head">
+                            <span class="dash-v5-kpi-label">Storage Used</span>
+                            <div class="dash-v5-kpi-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
+                            </div>
+                        </div>
+                        <div class="dash-v5-kpi-val">${storageUsedGb.toFixed(storageUsedGb > 0 && storageUsedGb < 0.1 ? 2 : 1)} GB</div>
+                        <div class="dash-v5-kpi-meta">of ${storageQuotaGb ? storageQuotaGb.toFixed(1) + ' GB quota' : 'workspace disk'}</div>
+                        <div class="dash-v5-meter"><div class="dash-v5-meter-fill" style="width:${storagePct}%"></div></div>
+                    </article>
+                </section>
+
+                <!-- Quick-Launch Workbench Strip -->
+                <section class="dash-v5-shortcuts" aria-label="Quick launch tools">
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#10b981;--sc-c2:#059669;" onclick="Views.load('submit-job')">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>New Prediction</strong><small>Fold, dock, or design</small></span>
+                    </button>
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#06b6d4;--sc-c2:#0891b2;" onclick="Views.load('visualizer')">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>3D Visualizer</strong><small>Inspect PDB &amp; mmCIF</small></span>
+                    </button>
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#f97316;--sc-c2:#ea580c;" onclick="window.open('/notebook', '_blank')">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>Bio Notebook</strong><small>Python, RDKit &amp; 3D</small></span>
+                    </button>
+                    ${isAdmin ? `
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#a855f7;--sc-c2:#9333ea;" onclick="Views.load('model-library')">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"></path></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>Model Library</strong><small>Deploy &amp; manage models</small></span>
+                    </button>` : `
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#a855f7;--sc-c2:#9333ea;" onclick="window.location.href='/custom-models'">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>Custom Models</strong><small>BYOM &amp; local endpoints</small></span>
+                    </button>`}
+                </section>
+
+                <!-- Main Bento Grid -->
+                <div class="dash-v5-grid">
+                    <!-- Primary Column -->
+                    <div class="dash-v5-main">
+                        <!-- Activity & Live Jobs -->
+                        <section class="dash-v5-panel">
+                            <div class="dash-v5-panel-head">
+                                <div class="dash-v5-panel-title-wrap">
+                                    <h2>Activity &amp; Jobs</h2>
+                                    ${activeJobsCount > 0 ? `<span class="dash-v5-count-pill is-live">${activeJobsCount} active</span>` : ''}
+                                </div>
+                                <div class="dash-v5-filters" id="dash-v4-feed-filters">
+                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter active" data-filter="all">All${jobsData.length ? ` <span>${jobsData.length}</span>` : ''}</button>
+                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="running">Active${activeJobsCount ? ` <span>${activeJobsCount}</span>` : ''}</button>
+                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="success">Completed${completedCount ? ` <span>${completedCount}</span>` : ''}</button>
+                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="error">Failed${failedCount ? ` <span>${failedCount}</span>` : ''}</button>
+                                </div>
+                            </div>
+                            <div class="dash-v5-feed" id="dash-v4-activity-feed"></div>
+                            <div class="dash-v5-feed-foot" id="dash-v4-feed-footer" style="display:none;">
+                                <button type="button" class="dash-v5-link-btn" onclick="App.showAllActivity()">View all activity →</button>
+                            </div>
+                        </section>
+
+                        <!-- Analytics Row -->
+                        <div class="dash-v5-analytics">
+                            <section class="dash-v5-panel dash-v5-chart-card">
+                                <div class="dash-v5-panel-head">
+                                    <h2>Usage Trends <span class="dash-v5-sub-tag">30d</span></h2>
+                                    <div class="dash-v5-tabs" id="usage-tabs">
+                                        ${window.PHONOS_CONFIG?.creditsEnabled === false ? '' : '<button type="button" class="dash-v4-chart-tab dash-v5-tab active" data-target="credits">Credits</button>'}
+                                        <button type="button" class="dash-v4-chart-tab dash-v5-tab${window.PHONOS_CONFIG?.creditsEnabled === false ? ' active' : ''}" data-target="jobs">Jobs</button>
                                     </div>
                                 </div>
-                                <div class="dash-v4-chart-canvas-wrapper">
+                                <div class="dash-v5-chart-wrap" id="dash-v5-area-wrap">
                                     <canvas id="dash-v4-area-chart"></canvas>
                                 </div>
-                            </div>
+                            </section>
 
-                            <!-- Model Usage (Horizontal Bar) -->
-                            <div class="dash-v4-chart-container">
-                                <div class="dash-v4-panel-header">
-                                    <h3 class="dash-v4-panel-title">Compute by Model</h3>
+                            <section class="dash-v5-panel dash-v5-chart-card">
+                                <div class="dash-v5-panel-head">
+                                    <h2>Compute by Model</h2>
                                 </div>
-                                <div class="dash-v4-chart-canvas-wrapper">
+                                <div class="dash-v5-chart-wrap" id="dash-v5-model-wrap">
                                     <canvas id="dash-v4-model-chart"></canvas>
                                 </div>
-                            </div>
+                            </section>
                         </div>
 
-                        <!-- Activity Feed & Recent Results -->
-                        <div class="dash-v4-charts-row dash-v4-charts-row--half">
-                            <!-- Activity Feed -->
-                            <div class="dash-v4-panel">
-                                <div class="dash-v4-panel-header">
-                                    <h3 class="dash-v4-panel-title">Activity Feed</h3>
-                                    <div class="dash-v4-feed-filters" id="dash-v4-feed-filters">
-                                        <button class="dash-v4-feed-filter active" data-filter="all">All</button>
-                                        <button class="dash-v4-feed-filter" data-filter="running">Active</button>
-                                        <button class="dash-v4-feed-filter" data-filter="success">Completed</button>
-                                        <button class="dash-v4-feed-filter" data-filter="error">Failed</button>
-                                    </div>
-                                </div>
-                                <div class="dash-v4-feed" id="dash-v4-activity-feed">
-                                    <!-- Populated by renderActivityFeed -->
-                                </div>
-                                <div class="dash-v4-feed-footer" id="dash-v4-feed-footer" style="display:none;">
-                                    <button class="dash-v4-feed-view-all" onclick="App.showAllActivity()">View all activity</button>
-                                </div>
+                        <!-- Recent Results -->
+                        <section class="dash-v5-panel">
+                            <div class="dash-v5-panel-head">
+                                <h2>Recent Results</h2>
+                                <button type="button" class="dash-v5-link-btn" onclick="Views.load('jobs')">All Jobs →</button>
                             </div>
-
-                            <!-- Recent Results -->
-                            <div class="dash-v4-panel">
-                                <div class="dash-v4-panel-header">
-                                    <h3 class="dash-v4-panel-title">Recent Results</h3>
-                                </div>
-                                <div class="dash-v4-results-grid" id="dash-v4-recent-results">
-                                    <!-- Populated below -->
-                                </div>
-                            </div>
-                        </div>
+                            <div class="dash-v5-results" id="dash-v4-recent-results"></div>
+                        </section>
                     </div>
 
-                    <!-- Sidebar -->
-                    <div class="dash-v4-sidebar">
-                        <!-- Quick Insights -->
-                        <div class="dash-v4-panel">
-                            <div class="dash-v4-panel-header">
-                                <h3 class="dash-v4-panel-title">Quick Insights</h3>
-                            </div>
-                            <div class="dash-v4-insights" id="dash-v4-quick-insights">
-                                <!-- Populated by renderQuickInsights -->
-                            </div>
-                        </div>
-
-                        <!-- New User Guide (Visible if no projects) -->
-                        ${projects.length === 0 ? `
-                        <div class="dash-v4-panel dash-v4-panel--start">
-                            <div class="dash-v4-panel-header">
-                                <h3 class="dash-v4-panel-title">First steps</h3>
-                            </div>
-                            <div class="dash-v4-project-list">
-                                <div class="dash-v4-project-item clickable" onclick="App.createProject()">
-                                    <div class="dash-v4-project-color" style="background: var(--accent-primary)">1</div>
-                                    <div class="dash-v4-project-info">
-                                        <span class="dash-v4-project-name">Create Project</span>
-                                        <span class="dash-v4-project-count">Organize your research</span>
-                                    </div>
-                                </div>
-                                <div class="dash-v4-project-item clickable" onclick="Views.load('submit-job')">
-                                    <div class="dash-v4-project-color" style="background: var(--accent-success)">2</div>
-                                    <div class="dash-v4-project-info">
-                                        <span class="dash-v4-project-name">Run Prediction</span>
-                                        <span class="dash-v4-project-count">Fold or Dock proteins</span>
-                                    </div>
-                                </div>
-                                <div class="dash-v4-project-item clickable" onclick="Views.load('visualizer')">
-                                    <div class="dash-v4-project-color" style="background: var(--accent-info)">3</div>
-                                    <div class="dash-v4-project-info">
-                                        <span class="dash-v4-project-name">Explore 3D</span>
-                                        <span class="dash-v4-project-count">Visualize structures</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>` : ''}
-
+                    <!-- Right Rail -->
+                    <aside class="dash-v5-rail">
                         <div id="dash-invitations-slot">${App.renderInvitationsPanelHTML(invitations)}</div>
 
-                        <!-- Projects Compact -->
-                        <div class="dash-v4-panel">
-                            <div class="dash-v4-panel-header">
-                                <h3 class="dash-v4-panel-title">Recent Projects</h3>
-                                <button class="dash-v4-btn dash-v4-btn-sm" onclick="Views.load('projects')" style="font-size: 0.75rem; padding: 0.25rem 0.5rem;">View All</button>
+                        <!-- Performance Snapshot -->
+                        <section class="dash-v5-panel">
+                            <div class="dash-v5-panel-head">
+                                <h2>Performance</h2>
                             </div>
-                            <div class="dash-v4-project-list">
-                                ${projects.slice(0, 4).map((p, i) => {
-                                    const colors = ['var(--accent-primary)', 'var(--accent-success)', 'var(--accent-warning)', 'var(--accent-info)'];
+                            <div class="dash-v5-insights" id="dash-v4-quick-insights"></div>
+                        </section>
+
+                        ${projects.length === 0 ? `
+                        <section class="dash-v5-panel dash-v5-panel--guide">
+                            <div class="dash-v5-panel-head">
+                                <h2>First Steps</h2>
+                            </div>
+                            <div class="dash-v5-steps">
+                                <button type="button" class="dash-v5-step" onclick="App.createProject()">
+                                    <span class="dash-v5-step-num" style="background:#3b82f6;">1</span>
+                                    <span><strong>Create a project</strong><small>Organize sequences, ligands &amp; outputs</small></span>
+                                </button>
+                                <button type="button" class="dash-v5-step" onclick="Views.load('submit-job')">
+                                    <span class="dash-v5-step-num" style="background:#10b981;">2</span>
+                                    <span><strong>Run a prediction</strong><small>Fold, dock, or design proteins</small></span>
+                                </button>
+                                <button type="button" class="dash-v5-step" onclick="Views.load('visualizer')">
+                                    <span class="dash-v5-step-num" style="background:#06b6d4;">3</span>
+                                    <span><strong>Inspect in 3D</strong><small>Explore confidence &amp; binding poses</small></span>
+                                </button>
+                            </div>
+                        </section>` : ''}
+
+                        <!-- Recent Projects -->
+                        <section class="dash-v5-panel">
+                            <div class="dash-v5-panel-head">
+                                <h2>Recent Projects</h2>
+                                <button type="button" class="dash-v5-link-btn" onclick="Views.load('projects')">View All →</button>
+                            </div>
+                            <div class="dash-v5-projects">
+                                ${projects.slice(0, 5).map((p, i) => {
+                                    const colors = ['#10b981', '#3b82f6', '#a855f7', '#f97316', '#06b6d4'];
+                                    const c = colors[i % colors.length];
                                     return `
-                                    <div class="dash-v4-project-item clickable" onclick="App.selectProject(${p.id})">
-                                        <div class="dash-v4-project-color" style="background: ${colors[i % colors.length]}"></div>
-                                        <div class="dash-v4-project-info">
-                                            <span class="dash-v4-project-name">${this.escapeHtml(p.name)}</span>
-                                            <span class="dash-v4-project-count">${p.job_count || 0} jobs</span>
+                                    <div class="dash-v5-project clickable" style="--proj-c:${c};" onclick="App.selectProject(${p.id})">
+                                        <span class="dash-v5-project-bar" aria-hidden="true"></span>
+                                        <div class="dash-v5-project-info">
+                                            <strong>${this.escapeHtml(p.name)}</strong>
+                                            ${p.description ? `<small>${this.escapeHtml(p.description)}</small>` : ''}
                                         </div>
-                                    </div>
-                                    `;
-                                }).join('') || '<div style="color:var(--text-tertiary);font-size:0.875rem;">No projects yet</div>'}
+                                        <span class="dash-v5-project-jobs">${p.job_count || 0} ${(p.job_count || 0) === 1 ? 'job' : 'jobs'}</span>
+                                    </div>`;
+                                }).join('') || `<div class="dash-v5-empty-inline">No projects yet. <button type="button" class="dash-v5-link-btn" onclick="App.createProject()">Create one →</button></div>`}
                             </div>
-                        </div>
-                    </div>
+                        </section>
+                    </aside>
                 </div>
             </div>
         `;
 
         this.contentArea.innerHTML = html;
 
-        // Render Sparklines
-        const dailyUsage = usageData && usageData.daily_usage ? usageData.daily_usage : [];
-        const projectHistory = [2,3,4,4,5,7,8]; // Mock for projects as we don't have time series for it yet
-        const jobHistory = dailyUsage.length > 0 ? dailyUsage.map(d => d.event_count || d.jobs || 0) : [5,8,12,15,22,28,35];
-        const creditHistory = dailyUsage.length > 0 ? dailyUsage.map(d => d.credits_used || d.credits || 0) : [10,12,11,15,18,16,20];
-        const storageHistory = [2,2,2.5,2.5,3,2.8,3.2]; // Mock for storage
-
-        this.renderSparkline('sparkline-projects', projectHistory, 'var(--accent-primary)');
-        this.renderSparkline('sparkline-jobs', jobHistory, 'var(--accent-success)');
-        this.renderSparkline('sparkline-credits', creditHistory, 'var(--accent-warning)');
-        this.renderSparkline('sparkline-storage', storageHistory, 'var(--accent-danger)');
-
-        this.renderSparkline('sparkline-workers', [1,2,2,3,4,4,4], 'var(--accent-info)');
-
         // Render Data Components
-        if (usageData) {
-            this.renderDashboardAreaChartV4(usageData.daily_usage, window.PHONOS_CONFIG?.creditsEnabled === false ? 'jobs' : 'credits');
-            this.renderDashboardModelChartV4(usageData.by_model);
-            this.renderQuickInsights(usageData, jobsData);
+        this.renderDashboardAreaChartV4(usageData ? usageData.daily_usage : [], window.PHONOS_CONFIG?.creditsEnabled === false ? 'jobs' : 'credits');
+        this.renderDashboardModelChartV4(usageData ? usageData.by_model : []);
+        this.renderQuickInsights(usageData, jobsData);
 
-            // Tab switching for Area Chart
-            const tabs = document.querySelectorAll('.dash-v4-chart-tab');
-            tabs.forEach(tab => {
-                tab.addEventListener('click', (e) => {
-                    tabs.forEach(t => t.classList.remove('active'));
-                    e.target.classList.add('active');
-                    this.renderDashboardAreaChartV4(usageData.daily_usage, e.target.dataset.target);
-                });
+        const tabs = document.querySelectorAll('.dash-v4-chart-tab');
+        tabs.forEach(tab => {
+            tab.addEventListener('click', (e) => {
+                tabs.forEach(t => t.classList.remove('active'));
+                e.currentTarget.classList.add('active');
+                this.renderDashboardAreaChartV4(usageData ? usageData.daily_usage : [], e.currentTarget.dataset.target);
             });
-        }
+        });
 
-        if (jobsData && jobsData.length > 0) {
-            this.renderActivityFeed(jobsData);
-            this.renderRecentResults(jobsData);
-        } else {
-            const feedEl = document.getElementById('dash-v4-activity-feed');
-            const resultsEl = document.getElementById('dash-v4-recent-results');
-            if (feedEl) feedEl.innerHTML = '<div style="color:var(--text-tertiary);font-size:0.875rem;">No recent activity</div>';
-            if (resultsEl) resultsEl.innerHTML = '<div style="color:var(--text-tertiary);font-size:0.875rem;grid-column:1/-1;">No recent results</div>';
-        }
+        this.renderActivityFeed(jobsData || []);
+        this.renderRecentResults(jobsData || []);
     } catch (error) {
         console.error('Dashboard render error:', error);
         if (this.contentArea) {
             this.contentArea.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: center; height: 100%; flex-direction: column; gap: 1rem; padding: 2rem; text-align: center;">
+                <div style="display: flex; align-items: center; justify-content: center; min-height: 60vh; flex-direction: column; gap: 1rem; padding: 2rem; text-align: center;">
                     <div style="color: var(--color-error); font-size: 3rem;">⚠️</div>
                     <h2 style="margin: 0;">Failed to load dashboard</h2>
                     <p style="color: var(--color-text-secondary); max-width: 400px;">${this.escapeHtml(error.message || 'An unexpected error occurred while rendering the dashboard.')}</p>
-                    <button class="btn btn-primary" onclick="app.renderDashboard()">
+                    <button class="btn btn-primary" onclick="Views.renderDashboard()">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
                         Retry
                     </button>
@@ -3636,35 +3818,44 @@ const Views = {
         const container = document.getElementById('dash-v4-recent-results');
         if (!container) return;
 
-        const fileIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>';
-        const foldIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>';
-        const dockIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><circle cx="5" cy="6" r="3"></circle><circle cx="19" cy="6" r="3"></circle><circle cx="5" cy="18" r="3"></circle><circle cx="19" cy="18" r="3"></circle><line x1="10" y1="10" x2="6" y2="7"></line><line x1="14" y1="10" x2="18" y2="7"></line><line x1="10" y1="14" x2="6" y2="17"></line><line x1="14" y1="14" x2="18" y2="17"></line></svg>';
-        const getIcon = (modelName) => {
-            if (!modelName) return fileIcon;
-            const m = modelName.toLowerCase();
-            if (m.includes('fold')) return foldIcon;
-            if (m.includes('dock')) return dockIcon;
-            return fileIcon;
+        const fileIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>';
+        const foldIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="8" r="1.5" fill="white"/><circle cx="12" cy="16" r="1.5" fill="white"/></svg>';
+        const dockIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>';
+        const getTheme = (job) => {
+            const m = String(this.resolveJobModelLabel(job) || job.model || '').toLowerCase();
+            if (m.includes('boltz')) return { c: '#06b6d4', c2: '#0891b2', icon: foldIcon };
+            if (m.includes('omega') || m.includes('esm')) return { c: '#3b82f6', c2: '#2563eb', icon: foldIcon };
+            if (m.includes('alpha') || m.includes('openfold')) return { c: '#10b981', c2: '#059669', icon: foldIcon };
+            if (m.includes('dock') || m.includes('gnina') || m.includes('vina')) return { c: '#a855f7', c2: '#9333ea', icon: dockIcon };
+            if (m.includes('mpnn') || m.includes('rfdiff') || m.includes('evo')) return { c: '#f97316', c2: '#ea580c', icon: fileIcon };
+            return { c: '#6366f1', c2: '#4f46e5', icon: fileIcon };
         };
 
-        const resultItems = jobs.filter(j => (j.status === 'completed' || j.status === 'success') && !j.batch_id);
-        const topItems = resultItems.slice(0, 3);
+        const resultItems = (jobs || []).filter(j => (j.status === 'completed' || j.status === 'success') && !j.batch_id);
+        const topItems = resultItems.slice(0, 6);
 
         if (topItems.length === 0) {
             container.textContent = '';
-            container.insertAdjacentHTML('beforeend', '<div style="color:var(--text-tertiary);font-size:0.875rem;grid-column:1/-1;">No completed jobs yet</div>');
+            container.insertAdjacentHTML('beforeend',
+                '<div class="dash-v5-empty">' +
+                    '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>' +
+                    '<span>Completed predictions and structures will appear here for one-click inspection.</span>' +
+                '</div>'
+            );
             return;
         }
 
         const parts = topItems.map(job => {
-            const svgIcon = getIcon(job.model_name);
-            return '<div class="dash-v4-result-card clickable" onclick="App.showJobDetails(\'' + this.escapeHtml(job.job_id) + '\')">' +
-                        '<div class="dash-v4-result-preview">' + svgIcon + '</div>' +
-                        '<div class="dash-v4-result-info">' +
-                            '<span class="dash-v4-result-name" title="' + this.escapeHtml(job.name || job.job_id) + '">' + this.escapeHtml(job.name || job.job_id) + '</span>' +
-                            '<span class="dash-v4-result-model">' + this.escapeHtml(job.model_name || 'Unknown Model') + '</span>' +
+            const t = getTheme(job);
+            const jid = this.escapeHtml(job.job_id || '');
+            return '<article class="dash-v5-result clickable" style="--res-c:' + t.c + ';--res-c2:' + t.c2 + ';" onclick="App.showJobDetails(\'' + jid + '\')">' +
+                        '<div class="dash-v5-result-top">' +
+                            '<div class="dash-v5-result-icon" aria-hidden="true">' + t.icon + '</div>' +
+                            '<span class="dash-v5-result-time">' + this.timeAgo(job.end_time || job.created_at || job.start_time) + '</span>' +
                         '</div>' +
-                    '</div>';
+                        '<strong class="dash-v5-result-name" title="' + this.escapeHtml(job.name || job.job_id) + '">' + this.escapeHtml(job.name || job.job_id) + '</strong>' +
+                        '<span class="dash-v5-result-model">' + this.escapeHtml(this.resolveJobModelLabel(job) || 'Model') + '</span>' +
+                    '</article>';
         });
 
         container.textContent = '';
@@ -3752,23 +3943,32 @@ const Views = {
 
         this._renderActivityFeedItems();
 
-        // Start auto-refresh polling (every 30s) if not already running
-        if (!this._activityFeedInterval) {
-            this._activityFeedInterval = setInterval(async () => {
-                if (!document.getElementById('dash-v4-activity-feed')) {
-                    clearInterval(this._activityFeedInterval);
-                    this._activityFeedInterval = null;
-                    return;
-                }
-                try {
-                    const freshJobs = await this.fetchRecentJobs();
-                    if (freshJobs && freshJobs.length > 0) {
-                        this._activityFeedJobs = freshJobs;
-                        this._renderActivityFeedItems();
-                    }
-                } catch (e) { /* silent */ }
-            }, 30000);
+        // Start auto-refresh polling: every 5s while any job is active, every 30s when idle
+        if (this._activityFeedInterval) {
+            clearInterval(this._activityFeedInterval);
+            this._activityFeedInterval = null;
         }
+        const _isActiveJob = (j) => ['submitted', 'queued', 'processing', 'running'].includes(j && j.status);
+        let _tick = 0;
+        this._activityFeedInterval = setInterval(async () => {
+            if (!document.getElementById('dash-v4-activity-feed')) {
+                clearInterval(this._activityFeedInterval);
+                this._activityFeedInterval = null;
+                return;
+            }
+            _tick++;
+            const hasActive = (this._activityFeedJobs || []).some(_isActiveJob);
+            // Poll every 5s while jobs are running, otherwise every 30s (6 ticks)
+            if (!hasActive && (_tick % 6 !== 0)) return;
+            try {
+                const freshJobs = await this.fetchRecentJobs();
+                if (Array.isArray(freshJobs)) {
+                    this._activityFeedJobs = freshJobs;
+                    this._renderActivityFeedItems();
+                    this.renderRecentResults(freshJobs);
+                }
+            } catch (e) { /* silent */ }
+        }, 5000);
     },
 
     _renderActivityFeedItems() {
@@ -3802,20 +4002,25 @@ const Views = {
             const statusClass = getStatusClass(job.status);
             const iconSvg = statusClass === 'success' ? checkSvg : statusClass === 'error' ? crossSvg : clockSvg;
             const jobId = this.escapeHtml(job.job_id || '');
-            const metaParts = [this.escapeHtml(job.model_name || 'Unknown'), this.escapeHtml(job.status)];
-            if (job.batch_id) {
-                metaParts.push(this.escapeHtml(job.batch_name || ('Batch ' + job.batch_id)));
-            }
+            const modelLabel = this.escapeHtml(this.resolveJobModelLabel(job));
+            const statusLabel = this.escapeHtml(job.status || '');
+            const batchTag = job.batch_id
+                ? '<span class="dash-v5-feed-tag">' + this.escapeHtml(job.batch_name || ('Batch ' + job.batch_id)) + '</span>'
+                : '';
             parts.push(
-                '<div class="dash-v4-feed-item dash-v4-feed-item-interactive" data-status="' + statusClass + '" onclick="App.viewJob(\'' + jobId + '\')">' +
-                    '<div class="dash-v4-feed-icon ' + statusClass + '">' + iconSvg + '</div>' +
-                    '<div class="dash-v4-feed-content">' +
-                        '<div class="dash-v4-feed-title">' + this.escapeHtml(job.name || job.job_id) + '</div>' +
-                        '<div class="dash-v4-feed-meta">' + metaParts.join(' \u00b7 ') + '</div>' +
+                '<div class="dash-v5-feed-row clickable" data-job-id="' + jobId + '" data-status="' + statusClass + '" onclick="App.viewJob(\'' + jobId + '\')">' +
+                    '<div class="dash-v5-feed-icon is-' + statusClass + '">' + iconSvg + '</div>' +
+                    '<div class="dash-v5-feed-body">' +
+                        '<div class="dash-v5-feed-title">' + this.escapeHtml(job.name || job.job_id) + '</div>' +
+                        '<div class="dash-v5-feed-meta">' +
+                            '<span class="dash-v5-feed-model">' + modelLabel + '</span>' +
+                            '<span class="dash-v5-feed-status is-' + statusClass + '">' + statusLabel + '</span>' +
+                            batchTag +
+                        '</div>' +
                     '</div>' +
-                    '<div class="dash-v4-feed-actions">' +
-                        '<span class="dash-v4-feed-time">' + this.timeAgo(job.created_at || job.start_time) + '</span>' +
-                        '<span class="dash-v4-feed-arrow">' + arrowSvg + '</span>' +
+                    '<div class="dash-v5-feed-right">' +
+                        '<span class="dash-v5-feed-time">' + this.timeAgo(job.created_at || job.start_time) + '</span>' +
+                        '<span class="dash-v5-feed-arrow">' + arrowSvg + '</span>' +
                     '</div>' +
                 '</div>'
             );
@@ -3823,7 +4028,16 @@ const Views = {
         }
 
         if (parts.length === 0) {
-            parts.push('<div class="dash-v4-feed-empty">No ' + (filter === 'all' ? '' : filter + ' ') + 'activity to show</div>');
+            const cta = filter === 'all'
+                ? '<button type="button" class="dash-v5-btn dash-v5-btn--sm dash-v5-btn--primary" onclick="Views.load(\'submit-job\')">Run Job</button>'
+                : '';
+            parts.push(
+                '<div class="dash-v5-empty">' +
+                    '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>' +
+                    '<span>' + (filter === 'all' ? 'No recent jobs yet. Launch a folding, docking, or design run to see live progress here.' : 'No ' + filter + ' jobs to show.') + '</span>' +
+                    cta +
+                '</div>'
+            );
         }
 
         container.textContent = '';
@@ -3845,32 +4059,44 @@ const Views = {
         const container = document.getElementById('dash-v4-quick-insights');
         if (!container) return;
 
-        // Compute most used model
-        let mostUsedModel = 'None';
+        // Compute most used model (rank by job_count when credits are 0 on self-hosted labs)
+        let mostUsedModel = '—';
         if (usageData && usageData.by_model && Array.isArray(usageData.by_model) && usageData.by_model.length > 0) {
-            const sortedModels = [...usageData.by_model].sort((a, b) => (b.credits_used || 0) - (a.credits_used || 0));
+            const sortedModels = [...usageData.by_model].sort((a, b) =>
+                ((b.job_count || 0) - (a.job_count || 0)) || ((b.credits_used || 0) - (a.credits_used || 0))
+            );
             const top = sortedModels[0];
-            mostUsedModel = top.model_name || this.formatModelName(top.model) || 'Unknown';
+            mostUsedModel = this.resolveJobModelLabel(top) || '—';
+        } else if (jobs && jobs.length > 0) {
+            const counts = {};
+            jobs.forEach(j => {
+                const k = this.resolveJobModelLabel(j);
+                if (k && k !== 'Unknown') counts[k] = (counts[k] || 0) + 1;
+            });
+            const topEntry = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+            if (topEntry) mostUsedModel = topEntry[0];
         }
 
         // Compute success rate
-        let successRate = '0%';
+        let successNum = null;
         if (jobs && jobs.length > 0) {
             const completed = jobs.filter(j => j.status === 'success' || j.status === 'completed').length;
             const failed = jobs.filter(j => j.status === 'error' || j.status === 'failed').length;
             const total = completed + failed;
-            if (total > 0) {
-                successRate = Math.round((completed / total) * 100) + '%';
-            }
+            if (total > 0) successNum = Math.round((completed / total) * 100);
         }
+        const successRate = successNum !== null ? `${successNum}%` : '—';
 
-        // Compute avg compute time from real completed jobs (show em-dash when none)
+        // Compute avg compute time from real completed jobs
         let avgTime = '—';
         if (jobs && jobs.length > 0) {
             let totalTime = 0;
             let count = 0;
             jobs.forEach(j => {
-                if (j.start_time && j.end_time) {
+                if (j.execution_time && Number(j.execution_time) > 0) {
+                    totalTime += Number(j.execution_time) * 1000;
+                    count++;
+                } else if (j.start_time && j.end_time) {
                     const diff = new Date(j.end_time) - new Date(j.start_time);
                     if (diff > 0) {
                         totalTime += diff;
@@ -3880,61 +4106,71 @@ const Views = {
             });
             if (count > 0) {
                 const avgMs = totalTime / count;
-                avgTime = avgMs > 60000 ? Math.round(avgMs/60000) + 'm' : Math.round(avgMs/1000) + 's';
+                avgTime = avgMs > 60000 ? (avgMs / 60000).toFixed(1) + 'm' : Math.round(avgMs / 1000) + 's';
             }
         }
 
         container.innerHTML = `
-            <div class="dash-v4-insight-item">
-                <div class="dash-v4-insight-icon">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+            <div class="dash-v5-metric-row">
+                <div class="dash-v5-metric">
+                    <span class="dash-v5-metric-k">Top Model</span>
+                    <strong class="dash-v5-metric-v" title="${this.escapeHtml(mostUsedModel)}">${this.escapeHtml(mostUsedModel)}</strong>
                 </div>
-                <div class="dash-v4-insight-data">
-                    <span class="dash-v4-insight-label">Top Model</span>
-                    <span class="dash-v4-insight-value">${this.escapeHtml(mostUsedModel)}</span>
+                <div class="dash-v5-metric">
+                    <span class="dash-v5-metric-k">Success Rate</span>
+                    <strong class="dash-v5-metric-v${successNum !== null && successNum >= 80 ? ' is-good' : (successNum !== null && successNum < 50 ? ' is-warn' : '')}">${successRate}</strong>
                 </div>
-            </div>
-            <div class="dash-v4-insight-item">
-                <div class="dash-v4-insight-icon">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-                </div>
-                <div class="dash-v4-insight-data">
-                    <span class="dash-v4-insight-label">Success Rate</span>
-                    <span class="dash-v4-insight-value">${successRate}</span>
+                <div class="dash-v5-metric">
+                    <span class="dash-v5-metric-k">Avg Compute</span>
+                    <strong class="dash-v5-metric-v">${avgTime}</strong>
                 </div>
             </div>
-            <div class="dash-v4-insight-item">
-                <div class="dash-v4-insight-icon">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-                </div>
-                <div class="dash-v4-insight-data">
-                    <span class="dash-v4-insight-label">Avg Compute</span>
-                    <span class="dash-v4-insight-value">${avgTime}</span>
-                </div>
-            </div>
+            ${successNum !== null ? `<div class="dash-v5-rate-track" aria-label="Job success rate ${successNum}%"><div class="dash-v5-rate-fill" style="width:${successNum}%"></div></div>` : ''}
         `;
     },
 
     renderDashboardAreaChartV4(dailyUsage, type = 'credits') {
         const ctx = document.getElementById('dash-v4-area-chart');
+        const wrap = document.getElementById('dash-v5-area-wrap') || (ctx && ctx.parentElement);
         if (!ctx) return;
 
         if (this.charts && this.charts['dash-v4-area-chart']) {
             this.charts['dash-v4-area-chart'].destroy();
+            delete this.charts['dash-v4-area-chart'];
         }
+        const oldEmpty = wrap && wrap.querySelector('.dash-v5-chart-empty');
+        if (oldEmpty) oldEmpty.remove();
 
-        const labels = dailyUsage.map(d => {
+        const rows = Array.isArray(dailyUsage) ? dailyUsage : [];
+        const data = type === 'credits'
+            ? rows.map(d => Number(d.credits_used || d.credits || 0))
+            : rows.map(d => Number(d.event_count || d.jobs || 0));
+        const hasAny = data.some(v => v > 0);
+
+        if (!rows.length || !hasAny) {
+            ctx.style.display = 'none';
+            if (wrap) {
+                wrap.insertAdjacentHTML('beforeend',
+                    '<div class="dash-v5-chart-empty">' +
+                        '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>' +
+                        '<span>No ' + (type === 'credits' ? 'credit usage' : 'job runs') + ' recorded in the last 30 days.</span>' +
+                    '</div>'
+                );
+            }
+            return;
+        }
+        ctx.style.display = '';
+
+        const labels = rows.map(d => {
             const date = new Date(d.date);
             return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
         });
 
-        const data = type === 'credits' ? dailyUsage.map(d => d.credits_used || d.credits || 0) : dailyUsage.map(d => d.event_count || d.jobs || 0);
         const labelStr = type === 'credits' ? 'Credits Used' : 'Jobs Run';
-        const accentColor = '59, 130, 246'; // blue-500
+        const accentColor = type === 'credits' ? '59, 130, 246' : '16, 185, 129';
 
-        // Create gradient
-        const gradient = ctx.getContext('2d').createLinearGradient(0, 0, 0, 300);
-        gradient.addColorStop(0, `rgba(${accentColor}, 0.5)`);
+        const gradient = ctx.getContext('2d').createLinearGradient(0, 0, 0, 220);
+        gradient.addColorStop(0, `rgba(${accentColor}, 0.42)`);
         gradient.addColorStop(1, `rgba(${accentColor}, 0.0)`);
 
         const chart = new Chart(ctx, {
@@ -3949,11 +4185,11 @@ const Views = {
                     borderWidth: 2,
                     pointBackgroundColor: `rgb(${accentColor})`,
                     pointBorderColor: '#fff',
-                    pointBorderWidth: 2,
-                    pointRadius: 4,
-                    pointHoverRadius: 6,
+                    pointBorderWidth: 1.5,
+                    pointRadius: 3,
+                    pointHoverRadius: 5,
                     fill: true,
-                    tension: 0.4
+                    tension: 0.35
                 }]
             },
             options: {
@@ -3964,10 +4200,10 @@ const Views = {
                     tooltip: {
                         mode: 'index',
                         intersect: false,
-                        backgroundColor: 'rgba(41, 55, 66, 0.9)',
-                        titleColor: '#fff',
-                        bodyColor: '#a1a1aa',
-                        borderColor: 'rgba(255,255,255,0.1)',
+                        backgroundColor: 'rgba(30, 41, 52, 0.96)',
+                        titleColor: '#F5F8FA',
+                        bodyColor: '#C7D0DB',
+                        borderColor: 'rgba(255,255,255,0.16)',
                         borderWidth: 1,
                         padding: 10
                     }
@@ -3975,12 +4211,12 @@ const Views = {
                 scales: {
                     y: {
                         beginAtZero: true,
-                        grid: { color: 'rgba(255, 255, 255, 0.05)', drawBorder: false },
-                        ticks: { color: '#71717a', font: { size: 11 } }
+                        grid: { color: 'rgba(255, 255, 255, 0.06)', drawBorder: false },
+                        ticks: { color: '#A3B3C5', font: { size: 11 }, precision: 0 }
                     },
                     x: {
                         grid: { display: false, drawBorder: false },
-                        ticks: { color: '#71717a', font: { size: 11 }, maxTicksLimit: 7 }
+                        ticks: { color: '#A3B3C5', font: { size: 11 }, maxTicksLimit: 7 }
                     }
                 },
                 interaction: { mode: 'nearest', axis: 'x', intersect: false }
@@ -3993,49 +4229,68 @@ const Views = {
 
     renderDashboardModelChartV4(byModel) {
         const ctx = document.getElementById('dash-v4-model-chart');
+        const wrap = document.getElementById('dash-v5-model-wrap') || (ctx && ctx.parentElement);
         if (!ctx) return;
 
         if (this.charts && this.charts['dash-v4-model-chart']) {
             this.charts['dash-v4-model-chart'].destroy();
+            delete this.charts['dash-v4-model-chart'];
         }
+        const oldEmpty = wrap && wrap.querySelector('.dash-v5-chart-empty');
+        if (oldEmpty) oldEmpty.remove();
 
-        // by_model is an array of { model, job_count, credits_used, compute_time }
-        if (!byModel || !Array.isArray(byModel) || byModel.length === 0) return;
-        const labels = byModel.map(m => m.model_name || this.formatModelName(m.model) || 'Unknown');
-        const data = byModel.map(m => m.credits_used || m.credits || 0);
+        const rows = Array.isArray(byModel) ? byModel : [];
+        const creditsOff = window.PHONOS_CONFIG?.creditsEnabled === false;
+        const useJobs = creditsOff || rows.every(m => !Number(m.credits_used || m.credits || 0));
+        const data = rows.map(m => useJobs ? Number(m.job_count || m.jobs || 0) : Number(m.credits_used || m.credits || 0));
 
-        // Use brand colors for bars
-        const colors = [
-            'rgb(59, 130, 246)', // primary
-            'rgb(16, 185, 129)', // success
-            'rgb(139, 92, 246)', // purple
-            'rgb(245, 158, 11)', // warning
-            'rgb(236, 72, 153)'  // pink
-        ];
+        if (!rows.length || !data.some(v => v > 0)) {
+            ctx.style.display = 'none';
+            if (wrap) {
+                wrap.insertAdjacentHTML('beforeend',
+                    '<div class="dash-v5-chart-empty">' +
+                        '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="12" width="4" height="8"></rect><rect x="10" y="7" width="4" height="13"></rect><rect x="17" y="4" width="4" height="16"></rect></svg>' +
+                        '<span>Run a model to see per-model compute breakdown.</span>' +
+                    '</div>'
+                );
+            }
+            return;
+        }
+        ctx.style.display = '';
+
+        const labels = rows.map(m => this.resolveJobModelLabel(m) || 'Unknown');
+        const fallbackColors = ['#10b981', '#3b82f6', '#06b6d4', '#a855f7', '#f97316', '#ec4899'];
+        const barColors = rows.map((m, i) => {
+            if (typeof ModelRegistry !== 'undefined' && m.model) {
+                const c = ModelRegistry.color(m.model);
+                if (c && c !== '#6b7280') return c;
+            }
+            return fallbackColors[i % fallbackColors.length];
+        });
 
         const chart = new Chart(ctx, {
             type: 'bar',
             data: {
-                labels: labels.map(l => l.length > 15 ? l.substring(0,12)+'...' : l),
+                labels: labels.map(l => l.length > 18 ? l.substring(0, 15) + '…' : l),
                 datasets: [{
-                    label: 'Credits Used',
+                    label: useJobs ? 'Jobs' : 'Credits Used',
                     data: data,
-                    backgroundColor: labels.map((_, i) => colors[i % colors.length]),
-                    borderRadius: 4,
+                    backgroundColor: barColors,
+                    borderRadius: 2,
                     borderWidth: 0
                 }]
             },
             options: {
-                indexAxis: 'y', // Horizontal bar
+                indexAxis: 'y',
                 responsive: true,
                 maintainAspectRatio: false,
                 plugins: {
                     legend: { display: false },
                     tooltip: {
-                        backgroundColor: 'rgba(41, 55, 66, 0.9)',
-                        titleColor: '#fff',
-                        bodyColor: '#a1a1aa',
-                        borderColor: 'rgba(255,255,255,0.1)',
+                        backgroundColor: 'rgba(30, 41, 52, 0.96)',
+                        titleColor: '#F5F8FA',
+                        bodyColor: '#C7D0DB',
+                        borderColor: 'rgba(255,255,255,0.16)',
                         borderWidth: 1,
                         padding: 10
                     }
@@ -4043,12 +4298,12 @@ const Views = {
                 scales: {
                     x: {
                         beginAtZero: true,
-                        grid: { color: 'rgba(255, 255, 255, 0.05)', drawBorder: false },
-                        ticks: { color: '#71717a', font: { size: 11 } }
+                        grid: { color: 'rgba(255, 255, 255, 0.06)', drawBorder: false },
+                        ticks: { color: '#A3B3C5', font: { size: 11 }, precision: 0 }
                     },
                     y: {
                         grid: { display: false, drawBorder: false },
-                        ticks: { color: '#a1a1aa', font: { size: 12, weight: '500' } }
+                        ticks: { color: '#C7D0DB', font: { size: 12, weight: '500' } }
                     }
                 }
             }
@@ -4216,7 +4471,8 @@ const Views = {
 
     async fetchRecentJobs() {
         try {
-            const jobs = await API.get('/api/jobs/all');
+            // Always bypass the 30s GET cache so Dashboard never displays stale 'running' jobs
+            const jobs = await API.get('/api/jobs/all', { skipCache: true });
             if (!Array.isArray(jobs)) return [];
             // Return the 10 most recent jobs for dashboard display
             return jobs.slice(0, 10);
@@ -5042,7 +5298,7 @@ const Views = {
         const results = await Promise.allSettled([
             API.get('/api/projects'),
             API.get(`/api/projects/${projectId}/files`),
-            API.get(`/api/projects/${projectId}/jobs`),
+            API.get(`/api/projects/${projectId}/jobs`, { skipCache: true }),
             API.get(`/api/projects/${projectId}/bunches`),
             API.get('/api/user_info'),
             API.get('/api/user-models'),
@@ -9419,7 +9675,8 @@ console.log(data);`
         App.currentFilterStatus = 'all';
 
         try {
-            App.currentJobsData = await API.get('/api/jobs/all');
+            // Always fetch fresh job statuses (never serve stale 'running' state from 30s GET cache)
+            App.currentJobsData = await API.get('/api/jobs/all', { skipCache: true });
             if (!Array.isArray(App.currentJobsData)) App.currentJobsData = [];
         } catch (error) {
             console.error('Failed to load jobs:', error);
@@ -9691,7 +9948,7 @@ console.log(data);`
                         this.jobsPollingInterval = null;
                     }
                 }
-            }, 15000); // 15 seconds
+            }, 5000); // 5 seconds while jobs are actively running
         }
     },
 
@@ -10557,6 +10814,25 @@ console.log(data);`
         this.openProjectBatchSidebar(batchId);
     },
 
+    _updateJobTabCounts() {
+        const list = Array.isArray(App.currentJobsDataRaw) ? App.currentJobsDataRaw : [];
+        const isRunningStatus = (status) => ['submitted', 'queued', 'processing', 'running'].includes(status);
+        const runningCount = list.filter(j => isRunningStatus(j.status)).length;
+        const completedCount = list.filter(j => j.status === 'completed').length;
+        const failedCount = list.filter(j => j.status === 'failed').length;
+
+        const allCount = document.querySelector('.tab-v2[data-status="all"] .tab-v2-count');
+        const runningCountEl = document.querySelector('.tab-v2[data-status="running"] .tab-v2-count');
+        const completedCountEl = document.querySelector('.tab-v2[data-status="completed"] .tab-v2-count');
+        const failedCountEl = document.querySelector('.tab-v2[data-status="failed"] .tab-v2-count');
+
+        if (allCount) allCount.textContent = list.length;
+        if (runningCountEl) runningCountEl.textContent = runningCount;
+        if (completedCountEl) completedCountEl.textContent = completedCount;
+        if (failedCountEl) failedCountEl.textContent = failedCount;
+        return runningCount;
+    },
+
     // In-place job status refresh (no full reload)
     async refreshJobsInPlace() {
         try {
@@ -10572,20 +10848,7 @@ console.log(data);`
             // Re-render with current sort/filter settings
             Views.sortAndFilterJobs();
 
-            const isRunningStatus = (status) => ['submitted', 'queued', 'processing', 'running'].includes(status);
-            const runningCount = App.currentJobsDataRaw.filter(j => isRunningStatus(j.status)).length;
-            const completedCount = App.currentJobsDataRaw.filter(j => j.status === 'completed').length;
-            const failedCount = App.currentJobsDataRaw.filter(j => j.status === 'failed').length;
-
-            const allCount = document.querySelector('.tab-v2[data-status="all"] .tab-v2-count');
-            const runningCountEl = document.querySelector('.tab-v2[data-status="running"] .tab-v2-count');
-            const completedCountEl = document.querySelector('.tab-v2[data-status="completed"] .tab-v2-count');
-            const failedCountEl = document.querySelector('.tab-v2[data-status="failed"] .tab-v2-count');
-
-            if (allCount) allCount.textContent = App.currentJobsDataRaw.length;
-            if (runningCountEl) runningCountEl.textContent = runningCount;
-            if (completedCountEl) completedCountEl.textContent = completedCount;
-            if (failedCountEl) failedCountEl.textContent = failedCount;
+            const runningCount = this._updateJobTabCounts();
 
             // Stop polling if no more running jobs
             if (runningCount === 0 && this.jobsPollingInterval) {
@@ -10602,7 +10865,7 @@ console.log(data);`
     renderJobCard(job) {
         // This function now just renders a single card from a job object
         return `
-            <div class="job-card${!job.project_id ? ' api-job' : ''}" data-status="${job.status}" data-name="${escapeHtml(job.name || job.job_id).toLowerCase()}">
+            <div class="job-card${!job.project_id ? ' api-job' : ''}" data-job-id="${job.job_id}" data-status="${job.status}" data-name="${escapeHtml(job.name || job.job_id).toLowerCase()}">
                 <div class="job-card-header">
                     <span class="job-card-status ${job.status}">
                         <span class="status-pill-dot"></span>
@@ -10954,7 +11217,7 @@ console.log(data);`
                                     <span class="batch-stat-label">Completed:</span>
                                     <span class="batch-stat-value">${batch.completed_jobs}</span>
                                 </div>
-                                <div class="batch-stat">
+                                <div class="batch-stat" data-credits-ui>
                                     <span class="batch-stat-label">Cost:</span>
                                     <span class="batch-stat-value">${batch.total_cost.toFixed(2)} credits</span>
                                 </div>
@@ -13665,7 +13928,7 @@ curl -X POST ${window.location.origin}/api/external/v1/jobs/poll \\<br>
                                     <span class="dev-stat-card__note">Current usage window</span>
                                 </div>
                             </article>
-                            <article class="dev-stat-card">
+                            <article class="dev-stat-card" data-credits-ui>
                                 <div class="dev-stat-card__icon dev-stat-card__icon--accent">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>
@@ -14640,11 +14903,11 @@ if signature == expected:
                             <svg class="mb-section-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
                         </div>
                         <div class="mb-section-body">
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px;">
-                                <div class="form-group" style="margin-bottom: 0;">
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 14px;">
+                                <div class="form-group" style="margin-bottom: 0;" data-credits-ui>
                                     <label class="form-label">Credit Cost / Job</label>
-                                    <input type="number" class="form-input" name="credit_cost" value="${creditCostVal}" min="1">
-                                    <p class="text-xs text-muted" style="margin-top: 4px;">Credits charged per run</p>
+                                    <input type="number" class="form-input" name="credit_cost" value="${Number(model.credit_cost || 0)}" min="0">
+                                    <p class="text-xs text-muted" style="margin-top: 4px;">0 for local / self-hosted models</p>
                                 </div>
                                 <div class="form-group" style="margin-bottom: 0;">
                                     <label class="form-label">Est. Runtime (sec)</label>
@@ -15073,7 +15336,7 @@ if signature == expected:
             <div style="display: flex; gap: 12px; margin-top: 20px;">
                 <button class="btn btn-primary" style="flex: 1; background: linear-gradient(135deg, #8b5cf6, #06b6d4); border: none;" onclick="App.generateWithEvo2()" id="evo2-generate-btn">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    Generate DNA (${ModelRegistry.cost('evo2') || 20} credits)
+                    Generate DNA${ModelRegistry.showCreditsFor('evo2') ? ` (${ModelRegistry.cost('evo2') || 20} credits)` : ''}
                 </button>
             </div>
             <div id="evo2-output-container" style="margin-top: 16px; display: none;">
@@ -17396,7 +17659,7 @@ if signature == expected:
                 btn.disabled = false;
                 btn.innerHTML = `
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    Generate DNA (${ModelRegistry.cost('evo2') || 20} credits)
+                    Generate DNA${ModelRegistry.showCreditsFor('evo2') ? ` (${ModelRegistry.cost('evo2') || 20} credits)` : ''}
                 `;
             }
         }
@@ -17464,7 +17727,7 @@ if signature == expected:
             '      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
             '      Submit Job',
             '    </button>',
-            '    <span class="cmc-cost" style="color:' + accent + ';background:' + accent + '12;">' + creditCost + ' credits</span>',
+            (ModelRegistry.showCreditsFor(model) && creditCost > 0) ? '    <span class="cmc-cost" data-credits-ui style="color:' + accent + ';background:' + accent + '12;">' + creditCost + ' credits</span>' : '',
             '  </div>',
             '  <div class="cmc-advanced-wrapper">',
             '    <button type="button" class="cmc-advanced-toggle" aria-expanded="false" onclick="var body=this.nextElementSibling;var open=this.getAttribute(\'aria-expanded\')==\'true\';this.setAttribute(\'aria-expanded\',String(!open));body.classList.toggle(\'is-open\');">',
@@ -18559,7 +18822,7 @@ if signature == expected:
                             <div class="usage-value">${data.summary.total_events.toLocaleString()}</div>
                             <div class="usage-subtext">API calls & actions</div>
                         </div>
-                        <div class="usage-stat-card usage-credits">
+                        <div class="usage-stat-card usage-credits" data-credits-ui>
                             <div class="usage-icon" style="background: rgba(16, 185, 129, 0.15);">
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-success)" stroke-width="2">
                                     <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
@@ -18581,7 +18844,7 @@ if signature == expected:
                             <div class="usage-value" style="color: #a855f7;">${this.formatComputeTime(data.summary.total_compute_time)}</div>
                             <div class="usage-subtext">Total GPU/CPU time</div>
                         </div>
-                        <div class="usage-stat-card usage-daily">
+                        <div class="usage-stat-card usage-daily" data-credits-ui>
                             <div class="usage-icon" style="background: rgba(245, 158, 11, 0.15);">
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-warning)" stroke-width="2">
                                     <path d="M12 20V10"/>
@@ -18599,7 +18862,7 @@ if signature == expected:
 
                     <!-- Charts Row - Enhanced -->
                     <div class="grid grid-2" style="margin-bottom: var(--space-6);">
-                        <div class="usage-chart-card">
+                        <div class="usage-chart-card" data-credits-ui>
                             <div class="chart-header">
                                 <div>
                                     <div class="chart-title">Credits Usage</div>
@@ -19225,11 +19488,29 @@ if signature == expected:
         return colors[eventType] || '#6b7280';
     },
 
-    // Format model name for display
+    // Format model name for display (handles built-ins + user-model aliases)
     formatModelName(modelId) {
         if (!modelId) return 'Unknown';
         if (modelId === 'type-5' && !ModelRegistry.get(modelId)) return 'ESM2-650M';
-        return ModelRegistry.get(modelId) ? ModelRegistry.label(modelId) : modelId;
+        if (ModelRegistry.get(modelId) || ModelRegistry.getCustom(modelId) || ModelRegistry.parseUserModelId(modelId) !== null) {
+            return ModelRegistry.label(modelId);
+        }
+        return modelId;
+    },
+
+    // Resolve a job/analytics row's human-readable model label even if model_name is missing or a raw alias
+    resolveJobModelLabel(job) {
+        if (!job) return 'Unknown';
+        const rawName = String(job.model_name || '').trim();
+        const rawId = String(job.model || '').trim();
+        if (rawName && ModelRegistry.parseUserModelId(rawName) === null && !/^type-\d+$/i.test(rawName)) {
+            const um = ModelRegistry.getCustom(rawName);
+            if (um && um.model_id && rawName.toLowerCase() === String(um.model_id).toLowerCase()) {
+                return um.model_name || rawName;
+            }
+            return rawName;
+        }
+        return this.formatModelName(rawId || rawName);
     },
 
     // Get color for model
@@ -32449,15 +32730,53 @@ const App = {
 
     // Update job status in DOM without full page reload
     updateJobStatusInDOM(job) {
-        // Find all job elements with this job_id
-        const jobElements = document.querySelectorAll(`[data-job-id="${job.job_id}"]`);
+        if (!job || !job.job_id || !job.status) return;
+        const safeId = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(String(job.job_id)) : String(job.job_id).replace(/"/g, '\\"');
+        const jobElements = document.querySelectorAll(`[data-job-id="${safeId}"]`);
+        const isTerminal = job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled';
 
         jobElements.forEach(element => {
-            // Update status badge
+            // Update data-status attribute & status-* class on row/card
+            const feedClass = (job.status === 'completed' || job.status === 'success') ? 'success'
+                : (job.status === 'failed' || job.status === 'error') ? 'error' : 'running';
+            element.dataset.status = element.classList.contains('dash-v5-feed-row') ? feedClass : job.status;
+            element.className = element.className.replace(/\bstatus-[a-z_]+\b/g, '').trim() + ` status-${job.status}`;
+
+            // Jobs table & Project table status pill (.status-pill)
+            const statusPill = element.querySelector('.status-pill');
+            if (statusPill) {
+                statusPill.className = `status-pill ${job.status}`;
+                statusPill.innerHTML = `<span class="status-pill-dot"></span> ${escapeHtml(job.status)}`;
+            }
+
+            // Jobs card view status pill (.job-card-status)
+            const cardStatus = element.querySelector('.job-card-status');
+            if (cardStatus) {
+                cardStatus.className = `job-card-status ${job.status}`;
+                cardStatus.innerHTML = `<span class="status-pill-dot"></span> ${escapeHtml(job.status)}`;
+            }
+
+            // Dashboard activity feed row (.dash-v5-feed-status / .dash-v5-feed-icon)
+            const feedStatus = element.querySelector('.dash-v5-feed-status');
+            if (feedStatus) {
+                feedStatus.className = `dash-v5-feed-status is-${feedClass}`;
+                feedStatus.textContent = job.status;
+            }
+            const feedIcon = element.querySelector('.dash-v5-feed-icon');
+            if (feedIcon) {
+                feedIcon.className = `dash-v5-feed-icon is-${feedClass}`;
+            }
+
+            // Legacy status badge (.job-status)
             const statusBadge = element.querySelector('.job-status');
             if (statusBadge) {
                 statusBadge.className = `job-status status-${job.status}`;
                 statusBadge.textContent = job.status.charAt(0).toUpperCase() + job.status.slice(1);
+            }
+
+            // Remove active progress bars once terminal
+            if (isTerminal) {
+                element.querySelectorAll('.job-progress-bar, .job-card-progress').forEach(el => el.remove());
             }
 
             // Update any status-specific content
@@ -32477,10 +32796,10 @@ const App = {
             }
 
             // Update message if failed
-            if (job.status === 'failed' && job.message) {
+            if (job.status === 'failed' && (job.message || job.error)) {
                 const messageElement = element.querySelector('.job-message');
                 if (messageElement) {
-                    messageElement.textContent = job.message;
+                    messageElement.textContent = job.message || job.error;
                 }
             }
         });
@@ -34121,7 +34440,9 @@ const App = {
         }
         const outExt = model.output_extension || model.output_format;
         if (outExt) specs.push({ k: 'Output', v: String(outExt).replace(/^\./, '').toUpperCase() });
-        if (Number.isFinite(Number(model.credit_cost))) specs.push({ k: 'Cost', v: Number(model.credit_cost) + ' credits / job' });
+        if (ModelRegistry.showCreditsFor(model) && Number.isFinite(Number(model.credit_cost)) && Number(model.credit_cost) > 0) {
+            specs.push({ k: 'Cost', v: Number(model.credit_cost) + ' credits / job' });
+        }
         const specChips = specs.map(s => `
             <div style="background: var(--color-bg); border: 1px solid var(--color-border); border-radius: var(--r-ui, 0px); padding: 10px 14px; min-width: 120px;">
                 <div style="font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-text-tertiary); margin-bottom: 4px;">${escapeHtml(s.k)}</div>
@@ -34341,7 +34662,7 @@ const App = {
                 meta.insertAdjacentHTML('beforeend', ModelRegistry.locationBadge(resolvedModel, { compact: true }));
             }
 
-            if (creditCost) {
+            if (creditCost && ModelRegistry.showCreditsFor(resolvedModel)) {
                 var costBadge = document.createElement('span');
                 costBadge.setAttribute('data-credits-ui', '');
                 costBadge.style.cssText = 'font-size:11px;font-weight:700;padding:5px 10px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);color:var(--color-text-secondary);';
@@ -34795,10 +35116,11 @@ const App = {
                     </div>
                 </div>
                 <div style="display: flex; gap: var(--space-3); font-size: 0.8rem; color: var(--color-text-muted);">
-                    <span style="display: flex; align-items: center; gap: 4px;">
+                    ${(ModelRegistry.showCreditsFor(userModel) && Number(userModel.credit_cost) > 0) ? `
+                    <span data-credits-ui style="display: flex; align-items: center; gap: 4px;">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                        ${userModel.credit_cost || 20} credits
-                    </span>
+                        ${Number(userModel.credit_cost)} credits
+                    </span>` : ''}
                     <span style="display: flex; align-items: center; gap: 4px;">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                         ~${userModel.estimated_runtime_seconds || 60}s
@@ -35048,10 +35370,12 @@ const App = {
                     '<p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">' + umDesc + '</p>' +
                     '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
                         locBadge +
-                        '<span style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' +
-                            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + umc + '" stroke-width="2" style="margin-right:6px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' +
-                            (um.credit_cost || 20) + ' credits' +
-                        '</span>' +
+                        ((ModelRegistry.showCreditsFor(um) && Number(um.credit_cost) > 0)
+                            ? '<span data-credits-ui style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' +
+                                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + umc + '" stroke-width="2" style="margin-right:6px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' +
+                                Number(um.credit_cost) + ' credits' +
+                              '</span>'
+                            : '') +
                         (paramCount > 0 ? '<span style="padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' + paramCount + ' param' + (paramCount === 1 ? '' : 's') + '</span>' : '') +
                         '<span style="padding:6px 12px;background:' + umc + '20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:' + umc + ';">USER</span>' +
                     '</div>' +
@@ -35619,8 +35943,9 @@ const App = {
                 reviewExtraEl.innerHTML = extraParams;
             }
 
-            // Update credits for user model
-            const estimatedCost = userModel.credit_cost || 20;
+            // Update credits for user model (local / self-hosted models and credits-off labs cost 0)
+            const creditsOn = ModelRegistry.showCreditsFor(userModel);
+            const estimatedCost = creditsOn ? Number(userModel.credit_cost || 0) : 0;
             const availableCredits = data.userInfo?.credits || 0;
             const remainingCredits = Math.max(0, availableCredits - estimatedCost);
 
@@ -35641,7 +35966,7 @@ const App = {
                 }
             }
 
-            if (estimatedCost > availableCredits) {
+            if (creditsOn && estimatedCost > 0 && estimatedCost > availableCredits) {
                 Toast.warning(`Insufficient credits. This job requires ${estimatedCost} credits, but you have ${availableCredits}.`);
             }
 
@@ -38821,8 +39146,9 @@ const App = {
     },
 
     async showJobDetails(jobId) {
+        this._openJobDetailId = jobId;
         try {
-            const job = await API.get(`/api/jobs/${jobId}`);
+            const job = await API.get(`/api/jobs/${jobId}`, { skipCache: true });
             if (!job) {
                 Toast.error('Job not found');
                 return;

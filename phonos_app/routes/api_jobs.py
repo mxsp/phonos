@@ -715,12 +715,14 @@ def list_project_jobs(project_id: int):
             (project_id,),
         ).fetchall()
 
+        from ..helpers.models import build_user_model_alias_map
+        user_model_map = build_user_model_alias_map(db)
+
         jobs = []
         for row in rows:
             job = dict(row)
             model_type = job.get('model')
-            model_info = Config.get_model_definition(model_type)
-            job['model_name'] = model_info.get('name', model_type) if model_info else model_type
+            job['model_name'] = get_supported_model_name(model_type, user_model_map=user_model_map)
             jobs.append(job)
 
         return jsonify(jobs)
@@ -1028,18 +1030,14 @@ def _decode_user_model_input(raw_job_data):
 
 
 def _retry_user_model_job(db, job, user_id):
-    """Re-submit a failed local/custom model (``user-model-<id>``) job with its original input."""
+    """Re-submit a failed local/custom model (``user-model-<id>`` or slug alias) job with its original input."""
     from ..helpers.custom_endpoint_runner import ensure_byom_schema, execute_custom_model_job_async
+    from ..helpers.models import resolve_user_model_id
 
     job_id = job['job_id']
     job_db_id = job['id']
-    model_str = str(job['model'] or '')
-    user_model_id = None
-    if model_str.startswith('user-model-'):
-        try:
-            user_model_id = int(model_str.split('user-model-', 1)[1])
-        except ValueError:
-            user_model_id = None
+    model_str = str(job['model'] or '').strip()
+    user_model_id = resolve_user_model_id(db, model_str)
     if user_model_id is None:
         eq_row = db.execute(
             'SELECT user_model_id FROM external_job_queue WHERE job_id = %s ORDER BY id DESC LIMIT 1',
@@ -1095,6 +1093,21 @@ def _retry_user_model_job(db, job, user_id):
         db.rollback()
         logger.error(f"DB error while retrying user model job {job_id} for user {user_id}.", exc_info=True)
         return jsonify({'status': 'error', 'message': 'Database error during job retry.'}), 500
+
+    try:
+        from phonos_app.app import socketio as _sio_retry
+        from ..helpers.custom_endpoint_runner import _emit_custom_job_update
+        _emit_custom_job_update(
+            _sio_retry,
+            db,
+            job_id=job_id,
+            project_id=int(job['project_id']),
+            user_id=int(user_id),
+            fallback={'job_id': job_id, 'status': 'queued', 'project_id': int(job['project_id'])},
+            terminal=False,
+        )
+    except Exception:
+        pass
 
     endpoint_url = (model_dict.get('worker_endpoint_url') or '').strip()
     endpoint_mode = (model_dict.get('endpoint_mode') or ('direct_http' if endpoint_url else 'webhook_bridge')).strip().lower()
@@ -3242,7 +3255,7 @@ def view_output(job_id):
             'view_output.html',
             job=dict(job),
             project_name=project['name'],
-            model_display_name=get_supported_model_name(job.get('model'), short=True),
+            model_display_name=get_supported_model_name(job.get('model'), short=True, db=db),
             metadata=metadata,
             embedding_summary=embedding_summary,
             evo2_view=evo2_view,
@@ -4867,8 +4880,35 @@ def estimate_job_cost():
     if not model_type:
         return jsonify({'status': 'error', 'message': 'Missing model selection.'}), 400
 
+    from ..helpers.usage_limits import credits_enabled
+    from ..helpers.model_location import resolve_custom_run_location, resolve_run_location
+
+    db = get_db()
     model_info = Config.get_model_definition(model_type)
     if not model_info:
+        from ..helpers.models import resolve_user_model_id
+        uid = resolve_user_model_id(db, model_type)
+        if uid is not None:
+            row = db.execute(
+                'SELECT id, model_name, credit_cost, worker_endpoint_url FROM user_models WHERE id = %s',
+                (uid,),
+            ).fetchone()
+            if row:
+                d = dict(row) if hasattr(row, 'keys') else {
+                    'id': row[0], 'model_name': row[1], 'credit_cost': row[2], 'worker_endpoint_url': row[3]
+                }
+                loc = resolve_custom_run_location(d.get('worker_endpoint_url'))
+                is_local = (
+                    (loc and loc.get('kind') in ('local-worker', 'local-container', 'lan', 'self-hosted'))
+                    or '(self-hosted)' in str(d.get('model_name') or '').lower()
+                )
+                cost = 0 if (is_local or not credits_enabled(db)) else int(d.get('credit_cost') or 0)
+                return jsonify({
+                    'status': 'success',
+                    'estimated_cost': cost,
+                    'model': f"user-model-{d['id']}",
+                    'model_name': d.get('model_name') or f"Custom Model #{d['id']}",
+                })
         return jsonify({'status': 'error', 'message': 'Unknown model requested.'}), 400
 
     # Extract sequence and custom params
@@ -4877,8 +4917,19 @@ def estimate_job_cost():
     sequence = strip_fasta_header(raw_sequence)
     custom_params = payload.get('custom_params', {})
 
-    # Calculate adaptive cost
-    estimated_cost = Config.calculate_adaptive_credit_cost(model_type, sequence, custom_params)
+    # Calculate adaptive cost (0 when credits are disabled or model runs locally)
+    if not credits_enabled(db):
+        estimated_cost = 0
+    else:
+        loc = None
+        try:
+            loc = resolve_run_location(model_info)
+        except Exception:
+            loc = None
+        if loc and loc.get('kind') in ('local-worker', 'local-container', 'lan', 'self-hosted'):
+            estimated_cost = 0
+        else:
+            estimated_cost = Config.calculate_adaptive_credit_cost(model_type, sequence, custom_params)
 
     return jsonify({
         'status': 'success',

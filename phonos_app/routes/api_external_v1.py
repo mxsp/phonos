@@ -421,12 +421,23 @@ def external_api_usage():
             ORDER BY count DESC
         """, tuple(params)).fetchall()
 
+        from ..helpers.models import build_user_model_alias_map, resolve_model_identity
+        user_model_map = build_user_model_alias_map(db)
+
         for row in models:
-            model_name = REVERSE_MODEL_MAP.get(row['model_type'], row['model_type'])
-            by_model[model_name] = {
-                'requests': row['count'],
-                'credits_used': row['credits']
-            }
+            raw_mt = row['model_type']
+            model_name = REVERSE_MODEL_MAP.get(raw_mt)
+            if not model_name:
+                _canonical, model_name = resolve_model_identity(raw_mt, user_model_map=user_model_map, short=True)
+            bucket = by_model.get(model_name)
+            if bucket is None:
+                by_model[model_name] = {
+                    'requests': row['count'],
+                    'credits_used': row['credits']
+                }
+            else:
+                bucket['requests'] += row['count']
+                bucket['credits_used'] += row['credits']
 
         log_api_request(f'{API_PREFIX}/usage', 200)
 
@@ -2479,7 +2490,7 @@ def external_api_submit_user_model_job(model_id):
             VALUES (%s, %s, %s, %s, %s, %s, 'pending', %s, 'api')
             RETURNING id, created_at
         """, (job_uuid, request.api_user_id, project_id, job_name, sequence,
-              f'user_model_{model_id}', json.dumps(job_data)))
+              f'user-model-{model_id}', json.dumps(job_data)))
 
         job_row = result.fetchone()
         db.commit()

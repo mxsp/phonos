@@ -56,6 +56,8 @@ TESTS=(
   tests/test_endpoint_regressions.py
   tests/test_inprocess_runner.py
   tests/test_duplicate_card_and_routing.py
+  tests/test_user_model_aliases.py
+  tests/test_job_status_sync.py
 )
 
 failed=()

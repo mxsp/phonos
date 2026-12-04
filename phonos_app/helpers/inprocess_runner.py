@@ -171,8 +171,19 @@ def start(app, job_payload: Dict[str, Any]) -> None:
     def _target() -> None:
         try:
             run_job(app, job_payload)
-        except Exception:  # noqa: BLE001
-            logger.error("In-process runner failed for job %s", job_payload.get("job_id"), exc_info=True)
+        except Exception as exc:  # noqa: BLE001
+            jid = job_payload.get("job_id")
+            logger.error("In-process runner failed for job %s", jid, exc_info=True)
+            if jid:
+                try:
+                    from .listeners import handle_job_status_update
+                    with app.app_context():
+                        handle_job_status_update(
+                            {"job_id": jid, "status": "failed", "message": f"Runner error: {exc}"},
+                            None,
+                        )
+                except Exception:  # noqa: BLE001
+                    logger.error("Fallback fail-update also failed for job %s", jid, exc_info=True)
 
     threading.Thread(target=_target, daemon=True, name=f"job-{str(job_payload.get('job_id'))[:8]}").start()
 

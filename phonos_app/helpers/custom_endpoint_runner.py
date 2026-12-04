@@ -459,6 +459,56 @@ def _job_timeout_s(model_row: Dict[str, Any]) -> int:
     return max(30, min(MAX_JOB_TIMEOUT_S, est * 3))
 
 
+def _emit_custom_job_update(
+    socketio,
+    db,
+    *,
+    job_id: str,
+    project_id: int,
+    user_id: int,
+    fallback: Dict[str, Any],
+    terminal: bool = False,
+) -> None:
+    """Broadcast a canonical ``job_update`` (``{"job": ...}``) to all project members + creator."""
+    if socketio is None:
+        return
+    payload: Dict[str, Any] = dict(fallback)
+    recipients = {int(user_id)}
+    try:
+        row = db.execute("SELECT * FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
+        if row:
+            job_dict = dict(row) if hasattr(row, "keys") else {}
+            job_dict.pop("job_data", None)
+            for k, v in list(job_dict.items()):
+                if isinstance(v, datetime):
+                    job_dict[k] = v.isoformat()
+                elif isinstance(v, (bytes, bytearray, memoryview)):
+                    job_dict.pop(k, None)
+            payload.update(job_dict)
+        if not payload.get("model_name"):
+            from .models import get_supported_model_name
+            payload["model_name"] = get_supported_model_name(payload.get("model"), db=db)
+        if project_id:
+            members = db.execute(
+                "SELECT user_id FROM project_assignments WHERE project_id = %s",
+                (project_id,),
+            ).fetchall()
+            for m in members or []:
+                uid = m["user_id"] if hasattr(m, "keys") else m[0]
+                if uid is not None:
+                    recipients.add(int(uid))
+    except Exception:
+        pass
+
+    for rid in recipients:
+        try:
+            socketio.emit("job_update", {"job": payload}, room=f"user_{rid}")
+            if terminal:
+                socketio.emit("user_info_update", room=f"user_{rid}")
+        except Exception:
+            pass
+
+
 def execute_custom_model_job_async(
     *,
     app,
@@ -477,15 +527,41 @@ def execute_custom_model_job_async(
     except Exception:
         import threading as real_threading
 
+    canonical_model = f"user-model-{model_row['id']}" if model_row.get("id") else ""
+    model_display_name = model_row.get("model_name") or canonical_model
+
     def _runner() -> None:
         from .database import get_db
 
         try:
             with app.app_context():
                 db = get_db()
-                db.execute("UPDATE jobs SET status = 'running', updated_at = CURRENT_TIMESTAMP WHERE job_id = %s", (job_id,))
-                db.execute("UPDATE external_job_queue SET status = 'processing', updated_at = CURRENT_TIMESTAMP WHERE job_id = %s", (job_db_id,))
+                db.execute(
+                    "UPDATE jobs SET status = 'running', updated_at = CURRENT_TIMESTAMP "
+                    "WHERE job_id = %s AND status NOT IN ('completed', 'failed')",
+                    (job_id,),
+                )
+                db.execute(
+                    "UPDATE external_job_queue SET status = 'processing', updated_at = CURRENT_TIMESTAMP "
+                    "WHERE job_id = %s AND status NOT IN ('completed', 'failed')",
+                    (job_db_id,),
+                )
                 db.commit()
+                _emit_custom_job_update(
+                    socketio,
+                    db,
+                    job_id=job_id,
+                    project_id=project_id,
+                    user_id=user_id,
+                    fallback={
+                        "job_id": job_id,
+                        "status": "running",
+                        "project_id": project_id,
+                        "model": canonical_model,
+                        "model_name": model_display_name,
+                    },
+                    terminal=False,
+                )
         except Exception as exc:
             logger.warning("Could not mark custom job %s running: %s", job_id, exc)
 
@@ -534,21 +610,41 @@ def execute_custom_model_job_async(
                     (model_row["id"],),
                 )
                 db.commit()
-
-            if socketio is not None:
                 try:
-                    socketio.emit(
-                        "job_update",
-                        {
-                            "job_id": job_id,
-                            "status": "completed",
-                            "output_file": filename,
-                            "project_id": project_id,
+                    from .analytics import track_event
+                    track_event(
+                        user_id=user_id,
+                        event_type="job_completed",
+                        credits_used=int(model_row.get("credit_cost") or 0),
+                        compute_time=exec_sec,
+                        project_id=project_id,
+                        job_id=job_db_id,
+                        metadata={
+                            "model": canonical_model,
+                            "model_name": model_display_name,
                         },
-                        room=f"user_{user_id}",
                     )
-                except Exception:
-                    pass
+                except Exception as track_exc:
+                    logger.debug("Could not record analytics for custom job %s: %s", job_id, track_exc)
+
+                _emit_custom_job_update(
+                    socketio,
+                    db,
+                    job_id=job_id,
+                    project_id=project_id,
+                    user_id=user_id,
+                    fallback={
+                        "job_id": job_id,
+                        "status": "completed",
+                        "output_file": filename,
+                        "output_file_size": fsize,
+                        "execution_time": exec_sec,
+                        "project_id": project_id,
+                        "model": canonical_model,
+                        "model_name": model_display_name,
+                    },
+                    terminal=True,
+                )
             logger.info("Custom endpoint job %s completed (%s, %d ms)", job_id, filename, res["latency_ms"])
         except Exception as exc:
             logger.error("Custom endpoint job %s failed: %s", job_id, exc)
@@ -564,17 +660,25 @@ def execute_custom_model_job_async(
                         (job_db_id,),
                     )
                     db.commit()
+                    _emit_custom_job_update(
+                        socketio,
+                        db,
+                        job_id=job_id,
+                        project_id=project_id,
+                        user_id=user_id,
+                        fallback={
+                            "job_id": job_id,
+                            "status": "failed",
+                            "message": str(exc)[:500],
+                            "error": str(exc)[:500],
+                            "project_id": project_id,
+                            "model": canonical_model,
+                            "model_name": model_display_name,
+                        },
+                        terminal=True,
+                    )
             except Exception:
                 pass
-            if socketio is not None:
-                try:
-                    socketio.emit(
-                        "job_update",
-                        {"job_id": job_id, "status": "failed", "error": str(exc)[:500], "project_id": project_id},
-                        room=f"user_{user_id}",
-                    )
-                except Exception:
-                    pass
 
     t = real_threading.Thread(target=_runner, daemon=True, name=f"byom-{job_id[:8]}")
     t.start()

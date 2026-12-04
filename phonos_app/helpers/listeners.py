@@ -72,10 +72,12 @@ def handle_job_status_update(data, r=None):
 
         creator_id = job_info["creator_id"]
 
-        # Guard against duplicate messages: skip if job already in terminal state
-        if status in ("completed", "failed") and job_info["current_status"] in ("completed", "failed"):
+        # Guard against out-of-order / duplicate messages: once a job has reached a
+        # terminal state ('completed' or 'failed'), never let a delayed 'processing'
+        # or duplicate terminal message overwrite it back to an older state.
+        if job_info["current_status"] in ("completed", "failed"):
             logger.info(
-                "[REDIS-LISTENER] Job %s already in terminal state '%s', skipping duplicate '%s' message.",
+                "[REDIS-LISTENER] Job %s already in terminal state '%s', ignoring '%s' message.",
                 job_id, job_info["current_status"], status,
             )
             return
@@ -93,7 +95,8 @@ def handle_job_status_update(data, r=None):
 
         if status == "processing":
             db.execute(
-                "UPDATE jobs SET status = %s, message = %s WHERE job_id = %s",
+                "UPDATE jobs SET status = %s, message = %s, updated_at = CURRENT_TIMESTAMP "
+                "WHERE job_id = %s AND status NOT IN ('completed', 'failed')",
                 ("processing", data.get("message"), job_id),
             )
             db.execute(
@@ -382,7 +385,7 @@ def handle_job_status_update(data, r=None):
                         job_metadata[meta_key] = val
 
                 db.execute(
-                    "UPDATE jobs SET status = %s, output_file = %s, output_file_size = %s, execution_time = %s, message = %s, policy = %s WHERE job_id = %s",
+                    "UPDATE jobs SET status = %s, output_file = %s, output_file_size = %s, execution_time = %s, message = %s, policy = %s, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
                     (
                         "completed",
                         main_output_path,
@@ -436,7 +439,7 @@ def handle_job_status_update(data, r=None):
             refund_amount = job_cost_row["cost"] if job_cost_row and job_cost_row["cost"] is not None else 1
 
             db.execute(
-                "UPDATE jobs SET status = %s, message = %s, execution_time = %s WHERE job_id = %s",
+                "UPDATE jobs SET status = %s, message = %s, execution_time = %s, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
                 ("failed", error_message, execution_time, job_id),
             )
             db.execute(
@@ -458,11 +461,19 @@ def handle_job_status_update(data, r=None):
             return
 
         job_data = dict(job_row)
-        # Convert datetime fields to ISO format strings for JSON serialization
+        job_data.pop("job_data", None)
+        # Convert datetime / binary fields safely for JSON serialization
         from datetime import datetime as dt
-        for key, value in job_data.items():
+        for key, value in list(job_data.items()):
             if isinstance(value, dt):
                 job_data[key] = value.isoformat()
+            elif isinstance(value, (bytes, bytearray, memoryview)):
+                job_data.pop(key, None)
+        try:
+            from .models import get_supported_model_name
+            job_data["model_name"] = get_supported_model_name(job_data.get("model"), db=db)
+        except Exception:
+            pass
 
         is_pipeline_job = bool(job_data.get("pipeline_id"))
 

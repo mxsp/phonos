@@ -238,6 +238,7 @@ def _register_custom_model(db, model: Dict[str, Any], url: str, actor_id: Option
         "output_format": spec["output"],
         "response_output_path": spec["result_path"],
         "estimated_runtime_seconds": spec["runtime_s"],
+        "credit_cost": 0,
         "endpoint_mode": "direct_http",
         "auth_type": "none",
         "is_public": True,
@@ -337,14 +338,15 @@ def sync_managed_custom_model_schemas(db) -> None:
                 pass
             continue
         try:
-            row = db.execute("SELECT input_schema FROM user_models WHERE id = %s", (int(info["id"]),)).fetchone()
+            row = db.execute("SELECT input_schema, credit_cost FROM user_models WHERE id = %s", (int(info["id"]),)).fetchone()
             if not row:
                 continue
             raw_cur = row["input_schema"] if hasattr(row, "keys") else row[0]
+            cur_cost = row["credit_cost"] if hasattr(row, "keys") else row[1]
             expected = json.dumps(spec["schema"])
-            if raw_cur != expected:
+            if raw_cur != expected or int(cur_cost or 0) != 0:
                 db.execute(
-                    "UPDATE user_models SET input_schema = %s, output_format = %s, response_output_path = %s, estimated_runtime_seconds = %s WHERE id = %s",
+                    "UPDATE user_models SET input_schema = %s, output_format = %s, response_output_path = %s, estimated_runtime_seconds = %s, credit_cost = 0 WHERE id = %s",
                     (expected, spec["output"], spec["result_path"], spec["runtime_s"], int(info["id"])),
                 )
                 updated = True

@@ -556,12 +556,17 @@ def submit_agent_job():
             return _error("Auto-run is not enabled for this chat.", 403)
         if not jobtokens.verify(auto_token, user["id"], chat_id, draft):
             return _error("The auto-run permission expired or does not match this job.", 403)
-    # Support BYOM custom model jobs (user-model-<id>) directly from Copilot
-    if model.startswith("user-model-"):
-        try:
-            custom_db_id = int(model.split("user-model-", 1)[1])
-        except ValueError:
+    # Support BYOM custom model jobs (user-model-<id>, user_model_<id>, custom-<id>,
+    # 16-char model_id slug, or Model Library catalog key) directly from Copilot
+    from ..helpers.models import canonical_model_id, resolve_user_model_id
+    from config import Config as _Cfg
+    custom_db_id = None
+    if not _Cfg.get_model_definition(canonical_model_id(model)):
+        custom_db_id = resolve_user_model_id(db, model)
+    if custom_db_id is not None or model.startswith("user-model-"):
+        if custom_db_id is None:
             return _error("Invalid custom model identifier.", 400)
+        canonical_model = f"user-model-{custom_db_id}"
         import uuid as _uuid
         from ..helpers.custom_endpoint_runner import ensure_byom_schema, execute_custom_model_job_async
         ensure_byom_schema(db)
@@ -577,7 +582,7 @@ def submit_agent_job():
         cur = db.execute(
             "INSERT INTO jobs (job_id, project_id, creator_id, name, model, status, created_at) "
             "VALUES (%s, %s, %s, %s, %s, 'queued', CURRENT_TIMESTAMP) RETURNING id",
-            (job_id, project_id, user["id"], jname, model),
+            (job_id, project_id, user["id"], jname, canonical_model),
         )
         jf = cur.fetchone()
         job_db_id = int((jf["id"] if isinstance(jf, dict) or hasattr(jf, "keys") else jf[0]) if jf else cur.lastrowid)
@@ -603,7 +608,8 @@ def submit_agent_job():
             "job": {
                 "job_id": job_id,
                 "name": jname,
-                "model": model,
+                "model": canonical_model,
+                "model_name": mdict.get("model_name") or canonical_model,
                 "status": "running" if mdict.get("worker_endpoint_url") else "queued",
                 "cost": 0,
                 "project_id": project_id,

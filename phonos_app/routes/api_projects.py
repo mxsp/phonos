@@ -1819,7 +1819,14 @@ def get_project_jobs(project_id):
         LIMIT 50
     ''', (project_id,)).fetchall()
 
-    jobs = [dict(row) for row in jobs_q]
+    from ..helpers.models import build_user_model_alias_map, get_supported_model_name
+    user_model_map = build_user_model_alias_map(db)
+    jobs = []
+    for row in jobs_q:
+        d = dict(row)
+        d['model'] = d.get('model_name')
+        d['model_name'] = get_supported_model_name(d.get('model'), user_model_map=user_model_map)
+        jobs.append(d)
 
     # Get job statistics
     stats = db.execute('''

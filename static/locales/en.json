@@ -3066,6 +3066,7 @@
     "warningDeleted": "Warning deleted"
   },
   "phonosViewer": {
+    "viewReset": "Reset View",
     "backgroundPrefix": "Background: ",
     "bg": "BG",
     "bgTooltip": "Cycle background (B)",

@@ -16,7 +16,7 @@
     {% set admin_active = '' %}
     {% include 'partials/_admin_topbar.html' %}
     <div id="iot-builder-container"></div>
-    <script src="{{ url_for('static', filename='js/iot-ui-builder.js') }}?v=dcd405d4"></script>
+    <script src="{{ url_for('static', filename='js/iot-ui-builder.js') }}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
             const deviceId = {{ device.id|int }};

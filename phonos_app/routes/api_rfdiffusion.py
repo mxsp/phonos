@@ -55,7 +55,7 @@ class _DynamicNvidiaKey:
         return self._val().strip(*args, **kwargs)
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
 from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
@@ -63,6 +63,12 @@ except Exception:  # pragma: no cover
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
 RFDIFFUSION_ENDPOINT = _nim_url(("type-12",), "RFDIFFUSION_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/rfdiffusion/generate")
+
+
+def current_rfdiffusion_endpoint() -> str:
+    """RFDIFFUSION_ENDPOINT as configured right now (the constant above is its value when the server started)."""
+    return _live_url(("type-12",), "RFDIFFUSION_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/rfdiffusion/generate")
+
 
 # Redis configuration
 REDIS_HOST = os.environ.get('REDIS_HOST', 'localhost')
@@ -275,11 +281,12 @@ def predict():
 def _sync_predict(db, user_id, input_pdb, contigs, hotspot_res,
                   diffusion_steps, noise_scale, partial_T, project_id):
     """Synchronous prediction for small jobs."""
-    if _key_missing(RFDIFFUSION_ENDPOINT, NVIDIA_API_KEY):
+    endpoint_url = current_rfdiffusion_endpoint()  # looked up per request
+    if _key_missing(endpoint_url, NVIDIA_API_KEY):
         return jsonify({'error': 'Model provider API key not configured'}), 503
 
     headers = {
-        **_auth_headers(RFDIFFUSION_ENDPOINT, NVIDIA_API_KEY),
+        **_auth_headers(endpoint_url, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "NVCF-POLL-SECONDS": "30",
     }
@@ -300,10 +307,10 @@ def _sync_predict(db, user_id, input_pdb, contigs, hotspot_res,
 
     try:
         response = requests.post(
-            RFDIFFUSION_ENDPOINT,
+            endpoint_url,
             headers=headers,
             json=payload,
-            timeout=300
+            timeout=_read_timeout(endpoint_url, 300)
         )
 
         if response.status_code != 200:

@@ -10,9 +10,9 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_hub.css') }}?v=mlcards2">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_containers.css') }}?v=f376fab6">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_endpoints.css') }}?v=mlcards1">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_hub.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_containers.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_endpoints.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/deps_installer.css') }}">
     {% include '_i18n_scripts.html' %}
 </head>
@@ -61,12 +61,12 @@
     {% include 'partials/hub/modals.html' %}
 
     <script>window.HUB_CSRF = {{ csrf_token|tojson }}; window.HUB_ME = {{ (session.get('user_id') or 0)|int }};</script>
-    <script src="{{ url_for('static', filename='js/hub_dialog.js') }}?v=f376fab6"></script>
-    <script src="{{ url_for('static', filename='js/admin_models.js') }}?v=mlcards2"></script>
-    <script src="{{ url_for('static', filename='js/admin_containers.js') }}?v=f376fab6"></script>
-    <script src="{{ url_for('static', filename='js/admin_endpoints.js') }}?v=f376fab6"></script>
+    <script src="{{ url_for('static', filename='js/hub_dialog.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_models.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_containers.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_endpoints.js') }}"></script>
     <script src="{{ url_for('static', filename='js/deps_installer.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/admin_hub.js') }}?v=2fdac738"></script>
+    <script src="{{ url_for('static', filename='js/admin_hub.js') }}"></script>
 {% include '_phonos_shell.html' %}
 </body>
 </html>

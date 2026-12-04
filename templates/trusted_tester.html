@@ -5,8 +5,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="trustedTester.pageTitle">Phonos - Trusted Tester Program</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}?v=6248268e">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=6e8a3deb">
+    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
     {% include '_i18n_scripts.html' %}
     <style>
         .tt-card { max-width: 640px; }
@@ -23,7 +23,7 @@
         .tt-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-4); }
         @media (max-width: 560px) { .tt-steps { grid-template-columns: 1fr; } }
     </style>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist-legacy.css') }}?v=cdf47d51">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist-legacy.css') }}">
 </head>
 <body>
 {% set app = state.application %}

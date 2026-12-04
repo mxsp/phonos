@@ -14,7 +14,7 @@ from ..helpers.security import csrf_protect
 
 
 # OpenFold3 API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
 from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
@@ -22,6 +22,12 @@ except Exception:  # pragma: no cover - minimal worker environments
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
 NVIDIA_OPENFOLD3_URL = _nim_url(('openfold3',), "OPENFOLD3_API_URL", "https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict")
+
+
+def current_nvidia_openfold3_url() -> str:
+    """NVIDIA_OPENFOLD3_URL as configured right now (the constant above is its value when the server started)."""
+    return _live_url(('openfold3',), "OPENFOLD3_API_URL", "https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict")
+
 NVIDIA_STATUS_URL = os.getenv(
     "OPENFOLD3_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"
@@ -174,6 +180,7 @@ def openfold3_predict():
     Returns:
         JSON with predicted structure and confidence metrics
     """
+    endpoint_url = current_nvidia_openfold3_url()  # looked up per request
     try:
         data = request.get_json()
 
@@ -361,7 +368,7 @@ def openfold3_predict():
 
         # Prepare API request headers
         headers = {
-            **_auth_headers(NVIDIA_OPENFOLD3_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
             "NVCF-POLL-SECONDS": str(NVCF_INITIAL_POLL)
@@ -372,10 +379,10 @@ def openfold3_predict():
 
         # Call OpenFold3 API (60s connect, 90s read — gives buffer beyond NVCF-POLL-SECONDS)
         response = requests.post(
-            url=NVIDIA_OPENFOLD3_URL,
+            url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=(60, 90)
+            timeout=(60, _read_timeout(endpoint_url, 90))
         )
 
         if response.status_code == 200:
@@ -449,6 +456,7 @@ def openfold3_predict():
 @login_required
 def openfold3_status(task_id):
     """Check status of an async OpenFold3 prediction task."""
+    endpoint_url = current_nvidia_openfold3_url()  # looked up per request
     try:
         # Validate task_id format
         if not task_id or len(task_id) > 128 or not task_id.replace('-', '').replace('_', '').isalnum():
@@ -473,7 +481,7 @@ def openfold3_status(task_id):
 
         # Poll NVIDIA status once
         headers = {
-            **_auth_headers(NVIDIA_OPENFOLD3_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Accept": "application/json"
         }
         status_url = NVIDIA_STATUS_URL.format(task_id=task_id)

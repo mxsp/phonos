@@ -538,6 +538,15 @@ def call_openfold3_api(
                     continue
                 raise Exception(f"Rate limited after {API_MAX_RETRIES + 1} attempts")
 
+            elif response.status_code >= 500:
+                if "health.api.nvidia.com" in NVIDIA_OPENFOLD3_URL:
+                    raise Exception(
+                        f"Upstream NVIDIA cloud service error (HTTP {response.status_code}). "
+                        "Your inputs passed validation, but NVIDIA's hosted OpenFold3 NIM endpoint is currently returning InternalServerError. "
+                        "Retry later or deploy a local container in Model Library."
+                    )
+                raise Exception(f"API error: {response.status_code} - {response.text[:500]}")
+
             else:
                 raise Exception(f"API error: {response.status_code} - {response.text[:500]}")
 

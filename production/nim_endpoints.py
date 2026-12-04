@@ -9,8 +9,10 @@ Order (first match wins):
      is swapped, e.g. ``http://gpu-box:8000`` + ``/biology/mit/boltz2/predict``.
   4. The built-in cloud default
 
-Resolved once at import time (routes and standalone workers alike), so changes
-apply after a server restart (Server Settings has a restart button).
+``nim_url`` resolves once at import time, which is what a standalone worker process wants: its changes apply
+after the worker restarts. The web server's direct-run routes call ``live_nim_url`` (phonos_app/helpers/
+nim_endpoints.py) once per request instead, and the in-process job runner reloads the worker module per job,
+so for those a change applies at once.
 """
 from __future__ import annotations
 
@@ -130,16 +132,22 @@ def reset_cache() -> None:
             other._cache = None
 
 
-def nim_url(model_ids: Iterable[str] | str, env_var: str, default: str) -> str:
-    """Return the effective URL for a built-in NIM model (see module docstring)."""
+def resolve_url(model_ids: Iterable[str] | str, env_var: str, default: str,
+                overrides: Dict[str, str], base: str) -> str:
+    """The module-docstring precedence applied to the given ``overrides`` and NIM ``base`` URL (no I/O)."""
     explicit = (os.environ.get(env_var) or "").strip() if env_var else ""
     if explicit:
         return explicit
     ids = [model_ids] if isinstance(model_ids, str) else list(model_ids)
-    overrides, base = _load()
     for mid in ids:
         if overrides.get(mid):
             return overrides[mid]
     if base and base != CLOUD_BASE and default.startswith(CLOUD_BASE):
         return base + default[len(CLOUD_BASE):]
     return default
+
+
+def nim_url(model_ids: Iterable[str] | str, env_var: str, default: str) -> str:
+    """Return the effective URL for a built-in NIM model (see module docstring)."""
+    overrides, base = _load()
+    return resolve_url(model_ids, env_var, default, overrides, base)

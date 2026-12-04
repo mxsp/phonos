@@ -757,7 +757,10 @@
     }
 
     function t(key, fallback) {
-        return window.i18n ? window.i18n.t('phonosViewer.' + key) : fallback;
+        if (!window.i18n) return fallback;
+        var fullKey = 'phonosViewer.' + key;
+        var val = window.i18n.t(fullKey);
+        return (val && val !== fullKey) ? val : fallback;
     }
 
     /* Keyboard cheat sheet — rendered lazily into the viewer container. */

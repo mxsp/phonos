@@ -1758,12 +1758,26 @@ details[open] summary::before {
 }
 
 .molmim-toolbar-main {
-    display: grid;
-    grid-template-columns: minmax(220px, 1fr) 180px 120px;
+    display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    flex: 1;
-    min-width: 280px;
+    flex: 1 1 320px;
+    min-width: 0;
+}
+
+.molmim-toolbar-main .molmim-search-input,
+.molmim-toolbar-main input[type="search"],
+.molmim-toolbar-main input[type="text"] {
+    flex: 1 1 160px;
+    min-width: 140px;
+}
+
+.molmim-toolbar-main select {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 110px;
+    max-width: 100%;
 }
 
 .molmim-toolbar-actions {
@@ -2646,7 +2660,10 @@ details[open] summary::before {
         display: inline-flex;
     }
 
-    .dashboard-container.molmim-sidebar-enabled .molmim-right-sidebar,
+    .dashboard-container.molmim-sidebar-enabled:not(.molmim-detail-open) .molmim-right-sidebar {
+        display: none;
+    }
+
     .dashboard-container.molmim-detail-open .molmim-right-sidebar {
         display: block;
         position: fixed;
@@ -2677,7 +2694,13 @@ details[open] summary::before {
 }
 
 @media (max-width: 1024px) {
-    .dashboard-container {
+    .dashboard-container,
+    .dashboard-container.structure-sidebar-enabled,
+    .dashboard-container.sidebar-collapsed.structure-sidebar-enabled,
+    .dashboard-container.molmim-sidebar-enabled,
+    .dashboard-container.sidebar-collapsed.molmim-sidebar-enabled,
+    .dashboard-container.molmim-detail-open,
+    .dashboard-container.sidebar-collapsed.molmim-detail-open {
         display: block;
         width: 100%;
     }

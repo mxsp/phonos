@@ -1805,3 +1805,44 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
     .pa-shell { grid-template-columns: 240px minmax(0, 1fr); }
     .pa-rail { display: none; }
 }
+
+/* ---------------------------------------------------------------------------
+   Copilot v2: settings (provider, API keys, harness) and stream extras
+   --------------------------------------------------------------------------- */
+.pa-key-status { margin: 0 0 10px; padding: 6px 10px; border-radius: var(--radius-sm, 4px); font-size: 0.74rem;
+    border: 1px solid rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.07); color: var(--text-secondary, #C7D0DB); }
+.pa-key-status.is-warn { border-color: rgba(217, 130, 43, 0.5); background: rgba(217, 130, 43, 0.1); color: #ffd59e; }
+.pa-advanced { margin: 0 0 10px; font-size: 0.76rem; }
+.pa-advanced > summary { cursor: pointer; color: var(--text-tertiary, #AFBDCC); margin-bottom: 8px; }
+.pa-model-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.pa-model-tools .pa-model-search { flex: 1 1 180px; min-width: 0; }
+.pa-model-select { width: 100%; min-height: 9.5em; font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.74rem; }
+.pa-model-meta { font-size: 0.7rem; margin-top: 4px; word-break: break-word; }
+.pa-field > input + .pa-model-meta, .pa-field > select + input { margin-top: 6px; }
+.pa-check-sm { margin: 0; font-size: 0.7rem; }
+.pa-key-list { display: flex; flex-direction: column; gap: 6px; }
+.pa-key-list .pa-key-row { display: grid; grid-template-columns: minmax(150px, 220px) 1fr; gap: 4px 10px; align-items: center;
+    padding: 8px 10px; border: 1px solid var(--border-color, rgba(255, 255, 255, 0.16)); border-radius: var(--radius-md, 8px); }
+.pa-key-list .pa-key-row.is-active { border-color: rgba(16, 185, 129, 0.5); }
+.pa-key-name { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.78rem; }
+.pa-key-input { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.pa-key-input input { flex: 1 1 auto; min-width: 0; }
+.pa-key-msg { grid-column: 1 / -1; font-size: 0.7rem; }
+.pa-key-msg:empty { display: none; }
+.pa-badge.is-ok { border-color: rgba(16, 185, 129, 0.45); color: var(--accent-primary-light, #34d399); }
+.pa-harness-text { width: 100%; font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.74rem; line-height: 1.45; resize: vertical; }
+.pa-prompt-preview { margin: 10px 0 0; padding: 10px; max-height: 50vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
+    font-size: 0.7rem; line-height: 1.45; border: 1px solid var(--border-color, rgba(255, 255, 255, 0.16)); border-radius: var(--radius-md, 8px);
+    background: rgba(0, 0, 0, 0.18); }
+.pa-prompt-preview[hidden] { display: none; }
+.pa-select.is-warn { border-color: rgba(217, 130, 43, 0.6); }
+.pa-notice-sm { font-size: 0.7rem; padding: 5px 8px; margin: 4px 0; }
+.pa-thinking { margin: 0 0 6px; font-size: 0.74rem; color: var(--text-tertiary, #AFBDCC); }
+.pa-thinking[hidden] { display: none; }
+.pa-thinking > summary { cursor: pointer; }
+.pa-thinking-text { white-space: pre-wrap; max-height: 220px; overflow-y: auto; margin-top: 4px; padding-left: 8px;
+    border-left: 2px solid var(--border-color, rgba(255, 255, 255, 0.16)); }
+.pa-typing { color: var(--text-tertiary, #AFBDCC); font-size: 0.78rem; animation: pa-pulse 1.4s ease-in-out infinite; }
+@keyframes pa-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+@media (max-width: 640px) { .pa-key-list .pa-key-row { grid-template-columns: 1fr; } }
+.pa-check-sm { white-space: nowrap; }

@@ -13,7 +13,6 @@ reports progress through ``emit`` so the chat can show a live card per helper.
 
 from __future__ import annotations
 
-import json
 import queue
 import threading
 import time
@@ -90,6 +89,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     """Run one subagent to completion (blocking).  Safe to call in a thread."""
     from .db import independent_db
     from .llm import ProviderError, stream_completion
+    from . import toolcalls
     from .store import trim_result
     from .tools import ToolContext, ToolError, execute_tool
 
@@ -103,6 +103,8 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
         prompt += "\n\nContext from the main assistant (data):\n" + context_text.strip()[:12000]
     messages.append({"role": "user", "content": prompt})
     tools = _schemas(web_enabled)
+    known = {tool["function"]["name"] for tool in tools}
+    text_tools = False
     answer = ""
     used: list[str] = []
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
@@ -118,11 +120,14 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                     break
                 text_parts: list[str] = []
                 calls: list[dict] = []
+                raw_blocks = None
                 pending = ""
                 last_flush = time.monotonic()
+                send = toolcalls.to_text_protocol(messages) if text_tools else messages
                 try:
                     for event in stream_completion(
-                        db=db, model=model, messages=messages, tools=tools or None, temperature=0.2,
+                        db=db, model=model, messages=send, tools=None if text_tools else (tools or None),
+                        temperature=0.2,
                         timeout_s=180, session_id=f"phonos-sub-{sub_id}", profile_id=profile_id,
                         reasoning_effort=reasoning_effort,
                     ):
@@ -138,30 +143,44 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                                 last_flush = time.monotonic()
                         elif kind == "done":
                             calls = event.get("tool_calls") or []
+                            raw_blocks = event.get("raw_blocks")
                             for key in usage_total:
                                 usage_total[key] += int((event.get("usage") or {}).get(key) or 0)
                 except ProviderError as exc:
+                    if exc.code == "tools_unsupported" and not text_tools and not text_parts and tools:
+                        text_tools = True
+                        messages[0] = {"role": "system",
+                                       "content": messages[0]["content"] + "\n\n"
+                                       + toolcalls.text_protocol_prompt(tools)}
+                        continue
                     error = str(exc.detail)
                     break
                 if pending:
                     emit({"type": "subagent_delta", "sub_id": sub_id, "text": pending})
                 content = "".join(text_parts)
+                if not calls and "<tool_call" in content:
+                    content, calls = toolcalls.extract_text_calls(content, known)
+                    raw_blocks = None
                 if not calls:
                     answer = content
                     break
-                messages.append({"role": "assistant", "content": content, "tool_calls": calls})
+                entry = {"role": "assistant", "content": content, "tool_calls": calls}
+                if raw_blocks:
+                    entry["_raw"] = raw_blocks
+                messages.append(entry)
                 for index, call in enumerate(calls):
                     fn = call.get("function") or {}
-                    name = str(fn.get("name") or "")
+                    name = toolcalls.normalize_name(str(fn.get("name") or ""), known)
                     call_id = str(call.get("id") or f"sub_{steps}_{index}")
                     call["id"] = call_id
+                    args = None
                     try:
-                        args = json.loads(fn.get("arguments") or "{}")
-                        if not isinstance(args, dict):
-                            args = {}
-                    except (TypeError, ValueError):
-                        args = {}
-                    if name not in sub_tool_names():
+                        args = toolcalls.parse_arguments(fn.get("arguments"))
+                    except toolcalls.ArgumentError as exc:
+                        result = {"ok": False, "error": f"Arguments could not be read: {exc}"}
+                    if args is None:
+                        pass
+                    elif name not in sub_tool_names():
                         result = {"ok": False, "error": f"{name} is not available to subagents."}
                     else:
                         try:
@@ -172,7 +191,8 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                     emit({"type": "subagent_tool", "sub_id": sub_id, "name": name,
                           "ok": bool(result.get("ok", True)),
                           "summary": str(result.get("summary") or result.get("error") or "")[:240]})
-                    messages.append({"role": "tool", "tool_call_id": call_id, "content": trim_result(result)})
+                    messages.append({"role": "tool", "tool_call_id": call_id, "_name": name,
+                                     "content": trim_result(result)})
             else:
                 error = error or "The subagent reached its step limit."
                 answer = answer or "".join(text_parts) if steps else ""

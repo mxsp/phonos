@@ -312,13 +312,19 @@ def split_url(url: str) -> Dict[str, str]:
 
 
 def _live_url(spec: Dict[str, Any]) -> Optional[str]:
-    """URL the running server resolved at import time (None when the route is not loaded)."""
+    """URL the running server resolved at import time (None when the route is not loaded).
+
+    A route that defines ``current_<constant>()`` looks the URL up again for every request, so a changed
+    endpoint applies at once and there is nothing a restart would add: report nothing for it.
+    """
     import sys
 
     live = spec.get("live")
     if not live:
         return None
     mod = sys.modules.get(f"phonos_app.routes.{live[0]}")
+    if mod is not None and callable(getattr(mod, f"current_{live[1].lower()}", None)):
+        return None
     val = getattr(mod, live[1], None) if mod else None
     return str(val) if val else None
 

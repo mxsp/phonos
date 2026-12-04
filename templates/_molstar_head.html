@@ -1,7 +1,7 @@
 {# Mol* (pdbe-molstar) viewer includes — replaces 3Dmol.js #}
 {# Include this in <head> of any template that needs 3D molecular visualization #}
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pdbe-molstar@3.11.0/build/pdbe-molstar.css">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/phonos_viewer.css') }}?v=86548956">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/phonos_viewer.css') }}">
 <script src="https://cdn.jsdelivr.net/npm/pdbe-molstar@3.11.0/build/pdbe-molstar-plugin.js"></script>
 <script>
 /* PhonosViewer crash debug — visible error on page */
@@ -27,4 +27,4 @@ window.addEventListener('unhandledrejection', function(ev) {
     el.appendChild(d);
 });
 </script>
-<script src="{{ url_for('static', filename='js/phonos_viewer.js') }}?v=c2ddb55d"></script>
+<script src="{{ url_for('static', filename='js/phonos_viewer.js') }}"></script>

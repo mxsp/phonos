@@ -17,9 +17,9 @@
     
     <!-- Theme & Fonts -->
     <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}?v=c76ad435">
-    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}?v=6248268e">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=6e8a3deb">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     
     <!-- CodeMirror 5 CSS -->
@@ -28,14 +28,14 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/scroll/simplescrollbars.min.css">
     <!-- xterm.js CSS -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/notebook.css') }}?v=ab01f823">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/bureau.css') }}?v=79a12222">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/wolfram_nb.css') }}?v=bd5d9fe0">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/quantum_circuit.css') }}?v=2ef7f6e7">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/wolfram-nb-errors.css') }}?v=46005128">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/notebook_docs.css') }}?v=bc0e1c0c">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}?v=9e43b44e">
-    <script src="{{ url_for('static', filename='js/grid-snap.js') }}?v=191f838c" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/notebook.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/bureau.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/wolfram_nb.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/quantum_circuit.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/wolfram-nb-errors.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/notebook_docs.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
+    <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
 <body class="nb-app" data-theme="dark">
     
@@ -1329,11 +1329,11 @@
         window.PHONOS_USER = {{ current_user | tojson }};
     </script>
 
-    <script src="{{ url_for('static', filename='js/wolfram_nb.js') }}?v=283211a9"></script>
-    <script src="{{ url_for('static', filename='js/wolfram_ui.js') }}?v=ea73216f"></script>
-    <script src="{{ url_for('static', filename='js/quantum_circuit.js') }}?v=819f40f7"></script>
-    <script src="{{ url_for('static', filename='js/notebook.js') }}?v=b61060ce"></script>
-    <script src="{{ url_for('static', filename='js/bureau_projects.js') }}?v=7b1c4b71"></script>
+    <script src="{{ url_for('static', filename='js/wolfram_nb.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/wolfram_ui.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/quantum_circuit.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/notebook.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/bureau_projects.js') }}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function() {
             if (window.NotebookModule) {

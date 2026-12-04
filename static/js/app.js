@@ -785,6 +785,17 @@ const API = {
             if (cached) return cached;
         }
 
+        // Deduplicate concurrent identical GET requests so rapid view switches
+        // don't pile up duplicate /api/projects fetches and saturate connections.
+        const inFlightKey = isGet && !skipCache ? this._getCacheKey(endpoint, options) : null;
+        if (inFlightKey) {
+            this._inFlight = this._inFlight || new Map();
+            if (this._inFlight.has(inFlightKey)) {
+                return this._inFlight.get(inFlightKey);
+            }
+        }
+
+        const runRequest = (async () => {
         const config = {
             headers: {
                 'Content-Type': 'application/json',
@@ -860,6 +871,7 @@ const API = {
 
             return data;
         } catch (error) {
+            clearTimeout(timeoutId);
             if (!silent) console.error('API Error:', error);
 
             if (error.name === 'AbortError') {
@@ -878,6 +890,18 @@ const API = {
 
             throw error;
         }
+        })();
+
+        if (inFlightKey) {
+            this._inFlight.set(inFlightKey, runRequest);
+            runRequest.finally(() => {
+                if (this._inFlight && this._inFlight.get(inFlightKey) === runRequest) {
+                    this._inFlight.delete(inFlightKey);
+                }
+            });
+        }
+
+        return runRequest;
     },
 
     _getErrorCodeFromStatus(status) {
@@ -1934,17 +1958,28 @@ const Animations = {
             return;
         }
 
+        if (this._transitionTimer) {
+            clearTimeout(this._transitionTimer);
+            this._transitionTimer = null;
+        }
+        if (this._enterTimer) {
+            clearTimeout(this._enterTimer);
+            this._enterTimer = null;
+        }
+
         // Exit animation
         contentArea.classList.add('view-transition-exit');
 
-        setTimeout(() => {
+        this._transitionTimer = setTimeout(() => {
+            this._transitionTimer = null;
             callback();
 
             // Enter animation
             contentArea.classList.remove('view-transition-exit');
             contentArea.classList.add('view-transition-enter');
 
-            setTimeout(() => {
+            this._enterTimer = setTimeout(() => {
+                this._enterTimer = null;
                 contentArea.classList.remove('view-transition-enter');
                 this.initScrollReveal(); // Re-init for new content
             }, 400);
@@ -3282,8 +3317,13 @@ const Views = {
         });
     },
 
+    isStaleLoad(seq) {
+        return this._loadSeq !== seq;
+    },
+
     async load(viewName, options = {}) {
         console.log('[Views.load] viewName:', viewName, 'options:', options);
+        const loadSeq = (this._loadSeq = (this._loadSeq || 0) + 1);
         const previousView = this.current;
         if (previousView === 'visualizer' && viewName !== 'visualizer' && typeof this.cleanupMolVisRuntime === 'function') {
             this.cleanupMolVisRuntime();
@@ -3306,6 +3346,7 @@ const Views = {
 
         // Use page transition animation
         Animations.transitionPage(async () => {
+            if (this.isStaleLoad(loadSeq)) return;
             // Show view-matched skeleton loader
             const skeletonHTML = this.getViewSkeleton(viewName);
             this.contentArea.innerHTML = skeletonHTML;
@@ -3396,6 +3437,7 @@ const Views = {
                         this.renderNotFound();
                     }
             }
+                if (this.isStaleLoad(loadSeq)) return;
                 // Announce view change for screen readers
                 SrAnnouncer.viewChanged(viewName);
 
@@ -3407,8 +3449,18 @@ const Views = {
                     }
                 }
             } catch (error) {
+                if (this.isStaleLoad(loadSeq)) return;
                 console.error('Error loading view:', error);
                 Toast.error('Failed to load view');
+                if (this.contentArea) {
+                    this.contentArea.innerHTML = `
+                        <div class="empty-state" style="padding: var(--space-8, 32px); text-align: center;">
+                            <h3 class="empty-state-title">Could not load this view</h3>
+                            <p class="empty-state-description">${escapeHtml(error?.message || 'The request timed out or failed. Please try again.')}</p>
+                            <button type="button" class="btn btn-primary" onclick="Views.load('${escapeJs(viewName)}')">Try Again</button>
+                        </div>
+                    `;
+                }
             }
         });
     },
@@ -3488,6 +3540,7 @@ const Views = {
 
     // Dashboard View (v5 — single-scroll bento workbench aligned with Submit Job & Model Library)
     async renderDashboard() {
+        const seq = this._loadSeq;
         if (this.contentArea) {
             this.contentArea.classList.remove('dash-fullframe');
             this.contentArea.innerHTML = `
@@ -3508,6 +3561,7 @@ const Views = {
                 API.get('/api/invitations/pending'),
                 typeof ModelRegistry !== 'undefined' && ModelRegistry.load ? ModelRegistry.load() : Promise.resolve(null),
             ]);
+            if (this.isStaleLoad(seq)) return;
 
         const [statsResult, projectsResult, jobsResult, userResult, usageResult, invResult] = results;
         const invitations = invResult && invResult.status === 'fulfilled' && invResult.value ? invResult.value : [];
@@ -4755,10 +4809,12 @@ const Views = {
     },
 
     async renderProjects() {
+        const seq = this._loadSeq;
         const [response, apiJobsResponse] = await Promise.all([
             API.get('/api/projects'),
             API.get('/api/jobs/api-stats').catch(() => ({ api_jobs: { total: 0, running: 0 } }))
         ]);
+        if (this.isStaleLoad(seq)) return;
         // Ensure projects is always an array - handle API errors gracefully
         const projects = Array.isArray(response) ? response : [];
         if (!Array.isArray(response)) {
@@ -5288,6 +5344,7 @@ const Views = {
 
     // Project Workspace View
     async renderProject() {
+        const seq = this._loadSeq;
         const projectId = sessionStorage.getItem('selectedProject');
         if (!projectId) {
             Views.load('projects');
@@ -5304,6 +5361,7 @@ const Views = {
             API.get('/api/user-models'),
             API.get(`/api/projects/${projectId}/assignments`)
         ]);
+        if (this.isStaleLoad(seq)) return;
 
         // Extract values with defaults for failed requests
         let projects = results[0].status === 'fulfilled' ? results[0].value : [];
@@ -8022,6 +8080,7 @@ console.log(data);`
     },
 
     async renderFiles() {
+        const seq = this._loadSeq;
         if (this.contentArea) {
             this.contentArea.classList.add('fm-fullframe');
             this.contentArea.innerHTML = `
@@ -8037,6 +8096,7 @@ console.log(data);`
                 API.get('/api/all_files_view'),
                 API.get('/api/projects')
             ]);
+            if (this.isStaleLoad(seq)) return;
 
             const files = Array.isArray(filesResponse) ? filesResponse : [];
             const projects = Array.isArray(projectsResponse) ? projectsResponse : (projectsResponse.projects || []);
@@ -8711,6 +8771,7 @@ console.log(data);`
             Views._allFiles = files;
 
         } catch (error) {
+            if (this.isStaleLoad(seq)) return;
             console.error('Failed to load files:', error);
             this.contentArea.innerHTML = `
                 <div class="dash-v4" style="align-items: center; justify-content: center; height: 100%; min-height: 0;">
@@ -9667,6 +9728,7 @@ console.log(data);`
 
     // Jobs View
     async renderJobs() {
+        const seq = this._loadSeq;
         // Initialize sorting and filtering states
         App.currentJobsData = [];
         App.currentSortBy = 'created_at';
@@ -9677,8 +9739,10 @@ console.log(data);`
         try {
             // Always fetch fresh job statuses (never serve stale 'running' state from 30s GET cache)
             App.currentJobsData = await API.get('/api/jobs/all', { skipCache: true });
+            if (this.isStaleLoad(seq)) return;
             if (!Array.isArray(App.currentJobsData)) App.currentJobsData = [];
         } catch (error) {
+            if (this.isStaleLoad(seq)) return;
             console.error('Failed to load jobs:', error);
             UIEnhancements.showError((window.i18n ? window.i18n.t('jobs.failedToLoadJobs') : 'Failed to load jobs'), error);
             App.currentJobsData = [];
@@ -10972,7 +11036,9 @@ console.log(data);`
 
     // Submit Job View
     async renderSubmitJob() {
+        const seq = this._loadSeq;
         const response = await API.get('/api/projects');
+        if (this.isStaleLoad(seq)) return;
         // Ensure projects is always an array - handle API errors gracefully
         const projects = Array.isArray(response) ? response : [];
         if (!Array.isArray(response)) {
@@ -10995,7 +11061,7 @@ console.log(data);`
                 ${this.renderRunWhereSummary()}
             </section>
 
-            <div class="card">
+            <div class="card submit-job-card">
                 <div class="card-header">
                     <h3 class="card-title">New job</h3>
                 </div>
@@ -11022,7 +11088,9 @@ console.log(data);`
         // Trigger wizard load if project is selected
         if (selectedProjectId) {
             setTimeout(() => {
-                App.submitJobForProject(selectedProjectId, document.getElementById('wizard-container'));
+                if (this.isStaleLoad(seq)) return;
+                const container = document.getElementById('wizard-container');
+                if (container) App.submitJobForProject(selectedProjectId, container);
             }, 100);
         } else if (projects.length === 0) {
             document.getElementById('wizard-container').innerHTML = `
@@ -11664,6 +11732,7 @@ console.log(data);`
 
     // Admin View
     async renderAdmin() {
+        const seq = this._loadSeq;
         if (!window.PHONOS_CONFIG.isAdmin) {
             this.contentArea.innerHTML = `
                 <div class="empty-state">
@@ -11681,6 +11750,7 @@ console.log(data);`
                 API.get('/api/admin/trusted-testers', { skipCache: true }).catch(() => ({ applications: [] })),
                 API.get('/api/workers', { skipCache: true }).catch(() => [])
             ]);
+            if (this.isStaleLoad(seq)) return;
             const t = (key, fallback) => (window.i18n ? window.i18n.t(`trustedTester.${key}`) : '') || fallback;
             const ttBadge = { pending: 'warning', approved: 'success', graduated: 'info', rejected: 'secondary', revoked: 'danger' };
             const ttActions = {
@@ -12331,7 +12401,9 @@ console.log(data);`
 
     // Settings View
     async renderSettings() {
+        const seq = this._loadSeq;
         const userInfo = await API.get('/api/user_info');
+        if (this.isStaleLoad(seq)) return;
 
         // Security toggles (remember-me + per-IP 2FA trust). Defaults match the
         // server: remember-me ON, 2FA-trust OFF. Failure → secure defaults.
@@ -12339,6 +12411,7 @@ console.log(data);`
         // would show a stale state after the user just toggled it (the cache is
         // not invalidated by the POST until the TTL lapses).
         const securityPrefs = await API.get('/api/user/preferences', { skipCache: true }).catch(() => ({}));
+        if (this.isStaleLoad(seq)) return;
         const rememberMeEnabled = securityPrefs.remember_me_enabled !== false;
         const twoFaTrustEnabled = securityPrefs.two_fa_trust_ip_enabled === true;
 
@@ -21856,6 +21929,7 @@ if signature == expected:
 
     // Molecular Visualizer View
     async renderMolecularVisualizer() {
+        const seq = this._loadSeq;
         const state = this.molecularVisualizerState;
 
         this.cleanupMolVisRuntime();
@@ -21871,9 +21945,11 @@ if signature == expected:
             projects = await API.get('/api/projects');
             if (!Array.isArray(projects)) projects = [];
         } catch (e) {
+            if (this.isStaleLoad(seq)) return;
             console.error('Failed to load projects for visualizer', e);
             if (typeof Toast !== 'undefined') Toast.error('Failed to load projects');
         }
+        if (this.isStaleLoad(seq)) return;
 
         const sidebarWidth = Math.min(Math.max(state.sidebarWidth, 340), 680);
         const projectCount = projects.length;
@@ -32090,11 +32166,14 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     },
 
     async renderDatabases() {
+        const seq = this._loadSeq;
         if (window.DatabasesModule) {
             try {
                 await window.DatabasesModule.init();
+                if (this.isStaleLoad(seq)) return;
                 window.DatabasesModule.render(this.contentArea);
             } catch (error) {
+                if (this.isStaleLoad(seq)) return;
                 console.error('Error initializing Databases module:', error);
                 this.contentArea.textContent = 'Error loading databases view. Please refresh the page.';
             }
@@ -34026,6 +34105,7 @@ const App = {
                 userModels: userModels,
                 files,
                 currentStep: 1,
+                _shownStep: 1,
                 userInfo: userInfo,
                 usageData: usageData,
                 wizardMode: savedWizardMode,
@@ -34089,7 +34169,7 @@ const App = {
                 let filteredFiles = files;
                 let hintText = '';
 
-                if (modelId === 'type-3') {
+                if (modelId === 'type-3' || modelId === 'diffdock-re') {
                     filteredFiles = files.filter(f => fileRealName(f).match(/\.pdb$/i));
                     hintText = 'Only PDB files are accepted for protein structure input';
                 }
@@ -35873,6 +35953,11 @@ const App = {
             }
         });
 
+        // Clear any stale snapped min-height on the wizard and its parent card when step height changes.
+        form.style.minHeight = '';
+        const outerCard = form.closest('.submit-job-card, .card:not(.inline-job-submission)');
+        if (outerCard && outerCard !== form) outerCard.style.minHeight = '';
+
         // Step 1 is a long model grid (self-hosted / custom models sit at the bottom). Moving
         // to another step keeps the old scroll position, so bring the new step's top into view.
         if (data._shownStep !== undefined && data._shownStep !== data.currentStep) {
@@ -35978,7 +36063,7 @@ const App = {
         if (!model) return;
 
         // Standardized form: use FormReview to build the configuration summary.
-        // Falls through to the legacy per-model review if FormBuilder doesn't
+        // Falls through to the legacy per-model review only if FormBuilder doesn't
         // have a schema for this model.
         if (data.standardized && this.FormReview && this.FormBuilder.getSchema(model).length > 0) {
             const reviewExtraEl = document.getElementById(`review-extra-params-${projectId}`);
@@ -35988,15 +36073,17 @@ const App = {
             // Set the model name in the existing review-model slot
             const reviewModelEl = document.getElementById(`review-model-${projectId}`);
             if (reviewModelEl) reviewModelEl.textContent = model.short_name || model.name || 'Not selected';
-            // Set a simple input summary
+            this.renderRunLocationReview(projectId, model);
+            // Set a clear input summary from FormReview lines
             const reviewInputEl = document.getElementById(`review-input-${projectId}`);
             if (reviewInputEl) {
-                const summary = (this.FormReview.build(projectId, model) || []).find(l => l.label && l.label.toLowerCase().includes('sequence'))
-                    || (this.FormReview.build(projectId, model) || [])[1];
+                const reviewLines = this.FormReview.build(projectId, model) || [];
+                const summary = reviewLines.find(l => l.label && l.label !== 'Model' && /sequence|protein|pdb|smiles|file|structure|ligand/i.test(l.label))
+                    || reviewLines[1];
                 reviewInputEl.textContent = summary ? summary.value : 'Configured';
             }
-            // Continue to the cost-estimate flow below
-        }
+            // Continue directly to the cost-estimate flow below without running legacy overwrite
+        } else {
 
         const hasLigandFields = model.custom_fields?.some(f => f.name === 'ligand' || f.name === 'ligand_input_type');
 
@@ -36011,11 +36098,22 @@ const App = {
         let inputSummary = '';
         let extraParams = '';
 
-        if (model.id === 'type-3') {
-            // DiffDock
-            const fileSelect = document.getElementById(`inline-param-protein_file-${projectId}`);
-            const fileName = fileSelect?.options[fileSelect.selectedIndex]?.text || 'Not selected';
-            inputSummary = `Protein File: ${fileName}`;
+        if (model.id === 'type-3' || model.id === 'diffdock-re') {
+            // DiffDock / DiffDock-RE
+            const proteinInputType = document.getElementById(`inline-param-protein_input_type-${projectId}`)?.value || 'file';
+            if (proteinInputType === 'pdb_id') {
+                const pdbId = data.fetchedPdbId || document.getElementById(`inline-param-protein_pdb_id-${projectId}`)?.value || 'Not fetched';
+                inputSummary = `PDB ID: ${pdbId}`;
+            } else if (proteinInputType === 'uniprot_id' || proteinInputType === 'alphafold') {
+                const afId = data.fetchedUniprotId || data.fetchedAlphaFoldId || 'Not fetched';
+                inputSummary = `AlphaFold: ${afId}`;
+            } else {
+                const fileSelect = document.getElementById(`inline-param-protein-${projectId}`)
+                    || document.getElementById(`inline-param-protein_file-${projectId}`);
+                const selectedOpt = fileSelect?.options?.[fileSelect.selectedIndex];
+                const fileName = (fileSelect?.value && selectedOpt?.text) ? selectedOpt.text : 'Not selected';
+                inputSummary = `Protein File: ${fileName}`;
+            }
 
             // diffdock-re ligand source uses 'text' | 'file' (see toggleDiffDockReLigandInput).
             const ligandType = document.getElementById(`inline-param-ligand_input_type-${projectId}`)?.value || 'text';
@@ -36102,10 +36200,19 @@ const App = {
                 }
             }
         } else {
-            // File-based models
-            const fileSelect = document.getElementById(`inline-job-file-${projectId}`);
-            const fileName = fileSelect?.options[fileSelect.selectedIndex]?.text || 'Not selected';
-            inputSummary = `File: ${fileName}`;
+            // File-based models (RFDiffusion, ProteinMPNN-RE, etc.)
+            const rfInputSource = document.getElementById(`inline-param-input_source-${projectId}`)?.value;
+            if (rfInputSource === 'pdb_id') {
+                const pdbId = data.fetchedPdbId || document.getElementById(`inline-param-pdb_id-${projectId}`)?.value || 'Not fetched';
+                inputSummary = `PDB ID: ${pdbId}`;
+            } else {
+                const fileSelect = document.getElementById(`inline-param-input_pdb-${projectId}`)
+                    || document.getElementById(`inline-param-protein-${projectId}`)
+                    || document.getElementById(`inline-job-file-${projectId}`);
+                const selectedOpt = fileSelect?.options?.[fileSelect.selectedIndex];
+                const fileName = (fileSelect?.value && selectedOpt?.text) ? selectedOpt.text : 'Not selected';
+                inputSummary = `File: ${fileName}`;
+            }
         }
 
         // Update input display
@@ -36119,6 +36226,7 @@ const App = {
         if (reviewExtraEl) {
             reviewExtraEl.innerHTML = extraParams;
         }
+        } // end legacy review branch
 
         // Estimate cost and update credits display
         try {
@@ -39626,10 +39734,16 @@ const App = {
                         </div>
                     </div>
 
-                    ${job.sequence && job.model !== 'type-8' && job.model !== 'evo2' ? `
+                    ${(() => {
+                        if (!job.sequence || job.model === 'type-8' || job.model === 'evo2') return '';
+                        const isPdbLike = /^\s*(ATOM|HETATM|HEADER|TITLE|REMARK|DATA_)/im.test(job.sequence);
+                        const isSmilesModel = ['molmim', 'genmol'].includes(job.model);
+                        const seqLabel = isPdbLike ? 'Input Structure' : (isSmilesModel ? 'Input SMILES' : 'Input Sequence');
+                        const seqUnit = (isPdbLike || isSmilesModel) ? 'chars' : 'residues';
+                        return `
                         <div class="job-details-section">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                                <h4 class="job-details-section-title" style="margin: 0;">Input Sequence</h4>
+                                <h4 class="job-details-section-title" style="margin: 0;">${seqLabel}</h4>
                                 <button class="btn btn-ghost btn-sm" onclick="App.copyToClipboard('${escapeJs(job.sequence)}')" title="Copy Input">
                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -39640,10 +39754,10 @@ const App = {
                             </div>
                             <div class="job-details-sequence">
                                 <code>${escapeHtml(job.sequence.length > 200 ? job.sequence.substring(0, 200) + '...' : job.sequence)}</code>
-                                <span class="sequence-length">${job.sequence.length} residues</span>
+                                <span class="sequence-length">${job.sequence.length} ${seqUnit}</span>
                             </div>
-                        </div>
-                    ` : ''}
+                        </div>`;
+                    })()}
 
                     ${evo2ResultsHtml}
 
@@ -43288,7 +43402,7 @@ const App = {
 
                         <!-- File Selection -->
                         <div id="rfdiffusion-input-file-${projectId}" class="form-group">
-                            <label class="form-label">Select PDB File</label>
+                            <label class="form-label">Select PDB File <span style="color: var(--color-danger);">*</span></label>
                             <select class="form-select" id="inline-param-input_pdb-${projectId}" onchange="App.loadPreviewStructureFromFile(this.value, 'rfdiffusion-viewer-${projectId}', '${projectId}', this.options[this.selectedIndex].dataset.type, this.options[this.selectedIndex].dataset.filename)">
                                 <option value="">-- Select PDB File --</option>
                                 ${files.filter(f => fileRealName(f).toLowerCase().endsWith('.pdb')).map(f => `<option value="${f.id}" data-type="${f.type || 'upload'}" data-filename="${escapeHtml(f.artifact_filename || f.filename)}">${escapeHtml(f.filename)}</option>`).join('')}
@@ -51066,7 +51180,7 @@ const Chat = {
         },
 
         render(projectId, model) {
-            const lines = this.build(projectId, model);
+            const lines = this.build(projectId, model).filter(l => l.label !== 'Model');
             return lines.map(l => `
                 <div style="display:flex;justify-content:space-between;align-items:start;padding:8px 0;border-bottom:1px solid var(--border-color);gap:12px;">
                     <span style="color:var(--text-tertiary);font-size:13px;flex-shrink:0;">${escapeHtml(l.label)}</span>

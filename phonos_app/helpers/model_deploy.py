@@ -10,7 +10,8 @@
 * Each deployment has an "expose to LAN" flag: off binds the container to 127.0.0.1 on
   its host (only usable for the local target), on binds 0.0.0.0.
 * When healthy, the built-in Phonos model is pointed at the container
-  (``phonos_model_endpoint_overrides``) — applies after a Phonos restart.
+  (``phonos_model_endpoint_overrides``) — applies to the next job or direct run; only separate GPU worker
+  processes (which read it once at start) need a restart.
 * Auto-detection probes every known host for running model servers (Phonos containers or
   NVIDIA NIM containers expose the same ``/v1/health/ready``).
 """
@@ -684,7 +685,8 @@ def container_action(db, model_id: str, action: str, keep_cache: bool = False) -
         stop_using(db, model_id)
         _save_deployment(db, model_id, None)
         note = "" if keep_cache else " " + _delete_cache_volume(target, model_id)
-        return "Removed. The built-in model uses its default endpoint again after a restart." + note
+        return ("Removed. The built-in model uses its default endpoint again; separate GPU worker processes "
+                "pick that up when they restart." + note)
     _save_deployment(db, model_id, {"status": "running" if action in ("start", "restart") else "stopped", "error": ""})
     return "Done."
 
@@ -1064,10 +1066,10 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         if runnable:
             _log(job_id, f"Registered '{model['name']} (self-hosted)' under Custom Models - you can run it right away.")
         if model.get("builtin_ids"):
-            # Jobs reload the endpoint for every run; the built-in card's direct API pages read it once at
-            # server start (nim_endpoints), so claiming "no restart needed" for those would be wrong.
-            _log(job_id, f"Ready: {url}. New {model['name']} jobs use it right away; the built-in card's "
-                         "direct pages switch after the next server restart.", step="Ready", state="done")
+            # Jobs reload the endpoint for every run and the direct-run routes look it up per request. Only a
+            # standalone GPU worker process reads it once at start, so restarting is needed for those alone.
+            _log(job_id, f"Ready: {url}. New {model['name']} jobs and the built-in card use it right away; "
+                         "separate GPU worker processes pick it up when they restart.", step="Ready", state="done")
         else:
             _log(job_id, f"Ready: {url}.", step="Ready", state="done")
     except Exception as exc:  # noqa: BLE001

@@ -744,3 +744,139 @@ def test_target_address_is_taken_from_the_docker_host_even_for_ipv6(monkeypatch)
     with pytest.raises(ValueError):
         dep.save_target(None, "box", "ssh://phonos@host; rm -rf /")
     assert dep._url_host("fe80::1") == "[fe80::1]" and dep._url_host("[::1]") == "[::1]" and dep._url_host("10.0.0.2") == "10.0.0.2"
+
+
+# --------------------------------------------------------------------------- direct-run routes resolve per request
+def test_resolve_url_precedence_without_touching_the_database(monkeypatch):
+    from production import nim_endpoints as nim
+
+    ids = ("boltz2-enhanced", "type-9")
+    default = nim.CLOUD_BASE + "/biology/mit/boltz2/predict"
+    monkeypatch.delenv("BOLTZ2_API_URL", raising=False)
+    assert nim.resolve_url(ids, "BOLTZ2_API_URL", default, {}, "") == default
+    assert nim.resolve_url(ids, "BOLTZ2_API_URL", default, {}, nim.CLOUD_BASE) == default
+    assert nim.resolve_url(ids, "BOLTZ2_API_URL", default, {}, "http://gpu-box:8000") == "http://gpu-box:8000/biology/mit/boltz2/predict"
+    own = "http://127.0.0.1:8103/biology/mit/boltz2/predict"
+    assert nim.resolve_url(ids, "BOLTZ2_API_URL", default, {"type-9": own}, "http://gpu-box:8000") == own  # override beats base
+    assert nim.resolve_url("type-9", "BOLTZ2_API_URL", default, {"type-9": own}, "") == own  # a single id is fine too
+    monkeypatch.setenv("BOLTZ2_API_URL", " http://env-box:9/x ")
+    assert nim.resolve_url(ids, "BOLTZ2_API_URL", default, {"type-9": own}, "http://gpu-box:8000") == "http://env-box:9/x"
+
+
+class _ProviderDb(_SettingsDb):
+    def rollback(self):
+        self.conn.rollback()
+
+
+def test_live_nim_url_follows_the_database_without_a_restart(monkeypatch):
+    from flask import Flask
+
+    from phonos_app.helpers import database as database_module
+    from phonos_app.helpers import nim_endpoints as ne
+
+    db = _ProviderDb()
+    monkeypatch.setattr(database_module, "get_db", lambda: db)
+    monkeypatch.delenv("BOLTZ2_API_URL", raising=False)
+    ids, default = ("boltz2-enhanced", "type-9"), ne.CLOUD_BASE + "/biology/mit/boltz2/predict"
+    own = "http://127.0.0.1:8103/biology/mit/boltz2/predict"
+    with Flask(__name__).app_context():
+        assert ne.live_nim_url(ids, "BOLTZ2_API_URL", default) == default
+        db.execute("INSERT INTO phonos_model_endpoint_overrides (model_id, endpoint_url, provider_id) VALUES (%s, %s, %s)",
+                   ("type-9", own, "self-hosted"))
+        db.commit()
+        assert ne.live_nim_url(ids, "BOLTZ2_API_URL", default) == own  # the very next call: no reset_cache, no re-import
+        db.execute("DELETE FROM phonos_model_endpoint_overrides WHERE model_id = %s", ("type-9",))
+        db.commit()
+        assert ne.live_nim_url(ids, "BOLTZ2_API_URL", default) == default  # and removing it applies just as fast
+        db.execute("INSERT INTO phonos_model_providers (provider_id, base_url) VALUES (%s, %s)", ("nvidia-nim", "http://gpu-box:8000/"))
+        db.commit()
+        assert ne.live_nim_url(ids, "BOLTZ2_API_URL", default) == "http://gpu-box:8000/biology/mit/boltz2/predict"
+        monkeypatch.setenv("BOLTZ2_API_URL", "http://env-box:9/x")
+        assert ne.live_nim_url(ids, "BOLTZ2_API_URL", default) == "http://env-box:9/x"
+
+
+def test_live_nim_url_falls_back_to_a_fresh_shared_load(monkeypatch):
+    from flask import Flask
+
+    from phonos_app.helpers import database as database_module
+    from phonos_app.helpers import nim_endpoints as ne
+    from production import nim_endpoints as nim
+
+    calls = []
+    monkeypatch.delenv("EVO2_API_URL", raising=False)
+    monkeypatch.setattr(nim, "_load", lambda: ({"evo2": "http://127.0.0.1:8105/x"}, ""))
+    monkeypatch.setattr(ne, "reset_cache", lambda: calls.append("reset"))
+    ids, default = ("evo2", "type-8"), nim.CLOUD_BASE + "/biology/arc/evo2-40b/generate"
+    # outside a request there is no connection to borrow: the shared loader is re-read, not trusted from cache
+    assert ne.live_nim_url(ids, "EVO2_API_URL", default) == "http://127.0.0.1:8105/x" and calls == ["reset"]
+
+    def broken():
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(database_module, "get_db", broken)
+    with Flask(__name__).app_context():  # inside a request but the database cannot be read
+        assert ne.live_nim_url(ids, "EVO2_API_URL", default) == "http://127.0.0.1:8105/x" and calls == ["reset", "reset"]
+
+
+def test_routes_with_per_request_urls_report_no_pending_restart(monkeypatch):
+    import types
+
+    mod = types.ModuleType("phonos_app.routes.api_fake_model")
+    mod.NVIDIA_FAKE_URL = "https://health.api.nvidia.com/v1/fake"
+    monkeypatch.setitem(sys.modules, "phonos_app.routes.api_fake_model", mod)
+    spec = {"live": ("api_fake_model", "NVIDIA_FAKE_URL")}
+    assert loc._live_url(spec) == "https://health.api.nvidia.com/v1/fake"  # frozen at start: a restart would change it
+    mod.current_nvidia_fake_url = lambda: "http://127.0.0.1:8103/x"
+    assert loc._live_url(spec) is None  # looked up per request: nothing is pending
+
+
+ROUTE_MODULES = ("alphafold2_re", "boltz2", "diffdock_re", "esmfold_re", "evo2", "molmim", "msa_search", "openfold3",
+                 "proteinmpnn_re", "rfdiffusion")
+
+
+def _route_tree(name):
+    import ast
+
+    path = os.path.join(os.path.dirname(__file__), "..", "phonos_app", "routes", f"api_{name}.py")
+    with open(path, encoding="utf-8") as fh:
+        return ast.parse(fh.read())
+
+
+def test_direct_run_routes_never_read_the_url_frozen_at_import():
+    import ast
+
+    for name in ROUTE_MODULES:
+        tree = _route_tree(name)
+        frozen = {n.targets[0].id for n in tree.body
+                  if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                  and isinstance(n.value, ast.Call) and getattr(n.value.func, "id", "") == "_nim_url"}
+        assert frozen, name
+        defs = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+        for const in frozen:
+            assert f"current_{const.lower()}" in defs, (name, const)
+        for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef) and not n.name.startswith("current_")):
+            used = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id in frozen}
+            assert not used, f"{name}.{fn.name} reads {sorted(used)} instead of resolving the endpoint per request"
+
+
+def test_direct_run_routes_wait_long_for_self_hosted_models_and_resolve_once():
+    import ast
+
+    for name in ROUTE_MODULES:
+        tree = _route_tree(name)
+        posts = 0
+        for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef)):
+            for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
+                f = call.func
+                if not (isinstance(f, ast.Attribute) and f.attr == "post" and getattr(f.value, "id", "") == "requests"):
+                    continue
+                url_arg = next((k.value for k in call.keywords if k.arg == "url"), call.args[0] if call.args else None)
+                if not (isinstance(url_arg, ast.Name) and url_arg.id == "endpoint_url"):
+                    continue  # not the call to the model endpoint
+                posts += 1
+                timeout = next(k.value for k in call.keywords if k.arg == "timeout")
+                assert "_read_timeout(endpoint_url" in ast.unparse(timeout), f"{name}.{fn.name}: short fixed timeout"
+                # the same resolved value goes into the key check, the auth header and the POST
+                resolved = [n for n in fn.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "endpoint_url"]
+                assert len(resolved) == 1, f"{name}.{fn.name} must resolve the endpoint once"
+        assert posts >= 1, name

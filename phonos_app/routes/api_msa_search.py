@@ -13,7 +13,7 @@ from ..helpers.security import csrf_protect
 
 
 # MSA-Search API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
 from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
@@ -21,6 +21,12 @@ except Exception:  # pragma: no cover - minimal worker environments
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
 NVIDIA_MSA_SEARCH_URL = _nim_url(('msa-search',), "MSA_SEARCH_API_URL", "https://health.api.nvidia.com/v1/biology/colabfold/msa-search/predict")
+
+
+def current_nvidia_msa_search_url() -> str:
+    """NVIDIA_MSA_SEARCH_URL as configured right now (the constant above is its value when the server started)."""
+    return _live_url(('msa-search',), "MSA_SEARCH_API_URL", "https://health.api.nvidia.com/v1/biology/colabfold/msa-search/predict")
+
 class _DynamicNvidiaKey:
     """Resolves NVIDIA_API_KEY dynamically (User BYOK -> Env -> Encrypted Instance DB)."""
     def _val(self) -> str:
@@ -151,6 +157,7 @@ def msa_search_predict():
     Returns:
         JSON with alignments organized by database and format
     """
+    endpoint_url = current_nvidia_msa_search_url()  # looked up per request
     try:
         data = request.get_json()
 
@@ -252,7 +259,7 @@ def msa_search_predict():
 
         # --- Build API payload ---
         headers = {
-            **_auth_headers(NVIDIA_MSA_SEARCH_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json"
         }
@@ -275,10 +282,10 @@ def msa_search_predict():
 
         # --- Call NVIDIA MSA-Search API (synchronous) ---
         response = requests.post(
-            url=NVIDIA_MSA_SEARCH_URL,
+            url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=180  # MSA searches can take a while
+            timeout=_read_timeout(endpoint_url, 180)  # MSA searches can take a while
         )
 
         if response.status_code != 200:

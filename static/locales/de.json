@@ -3072,6 +3072,7 @@
     "warningDeleted": "Warnung gelöscht"
   },
   "phonosViewer": {
+    "viewReset": "Ansicht zurücksetzen",
     "backgroundPrefix": "Hintergrund: ",
     "bg": "HG",
     "bgTooltip": "Hintergrund wechseln (B)",

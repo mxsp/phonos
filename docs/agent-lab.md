@@ -241,36 +241,70 @@ only with a token matching the user, chat and exact draft. The chat then polls
 output files in a run card. A matching submitted/running job suppresses
 auto-run and shows a duplicate warning; the user can still confirm manually.
 
-## 8. Configuration
+## 8. Configuration (Copilot → Settings)
 
-Environment (wins over database):
+Settings has four admin sections:
 
-```
-GEMINI_API_KEY=...                 # default provider, OpenAI-compatible endpoint
-PHONOS_AGENT_API_KEY=...           # generic key for any endpoint
-PHONOS_AGENT_BASE_URL=...
-PHONOS_AGENT_MODELS_URL=...
-PHONOS_AGENT_MODEL=...
-```
+- **Provider & model**: a provider preset or any OpenAI-compatible base URL, and
+  a searchable model list fetched from the endpoint (non-chat models such as
+  embeddings, TTS and image models are hidden unless "show non-chat" is ticked).
+  `api.anthropic.com` uses Anthropic's native Messages API automatically
+  (`phonos_app/agent/providers.py`, `llm.py`); everything else uses
+  `/chat/completions`. Editing the base URL updates the provider label and the
+  derived models URL (`<base>/models`). An optional *endpoint key* overrides the
+  provider key.
+- **API keys**: one sealed key per cloud provider (Gemini, OpenAI, Anthropic,
+  OpenRouter, DeepSeek, Groq, Mistral, xAI) with Save / Test / Remove. The UI
+  only ever shows the last four characters.
+- **Harness & tool calling**: tool-calling mode, max tool steps, max output
+  tokens, temperature, timeout, history length, web tools, the editable
+  **harness instruction** with *Reset to default*, an operator instruction and
+  *Preview system prompt* (the exact assembled prompt for the open chat).
+- **Endpoint profiles** and **Agent behaviour** (subagents, effort, terminal, permissions).
 
-Admin settings (Assistant → Settings):
+Key resolution for an endpoint (`settings.provider()`):
 
-- **Fyreflysystems Models**: an OpenCode-compatible provider preset. Its API key is read from `OPENCODE_API_KEY`/`FYREFLY_MODELS_API_KEY` on the server, is never displayed and is never stored from the settings form. If the model endpoint is unreachable, a built-in OpenCode model list is offered.
+1. `PHONOS_AGENT_API_KEY` (environment override, main endpoint only)
+2. the key stored on the endpoint (main settings or profile)
+3. the provider key from **API keys** (`key:<provider>` rows)
+4. the provider's environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+   `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`,
+   `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`)
+5. none: local hosts (localhost, private LAN, `.local`) work keyless.
 
-- base URL, models URL, model, sealed API key
-- temperature, max steps, timeout, history length
-- web search on/off
-- additional system instruction
+`PHONOS_AGENT_BASE_URL`, `PHONOS_AGENT_MODELS_URL` and `PHONOS_AGENT_MODEL`
+still override the main endpoint. Secrets are sealed with `helpers.data_crypto`
+and never returned. Model lists are cached for ten minutes per endpoint and key.
 
-Secrets are sealed with `helpers.data_crypto` when `PHONOS_DATA_KEYS` is set;
-the key is never returned. The environment always wins for the active key.
-Provider presets include Google Gemini, **Fyreflysystems Models**, OpenCode Go,
-OpenAI and local Ollama/LM Studio.
+### Harness (`phonos_app/agent/harness.py`)
 
-Default endpoint: Google Gemini's OpenAI-compatible API
-(`https://generativelanguage.googleapis.com/v1beta/openai`). Presets for
-OpenCode Go, OpenAI and local Ollama/LM Studio are included. The model list is
-cached for ten minutes.
+The system prompt is assembled per turn from: the **harness instruction**
+(`DEFAULT_HARNESS`, or the admin's override; placeholders `{max_steps}`,
+`{permission}`, `{tool_count}`, `{model}`, `{date}`), the **session** block
+(user, date, project, current page, memory, plan), the fixed **rules** block
+(data integrity, prompt-injection, permissions, terminal and web access) and
+the optional **operator instruction**. `GET /api/agent/harness` returns the
+default, the override and a preview.
+
+### Tool calling (`phonos_app/agent/toolcalls.py`, `runner.py`)
+
+- Arguments are parsed leniently (code fences, trailing commas, double-encoded
+  JSON, dicts); hopeless JSON, unknown tools (with "did you mean"), missing
+  required parameters and wrong types become an error *result* the model can
+  correct; nothing runs with silently defaulted `{}` arguments.
+- Names such as `functions.calculate` / `default_api:calculate` are normalised.
+- A call that failed twice with the same arguments is blocked for the turn.
+- **Tool mode** `auto` (default) starts with native function calling; when the
+  endpoint answers that the model has no tool support (Ollama, OpenRouter …)
+  the turn switches to the **text protocol** (`<tool_call>{…}</tool_call>`
+  described in the system prompt) and the model is remembered for the process.
+  `native` and `text` force one mode. `<tool_call>` blocks that some local
+  models emit in native mode are executed too and never shown to the user.
+- At the step limit the model gets one tool-free step to summarise instead of
+  ending with an error.
+- Anthropic thinking blocks are replayed unchanged within a tool loop; effort is
+  sent as `output_config.effort`. Transient HTTP errors (408/409/429/5xx/529)
+  are retried before any output streams.
 
 ## 9. UI surfaces
 

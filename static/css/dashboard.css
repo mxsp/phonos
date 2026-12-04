@@ -1417,7 +1417,7 @@ tr:hover td {
 /* --- Enhanced Toast Notifications --- */
 .toast-container {
     position: fixed;
-    bottom: 20px;
+    bottom: 28px;
     left: 50%;
     transform: translateX(-50%);
     z-index: 10000;
@@ -1836,7 +1836,8 @@ tr:hover td {
         left: 16px;
         right: 16px;
         top: auto;
-        bottom: 16px;
+        bottom: 28px;
+        transform: none;
     }
 
     .toast {

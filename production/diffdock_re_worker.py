@@ -410,6 +410,15 @@ def call_diffdock_re_api(
         logger.info(f"Async task started, polling for results (task_id: {nvcf_reqid})")
         return poll_nvcf_status(nvcf_reqid)
 
+    elif response.status_code >= 500:
+        if "health.api.nvidia.com" in NVIDIA_DIFFDOCK_URL:
+            raise Exception(
+                f"Upstream NVIDIA cloud service error (HTTP {response.status_code}). "
+                "NVIDIA's hosted DiffDock NIM endpoint is currently returning InternalServerError. "
+                "Retry later or deploy a local container in Model Library."
+            )
+        raise Exception(f"DiffDock-RE API error: {response.status_code} - {response.text[:500]}")
+
     else:
         raise Exception(f"DiffDock-RE API error: {response.status_code} - {response.text[:500]}")
 

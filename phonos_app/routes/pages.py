@@ -1370,6 +1370,11 @@ def documentation_redirect(slug=None):
     return redirect(url_for('api_docs'), code=302)
 
 
+@app.route('/settings')
+def settings_redirect():
+    return redirect('/dashboard#settings', code=302)
+
+
 # --- Retired model pages ---
 # NVIDIA retired these endpoints (see production/config.py, is_active False).
 # The page routes live in api_esmfold_re.py / api_alphafold2_re.py, so the

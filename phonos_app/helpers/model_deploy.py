@@ -159,10 +159,36 @@ def _set_override(db, model: Dict[str, Any], url: Optional[str], actor_id: Optio
         pass
 
 
+def has_live_builtin(model: Dict[str, Any]) -> bool:
+    """True when a built-in card already runs this model, so a custom card would be a duplicate.
+
+    A built-in counts as live when it is active, not retired and not hidden from the UI. The
+    built-in cards run through the in-process runner even with no worker, so for these models the
+    extra "(self-hosted)" custom card the Model Library used to create is redundant. Models whose
+    built-ins are all retired (ESMFold, AlphaFold2) or that have none (AlphaFold3) keep their card.
+    """
+    from production.config import Config
+
+    for mid in model.get("builtin_ids") or []:
+        definition = Config.get_model_definition(mid)
+        if not definition:
+            continue
+        if (definition.get("is_active", True)
+                and not definition.get("retired", False)
+                and mid not in Config.UI_HIDDEN_MODEL_IDS):
+            return True
+    return False
+
+
 def _register_custom_model(db, model: Dict[str, Any], url: str, actor_id: Optional[int]) -> Optional[int]:
     """Create or refresh the shared custom model that runs this endpoint. Never fails the caller."""
     spec = RUN_SPECS.get(model["id"])
     if not spec or not actor_id:
+        return None
+    if has_live_builtin(model):
+        # The built-in card already runs this endpoint (helpers/inprocess_runner.py); a second
+        # "(self-hosted)" card would be the duplicate users saw. Make sure no stale one lingers.
+        _deactivate_custom_model(db, model["id"])
         return None
     from .user_models import create_user_model, update_user_model
 
@@ -258,6 +284,17 @@ def sync_managed_custom_model_schemas(db) -> None:
     for mid, info in registry.items():
         spec = RUN_SPECS.get(mid)
         if not spec or not isinstance(info, dict) or not info.get("id"):
+            continue
+        model = CATALOG_BY_ID.get(mid)
+        if model and has_live_builtin(model):
+            # A built-in card now runs this model; retire the duplicate custom card (keep the row).
+            try:
+                from .user_models import update_user_model
+
+                update_user_model(int(info["id"]), int(info["owner"]), is_active=False, is_public=False)
+                updated = True
+            except Exception:  # noqa: BLE001
+                pass
             continue
         try:
             row = db.execute("SELECT input_schema FROM user_models WHERE id = %s", (int(info["id"]),)).fetchone()
@@ -844,7 +881,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             _JOBS[job_id]["url"] = url
         if runnable:
             _log(job_id, f"Registered '{model['name']} (self-hosted)' under Custom Models - you can run it right away.")
-        _log(job_id, f"Ready: {url}. Restart Phonos so the built-in {model['name']} pages use it too.", step="Ready", state="done")
+        _log(job_id, f"Ready: {url}. The built-in {model['name']} card now uses it - no restart needed.", step="Ready", state="done")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Deploy of %s failed: %s", mid, exc)
         try:

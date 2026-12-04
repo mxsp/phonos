@@ -90,8 +90,25 @@ def should_run_in_process(model_type: str, r=None) -> bool:
     return enabled() and model_type in RUNNERS and not has_live_worker(model_type, r)
 
 
+def _fresh_endpoints() -> None:
+    """Make the worker see the endpoint configured right now (deploys change it at runtime).
+
+    Workers import ``nim_endpoints`` (``production/`` is on ``sys.path``), while the app and
+    the Model Library import ``production.nim_endpoints``. Those were two module objects with
+    two caches, and a deploy cleared only one, so built-in jobs kept using the old endpoint
+    until a restart. Alias them to one module and clear its cache before every job.
+    """
+    import sys
+
+    from production import nim_endpoints
+
+    sys.modules["nim_endpoints"] = nim_endpoints
+    nim_endpoints.reset_cache()
+
+
 def _load_worker(model_type: str) -> Callable[..., Dict[str, Any]]:
     """A fresh copy of the worker module, so it reads the endpoint configured right now."""
+    _fresh_endpoints()
     filename, func = RUNNERS[model_type]
     path = os.path.join(_PRODUCTION_DIR, filename)
     spec = importlib.util.spec_from_file_location(f"phonos_inprocess_{filename[:-3]}", path)
@@ -130,7 +147,9 @@ def run_job(app, job_payload: Dict[str, Any]) -> None:
     result.setdefault("execution_time", round(time.time() - started, 2))
 
     ok = result.get("status") == "success"
-    message = "Job finished successfully." if ok else (result.get("message") or "Unknown error.")
+    # Workers disagree on the failure key: most use "message", rfdiffusion uses "error".
+    message = "Job finished successfully." if ok else (
+        result.get("message") or result.get("error") or "Unknown error.")
     with app.app_context():
         handle_job_status_update(
             {"job_id": job_id, "status": "completed" if ok else "failed", "message": message, "data": result}, r)

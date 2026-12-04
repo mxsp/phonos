@@ -106,6 +106,7 @@ from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, s
 from ..helpers.file_scanner import scan_upload
 from ..helpers.advanced_validation import AdvancedSanitizer
 from ..helpers.usage_limits import charge_credits, credits_enabled, has_enough_credits
+from ..helpers import rfdiffusion_params
 
 IMAGE_ALLOWED_EXTENSIONS = Config.IMAGE_ALLOWED_EXTENSIONS
 PROJECT_ALLOWED_EXTENSIONS = Config.PROJECT_ALLOWED_EXTENSIONS
@@ -3272,6 +3273,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             # Preserve 'chains' for multimer mode (Boltz2, OpenFold3)
             if 'chains' in custom_params and isinstance(custom_params['chains'], list):
                 validated_params['chains'] = custom_params['chains']
+            # Inputs a card sends besides its declared fields (RFdiffusion's fetched RCSB structure).
+            for extra_key in rfdiffusion_params.EXTRA_CUSTOM_PARAMS:
+                if isinstance(custom_params.get(extra_key), str) and custom_params[extra_key].strip():
+                    validated_params[extra_key] = custom_params[extra_key]
             custom_params = validated_params
             job_metadata['custom_params'] = custom_params
 
@@ -4296,80 +4301,12 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             'output_path': output_path
         }
     elif job_task == 'protein_design' and model_type == 'type-12':
-        # RFDiffusion expects raw PDB content in params.input_pdb.
-        input_pdb = ''
-        pdb_source = 'unknown'
-
-        input_pdb_content = custom_params.get('input_pdb_content')
-        if isinstance(input_pdb_content, str) and input_pdb_content.strip():
-            input_pdb = input_pdb_content.strip()
-            pdb_source = 'custom_params.input_pdb_content'
-
-        if not input_pdb and isinstance(sequence_value, str) and _looks_like_pdb(sequence_value):
-            input_pdb = sequence_value.strip()
-            pdb_source = 'sequence_value'
-
-        custom_input_pdb = custom_params.get('input_pdb')
-        if not input_pdb and isinstance(custom_input_pdb, str) and _looks_like_pdb(custom_input_pdb):
-            input_pdb = custom_input_pdb.strip()
-            pdb_source = 'custom_params.input_pdb'
-
-        if not input_pdb:
-            return jsonify({
-                'status': 'error',
-                'message': 'RFDiffusion requires a valid PDB file or fetched PDB structure.'
-            }), 400
-
-        if not _has_atom_records(input_pdb):
-            return jsonify({
-                'status': 'error',
-                'message': 'RFDiffusion input PDB must contain ATOM or HETATM records.'
-            }), 400
-
-        logger.info(
-            "RFDiffusion job %s normalized input_pdb (%d chars) from %s",
-            job_id,
-            len(input_pdb),
-            pdb_source,
-        )
-
-        contigs = str(custom_params.get('contigs', '')).strip()
-        if not contigs:
-            return jsonify({'status': 'error', 'message': 'RFDiffusion requires a contig specification.'}), 400
-
-        hotspot_res_raw = custom_params.get('hotspot_res', [])
-        if isinstance(hotspot_res_raw, str):
-            hotspot_res = [part.strip() for part in hotspot_res_raw.split(',') if part.strip()]
-        elif isinstance(hotspot_res_raw, list):
-            hotspot_res = [str(part).strip() for part in hotspot_res_raw if str(part).strip()]
-        else:
-            hotspot_res = []
-
-        try:
-            diffusion_steps = int(custom_params.get('diffusion_steps', 50) or 50)
-            num_designs = int(custom_params.get('num_designs', 1) or 1)
-            noise_scale = float(custom_params.get('noise_scale', 1.0) or 1.0)
-        except (TypeError, ValueError):
-            return jsonify({
-                'status': 'error',
-                'message': 'RFDiffusion parameters diffusion_steps/num_designs/noise_scale are invalid.'
-            }), 400
-
-        params_payload = {
-            'input_pdb': input_pdb,
-            'contigs': contigs,
-            'hotspot_res': hotspot_res,
-            'diffusion_steps': diffusion_steps,
-            'num_designs': num_designs,
-            'noise_scale': noise_scale,
-        }
-
-        partial_t = custom_params.get('partial_T')
-        if partial_t not in (None, ''):
-            try:
-                params_payload['partial_T'] = int(partial_t)
-            except (TypeError, ValueError):
-                return jsonify({'status': 'error', 'message': 'RFDiffusion parameter partial_T must be an integer.'}), 400
+        # RFDiffusion expects raw PDB content in params.input_pdb (helpers/rfdiffusion_params.py).
+        rfd_params, rfd_error = rfdiffusion_params.build_params(custom_params, sequence_value)
+        if rfd_error:
+            return jsonify({'status': 'error', 'message': rfd_error}), 400
+        params_payload = rfd_params
+        logger.info("RFDiffusion job %s normalized input_pdb (%d chars)", job_id, len(rfd_params['input_pdb']))
 
         output_display_name = 'RFDiffusion Designs'
     elif job_task == 'protein_embedding':
@@ -4645,16 +4582,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
         # Keys already explicitly handled for specific job types
         handled_keys = {'ligand', 'protein', 'output_pdb', 'output_sdf'}
         if job_task == 'protein_design' and model_type == 'type-12':
-            handled_keys.update({
-                'input_pdb',
-                'input_pdb_content',
-                'contigs',
-                'hotspot_res',
-                'diffusion_steps',
-                'num_designs',
-                'noise_scale',
-                'partial_T',
-            })
+            handled_keys.update(rfdiffusion_params.HANDLED_KEYS)
         # Never let raw custom params overwrite explicitly mapped worker params.
         filtered_params = {
             k: v for k, v in custom_params.items()

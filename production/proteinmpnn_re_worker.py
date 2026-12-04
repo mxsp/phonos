@@ -32,7 +32,7 @@ try:
     from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
 except ImportError:  # pragma: no cover - run as a package
     from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
-NVIDIA_PROTEINMPNN_URL = _nim_url(('proteinmpnn-re', 'type-4'), "PROTEINMPNN_RE_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
+NVIDIA_PROTEINMPNN_URL = _nim_url(('proteinmpnn-re', 'type-4'), "PROTEINMPNN_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "PROTEINMPNN_RE_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"

@@ -55,6 +55,7 @@ TESTS=(
   tests/test_trusted_tester.py
   tests/test_endpoint_regressions.py
   tests/test_inprocess_runner.py
+  tests/test_duplicate_card_and_routing.py
 )
 
 failed=()

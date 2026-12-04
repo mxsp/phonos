@@ -102,6 +102,7 @@ from ..helpers import (
 from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, sanitize_html, sanitize_input, validate_sql_identifier
 from ..helpers.file_scanner import scan_upload
 from ..helpers.usage_limits import charge_credits, credits_enabled, has_enough_credits
+from ..helpers import rfdiffusion_params
 
 IMAGE_ALLOWED_EXTENSIONS = Config.IMAGE_ALLOWED_EXTENSIONS
 PROJECT_ALLOWED_EXTENSIONS = Config.PROJECT_ALLOWED_EXTENSIONS
@@ -255,6 +256,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
             # Preserve multimer chains even if not declared in custom_fields.
             if 'chains' in custom_params and isinstance(custom_params['chains'], list):
                 validated_params['chains'] = custom_params['chains']
+            # Inputs a card sends besides its declared fields (RFdiffusion's fetched RCSB structure).
+            for extra_key in rfdiffusion_params.EXTRA_CUSTOM_PARAMS:
+                if isinstance(custom_params.get(extra_key), str) and custom_params[extra_key].strip():
+                    validated_params[extra_key] = custom_params[extra_key]
             custom_params = validated_params
             custom_params.update(multijob_fields)
             job_metadata['custom_params'] = custom_params
@@ -567,6 +572,9 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
                 sequence_value = _load_sequence_from_file(file_path)
             except ValueError as exc:
                 return jsonify({'status': 'error', 'message': str(exc)}), 400
+        elif model_type == 'type-12' and str((custom_params or {}).get('input_pdb_content') or '').strip():
+            # RFdiffusion with a structure fetched from RCSB: the card sends the PDB text itself.
+            sequence_value = custom_params['input_pdb_content'].strip()
         else:
             if not has_sequence_input:
                 return jsonify({'status': 'error', 'message': 'Selected model requires an uploaded file input.'}), 400
@@ -1050,6 +1058,11 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
             'display_name': 'Execution workspace (.tar.gz)',
         }]
         params_payload['workspace_archive_path'] = workspace_archive_path
+    elif job_task == 'protein_design' and model_type == 'type-12':
+        rfd_params, rfd_error = rfdiffusion_params.build_params(custom_params, sequence_value)
+        if rfd_error:
+            return jsonify({'status': 'error', 'message': rfd_error}), 400
+        params_payload = rfd_params
     elif job_task == 'protein_design':
         # ProteinMPNN-RE and similar: pass PDB content as input_pdb for worker
         if sequence_value:
@@ -1098,7 +1111,8 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
     # Merge custom parameters into params_payload for worker processing
     # Skip empty-string values so custom_params don't overwrite already-set keys (e.g. sequence)
     if custom_params:
-        params_payload.update({k: v for k, v in custom_params.items() if v != ''})
+        handled_keys = rfdiffusion_params.HANDLED_KEYS if model_type == 'type-12' else ()
+        params_payload.update({k: v for k, v in custom_params.items() if v != '' and k not in handled_keys})
 
     try:
         target_queue = determine_job_target_queue(db, team_id, model_type)
@@ -1121,7 +1135,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
     except Exception:
         logger.error(f"Failed to queue job {job_id} for user {user_id} after DB insert.", exc_info=True)
         db.execute('DELETE FROM jobs WHERE job_id = %s', (job_id,))
-        db.execute('UPDATE users SET credits = credits + 1 WHERE id = %s', (user_id,))
+        db.execute('UPDATE users SET credits = credits + %s WHERE id = %s', (job_cost, billing_user_id))
         db.commit()
         return jsonify({'status': 'error', 'message': 'Failed to queue job. Please try again.'}), 500
 

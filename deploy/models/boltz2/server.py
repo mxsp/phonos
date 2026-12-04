@@ -63,8 +63,11 @@ def build_spec(body, workdir):
         sequences.append({kind: entry})
 
     ligand_ids = []
+    affinity_binder = None
     for index, lig in enumerate(ligands):
         entry = {"id": str(lig.get("id") or f"L{index + 1}")}
+        if lig.get("predict_affinity"):  # NVIDIA shape: the flag sits on the ligand
+            affinity_binder = entry["id"]
         if lig.get("smiles"):
             entry["smiles"] = str(lig["smiles"])
         elif lig.get("ccd"):
@@ -75,9 +78,58 @@ def build_spec(body, workdir):
         sequences.append({"ligand": entry})
 
     spec = {"version": 1, "sequences": sequences}
-    if body.get("predict_affinity") and ligand_ids:
-        spec["properties"] = [{"affinity": {"binder": ligand_ids[0]}}]
+    if body.get("predict_affinity") and ligand_ids and not affinity_binder:  # flat form
+        affinity_binder = ligand_ids[0]
+    if affinity_binder:
+        spec["properties"] = [{"affinity": {"binder": affinity_binder}}]
     return spec
+
+
+def _number(body, key, default, cast=float, low=None, high=None):
+    value = body.get(key)
+    if value is None or value == "":
+        return default
+    try:
+        value = cast(float(value))
+    except (TypeError, ValueError):
+        raise ValueError(f"'{key}' must be a number.")
+    if (low is not None and value < low) or (high is not None and value > high):
+        raise ValueError(f"'{key}' must be between {low} and {high}.")
+    return value
+
+
+def build_command(body, spec_path, out_dir):
+    """``boltz predict`` arguments for the NVIDIA Boltz-2 request options (boltz 2.x CLI)."""
+    cmd = ["boltz", "predict", spec_path, "--out_dir", out_dir, "--cache", CACHE,
+           "--output_format", "mmcif",
+           "--recycling_steps", str(_number(body, "recycling_steps", 3, int, 1, 10)),
+           "--sampling_steps", str(_number(body, "sampling_steps", 50, int, 10, 1000)),
+           "--diffusion_samples", str(_number(body, "diffusion_samples", 1, int, 1, 10)),
+           "--step_scale", str(_number(body, "step_scale", 1.638, float, 0.5, 5.0)),
+           "--sampling_steps_affinity", str(_number(body, "sampling_steps_affinity", 200, int, 10, 1000)),
+           "--diffusion_samples_affinity", str(_number(body, "diffusion_samples_affinity", 5, int, 1, 10)),
+           "--accelerator", "gpu" if DEVICE == "cuda" else "cpu"]
+    if not body.get("without_potentials"):
+        cmd.append("--use_potentials")
+    if body.get("write_full_pae"):
+        cmd.append("--write_full_pae")
+    if body.get("affinity_mw_correction"):
+        cmd.append("--affinity_mw_correction")
+    if body.get("seed") not in (None, ""):
+        cmd += ["--seed", str(_number(body, "seed", 0, int, 0, 2**31 - 1))]
+    if USE_MSA_SERVER:
+        cmd.append("--use_msa_server")
+    return cmd
+
+
+def _read_pae(root):
+    """Full PAE matrices (``pae_*_model_*.npz``), as nested lists like the NVIDIA API returns."""
+    paths = sorted(glob.glob(os.path.join(root, "**", "pae_*_model_*.npz"), recursive=True))
+    if not paths:
+        return None
+    import numpy as np
+
+    return [np.load(path)["pae"].round(3).tolist() for path in paths]
 
 
 def _read_json(pattern, root):
@@ -95,14 +147,7 @@ def infer(body):
         with open(spec_path, "w") as fh:
             json.dump(spec, fh)  # JSON is valid YAML
         out_dir = os.path.join(tmp, "out")
-        cmd = ["boltz", "predict", spec_path, "--out_dir", out_dir, "--cache", CACHE,
-               "--output_format", "mmcif",
-               "--recycling_steps", str(int(float(body.get("recycling_steps") or 3))),
-               "--sampling_steps", str(int(float(body.get("sampling_steps") or 50))),
-               "--diffusion_samples", str(int(float(body.get("diffusion_samples") or 1))),
-               "--accelerator", "gpu" if DEVICE == "cuda" else "cpu"]
-        if USE_MSA_SERVER:
-            cmd.append("--use_msa_server")
+        cmd = build_command(body, spec_path, out_dir)
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=6 * 3600)
         if out.returncode != 0:
             raise RuntimeError((out.stderr or out.stdout)[-3000:] or "boltz failed")
@@ -112,6 +157,7 @@ def infer(body):
                 structures.append({"format": "mmcif", "name": os.path.basename(path), "structure": fh.read()})
         confidence = _read_json("confidence_*.json", out_dir)
         affinity = _read_json("affinity_*.json", out_dir)
+        pae = _read_pae(out_dir) if body.get("write_full_pae") else None
     if not structures:
         raise RuntimeError("Boltz produced no structures")
     return {
@@ -121,6 +167,7 @@ def infer(body):
         "iptm_scores": [c.get("iptm") for c in confidence],
         "complex_plddt_scores": [c.get("complex_plddt") for c in confidence],
         "affinities": affinity[0] if affinity else None,
+        **({"pae": pae} if pae else {}),
     }
 
 

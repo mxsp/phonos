@@ -23,11 +23,14 @@ def infer(body):
     temps = body.get("sampling_temp") or [0.1]
     if not isinstance(temps, list):
         temps = [temps]
-    chains = body.get("pdb_path_chains") or []
+    # NVIDIA API name (sent by the Phonos worker) first, then the ProteinMPNN CLI name.
+    chains = body.get("input_pdb_chains") or body.get("pdb_path_chains") or []
     if isinstance(chains, str):
         chains = chains.replace(",", " ").split()
     if not all(str(c).isalnum() for c in chains):
-        raise ValueError("'pdb_path_chains' must be chain IDs.")
+        raise ValueError("'input_pdb_chains' must be chain IDs.")
+    if body.get("pssm_bias_flag") or float(body.get("pssm_multi") or 0):
+        raise ValueError("PSSM biasing is not supported by this self-hosted container.")
     with tempfile.TemporaryDirectory() as tmp:
         pdb_path = os.path.join(tmp, "input.pdb")
         with open(pdb_path, "w") as fh:

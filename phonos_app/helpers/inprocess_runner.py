@@ -72,14 +72,16 @@ def has_live_worker(model_type: str, r=None) -> bool:
 
         cutoff = time.time() - int(getattr(Config, "WORKER_HEARTBEAT_TIMEOUT", 120) or 120)
         for raw in (r.hgetall("hash:worker_health") or {}).values():
+            # One malformed record (bad JSON, a non-numeric timestamp) must not hide the live workers
+            # after it: the job would run in-process although a worker is ready to take it.
             try:
                 info = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
-            except (TypeError, ValueError):
+                if str(info.get("type") or "").strip() != model_type:
+                    continue
+                if float(info.get("last_seen", info.get("timestamp", 0)) or 0) >= cutoff:
+                    return True
+            except (AttributeError, TypeError, ValueError):
                 continue
-            if str(info.get("type") or "").strip() != model_type:
-                continue
-            if float(info.get("last_seen", info.get("timestamp", 0)) or 0) >= cutoff:
-                return True
     except Exception as exc:  # noqa: BLE001
         logger.debug("Worker heartbeat check failed: %s", exc)
     return False

@@ -45,7 +45,9 @@ def _host_kind(url: str) -> str:
         return "remote"
     if not host:
         return "remote"
-    if host.endswith("nvidia.com"):
+    # Same rule as nim_endpoints.is_nvidia_url: "nvidia.com" or a subdomain. A bare endswith() would also
+    # label look-alikes such as "evilnvidia.com" as NVIDIA's cloud.
+    if host == "nvidia.com" or host.endswith(".nvidia.com"):
         return "nvidia"
     if host in LOCAL_NAMES or host.endswith(".localhost"):
         return "local"

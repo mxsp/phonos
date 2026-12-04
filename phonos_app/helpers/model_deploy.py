@@ -43,12 +43,18 @@ from .model_catalog import (
 
 logger = logging.getLogger(__name__)
 
-_DOCKER_HOST_RE = re.compile(r"^(ssh://[A-Za-z0-9._-]+@[A-Za-z0-9.\-:\[\]]+|tcp://[A-Za-z0-9.\-\[\]]+:\d{2,5})$")
+# tcp://host:port also takes a bracketed IPv6 literal (tcp://[fd00::5]:2375): its colons used to fail the match.
+_DOCKER_HOST_RE = re.compile(
+    r"^(ssh://[A-Za-z0-9._-]+@[A-Za-z0-9.\-:\[\]]+|tcp://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.\-]+):\d{2,5})$")
 _ADDR_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,253}$")
 LOCAL_TARGET = {"id": "local", "name": "This server", "docker_host": "", "address": "127.0.0.1"}
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
+# Deployment records live in one JSON setting. Every read-modify-write of it takes this lock, so two
+# deploys finishing together (or the Model Library page reconciling while one finishes) cannot
+# overwrite each other's record.
+_STORE_LOCK = threading.RLock()
 
 
 def _now() -> str:
@@ -82,21 +88,35 @@ def get_target(db, target_id: str) -> Optional[Dict[str, Any]]:
     return next((t for t in list_targets(db) if t["id"] == target_id), None)
 
 
+def _address_of(docker_host: str) -> str:
+    """Machine address inside ``ssh://user@host[:port]`` or ``tcp://host:port`` (IPv6 literals are bracketed)."""
+    hostport = docker_host.split("://", 1)[1]
+    if "@" in hostport:
+        hostport = hostport.split("@", 1)[1]
+    if hostport.startswith("["):
+        return hostport[1:].split("]", 1)[0]
+    return hostport.split(":")[0]
+
+
+def _url_host(address: str) -> str:
+    """``address`` as it has to be written in a URL: IPv6 literals need brackets."""
+    return f"[{address}]" if ":" in address and not address.startswith("[") else address
+
+
 def save_target(db, name: str, docker_host: str, address: str = "") -> Dict[str, Any]:
     docker_host = (docker_host or "").strip()
     if not _DOCKER_HOST_RE.match(docker_host):
         raise ValueError("Docker host must look like ssh://user@192.168.1.20 or tcp://192.168.1.20:2375.")
-    if not address:
-        address = re.sub(r"^(ssh://[^@]+@|tcp://)", "", docker_host).rsplit(":", 1)[0] if docker_host.startswith("tcp://") \
-            else re.sub(r"^ssh://[^@]+@", "", docker_host).split(":")[0]
-    address = address.strip().strip("[]")
+    address = (address or "").strip() or _address_of(docker_host)
+    address = address.strip("[]")
     if not _ADDR_RE.match(address):
         raise ValueError("Invalid machine address.")
-    targets = [t for t in _get_json(db, "model_targets", []) if isinstance(t, dict)]
-    tid = "t-" + uuid.uuid4().hex[:8]
-    t = {"id": tid, "name": (name or address).strip()[:80], "docker_host": docker_host, "address": address}
-    targets.append(t)
-    _set_json(db, "model_targets", targets)
+    with _STORE_LOCK:
+        targets = [t for t in _get_json(db, "model_targets", []) if isinstance(t, dict)]
+        tid = "t-" + uuid.uuid4().hex[:8]
+        t = {"id": tid, "name": (name or address).strip()[:80], "docker_host": docker_host, "address": address}
+        targets.append(t)
+        _set_json(db, "model_targets", targets)
     return t
 
 
@@ -115,12 +135,32 @@ def list_deployments(db) -> Dict[str, Dict[str, Any]]:
 
 
 def _save_deployment(db, model_id: str, data: Optional[Dict[str, Any]]) -> None:
-    deps = list_deployments(db)
-    if data is None:
-        deps.pop(model_id, None)
-    else:
-        deps[model_id] = dict(deps.get(model_id, {}), **data, updated_at=_now())
-    _set_json(db, "model_deployments", deps)
+    with _STORE_LOCK:
+        deps = list_deployments(db)
+        if data is None:
+            deps.pop(model_id, None)
+        else:
+            deps[model_id] = dict(deps.get(model_id, {}), **{k: v for k, v in data.items() if k != "updated_at"},
+                                  updated_at=_now())
+        _set_json(db, "model_deployments", deps)
+
+
+def _write_reconciled(db, snapshot: Dict[str, Dict[str, Any]], merged: Dict[str, Dict[str, Any]]) -> None:
+    """Persist reconciled records without clobbering what changed while Docker was being queried.
+
+    ``reconcile_deployments`` reads the records, then waits on slow ``docker`` calls. A record saved
+    or removed in the meantime (a deploy finishing, "remove") must win, so only records that are
+    still exactly as they were in ``snapshot`` are replaced.
+    """
+    with _STORE_LOCK:
+        current = list_deployments(db)
+        out = dict(current)
+        for mid, rec in merged.items():
+            cur = current.get(mid)
+            if cur is None or cur.get("updated_at") != (snapshot.get(mid) or {}).get("updated_at"):
+                continue
+            out[mid] = rec
+        _set_json(db, "model_deployments", out)
 
 
 def get_scan_hosts(db) -> List[str]:
@@ -412,7 +452,7 @@ def scan(db) -> List[Dict[str, Any]]:
         for c in docker_ps(t):
             mid = c.get("model_id")
             if mid in CATALOG_BY_ID and c.get("host_port"):
-                base = f"http://{t['address']}:{c['host_port']}"
+                base = f"http://{_url_host(t['address'])}:{c['host_port']}"
                 if not any(f["model_id"] == mid and f["base_url"] == base for f in found):
                     running = c.get("state") == "running"
                     found.append({"model_id": mid, "base_url": base, "source": f"docker on {t['name']}",
@@ -445,9 +485,12 @@ def docker_ps(target: Dict[str, Any]) -> List[Dict[str, Any]]:
         except ValueError:
             continue
         labels = dict(kv.split("=", 1) for kv in (d.get("Labels") or "").split(",") if "=" in kv)
-        m = re.search(r":(\d+)->%d/tcp" % CONTAINER_PORT, d.get("Ports") or "")
+        ports = d.get("Ports") or ""
+        m = re.search(r":(\d+)->%d/tcp" % CONTAINER_PORT, ports)
         rows.append({"name": d.get("Names"), "model_id": labels.get("phonos.model"), "state": d.get("State"),
-                     "status": d.get("Status"), "host_port": int(m.group(1)) if m else None})
+                     "status": d.get("Status"), "host_port": int(m.group(1)) if m else None,
+                     # published on all interfaces (0.0.0.0 / [::]) rather than only 127.0.0.1
+                     "lan": "0.0.0.0:" in ports or "[::]:" in ports})
     return rows
 
 
@@ -492,7 +535,7 @@ def _adopt_containers(db, deps: Dict[str, Dict[str, Any]]) -> bool:
         mid = c.get("model_id")
         if mid in CATALOG_BY_ID and mid not in deps and c.get("host_port"):
             model = CATALOG_BY_ID[mid]
-            deps[mid] = {"target": "local", "port": c["host_port"], "expose_lan": False, "device": "",
+            deps[mid] = {"target": "local", "port": c["host_port"], "expose_lan": bool(c.get("lan")), "device": "",
                          "status": "running" if c.get("state") == "running" else "stopped",
                          "live_state": c.get("state") or "", "container": c.get("name") or f"phonos-model-{mid}",
                          "url": f"http://127.0.0.1:{c['host_port']}{model['api_path']}", "error": "",
@@ -569,7 +612,7 @@ def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
                     updated = True
         merged[mid] = d
     if updated:
-        _set_json(db, "model_deployments", merged)
+        _write_reconciled(db, deps, merged)
     return merged
 
 
@@ -642,6 +685,127 @@ def container_action(db, model_id: str, action: str, keep_cache: bool = False) -
         return "Removed. The built-in model uses its default endpoint again after a restart." + note
     _save_deployment(db, model_id, {"status": "running" if action in ("start", "restart") else "stopped", "error": ""})
     return "Done."
+
+
+# Approximate weight sizes in bytes for models that download weights into /cache on first start,
+# used to compute a live progress bar even when the model binary doesn't report structured progress.
+EXPECTED_WEIGHT_BYTES: Dict[str, int] = {
+    "omegafold": 3_180_000_000,
+    "esmfold": 2_700_000_000,
+    "boltz2": 6_000_000_000,
+    "chai1": 5_000_000_000,
+    "diffdock": 1_000_000_000,
+    "evo2": 15_000_000_000,
+    "rfdiffusion": 3_000_000_000,
+    "openfold3": 5_000_000_000,
+    "alphafold2": 5_000_000_000,
+    "esm2": 2_500_000_000,
+    "prott5": 5_000_000_000,
+    "chemberta": 350_000_000,
+    "dnabert2": 470_000_000,
+    "nucleotide-transformer": 400_000_000,
+}
+
+_DEPLOY_STEP_PCT = (
+    ("queued", 3),
+    ("checking docker", 8),
+    ("building container", 35),
+    ("starting container", 68),
+    ("downloading weights", 75),
+    ("ready", 100),
+)
+
+
+def _estimate_deploy_percent(step: str, log_lines: List[str]) -> int:
+    s = (step or "").lower()
+    base = 10
+    for prefix, pct in _DEPLOY_STEP_PCT:
+        if prefix in s:
+            base = pct
+            break
+    if "building container" in s and log_lines:
+        # Docker classic / BuildKit step hints like "Step 4/9" or "[4/9]"
+        for ln in reversed(log_lines[-30:]):
+            m = re.search(r"(?:Step\s+|\[)(\d+)/(\d+)", ln)
+            if m:
+                cur, tot = int(m.group(1)), int(m.group(2))
+                if tot > 0:
+                    return min(65, 12 + int(53 * min(cur, tot) / tot))
+    return base
+
+
+def cache_download_progress(target: Dict[str, Any], model_id: str) -> Optional[Dict[str, Any]]:
+    """Inspect a running model's Docker cache volume for live weight download progress.
+
+    Fast (~10-50 ms) on the local Docker host via the volume mountpoint, with no impact on the
+    running container. Returns None if the volume cannot be inspected.
+    """
+    vol_name = f"phonos-model-{model_id}-cache"
+    total_expected = EXPECTED_WEIGHT_BYTES.get(model_id, 0)
+    used_bytes = 0
+    has_partial = False
+    try:
+        if (target or {}).get("id", "local") == "local":
+            out = subprocess.run(
+                _docker(target, "volume", "inspect", "--format", "{{.Mountpoint}}", vol_name),
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+            mount = (out.stdout or "").strip()
+            if out.returncode == 0 and mount and os.path.isdir(mount):
+                for root, _dirs, files in os.walk(mount):
+                    for fn in files:
+                        if fn.endswith((".partial", ".tmp", ".incomplete", ".part")):
+                            has_partial = True
+                        try:
+                            used_bytes += os.path.getsize(os.path.join(root, fn))
+                        except OSError:
+                            pass
+            else:
+                return None
+        else:
+            return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if used_bytes <= 0 and not total_expected:
+        return None
+
+    pct = None
+    if total_expected > 0:
+        pct = min(99.0 if has_partial else 98.0, round(used_bytes * 100.0 / total_expected, 1))
+        if used_bytes > total_expected:
+            total_expected = used_bytes
+    phase = "Downloading weights" if (has_partial or (total_expected and used_bytes < total_expected * 0.95)) else "Warming up model…"
+    return {
+        "phase": phase,
+        "downloaded_bytes": used_bytes,
+        "total_bytes": total_expected,
+        "percent": pct,
+        "downloading": has_partial or (total_expected > 0 and used_bytes < total_expected),
+    }
+
+
+def list_active_jobs() -> List[Dict[str, Any]]:
+    """Summaries of all currently queued/running model deploy jobs (for the top progress bar)."""
+    out: List[Dict[str, Any]] = []
+    with _JOBS_LOCK:
+        for jid, j in _JOBS.items():
+            if j.get("state") not in ("queued", "running"):
+                continue
+            logs = j.get("log") or []
+            last_line = next((ln for ln in reversed(logs) if ln.strip()), "")
+            out.append({
+                "id": jid,
+                "model_id": j.get("model_id"),
+                "target": j.get("target"),
+                "port": j.get("port"),
+                "state": j.get("state"),
+                "step": j.get("step") or "Working…",
+                "percent": _estimate_deploy_percent(j.get("step") or "", logs),
+                "last_line": last_line[:220],
+                "started_at": j.get("started_at"),
+            })
+    return out
 
 
 # --------------------------------------------------------------------------- deploy jobs
@@ -746,15 +910,31 @@ def _log(job_id: str, line: str, *, step: Optional[str] = None, state: Optional[
 
 def _stream(job_id: str, cmd: List[str], timeout: float, env: Optional[Dict[str, str]] = None) -> int:
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
-    t0 = time.monotonic()
     assert proc.stdout is not None
-    for line in proc.stdout:
-        _log(job_id, line)
-        if time.monotonic() - t0 > timeout:
+    timed_out = threading.Event()
+
+    def _expire() -> None:
+        # A watchdog, not a check inside the read loop: a stuck ``docker build`` / ``docker pull`` prints
+        # nothing, so a loop that only looks at the clock when a line arrives would wait forever.
+        timed_out.set()
+        try:
             proc.kill()
-            _log(job_id, f"Timed out after {int(timeout)} s.")
-            return 124
-    return proc.wait()
+        except OSError:
+            pass
+
+    watchdog = threading.Timer(timeout, _expire)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        for line in proc.stdout:
+            _log(job_id, line)
+        code = proc.wait()
+    finally:
+        watchdog.cancel()
+    if timed_out.is_set():
+        _log(job_id, f"Timed out after {int(timeout)} s.")
+        return 124
+    return code
 
 
 def _tail_container_logs(target: Dict[str, Any], name: str, tail: int = 30) -> str:
@@ -819,7 +999,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         if rc != 0:
             raise RuntimeError(f"docker run failed (exit {rc}).")
 
-        base = f"http://{target['address']}:{port}"
+        base = f"http://{_url_host(target['address'])}:{port}"
         _log(job_id, f"Waiting for {base}{HEALTH_PATH} (first start downloads the model weights — can take a while)",
              step="Downloading weights / warming up")
         deadline = time.monotonic() + 3 * 3600
@@ -881,7 +1061,13 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             _JOBS[job_id]["url"] = url
         if runnable:
             _log(job_id, f"Registered '{model['name']} (self-hosted)' under Custom Models - you can run it right away.")
-        _log(job_id, f"Ready: {url}. The built-in {model['name']} card now uses it - no restart needed.", step="Ready", state="done")
+        if model.get("builtin_ids"):
+            # Jobs reload the endpoint for every run; the built-in card's direct API pages read it once at
+            # server start (nim_endpoints), so claiming "no restart needed" for those would be wrong.
+            _log(job_id, f"Ready: {url}. New {model['name']} jobs use it right away; the built-in card's "
+                         "direct pages switch after the next server restart.", step="Ready", state="done")
+        else:
+            _log(job_id, f"Ready: {url}.", step="Ready", state="done")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Deploy of %s failed: %s", mid, exc)
         try:

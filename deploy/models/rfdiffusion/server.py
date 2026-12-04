@@ -8,8 +8,10 @@ POST /biology/ipd/rfdiffusion/generate
 import glob
 import os
 import re
+import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.request
 
 from phonos_server import DEVICE, create_app
@@ -18,6 +20,16 @@ REPO = "/opt/RFdiffusion"
 MODELS = "/cache/models"
 CKPT = "Base_ckpt.pt"
 CKPT_URL = "http://files.ipd.uw.edu/pub/RFdiffusion/6f5902ac237024bdd0c176cb93063dc4/Base_ckpt.pt"
+# RFdiffusion picks its checkpoint from the inputs (rfdiffusion/inference/model_runners.py): with
+# ``ppi.hotspot_res`` set (binder design) it loads Complex_base_ckpt.pt, not Base_ckpt.pt. Only the base
+# one is fetched at start-up; the binder checkpoint is downloaded when the first hotspot request needs it.
+COMPLEX_CKPT = "Complex_base_ckpt.pt"
+CKPT_URLS = {
+    CKPT: CKPT_URL,
+    COMPLEX_CKPT: "http://files.ipd.uw.edu/pub/RFdiffusion/e29311f6f1bf1af907f9ef9f44b8328b/Complex_base_ckpt.pt",
+}
+MIN_CKPT_BYTES = 10 * 1024 * 1024  # a real checkpoint is hundreds of MB; anything tiny is an error page
+_CKPT_LOCK = threading.Lock()
 MAX_DESIGNS = 8
 _CONTIGS = re.compile(r"^[A-Za-z0-9\- /:]{1,200}$")
 _HOTSPOT = re.compile(r"^[A-Za-z]\d+$")
@@ -72,18 +84,33 @@ def parse(body):
             "diffusion_steps": diffusion_steps, "noise_scale": noise_scale, "partial_T": partial_t}
 
 
+def ensure_checkpoint(name):
+    """Make sure ``name`` is in the cache volume (downloaded once, atomically). Returns its path."""
+    target = os.path.join(MODELS, name)
+    with _CKPT_LOCK:
+        if os.path.isfile(target) and os.path.getsize(target) >= MIN_CKPT_BYTES:
+            return target
+        os.makedirs(MODELS, exist_ok=True)
+        part = target + ".part"
+        with urllib.request.urlopen(CKPT_URLS[name], timeout=120) as resp, open(part, "wb") as out:  # nosec B310 - fixed IPD URL
+            shutil.copyfileobj(resp, out, 1024 * 1024)
+        if os.path.getsize(part) < MIN_CKPT_BYTES:
+            os.remove(part)
+            raise RuntimeError(f"Downloading {name} failed: the server did not return a checkpoint.")
+        os.replace(part, target)
+    return target
+
+
 def load():
     if DEVICE != "cuda":
         raise RuntimeError("RFdiffusion needs an NVIDIA GPU (DEVICE=cuda).")
-    os.makedirs(MODELS, exist_ok=True)
-    target = os.path.join(MODELS, CKPT)
-    if not os.path.isfile(target):
-        urllib.request.urlretrieve(CKPT_URL, target + ".part")
-        os.replace(target + ".part", target)
+    ensure_checkpoint(CKPT)
 
 
 def infer(body):
     spec = parse(body)
+    if spec["hotspot_res"]:
+        ensure_checkpoint(COMPLEX_CKPT)
     with tempfile.TemporaryDirectory() as work:
         cmd = ["python", f"{REPO}/scripts/run_inference.py", f"inference.output_prefix={work}/design",
                f"inference.num_designs={spec['num_designs']}", f"contigmap.contigs=[{spec['contigs']}]",

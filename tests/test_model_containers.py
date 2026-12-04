@@ -309,8 +309,13 @@ def test_rfdiffusion_passes_binder_parameters(monkeypatch, tmp_path):
         return completed()
 
     monkeypatch.setattr(server.subprocess, "run", fake_run)
+    fetched = []
+    monkeypatch.setattr(server, "ensure_checkpoint", fetched.append)
+    server.infer({"contigs": "50-60", "num_designs": 1})
+    assert fetched == []  # an unconditioned run only needs the base checkpoint loaded at start-up
     out = server.infer({"contigs": "50-60", "num_designs": 2, "hotspot_res": ["A50"],
                         "diffusion_steps": 30, "noise_scale": 0.5, "input_pdb": PDB})
+    assert fetched == ["Complex_base_ckpt.pt"]  # hotspots make RFdiffusion load the binder checkpoint
     cmd = " ".join(seen["cmd"])
     assert "ppi.hotspot_res=[A50]" in cmd
     assert "diffuser.T=30" in cmd and "denoiser.noise_scale_ca=0.5" in cmd
@@ -392,3 +397,198 @@ def test_alphafold2_uses_local_msa_service(tmp_path, monkeypatch):
     path, extra = server.plan("MKT", str(tmp_path))
     assert seen["url"] == "http://127.0.0.1:8140/v1/msa" and extra == []
     assert path.endswith("query.a3m") and open(path).read().startswith(">query")
+
+
+def test_alphafold2_complex_uses_the_multimer_model(tmp_path, monkeypatch):
+    # Phonos' AlphaFold2-Multimer card is pointed at this endpoint and sends {"sequences": [...]}.
+    server = load_server("alphafold2")
+    assert server.chains_of({"sequence": "mkt:ggg"}) == ["MKT", "GGG"]
+    assert server.chains_of({"sequences": ["MKT", " ggg "]}) == ["MKT", "GGG"]
+    assert server.chains_of({"sequences": "MKT\nGGG"}) == ["MKT", "GGG"]
+    assert server.chains_of({"sequences": ["MKT"], "sequence": "ignored"}) == ["MKT"]
+    for bad in ({}, {"sequences": []}, {"sequence": "MK-"}, {"sequences": ["MKT"] * 7},
+                {"sequences": ["A" * 1000, "A" * 501]}):
+        with pytest.raises(ValueError):
+            server.chains_of(bad)
+
+    seen = {}
+
+    def fake_run(cmd, **_):
+        seen["cmd"] = cmd
+        seen["fasta"] = Path(cmd[1]).read_text()
+        os.makedirs(cmd[2], exist_ok=True)
+        Path(cmd[2], "query_unrelaxed_rank_001_model_1.pdb").write_text(PDB)
+        return completed()
+
+    monkeypatch.setattr(server.subprocess, "run", fake_run)
+    monkeypatch.setattr(server, "MSA_URL", "")
+    monkeypatch.setattr(server, "PUBLIC_MSA", False)
+    assert server.infer({"sequence": "MKT"})["pdbs"] == [PDB]
+    assert arg(seen["cmd"], "--model-type") == "alphafold2_ptm" and seen["fasta"] == ">query\nMKT\n"
+    assert server.infer({"sequences": ["MKT", "GGG"]})["pdbs"] == [PDB]
+    assert arg(seen["cmd"], "--model-type") == "alphafold2_multimer_v3" and seen["fasta"] == ">query\nMKT:GGG\n"
+
+    # A local MSA database cannot pair chains: say so instead of silently predicting without it.
+    monkeypatch.setattr(server, "MSA_URL", "http://127.0.0.1:8140")
+    with pytest.raises(ValueError, match="local MSA database"):
+        server.infer({"sequences": ["MKT", "GGG"]})
+
+
+def test_rfdiffusion_downloads_checkpoints_atomically(tmp_path, monkeypatch):
+    import io
+
+    server = load_server("rfdiffusion")
+    monkeypatch.setattr(server, "MODELS", str(tmp_path))
+    monkeypatch.setattr(server, "MIN_CKPT_BYTES", 8)
+    calls = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_open(url, timeout):
+        calls.append(url)
+        return Resp(b"x" * 16)
+
+    monkeypatch.setattr(server.urllib.request, "urlopen", fake_open)
+    path = server.ensure_checkpoint("Complex_base_ckpt.pt")
+    assert path == str(tmp_path / "Complex_base_ckpt.pt") and Path(path).read_bytes() == b"x" * 16
+    server.ensure_checkpoint("Complex_base_ckpt.pt")  # already in the cache volume
+    assert len(calls) == 1 and "Complex_base_ckpt.pt" in calls[0]
+    assert not (tmp_path / "Complex_base_ckpt.pt.part").exists()
+
+    # An error page is never kept as a checkpoint.
+    monkeypatch.setattr(server, "MIN_CKPT_BYTES", 100)
+    with pytest.raises(RuntimeError, match="did not return a checkpoint"):
+        server.ensure_checkpoint("Base_ckpt.pt")
+    assert not (tmp_path / "Base_ckpt.pt").exists() and not (tmp_path / "Base_ckpt.pt.part").exists()
+
+
+def test_ligandmpnn_validates_and_builds_the_run_command():
+    server = load_server("ligandmpnn")
+    spec = server.parse({"input_pdb": PDB, "chains_to_design": "A, B", "redesigned_residues": "A12 A13A", "seed": "7",
+                         "num_seq_per_target": "3", "temperature": "0.2", "model_type": "protein_mpnn"})
+    assert spec["chains"] == ["A", "B"] and spec["residues"] == ["A12", "A13A"] and spec["seed"] == 7
+    cmd = server.build_command(spec, "/t/in.pdb", "/t/out")
+    assert arg(cmd, "--model_type") == "protein_mpnn" and arg(cmd, "--number_of_batches") == "3"
+    assert arg(cmd, "--batch_size") == "1" and arg(cmd, "--temperature") == "0.2" and arg(cmd, "--seed") == "7"
+    assert arg(cmd, "--chains_to_design") == "A,B" and arg(cmd, "--redesigned_residues") == "A12 A13A"
+    assert arg(cmd, "--checkpoint_protein_mpnn").endswith("proteinmpnn_v_48_020.pt")
+    assert arg(cmd, "--pdb_path") == "/t/in.pdb" and arg(cmd, "--out_folder") == "/t/out"
+
+    plain = server.build_command(server.parse({"input_pdb": PDB}), "/t/in.pdb", "/t/out")
+    assert arg(plain, "--model_type") == "ligand_mpnn" and arg(plain, "--number_of_batches") == "4"
+    assert arg(plain, "--checkpoint_ligand_mpnn").endswith("ligandmpnn_v_32_010_25.pt")
+    assert "--seed" not in plain and "--chains_to_design" not in plain and "--redesigned_residues" not in plain
+    # the ProteinMPNN request shape is accepted too
+    assert server.parse({"input_pdb": PDB, "sampling_temp": [0.3]})["temperature"] == 0.3
+    assert server.parse({"input_pdb": PDB, "pdb_path_chains": "A B"})["chains"] == ["A", "B"]
+
+    for bad in ({}, {"input_pdb": "hello"}, {"input_pdb": PDB, "model_type": "evil"},
+                {"input_pdb": PDB, "num_seq_per_target": 99}, {"input_pdb": PDB, "temperature": 9},
+                {"input_pdb": PDB, "chains_to_design": "A;rm"}, {"input_pdb": PDB, "redesigned_residues": "A12; rm -rf /"},
+                {"input_pdb": PDB, "seed": 0}):  # seed 0 would mean "random" upstream, so it is refused
+        with pytest.raises(ValueError):
+            server.parse(bad)
+
+
+def test_ligandmpnn_runs_in_the_repo_and_reads_the_confidences(monkeypatch):
+    server = load_server("ligandmpnn")
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cwd"] = kwargs.get("cwd")
+        seqs = Path(arg(cmd, "--out_folder"), "seqs")
+        seqs.mkdir(parents=True)
+        (seqs / "input.fa").write_text(
+            ">input, T=0.1, seed=1\nAAAA\n>input, id=1, overall_confidence=0.4, ligand_confidence=0.3, seq_rec=0.5\nACDE\n"
+            ">input, id=2, overall_confidence=0.6, seq_rec=0.25\nACDF\n")
+        return completed()
+
+    monkeypatch.setattr(server.subprocess, "run", fake_run)
+    monkeypatch.setattr(server, "ensure_checkpoint", lambda name: name)
+    out = server.infer({"input_pdb": PDB, "num_seq_per_target": 2})
+    assert out["scores"] == [0.4, 0.6] and out["mfasta"].startswith(">input") and out["model_type"] == "ligand_mpnn"
+    assert seen["cwd"] == server.REPO  # run.py imports its helpers from the repository folder
+
+    monkeypatch.setattr(server.subprocess, "run", lambda cmd, **k: completed(1, "Traceback: boom"))
+    with pytest.raises(RuntimeError, match="boom"):
+        server.infer({"input_pdb": PDB})
+
+
+def test_ligandmpnn_downloads_checkpoints_atomically(tmp_path, monkeypatch):
+    import io
+
+    server = load_server("ligandmpnn")
+    monkeypatch.setattr(server, "PARAMS", str(tmp_path))
+    monkeypatch.setattr(server, "MIN_CKPT_BYTES", 8)
+    calls = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_open(url, timeout):
+        calls.append(url)
+        return Resp(b"x" * 16)
+
+    monkeypatch.setattr(server.urllib.request, "urlopen", fake_open)
+    path = server.ensure_checkpoint("ligandmpnn_v_32_010_25.pt")
+    assert path == str(tmp_path / "ligandmpnn_v_32_010_25.pt") and Path(path).read_bytes() == b"x" * 16
+    server.ensure_checkpoint("ligandmpnn_v_32_010_25.pt")
+    assert calls == ["https://files.ipd.uw.edu/pub/ligandmpnn/ligandmpnn_v_32_010_25.pt"]
+    monkeypatch.setattr(server, "MIN_CKPT_BYTES", 100)
+    with pytest.raises(RuntimeError, match="did not return a checkpoint"):
+        server.ensure_checkpoint("solublempnn_v_48_020.pt")
+    assert not list(tmp_path.glob("solublempnn*"))
+    for flag, name in server.CHECKPOINTS.values():
+        assert flag.startswith("--checkpoint_") and name.endswith(".pt")
+
+
+def test_prostt5_validates_modes_and_formats_the_model_input():
+    server = load_server("prostt5")
+    assert server.parse({"sequence": "mkt"}) == ("aa2fold", "MKT", 1)
+    assert server.parse({"mode": "fold2aa", "sequence": "dvvq", "num_sequences": "3"}) == ("fold2aa", "DVVQ", 3)
+    assert server.tokens("MKUZ", "aa2fold") == "<AA2fold> M K X X"  # rare residues become X
+    assert server.tokens("DVQ", "fold2aa") == "<fold2AA> d v q"  # 3Di states are lower case
+    for bad in ({}, {"sequence": "MK-"}, {"mode": "weird", "sequence": "MKT"}, {"mode": "fold2aa", "sequence": "MKTB"},
+                {"sequence": "A" * (server.MAX_LEN + 1)}, {"mode": "fold2aa", "sequence": "ACD", "num_sequences": 99}):
+        with pytest.raises(ValueError):
+            server.parse(bad)
+
+
+def test_prostt5_answers_each_task_in_its_own_shape(monkeypatch):
+    server = load_server("prostt5")
+    server.MODEL.update(model="model", tok="tokenizer")
+    asked = []
+
+    def fake_generate(model, tok, seq, mode, count):
+        asked.append((seq, mode, count))
+        return ["DVVLQ"] if mode == "aa2fold" else ["mkt"] * count
+
+    monkeypatch.setattr(server, "_generate", fake_generate)
+    monkeypatch.setattr(server, "_embed", lambda model, tok, seq: {"length": len(seq), "mean": [0.1, 0.2]})
+    assert server.infer({"sequence": "MKTAY"}) == {"mode": "aa2fold", "three_di": "dvvlq", "length": 5}
+    assert server.infer({"mode": "fold2aa", "sequence": "dvvlq", "num_sequences": 2}) == {
+        "mode": "fold2aa", "sequences": ["MKT", "MKT"]}
+    assert asked == [("MKTAY", "aa2fold", 1), ("DVVLQ", "fold2aa", 2)]  # aa2fold never asks for more than one
+    emb = server.infer({"mode": "embedding", "sequence": "MKT"})
+    assert emb["dim"] == 2 and emb["embeddings"] == [{"length": 3, "mean": [0.1, 0.2]}]
+
+
+def test_protgpt2_cleans_generations_and_validates_settings():
+    server = load_server("protgpt2")
+    assert server.residues("<|endoftext|>\nMGEAA\nKLM<|endoftext|><|endoftext|>") == "MGEAAKLM"
+    out = server.collect(["<|endoftext|>\nMGEAA\nKL", "<|endoftext|><|endoftext|>", "<|endoftext|>\nACDE"])
+    assert out["sequences"] == ["MGEAAKL", "ACDE"]  # an empty generation is dropped
+    assert out["mfasta"] == ">protgpt2_1\nMGEAAKL\n>protgpt2_2\nACDE\n"
+    with pytest.raises(RuntimeError):
+        server.collect(["<|endoftext|>"])
+    spec = server.parse({})
+    assert (spec["count"], spec["max_tokens"], spec["top_k"], spec["repetition_penalty"]) == (1, 100, 950, 1.2)
+    assert spec["seed"] is None and server.parse({"seed": 0})["seed"] == 0
+    assert server.parse({"num_sequences": "4", "max_tokens": "50"})["count"] == 4
+    for bad in ({"num_sequences": 11}, {"max_tokens": 5}, {"top_k": 0}, {"repetition_penalty": 5},
+                {"temperature": "hot"}, {"seed": -1}):
+        with pytest.raises(ValueError):
+            server.parse(bad)

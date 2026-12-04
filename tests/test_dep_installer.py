@@ -128,11 +128,40 @@ def test_unknown_items_are_rejected(tmp_path):
 
 def test_auto_on_launch_setting(tmp_path, monkeypatch):
     monkeypatch.delenv("PHONOS_AUTO_INSTALL", raising=False)
+    monkeypatch.delenv("PHONOS_IN_DOCKER", raising=False)
+    # Enabled by default out of the box so Docker/Redis start automatically on launch.
+    assert inst.auto_on_launch_enabled(tmp_path)
+    inst.save_settings(tmp_path, {"auto_on_launch": False})
     assert not inst.auto_on_launch_enabled(tmp_path)
     inst.save_settings(tmp_path, {"auto_on_launch": True})
     assert inst.auto_on_launch_enabled(tmp_path)
     monkeypatch.setenv("PHONOS_AUTO_INSTALL", "0")
     assert not inst.auto_on_launch_enabled(tmp_path)
+    monkeypatch.delenv("PHONOS_AUTO_INSTALL", raising=False)
+    monkeypatch.setenv("PHONOS_IN_DOCKER", "1")
+    assert not inst.auto_on_launch_enabled(tmp_path)
+
+
+def test_start_docker_daemon_no_init_skips_service_wait(monkeypatch):
+    r = inst._Privileged(_priv(root=True, init="none"), None, lambda *a, **k: None)
+    waits = []
+
+    def fake_wait(check, seconds):
+        waits.append(seconds)
+        return True
+
+    monkeypatch.setattr(inst.shutil, "which", lambda name: "/usr/bin/dockerd" if name == "dockerd" else None)
+    monkeypatch.setattr(inst, "_wait_for", fake_wait)
+    with patch.object(r, "run") as run:
+        inst._start_docker_daemon(r, lambda *a, **k: None)
+    assert waits == [40]
+    assert any("dockerd" in " ".join(c.args[0]) for c in run.call_args_list)
+
+
+def test_autofix_on_launch_skips_when_already_done(tmp_path, monkeypatch):
+    monkeypatch.setenv("PHONOS_AUTOFIX_DONE", "1")
+    with patch.object(inst, "plan", side_effect=AssertionError("should not run")):
+        inst.autofix_on_launch(tmp_path, "playground")
 
 
 def test_plan_marks_fixable_items(tmp_path):

@@ -443,6 +443,22 @@ def probe_custom_endpoint(model_row: Dict[str, Any], sample_input: Optional[Dict
         return {"ok": False, "error": f"Connection failed: {exc}"}
 
 
+MAX_JOB_TIMEOUT_S = 4 * 3600
+
+
+def _job_timeout_s(model_row: Dict[str, Any]) -> int:
+    """Read timeout for one job: three times the model's estimated runtime, within [30 s, 4 h].
+
+    The old ceiling of 30 minutes cut off the slow Model Library models (AlphaFold 3 is estimated at
+    an hour, AlphaFold2 and OpenFold3 at half an hour) while their containers were still working.
+    """
+    try:
+        est = int(model_row.get("estimated_runtime_seconds") or 180)
+    except (TypeError, ValueError):
+        est = 180
+    return max(30, min(MAX_JOB_TIMEOUT_S, est * 3))
+
+
 def execute_custom_model_job_async(
     *,
     app,
@@ -473,7 +489,7 @@ def execute_custom_model_job_async(
         except Exception as exc:
             logger.warning("Could not mark custom job %s running: %s", job_id, exc)
 
-        timeout_s = max(30, min(1800, int(model_row.get("estimated_runtime_seconds") or 180) * 3))
+        timeout_s = _job_timeout_s(model_row)
         try:
             with app.app_context():
                 call_input = resolve_file_inputs(get_db(), model_row, input_data, project_id)

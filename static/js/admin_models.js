@@ -12,7 +12,162 @@ window.HubModels = function (util) {
         no: ['none', () => T('hub.models.fitNo', 'Needs better hardware')],
     };
 
+    // Visual language shared with Submit Job model cards (ModelRegistry.PALETTE & GLYPHS in app.js).
+    const PALETTE = {
+        blue: ['#3b82f6', '#2563eb'], green: ['#10b981', '#059669'], teal: ['#0d9488', '#0f766e'],
+        cyan: ['#06b6d4', '#0891b2'], purple: ['#a855f7', '#9333ea'], orange: ['#f97316', '#ea580c'],
+        pink: ['#ec4899', '#db2777'], indigo: ['#6366f1', '#4f46e5'], red: ['#ef4444', '#dc2626'],
+        gray: ['#6b7280', '#4b5563'],
+    };
+    const GLYPHS = {
+        fold: {
+            icon: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="8" r="1.5" fill="white"/><circle cx="12" cy="16" r="1.5" fill="white"/>',
+            pattern: '<circle cx="50" cy="50" r="20" fill="none" stroke="C" stroke-width="2" opacity="0.15"/><circle cx="50" cy="50" r="10" fill="none" stroke="C" stroke-width="1.5" opacity="0.25"/><circle cx="50" cy="50" r="4" fill="C" opacity="0.3"/>',
+        },
+        dock: {
+            icon: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/><path d="M12 8v8"/>',
+            pattern: '<path d="M30 20 L70 20 L70 80 L30 80 Z" fill="none" stroke="C" stroke-width="2" opacity="0.15"/><circle cx="50" cy="50" r="8" fill="C" opacity="0.2"/><circle cx="30" cy="20" r="3" fill="C" opacity="0.25"/><circle cx="70" cy="80" r="3" fill="C" opacity="0.25"/>',
+        },
+        design: {
+            icon: '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><circle cx="12" cy="12" r="2.5" fill="white"/>',
+            pattern: '<polygon points="50,15 85,40 75,80 25,80 15,40" fill="none" stroke="C" stroke-width="2" opacity="0.15"/><circle cx="50" cy="50" r="8" fill="C" opacity="0.2"/>',
+        },
+        dna: {
+            icon: '<path d="M6 3c0 3 2 5 6 5s6-2 6-5"/><path d="M6 21c0-3 2-5 6-5s6 2 6 5"/><path d="M6 12c0-2 2-3.5 6-3.5s6 1.5 6 3.5-2 3.5-6 3.5-6-1.5-6-3.5z"/>',
+            pattern: '<rect x="20" y="20" width="60" height="60" fill="none" stroke="C" stroke-width="2" opacity="0.15"/><rect x="35" y="35" width="30" height="30" fill="none" stroke="C" stroke-width="2" opacity="0.2"/><rect x="45" y="45" width="10" height="10" fill="C" opacity="0.25"/>',
+        },
+        molecule: {
+            icon: '<circle cx="8" cy="8" r="3"/><circle cx="16" cy="16" r="3"/><line x1="10" y1="10" x2="14" y2="14"/>',
+            pattern: '<circle cx="35" cy="35" r="10" fill="none" stroke="C" stroke-width="2" opacity="0.2"/><circle cx="65" cy="65" r="10" fill="none" stroke="C" stroke-width="2" opacity="0.2"/><line x1="42" y1="42" x2="58" y2="58" stroke="C" stroke-width="2" opacity="0.15"/>',
+        },
+        hex: {
+            icon: '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>',
+            pattern: '<path d="M50 15 L85 35 L85 65 L50 85 L15 65 L15 35 Z" fill="none" stroke="C" stroke-width="2" opacity="0.15"/><circle cx="50" cy="50" r="12" fill="none" stroke="C" stroke-width="1.5" opacity="0.25"/><circle cx="50" cy="50" r="4" fill="C" opacity="0.35"/>',
+        },
+        align: {
+            icon: '<line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>',
+            pattern: '<line x1="15" y1="30" x2="85" y2="30" stroke="C" stroke-width="2" opacity="0.15"/><line x1="15" y1="50" x2="85" y2="50" stroke="C" stroke-width="2" opacity="0.15"/><line x1="15" y1="70" x2="85" y2="70" stroke="C" stroke-width="2" opacity="0.15"/>',
+        },
+        generic: {
+            icon: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>',
+            pattern: '',
+        },
+    };
+    const MODEL_THEME = {
+        esmfold: ['ESM', 'blue', 'fold'],
+        alphafold2: ['AF2', 'green', 'fold'],
+        omegafold: ['OMEGA', 'blue', 'fold'],
+        boltz2: ['BOLTZ', 'cyan', 'hex'],
+        openfold3: ['OF3', 'teal', 'hex'],
+        alphafold3: ['AF3', 'teal', 'hex'],
+        chai1: ['CHAI-1', 'cyan', 'hex'],
+        protenix: ['PRTX', 'indigo', 'hex'],
+        proteinmpnn: ['MPNN', 'orange', 'design'],
+        rfdiffusion: ['RFDIFF', 'purple', 'design'],
+        diffdock: ['DOCK', 'purple', 'dock'],
+        vina: ['VINA', 'indigo', 'dock'],
+        gnina: ['GNINA', 'purple', 'dock'],
+        'unimol-docking': ['UNIMOL', 'teal', 'dock'],
+        p2rank: ['P2RANK', 'green', 'dock'],
+        genmol: ['GENMOL', 'pink', 'molecule'],
+        molmim: ['MOLMIM', 'pink', 'molecule'],
+        chemberta: ['CHEMB', 'pink', 'molecule'],
+        evo2: ['EVO2', 'orange', 'dna'],
+        dnabert2: ['DNAB2', 'orange', 'dna'],
+        'nucleotide-transformer': ['NT-V2', 'red', 'dna'],
+        esm2: ['ESM-2', 'indigo', 'align'],
+        prott5: ['PROTT5', 'blue', 'align'],
+        foldseek: ['FSEEK', 'teal', 'align'],
+    };
+    const CAT_THEME = {
+        structure: ['blue', 'fold'],
+        complex: ['cyan', 'hex'],
+        design: ['purple', 'design'],
+        docking: ['purple', 'dock'],
+        molecules: ['pink', 'molecule'],
+        genomics: ['orange', 'dna'],
+        embeddings: ['indigo', 'align'],
+    };
+
+    function cardTheme(m) {
+        const spec = MODEL_THEME[m.id];
+        const fallback = CAT_THEME[m.category] || ['indigo', 'generic'];
+        const abbr = spec ? spec[0] : (m.id || 'MODEL').toUpperCase().slice(0, 8);
+        const colorKey = spec ? spec[1] : fallback[0];
+        const glyphKey = spec ? spec[2] : fallback[1];
+        const pal = PALETTE[colorKey] || PALETTE.indigo;
+        const glyph = GLYPHS[glyphKey] || GLYPHS.generic;
+        return {
+            abbr,
+            c: pal[0],
+            c2: pal[1],
+            g: `linear-gradient(135deg, ${pal[0]}, ${pal[1]})`,
+            icon: glyph.icon,
+            pattern: glyph.pattern.replace(/"C"/g, `"${pal[0]}"`),
+        };
+    }
+
     function modelById(id) { return (lib.data.models || []).find((m) => m.id === id); }
+
+    function fmtBytes(n) {
+        const v = Number(n || 0);
+        if (!v || v <= 0) return '';
+        if (v >= 1e9) return (v / 1e9).toFixed(2) + ' GB';
+        if (v >= 1e6) return (v / 1e6).toFixed(1) + ' MB';
+        return Math.round(v / 1e3) + ' KB';
+    }
+
+    function renderDownloads() {
+        const box = $('ml-downloads');
+        if (!box) return;
+        const list = (lib.data && lib.data.downloads) || [];
+        if (!list.length) {
+            box.hidden = true;
+            box.innerHTML = '';
+            return;
+        }
+        box.hidden = false;
+        box.innerHTML = `<div class="ml-dl-head">
+                <span class="ml-dl-title">
+                    <span class="ml-dl-pulse" aria-hidden="true"></span>
+                    ${esc(T('hub.models.activeDownloads', 'Active model downloads & startup'))}
+                </span>
+                <span class="ml-muted">${list.length} ${esc(T('hub.models.inProgress', 'in progress'))}</span>
+            </div>` + list.map((item) => {
+            const theme = cardTheme({ id: item.model_id, category: item.category });
+            const hasPct = item.percent !== null && item.percent !== undefined && Number.isFinite(Number(item.percent));
+            const pct = hasPct ? Math.max(0, Math.min(100, Number(item.percent))) : null;
+            const dlStr = fmtBytes(item.downloaded_bytes);
+            const totStr = fmtBytes(item.total_bytes);
+            const sizeText = dlStr && totStr ? `${dlStr} / ${totStr}` : (dlStr || '');
+            const pctText = pct !== null ? `${Math.round(pct)}%` : '';
+            const actionBtn = item.job_id
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-m-job="${esc(item.job_id)}">${esc(T('hub.models.progress', 'Show progress'))}</button>`
+                : `<button type="button" class="btn btn-secondary btn-sm" data-m-action="logs" data-m-id="${esc(item.model_id)}">${esc(T('hub.models.logs', 'Logs'))}</button>`;
+            return `<div class="ml-dl-item" style="--ml-c:${theme.c};--ml-c2:${theme.c2};--ml-g:${theme.g};">
+                <div class="ml-dl-row">
+                    <div class="ml-dl-left">
+                        <div class="ml-dl-icon" aria-hidden="true">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${theme.icon}</svg>
+                        </div>
+                        <div class="ml-dl-meta">
+                            <strong>${esc(item.model_name || item.model_id)}</strong>
+                            <span class="ml-chip ml-dl-phase">${esc(item.phase || T('hub.models.hLoading', 'Loading model…'))}</span>
+                        </div>
+                    </div>
+                    <div class="ml-dl-right">
+                        ${sizeText ? `<span class="ml-dl-size">${esc(sizeText)}</span>` : ''}
+                        ${pctText ? `<span class="ml-dl-pct">${esc(pctText)}</span>` : ''}
+                        ${actionBtn}
+                    </div>
+                </div>
+                <div class="ml-dl-track" role="progressbar" aria-label="${esc(item.model_name || item.model_id)}"${pct !== null ? ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"` : ''}>
+                    <div class="ml-dl-fill${pct === null ? ' ml-dl-fill--indeterminate' : ''}"${pct !== null ? ` style="width:${pct}%"` : ''}></div>
+                </div>
+                ${item.detail ? `<div class="ml-dl-detail">${esc(item.detail)}</div>` : ''}
+            </div>`;
+        }).join('');
+    }
 
     function renderHardware() {
         const h = lib.data.hardware || {};
@@ -56,9 +211,12 @@ window.HubModels = function (util) {
             parts.push(`<span class="hub-badge ${cls}">${esc(lbl)}</span> <small>${esc(detail)}</small>`);
             const h = m.health;
             if (!stopped && h) {
+                const progPct = h.state === 'loading' && h.progress && h.progress.percent != null
+                    ? ' · ' + Math.round(Number(h.progress.percent)) + '%'
+                    : '';
                 const H = {
                     ready: ['ok', T('hub.models.hReady', 'Answering')],
-                    loading: ['warn', T('hub.models.hLoading', 'Loading model…')],
+                    loading: ['warn', (h.progress && h.progress.phase ? h.progress.phase : T('hub.models.hLoading', 'Loading model…')) + progPct],
                     error: ['error', T('hub.models.hError', 'Model failed to load')],
                     down: ['error', T('hub.models.hDown', 'Not answering')],
                 }[h.state] || ['none', h.state];
@@ -201,21 +359,56 @@ window.HubModels = function (util) {
             }
             if (m.connectable) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-connect="${esc(m.id)}">${esc(T('hub.models.connect', 'Use existing server…'))}</button>`);
             if (m.active_url) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-unuse="${esc(m.id)}">${esc(m.has_builtin === false ? T('hub.models.disconnect', 'Disconnect') : T('hub.models.useCloud', 'Back to cloud'))}</button>`);
-            return `<article class="ml-card">
-                <header><h3>${esc(m.name)}</h3><span class="hub-badge ${cls}" title="${esc((m.fit_local || {}).reason || '')}">${esc(label())}</span></header>
-                <p>${esc(m.task)}</p>
-                <small class="ml-cat-tag">${esc(T('hub.models.cat.' + m.category, (lib.data.categories || {})[m.category] || ''))}</small>
-                <dl class="hub-kv ml-facts">
-                    <dt>${esc(T('hub.models.license', 'License'))}</dt><dd>${esc(m.license)}${licenseBadges(m)}</dd>
-                    <dt>${esc(T('hub.models.sourcesShort', 'Sources'))}</dt><dd>${sourceLinks(m)}</dd>
-                    <dt>${esc(T('hub.models.weights', 'Weights'))}</dt><dd>${esc(m.weights)}${m.hf_url ? ` <a href="${esc(m.hf_url)}" target="_blank" rel="noopener noreferrer">${esc(T('hub.models.hfPage', 'Hugging Face page ↗'))}</a>` : ''}</dd>
-                    <dt>${esc(T('hub.models.needs', 'Needs'))}</dt><dd>${esc((m.gpu === 'required' ? 'GPU ' + m.min_vram_gb + '+ GB · ' : (m.gpu === 'recommended' ? 'GPU ' + T('hub.models.recommended', 'recommended') + ' · ' : 'CPU · ')) + 'RAM ' + m.min_ram_gb + ' GB · ~' + m.disk_gb + ' GB ' + T('hub.models.disk', 'disk'))}</dd>
-                </dl>
-                <small class="ml-muted">${esc((m.fit_local || {}).reason || '')}</small>
-                ${gatedBadge(m)}
-                <div class="ml-status">${statusBlock(m)}</div>
-                ${!m.deployable && m.status_note ? `<small class="ml-muted">${esc(m.status_note)}</small>` : ''}
-                <div class="hub-actions">${buttons.join('')}</div>
+            const theme = cardTheme(m);
+            const isLive = !!(m.active_url || (d && d.status === 'running'));
+            const catLabel = T('hub.models.cat.' + m.category, (lib.data.categories || {})[m.category] || '');
+            const gpuLabel = m.gpu === 'required'
+                ? 'GPU ' + m.min_vram_gb + '+ GB'
+                : (m.gpu === 'recommended' ? 'GPU ' + T('hub.models.recommended', 'recommended') : 'CPU');
+            const ramLabel = 'RAM ' + m.min_ram_gb + ' GB';
+            const diskLabel = m.disk_gb ? '~' + m.disk_gb + ' GB ' + T('hub.models.disk', 'disk') : '';
+            const needsFull = [gpuLabel, ramLabel, diskLabel].filter(Boolean).join(' · ');
+            const fitReason = (m.fit_local || {}).reason || '';
+            return `<article class="ml-card${isLive ? ' ml-card--live' : ''}${m.deployable === false && !m.containers && !m.connectable ? ' ml-card--catalog' : ''}" data-model-id="${esc(m.id)}" style="--ml-c:${theme.c};--ml-c2:${theme.c2};--ml-g:${theme.g};">
+                <svg class="ml-card-pattern" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet" aria-hidden="true">${theme.pattern}</svg>
+                <div class="ml-card-tint" aria-hidden="true"></div>
+                <div class="ml-card-body">
+                    <div class="ml-card-top">
+                        <span class="ml-chip">${esc(theme.abbr)}</span>
+                        <span class="hub-badge ${cls}" title="${esc(fitReason)}">${esc(label())}</span>
+                    </div>
+                    <header class="ml-card-hero">
+                        <div class="ml-card-icon" aria-hidden="true">
+                            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${theme.icon}</svg>
+                        </div>
+                        <div class="ml-card-heading">
+                            <h3>${esc(m.name)}</h3>
+                            ${catLabel ? `<div class="ml-card-family">${esc(catLabel)}</div>` : ''}
+                        </div>
+                    </header>
+                    <p class="ml-card-desc">${esc(m.task)}</p>
+                    <div class="ml-pills">
+                        <span class="ml-pill">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+                            ${esc(gpuLabel)}
+                        </span>
+                        <span class="ml-pill">${esc(ramLabel)}</span>
+                        ${diskLabel ? `<span class="ml-pill">${esc(diskLabel)}</span>` : ''}
+                    </div>
+                    <div class="ml-status">${statusBlock(m)}</div>
+                    <div class="ml-specs">
+                        <dl class="hub-kv ml-facts">
+                            <dt>${esc(T('hub.models.license', 'License'))}</dt><dd>${esc(m.license)}${licenseBadges(m)}</dd>
+                            <dt>${esc(T('hub.models.sourcesShort', 'Sources'))}</dt><dd>${sourceLinks(m) || '—'}</dd>
+                            <dt>${esc(T('hub.models.weights', 'Weights'))}</dt><dd>${esc(m.weights)}${m.hf_url ? ` <a href="${esc(m.hf_url)}" target="_blank" rel="noopener noreferrer">${esc(T('hub.models.hfPage', 'Hugging Face page ↗'))}</a>` : ''}</dd>
+                            <dt>${esc(T('hub.models.needs', 'Needs'))}</dt><dd>${esc(needsFull)}</dd>
+                        </dl>
+                        ${fitReason ? `<div class="ml-fit-reason">${esc(fitReason)}</div>` : ''}
+                    </div>
+                    ${gatedBadge(m)}
+                    ${!m.deployable && m.status_note ? `<small class="ml-muted ml-note">${esc(m.status_note)}</small>` : ''}
+                    <div class="hub-actions ml-card-actions">${buttons.join('')}</div>
+                </div>
             </article>`;
         }).join('') || `<div class="hub-empty">—</div>`;
     }
@@ -245,6 +438,7 @@ window.HubModels = function (util) {
 
     async function refresh(isAuto) {
         lib.data = await api('/api/admin/models');
+        renderDownloads();
         renderHardware();
         if (!isAuto) {
             renderTargets();
@@ -504,13 +698,15 @@ window.HubModels = function (util) {
 
     function autoRefresh() {
         clearTimeout(lib.autoTimer);
+        const activeDownloads = ((lib.data && lib.data.downloads) || []).length > 0;
+        const delay = activeDownloads ? 3000 : 8000;
         lib.autoTimer = setTimeout(async () => {
             const panel = document.querySelector('[data-panel="models"]');
             if (panel && !panel.hidden && !document.hidden && !document.querySelector('#m-deploy:not([hidden])')) {
                 try { await refresh(true); } catch (e) { /* keep the last view */ }
             }
             if (panel && !panel.hidden) autoRefresh();
-        }, 8000);
+        }, delay);
     }
 
     return {

@@ -216,6 +216,10 @@ def ensure_redis(base_dir: Path, mode: Optional[str] = None) -> Dict[str, Any]:
         for backend, starter in (("docker", lambda: _start_docker(state)), ("binary", lambda: _start_binary(state, base_dir))):
             try:
                 ok, why = starter()
+                if backend == "docker" and ok and why == "container already running" and not _ping("127.0.0.1", state["port"], state["password"], timeout=1.0)[0]:
+                    from . import container_manager as cm
+                    cm.client().json("POST", f"/containers/phonos-db-{CONTAINER_NAME}/restart", timeout=40)
+                    why = "restarted unresponsive container"
             except Exception as exc:  # noqa: BLE001 - try the next backend
                 ok, why = False, f"{type(exc).__name__}: {exc}"
             if ok and _wait(state["port"], state["password"]):

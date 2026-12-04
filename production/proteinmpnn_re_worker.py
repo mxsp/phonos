@@ -29,9 +29,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 NVIDIA_PROTEINMPNN_URL = _nim_url(('proteinmpnn-re', 'type-4'), "PROTEINMPNN_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "PROTEINMPNN_RE_STATUS_URL",
@@ -174,7 +174,7 @@ def _request_proteinmpnn(payload: Dict[str, Any], headers: Dict[str, str]) -> Di
         url=NVIDIA_PROTEINMPNN_URL,
         headers=headers,
         json=payload,
-        timeout=120
+        timeout=_read_timeout(NVIDIA_PROTEINMPNN_URL, 120)
     )
 
     if response.status_code == 200:

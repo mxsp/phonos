@@ -165,7 +165,7 @@ CATALOG: List[Dict[str, Any]] = [
         "cpu_note": "Not practical on CPU.",
         "disk_gb": 80,
         "deployable": True,
-        "status_note": "Runs AlphaFold2 through ColabFold. For good accuracy give it MSAs: the Containers → ColabFold database, or the public ColabFold server (sends sequences out).",
+        "status_note": "Runs AlphaFold2 through ColabFold. For good accuracy give it MSAs: the Containers → ColabFold database, or the public ColabFold server (sends sequences out). Complexes (the AlphaFold2-Multimer card) are predicted with AlphaFold-Multimer: they work with the public server option or without MSAs, not yet with the local database.",
     },
     {
         "id": "genmol",

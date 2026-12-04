@@ -36,26 +36,32 @@ def _deployment_health(db, deployments: dict) -> dict:
     from concurrent.futures import ThreadPoolExecutor
 
     targets = {t["id"]: t for t in dep.list_targets(db)}
-    jobs = {}
-    for mid, d in deployments.items():
-        t = targets.get(d.get("target") or "local")
-        if t and d.get("status") == "running" and d.get("port"):
-            jobs[mid] = f"http://{t['address']}:{d['port']}"
-    if not jobs:
+    items = [(mid, f"http://{targets[d.get('target') or 'local']['address']}:{d['port']}",
+              targets[d.get("target") or "local"])
+             for mid, d in deployments.items()
+             if targets.get(d.get("target") or "local") and d.get("status") == "running" and d.get("port")]
+    if not items:
         return {}
 
     def one(item):
-        mid, base = item
+        mid, base, target = item
         status, body = dep.probe_status(base, timeout=1.5)
         if status is not None and 200 <= status < 300:
             return mid, {"state": "ready", "device": body.get("device") or ""}
         if status == 503:
             err = str(body.get("error") or "")[:300]
-            return mid, {"state": "error" if err else "loading", "error": err}
+            out = {"state": "error" if err else "loading", "error": err}
+            if not err:
+                prog = body.get("progress") if isinstance(body.get("progress"), dict) else None
+                if not prog:
+                    prog = dep.cache_download_progress(target, mid)
+                if prog:
+                    out["progress"] = prog
+            return mid, out
         return mid, {"state": "down", "error": f"No answer on {base}" if status is None else f"HTTP {status}"}
 
-    with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as pool:
-        return dict(pool.map(one, jobs.items()))
+    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+        return dict(pool.map(one, items))
 
 
 @app.route("/api/admin/models", methods=["GET"])
@@ -67,21 +73,58 @@ def api_model_library():
     custom_urls = dep.active_custom_urls(db)
     deployments = dep.reconcile_deployments(db)
     health = _deployment_health(db, deployments)
+    active_jobs = {j["model_id"]: j for j in dep.list_active_jobs()}
+    targets_by_id = {t["id"]: t for t in dep.list_targets(db)}
     models = []
+    downloads = []
     accepted = lic.acceptances(db)
     for m in cat.public_catalog():
         has_builtin = bool(m["builtin_ids"])
         active = next((overrides[b] for b in m["builtin_ids"] if b in overrides), None) or custom_urls.get(m["id"])
+        m_health = health.get(m["id"])
+        m_job = active_jobs.get(m["id"])
         models.append(dict(
             m,
             fit_local=cat.fit_for(m, hw),
             deployment=deployments.get(m["id"]),
-            health=health.get(m["id"]),
+            health=m_health,
             active_url=active,
             has_builtin=has_builtin,
-            job_id=dep.active_job_for(m["id"]),
+            job_id=m_job["id"] if m_job else dep.active_job_for(m["id"]),
             license_accepted=accepted.get(m["id"]),
         ))
+        if m_job:
+            prog = None
+            if "downloading" in (m_job.get("step") or "").lower():
+                t_obj = targets_by_id.get(m_job.get("target") or "local") or {"id": "local"}
+                prog = dep.cache_download_progress(t_obj, m["id"])
+            downloads.append({
+                "kind": "deploy",
+                "model_id": m["id"],
+                "model_name": m["name"],
+                "category": m.get("category") or "",
+                "job_id": m_job["id"],
+                "phase": (prog or {}).get("phase") or m_job.get("step") or "Deploying…",
+                "percent": (prog or {}).get("percent") if (prog and prog.get("percent") is not None) else m_job.get("percent"),
+                "downloaded_bytes": (prog or {}).get("downloaded_bytes", 0),
+                "total_bytes": (prog or {}).get("total_bytes", 0),
+                "detail": m_job.get("last_line") or "",
+                "started_at": m_job.get("started_at"),
+            })
+        elif m_health and m_health.get("state") == "loading":
+            prog = m_health.get("progress") or {}
+            downloads.append({
+                "kind": "loading",
+                "model_id": m["id"],
+                "model_name": m["name"],
+                "category": m.get("category") or "",
+                "job_id": None,
+                "phase": prog.get("phase") or "Loading model weights…",
+                "percent": prog.get("percent"),
+                "downloaded_bytes": prog.get("downloaded_bytes", 0),
+                "total_bytes": prog.get("total_bytes", 0),
+                "detail": prog.get("detail") or "",
+            })
     return jsonify({
         "status": "success",
         "categories": cat.CATEGORIES,
@@ -90,6 +133,7 @@ def api_model_library():
         "hardware": hw,
         "targets": dep.list_targets(db),
         "scan_hosts": dep.get_scan_hosts(db),
+        "downloads": downloads,
         "models": models,
     })
 

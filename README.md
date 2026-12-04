@@ -58,6 +58,8 @@
 | **Complexes** | **Protenix** | `8117` | Apache-2.0 | Required (24 GB+ VRAM) | Catalog / External (`Use existing server`) | Connect external Protenix endpoint |
 | **Protein Design** | **ProteinMPNN** | `8102` | MIT | Optional (fast on CPU) | Yes (`proteinmpnn`) | Weights shipped with repo (~50 MB) |
 | **Protein Design** | **RFdiffusion** | `8106` | BSD-3-Clause | Required (12 GB+ VRAM) | Yes (`rfdiffusion`) | De novo backbone design via contig maps |
+| **Protein Design** | **LigandMPNN** | `8114` | MIT | Optional (fast on CPU) | Yes (`ligandmpnn`) | ProteinMPNN that sees ligands, metals and nucleic acids; fix or redesign chains and residues |
+| **Protein Design** | **ProtGPT2** | `8118` | MIT / Apache-2.0 (upstream inconsistent, verify) | Optional (CPU friendly) | Yes (`protgpt2`) | Generates novel protein sequences (unconditional) |
 | **Docking** | **DiffDock-L** | `8104` | MIT | Recommended (12 GB+ VRAM) | Yes (`diffdock`) | Ligand pose prediction from SMILES, SDF, or MOL2 |
 | **Docking** | **GNINA** | `8122` | Apache-2.0 OR GPL-2.0 (image bundles GPL OpenBabel; CNN weights unstated, verify) | Recommended (4 GB+ VRAM) | Yes (`gnina`) | CNN-scored docking requiring 3D `.sdf`/`.mol` ligand input |
 | **Docking** | **P2Rank** | `8129` | MIT | None (CPU Java) | Yes (`p2rank`) | Binding-pocket detection in seconds |
@@ -69,6 +71,7 @@
 | **Genomics** | **Nucleotide Transformer v2** | `8126` | CC-BY-NC-SA-4.0 (non-commercial; terms must be accepted before deploy) | Optional (CPU supported) | Yes (`nucleotide-transformer`) | 50M / 100M / 250M / 500M genomic embeddings |
 | **Embeddings / Search** | **ESM-2** / **ProtT5-XL** | `8113` / `8130` | MIT / MIT code + AFL-3.0 weights | Optional / Recommended | Yes (`esm2`, `prott5`) | Protein language-model vector embeddings |
 | **Embeddings / Search** | **Foldseek** | `8127` | GPL-3.0 | None (CPU tool) | Yes (`foldseek`) | Fast structural similarity search against PDB (~1 GB auto-fetched) |
+| **Embeddings / Search** | **ProstT5** | `8116` | MIT | Recommended (8 GB+ VRAM, ~24 GB RAM) | Yes (`prostt5`) | Sequence ↔ Foldseek 3Di structure tokens, inverse folding, embeddings (~11 GB weights) |
 
 > **How Phonos relates to these models.** Phonos is a launcher for other people's models ("Ollama for biotech"). It does **not** distribute model weights: when an operator asks, the server downloads code and weights from the original upstream source (or the operator mounts them). The operator is responsible for complying with each model's license, citation and attribution duties; Phonos' own license covers only Phonos. Every catalog entry links its original sources (`links.code`, `links.code_license`, `links.weights`, `links.weights_license`, `links.terms`, `links.paper`) plus a `citation` and `notes` (restrictions, gating, dual-use remarks); they appear in `GET /api/admin/models`, the Model Library and the in-app Licenses page. Using the public ColabFold MSA server sends sequences to a third party under its informal fair-use rules (serial single-IP queries, no large-scale runs).
 >

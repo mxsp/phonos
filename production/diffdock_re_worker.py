@@ -29,9 +29,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 NVIDIA_DIFFDOCK_URL = _nim_url(('diffdock-re', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
 NVIDIA_STATUS_URL = os.getenv(
     "DIFFDOCK_STATUS_URL",
@@ -369,7 +369,7 @@ def call_diffdock_re_api(
                 url=NVIDIA_DIFFDOCK_URL,
                 headers=headers,
                 json=payload,
-                timeout=(DIFFDOCK_INITIAL_CONNECT_TIMEOUT, DIFFDOCK_INITIAL_READ_TIMEOUT)
+                timeout=(DIFFDOCK_INITIAL_CONNECT_TIMEOUT, _read_timeout(NVIDIA_DIFFDOCK_URL, DIFFDOCK_INITIAL_READ_TIMEOUT))
             )
             break
         except requests.exceptions.Timeout:

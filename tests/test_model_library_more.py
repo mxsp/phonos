@@ -310,6 +310,10 @@ RESPONSES = {
     "nucleotide-transformer": ({"model": "m", "dim": 2, "embeddings": [{"length": 4, "mean": [0.1, 0.2]}]}, "json"),
     "p2rank": ({"pockets": [{"rank": 1, "score": 9.0, "probability": 0.8, "center": [1, 2, 3], "residues": ["A_1"]}]}, "json"),
     "foldseek": ({"database": "pdb", "hits": [{"target": "1abc_A", "identity": 0.9, "length": 50, "evalue": 1e-9, "bits": 99.0}]}, "json"),
+    "ligandmpnn": ({"mfasta": ">input, T=0.1\nAAAA\n>input, id=1, overall_confidence=0.4\nACDE\n", "scores": [0.4],
+                    "model_type": "ligand_mpnn"}, "fasta"),
+    "prostt5": ({"mode": "aa2fold", "three_di": "dvvlq", "length": 5}, "json"),
+    "protgpt2": ({"sequences": ["MGEAAKL"], "mfasta": ">protgpt2_1\nMGEAAKL\n", "model": "nferruz/ProtGPT2"}, "fasta"),
 }
 
 
@@ -520,3 +524,223 @@ def test_batch_sequences_input_turns_multiline_string_into_list():
     out = resolve_file_inputs(None, model, {"sequence": "ATGG", "sequences": ">a\nATGGCGT\nTTAGCA\n"}, 1)
     assert out["sequence"] == "ATGG"
     assert out["sequences"] == ["ATGGCGT", "TTAGCA"]
+
+
+# --------------------------------------------------------------------------- bug hunt: deployment and routing
+def test_options_survive_odd_input():
+    # "inf" used to raise OverflowError (HTTP 500) instead of the "enter a number" message.
+    with pytest.raises(ValueError, match="enter a number"):
+        cat.validate_options("esmfold", {"max_length": "inf"})
+    with pytest.raises(ValueError, match="enter a number"):
+        cat.validate_options("esmfold", {"max_length": "nan"})
+    # Checkbox values arrive as booleans or as strings from forms and scripts.
+    for on in (True, "1", "true", "True", " ON ", "yes"):
+        assert cat.validate_options("boltz2", {"msa_server": on}) == {"PHONOS_BOLTZ_MSA_SERVER": "1"}, on
+    for off in (False, "0", "false", "False", "", None, "off"):
+        assert cat.validate_options("boltz2", {"msa_server": off}) == {"PHONOS_BOLTZ_MSA_SERVER": "0"}, off
+
+
+def test_nvidia_host_must_be_nvidia_dot_com_itself():
+    assert loc._host_kind("https://health.api.nvidia.com/v1/x") == "nvidia"
+    assert loc._host_kind("https://nvidia.com/x") == "nvidia"
+    for lookalike in ("https://evilnvidia.com/x", "https://nvidia.com.evil.example/x", "https://notnvidia.com/x"):
+        assert loc._host_kind(lookalike) == "remote", lookalike
+
+
+def test_stuck_silent_build_is_killed_at_the_timeout(monkeypatch):
+    # The old check ran only when the process printed a line, so a silent hang waited forever.
+    import time
+
+    job = "silent-hang"
+    dep._JOBS[job] = {"id": job, "model_id": "esmfold", "state": "running", "log": []}
+    started = time.monotonic()
+    code = dep._stream(job, [sys.executable, "-c", "import time; time.sleep(60)"], timeout=1)
+    assert code == 124 and time.monotonic() - started < 30
+    assert any("Timed out" in line for line in dep._JOBS[job]["log"])
+    assert dep._stream(job, [sys.executable, "-c", "print('hello')"], timeout=30) == 0
+    assert any("hello" in line for line in dep._JOBS[job]["log"])
+    dep._JOBS.pop(job)
+
+
+class _SettingsDb:
+    """lab_settings in memory, enough for the deployment records."""
+
+    def __init__(self):
+        import sqlite3
+
+        from phonos_app.helpers.database import SQLiteCompatCursor
+
+        self._cursor = SQLiteCompatCursor
+        self.conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("CREATE TABLE lab_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT, updated_at TEXT)")
+
+    def execute(self, q, p=None):
+        return self._cursor(self.conn.cursor()).execute(q, p)
+
+    def commit(self):
+        self.conn.commit()
+
+
+def test_reconcile_does_not_overwrite_a_deployment_saved_meanwhile(monkeypatch):
+    db = _SettingsDb()
+    dep._save_deployment(db, "dnabert2", {"target": "local", "port": 8125, "status": "running",
+                                          "container": "phonos-model-dnabert2"})
+    dep._save_deployment(db, "esm2", {"target": "local", "port": 8113, "status": "running",
+                                      "container": "phonos-model-esm2"})
+    monkeypatch.setattr(dep.shutil, "which", lambda _n: "/usr/bin/docker")
+    monkeypatch.setattr(dep, "docker_info", lambda _h="": {"available": True})
+
+    def slow_ps(_target):
+        # While Docker is being asked, a deploy of another model finishes and esm2 is removed.
+        dep._save_deployment(db, "chemberta", {"target": "local", "port": 8131, "status": "running",
+                                               "container": "phonos-model-chemberta"})
+        dep._save_deployment(db, "esm2", None)
+        return [{"name": "phonos-model-dnabert2", "model_id": "dnabert2", "state": "exited", "status": "Exited (0)",
+                 "host_port": 8125}]
+
+    monkeypatch.setattr(dep, "docker_ps", slow_ps)
+    merged = dep.reconcile_deployments(db)
+    assert merged["dnabert2"]["status"] == "stopped"
+    saved = dep.list_deployments(db)
+    assert saved["dnabert2"]["status"] == "stopped"  # the reconciled state is stored
+    assert saved["chemberta"]["status"] == "running"  # the record saved during the reconcile survives
+    assert "esm2" not in saved  # and the removed one is not resurrected
+
+
+def test_save_deployment_ignores_a_caller_supplied_updated_at():
+    db = _SettingsDb()
+    dep._save_deployment(db, "esm2", {"status": "running", "updated_at": "1999-01-01"})  # used to raise TypeError
+    assert dep.list_deployments(db)["esm2"]["updated_at"] != "1999-01-01"
+
+
+def test_concurrent_deploys_do_not_lose_each_others_record():
+    import threading
+
+    db = _SettingsDb()
+    ids = [m["id"] for m in cat.CATALOG][:12]
+    threads = [threading.Thread(target=dep._save_deployment, args=(db, mid, {"status": "running", "port": 9000 + i}))
+               for i, mid in enumerate(ids)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert set(dep.list_deployments(db)) == set(ids)
+
+
+def test_adopted_container_keeps_its_lan_exposure(monkeypatch):
+    rows = [{"name": "phonos-model-esmfold", "model_id": "esmfold", "state": "running", "status": "Up",
+             "host_port": 8101, "lan": True},
+            {"name": "phonos-model-proteinmpnn", "model_id": "proteinmpnn", "state": "running", "status": "Up",
+             "host_port": 8102, "lan": False}]
+    monkeypatch.setattr(dep, "docker_info", lambda host="": {"available": True})
+    monkeypatch.setattr(dep, "docker_ps", lambda t: rows)
+    monkeypatch.setattr(dep, "_set_json", lambda db, key, val: None)
+    deps = {}
+    assert dep._adopt_containers(None, deps) is True
+    assert deps["esmfold"]["expose_lan"] is True and deps["proteinmpnn"]["expose_lan"] is False
+
+
+def test_docker_ps_reports_whether_a_port_is_published_on_all_interfaces(monkeypatch):
+    import json
+    import types
+
+    def row(name, ports):
+        return json.dumps({"Names": name, "Labels": "phonos.model=esmfold", "State": "running", "Status": "Up",
+                           "Ports": ports})
+
+    out = "\n".join([row("a", "0.0.0.0:8101->8000/tcp, [::]:8101->8000/tcp"), row("b", "127.0.0.1:8102->8000/tcp")])
+    monkeypatch.setattr(dep.shutil, "which", lambda _n: "/usr/bin/docker")
+    monkeypatch.setattr(dep.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=out, stderr=""))
+    a, b = dep.docker_ps(dict(dep.LOCAL_TARGET))
+    assert (a["host_port"], a["lan"]) == (8101, True) and (b["host_port"], b["lan"]) == (8102, False)
+
+
+def test_one_malformed_heartbeat_does_not_hide_a_live_worker():
+    import json
+    import time
+
+    from phonos_app.helpers import inprocess_runner as ipr
+
+    class FakeRedis:
+        def hgetall(self, _key):
+            return {b"w0": b"not json", b"w1": json.dumps({"type": "type-9", "last_seen": "yesterday"}).encode(),
+                    b"w2": json.dumps({"type": "type-9", "last_seen": time.time()}).encode()}
+
+    assert ipr.has_live_worker("type-9", FakeRedis()) is True
+    assert ipr.has_live_worker("evo2", FakeRedis()) is False
+
+
+def test_self_hosted_endpoints_get_long_read_timeouts(monkeypatch):
+    from production import nim_endpoints as nim
+
+    monkeypatch.delenv("PHONOS_SELFHOSTED_READ_TIMEOUT", raising=False)
+    cloud = "https://health.api.nvidia.com/v1/biology/mit/boltz2/predict"
+    assert nim.post_read_timeout(cloud, 300) == 300  # NVIDIA answers 202 quickly; the worker polls
+    for own in ("http://127.0.0.1:8103/biology/mit/boltz2/predict", "http://gpu-box:8000/x", "http://lab.example/x"):
+        assert nim.post_read_timeout(own, 300) == nim.SELF_HOSTED_READ_TIMEOUT >= 3600, own
+    monkeypatch.setenv("PHONOS_SELFHOSTED_READ_TIMEOUT", "7200")
+    assert nim.post_read_timeout("http://127.0.0.1:8103/x", 300) == 7200
+    monkeypatch.setenv("PHONOS_SELFHOSTED_READ_TIMEOUT", "10")
+    assert nim.post_read_timeout("http://127.0.0.1:8103/x", 300) == 300  # never shorter than the cloud value
+    for junk in ("abc", "nan", "inf", "-5"):
+        monkeypatch.setenv("PHONOS_SELFHOSTED_READ_TIMEOUT", junk)
+        assert nim.post_read_timeout("http://127.0.0.1:8103/x", 300) == nim.SELF_HOSTED_READ_TIMEOUT, junk
+
+
+def test_every_worker_that_posts_to_a_model_endpoint_uses_the_self_hosted_timeout():
+    root = os.path.join(os.path.dirname(__file__), "..", "production")
+    for name in ("esmfold_re", "proteinmpnn_re", "alphafold2_re", "alphafold2_re_multimer", "diffdock_re",
+                 "boltz2_enhanced", "boltz2", "evo2", "openfold3"):
+        with open(os.path.join(root, f"{name}_worker.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        assert "post_read_timeout as _read_timeout" in text, name
+        assert "_read_timeout(NVIDIA_" in text, name
+
+
+def test_custom_job_timeout_covers_the_slow_library_models():
+    from phonos_app.helpers.custom_endpoint_runner import MAX_JOB_TIMEOUT_S, _job_timeout_s
+
+    assert _job_timeout_s({}) == 540 and _job_timeout_s({"estimated_runtime_seconds": None}) == 540
+    assert _job_timeout_s({"estimated_runtime_seconds": "junk"}) == 540
+    assert _job_timeout_s({"estimated_runtime_seconds": 1}) == 30
+    for mid in ("alphafold3", "openfold3", "alphafold2"):
+        spec = cat.RUN_SPECS[mid]
+        assert _job_timeout_s({"estimated_runtime_seconds": spec["runtime_s"]}) > spec["runtime_s"], mid
+    assert _job_timeout_s({"estimated_runtime_seconds": 10 ** 9}) == MAX_JOB_TIMEOUT_S
+
+
+def test_new_library_models_are_wired_end_to_end():
+    for mid, category, port in (("ligandmpnn", "design", 8114), ("protgpt2", "design", 8118), ("prostt5", "embeddings", 8116)):
+        m = cat.CATALOG_BY_ID[mid]
+        assert m["deployable"] and m["category"] == category and m["default_port"] == port, mid
+        assert os.path.isfile(cat.recipe_dockerfile(mid)) and mid in cat.RUN_SPECS, mid
+        assert m["commercial_use"] == "yes" and m["links"]["paper"].startswith("https://doi.org/"), mid
+        # no builtin card to duplicate, so Phonos registers a runnable custom card for it
+        assert m["builtin_ids"] == [] and not dep.has_live_builtin(m), mid
+    # Model Library docs promise this range; new models pick free ports inside it
+    assert all(8101 <= m["default_port"] <= 8131 for m in cat.CATALOG)
+    assert cat.CATALOG_BY_ID["prostt5"]["hf_url"].endswith("Rostlab/ProstT5")
+    assert cat.CATALOG_BY_ID["protgpt2"]["hf_url"].endswith("nferruz/ProtGPT2")
+    # ProtGPT2: the card says Apache-2.0, the repository file says MIT. Both permissive, flagged for a human to confirm.
+    assert cat.CATALOG_BY_ID["protgpt2"]["license_verify"] is True and cat.CATALOG_BY_ID["ligandmpnn"]["license_verify"] is False
+
+
+def test_target_address_is_taken_from_the_docker_host_even_for_ipv6(monkeypatch):
+    saved = {}
+    monkeypatch.setattr(dep, "_get_json", lambda db, key, default: saved.get(key, default))
+    monkeypatch.setattr(dep, "_set_json", lambda db, key, val: saved.update({key: val}))
+    cases = {
+        "tcp://192.168.1.20:2375": "192.168.1.20",
+        "tcp://gpu-box.lan:2375": "gpu-box.lan",
+        "tcp://[fd00::5]:2375": "fd00::5",
+        "ssh://phonos@192.168.1.20": "192.168.1.20",
+        "ssh://phonos@gpu-box.lan:2222": "gpu-box.lan",
+        "ssh://phonos@[fe80::1]": "fe80::1",  # used to become "fe80"
+    }
+    for host, address in cases.items():
+        assert dep.save_target(None, "box", host)["address"] == address, host
+    assert dep.save_target(None, "box", "ssh://phonos@192.168.1.20", address="  lab-gpu  ")["address"] == "lab-gpu"
+    with pytest.raises(ValueError):
+        dep.save_target(None, "box", "ssh://phonos@host; rm -rf /")
+    assert dep._url_host("fe80::1") == "[fe80::1]" and dep._url_host("[::1]") == "[::1]" and dep._url_host("10.0.0.2") == "10.0.0.2"

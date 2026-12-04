@@ -93,6 +93,31 @@ def key_missing(url: str, key) -> bool:
     return is_nvidia_url(url) and not key
 
 
+# NVIDIA's hosted API answers the first POST with 202 within seconds and the worker polls for the result,
+# so the workers' first-request read timeouts are short (60-300 s). A self-hosted Phonos container or a
+# local NIM has no such handshake: the same POST stays open until the prediction is finished, which takes
+# minutes to an hour. With the short timeouts every job that ran longer failed with a read timeout while
+# the container was still computing.
+SELF_HOSTED_READ_TIMEOUT = 3 * 3600.0
+
+
+def post_read_timeout(url: str, nvidia_default: float) -> float:
+    """Read timeout (s) for a worker's first POST to ``url``.
+
+    ``nvidia_default`` is kept for NVIDIA's cloud; any other endpoint gets
+    ``PHONOS_SELFHOSTED_READ_TIMEOUT`` (default 3 h), never less than ``nvidia_default``.
+    """
+    if is_nvidia_url(url):
+        return nvidia_default
+    try:
+        configured = float(os.environ.get("PHONOS_SELFHOSTED_READ_TIMEOUT") or SELF_HOSTED_READ_TIMEOUT)
+    except ValueError:
+        configured = SELF_HOSTED_READ_TIMEOUT
+    if not 0 < configured < float("inf"):  # also rejects nan
+        configured = SELF_HOSTED_READ_TIMEOUT
+    return max(nvidia_default, configured)
+
+
 def reset_cache() -> None:
     """Forget cached overrides (also in a second copy imported as top-level ``nim_endpoints``)."""
     import sys

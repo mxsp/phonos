@@ -998,6 +998,149 @@ def get_job_logs(job_id):
         return jsonify({'status': 'error', 'message': 'Failed to fetch job logs.'}), 500
 
 
+def _decode_user_model_input(raw_job_data):
+    """Extract the saved ``input_data`` dict from ``jobs.job_data`` (encrypted or plain JSON)."""
+    if not raw_job_data:
+        return None
+    if isinstance(raw_job_data, (bytes, memoryview)):
+        data_bytes = bytes(raw_job_data)
+    elif isinstance(raw_job_data, str):
+        data_bytes = raw_job_data.encode('utf-8')
+    else:
+        return None
+
+    payload = None
+    try:
+        from encryption_util import decrypt
+        decrypted = decrypt(data_bytes)
+        if decrypted:
+            payload = json.loads(decrypted.decode('utf-8'))
+    except Exception:
+        pass
+    if payload is None:
+        try:
+            payload = json.loads(data_bytes.decode('utf-8'))
+        except Exception:
+            return None
+    if isinstance(payload, dict) and isinstance(payload.get('input_data'), dict):
+        return payload['input_data']
+    return None
+
+
+def _retry_user_model_job(db, job, user_id):
+    """Re-submit a failed local/custom model (``user-model-<id>``) job with its original input."""
+    from ..helpers.custom_endpoint_runner import ensure_byom_schema, execute_custom_model_job_async
+
+    job_id = job['job_id']
+    job_db_id = job['id']
+    model_str = str(job['model'] or '')
+    user_model_id = None
+    if model_str.startswith('user-model-'):
+        try:
+            user_model_id = int(model_str.split('user-model-', 1)[1])
+        except ValueError:
+            user_model_id = None
+    if user_model_id is None:
+        eq_row = db.execute(
+            'SELECT user_model_id FROM external_job_queue WHERE job_id = %s ORDER BY id DESC LIMIT 1',
+            (job_db_id,),
+        ).fetchone()
+        if eq_row:
+            user_model_id = eq_row['user_model_id'] if hasattr(eq_row, 'keys') else eq_row[0]
+    if user_model_id is None:
+        return None
+
+    ensure_byom_schema(db)
+    model_row = db.execute('SELECT * FROM user_models WHERE id = %s', (user_model_id,)).fetchone()
+    if not model_row:
+        return jsonify({'status': 'error', 'message': 'Custom model for this job no longer exists.'}), 404
+    model_dict = dict(model_row) if isinstance(model_row, dict) or hasattr(model_row, 'keys') else {}
+    if not model_dict.get('is_active'):
+        return jsonify({'status': 'error', 'message': 'Model is currently inactive.'}), 400
+
+    input_data = _decode_user_model_input(job['job_data'])
+    if input_data is None:
+        return jsonify({'status': 'error', 'message': 'Original job input is unavailable; cannot retry.'}), 400
+
+    creator_id = job['creator_id']
+    ensure_monthly_credit_reset(db, creator_id)
+    user = db.execute('SELECT credits FROM users WHERE id = %s', (creator_id,)).fetchone()
+    avail_credits = int((user['credits'] if user else 0) or 0)
+    retry_cost = max(0, int(model_dict.get('credit_cost') or 0))
+    if not has_enough_credits(db, avail_credits, retry_cost):
+        return jsonify({'status': 'error', 'message': 'The job creator has insufficient credits to retry the job.'}), 402
+
+    try:
+        db.execute(
+            "UPDATE jobs SET status = 'queued', message = NULL, created_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
+            (job_id,),
+        )
+        updated = db.execute(
+            "UPDATE external_job_queue SET status = 'pending', completed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
+            (job_db_id,),
+        )
+        if getattr(updated, 'rowcount', 0) == 0:
+            db.execute(
+                "INSERT INTO external_job_queue (job_id, user_model_id, status, created_at) VALUES (%s, %s, 'pending', CURRENT_TIMESTAMP)",
+                (job_db_id, user_model_id),
+            )
+        db.execute(
+            'INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)',
+            (job_id, 'submitted', 'Job retried by user.'),
+        )
+        if avail_credits >= retry_cost and retry_cost > 0:
+            charge_credits(db, creator_id, retry_cost)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.error(f"DB error while retrying user model job {job_id} for user {user_id}.", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'Database error during job retry.'}), 500
+
+    endpoint_url = (model_dict.get('worker_endpoint_url') or '').strip()
+    endpoint_mode = (model_dict.get('endpoint_mode') or ('direct_http' if endpoint_url else 'webhook_bridge')).strip().lower()
+    if endpoint_url and endpoint_mode in ('direct_http', 'nvidia_nim', 'openai_compat', 'huggingface'):
+        try:
+            from phonos_app.app import socketio as _sio
+        except Exception:
+            _sio = None
+        execute_custom_model_job_async(
+            app=app,
+            socketio=_sio,
+            job_id=job_id,
+            job_db_id=int(job_db_id),
+            project_id=int(job['project_id']),
+            user_id=int(user_id),
+            model_row=model_dict,
+            input_data=input_data,
+        )
+    elif endpoint_url:
+        import threading
+        import requests as _requests
+
+        def _send_webhook():
+            try:
+                _requests.post(
+                    endpoint_url,
+                    json={
+                        'event': 'job.created',
+                        'job_id': job_id,
+                        'model_id': user_model_id,
+                        'model_name': model_dict.get('model_name'),
+                        'input_data': input_data,
+                        'created_at': datetime.utcnow().isoformat(),
+                        'callback_url': f'/api/bridge/v1/jobs/{job_id}/result',
+                    },
+                    headers={'Content-Type': 'application/json'},
+                    timeout=10,
+                )
+            except Exception as webhook_error:
+                logger.warning(f"Failed to send retry webhook for job {job_id}: {webhook_error}")
+
+        threading.Thread(target=_send_webhook, daemon=True).start()
+
+    return jsonify({'status': 'success', 'message': 'Job re-submitted successfully.', 'job_id': job_id}), 200
+
+
 @app.route('/api/jobs/<string:job_id>/retry', methods=['POST'])
 @login_required
 @csrf_protect
@@ -1017,6 +1160,9 @@ def retry_job(job_id):
 
     model_info = Config.get_model_definition(job['model'])
     if not model_info:
+        custom_resp = _retry_user_model_job(db, job, user_id)
+        if custom_resp is not None:
+            return custom_resp
         return jsonify({'status': 'error', 'message': 'Unknown model for retry.'}), 400
 
     creator_id = job['creator_id']

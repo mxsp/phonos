@@ -456,6 +456,21 @@ def run_stream(
                                     yield {**event, "call_id": call_id}
                             result = delegate_result(results)
                             ok = bool(result.get("ok"))
+                    # -- waiting on a job (keeps the stream alive with pings) ----------
+                    if result is None and spec is not None and spec.special == "wait":
+                        from .bio_tools import poll_job
+
+                        try:
+                            for item in poll_job(tool_ctx, parsed):
+                                if isinstance(item, dict):
+                                    result = item
+                                else:
+                                    yield {"type": "ping"}
+                            ok = bool(result and not result.get("failed"))
+                        except ToolError as exc:
+                            result, ok = {"ok": False, "error": str(exc)}, False
+                        if result is None:
+                            result, ok = {"ok": False, "error": "The job could not be read."}, False
                     # -- normal tools -----------------------------------------------
                     if result is None:
                         try:

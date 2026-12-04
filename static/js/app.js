@@ -8168,14 +8168,14 @@ console.log(data);`
                     </div>
 
                     <!-- File Manager Main Layout -->
-                    <div class="dash-v4-body-grid fm-main-grid" style="grid-template-columns: 280px 1fr; flex: 1; min-height: 0;">
+                    <div class="dash-v4-body-grid fm-main-grid">
                         <!-- Sidebar Panel -->
-                        <div class="dash-v4-panel" style="padding: 0; display: flex; flex-direction: column; height: 100%; overflow: hidden;">
-                            <div class="dash-v4-panel-header" style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-subtle); margin-bottom: 0;">
+                        <div class="dash-v4-panel" style="padding: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;">
+                            <div class="dash-v4-panel-header" style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-subtle); margin-bottom: 0; flex-shrink: 0;">
                                 <h3 class="dash-v4-panel-title" data-i18n="files.navigation">Navigation</h3>
                             </div>
-                            <div class="fm-tree" id="fm-tree" style="flex: 1; min-height: 0; overflow-y: auto; padding: 0.75rem;">
-                                <div class="fm-tree-item fm-tree-root active" onclick="Views.navigateToRoot()" style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--r-ui, 0px); cursor: pointer; color: var(--text-primary); margin-bottom: 4px;">
+                            <div class="fm-tree" id="fm-tree" style="flex: 1; min-height: 0; overflow-y: auto; padding: 0.65rem;">
+                                <div class="fm-tree-item fm-tree-root active" onclick="Views.navigateToRoot()" style="display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--r-ui, 0px); cursor: pointer; color: var(--text-primary); margin-bottom: 4px;">
                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--accent-primary);">
                                         <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                                     </svg>
@@ -8185,21 +8185,21 @@ console.log(data);`
                                 ${this.renderFileTree(fileTree)}
                             </div>
 
-                            <div class="fm-stats" style="padding: 1rem 1.25rem; background: var(--bg-tertiary); border-top: 1px solid var(--border-subtle); display: flex; gap: 1.5rem;">
+                            <div class="fm-stats" style="padding: 0.7rem 1rem; background: var(--bg-tertiary); border-top: 1px solid var(--border-subtle); display: flex; gap: 1.25rem; flex-shrink: 0;">
                                 <div class="fm-stat">
-                                    <span class="fm-stat-value" style="font-size: 0.9rem; font-weight: 600;">${files.length}</span>
+                                    <span class="fm-stat-value" style="font-size: 0.85rem; font-weight: 600;">${files.length}</span>
                                     <span class="fm-stat-label" style="font-size: 11px; color: var(--text-tertiary);" data-i18n="files.title">Files</span>
                                 </div>
                                 <div class="fm-stat">
-                                    <span class="fm-stat-value" style="font-size: 0.9rem; font-weight: 600;">${App.formatBytes(totalSize)}</span>
+                                    <span class="fm-stat-value" style="font-size: 0.85rem; font-weight: 600;">${App.formatBytes(totalSize)}</span>
                                     <span class="fm-stat-label" style="font-size: 11px; color: var(--text-tertiary);" data-i18n="files.used">Used</span>
                                 </div>
                             </div>
                         </div>
 
                         <!-- Content Panel -->
-                        <div class="dash-v4-panel" style="padding: 0; display: flex; flex-direction: column; height: 100%; overflow: hidden;">
-                             <div class="fm-content" id="fm-content" style="flex: 1; min-height: 0; overflow-y: auto; padding: 1.25rem;">
+                        <div class="dash-v4-panel" style="padding: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;">
+                             <div class="fm-content" id="fm-content" style="flex: 1; min-height: 0; overflow-y: auto; padding: 1rem;">
                                 ${this.renderFileManagerContent(fileTree, [])}
                             </div>
                         </div>
@@ -8356,33 +8356,34 @@ console.log(data);`
                 /* Grid View Improvements */
                 .fm-grid {
                     display: grid;
-                    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-                    gap: 1.5rem;
+                    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+                    gap: 12px;
                 }
                 .fm-grid .fm-item {
                     display: flex;
                     flex-direction: column;
                     align-items: center;
-                    padding: 2rem 1rem;
+                    padding: 1.15rem 0.85rem 1rem;
                     background: var(--bg-secondary);
                     border: 1px solid var(--border-subtle);
                     border-radius: var(--r-ui, 0px);
                     cursor: pointer;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
                     text-align: center;
                     position: relative;
+                    min-width: 0;
                     box-shadow: var(--shadow-sm);
                 }
                 .fm-grid .fm-item:hover {
                     border-color: var(--accent-primary);
                     background: var(--bg-tertiary);
-                    transform: translateY(-4px);
-                    box-shadow: 0 12px 24px -8px rgba(0, 0, 0, 0.15);
+                    transform: translateY(-2px);
+                    box-shadow: 0 8px 18px -6px rgba(0, 0, 0, 0.18);
                 }
                 .fm-grid .fm-item-icon {
-                    width: 64px;
-                    height: 64px;
-                    margin-bottom: 1.25rem;
+                    width: 48px;
+                    height: 48px;
+                    margin-bottom: 0.75rem;
                     display: flex;
                     align-items: center;
                     justify-content: center;
@@ -8394,18 +8395,19 @@ console.log(data);`
                     transform: scale(1.05);
                 }
                 .fm-grid .fm-icon-small { display: none; }
+                .fm-grid .fm-item-info { width: 100%; min-width: 0; }
                 .fm-grid .fm-item-actions {
                     position: absolute;
-                    top: 10px;
-                    right: 10px;
+                    top: 6px;
+                    right: 6px;
                     display: flex;
-                    gap: 6px;
+                    gap: 4px;
                     opacity: 0;
-                    transform: translateY(-5px);
-                    transition: all 0.2s;
+                    transform: translateY(-3px);
+                    transition: all 0.18s;
                 }
-                .fm-grid .fm-item:hover .fm-item-actions { 
-                    opacity: 1; 
+                .fm-grid .fm-item:hover .fm-item-actions {
+                    opacity: 1;
                     transform: translateY(0);
                 }
 
@@ -8413,59 +8415,84 @@ console.log(data);`
                 .fm-list {
                     display: flex;
                     flex-direction: column;
-                    gap: 6px;
+                    gap: 5px;
                 }
                 .fm-list .fm-item {
-                    display: grid;
-                    grid-template-columns: 48px 1fr auto;
+                    display: flex;
                     align-items: center;
-                    gap: 1.25rem;
-                    padding: 0.875rem 1.5rem;
+                    gap: 12px;
+                    padding: 9px 14px;
                     background: var(--bg-secondary);
                     border: 1px solid var(--border-subtle);
                     border-radius: var(--r-ui, 0px);
                     cursor: pointer;
-                    transition: all 0.2s;
+                    position: relative;
+                    min-width: 0;
+                    transition: background 0.15s, border-color 0.15s;
                 }
                 .fm-list .fm-item:hover {
                     background: var(--bg-tertiary);
                     border-color: var(--accent-primary);
-                    padding-left: 1.75rem;
                 }
-                .fm-list .fm-icon-large { display: none; }
+                .fm-list .fm-icon-large { display: none !important; }
+                .fm-list .fm-icon-small { display: flex !important; }
                 .fm-list .fm-item-icon {
                     width: 32px;
                     height: 32px;
+                    flex-shrink: 0;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     background: var(--bg-tertiary);
                     border-radius: var(--r-ui, 0px);
                 }
+                .fm-list .fm-item-info {
+                    flex: 1 1 auto;
+                    min-width: 0;
+                    margin-top: 0;
+                }
                 .fm-list .fm-item-actions {
                     display: flex;
-                    gap: 10px;
-                    opacity: 0;
+                    gap: 5px;
+                    flex-shrink: 0;
+                    margin-top: 0;
+                    opacity: 0.75;
                     transition: opacity 0.15s;
                 }
                 .fm-list .fm-item:hover .fm-item-actions { opacity: 1; }
+                /* When Preview sidebar is open, keep List View filenames readable by floating actions on hover */
+                .fm-main-grid.has-preview .fm-list .fm-item-actions {
+                    position: absolute;
+                    right: 10px;
+                    top: 50%;
+                    transform: translateY(-50%);
+                    background: var(--bg-tertiary);
+                    padding: 3px 4px;
+                    border: 1px solid var(--border-subtle);
+                    opacity: 0;
+                    pointer-events: none;
+                }
+                .fm-main-grid.has-preview .fm-list .fm-item:hover .fm-item-actions {
+                    opacity: 1;
+                    pointer-events: auto;
+                }
 
                 /* Common Item Styles */
                 .fm-item-name {
-                    font-size: 14px;
+                    font-size: 13px;
                     font-weight: 600;
                     color: var(--text-primary);
-                    margin-bottom: 4px;
-                    word-break: break-all;
-                    display: -webkit-box;
-                    -webkit-line-clamp: 1;
-                    -webkit-box-orient: vertical;
+                    margin-bottom: 2px;
+                    white-space: nowrap;
                     overflow: hidden;
+                    text-overflow: ellipsis;
+                    word-break: normal;
                 }
                 .fm-item-meta {
-                    font-size: 12px;
+                    font-size: 11px;
                     color: var(--text-tertiary);
                     font-family: var(--font-mono);
+                    white-space: nowrap;
                 }
                 .fm-item-icon.folder { color: #f59e0b; background: rgba(245, 158, 11, 0.08); }
                 .fm-item-icon.file { color: #6366f1; background: rgba(99, 102, 241, 0.08); }
@@ -8476,8 +8503,9 @@ console.log(data);`
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    width: 32px;
-                    height: 32px;
+                    width: 28px;
+                    height: 28px;
+                    padding: 0;
                     border: 1px solid var(--border-subtle);
                     background: var(--bg-secondary);
                     color: var(--text-secondary);
@@ -8512,14 +8540,15 @@ console.log(data);`
                 }
                 
                 /* Preview Sidebar */
-                .fm-main-grid { transition: grid-template-columns 0.25s ease; }
-                .fm-main-grid.has-preview { grid-template-columns: 220px 1fr 420px !important; }
+                .fm-main-grid { transition: grid-template-columns 0.22s ease; }
+                .fm-fullframe .fm-main-grid.has-preview { grid-template-columns: 200px minmax(0, 1fr) 390px !important; }
                 .fm-preview-sidebar {
                     display: none;
                     flex-direction: column;
                     height: 100%;
+                    min-height: 0;
                     background: var(--bg-card, var(--color-bg-primary));
-                    border-left: 1px solid var(--border-color, var(--color-border));
+                    border: 1px solid var(--bz-line, var(--border-color, var(--color-border)));
                     overflow: hidden;
                     min-width: 0;
                 }
@@ -8655,8 +8684,8 @@ console.log(data);`
                 }
                 .fm-preview-action-btn:hover { background: var(--accent-primary); color: white; border-color: var(--accent-primary); }
                 .fm-preview-action-3d:hover { background: #6366f1; border-color: #6366f1; }
-                .fm-preview-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-                .fm-preview-text-container { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+                .fm-preview-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+                .fm-preview-text-container { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
                 .fm-preview-textarea {
                     flex: 1;
                     width: 100%;
@@ -8678,11 +8707,11 @@ console.log(data);`
                     border-left: 2px solid var(--accent-primary);
                 }
                 .fm-preview-structure-container {
-                    flex: 1;
+                    flex: 1 1 auto;
+                    min-height: 0;
                     position: relative;
                     background: #000;
                     overflow: hidden;
-                    min-height: 300px;
                 }
                 .fm-preview-mol-loading {
                     position: absolute;
@@ -8748,16 +8777,17 @@ console.log(data);`
                 .fm-preview-save-btn:hover { opacity: 0.9; }
 
                 @media (max-width: 1200px) {
-                    .fm-main-grid.has-preview { grid-template-columns: 1fr 380px !important; }
-                    .fm-main-grid.has-preview > .dash-v4-panel:first-child { display: none; }
+                    .fm-fullframe .fm-main-grid:not(.has-preview) { grid-template-columns: 210px minmax(0, 1fr) !important; }
+                    .fm-fullframe .fm-main-grid.has-preview { grid-template-columns: minmax(0, 1fr) 360px !important; }
+                    .fm-fullframe .fm-main-grid.has-preview > .dash-v4-panel:first-child { display: none !important; }
                 }
                 @media (max-width: 1024px) {
-                    .fm-main-grid:not(.has-preview) { grid-template-columns: 1fr !important; }
-                    .fm-main-grid:not(.has-preview) > .dash-v4-panel:first-child { display: none; }
-                    .fm-main-grid.has-preview { grid-template-columns: 1fr !important; }
-                    .fm-main-grid.has-preview > .dash-v4-panel:first-child { display: none; }
-                    .fm-main-grid.has-preview > .dash-v4-panel:nth-child(2) { display: none; }
-                    .fm-main-grid.has-preview .fm-preview-sidebar {
+                    .fm-fullframe .fm-main-grid:not(.has-preview) { grid-template-columns: minmax(0, 1fr) !important; }
+                    .fm-fullframe .fm-main-grid:not(.has-preview) > .dash-v4-panel:first-child { display: none !important; }
+                    .fm-fullframe .fm-main-grid.has-preview { grid-template-columns: minmax(0, 1fr) !important; }
+                    .fm-fullframe .fm-main-grid.has-preview > .dash-v4-panel:first-child { display: none !important; }
+                    .fm-fullframe .fm-main-grid.has-preview > .dash-v4-panel:nth-child(2) { display: none !important; }
+                    .fm-fullframe .fm-main-grid.has-preview .fm-preview-sidebar {
                         width: 100%;
                         height: 100%;
                     }
@@ -21793,12 +21823,12 @@ if signature == expected:
                 }
 
                 .mol-vis-diagram-split {
-                    width: 420px;
-                    flex: 0 0 420px;
-                    max-width: 48%;
+                    width: 460px;
+                    flex: 0 0 460px;
+                    max-width: 50%;
                     display: flex;
                     flex-direction: column;
-                    background: rgba(11, 18, 29, 0.94);
+                    background: rgba(11, 18, 29, 0.96);
                     border-left: 1px solid rgba(255, 255, 255, 0.1);
                     min-height: 0;
                     overflow: hidden;
@@ -21809,21 +21839,59 @@ if signature == expected:
                     align-items: center;
                     justify-content: space-between;
                     gap: 8px;
-                    padding: 10px 12px;
+                    padding: 8px 12px;
                     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
                     background: rgba(48, 64, 77, 0.35);
+                    flex-shrink: 0;
                 }
 
                 .mol-vis-diagram-split-body {
                     flex: 1 1 auto;
                     min-height: 0;
                     overflow-y: auto;
-                    padding: 10px 12px;
+                    padding: 8px 10px;
+                    display: flex;
+                    flex-direction: column;
+                }
+
+                .mol-vis-diagram-split-body #mol-vis-diagram-host {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 6px;
+                    flex: 1 1 auto;
+                    min-height: 0;
+                }
+
+                .mol-vis-diagram-split-body #mol-vis-diagram-split-btn {
+                    display: none !important;
+                }
+
+                .mol-vis-diagram-split-body .mol-vis-diagram-toprow {
+                    display: grid;
+                    grid-template-columns: 1fr 124px;
+                    gap: 8px;
+                    align-items: end;
+                }
+
+                .mol-vis-diagram-split-body .mol-vis-int-typetoggles {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 3px 6px;
+                }
+
+                .mol-vis-diagram-split-body .mol-vis-int-typetoggle {
+                    font-size: 9px;
+                    padding: 2px 5px;
+                }
+
+                .mol-vis-diagram-split-body .lid-toolbar {
+                    padding: 2px 0;
                 }
 
                 .mol-vis-diagram-split .mol-vis-interaction-diagram {
+                    flex: 1 1 380px;
                     min-height: 360px;
-                    height: 380px;
+                    height: auto;
                 }
 
                 .mol-vis-preset-grid {
@@ -21918,10 +21986,142 @@ if signature == expected:
                 .mol-vis-scene-controls {
                     grid-column: 1 / -1;
                     display: grid;
-                    grid-template-columns: 1fr 56px 24px;
+                    grid-template-columns: 22px 1fr 56px 26px;
                     gap: 5px;
                     align-items: center;
                     margin-top: 2px;
+                }
+
+                .mol-vis-scene-color {
+                    width: 20px;
+                    height: 20px;
+                    padding: 0;
+                    border: 1px solid rgba(255, 255, 255, 0.25);
+                    background: transparent;
+                    cursor: pointer;
+                }
+
+                .mol-vis-drop-overlay {
+                    position: absolute;
+                    inset: 12px;
+                    z-index: 60;
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 8px;
+                    background: rgba(11, 18, 29, 0.86);
+                    border: 2px dashed #34d399;
+                    color: #f8fafc;
+                    pointer-events: none;
+                    backdrop-filter: blur(4px);
+                }
+
+                .mol-vis-drop-overlay[hidden] {
+                    display: none;
+                }
+
+                .mol-vis-add-modal-backdrop {
+                    position: fixed;
+                    inset: 0;
+                    z-index: 12000;
+                    background: rgba(6, 10, 18, 0.72);
+                    backdrop-filter: blur(4px);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    padding: 16px;
+                }
+
+                .mol-vis-add-modal {
+                    width: min(640px, 100%);
+                    max-height: 84vh;
+                    display: flex;
+                    flex-direction: column;
+                    background: var(--bg-surface, #1e293b);
+                    border: 1px solid var(--bz-line-strong, rgba(148, 163, 184, 0.35));
+                    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+                    overflow: hidden;
+                }
+
+                .mol-vis-add-modal-head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 12px;
+                    padding: 14px 18px;
+                    border-bottom: 1px solid var(--border-color);
+                    background: rgba(0, 0, 0, 0.2);
+                }
+
+                .mol-vis-add-modal-tabs {
+                    display: flex;
+                    border-bottom: 1px solid var(--border-color);
+                    background: rgba(0, 0, 0, 0.12);
+                    padding: 0 14px;
+                    gap: 4px;
+                }
+
+                .mol-vis-add-tab {
+                    padding: 10px 14px;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: var(--color-text-secondary);
+                    background: none;
+                    border: none;
+                    border-bottom: 2px solid transparent;
+                    cursor: pointer;
+                }
+
+                .mol-vis-add-tab.active {
+                    color: #34d399;
+                    border-bottom-color: #34d399;
+                }
+
+                .mol-vis-add-modal-body {
+                    padding: 16px 18px;
+                    overflow-y: auto;
+                    flex: 1;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 12px;
+                }
+
+                .mol-vis-add-list {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 6px;
+                    max-height: 320px;
+                    overflow-y: auto;
+                }
+
+                .mol-vis-add-row {
+                    display: grid;
+                    grid-template-columns: minmax(0, 1fr) auto;
+                    gap: 10px;
+                    align-items: center;
+                    padding: 9px 12px;
+                    background: rgba(11, 18, 29, 0.45);
+                    border: 1px solid var(--border-color);
+                }
+
+                .mol-vis-add-row:hover {
+                    border-color: rgba(52, 211, 153, 0.45);
+                }
+
+                .mol-vis-add-dropzone {
+                    border: 2px dashed rgba(52, 211, 153, 0.45);
+                    background: rgba(16, 185, 129, 0.06);
+                    padding: 28px 18px;
+                    text-align: center;
+                    cursor: pointer;
+                    transition: background 0.15s ease, border-color 0.15s ease;
+                }
+
+                .mol-vis-add-dropzone.is-dragover,
+                .mol-vis-add-dropzone:hover {
+                    background: rgba(16, 185, 129, 0.14);
+                    border-color: #34d399;
                 }
             </style>
         `;
@@ -21950,6 +22150,7 @@ if signature == expected:
             if (typeof Toast !== 'undefined') Toast.error('Failed to load projects');
         }
         if (this.isStaleLoad(seq)) return;
+        state.projects = projects;
 
         const sidebarWidth = Math.min(Math.max(state.sidebarWidth, 340), 680);
         const projectCount = projects.length;
@@ -21969,7 +22170,7 @@ if signature == expected:
                                 <button type="button" class="mol-vis-hud-btn" data-vis-preset="illustrative" title="Bold outlines + publication AO">Illustrative</button>
                                 <button type="button" class="mol-vis-hud-btn" data-vis-preset="hydrophobic" title="Hydrophobic molecular surface">Surface</button>
                                 <span class="mol-vis-hud-sep"></span>
-                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-hud-add-file" title="Add another PDB, CIF, SDF, or MOL2 file to the scene">+ Add File</button>
+                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-hud-add-file" title="Add a structure to the 3D scene from a project, PC, or PDB ID" style="border-color: rgba(52, 211, 153, 0.55); color: #34d399; font-weight: 700;">+ Add Structure</button>
                                 <input type="file" id="mol-vis-add-structure-input" accept=".pdb,.ent,.cif,.mmcif,.sdf,.mol,.mol2" multiple style="display:none;">
                                 <button type="button" class="mol-vis-hud-btn" id="mol-vis-dock-diagram-btn" title="Open 2D Protein–Ligand Interaction Map side-by-side">2D Map Split</button>
                                 <button type="button" class="mol-vis-hud-btn" id="mol-vis-3d-bonds-btn" title="Draw 3D distance bonds for ligand interactions">3D Bonds</button>
@@ -21981,17 +22182,29 @@ if signature == expected:
                                 <span style="font-size: 11px; color: var(--color-text-secondary); font-weight: 500;">Loading...</span>
                             </div>
 
+                            <div id="mol-vis-drop-overlay" class="mol-vis-drop-overlay" hidden>
+                                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                                <div style="font-size: 14px; font-weight: 700;">Drop structure file(s) to add to scene</div>
+                                <div style="font-size: 11px; color: var(--color-text-secondary);">.pdb, .ent, .cif, .mmcif, .sdf, .mol, .mol2 · Hold Shift to replace scene</div>
+                            </div>
+
                             <div id="mol-vis-empty" style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none;">
-                                <div class="empty-state" style="border-radius: var(--r-ui, 0px); padding: 32px; max-width: 340px; text-align: center;">
-                                    <div style="width: 48px; height: 48px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center; border-radius: var(--r-ui, 0px); color: var(--accent-primary);">
+                                <div class="empty-state" style="border-radius: var(--r-ui, 0px); padding: 28px 32px; max-width: 380px; text-align: center; pointer-events: auto;">
+                                    <div style="width: 48px; height: 48px; margin: 0 auto 14px; display: flex; align-items: center; justify-content: center; border-radius: var(--r-ui, 0px); color: var(--accent-primary);">
                                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                             <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
                                             <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
                                             <line x1="12" y1="22.08" x2="12" y2="12"/>
                                         </svg>
                                     </div>
-                                    <h3 class="empty-state-title" style="color: var(--color-text-primary); font-size: 16px; margin-bottom: 8px;">Ready to Visualize</h3>
-                                    <p class="empty-state-description" style="color: var(--color-text-muted); font-size: 13px; margin: 0;">Pick a project artifact or upload a structure from the workspace on the right.</p>
+                                    <h3 class="empty-state-title" style="color: var(--color-text-primary); font-size: 16px; margin-bottom: 6px;">Ready to Visualize</h3>
+                                    <p class="empty-state-description" style="color: var(--color-text-muted); font-size: 12.5px; margin: 0 0 16px;">Load or overlay structures from any project, your PC, or RCSB PDB.</p>
+                                    <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 10px;">
+                                        <button type="button" class="btn btn-primary btn-sm" id="mol-vis-empty-project-btn">From Project</button>
+                                        <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-empty-pc-btn">From PC</button>
+                                        <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-empty-pdb-btn" style="border:1px solid var(--border-color);">PDB ID</button>
+                                    </div>
+                                    <div style="font-size: 10.5px; color: var(--color-text-muted);">Or drag &amp; drop .pdb, .cif, .sdf, .mol2 files onto the viewport</div>
                                 </div>
                             </div>
                         </main>
@@ -22071,6 +22284,7 @@ if signature == expected:
                                             <select class="form-select" id="mol-vis-file-select" style="font-size: 11px; width: 100%; padding: 6px 8px;" disabled>
                                                 <option value="">Select File...</option>
                                             </select>
+                                            <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-source-add-job-btn" style="width:100%;margin-top:6px;font-size:10px;border:1px dashed rgba(52,211,153,0.4);color:#34d399;" title="Overlay the selected job output onto the current 3D scene without replacing it">+ Overlay Selected onto Scene</button>
                                         </div>
                                     </div>
 
@@ -22080,6 +22294,7 @@ if signature == expected:
                                             <select class="form-select" id="mol-vis-upload-select" style="font-size: 11px; width: 100%; padding: 6px 8px;" disabled>
                                                 <option value="">Select File...</option>
                                             </select>
+                                            <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-source-add-upload-btn" style="width:100%;margin-top:6px;font-size:10px;border:1px dashed rgba(52,211,153,0.4);color:#34d399;" title="Overlay the selected project file onto the current 3D scene without replacing it">+ Overlay Selected onto Scene</button>
                                         </div>
                                         <div class="mol-vis-drop-card">
                                             <label style="cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px;">
@@ -22095,14 +22310,21 @@ if signature == expected:
                         </details>
 
                         <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" open data-tool="scene">
-                            <summary>Scene &amp; Multi-File</summary>
+                            <summary>Scene &amp; Multi-File <span id="mol-vis-scene-count" style="margin-left:auto;font-family:var(--font-mono);font-size:10px;color:#34d399;"></span></summary>
                             <div class="mol-vis-sidebar-body">
                                 <div class="mol-vis-sidebar-grid">
-                                    <div class="mol-vis-source-note">Overlay multiple PDB, mmCIF, SDF, or MOL2 structures and style each independently.</div>
+                                    <div class="mol-vis-source-note">Overlay multiple PDB, mmCIF, SDF, or MOL2 structures from any project or your PC and style each independently.</div>
                                     <div id="mol-vis-scene-tree" class="mol-vis-scene-list">
                                         <div class="mol-vis-source-note">No structures loaded yet.</div>
                                     </div>
-                                    <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-scene-add-btn" style="width:100%;font-size:10.5px;">+ Add Structure / Pose to Scene</button>
+                                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                                        <button type="button" class="btn btn-primary btn-sm" id="mol-vis-scene-add-project-btn" style="font-size:10.5px;padding:6px 8px;">+ From Project</button>
+                                        <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-scene-add-btn" style="font-size:10.5px;padding:6px 8px;">+ From PC</button>
+                                    </div>
+                                    <div id="mol-vis-scene-bulk-actions" style="display:none;grid-template-columns:1fr 1fr;gap:6px;">
+                                        <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-scene-fit-all-btn" style="font-size:10px;border:1px solid var(--border-color);">Fit All</button>
+                                        <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-scene-clear-overlays-btn" style="font-size:10px;border:1px solid rgba(248,113,113,0.35);color:#f87171;">Clear Overlays</button>
+                                    </div>
                                 </div>
                             </div>
                         </details>
@@ -22175,21 +22397,23 @@ if signature == expected:
                             <summary>Ligand Interaction Diagram</summary>
                             <div class="mol-vis-sidebar-body" id="mol-vis-diagram-sidebar-slot">
                                 <div class="mol-vis-sidebar-grid" id="mol-vis-diagram-host">
-                                    <div style="display:flex;gap:6px;align-items:center;">
-                                        <div style="flex:1;min-width:0;">
-                                            <label class="mol-vis-field-label">Ligand</label>
-                                            <select class="form-select" id="mol-vis-interaction-ligand" style="font-size: 11px; width: 100%; padding: 6px 8px;">
-                                                <option value="">No ligands</option>
-                                            </select>
+                                    <div class="mol-vis-diagram-toprow">
+                                        <div style="display:flex;gap:6px;align-items:center;">
+                                            <div style="flex:1;min-width:0;">
+                                                <label class="mol-vis-field-label">Ligand</label>
+                                                <select class="form-select" id="mol-vis-interaction-ligand" style="font-size: 11px; width: 100%; padding: 5px 8px;">
+                                                    <option value="">No ligands</option>
+                                                </select>
+                                            </div>
+                                            <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-split-btn" style="margin-top:16px;white-space:nowrap;" title="Open 2D Map in side-by-side split pane">Split Pane</button>
                                         </div>
-                                        <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-split-btn" style="margin-top:16px;white-space:nowrap;" title="Open 2D Map in side-by-side split pane">Split Pane</button>
+                                        <div>
+                                            <label class="mol-vis-field-label">Cutoff · <span id="mol-vis-interaction-cutoff-val">4.0</span> Å</label>
+                                            <input type="range" id="mol-vis-interaction-cutoff" min="3.5" max="6" step="0.5" value="4" style="width:100%;accent-color:var(--accent-primary,#10b981);">
+                                        </div>
                                     </div>
-                                    <div>
-                                        <label class="mol-vis-field-label">Contact cutoff · <span id="mol-vis-interaction-cutoff-val">4.0</span> Å</label>
-                                        <input type="range" id="mol-vis-interaction-cutoff" min="3.5" max="6" step="0.5" value="4" style="width:100%;accent-color:var(--accent-primary,#10b981);">
-                                    </div>
-                                    <div>
-                                        <label class="mol-vis-field-label">Show interaction types</label>
+                                    <details id="mol-vis-int-filters" open>
+                                        <summary class="mol-vis-field-label" style="cursor:pointer;user-select:none;">Show interaction types</summary>
                                         <div class="mol-vis-int-typetoggles">
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrogen_bond" checked><i style="background:#34d399;"></i>H-bond</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrophobic" checked><i style="background:#fbbf24;"></i>Hydrophobic</label>
@@ -22201,16 +22425,20 @@ if signature == expected:
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="water_bridge" checked><i style="background:#60a5fa;"></i>Water bridge</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="contact" checked><i style="background:#94a3b8;"></i>Contact</label>
                                         </div>
-                                    </div>
+                                    </details>
                                     <div class="lid-toolbar">
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="zoom-in" title="Zoom in">+</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="zoom-out" title="Zoom out">−</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="reset" title="Reset view">Fit</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="reset-layout" title="Undo dragged residue positions">Re-layout</button>
+                                        <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-theme" id="mol-vis-lid-theme-btn" title="Switch between Schrödinger Maestro Light (publication) and Dark Lab themes">Maestro</button>
+                                        <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-pocket" id="mol-vis-lid-pocket-btn" title="Show/hide Maestro binding-pocket contour band">Pocket</button>
+                                        <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-solvent" id="mol-vis-lid-solvent-btn" title="Show/hide solvent exposure halos">Solvent</button>
+                                        <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-dist" id="mol-vis-lid-dist-btn" title="Show/hide Å distance labels">Å</button>
                                         <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-3d-sync-btn" title="Show 3D distance bonds in viewport">3D Bonds</button>
                                         <span class="lid-toolbar-spacer"></span>
-                                        <button type="button" class="lid-toolbar-btn" data-lid-act="export-svg" title="Download as SVG">SVG</button>
-                                        <button type="button" class="lid-toolbar-btn" data-lid-act="export-png" title="Download as PNG">PNG</button>
+                                        <button type="button" class="lid-toolbar-btn" data-lid-act="export-svg" title="Download publication SVG">SVG</button>
+                                        <button type="button" class="lid-toolbar-btn" data-lid-act="export-png" title="Download 2x PNG">PNG</button>
                                     </div>
                                     <div id="mol-vis-interaction-diagram" class="mol-vis-interaction-diagram lid-container">
                                         <div class="lid-empty">Load a protein–ligand complex to map interactions.</div>
@@ -22222,25 +22450,79 @@ if signature == expected:
                             </div>
                         </details>
 
-                        <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" data-tool="analytics">
+                        <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" open data-tool="analytics">
                             <summary>Advanced Analytics</summary>
                             <div class="mol-vis-sidebar-body">
-                                <div class="lid-analytics">
-                                    <div>
-                                        <label class="mol-vis-field-label">Ligand properties</label>
-                                        <div id="mol-vis-ligand-properties" class="lid-prop-grid"></div>
+                                <div class="lid-analytics" id="mol-vis-analytics-body">
+                                    <div id="mol-vis-an-empty" class="lid-empty" style="padding:14px 10px;">
+                                        Load a protein–ligand complex (or overlay a ligand onto a protein) to compute interaction fingerprints, bioavailability radar, QED, pocket composition, and binding contacts.
                                     </div>
-                                    <div id="mol-vis-druglikeness" class="lid-toolbar"></div>
-                                    <div>
-                                        <label class="mol-vis-field-label">Binding-site residues</label>
-                                        <div style="max-height: 260px; overflow: auto;">
-                                            <table class="lid-residue-table">
-                                                <thead><tr><th>Residue</th><th>Interactions</th><th>Å</th></tr></thead>
-                                                <tbody id="mol-vis-residue-table"></tbody>
-                                            </table>
+
+                                    <div id="mol-vis-an-content" style="display:none;flex-direction:column;gap:10px;">
+                                        <!-- Interaction Fingerprint -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Interaction Fingerprint</span>
+                                                <span class="lid-an-sub" id="mol-vis-an-total-contacts">0 contacts</span>
+                                            </div>
+                                            <div class="lid-stack-bar" id="mol-vis-an-fp-bar"></div>
+                                            <div class="lid-fp-pills" id="mol-vis-an-fp-pills"></div>
                                         </div>
+
+                                        <!-- Bioavailability Radar (SwissADME / QikProp style) -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Oral Bioavailability Radar</span>
+                                                <span class="lid-an-sub">Optimal Ro5 / Veber zone</span>
+                                            </div>
+                                            <div class="lid-radar-wrap" id="mol-vis-an-radar"></div>
+                                        </div>
+
+                                        <!-- QED & Ligand Burial Gauges -->
+                                        <div class="lid-gauge-row" id="mol-vis-an-gauges"></div>
+
+                                        <!-- Drug-Likeness & Medicinal Chemistry Rules -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Drug-Likeness &amp; MedChem</span>
+                                            </div>
+                                            <div id="mol-vis-druglikeness" class="lid-toolbar" style="margin:0;"></div>
+                                            <div id="mol-vis-ligand-properties" class="lid-prop-grid"></div>
+                                        </div>
+
+                                        <!-- Binding Pocket Chemical Composition -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Binding Pocket Composition</span>
+                                                <span class="lid-an-sub" id="mol-vis-an-pocket-count">0 residues</span>
+                                            </div>
+                                            <div class="lid-stack-bar" id="mol-vis-an-pocket-bar"></div>
+                                            <div class="lid-fp-pills" id="mol-vis-an-pocket-pills"></div>
+                                        </div>
+
+                                        <!-- Interactive Binding-Site Contact Table -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Binding-Site Contacts</span>
+                                                <button type="button" class="lid-toolbar-btn" id="mol-vis-export-csv-btn" title="Export binding analytics & contacts as CSV">Export CSV</button>
+                                            </div>
+                                            <div class="lid-table-controls">
+                                                <input type="search" id="mol-vis-residue-search" class="lid-table-search" placeholder="Filter residue / type…">
+                                                <select id="mol-vis-residue-sort" class="lid-table-sort" aria-label="Sort contacts">
+                                                    <option value="dist">Closest (Å)</option>
+                                                    <option value="count">Most contacts</option>
+                                                    <option value="resi">Residue #</option>
+                                                </select>
+                                            </div>
+                                            <div style="max-height: 260px; overflow: auto;">
+                                                <table class="lid-residue-table">
+                                                    <thead><tr><th>Residue</th><th>Interactions</th><th>Å</th></tr></thead>
+                                                    <tbody id="mol-vis-residue-table"></tbody>
+                                                </table>
+                                            </div>
+                                        </div>
+                                        <div id="mol-vis-interaction-criteria" class="lid-source-note"></div>
                                     </div>
-                                    <div id="mol-vis-interaction-criteria" class="lid-source-note"></div>
                                 </div>
                             </div>
                         </details>
@@ -23592,6 +23874,28 @@ if signature == expected:
                         diagram.resetLayout();
                         this.renderMolVisDiagramLegend(diagram);
                     }
+                    else if (act === 'toggle-theme') {
+                        const nextTheme = diagram.theme === 'maestro' ? 'dark' : 'maestro';
+                        diagram.setTheme(nextTheme);
+                        btn.textContent = nextTheme === 'maestro' ? 'Maestro' : 'Dark';
+                        btn.classList.toggle('active', nextTheme === 'maestro');
+                        this.renderMolVisDiagramLegend(diagram);
+                    }
+                    else if (act === 'toggle-pocket') {
+                        const next = !diagram.showPocketContour;
+                        diagram.setShowPocketContour(next);
+                        btn.classList.toggle('active', next);
+                    }
+                    else if (act === 'toggle-solvent') {
+                        const next = !diagram.showSolventExposure;
+                        diagram.setShowSolventExposure(next);
+                        btn.classList.toggle('active', next);
+                    }
+                    else if (act === 'toggle-dist') {
+                        const next = !diagram.showDistances;
+                        diagram.setShowDistances(next);
+                        btn.classList.toggle('active', next);
+                    }
                     else if (act === 'export-svg') diagram.downloadSVG(name + '.svg');
                     else if (act === 'export-png') diagram.downloadPNG(name + '.png', 2);
                 } catch (error) {
@@ -23606,6 +23910,15 @@ if signature == expected:
             const row = e.target.closest('tr[data-resi]');
             if (!row || !row.dataset.chain) return;
             this.onMolVisInteractionResidueClick(row.dataset.chain, parseInt(row.dataset.resi, 10));
+        });
+        document.getElementById('mol-vis-residue-search')?.addEventListener('input', () => {
+            this._renderMolVisAnalyticsTableRows();
+        });
+        document.getElementById('mol-vis-residue-sort')?.addEventListener('change', () => {
+            this._renderMolVisAnalyticsTableRows();
+        });
+        document.getElementById('mol-vis-export-csv-btn')?.addEventListener('click', () => {
+            this.exportMolVisAnalyticsCSV();
         });
 
         // Display accordion: opt-in/opt-out component visibility + auto-spin.
@@ -23781,7 +24094,7 @@ if signature == expected:
                 return;
             }
             if (e.target.closest('#mol-vis-hud-add-file')) {
-                document.getElementById('mol-vis-add-structure-input')?.click();
+                this.openMolVisAddStructureModal('project');
             } else if (e.target.closest('#mol-vis-dock-diagram-btn')) {
                 this.toggleMolVisDiagramDock();
             } else if (e.target.closest('#mol-vis-3d-bonds-btn')) {
@@ -23795,9 +24108,89 @@ if signature == expected:
         document.getElementById('mol-vis-undock-diagram-btn')?.addEventListener('click', () => this.toggleMolVisDiagramDock(false));
         document.getElementById('mol-vis-diagram-split-btn')?.addEventListener('click', () => this.toggleMolVisDiagramDock());
         document.getElementById('mol-vis-diagram-3d-sync-btn')?.addEventListener('click', () => this.toggleMolVis3DBonds());
+
+        // Empty-state & Scene add-structure triggers (Project / PC / PDB ID)
+        document.getElementById('mol-vis-empty-project-btn')?.addEventListener('click', () => this.openMolVisAddStructureModal('project'));
+        document.getElementById('mol-vis-empty-pc-btn')?.addEventListener('click', () => document.getElementById('mol-vis-add-structure-input')?.click());
+        document.getElementById('mol-vis-empty-pdb-btn')?.addEventListener('click', () => this.openMolVisAddStructureModal('pdb'));
+        document.getElementById('mol-vis-scene-add-project-btn')?.addEventListener('click', () => this.openMolVisAddStructureModal('project'));
         document.getElementById('mol-vis-scene-add-btn')?.addEventListener('click', () => {
             document.getElementById('mol-vis-add-structure-input')?.click();
         });
+        document.getElementById('mol-vis-scene-fit-all-btn')?.addEventListener('click', () => {
+            if (state.viewer && typeof state.viewer.resetView === 'function') state.viewer.resetView();
+        });
+        document.getElementById('mol-vis-scene-clear-overlays-btn')?.addEventListener('click', async () => {
+            if (state.viewer && typeof state.viewer.clearOverlays === 'function') {
+                await state.viewer.clearOverlays();
+                this.refreshMolVisSceneTree();
+                if (typeof Toast !== 'undefined') Toast.info('Cleared overlay structures');
+            }
+        });
+
+        // Inline "+ Overlay Selected onto Scene" buttons in Source & Target
+        document.getElementById('mol-vis-source-add-job-btn')?.addEventListener('click', async () => {
+            const sel = document.getElementById('mol-vis-file-select');
+            const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+            if (!sel || !sel.value) {
+                if (typeof Toast !== 'undefined') Toast.info('Select a project job output file first');
+                return;
+            }
+            if (opt?.dataset.artifact) {
+                await this.appendMolVisFromProjectSource({ kind: 'artifact', jobId: sel.value, artifact: opt.dataset.artifact, label: opt.dataset.name || opt.dataset.artifact });
+            } else {
+                const [type, ...rest] = sel.value.split('-');
+                const id = rest.join('-') || sel.value;
+                await this.appendMolVisFromProjectSource({ kind: type === 'file' ? 'file' : 'job', id, label: opt?.dataset.name || opt?.textContent || 'Structure' });
+            }
+        });
+        document.getElementById('mol-vis-source-add-upload-btn')?.addEventListener('click', async () => {
+            const sel = document.getElementById('mol-vis-upload-select');
+            const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+            if (!sel || !sel.value) {
+                if (typeof Toast !== 'undefined') Toast.info('Select an uploaded project file first');
+                return;
+            }
+            const [type, ...rest] = sel.value.split('-');
+            const id = type === 'file' ? rest.join('-') : sel.value;
+            await this.appendMolVisFromProjectSource({ kind: 'file', id, label: opt?.dataset.name || opt?.textContent || 'Structure' });
+        });
+
+        // Direct drag-and-drop onto the 3D viewport (#mol-vis-main)
+        const stageEl = document.getElementById('mol-vis-main');
+        const dropOverlay = document.getElementById('mol-vis-drop-overlay');
+        if (stageEl) {
+            let dragDepth = 0;
+            const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+            stageEl.addEventListener('dragenter', (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                dragDepth++;
+                if (dropOverlay) dropOverlay.hidden = false;
+            });
+            stageEl.addEventListener('dragover', (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+            });
+            stageEl.addEventListener('dragleave', (e) => {
+                if (!hasFiles(e)) return;
+                dragDepth = Math.max(0, dragDepth - 1);
+                if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+            });
+            stageEl.addEventListener('drop', async (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                dragDepth = 0;
+                if (dropOverlay) dropOverlay.hidden = true;
+                const files = Array.from(e.dataTransfer.files || []);
+                const replaceFirst = !!e.shiftKey;
+                for (let i = 0; i < files.length; i++) {
+                    await this.appendMolVisStructureFile(files[i], { replace: replaceFirst && i === 0 });
+                }
+            });
+        }
+
         document.getElementById('mol-vis-add-structure-input')?.addEventListener('change', async (e) => {
             const files = Array.from(e.target.files || []);
             for (const f of files) {
@@ -23819,6 +24212,11 @@ if signature == expected:
                 const styleSel = e.target.closest('[data-scene-style]');
                 if (styleSel && typeof v.setStructureStyle === 'function') {
                     v.setStructureStyle(styleSel.dataset.sceneStyle, { style: styleSel.value });
+                    return;
+                }
+                const colorInp = e.target.closest('[data-scene-color]');
+                if (colorInp && typeof v.setStructureStyle === 'function') {
+                    v.setStructureStyle(colorInp.dataset.sceneColor, { color: colorInp.value });
                 }
             });
             sceneTree.addEventListener('input', (e) => {
@@ -23939,8 +24337,12 @@ if signature == expected:
 
         if (normalizedMode === 'uploads') {
             const projectId = document.getElementById('mol-vis-project-select')?.value;
-            if (projectId && state.cachedFiles) {
-                this.populateUploadSelect(state.cachedFiles);
+            if (projectId) {
+                if (state.cachedFiles && String(state.currentProjectId || '') === String(projectId)) {
+                    this.populateUploadSelect(state.cachedFiles);
+                } else {
+                    this.populateMolVisProjectData(projectId);
+                }
             }
         }
     },
@@ -27481,35 +27883,445 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
     },
 
-    // Load an additional structure file (.pdb/.cif/.sdf/.mol/.mol2) into the same scene.
-    async appendMolVisStructureFile(file) {
-        if (!file) return;
+    molVisOverlayPalette: ['#34d399', '#f59e0b', '#a855f7', '#38bdf8', '#fb7185', '#22d3ee', '#fb923c'],
+
+    // Append raw structure text (.pdb/.cif/.sdf/.mol/.mol2) into the active 3D scene
+    // with an automatic distinct accent color (or load as Primary if scene is empty or replace=true).
+    async appendMolVisStructureText(rawText, label, options = {}) {
         const state = this.molecularVisualizerState;
+        const text = this.unwrapMolVisStructurePayload(rawText);
+        if (!text || !text.trim()) throw new Error('Structure file is empty');
+        const emptyEl = document.getElementById('mol-vis-empty');
+        if (emptyEl) emptyEl.style.display = 'none';
+
+        const existingEntries = (state.viewer && typeof state.viewer.getSceneEntries === 'function')
+            ? state.viewer.getSceneEntries() : [];
+        if (options.replace || !state.currentStructureText || !existingEntries.length) {
+            await this.processMolVisPDB(text, label || 'Structure');
+            this.refreshMolVisSceneTree();
+            return 'primary';
+        }
+        const format = this.getMolVisMolstarFormat(text, label || 'structure.pdb');
+        const entries = existingEntries;
+        const autoColor = options.color || this.molVisOverlayPalette[(Math.max(0, entries.length - 1)) % this.molVisOverlayPalette.length];
+        if (state.viewer && typeof state.viewer.appendStructure === 'function') {
+            await state.viewer.appendStructure(text, format, {
+                label: label || 'Overlay',
+                fileName: label || 'Overlay',
+                color: ['sdf', 'mol', 'mol2'].includes(format) ? null : autoColor
+            });
+            this.refreshMolVisSceneTree();
+            return 'overlay';
+        }
+        return 'none';
+    },
+
+    // Load an additional local structure file from PC (.pdb/.cif/.sdf/.mol/.mol2) into the same scene.
+    async appendMolVisStructureFile(file, options = {}) {
+        if (!file) return false;
         try {
             const rawText = await file.text();
-            const text = this.unwrapMolVisStructurePayload(rawText);
-            if (!text || !text.trim()) throw new Error('Structure file is empty');
-            if (!state.currentStructureText) {
-                await this.processMolVisPDB(text, file.name);
-                return;
+            const mode = await this.appendMolVisStructureText(rawText, file.name, options);
+            if (typeof Toast !== 'undefined') {
+                Toast.success(mode === 'primary' ? `Loaded ${file.name}` : `Added ${file.name} to scene`);
             }
-            const format = this.getMolVisMolstarFormat(text, file.name);
-            if (state.viewer && typeof state.viewer.appendStructure === 'function') {
-                await state.viewer.appendStructure(text, format, { label: file.name, fileName: file.name });
-                this.refreshMolVisSceneTree();
-                if (typeof Toast !== 'undefined') Toast.success(`Added ${file.name} to scene`);
-            }
+            return true;
         } catch (err) {
             console.error('[MolVis] append structure failed', err);
             if (typeof Toast !== 'undefined') Toast.error(`Failed to add ${file.name}: ${err.message}`);
+            return false;
         }
+    },
+
+    // Fetch a structure from any project (uploaded file, job output, or specific job artifact) and add to scene.
+    async appendMolVisFromProjectSource(source, options = {}) {
+        const loadingEl = document.getElementById('mol-vis-loading');
+        if (loadingEl) loadingEl.style.display = 'flex';
+        try {
+            let text = '';
+            let label = source.label || 'Structure';
+            if (source.kind === 'artifact' && source.jobId && source.artifact) {
+                try {
+                    const r = await fetch(`/api/jobs/${encodeURIComponent(source.jobId)}/artifacts/${encodeURIComponent(source.artifact)}/content`, {
+                        headers: { 'X-CSRF-Token': window.PHONOS_CONFIG?.csrfToken || '' }
+                    });
+                    if (r.ok) {
+                        const j = await r.json();
+                        if (j.status === 'success' && j.content) text = j.content;
+                    }
+                } catch (e) {}
+                if (!text) {
+                    const r2 = await fetch(`/download_job_artifact/${encodeURIComponent(source.jobId)}/${encodeURIComponent(source.artifact)}`);
+                    if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
+                    text = await r2.text();
+                }
+                label = source.label || source.artifact;
+            } else if (source.kind === 'job' && source.id) {
+                const resolved = await this.resolveMolVisJobStructure(source.id);
+                text = resolved.structureText;
+                label = source.label || resolved.fileName || 'Job Output';
+            } else if (source.kind === 'file' && source.id) {
+                const r = await fetch(`/download_file/${encodeURIComponent(source.id)}?view=true`);
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                text = await r.text();
+            } else {
+                throw new Error('Unknown project structure source');
+            }
+            const mode = await this.appendMolVisStructureText(text, label, options);
+            if (typeof Toast !== 'undefined') {
+                Toast.success(mode === 'primary' ? `Loaded ${label}` : `Added ${label} to scene`);
+            }
+            return true;
+        } catch (err) {
+            console.error('[MolVis] append from project failed', err);
+            if (typeof Toast !== 'undefined') Toast.error(`Failed to load ${source.label || 'structure'}: ${err.message}`);
+            return false;
+        } finally {
+            if (loadingEl) loadingEl.style.display = 'none';
+        }
+    },
+
+    // Fetch a 4-char RCSB PDB ID via backend proxy and add to scene.
+    async appendMolVisFromPdbId(pdbId, options = {}) {
+        const clean = String(pdbId || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!clean || clean.length < 4) {
+            if (typeof Toast !== 'undefined') Toast.warning('Enter a valid 4-character PDB ID (e.g. 1CRN)');
+            return false;
+        }
+        const loadingEl = document.getElementById('mol-vis-loading');
+        if (loadingEl) loadingEl.style.display = 'flex';
+        try {
+            let text = '';
+            const r = await fetch(`/api/databases/pdb/${encodeURIComponent(clean)}/download?format=pdb`);
+            if (!r.ok) throw new Error(`Could not fetch PDB ${clean} (HTTP ${r.status})`);
+            const ct = r.headers.get('content-type') || '';
+            if (ct.includes('application/json')) {
+                const j = await r.json();
+                text = j.content || j.pdb_content || j.data || '';
+            } else {
+                text = await r.text();
+            }
+            if (!text || text.length < 50) throw new Error(`Empty structure returned for PDB ${clean}`);
+            const mode = await this.appendMolVisStructureText(text, `${clean}.pdb`, options);
+            if (typeof Toast !== 'undefined') {
+                Toast.success(mode === 'primary' ? `Loaded PDB ${clean}` : `Added PDB ${clean} to scene`);
+            }
+            return true;
+        } catch (err) {
+            console.error('[MolVis] PDB fetch failed', err);
+            if (typeof Toast !== 'undefined') Toast.error(err.message || `Failed to fetch PDB ${clean}`);
+            return false;
+        } finally {
+            if (loadingEl) loadingEl.style.display = 'none';
+        }
+    },
+
+    // Unified "Add Structure to Scene" modal: From Project | From PC | From PDB ID
+    async openMolVisAddStructureModal(initialTab = 'project') {
+        document.getElementById('mol-vis-add-modal-backdrop')?.remove();
+        const state = this.molecularVisualizerState;
+        let projects = Array.isArray(state.projects) && state.projects.length ? state.projects : [];
+        if (!projects.length) {
+            try {
+                const resp = await API.get('/api/projects');
+                projects = Array.isArray(resp) ? resp : [];
+                state.projects = projects;
+            } catch (e) { projects = []; }
+        }
+        const currentProj = document.getElementById('mol-vis-project-select')?.value
+            || sessionStorage.getItem('selectedProject')
+            || (projects[0] ? String(projects[0].id) : '');
+
+        const backdrop = document.createElement('div');
+        backdrop.id = 'mol-vis-add-modal-backdrop';
+        backdrop.className = 'mol-vis-add-modal-backdrop';
+        backdrop.innerHTML = `
+            <div class="mol-vis-add-modal" role="dialog" aria-modal="true" aria-label="Add Structure to 3D Scene">
+                <div class="mol-vis-add-modal-head">
+                    <div>
+                        <div style="font-size:14px;font-weight:700;color:var(--color-text-primary);">Add Structure to 3D Scene</div>
+                        <div style="font-size:11px;color:var(--color-text-muted);">Overlay structures side-by-side or replace the current scene.</div>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-add-modal-close" aria-label="Close">✕</button>
+                </div>
+                <div class="mol-vis-add-modal-tabs" role="tablist">
+                    <button type="button" class="mol-vis-add-tab${initialTab === 'project' ? ' active' : ''}" data-add-tab="project" role="tab">From Project</button>
+                    <button type="button" class="mol-vis-add-tab${initialTab === 'pc' ? ' active' : ''}" data-add-tab="pc" role="tab">From PC</button>
+                    <button type="button" class="mol-vis-add-tab${initialTab === 'pdb' ? ' active' : ''}" data-add-tab="pdb" role="tab">From PDB ID</button>
+                </div>
+                <div class="mol-vis-add-modal-body">
+                    <!-- Tab: From Project -->
+                    <div data-add-panel="project"${initialTab === 'project' ? '' : ' hidden'}>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+                            <div>
+                                <label class="mol-vis-field-label">Project</label>
+                                <select class="form-select" id="mol-vis-modal-project" style="width:100%;font-size:12px;padding:6px 8px;">
+                                    ${projects.length
+                                        ? projects.map(p => `<option value="${p.id}"${String(p.id) === String(currentProj) ? ' selected' : ''}>${escapeHtml(p.name)}</option>`).join('')
+                                        : '<option value="">No projects found</option>'}
+                                </select>
+                            </div>
+                            <div>
+                                <label class="mol-vis-field-label">Search</label>
+                                <input type="search" class="form-input" id="mol-vis-modal-search" placeholder="Filter jobs or files…" style="width:100%;font-size:12px;padding:6px 8px;">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap;align-items:center;">
+                            <button type="button" class="lid-toolbar-btn active" data-proj-filter="all">All</button>
+                            <button type="button" class="lid-toolbar-btn" data-proj-filter="jobs">Job Outputs</button>
+                            <button type="button" class="lid-toolbar-btn" data-proj-filter="files">Uploaded Files</button>
+                            <span style="margin-left:auto;font-size:10.5px;color:var(--color-text-muted);" id="mol-vis-modal-proj-count"></span>
+                        </div>
+                        <div class="mol-vis-add-list" id="mol-vis-modal-proj-list">
+                            <div class="mol-vis-source-note" style="padding:18px;text-align:center;">Loading project structures…</div>
+                        </div>
+                    </div>
+
+                    <!-- Tab: From PC -->
+                    <div data-add-panel="pc"${initialTab === 'pc' ? '' : ' hidden'}>
+                        <div style="display:flex;gap:12px;align-items:center;margin-bottom:10px;font-size:11.5px;color:var(--color-text-secondary);">
+                            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="radio" name="mol-vis-pc-mode" value="add" checked style="accent-color:#10b981;"> Add to Scene (Overlay)</label>
+                            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="radio" name="mol-vis-pc-mode" value="replace" style="accent-color:#10b981;"> Replace Current Scene</label>
+                        </div>
+                        <div class="mol-vis-add-dropzone" id="mol-vis-modal-pc-drop">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" style="margin:0 auto 8px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                            <div style="font-size:13px;font-weight:700;color:var(--color-text-primary);margin-bottom:4px;">Drop structure files here or click to browse PC</div>
+                            <div style="font-size:11px;color:var(--color-text-muted);">Supports multiple .pdb, .ent, .cif, .mmcif, .sdf, .mol, .mol2 files</div>
+                            <input type="file" id="mol-vis-modal-pc-input" accept=".pdb,.ent,.cif,.mmcif,.sdf,.mol,.mol2" multiple style="display:none;">
+                        </div>
+                        <div id="mol-vis-modal-pc-log" class="mol-vis-add-list" style="margin-top:10px;"></div>
+                    </div>
+
+                    <!-- Tab: From PDB ID -->
+                    <div data-add-panel="pdb"${initialTab === 'pdb' ? '' : ' hidden'}>
+                        <label class="mol-vis-field-label">RCSB PDB ID</label>
+                        <div style="display:flex;gap:8px;margin-bottom:10px;">
+                            <input type="text" class="form-input" id="mol-vis-modal-pdb-id" placeholder="e.g., 1CRN, 4HHB, 6LU7" maxlength="8" style="flex:1;font-family:var(--font-mono);text-transform:uppercase;">
+                            <button type="button" class="btn btn-primary btn-sm" id="mol-vis-modal-pdb-add">+ Add to Scene</button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-modal-pdb-replace">Replace</button>
+                        </div>
+                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px;color:var(--color-text-muted);">
+                            <span>Quick examples:</span>
+                            <button type="button" class="lid-toolbar-btn" data-pdb-example="1CRN">1CRN (Crambin)</button>
+                            <button type="button" class="lid-toolbar-btn" data-pdb-example="1UBQ">1UBQ (Ubiquitin)</button>
+                            <button type="button" class="lid-toolbar-btn" data-pdb-example="4HHB">4HHB (Hemoglobin)</button>
+                            <button type="button" class="lid-toolbar-btn" data-pdb-example="1ERE">1ERE (Estrogen Rec. + Ligand)</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(backdrop);
+
+        const closeModal = () => backdrop.remove();
+        backdrop.querySelector('#mol-vis-add-modal-close')?.addEventListener('click', closeModal);
+        backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+        const escHandler = (e) => { if (e.key === 'Escape') { closeModal(); document.removeEventListener('keydown', escHandler); } };
+        document.addEventListener('keydown', escHandler);
+
+        // Tab switcher
+        backdrop.querySelectorAll('[data-add-tab]').forEach((tbtn) => {
+            tbtn.addEventListener('click', () => {
+                const tab = tbtn.dataset.addTab;
+                backdrop.querySelectorAll('[data-add-tab]').forEach(b => b.classList.toggle('active', b.dataset.addTab === tab));
+                backdrop.querySelectorAll('[data-add-panel]').forEach(p => { p.hidden = p.dataset.addPanel !== tab; });
+            });
+        });
+
+        // Project structures loader
+        let projItems = [];
+        let projFilter = 'all';
+        const structExtRe = /\.(pdb|ent|cif|mmcif|sdf|mol|mol2)$/i;
+        const nonStructExtRe = /\.(fasta|fa|fna|faa|csv|tsv|txt|smi|smiles|log|md)$/i;
+        const structModels = new Set(['type-0','type-2','type-3','type-4','type-5','type-6','type-9','type-12','boltz2','boltz2-enhanced','openfold3','diffdock-re','esmfold-re','alphafold2-re','alphafold2-re-multimer']);
+        const modelBadgeMap = {
+            'type-0': 'OMEGAFOLD', 'type-2': 'ESMFOLD', 'type-3': 'DIFFDOCK',
+            'type-4': 'ALPHAFOLD2', 'type-5': 'OPENFOLD', 'type-6': 'COLABFOLD',
+            'type-9': 'BOLTZ2', 'type-12': 'RFDIFFUSION', 'boltz2': 'BOLTZ2',
+            'boltz2-enhanced': 'BOLTZ2', 'openfold3': 'OPENFOLD3', 'diffdock-re': 'DIFFDOCK-RE',
+            'esmfold-re': 'ESMFOLD', 'alphafold2-re': 'ALPHAFOLD2', 'alphafold2-re-multimer': 'AF2-MULTIMER'
+        };
+
+        const renderProjList = () => {
+            const listEl = backdrop.querySelector('#mol-vis-modal-proj-list');
+            const countEl = backdrop.querySelector('#mol-vis-modal-proj-count');
+            const q = (backdrop.querySelector('#mol-vis-modal-search')?.value || '').trim().toLowerCase();
+            const filtered = projItems.filter((it) => {
+                if (projFilter === 'jobs' && it.kind === 'file') return false;
+                if (projFilter === 'files' && it.kind !== 'file') return false;
+                if (q && !(it.label.toLowerCase().includes(q) || (it.meta || '').toLowerCase().includes(q))) return false;
+                return true;
+            });
+            if (countEl) countEl.textContent = `${filtered.length} structure${filtered.length === 1 ? '' : 's'}`;
+            if (!filtered.length) {
+                listEl.innerHTML = '<div class="mol-vis-source-note" style="padding:18px;text-align:center;">No matching 3D structure files or completed structure jobs in this project.</div>';
+                return;
+            }
+            listEl.innerHTML = filtered.map((it, idx) => `
+                <div class="mol-vis-add-row">
+                    <div style="min-width:0;">
+                        <div style="font-size:12px;font-weight:700;color:var(--color-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</div>
+                        <div style="font-size:10px;color:var(--color-text-muted);display:flex;gap:6px;align-items:center;margin-top:2px;">
+                            <span style="padding:1px 5px;background:rgba(52,211,153,0.14);color:#34d399;font-family:var(--font-mono);font-size:9px;font-weight:700;">${escapeHtml(it.badge)}</span>
+                            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.meta || '')}</span>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:5px;flex-shrink:0;">
+                        <button type="button" class="btn btn-primary btn-sm" data-proj-add="${idx}" style="font-size:10.5px;padding:4px 10px;">+ Add</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-proj-replace="${idx}" style="font-size:10.5px;padding:4px 8px;border:1px solid var(--border-color);" title="Replace current scene">Replace</button>
+                    </div>
+                </div>
+            `).join('');
+
+            listEl.querySelectorAll('[data-proj-add]').forEach((b) => {
+                b.addEventListener('click', async () => {
+                    const item = filtered[parseInt(b.dataset.projAdd, 10)];
+                    if (!item) return;
+                    b.disabled = true;
+                    b.textContent = 'Adding…';
+                    const ok = await this.appendMolVisFromProjectSource(item, { replace: false });
+                    b.disabled = false;
+                    b.textContent = ok ? '✓ Added' : '+ Add';
+                });
+            });
+            listEl.querySelectorAll('[data-proj-replace]').forEach((b) => {
+                b.addEventListener('click', async () => {
+                    const item = filtered[parseInt(b.dataset.projReplace, 10)];
+                    if (!item) return;
+                    b.disabled = true;
+                    const ok = await this.appendMolVisFromProjectSource(item, { replace: true });
+                    b.disabled = false;
+                    if (ok) closeModal();
+                });
+            });
+        };
+
+        const loadProjectStructures = async (pid) => {
+            const listEl = backdrop.querySelector('#mol-vis-modal-proj-list');
+            if (!pid) {
+                projItems = [];
+                renderProjList();
+                return;
+            }
+            listEl.innerHTML = '<div class="mol-vis-source-note" style="padding:18px;text-align:center;">Loading project structures…</div>';
+            try {
+                const [jobsRes, filesRes] = await Promise.allSettled([
+                    API.get(`/api/projects/${pid}/jobs`, { skipCache: true }),
+                    API.get(`/api/projects/${pid}/files`, { skipCache: true })
+                ]);
+                const items = [];
+                const jobs = jobsRes.status === 'fulfilled' && Array.isArray(jobsRes.value) ? jobsRes.value : [];
+                jobs.forEach((j) => {
+                    if (j.status !== 'completed') return;
+                    const modelId = String(j.model || '');
+                    const outName = String(j.output_display_name || j.output_file || '');
+                    if (outName && nonStructExtRe.test(outName)) return;
+                    const looks3d = structModels.has(modelId) || modelId.startsWith('user-model-') || /\.(pdb|cif|mmcif|sdf|mol2)(\.json)?$/i.test(outName);
+                    if (!looks3d) return;
+                    const badge = modelBadgeMap[modelId] || modelId.replace(/^type-/, 'MODEL-').toUpperCase().slice(0, 14) || 'JOB';
+                    items.push({
+                        kind: 'job',
+                        id: j.job_id,
+                        label: j.name || outName || j.job_id,
+                        badge,
+                        meta: `Job output · ${outName ? outName.split('/').pop() : j.job_id.slice(0, 8)}`
+                    });
+                });
+                const files = filesRes.status === 'fulfilled' && Array.isArray(filesRes.value) ? filesRes.value : [];
+                files.forEach((f) => {
+                    const fname = String(f.filename || f.name || '');
+                    if (!structExtRe.test(fname)) return;
+                    if (f.type === 'output' && f.artifact_filename && f.job_id) {
+                        items.push({
+                            kind: 'artifact',
+                            jobId: f.job_id,
+                            artifact: f.artifact_filename,
+                            label: `${f.job_name ? f.job_name + ' — ' : ''}${fname}`,
+                            badge: fname.split('.').pop().toUpperCase(),
+                            meta: 'Job artifact'
+                        });
+                    } else if (f.type !== 'output') {
+                        items.push({
+                            kind: 'file',
+                            id: f.id,
+                            label: fname,
+                            badge: fname.split('.').pop().toUpperCase(),
+                            meta: `Project upload${f.size ? ' · ' + (f.size > 1024 ? (f.size / 1024).toFixed(1) + ' KB' : f.size + ' B') : ''}`
+                        });
+                    }
+                });
+                projItems = items;
+                renderProjList();
+            } catch (e) {
+                listEl.innerHTML = `<div class="mol-vis-source-note" style="padding:18px;text-align:center;color:#f87171;">Failed to load project structures: ${escapeHtml(e.message)}</div>`;
+            }
+        };
+
+        backdrop.querySelector('#mol-vis-modal-project')?.addEventListener('change', (e) => loadProjectStructures(e.target.value));
+        backdrop.querySelector('#mol-vis-modal-search')?.addEventListener('input', renderProjList);
+        backdrop.querySelectorAll('[data-proj-filter]').forEach((fb) => {
+            fb.addEventListener('click', () => {
+                projFilter = fb.dataset.projFilter;
+                backdrop.querySelectorAll('[data-proj-filter]').forEach(x => x.classList.toggle('active', x.dataset.projFilter === projFilter));
+                renderProjList();
+            });
+        });
+        if (currentProj) loadProjectStructures(currentProj);
+
+        // From PC tab handlers
+        const pcDrop = backdrop.querySelector('#mol-vis-modal-pc-drop');
+        const pcInput = backdrop.querySelector('#mol-vis-modal-pc-input');
+        const pcLog = backdrop.querySelector('#mol-vis-modal-pc-log');
+        const handlePcFiles = async (fileList) => {
+            const files = Array.from(fileList || []);
+            const modeVal = backdrop.querySelector('input[name="mol-vis-pc-mode"]:checked')?.value || 'add';
+            for (let i = 0; i < files.length; i++) {
+                const ok = await this.appendMolVisStructureFile(files[i], { replace: modeVal === 'replace' && i === 0 });
+                if (pcLog) {
+                    const row = document.createElement('div');
+                    row.className = 'mol-vis-add-row';
+                    row.innerHTML = `<span style="font-size:11.5px;color:var(--color-text-primary);">${escapeHtml(files[i].name)}</span><span style="font-size:10.5px;font-weight:700;color:${ok ? '#34d399' : '#f87171'};">${ok ? '✓ Added' : 'Failed'}</span>`;
+                    pcLog.prepend(row);
+                }
+            }
+        };
+        pcDrop?.addEventListener('click', () => pcInput?.click());
+        pcInput?.addEventListener('change', async (e) => { await handlePcFiles(e.target.files); e.target.value = ''; });
+        pcDrop?.addEventListener('dragover', (e) => { e.preventDefault(); pcDrop.classList.add('is-dragover'); });
+        pcDrop?.addEventListener('dragleave', () => pcDrop.classList.remove('is-dragover'));
+        pcDrop?.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            pcDrop.classList.remove('is-dragover');
+            await handlePcFiles(e.dataTransfer?.files);
+        });
+
+        // From PDB ID tab handlers
+        const pdbInput = backdrop.querySelector('#mol-vis-modal-pdb-id');
+        backdrop.querySelectorAll('[data-pdb-example]').forEach((eb) => {
+            eb.addEventListener('click', () => { if (pdbInput) pdbInput.value = eb.dataset.pdbExample; });
+        });
+        backdrop.querySelector('#mol-vis-modal-pdb-add')?.addEventListener('click', async (e) => {
+            e.target.disabled = true;
+            await this.appendMolVisFromPdbId(pdbInput?.value, { replace: false });
+            e.target.disabled = false;
+        });
+        backdrop.querySelector('#mol-vis-modal-pdb-replace')?.addEventListener('click', async (e) => {
+            e.target.disabled = true;
+            const ok = await this.appendMolVisFromPdbId(pdbInput?.value, { replace: true });
+            e.target.disabled = false;
+            if (ok) closeModal();
+        });
     },
 
     refreshMolVisSceneTree() {
         const tree = document.getElementById('mol-vis-scene-tree');
+        const countEl = document.getElementById('mol-vis-scene-count');
+        const bulkEl = document.getElementById('mol-vis-scene-bulk-actions');
         const v = this.molecularVisualizerState.viewer;
         if (!tree) return;
         const entries = (v && typeof v.getSceneEntries === 'function') ? v.getSceneEntries() : [];
+        if (countEl) countEl.textContent = entries.length ? `(${entries.length})` : '';
+        if (bulkEl) bulkEl.style.display = entries.length > 1 ? 'grid' : 'none';
         if (!entries.length) {
             tree.innerHTML = '<div class="mol-vis-source-note">No structures loaded yet.</div>';
             return;
@@ -27518,8 +28330,9 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             ['cartoon', 'Cartoon'], ['surface', 'Surface'], ['gaussian-surface', 'Gaussian'],
             ['ball-and-stick', 'Ball & Stick'], ['spacefill', 'Spacefill'], ['line', 'Lines'], ['backbone', 'Backbone']
         ];
-        tree.innerHTML = entries.map((e) => {
+        tree.innerHTML = entries.map((e, idx) => {
             const opPct = Math.round((typeof e.opacity === 'number' ? e.opacity : 1) * 100);
+            const swatchColor = e.color || this.molVisOverlayPalette[Math.max(0, idx - 1) % this.molVisOverlayPalette.length];
             const optsHtml = styleOpts.map(([val, lbl]) =>
                 `<option value="${val}"${e.style === val ? ' selected' : ''}>${lbl}</option>`
             ).join('');
@@ -27536,6 +28349,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                     </div>
                     ${e.isPrimary ? '' : `
                     <div class="mol-vis-scene-controls">
+                        <input type="color" class="mol-vis-scene-color" data-scene-color="${escapeHtml(e.id)}" value="${escapeHtml(swatchColor)}" title="Overlay color">
                         <select class="form-select" data-scene-style="${escapeHtml(e.id)}" style="font-size:10px;padding:3px 6px;">${optsHtml}</select>
                         <input type="range" data-scene-op="${escapeHtml(e.id)}" min="10" max="100" value="${opPct}" title="Opacity" style="height:3px;accent-color:var(--accent-primary,#10b981);">
                         <span data-scene-opval="${escapeHtml(e.id)}" style="font-size:9px;color:var(--color-text-muted);text-align:right;">${opPct}%</span>
@@ -27563,7 +28377,12 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
         document.getElementById('mol-vis-dock-diagram-btn')?.classList.toggle('active', open);
         const sbBtn = document.getElementById('mol-vis-diagram-split-btn');
-        if (sbBtn) sbBtn.textContent = open ? 'Dock' : 'Split Pane';
+        if (sbBtn) {
+            sbBtn.textContent = open ? 'Dock' : 'Split Pane';
+            sbBtn.hidden = open;
+        }
+        const filtersEl = document.getElementById('mol-vis-int-filters');
+        if (filtersEl) filtersEl.open = !open;
         if (state._ligandDiagram && typeof state._ligandDiagram.render === 'function') {
             try { state._ligandDiagram.render(); } catch (e) {}
         }
@@ -29091,25 +29910,114 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         });
     },
 
-    // Advanced analytics: ligand descriptors, rule-of-five / Veber status, and
-    // the per-residue interaction breakdown.
+    // Schrödinger-grade Advanced Analytics: Interaction Fingerprint, Oral Bioavailability
+    // Radar SVG, QED & Ligand Burial gauges, MedChem scorecard, Pocket Composition, and
+    // searchable/sortable binding-site contacts table + CSV export.
     renderMolVisLigandAnalytics(payload) {
+        const state = this.molecularVisualizerState;
+        state._lastAnalyticsPayload = payload || null;
+
+        const emptyEl = document.getElementById('mol-vis-an-empty');
+        const contentEl = document.getElementById('mol-vis-an-content');
         const propGrid = document.getElementById('mol-vis-ligand-properties');
         const rules = document.getElementById('mol-vis-druglikeness');
-        const tableBody = document.getElementById('mol-vis-residue-table');
         const criteria = document.getElementById('mol-vis-interaction-criteria');
 
+        if (!payload) {
+            if (emptyEl) emptyEl.style.display = '';
+            if (contentEl) contentEl.style.display = 'none';
+            return;
+        }
+        if (emptyEl) emptyEl.style.display = 'none';
+        if (contentEl) contentEl.style.display = 'flex';
+
+        const themeName = state._ligandDiagram?.theme || 'maestro';
+        const themeObj = (typeof PhonosLigandDiagram !== 'undefined' && PhonosLigandDiagram.THEMES)
+            ? (PhonosLigandDiagram.THEMES[themeName] || PhonosLigandDiagram.THEMES.dark)
+            : null;
+        const intStyles = themeObj?.interactions || PhonosLigandDiagram?.INTERACTION_STYLES || {};
+        const resStyles = themeObj?.residues || PhonosLigandDiagram?.RESIDUE_CATEGORY_STYLES || {};
+
+        // 1. Interaction Fingerprint stacked bar + clickable pills
+        const counts = payload.counts || {};
+        const fpEntries = Object.keys(counts)
+            .filter((k) => Number(counts[k]) > 0)
+            .map((k) => ({ key: k, count: Number(counts[k]), style: intStyles[k] || { color: '#94a3b8', label: k } }))
+            .sort((a, b) => b.count - a.count);
+        const totalContacts = fpEntries.reduce((s, e) => s + e.count, 0);
+        const totalLbl = document.getElementById('mol-vis-an-total-contacts');
+        if (totalLbl) totalLbl.textContent = `${totalContacts} contact${totalContacts === 1 ? '' : 's'}`;
+        const fpBar = document.getElementById('mol-vis-an-fp-bar');
+        const fpPills = document.getElementById('mol-vis-an-fp-pills');
+        if (fpBar) {
+            fpBar.innerHTML = fpEntries.map((e) => {
+                const pct = totalContacts ? (e.count / totalContacts) * 100 : 0;
+                return `<div class="lid-stack-seg" style="width:${pct.toFixed(1)}%;background:${e.style.color};" title="${escapeHtml(e.style.label)}: ${e.count}"></div>`;
+            }).join('');
+        }
+        if (fpPills) {
+            fpPills.innerHTML = fpEntries.map((e) => `
+                <button type="button" class="lid-fp-pill" data-an-fp-type="${escapeHtml(e.key)}" title="Filter table by ${escapeHtml(e.style.label)}">
+                    <span class="lid-fp-dot" style="background:${e.style.color};"></span>
+                    ${escapeHtml(e.style.label)} <strong>${e.count}</strong>
+                </button>`).join('');
+            fpPills.querySelectorAll('[data-an-fp-type]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const searchEl = document.getElementById('mol-vis-residue-search');
+                    const lbl = (intStyles[btn.dataset.anFpType]?.label || btn.dataset.anFpType);
+                    if (searchEl) {
+                        searchEl.value = searchEl.value.toLowerCase() === lbl.toLowerCase() ? '' : lbl;
+                        this._renderMolVisAnalyticsTableRows();
+                    }
+                });
+            });
+        }
+
+        // 2. Oral Bioavailability Radar SVG (6 axes normalized to optimal Ro5/Veber boundary at r=0.75)
+        const props = payload.properties || {};
+        const radarEl = document.getElementById('mol-vis-an-radar');
+        if (radarEl) {
+            radarEl.innerHTML = this._buildMolVisBioavailabilityRadarSVG(props);
+        }
+
+        // 3. QED & Ligand Burial Gauges
+        const gaugesEl = document.getElementById('mol-vis-an-gauges');
+        if (gaugesEl) {
+            const qed = props.qed != null ? Number(props.qed) : null;
+            const exposure = (payload.ligand || {}).solvent_exposure || [];
+            let buriedPct = null;
+            if (exposure.length) {
+                const avgBuried = exposure.reduce((s, a) => s + Number(a?.buried_fraction || 0), 0) / exposure.length;
+                buriedPct = Math.round(avgBuried * 100);
+            }
+            const qedPct = qed != null ? Math.min(100, Math.max(0, Math.round(qed * 100))) : 0;
+            const qedColor = qed == null ? '#64748b' : (qed >= 0.67 ? '#34d399' : (qed >= 0.4 ? '#fbbf24' : '#f87171'));
+            gaugesEl.innerHTML = `
+                <div class="lid-gauge-card">
+                    <div class="lid-gauge-top">
+                        <span style="color:var(--color-text-secondary);font-weight:600;">QED Score</span>
+                        <span class="lid-gauge-val" style="color:${qedColor};">${qed != null ? qed.toFixed(2) : '—'}</span>
+                    </div>
+                    <div class="lid-gauge-track"><div class="lid-gauge-fill" style="width:${qedPct}%;background:${qedColor};"></div></div>
+                </div>
+                <div class="lid-gauge-card">
+                    <div class="lid-gauge-top">
+                        <span style="color:var(--color-text-secondary);font-weight:600;">Pocket Burial</span>
+                        <span class="lid-gauge-val" style="color:#38bdf8;">${buriedPct != null ? buriedPct + '%' : '—'}</span>
+                    </div>
+                    <div class="lid-gauge-track"><div class="lid-gauge-fill" style="width:${buriedPct != null ? buriedPct : 0}%;background:linear-gradient(90deg,#0284c7,#38bdf8);"></div></div>
+                </div>
+            `;
+        }
+
+        // 4. Drug-Likeness & MedChem Rules (Lipinski, Veber, Ghose, Lead-Like Ro3, CNS) + Descriptors
         if (propGrid) propGrid.textContent = '';
         if (rules) rules.textContent = '';
-        if (tableBody) tableBody.textContent = '';
-        if (criteria) criteria.textContent = '';
-        if (!payload) return;
 
-        const props = payload.properties || {};
         const FIELDS = [
-            ['molecular_weight', 'MW', 'MW > 500'],
+            ['molecular_weight', 'MW (Da)', 'MW > 500'],
             ['clogp', 'cLogP', 'cLogP > 5'],
-            ['tpsa', 'TPSA', 'TPSA > 140'],
+            ['tpsa', 'TPSA (Å²)', 'TPSA > 140'],
             ['hbd', 'HBD', 'HBD > 5'],
             ['hba', 'HBA', 'HBA > 10'],
             ['rotatable_bonds', 'Rot. bonds', 'Rotatable bonds > 10'],
@@ -29139,66 +30047,227 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
 
         if (rules) {
-            [['Lipinski', props.lipinski_pass, props.lipinski_violations],
-             ['Veber', props.veber_pass, props.veber_violations]
+            const mw = Number(props.molecular_weight);
+            const clogp = Number(props.clogp);
+            const tpsa = Number(props.tpsa);
+            const hbd = Number(props.hbd);
+            const hba = Number(props.hba);
+            const rot = Number(props.rotatable_bonds);
+            const heavy = Number(props.heavy_atoms);
+            const ghosePass = Number.isFinite(mw) && mw >= 160 && mw <= 480 && clogp >= -0.4 && clogp <= 5.6 && heavy >= 20 && heavy <= 70;
+            const ro3Pass = Number.isFinite(mw) && mw <= 300 && clogp <= 3 && hbd <= 3 && hba <= 3 && rot <= 3;
+            const cnsPass = Number.isFinite(mw) && mw <= 400 && tpsa <= 90 && hbd <= 3 && clogp >= 1 && clogp <= 4;
+
+            [
+                ['Lipinski Ro5', props.lipinski_pass, props.lipinski_violations],
+                ['Veber', props.veber_pass, props.veber_violations],
+                ['Ghose', Number.isFinite(mw) ? ghosePass : null, null],
+                ['Lead (Ro3)', Number.isFinite(mw) ? ro3Pass : null, null],
+                ['CNS BBB', Number.isFinite(mw) ? cnsPass : null, null]
             ].forEach(([name, passed, failures]) => {
                 if (passed === undefined || passed === null) return;
                 const badge = document.createElement('span');
                 badge.className = 'lid-rule-badge ' + (passed ? 'is-pass' : 'is-fail');
-                badge.textContent = name + (passed ? ' ✓' : ': ' + (failures || []).join(', '));
+                badge.textContent = name + (passed ? ' ✓' : (failures && failures.length ? ': ' + failures.join(', ') : ' ✕'));
                 rules.appendChild(badge);
             });
             if (props.formula) {
                 const formula = document.createElement('span');
                 formula.className = 'lid-rule-badge is-pass';
+                formula.style.fontFamily = 'var(--font-mono)';
                 formula.textContent = props.formula;
                 rules.appendChild(formula);
             }
         }
 
-        if (tableBody) {
-            const styles = (typeof PhonosLigandDiagram !== 'undefined'
-                && PhonosLigandDiagram.INTERACTION_STYLES) || {};
-            (payload.residues || []).forEach((residue) => {
-                const row = document.createElement('tr');
-                row.dataset.chain = residue.chain || '';
-                row.dataset.resi = residue.resnum;
+        // 5. Binding Pocket Chemical Composition
+        const residues = payload.residues || [];
+        const pocketCountEl = document.getElementById('mol-vis-an-pocket-count');
+        const pocketBarEl = document.getElementById('mol-vis-an-pocket-bar');
+        const pocketPillsEl = document.getElementById('mol-vis-an-pocket-pills');
+        if (pocketCountEl) pocketCountEl.textContent = `${residues.length} residue${residues.length === 1 ? '' : 's'}`;
+        const catCounts = {};
+        residues.forEach((r) => {
+            const cat = r.category || 'other';
+            catCounts[cat] = (catCounts[cat] || 0) + 1;
+        });
+        const catList = Object.keys(catCounts)
+            .map((cat) => ({ cat, count: catCounts[cat], style: resStyles[cat] || { band: '#64748b', stroke: '#94a3b8', label: cat } }))
+            .sort((a, b) => b.count - a.count);
+        if (pocketBarEl) {
+            pocketBarEl.innerHTML = catList.map((c) => {
+                const pct = residues.length ? (c.count / residues.length) * 100 : 0;
+                return `<div class="lid-stack-seg" style="width:${pct.toFixed(1)}%;background:${c.style.band || c.style.stroke};" title="${escapeHtml(c.style.label)}: ${c.count} (${Math.round(pct)}%)"></div>`;
+            }).join('');
+        }
+        if (pocketPillsEl) {
+            pocketPillsEl.innerHTML = catList.map((c) => {
+                const pct = residues.length ? Math.round((c.count / residues.length) * 100) : 0;
+                return `<span class="lid-fp-pill" style="cursor:default;"><span class="lid-fp-dot" style="background:${c.style.band || c.style.stroke};"></span>${escapeHtml(c.style.label)} ${pct}%</span>`;
+            }).join('');
+        }
 
-                const nameCell = document.createElement('td');
-                nameCell.textContent = residue.resname + ' ' + (residue.chain || '') + residue.resnum;
-                row.appendChild(nameCell);
+        // 6. Searchable, sortable Binding-Site Contacts Table
+        this._renderMolVisAnalyticsTableRows();
 
-                const typeCell = document.createElement('td');
-                (residue.types || []).forEach((type) => {
-                    const style = styles[type] || {};
-                    const chip = document.createElement('span');
-                    chip.className = 'lid-type-chip';
-                    chip.style.background = (style.color || '#94a3b8') + '2e';
-                    chip.style.color = style.color || '#94a3b8';
-                    chip.textContent = style.label || type;
-                    typeCell.appendChild(chip);
-                });
-                row.appendChild(typeCell);
+        if (criteria) criteria.textContent = payload.criteria_note || '';
+    },
 
-                const distCell = document.createElement('td');
-                distCell.textContent = residue.min_distance != null ? residue.min_distance.toFixed(2) : '—';
-                row.appendChild(distCell);
+    _buildMolVisBioavailabilityRadarSVG(props) {
+        const axes = [
+            { label: 'MW', val: Number(props.molecular_weight || 0), max: 500, fmt: (v) => `${Math.round(v)}` },
+            { label: 'cLogP', val: Math.max(0, Number(props.clogp || 0)), max: 5, fmt: (v) => v.toFixed(1) },
+            { label: 'TPSA', val: Number(props.tpsa || 0), max: 140, fmt: (v) => `${Math.round(v)}` },
+            { label: 'HBD', val: Number(props.hbd || 0), max: 5, fmt: (v) => `${v}` },
+            { label: 'HBA', val: Number(props.hba || 0), max: 10, fmt: (v) => `${v}` },
+            { label: 'RotB', val: Number(props.rotatable_bonds || 0), max: 10, fmt: (v) => `${v}` }
+        ];
+        const cx = 120, cy = 86, R = 58, optR = R * 0.75;
+        const pt = (i, r) => {
+            const ang = -Math.PI / 2 + (i * Math.PI * 2) / axes.length;
+            return [cx + Math.cos(ang) * r, cy + Math.sin(ang) * r];
+        };
+        const poly = (radii) => radii.map((r, i) => pt(i, r).map((v) => v.toFixed(1)).join(',')).join(' ');
+        const gridRings = [0.25, 0.5, 0.75, 1.0].map((f) =>
+            `<polygon points="${poly(axes.map(() => R * f))}" fill="${f === 0.75 ? 'rgba(16,185,129,0.10)' : 'none'}" stroke="${f === 0.75 ? 'rgba(52,211,153,0.45)' : 'rgba(148,163,184,0.18)'}" stroke-width="${f === 0.75 ? '1.3' : '0.8'}" ${f === 0.75 ? 'stroke-dasharray="3 2"' : ''}/>`
+        ).join('');
+        const spokes = axes.map((_, i) => {
+            const [x, y] = pt(i, R);
+            return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.18)" stroke-width="0.8"/>`;
+        }).join('');
+        const valRadii = axes.map((a) => Math.min(R, Math.max(4, (a.val / a.max) * optR)));
+        const anyExceeds = axes.some((a) => a.val > a.max);
+        const strokeCol = anyExceeds ? '#f59e0b' : '#34d399';
+        const fillCol = anyExceeds ? 'rgba(245,158,11,0.24)' : 'rgba(52,211,153,0.24)';
+        const dots = valRadii.map((r, i) => {
+            const [x, y] = pt(i, r);
+            const over = axes[i].val > axes[i].max;
+            return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" fill="${over ? '#f87171' : '#34d399'}"><title>${axes[i].label}: ${axes[i].fmt(axes[i].val)} (limit ≤ ${axes[i].max})</title></circle>`;
+        }).join('');
+        const labels = axes.map((a, i) => {
+            const [x, y] = pt(i, R + 15);
+            return `<text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="600" fill="${a.val > a.max ? '#fbbf24' : '#cbd5e1'}">${a.label}</text>`;
+        }).join('');
+        return `<svg class="lid-radar-svg" viewBox="0 0 240 172" role="img" aria-label="Oral Bioavailability Radar">
+            ${gridRings}${spokes}
+            <polygon points="${poly(valRadii)}" fill="${fillCol}" stroke="${strokeCol}" stroke-width="1.8"/>
+            ${dots}${labels}
+        </svg>`;
+    },
 
-                tableBody.appendChild(row);
+    _renderMolVisAnalyticsTableRows() {
+        const state = this.molecularVisualizerState;
+        const payload = state._lastAnalyticsPayload;
+        const tableBody = document.getElementById('mol-vis-residue-table');
+        if (!tableBody) return;
+        tableBody.textContent = '';
+        if (!payload) return;
+
+        const themeName = state._ligandDiagram?.theme || 'maestro';
+        const themeObj = (typeof PhonosLigandDiagram !== 'undefined' && PhonosLigandDiagram.THEMES)
+            ? (PhonosLigandDiagram.THEMES[themeName] || PhonosLigandDiagram.THEMES.dark)
+            : null;
+        const styles = themeObj?.interactions || PhonosLigandDiagram?.INTERACTION_STYLES || {};
+        const resStyles = themeObj?.residues || PhonosLigandDiagram?.RESIDUE_CATEGORY_STYLES || {};
+
+        const q = (document.getElementById('mol-vis-residue-search')?.value || '').trim().toLowerCase();
+        const sortBy = document.getElementById('mol-vis-residue-sort')?.value || 'dist';
+
+        const rows = (payload.residues || []).filter((r) => {
+            if (!q) return true;
+            const resText = `${r.resname} ${r.chain || ''}${r.resnum} ${r.category || ''}`.toLowerCase();
+            const typeText = (r.types || []).map((t) => (styles[t]?.label || t)).join(' ').toLowerCase();
+            return resText.includes(q) || typeText.includes(q);
+        }).slice();
+
+        rows.sort((a, b) => {
+            if (sortBy === 'count') return ((b.types || []).length - (a.types || []).length) || ((a.min_distance ?? 99) - (b.min_distance ?? 99));
+            if (sortBy === 'resi') return (Number(a.resnum) || 0) - (Number(b.resnum) || 0);
+            return (a.min_distance ?? 99) - (b.min_distance ?? 99);
+        });
+
+        rows.forEach((residue) => {
+            const row = document.createElement('tr');
+            row.dataset.chain = residue.chain || '';
+            row.dataset.resi = residue.resnum;
+
+            const nameCell = document.createElement('td');
+            const dot = document.createElement('span');
+            dot.className = 'lid-res-cat-dot';
+            const rStyle = resStyles[residue.category] || { band: '#94a3b8' };
+            dot.style.background = rStyle.band || rStyle.stroke || '#94a3b8';
+            dot.title = rStyle.label || residue.category || '';
+            nameCell.appendChild(dot);
+            nameCell.appendChild(document.createTextNode(residue.resname + ' ' + (residue.chain || '') + residue.resnum));
+            row.appendChild(nameCell);
+
+            const typeCell = document.createElement('td');
+            (residue.types || []).forEach((type) => {
+                const style = styles[type] || {};
+                const chip = document.createElement('span');
+                chip.className = 'lid-type-chip';
+                chip.style.background = (style.color || '#94a3b8') + '26';
+                chip.style.color = style.color || '#94a3b8';
+                chip.textContent = style.label || type;
+                typeCell.appendChild(chip);
             });
-            if (payload.residues_truncated) {
-                const row = document.createElement('tr');
-                const cell = document.createElement('td');
-                cell.colSpan = 3;
-                cell.textContent = 'Showing the closest residues only.';
-                row.appendChild(cell);
-                tableBody.appendChild(row);
-            }
-        }
+            row.appendChild(typeCell);
 
-        if (criteria && payload.criteria_note) {
-            criteria.textContent = payload.criteria_note;
+            const distCell = document.createElement('td');
+            distCell.textContent = residue.min_distance != null ? Number(residue.min_distance).toFixed(2) : '—';
+            row.appendChild(distCell);
+
+            tableBody.appendChild(row);
+        });
+
+        if (!rows.length) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 3;
+            cell.style.color = 'var(--color-text-muted)';
+            cell.textContent = q ? 'No contacts match that filter.' : 'No contacts within cutoff.';
+            row.appendChild(cell);
+            tableBody.appendChild(row);
+        } else if (payload.residues_truncated) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 3;
+            cell.textContent = 'Showing the closest residues only.';
+            row.appendChild(cell);
+            tableBody.appendChild(row);
         }
+    },
+
+    exportMolVisAnalyticsCSV() {
+        const payload = this.molecularVisualizerState._lastAnalyticsPayload;
+        if (!payload) {
+            if (typeof Toast !== 'undefined') Toast.info('Load a protein–ligand complex first');
+            return;
+        }
+        const escCsv = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+        const lines = ['Residue,Chain,ResNum,Category,Interactions,ClosestDistance_A'];
+        (payload.residues || []).forEach((r) => {
+            lines.push([
+                escCsv(r.resname), escCsv(r.chain || ''), escCsv(r.resnum),
+                escCsv(r.category || ''), escCsv((r.types || []).join('; ')),
+                escCsv(r.min_distance != null ? Number(r.min_distance).toFixed(2) : '')
+            ].join(','));
+        });
+        const p = payload.properties || {};
+        lines.push('', 'Property,Value');
+        Object.keys(p).forEach((k) => {
+            if (p[k] !== null && p[k] !== undefined) lines.push(`${escCsv(k)},${escCsv(Array.isArray(p[k]) ? p[k].join('; ') : p[k])}`);
+        });
+        const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(payload.ligand?.name || 'ligand')}-binding-analytics.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (typeof Toast !== 'undefined') Toast.success('Exported binding analytics CSV');
     },
 
     onMolVisInteractionResidueClick(chain, resi) {
@@ -40195,20 +41264,31 @@ const App = {
 
             // Destroy previous viewer instance if it exists
             if (this._molViewer && this._molViewer.destroy) {
-                this._molViewer.destroy();
+                try { this._molViewer.destroy(); } catch (e) {}
             }
 
-            const viewer = PhonosViewer.create(container.id, { hideControls: true, sequencePanel: false, focusPanel: false });
-            this._molViewer = viewer;
-
-            // loadData auto-applies the default scheme (pLDDT when the file carries
-            // confidence scores, else native). Reflect that in the color dropdown so it
-            // doesn't claim "Confidence" for a ligand/SDF that has no scores.
-            viewer.loadData(content, format).then(() => {
-                const colorSel = document.getElementById('fm-mol-color');
-                if (colorSel) colorSel.value = viewer._colorScheme === 'confidence' ? 'confidence' : 'element';
-            }).catch(() => {});
-            loading.style.display = 'none';
+            // Wait a frame so #fm-structure-container has finished layout before Mol* mounts.
+            requestAnimationFrame(async () => {
+                try {
+                    const viewer = PhonosViewer.create(container.id, { hideControls: true, sequencePanel: false, focusPanel: false });
+                    this._molViewer = viewer;
+                    for (let attempt = 0; attempt < 3; attempt += 1) {
+                        try {
+                            await viewer.loadData(content, format);
+                            break;
+                        } catch (loadErr) {
+                            if (attempt === 2) throw loadErr;
+                            await new Promise((r) => setTimeout(r, 350));
+                        }
+                    }
+                    const colorSel = document.getElementById('fm-mol-color');
+                    if (colorSel) colorSel.value = viewer._colorScheme === 'confidence' ? 'confidence' : 'element';
+                    if (loading) loading.style.display = 'none';
+                } catch (e) {
+                    console.warn('File preview 3D load warning:', e);
+                    if (loading) loading.style.display = 'none';
+                }
+            });
 
         } catch (e) {
             console.error('Molecular viewer init error:', e);

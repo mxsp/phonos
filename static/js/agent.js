@@ -436,6 +436,7 @@
                         h('p', { class: 'pa-muted', text: (job.name || job.job_id) + ' · ' + (job.status || 'submitted') }),
                     ]),
                 ]));
+                if (job.job_id) followUpJob(job, action);
                 if (auto && job.job_id) {
                     close();
                     showJobOutput(job.job_id);
@@ -491,6 +492,24 @@
             .catch(function () { /* current project remains */ });
 
         if (auto) setTimeout(function () { if (overlay.parentNode) run.click(); }, 900);
+    }
+
+    // After the user confirmed a run, tell Copilot so it can follow the job and explain the result.
+    function followUpJob(job, action) {
+        const model = (action && (action.model_name || action.model_label || action.model_id)) || job.model || 'the model';
+        const text = '[Phonos] I confirmed the run. Job ' + job.job_id + ' (' + model + ') has started. '
+            + 'Wait for it with wait_for_job, then summarize the result and suggest the next step.';
+        state.pendingFollowUp = text;
+        if (!state.busy) setTimeout(flushFollowUp, 400);
+    }
+
+    function flushFollowUp() {
+        const text = state.pendingFollowUp;
+        if (!text || state.busy || !state.chat) return;
+        state.pendingFollowUp = '';
+        if (state.stageEls.input) state.stageEls.input.value = text;
+        setTab('chat');
+        sendMessage();
     }
 
     function consumePendingAction() {
@@ -1215,6 +1234,7 @@
                 renderMessages();
                 loadChats().catch(function () { /* ignore */ });
             } catch (err) { /* keep the streamed text visible */ }
+            if (state.pendingFollowUp) setTimeout(flushFollowUp, 300);
         }
     }
 

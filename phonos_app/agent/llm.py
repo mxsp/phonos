@@ -121,6 +121,25 @@ def _strip_private(messages: list[dict]) -> list[dict]:
     return out
 
 
+def _call_slot(calls: dict[int, dict], call: dict, position: int) -> int:
+    """Which accumulated tool call a streamed fragment belongs to.
+
+    OpenAI-style servers send ``index``. Gemini's OpenAI layer sends none and puts each
+    parallel call, complete with its own ``id``, in a separate chunk, so the id decides:
+    a new id starts a new call, a fragment without id or index continues the last one.
+    """
+    index = call.get("index")
+    if isinstance(index, int):
+        return index
+    call_id = str(call.get("id") or "")
+    if call_id:
+        for key, slot in calls.items():
+            if slot.get("id") == call_id:
+                return key
+        return (max(calls) + 1) if calls else position
+    return max(calls) if calls else position
+
+
 def _is_reasoning_model(model: str) -> bool:
     name = (model or "").lower().split("/")[-1]
     return bool(re.match(r"^(o\d|gpt-5)", name))
@@ -220,12 +239,14 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
                 for position, call in enumerate(delta.get("tool_calls") or []):
                     if not isinstance(call, dict):
                         continue
-                    index = call.get("index")
-                    if not isinstance(index, int):
-                        index = position
+                    index = _call_slot(calls, call, position)
                     slot = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
                     if call.get("id"):
                         slot["id"] = str(call["id"])
+                    if isinstance(call.get("extra_content"), dict):
+                        # Gemini 3 sends a thought signature here that must be sent back with the
+                        # call on the next request, or the follow-up is rejected (HTTP 400).
+                        slot["extra_content"] = call["extra_content"]
                     fn = call.get("function") or {}
                     if fn.get("name"):
                         # Most servers send the name once; a few repeat it in every fragment.
@@ -248,11 +269,14 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
         slot = calls[index]
         if not slot["name"]:
             continue
-        tool_calls.append({
+        entry = {
             "id": slot["id"] or f"call_{len(tool_calls) + 1}",
             "type": "function",
             "function": {"name": slot["name"], "arguments": slot["arguments"] or "{}"},
-        })
+        }
+        if slot.get("extra_content"):
+            entry["extra_content"] = slot["extra_content"]
+        tool_calls.append(entry)
     yield {
         "type": "done",
         "content": "".join(content),

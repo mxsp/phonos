@@ -402,3 +402,93 @@ def test_runner_wraps_up_at_step_limit(client, monkeypatch):
     assert calls["n"] == 3
     assert events[-1]["step_limit"] is True
     assert "Summary so far." in "".join(e["text"] for e in events if e["type"] == "delta")
+
+
+# ---------------------------------------------------------------------------
+# following a confirmed bio-model job (e.g. Boltz-2 over NVIDIA NIM)
+# ---------------------------------------------------------------------------
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+
+class _FakeDB:
+    def __init__(self, logs=()):
+        self.logs = list(logs)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def execute(self, sql, params=()):
+        return _Rows(self.logs)
+
+
+def _poll(monkeypatch, statuses, logs=()):
+    from types import SimpleNamespace
+
+    from phonos_app.agent import bio_tools
+
+    states = iter(statuses)
+    monkeypatch.setattr(bio_tools, "_require_job", lambda ctx, ref: {
+        "job_id": ref, "status": next(states), "project_id": 1, "model": "type-9"})
+    monkeypatch.setattr(bio_tools, "_require_project", lambda ctx, pid: {"id": pid})
+    monkeypatch.setattr(bio_tools, "_job_artifacts", lambda project, job: [{"name": "boltz2.cif", "size": 1234}])
+    monkeypatch.setattr(bio_tools, "WAIT_INTERVAL_S", 0)
+    ctx = SimpleNamespace(db=_FakeDB(logs), extras={})
+    return list(bio_tools.poll_job(ctx, {"job_id": "job-1", "timeout_s": 30}))
+
+
+def test_wait_for_job_follows_a_job_to_completion(monkeypatch):
+    items = _poll(monkeypatch, ["submitted", "processing", "completed"])
+    assert items[:-1] == [None, None]  # one keep-alive per poll
+    result = items[-1]
+    assert result["finished"] and not result["failed"]
+    assert result["artifacts"] == [{"name": "boltz2.cif", "size": 1234}]
+    assert "summarize_job_result" in result["summary"]
+
+
+def test_wait_for_job_reports_failures_with_the_log(monkeypatch):
+    logs = [{"status": "failed", "message": "NVIDIA API key is not configured", "timestamp": "t"}]
+    result = _poll(monkeypatch, ["processing", "failed"], logs)[-1]
+    assert result["failed"] and not result["finished"]
+    assert result["recent_log"][0]["message"] == "NVIDIA API key is not configured"
+
+
+def test_openai_stream_keeps_gemini_thought_signature(monkeypatch):
+    chunk = {"choices": [{"delta": {"role": "assistant", "tool_calls": [{
+        "extra_content": {"google": {"thought_signature": "SIG"}},
+        "function": {"arguments": "{\"expression\":\"2+2\"}", "name": "calculate"},
+        "id": "call_1", "type": "function"}]}, "index": 0}]}
+
+    monkeypatch.setattr(llm, "_post", lambda info, payload, *, timeout: _FakeResponse(
+        ["data: " + json.dumps(chunk) + "\n", "data: [DONE]\n"]))
+    info = {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "api_key": "k"}
+    done = list(llm.stream_completion(db=None, model="gemini-3.5-flash", info=info,
+                                      messages=[{"role": "user", "content": "q"}]))[-1]
+    call = done["tool_calls"][0]
+    assert call["extra_content"] == {"google": {"thought_signature": "SIG"}}
+    assert json.loads(call["function"]["arguments"]) == {"expression": "2+2"}
+
+
+def test_openai_stream_separates_parallel_calls_without_index(monkeypatch):
+    """Gemini sends each parallel call in its own chunk with an id but no index."""
+    def chunk(call_id, name, args):
+        return "data: " + json.dumps({"choices": [{"delta": {"tool_calls": [{
+            "id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)},
+            "extra_content": {"google": {"thought_signature": "S-" + call_id}}}]}, "index": 0}]}) + "\n"
+
+    lines = [chunk("a", "sequence_analysis", {"sequence": "MKT"}), chunk("b", "propose_job", {"model_id": "type-9"}),
+             "data: [DONE]\n"]
+    monkeypatch.setattr(llm, "_post", lambda info, payload, *, timeout: _FakeResponse(lines))
+    info = {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "api_key": "k"}
+    calls = list(llm.stream_completion(db=None, model="gemini-3.5-flash", info=info,
+                                       messages=[{"role": "user", "content": "q"}]))[-1]["tool_calls"]
+    assert [c["function"]["name"] for c in calls] == ["sequence_analysis", "propose_job"]
+    assert json.loads(calls[1]["function"]["arguments"]) == {"model_id": "type-9"}
+    assert calls[1]["extra_content"]["google"]["thought_signature"] == "S-b"

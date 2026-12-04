@@ -2012,69 +2012,93 @@
 
         var label = options.label || 'Structure';
         var builders = molPlugin.builders;
-        var dataPromise = (builders.data.rawData)
-            ? Promise.resolve(builders.data.rawData({ data: data, label: label }))
-            : (function () {
-                var blob = new Blob([data], { type: 'text/plain' });
-                var url = URL.createObjectURL(blob);
-                self._blobUrls.push(url);
-                return Promise.resolve(builders.data.download({ url: url, isBinary: false, label: label }));
-            }());
+        var runAppend = function (payloadText, fmt) {
+            var mFmt = fmt === 'mol2' ? 'mol2'
+                     : (fmt === 'cif' || fmt === 'mmcif') ? 'mmcif'
+                     : fmt === 'pdb' ? 'pdb'
+                     : 'sdf';
+            var dPromise = (builders.data.rawData)
+                ? Promise.resolve(builders.data.rawData({ data: payloadText, label: label }))
+                : (function () {
+                    var blob = new Blob([payloadText], { type: 'text/plain' });
+                    var url = URL.createObjectURL(blob);
+                    self._blobUrls.push(url);
+                    return Promise.resolve(builders.data.download({ url: url, isBinary: false, label: label }));
+                }());
 
-        return dataPromise
-            .then(function (dataRef) {
-                return builders.structure.parseTrajectory(dataRef, molFormat);
-            })
-            .then(function (trajectory) {
-                var h = builders.structure.hierarchy;
-                if (!h || !h.applyPreset) return Promise.resolve();
-                return h.applyPreset(trajectory, 'default').then(function () {
-                    if (!molPlugin.managers || !molPlugin.managers.structure) return;
-                    var structs = molPlugin.managers.structure.hierarchy &&
-                        molPlugin.managers.structure.hierarchy.current &&
-                        molPlugin.managers.structure.hierarchy.current.structures;
-                    if (!structs || !structs.length) return;
-                    var ligStruct = structs[structs.length - 1];
-                    var ref = ligStruct && ligStruct.cell;
-                    if (!ref) return;
-                    var customStyle = options.style ? molstarRepType(options.style) : null;
-                    var customColor = options.color ? hexToMolColor(options.color) : null;
-                    var customOpacity = typeof options.opacity === 'number' ? options.opacity : 1;
-                    return builders.structure.tryCreateComponentStatic(ref, 'polymer').then(function (poly) {
-                        if (poly && (customStyle || customColor != null || customOpacity < 0.999)) {
-                            return molPlugin.managers.structure.component.clear([ligStruct]).then(function () {
-                                return builders.structure.tryCreateComponentStatic(ref, 'polymer').then(function (pComp) {
-                                    if (!pComp) return;
-                                    var rep = {
-                                        type: customStyle || 'cartoon',
-                                        typeParams: { alpha: customOpacity }
-                                    };
-                                    if (customColor != null) { rep.color = 'uniform'; rep.colorParams = { value: customColor }; }
-                                    else { rep.color = 'chain-id'; }
-                                    return builders.structure.representation.addRepresentation(pComp, rep);
+            return dPromise
+                .then(function (dataRef) {
+                    return builders.structure.parseTrajectory(dataRef, mFmt);
+                })
+                .then(function (trajectory) {
+                    var h = builders.structure.hierarchy;
+                    if (!h || !h.applyPreset) return Promise.resolve();
+                    return h.applyPreset(trajectory, 'default').then(function () {
+                        if (!molPlugin.managers || !molPlugin.managers.structure) return;
+                        var structs = molPlugin.managers.structure.hierarchy &&
+                            molPlugin.managers.structure.hierarchy.current &&
+                            molPlugin.managers.structure.hierarchy.current.structures;
+                        if (!structs || !structs.length) return;
+                        var ligStruct = structs[structs.length - 1];
+                        var ref = ligStruct && ligStruct.cell;
+                        if (!ref) return;
+                        var customStyle = options.style ? molstarRepType(options.style) : null;
+                        var customColor = options.color ? hexToMolColor(options.color) : null;
+                        var customOpacity = typeof options.opacity === 'number' ? options.opacity : 1;
+                        return builders.structure.tryCreateComponentStatic(ref, 'polymer').then(function (poly) {
+                            if (poly && (customStyle || customColor != null || customOpacity < 0.999)) {
+                                return molPlugin.managers.structure.component.clear([ligStruct]).then(function () {
+                                    return builders.structure.tryCreateComponentStatic(ref, 'polymer').then(function (pComp) {
+                                        if (!pComp) return;
+                                        var rep = {
+                                            type: customStyle || 'cartoon',
+                                            typeParams: { alpha: customOpacity }
+                                        };
+                                        if (customColor != null) { rep.color = 'uniform'; rep.colorParams = { value: customColor }; }
+                                        else { rep.color = 'chain-id'; }
+                                        return builders.structure.representation.addRepresentation(pComp, rep).then(function () {
+                                            return builders.structure.tryCreateComponentStatic(ref, 'ligand').then(function (ligComp) {
+                                                if (!ligComp) return;
+                                                return builders.structure.representation.addRepresentation(ligComp, {
+                                                    type: 'ball-and-stick',
+                                                    typeParams: { alpha: customOpacity, sizeFactor: 0.4 },
+                                                    color: 'element-symbol',
+                                                    colorParams: LIGAND_ELEMENT_COLOR_PARAMS
+                                                });
+                                            });
+                                        });
+                                    });
                                 });
+                            }
+                            var selector = poly ? 'ligand' : 'all';
+                            return builders.structure.tryCreateComponentStatic(ref, selector).then(function (comp) {
+                                if (!comp) return;
+                                var ligRep = {
+                                    type: customStyle || 'ball-and-stick',
+                                    typeParams: { alpha: customOpacity, sizeFactor: 0.4 },
+                                    color: customColor != null ? 'uniform' : 'element-symbol',
+                                    colorParams: customColor != null ? { value: customColor } : LIGAND_ELEMENT_COLOR_PARAMS
+                                };
+                                return builders.structure.representation.addRepresentation(comp, ligRep);
                             });
-                        }
-                        var selector = poly ? 'ligand' : 'all';
-                        return builders.structure.tryCreateComponentStatic(ref, selector).then(function (comp) {
-                            if (!comp) return;
-                            var ligRep = {
-                                type: customStyle || 'ball-and-stick',
-                                typeParams: { alpha: customOpacity, sizeFactor: 0.4 },
-                                color: customColor != null ? 'uniform' : 'element-symbol',
-                                colorParams: customColor != null ? { value: customColor } : LIGAND_ELEMENT_COLOR_PARAMS
-                            };
-                            return builders.structure.representation.addRepresentation(comp, ligRep);
-                        });
-                    }).catch(function (e) {
-                        console.warn('[PhonosViewer] Appended structure rep override failed, keeping preset:', e);
-                    }).then(function () { return ligStruct; });
+                        }).catch(function (e) {
+                            console.warn('[PhonosViewer] Appended structure rep override failed, keeping preset:', e);
+                        }).then(function () { return ligStruct; });
+                    });
                 });
-            })
-            .catch(function (e) {
-                console.warn('[PhonosViewer] Raw Mol* append failed, skipping:', e);
-                return null;
-            });
+        };
+
+        return runAppend(data, format).catch(function (e) {
+            if (format === 'cif' || format === 'mmcif') {
+                var sane = sanitizeCifAtomSiteOnly(data);
+                if (sane && sane !== data) {
+                    console.warn('[PhonosViewer] Appended CIF parse failed; retrying with atom_site-only fallback:', e);
+                    return runAppend(sane, 'cif');
+                }
+            }
+            console.warn('[PhonosViewer] Raw Mol* append failed, skipping:', e);
+            return null;
+        });
     };
 
     /* Append any structure (PDB / CIF / SDF / MOL / MOL2) as an independent
@@ -2108,9 +2132,20 @@
                 if (structObj && structObj.cell && structObj.cell.transform) {
                     entry.structureRef = structObj.cell.transform.ref;
                 }
+                if (!options.keepCamera && typeof self.resetView === 'function') {
+                    try { self.resetView(); } catch (e) {}
+                }
                 return entry;
             });
         }, false);
+    };
+
+    PhonosViewer.prototype.clearOverlays = function () {
+        var self = this;
+        var overlays = (this._sceneEntries || []).filter(function (e) { return !e.isPrimary; }).map(function (e) { return e.id; });
+        return overlays.reduce(function (p, id) {
+            return p.then(function () { return self.removeStructure(id); });
+        }, Promise.resolve());
     };
 
     PhonosViewer.prototype.getSceneEntries = function () {

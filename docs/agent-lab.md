@@ -302,6 +302,13 @@ default, the override and a preview.
   models emit in native mode are executed too and never shown to the user.
 - At the step limit the model gets one tool-free step to summarise instead of
   ending with an error.
+- **Bio-model runs (NVIDIA NIM, self-hosted or worker):** `propose_job` drafts the
+  run, the user confirms it in the dialog, the chat then sends a follow-up with the
+  job id and Copilot calls `wait_for_job` (polls up to 15 min, keeps the stream
+  alive) before `summarize_job_result`. Model ids are matched loosely (`boltz-2` →
+  `type-9`); unknown ids return the closest real ids.
+- Gemini 3 thought signatures (`tool_calls[].extra_content`) are kept and sent
+  back, and index-less parallel tool calls are separated by their id.
 - Anthropic thinking blocks are replayed unchanged within a tool loop; effort is
   sent as `output_config.effort`. Transient HTTP errors (408/409/429/5xx/529)
   are retried before any output streams.
@@ -395,9 +402,11 @@ commands, plans and thinking effort. It also lives *inside projects*.
 Copilot is off for users but administrators always see the Copilot tab (with a
 "setup" badge) and switch it on in **Copilot → Settings → Enable Copilot for all users**.
 
-**Hidden for now.** Copilot's entry points (sidebar item, project tab and button, `.mxt`
-"open" badge) are hidden from the Phonos UI unless `PHONOS_SHOW_COPILOT=1` is set. The
-`/agent` page and its API are unchanged, so an administrator can still open it directly.
+**Where it appears.** Once Copilot is on for a user (administrators: always, with the
+"setup" badge while it is off), the dashboard shows the sidebar item and a header button
+that open the right-hand panel (`Ctrl+Shift+A`; ↗ in the panel opens the full `/agent`
+page), plus the project tab/button and the `.mxt` "open" badge. `PHONOS_SHOW_COPILOT=0`
+hides all of these; `/agent` and its API keep working.
 
 ### Projects
 

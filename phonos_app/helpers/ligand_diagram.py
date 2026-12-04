@@ -377,6 +377,17 @@ def perceive_aromatic_rings(sdf_text: str) -> tuple:
         if not aromatic_rings:
             return sdf_text, 0
 
+        # Ensure implicit hydrogens and standard valences survive the round-trip
+        # so RDKit's pharmacophore features (Donor/Acceptor) and descriptors stay accurate.
+        for atom in mol.GetAtoms():
+            atom.SetNoImplicit(False)
+            atom.SetNumExplicitHs(0)
+            atom.SetNumRadicalElectrons(0)
+        try:
+            Chem.SanitizeMol(mol)
+        except Exception:
+            mol.UpdatePropertyCache(strict=False)
+
         # kekulize=False keeps the aromatic bonds as type 4 in the output block.
         block = Chem.MolToMolBlock(mol, kekulize=False)
         if not block or not block.strip():

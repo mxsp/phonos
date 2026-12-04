@@ -34,7 +34,7 @@ DEFAULTS = {
     "provider_label": "Google Gemini",
     "base_url": GEMINI_BASE,
     "models_url": GEMINI_MODELS,
-    "model": "gemini-2.5-flash",
+    "model": "gemini-3.5-flash",
     "temperature": "0.2",
     "max_steps": "10",
     "timeout_s": "90",
@@ -66,7 +66,7 @@ PRESETS = [
         "label": "Google Gemini",
         "base_url": GEMINI_BASE,
         "models_url": GEMINI_MODELS,
-        "model": "gemini-2.5-flash",
+        "model": "gemini-3.5-flash",
         "key_env": "GEMINI_API_KEY",
     },
     {
@@ -757,13 +757,14 @@ def enabled_source(rows: dict | None = None) -> str:
 
 
 def copilot_ui_visible() -> bool:
-    """Whether Phonos shows Copilot's entry points (sidebar, project tab, buttons).
+    """Whether Phonos shows Copilot's entry points (sidebar, panel, project tab, buttons).
 
-    Copilot is hidden from the UI for now. ``PHONOS_SHOW_COPILOT=1`` shows the entry
-    points again; ``/agent`` itself and its API are unchanged.
+    Shown by default; ``PHONOS_SHOW_COPILOT=0`` (or false/no/off) hides them. Users only
+    see them once Copilot is enabled; administrators also see them while it is off, to set
+    it up. ``/agent`` and its API do not depend on this switch.
     """
-    raw = os.environ.get("PHONOS_SHOW_COPILOT", "")
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    raw = os.environ.get("PHONOS_SHOW_COPILOT", "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
 
 
 def copilot_enabled(db=None, rows: dict | None = None) -> bool:

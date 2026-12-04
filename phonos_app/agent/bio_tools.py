@@ -13,6 +13,8 @@ only the user's click calls ``POST /api/agent/jobs``.
 from __future__ import annotations
 
 import os
+import time
+from collections.abc import Iterator
 from typing import Any
 
 from production.config import Config
@@ -32,6 +34,7 @@ from .tools import (
     _job_artifacts,
     _job_ref,
     _model_def,
+    unknown_model,
     _ok,
     _project_id,
     _read_text,
@@ -133,7 +136,7 @@ def _structure_text(ctx: ToolContext, args: dict) -> tuple[str, str]:
 def model_input_schema(ctx: ToolContext, args: dict) -> dict:
     model = _model_def(str(args.get("model_id") or ""))
     if not model:
-        raise ToolError("Unknown model.")
+        raise ToolError(unknown_model(args.get("model_id")))
     accepted = list(model_io.MODEL_INPUT_KINDS.get(model.get("id"), ()))
     fields = []
     for field in model.get("custom_fields") or []:
@@ -206,7 +209,7 @@ def model_compatibility_matrix(ctx: ToolContext, args: dict) -> dict:
 def check_model_ready(ctx: ToolContext, args: dict) -> dict:
     model = _model_def(str(args.get("model_id") or ""))
     if not model:
-        raise ToolError("Unknown model.")
+        raise ToolError(unknown_model(args.get("model_id")))
     from ..helpers.worker_runtime import apply_runtime_status_to_models
 
     enriched = apply_runtime_status_to_models([model])[0]
@@ -239,7 +242,7 @@ def check_model_ready(ctx: ToolContext, args: dict) -> dict:
 def estimate_job_cost(ctx: ToolContext, args: dict) -> dict:
     model = _model_def(str(args.get("model_id") or ""))
     if not model:
-        raise ToolError("Unknown model.")
+        raise ToolError(unknown_model(args.get("model_id")))
     sequence = str(args.get("sequence") or "")
     custom = args.get("custom_params") if isinstance(args.get("custom_params"), dict) else {}
     cost = Config.calculate_adaptive_credit_cost(model.get("id"), sequence, custom)
@@ -424,10 +427,102 @@ def _first_ligand_field(model: dict) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# following a job after the user confirmed it
+# ---------------------------------------------------------------------------
+JOB_DONE = {"completed", "complete", "succeeded", "success", "done", "finished"}
+JOB_FAILED = {"failed", "error", "cancelled", "canceled", "timeout", "timed_out", "rejected"}
+WAIT_DEFAULT_S = 240
+WAIT_MAX_S = 900
+WAIT_INTERVAL_S = 4.0
+
+
+def poll_job(ctx: ToolContext, args: dict) -> Iterator[dict | None]:
+    """Watch a job until it finishes, fails, the timeout passes or the user stops the turn.
+
+    Yields ``None`` between polls (the runner turns those into keep-alive pings) and
+    finally the tool result dict.
+    """
+    from .concurrency import pause
+
+    job_ref = str(args.get("job_id") or "").strip() or None
+    try:
+        timeout = float(args.get("timeout_s") or WAIT_DEFAULT_S)
+    except (TypeError, ValueError):
+        timeout = WAIT_DEFAULT_S
+    timeout = max(5.0, min(timeout, WAIT_MAX_S))
+    should_stop = (ctx.extras or {}).get("should_stop") or (lambda: False)
+    started = time.monotonic()
+    job = _require_job(ctx, job_ref)
+    while True:
+        status = str(job.get("status") or "").strip().lower()
+        if status in JOB_DONE or status in JOB_FAILED:
+            break
+        if time.monotonic() - started >= timeout or should_stop():
+            break
+        yield None
+        pause(WAIT_INTERVAL_S)
+        try:
+            ctx.db.commit()  # end the read snapshot so the next query sees the worker's update
+        except Exception:  # noqa: BLE001
+            pass
+        job = _require_job(ctx, job_ref)
+
+    status = str(job.get("status") or "").strip().lower()
+    waited = round(time.monotonic() - started, 1)
+    project = _require_project(ctx, job.get("project_id"))
+    artifacts = _job_artifacts(project, job) if status in JOB_DONE else []
+    result: dict[str, Any] = {
+        "job_id": job.get("job_id"),
+        "model": job.get("model"),
+        "status": status or "unknown",
+        "finished": status in JOB_DONE,
+        "failed": status in JOB_FAILED,
+        "waited_s": waited,
+        "artifacts": [
+            {"name": item.get("name"), "size": item.get("size")} for item in artifacts[:30]
+        ],
+    }
+    if status in JOB_FAILED or not (status in JOB_DONE):
+        try:
+            rows = ctx.db.execute(
+                "SELECT status, message, timestamp FROM job_logs WHERE job_id = %s "
+                "ORDER BY timestamp DESC LIMIT 5",
+                (str(job.get("job_id")),),
+            ).fetchall()
+            result["recent_log"] = [
+                {"status": dict(row).get("status"), "message": str(dict(row).get("message") or "")[:500]}
+                for row in reversed(rows)
+            ]
+        except Exception:  # noqa: BLE001
+            ctx.db.rollback()
+    if status in JOB_DONE:
+        summary = (f"Job {job.get('job_id')} finished after {waited:.0f}s with {len(artifacts)} output file(s). "
+                   "Next: summarize_job_result (or read_job_output) to report the result.")
+    elif status in JOB_FAILED:
+        summary = f"Job {job.get('job_id')} ended as {status}. See recent_log for the reason."
+    elif should_stop():
+        summary = f"Stopped waiting; job {job.get('job_id')} is still {status or 'pending'}."
+    else:
+        summary = (f"Job {job.get('job_id')} is still {status or 'pending'} after {waited:.0f}s. "
+                   "Tell the user it is running; call wait_for_job again later if they want to wait.")
+    return_value = _ok(summary, **result)
+    yield return_value
+
+
+def wait_for_job(ctx: ToolContext, args: dict) -> dict:
+    """Blocking form of :func:`poll_job` (tool test page, subagents)."""
+    result: dict = {}
+    for item in poll_job(ctx, args):
+        if isinstance(item, dict):
+            result = item
+    return result
+
+
 def propose_job(ctx: ToolContext, args: dict) -> dict:
     model = _model_def(str(args.get("model_id") or ""))
     if not model:
-        raise ToolError("Unknown model.")
+        raise ToolError(unknown_model(args.get("model_id")))
     if model.get("retired") or model.get("is_active") is False or not model.get("available", True):
         raise ToolError(
             f"{model.get('short_name') or model.get('name')} is not active. "
@@ -1120,6 +1215,15 @@ BIO_SPECS = [
                  "ligand_smiles": {"type": "string"}, "name": {"type": "string"},
                  "custom_params": {"type": "object"}}, ["model_id"]),
         propose_job, "Run", action=True,
+    ),
+    ToolSpec(
+        "wait_for_job",
+        "Wait for a running job (e.g. one the user just confirmed) to finish, fail or time out, then return its "
+        "status, output files and, on failure, the recent log. Use it after the user confirmed a propose_job run.",
+        _schema({"job_id": {"type": "string"},
+                 "timeout_s": {"type": "integer", "description": f"seconds to wait, default {WAIT_DEFAULT_S}, "
+                                                                 f"max {WAIT_MAX_S}"}}, ["job_id"]),
+        wait_for_job, "Run", special="wait",
     ),
     ToolSpec(
         "propose_pipeline",

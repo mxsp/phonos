@@ -2304,24 +2304,36 @@ tr:hover td {
    view toggle, Select, Import project, Upload and the type chips wrap onto a
    second row, so the chips ran over the buttons. Let the bar grow, and put
    the chips on their own full-width row. */
+.fm-fullframe > .dash-v4 {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 14px 18px 34px;
+  gap: 12px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
 .fm-fullframe .dash-v4-command-bar {
   height: auto;
-  min-height: 64px;
+  min-height: 0;
+  flex-shrink: 0;
   flex-wrap: wrap;
   align-items: center;
   row-gap: 8px;
-  column-gap: 16px;
-  padding-top: 12px;
-  padding-bottom: 12px;
+  column-gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 0;
 }
 .fm-fullframe .dash-v4-command-bar .fm-breadcrumb { flex: 0 1 auto; min-width: 0; }
 .fm-fullframe .dash-v4-command-bar .fm-actions {
-  flex: 1 1 560px;
+  flex: 1 1 460px;
   min-width: 0;
   justify-content: flex-end;
-  row-gap: 8px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
-.fm-fullframe .dash-v4-command-bar .fm-actions .fm-search { flex: 1 1 160px; min-width: 140px; max-width: 260px; }
+.fm-fullframe .dash-v4-command-bar .fm-actions .fm-search { flex: 1 1 140px; min-width: 120px; max-width: 240px; height: 32px; }
 .fm-fullframe .dash-v4-command-bar .fm-actions > * { flex-shrink: 0; }
 .fm-fullframe .dash-v4-command-bar .fm-actions .fm-search { flex-shrink: 1; }
 /* type filter chips: own row, no stray top margin */
@@ -2330,6 +2342,25 @@ tr:hover td {
   margin-top: 0 !important;
 }
 .fm-fullframe .dash-v4-command-bar > .fm-bulk-bar { flex: 0 0 100%; }
+.fm-fullframe .fm-main-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 14px;
+  overflow: hidden;
+  margin: 0;
+}
+.fm-fullframe .fm-main-grid > .dash-v4-panel,
+.fm-fullframe .fm-main-grid > .fm-preview-sidebar {
+  height: 100%;
+  min-height: 0 !important;
+  max-height: 100%;
+  margin-bottom: 0 !important;
+  overflow: hidden;
+}
 
 /* ==========================================================================
    Dashboard v5 — Single-Scroll Bento Workbench

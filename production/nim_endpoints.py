@@ -94,8 +94,15 @@ def key_missing(url: str, key) -> bool:
 
 
 def reset_cache() -> None:
+    """Forget cached overrides (also in a second copy imported as top-level ``nim_endpoints``)."""
+    import sys
+
     global _cache
     _cache = None
+    for name in ("nim_endpoints", "production.nim_endpoints"):
+        other = sys.modules.get(name)
+        if other is not None and getattr(other, "_cache", None) is not None:
+            other._cache = None
 
 
 def nim_url(model_ids: Iterable[str] | str, env_var: str, default: str) -> str:

@@ -3,7 +3,10 @@
 The weights are gated on Hugging Face: the container needs ``HF_TOKEN`` for an account that accepted the
 terms of OpenFold/OpenFold3. They download into the /cache volume on first start.
 
-POST /biology/openfold/openfold3/predict  {"sequence": "MKT...", "ligand_smiles": "CCO" (optional)}
+POST /biology/openfold/openfold3/predict
+  NVIDIA shape (sent by the Phonos worker): {"inputs": [{"molecules": [{"type": "protein", "id": "A",
+  "sequence": "MKT..."}, {"type": "ligand", "id": "L", "smiles": "CCO"}]}]}
+  or flat (custom-model card): {"sequence": "MKT...", "ligand_smiles": "CCO" (optional)}
 -> {"structures": [{"structure": "<mmCIF text>", "format": "cif"}]}
 """
 import glob
@@ -22,7 +25,60 @@ _SMILES = re.compile(r"^[A-Za-z0-9@+\-\[\]()=#$%/\\.:*~]{1,400}$")
 STATE = {}
 
 
+_CCD = re.compile(r"^[A-Za-z0-9]{1,5}$")
+_LETTERS = {"protein": set("ACDEFGHIKLMNPQRSTVWYXBZUO"), "dna": set("ACGTN"), "rna": set("ACGUN")}
+
+
+def _polymer(kind, seq, chain_id):
+    seq = "".join(str(seq or "").split()).upper()
+    if not seq or not set(seq) <= _LETTERS[kind]:
+        raise ValueError(f"Chain {chain_id}: '{kind}' sequence has invalid letters or is empty.")
+    return {"molecule_type": kind, "chain_ids": chain_id, "sequence": seq}
+
+
+def _ligand(entry, chain_id):
+    smiles = str(entry.get("smiles") or "").strip()
+    ccd = entry.get("ccd_codes") or entry.get("ccd_code") or entry.get("ccd")
+    if isinstance(ccd, list):
+        ccd = ccd[0] if ccd else ""
+    ccd = str(ccd or "").strip().upper()
+    if smiles:
+        if not _SMILES.match(smiles):
+            raise ValueError(f"Chain {chain_id}: not a valid SMILES string.")
+        return {"molecule_type": "ligand", "chain_ids": chain_id, "smiles": smiles}
+    if ccd:
+        if not _CCD.match(ccd):
+            raise ValueError(f"Chain {chain_id}: not a valid CCD code.")
+        return {"molecule_type": "ligand", "chain_ids": chain_id, "ccd_codes": ccd}
+    raise ValueError(f"Chain {chain_id}: a ligand needs 'smiles' or 'ccd_codes'.")
+
+
 def build_query(body):
+    """Accept the NVIDIA OpenFold3 shape (``inputs[0].molecules``, sent by the Phonos worker)
+    or the flat ``{"sequence", "ligand_smiles"}`` form used by the custom-model card."""
+    inputs = body.get("inputs")
+    if isinstance(inputs, list) and inputs:
+        molecules = (inputs[0] or {}).get("molecules") or []
+        if not molecules:
+            raise ValueError("'inputs[0].molecules' is empty.")
+        chains, total = [], 0
+        for index, mol in enumerate(molecules):
+            kind = str(mol.get("type") or mol.get("molecule_type") or "protein").lower()
+            chain_id = str(mol.get("id") or chr(65 + index))
+            if kind == "ligand":
+                chains.append(_ligand(mol, chain_id))
+            elif kind in _LETTERS:
+                chain = _polymer(kind, mol.get("sequence"), chain_id)
+                total += len(chain["sequence"])
+                chains.append(chain)
+            else:
+                raise ValueError(f"Chain {chain_id}: unknown molecule type '{kind}'.")
+        if not total:
+            raise ValueError("At least one protein, DNA or RNA chain is required.")
+        if total > MAX_LEN:
+            raise ValueError(f"Too many residues (max {MAX_LEN} in total).")
+        return {"queries": {"query": {"chains": chains}}}
+
     seq = "".join(str(body.get("sequence") or "").split()).upper()
     if not seq or not seq.isalpha():
         raise ValueError("'sequence' must contain amino-acid letters only.")
@@ -59,8 +115,11 @@ def infer(body):
         cifs = sorted(glob.glob(os.path.join(out, "**", "*_model.cif"), recursive=True))
         if run.returncode != 0 or not cifs:
             raise RuntimeError((run.stderr or run.stdout or "OpenFold3 produced no structure").strip()[-400:])
-        with open(cifs[0]) as fh:
-            return {"structures": [{"structure": fh.read(), "format": "cif"}]}
+        structures = []
+        for path in cifs:
+            with open(path) as fh:
+                structures.append({"structure": fh.read(), "format": "cif"})
+        return {"structures": structures}
 
 
 app = create_app("OpenFold3", "/biology/openfold/openfold3/predict", load, infer)

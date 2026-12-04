@@ -302,7 +302,8 @@ def call_diffdock_re_api(
     time_divisions: int = 20,
     steps: int = 18,
     save_trajectory: bool = False,
-    is_staged: bool = False
+    is_staged: bool = False,
+    no_final_step_noise: bool = True
 ) -> Dict[str, Any]:
     """
     Call NVIDIA DiffDock-RE molecular docking API with NVCF long-polling.
@@ -350,7 +351,8 @@ def call_diffdock_re_api(
         "time_divisions": min(max(1, time_divisions), 100),
         "steps": min(max(1, steps), 100),
         "save_trajectory": save_trajectory,
-        "is_staged": is_staged
+        "is_staged": is_staged,
+        "no_final_step_noise": no_final_step_noise
     }
 
     logger.info(
@@ -549,6 +551,7 @@ def process_diffdock_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
         steps = min(max(1, int(params.get('steps', 18))), 100)
         save_trajectory = bool(params.get('save_trajectory', False))
         is_staged = bool(params.get('is_staged', False))
+        no_final_step_noise = bool(params.get('no_final_step_noise', True))
 
         logger.info(
             f"Job {job_id}: Docking prediction with {num_poses} poses, "
@@ -564,7 +567,8 @@ def process_diffdock_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
             time_divisions=time_divisions,
             steps=steps,
             save_trajectory=save_trajectory,
-            is_staged=is_staged
+            is_staged=is_staged,
+            no_final_step_noise=no_final_step_noise
         )
 
         execution_time = time.time() - start_time

@@ -60,9 +60,9 @@ HEARTBEAT_INTERVAL = 30
 
 # NVIDIA API configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url
 NVIDIA_API_BASE = _nim_url((), "RFDIFFUSION_API_BASE", "https://health.api.nvidia.com/v1/biology")
 RFDIFFUSION_ENDPOINT = _nim_url(("type-12",), "RFDIFFUSION_API_URL", f"{NVIDIA_API_BASE}/ipd/rfdiffusion/generate")
 NVIDIA_STATUS_ENDPOINT = os.environ.get("RFDIFFUSION_STATUS_URL", "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status")
@@ -219,6 +219,15 @@ def extract_structures_from_response(response_data: Dict) -> List[Dict]:
                 'name': 'model_0'
             })
 
+    # Self-hosted container (deploy/models/rfdiffusion): {"pdbs": ["<PDB text>", ...]}
+    for i, pdb_text in enumerate(response_data.get('pdbs') or []):
+        if isinstance(pdb_text, str) and pdb_text.strip():
+            structures.append({
+                'pdb_content': pdb_text,
+                'model_index': len(structures),
+                'name': f'model_{i}'
+            })
+
     # Check for additional output fields
     if 'generated_structures' in response_data:
         for i, struct in enumerate(response_data['generated_structures']):
@@ -280,11 +289,11 @@ def call_rfdiffusion_api(
     if hotspot_res:
         payload["hotspot_res"] = hotspot_res
 
-    # num_designs is not supported by the API endpoint anymore
-    # if num_designs > 1:
-    #     payload["num_designs"] = num_designs
-
-    # noise_scale is no longer accepted by the NVIDIA RFDiffusion API
+    # NVIDIA's hosted API no longer accepts num_designs or noise_scale; a self-hosted
+    # container (deploy/models/rfdiffusion) supports both, so send them there.
+    if not _is_nvidia_url(RFDIFFUSION_ENDPOINT):
+        payload["num_designs"] = num_designs
+        payload["noise_scale"] = noise_scale
 
     if partial_T is not None:
         payload["partial_T"] = partial_T
@@ -387,6 +396,9 @@ def process_rfdiffusion_job(job_data: Dict) -> Dict[str, Any]:
 
         contigs = params.get('contigs', '')
         hotspot_res = params.get('hotspot_res', [])
+        if isinstance(hotspot_res, str):  # "A50, A51" from older clients
+            hotspot_res = [h for h in re.split(r'[,;\s]+', hotspot_res) if h]
+        hotspot_res = [str(h).strip().upper() for h in (hotspot_res or []) if str(h).strip()]
         diffusion_steps = params.get('diffusion_steps', 50)
         num_designs = params.get('num_designs', 1)
         noise_scale = params.get('noise_scale', 1.0)
@@ -419,9 +431,17 @@ def process_rfdiffusion_job(job_data: Dict) -> Dict[str, Any]:
                 }
 
         # Clamp parameters to valid ranges
-        diffusion_steps = max(1, min(200, diffusion_steps))
-        num_designs = max(1, min(8, num_designs))
-        noise_scale = max(0.1, min(2.0, noise_scale))
+        try:
+            diffusion_steps = max(1, min(200, int(diffusion_steps)))
+            num_designs = max(1, min(8, int(num_designs)))
+            noise_scale = max(0.0, min(2.0, float(noise_scale)))
+            partial_T = int(partial_T) if partial_T not in (None, '') else None
+        except (TypeError, ValueError):
+            return {
+                'status': 'error',
+                'error': 'diffusion_steps, num_designs, noise_scale and partial_T must be numbers.',
+                'job_id': job_id
+            }
 
         # Call API
         api_response = call_rfdiffusion_api(

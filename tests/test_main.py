@@ -824,6 +824,7 @@ class CollaborationTestCase(MainAppTestCase):
     @patch('phonos_app.routes.api_jobs.determine_job_target_queue', return_value=None)
     @patch('phonos_app.routes.api_jobs.get_model_state', return_value=(True, True))
     @patch('phonos_app.routes.api_jobs.ensure_monthly_credit_reset')
+    @patch.dict(os.environ, {'PHONOS_INPROCESS_JOBS': '0'})  # tests the queued payload
     def test_project_job_submission_accepts_dna_fasta_file_for_boltz2(
         self,
         _mock_credit_reset,
@@ -878,6 +879,7 @@ class CollaborationTestCase(MainAppTestCase):
     @patch('phonos_app.routes.api_jobs.determine_job_target_queue', return_value=None)
     @patch('phonos_app.routes.api_jobs.get_model_state', return_value=(True, True))
     @patch('phonos_app.routes.api_jobs.ensure_monthly_credit_reset')
+    @patch.dict(os.environ, {'PHONOS_INPROCESS_JOBS': '0'})  # tests the queued payload
     def test_batch_job_submission_preserves_dna_molecule_type(
         self,
         _mock_credit_reset,
@@ -2649,6 +2651,7 @@ class JobRetryTestCase(unittest.TestCase):
     @patch('phonos_app.routes.api_jobs.determine_job_target_queue', return_value=None)
     @patch('phonos_app.routes.api_jobs.get_model_state', return_value=(True, True))
     @patch('phonos_app.routes.api_jobs.ensure_monthly_credit_reset')
+    @patch.dict(os.environ, {'PHONOS_INPROCESS_JOBS': '0'})  # tests the queued payload
     def test_retry_job_preserves_openfold3_ligand_params_and_cost(
         self,
         _mock_credit_reset,

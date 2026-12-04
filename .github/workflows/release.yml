@@ -30,11 +30,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION=$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' phonos_app/version.py)
-          PROJECT=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]] || { echo "APP_VERSION '$VERSION' is not valid semver (X.Y.Z or X.Y.Z-prerelease)"; exit 1; }
-          BASE_VERSION="${VERSION%%-*}"
-          [[ "$VERSION" == "$PROJECT" || "$BASE_VERSION" == "$PROJECT" ]] || { echo "version.py ($VERSION) and pyproject.toml ($PROJECT) differ"; exit 1; }
+          # Single source of truth: valid semver and version.py == pyproject.toml (scripts/release-version.sh).
+          bash scripts/release-version.sh check
+          VERSION=$(bash scripts/release-version.sh get)
           TAG="v$VERSION"
           if [[ "$VERSION" == *-* ]]; then
             PRERELEASE=true

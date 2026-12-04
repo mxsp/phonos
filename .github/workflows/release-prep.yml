@@ -1,0 +1,86 @@
+name: Release prep
+
+# Cut a release through a pull request: bump the version in lockstep, roll the
+# changelog, and open a PR against main. Merging that PR changes
+# phonos_app/version.py, which triggers .github/workflows/release.yml to build
+# the artifacts and publish the GitHub release.
+#
+# Run it from the Actions tab (Run workflow) and enter the new version.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New version, e.g. 1.6.0 or 1.6.0-rc.1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-prep
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate and bump the version
+        id: bump
+        run: |
+          set -euo pipefail
+          NEW="${{ inputs.version }}"
+          if [[ ! "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "::error::'$NEW' is not valid semver (X.Y.Z or X.Y.Z-prerelease)"; exit 1
+          fi
+          PREV="$(bash scripts/release-version.sh get)"
+          if [[ "$NEW" == "$PREV" ]]; then
+            echo "::error::version is already $PREV"; exit 1
+          fi
+          if git rev-parse "v$NEW" >/dev/null 2>&1; then
+            echo "::error::tag v$NEW already exists"; exit 1
+          fi
+          bash scripts/release-version.sh set "$NEW"
+          bash scripts/release-version.sh check
+          python3 scripts/roll-changelog.py "$NEW" "$PREV" "$(date -u +%F)" "$GITHUB_REPOSITORY"
+          {
+            echo "new=$NEW"
+            echo "prev=$PREV"
+            echo "prerelease=$([[ "$NEW" == *-* ]] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open the release pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.bump.outputs.new }}
+          PREV: ${{ steps.bump.outputs.prev }}
+          PRERELEASE: ${{ steps.bump.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          BRANCH="release/v$NEW"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add phonos_app/version.py pyproject.toml CHANGELOG.md
+          git commit -m "Release v$NEW"
+          git push --force-with-lease -u origin "$BRANCH"
+          BODY=$(cat <<EOF
+          Automated release prep for **v$NEW** (from v$PREV).
+
+          - Bumps \`phonos_app/version.py\` and \`pyproject.toml\` to \`$NEW\`.
+          - Rolls \`CHANGELOG.md\`: moves the Unreleased entries under \`[$NEW]\`.
+
+          Review the changelog, then merge. Merging updates \`version.py\` on main,
+          which triggers the Release workflow to build the artifacts and publish
+          the \`v$NEW\` GitHub release$( [[ "$PRERELEASE" == "true" ]] && echo " (prerelease)" ).
+          EOF
+          )
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "Release v$NEW" --body "$BODY" \
+            || gh pr edit "$BRANCH" --repo "$GITHUB_REPOSITORY" --body "$BODY"

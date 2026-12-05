@@ -113,7 +113,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     with app.app_context():
         with independent_db() as db:
             ctx = ToolContext(db=db, user_id=user["id"], is_admin=bool(user.get("is_admin")),
-                              context=page_context, user=user)
+                              context=page_context, user=user, extras={"subagent": True})
             for steps in range(1, SUB_MAX_STEPS + 1):
                 if should_stop() or time.monotonic() - started > SUB_TIMEOUT_S:
                     error = "stopped"

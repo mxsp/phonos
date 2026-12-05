@@ -469,7 +469,8 @@ def run_stream(
                                     results = event["results"]
                                 else:
                                     yield {**event, "call_id": call_id}
-                            result = delegate_result(results)
+                            result = delegate_result(results, ctx=tool_ctx,
+                                                     save=bool(parsed.get("save_as_artifacts")))
                             ok = bool(result.get("ok"))
                     # -- waiting on a job (keeps the stream alive with pings) ----------
                     if result is None and spec is not None and spec.special == "wait":
@@ -500,7 +501,11 @@ def run_stream(
                             ok = False
                 if not ok:
                     failures[signature] = failures.get(signature, 0) + 1
-                artifact_event = result.pop("_artifact_event", None) if isinstance(result, dict) else None
+                artifact_events = []
+                if isinstance(result, dict):
+                    single = result.pop("_artifact_event", None)
+                    artifact_events = [e for e in [single, *(result.pop("_artifact_events", None) or [])]
+                                       if isinstance(e, dict)]
                 totals["tool_calls"] += 1
                 if not ok:
                     totals["tool_errors"] += 1
@@ -524,7 +529,7 @@ def run_stream(
                     yield {"type": "workspace_changed", "tool": name}
                 if result.get("graph_changed"):
                     yield {"type": "graph_changed", "tool": name}
-                if isinstance(artifact_event, dict):
+                for artifact_event in artifact_events:
                     yield {**artifact_event, "call_id": call_id}
                 yield {
                     "type": "tool_result",

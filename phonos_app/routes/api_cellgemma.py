@@ -238,6 +238,39 @@ def enrich(result: dict) -> dict:
     return result
 
 
+class CellGemmaError(Exception):
+    """A relay failure with the HTTP status the page should answer with."""
+
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.status = status
+
+
+def call_predict(url: str, body: dict, *, timeout: int | None = None) -> dict:
+    """POST one prediction to the container and return the enriched result (shared by the page and Copilot)."""
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="POST",
+                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout or PREDICT_TIMEOUT_S) as response:  # noqa: S310 - admin-configured URL
+            result = json.loads(response.read(32 * 1024 * 1024).decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = (json.loads(exc.read(4000).decode("utf-8", "replace")) or {}).get("detail") or ""
+        except Exception:  # noqa: BLE001
+            pass
+        status = 503 if exc.code == 503 else (400 if exc.code == 422 else 502)
+        raise CellGemmaError(str(detail or f"The CellGemma server answered with HTTP {exc.code}."), status) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise CellGemmaError(f"Could not reach the CellGemma server: {exc}", 502) from exc
+    if not isinstance(result, dict):
+        raise CellGemmaError("The CellGemma server returned an unexpected answer.", 502)
+    result = enrich(result)
+    result["request"] = {k: v for k, v in body.items() if k != "control_expression"}
+    return result
+
+
 @app.route("/api/cellgemma/predict", methods=["POST"])
 @login_required
 @csrf_protect
@@ -250,24 +283,8 @@ def cellgemma_predict():
         body = build_request(request.get_json(silent=True) or {})
     except ValueError as exc:
         return _err(str(exc))
-    data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST",
-                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=PREDICT_TIMEOUT_S) as response:  # noqa: S310 - admin-configured URL
-            result = json.loads(response.read(32 * 1024 * 1024).decode("utf-8") or "{}")
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = (json.loads(exc.read(4000).decode("utf-8", "replace")) or {}).get("detail") or ""
-        except Exception:  # noqa: BLE001
-            pass
-        status = 503 if exc.code == 503 else (400 if exc.code == 422 else 502)
-        return _err(str(detail or f"The CellGemma server answered with HTTP {exc.code}."), status)
-    except Exception as exc:  # noqa: BLE001
-        return _err(f"Could not reach the CellGemma server: {exc}", 502)
-    if not isinstance(result, dict):
-        return _err("The CellGemma server returned an unexpected answer.", 502)
-    result = enrich(result)
-    result["request"] = {k: v for k, v in body.items() if k != "control_expression"}
+        result = call_predict(url, body)
+    except CellGemmaError as exc:
+        return _err(str(exc), exc.status)
     return jsonify({"status": "success", "result": result})

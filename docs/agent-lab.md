@@ -537,3 +537,32 @@ Routes: `GET /api/agent/graph[?project=&label=&limit=]`, `GET /api/agent/graph/n
 
 `tests/test_agent_platform.py` (context budget, artifact lifecycle and sandbox headers, runner
 events and stats, graph upsert/query/path/import/access, Cypher guard, connections).
+
+## 15. Artifact integration and lab tools (Dec 2026)
+
+Nine more tools (catalog now 130) connect artifacts with jobs, the workspace, the project and the
+graph. Modules: `agent/artifact_tools.py`, `agent/lab_tools.py`, pure helpers `agent/tabular.py`
+(CSV engine) and `agent/charts.py` (SVG charts). Every artifact a tool creates streams to the chat as
+an `artifact` event; a tool may return one (`_artifact_event`) or several (`_artifact_events`).
+
+| Tool | What it does | Flags |
+|---|---|---|
+| `artifact_from_job` | Job output (PDB/CIF/FASTA/CSV/JSON/SDF/SMILES/text) → artifact of the matching kind; job id, model and file name in the version note. Default output: structure first. | mutates |
+| `artifact_from_workspace` | Workspace text file → artifact (kind from the extension). | mutates |
+| `save_artifact_to_project` | Artifact version → `<project>/copilot/artifacts/<file>`, registered in `files` (job input, quota, undo in Changes). Needs a project chat or `project_id` and a writable role. | mutates |
+| `artifact_diff` | Unified diff between two versions (default previous → latest) or two artifacts; `save=true` keeps it as a `diff` code artifact. | read |
+| `table_query` | Filter / select / group by + count, sum, mean, median, min, max, std, distinct / sort / limit over a CSV artifact or workspace CSV/TSV; `save_as` stores the full result as a CSV artifact. | read (subagents may query, not save) |
+| `make_chart` | Bar, line, scatter or histogram as an SVG artifact from inline data or a CSV (artifact or workspace). Text is escaped, no scripts; own background with light and dark palettes (`prefers-color-scheme`). | mutates |
+| `compare_jobs` | 2-5 jobs side by side: status, model, runtime, outputs, numeric metrics from JSON outputs and the mean CA B-factor of PDB outputs → Markdown or CSV artifact. | mutates |
+| `cellgemma_predict` | One CellGemma prediction through the Studio relay (`api_cellgemma.build_request` / `call_predict` / `enrich`, same URL resolution); saves a CSV of all genes and a Markdown summary. Clear error when no server is connected; timeout capped at 600 s. | mutates |
+| `graph_enrich` | UniProt facts for `protein:<accession>` (+ `ENCODED_BY` gene and `HAS_STRUCTURE` PDB nodes) and PubChem facts for `compound:CID<n>` / `compound:<name>`, merged as props (`enriched_at`). Without keys: up to 10 unenriched Protein/Compound nodes. | network, mutates |
+
+`delegate_task` / `delegate_parallel` take `save_as_artifacts: true`: each successful subagent answer
+is stored as a Markdown artifact (title `<Role>: <task>`). Subagents run with
+`extras["subagent"] = True`, and `artifact_tools.new_artifact` refuses to create artifacts for them.
+The harness rules mention the new tools in two short lines.
+
+Tests: `tests/test_agent_artifact_tools.py` (CSV engine, SVG escaping and validity for all chart
+types, job/workspace → artifact with provenance and access checks, project file registration and the
+viewer role, diffs, table queries, charts from tables, job comparison, CellGemma with and without a
+server, graph enrichment with mocked UniProt/PubChem, delegation → artifacts).

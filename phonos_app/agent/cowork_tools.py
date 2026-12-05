@@ -398,7 +398,7 @@ def update_plan(ctx: ToolContext, args: dict) -> dict:
             "client_action": {"type": "plan", "steps": clean}}
 
 
-def _delegate_sync(ctx: ToolContext, tasks: list[dict]) -> dict:
+def _delegate_sync(ctx: ToolContext, tasks: list[dict], save: bool = False) -> dict:
     from flask import current_app
 
     extras = ctx.extras or {}
@@ -411,13 +411,50 @@ def _delegate_sync(ctx: ToolContext, tasks: list[dict]) -> dict:
     ):
         if event.get("type") == "_results":
             results = event["results"]
-    return delegate_result(results)
+    return delegate_result(results, ctx=ctx, save=bool(save))
 
 
-def delegate_result(results: list[dict]) -> dict:
+def _answer_markdown(item: dict) -> str:
+    role = str(item.get("role") or "general")
+    lines = [f"# {role.title()} answer", "", f"**Task:** {item.get('task') or ''}", "",
+             str(item.get("answer") or "").strip()]
+    used = item.get("tools_used") or []
+    if used:
+        lines += ["", f"_Tools used: {', '.join(dict.fromkeys(str(u) for u in used))}._"]
+    return "\n".join(lines) + "\n"
+
+
+def save_answers(ctx: ToolContext, results: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Store each successful subagent answer as a Markdown artifact; returns ``(briefs, events)``."""
+    from .artifact_tools import brief, new_artifact
+
+    briefs, events = [], []
+    for item in results:
+        if not item.get("ok") or not str(item.get("answer") or "").strip():
+            continue
+        title = f"{str(item.get('role') or 'helper').title()}: {' '.join(str(item.get('task') or '').split())}"
+        try:
+            art, event = new_artifact(ctx, kind="markdown", title=title[:120], content=_answer_markdown(item),
+                                      note=f"Subagent answer ({item.get('sub_id') or 'sub'})")
+        except ToolError:
+            continue
+        item["artifact_uid"] = art["uid"]
+        briefs.append(brief(art))
+        events.append(event)
+    return briefs, events
+
+
+def delegate_result(results: list[dict], *, ctx: ToolContext | None = None, save: bool = False) -> dict:
     ok = sum(1 for item in results if item.get("ok"))
-    return {"ok": ok > 0, "results": results,
-            "summary": f"{ok}/{len(results)} subagent(s) finished."}
+    out = {"ok": ok > 0, "results": results,
+           "summary": f"{ok}/{len(results)} subagent(s) finished."}
+    if save and ctx is not None and results:
+        briefs, events = save_answers(ctx, results)
+        if briefs:
+            out["artifacts"] = briefs
+            out["_artifact_events"] = events
+            out["summary"] += f" Saved {len(briefs)} answer(s) as artifacts."
+    return out
 
 
 def parse_delegate_args(name: str, args: dict) -> list[dict]:
@@ -438,11 +475,11 @@ def parse_delegate_args(name: str, args: dict) -> list[dict]:
 
 
 def delegate_task(ctx: ToolContext, args: dict) -> dict:
-    return _delegate_sync(ctx, parse_delegate_args("delegate_task", args))
+    return _delegate_sync(ctx, parse_delegate_args("delegate_task", args), bool(args.get("save_as_artifacts")))
 
 
 def delegate_parallel(ctx: ToolContext, args: dict) -> dict:
-    return _delegate_sync(ctx, parse_delegate_args("delegate_parallel", args))
+    return _delegate_sync(ctx, parse_delegate_args("delegate_parallel", args), bool(args.get("save_as_artifacts")))
 
 
 _PATH = {"path": {"type": "string", "description": "Path relative to the workspace root, e.g. analysis/plot.py"}}
@@ -518,12 +555,14 @@ COWORK_SPECS = [
                  "step": {"type": "string"}, "status": {"type": "string", "enum": list(PLAN_STATES)}},
                  "required": ["step"]}}}, ["steps"]),
              update_plan, "Planning"),
-    ToolSpec("delegate_task", "Delegate one focused sub-task to a subagent (roles: coder, researcher, analyst, summarizer, general). It has read-only tools and returns a written answer. Give it all context it needs.",
-             _schema({"task": {"type": "string"}, "role": _ROLE, "context": {"type": "string"}}, ["task"]),
+    ToolSpec("delegate_task", "Delegate one focused sub-task to a subagent (roles: coder, researcher, analyst, summarizer, general). It has read-only tools and returns a written answer. Give it all context it needs. save_as_artifacts=true keeps the answer as a Markdown artifact.",
+             _schema({"task": {"type": "string"}, "role": _ROLE, "context": {"type": "string"},
+                      "save_as_artifacts": {"type": "boolean"}}, ["task"]),
              delegate_task, "Planning", special="delegate"),
-    ToolSpec("delegate_parallel", "Run 2-4 independent sub-tasks in parallel subagents (e.g. literature + UniProt + structure check at once). Each returns a written answer.",
+    ToolSpec("delegate_parallel", "Run 2-4 independent sub-tasks in parallel subagents (e.g. literature + UniProt + structure check at once). Each returns a written answer. save_as_artifacts=true keeps each answer as a Markdown artifact.",
              _schema({"tasks": {"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "properties": {
-                 "task": {"type": "string"}, "role": _ROLE, "context": {"type": "string"}}, "required": ["task"]}}},
+                 "task": {"type": "string"}, "role": _ROLE, "context": {"type": "string"}}, "required": ["task"]}},
+                 "save_as_artifacts": {"type": "boolean"}},
                  ["tasks"]),
              delegate_parallel, "Planning", special="delegate"),
 ]

@@ -1,0 +1,246 @@
+"""HTTP routes for artifacts, the knowledge graph, workflows and connections.
+
+Registered on the Copilot blueprint (``router.agent_bp``), so the same opt-in
+gate, session login and CSRF rules apply.
+"""
+
+from __future__ import annotations
+
+import io
+
+from flask import Response, request, send_file, session
+
+from ..helpers import get_db, login_required
+from ..helpers.security import csrf_protect
+from . import artifacts, graph, project_scope, workspace
+from .platform_tools import connections, workflow_status
+from .router import _error, _json, _require_admin, _user, agent_bp
+from .tools import ToolContext, ToolError
+
+# Served artifacts (HTML, SVG) can never run script or reach the session.
+SANDBOX_CSP = ("sandbox; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; "
+               "font-src data:; frame-ancestors 'self'")
+
+
+def _project_arg():
+    payload = request.get_json(silent=True) if request.is_json else None
+    value = request.args.get("project") or (payload or {}).get("project_id")
+    return None if value in (None, "", "0", "null") else value
+
+
+def _scope_for(db, user, *, write: bool = False):
+    """``(scope_key, project_scope|None)`` for ``?project=``, else the personal graph."""
+    project_id = _project_arg()
+    if project_id is None:
+        return graph.scope_key(project_id=None, user_id=user["id"]), None
+    scope = project_scope.resolve(db, user, project_id)
+    if write and not scope.writable:
+        raise project_scope.ScopeError("This project is read-only for you.")
+    return graph.scope_key(project_id=scope.project_id, user_id=user["id"]), scope
+
+
+# ---------------------------------------------------------------------------
+# artifacts
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/chats/<int:chat_id>/artifacts", methods=["GET"])
+@login_required
+def chat_artifacts(chat_id: int):
+    db = get_db()
+    return _json({"status": "success", "artifacts": artifacts.list_for_chat(db, int(session["user_id"]), chat_id)})
+
+
+@agent_bp.route("/api/agent/artifacts", methods=["GET"])
+@login_required
+def all_artifacts():
+    db = get_db()
+    project_id = _project_arg()
+    items = artifacts.list_for_user(db, int(session["user_id"]),
+                                    project_id=int(project_id) if project_id and str(project_id).isdigit() else None)
+    return _json({"status": "success", "artifacts": items})
+
+
+def _artifact_or_404(uid: str):
+    db = get_db()
+    version = request.args.get("version")
+    item = artifacts.get(db, int(session["user_id"]), uid, int(version) if version and version.isdigit() else None)
+    return item
+
+
+@agent_bp.route("/api/agent/artifacts/<uid>", methods=["GET"])
+@login_required
+def artifact_detail(uid: str):
+    item = _artifact_or_404(uid)
+    if not item:
+        return _error("Artifact not found.", 404)
+    if request.args.get("download") in ("1", "true"):
+        data = io.BytesIO(str(item.get("content") or "").encode("utf-8"))
+        response = send_file(data, as_attachment=True, download_name=item["filename"],
+                             mimetype=item.get("mime") or "text/plain")
+        response.headers["Content-Security-Policy"] = SANDBOX_CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+    return _json({"status": "success", "artifact": item})
+
+
+@agent_bp.route("/api/agent/artifacts/<uid>/raw", methods=["GET"])
+@login_required
+def artifact_raw(uid: str):
+    """The artifact as a page of its own (HTML/SVG preview in a new tab), fully sandboxed."""
+    item = _artifact_or_404(uid)
+    if not item:
+        return _error("Artifact not found.", 404)
+    mime = item.get("mime") or "text/plain"
+    if item.get("kind") not in ("html", "svg"):
+        mime = "text/plain"
+    response = Response(str(item.get("content") or ""), mimetype=mime)
+    response.headers["Content-Security-Policy"] = SANDBOX_CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@agent_bp.route("/api/agent/artifacts/<uid>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def artifact_delete(uid: str):
+    db = get_db()
+    if not artifacts.delete(db, int(session["user_id"]), uid):
+        return _error("Artifact not found.", 404)
+    return _json({"status": "success"})
+
+
+@agent_bp.route("/api/agent/artifacts/<uid>/save", methods=["POST"])
+@login_required
+@csrf_protect
+def artifact_save(uid: str):
+    """Copy an artifact version into the Copilot workspace (personal or the project's copilot/ folder)."""
+    db = get_db()
+    user = _user(db)
+    item = _artifact_or_404(uid)
+    if not item:
+        return _error("Artifact not found.", 404)
+    payload = request.get_json(silent=True) or {}
+    path = str(payload.get("path") or f"artifacts/{item['filename']}").strip()
+    project_id = payload.get("project_id") or item.get("project_id")
+    try:
+        owner = project_scope.resolve(db, user, project_id) if project_id else int(user["id"])
+        data = workspace.write_text(db, owner, path, str(item.get("content") or ""), chat_id=item.get("chat_id"),
+                                    tool="artifact_save")
+    except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", **data})
+
+
+# ---------------------------------------------------------------------------
+# graph
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/graph", methods=["GET"])
+@login_required
+def graph_snapshot():
+    db = get_db()
+    user = _user(db)
+    try:
+        key, _scope = _scope_for(db, user)
+        limit = int(request.args.get("limit") or 600)
+        data = graph.snapshot(db, key, limit=limit, label=(request.args.get("label") or "").strip())
+    except (project_scope.ScopeError, graph.GraphError, ValueError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "scope": key, **data})
+
+
+@agent_bp.route("/api/agent/graph/node", methods=["GET"])
+@login_required
+def graph_node():
+    db = get_db()
+    user = _user(db)
+    try:
+        key, _scope = _scope_for(db, user)
+        data = graph.neighborhood(db, key, request.args.get("key") or "",
+                                  depth=int(request.args.get("depth") or 1))
+    except (project_scope.ScopeError, graph.GraphError, ValueError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "scope": key, **data})
+
+
+@agent_bp.route("/api/agent/graph/import", methods=["POST"])
+@login_required
+@csrf_protect
+def graph_import():
+    db = get_db()
+    user = _user(db)
+    try:
+        _key, scope = _scope_for(db, user, write=True)
+        if scope is None:
+            return _error("Choose a project to import.", 400)
+        result = graph.build_from_project(db, scope.project_id)
+    except (project_scope.ScopeError, graph.GraphError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", **result})
+
+
+@agent_bp.route("/api/agent/graph", methods=["DELETE"])
+@login_required
+@csrf_protect
+def graph_clear():
+    db = get_db()
+    user = _user(db)
+    if (request.get_json(silent=True) or {}).get("confirm") is not True:
+        return _error("Send {\"confirm\": true} to clear the graph.", 400)
+    try:
+        key, _scope = _scope_for(db, user, write=True)
+        graph.clear(db, key)
+    except (project_scope.ScopeError, graph.GraphError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "scope": key})
+
+
+# ---------------------------------------------------------------------------
+# workflows + connections
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/workflows", methods=["GET"])
+@login_required
+def workflows():
+    db = get_db()
+    user = _user(db)
+    ctx = ToolContext(db=db, user_id=int(user["id"]), is_admin=bool(user.get("is_admin")), user=user)
+    project_id = _project_arg()
+    try:
+        data = workflow_status(ctx, {"project_id": int(project_id)} if project_id else {})
+    except (ToolError, ValueError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", **data})
+
+
+@agent_bp.route("/api/agent/connections", methods=["GET"])
+@login_required
+def connections_status():
+    db = get_db()
+    return _json({"status": "success", **connections(db, _user(db))})
+
+
+@agent_bp.route("/api/agent/connections/graph", methods=["PUT"])
+@login_required
+@csrf_protect
+def connections_graph_save():
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    try:
+        saved = graph.save_neo4j_config(db, int(user["id"]), request.get_json(silent=True) or {})
+    except graph.GraphError as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "neo4j": saved})
+
+
+@agent_bp.route("/api/agent/connections/graph/test", methods=["POST"])
+@login_required
+@csrf_protect
+def connections_graph_test():
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    return _json({"status": "success", **graph.neo4j_test(db)})

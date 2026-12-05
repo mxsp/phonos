@@ -135,6 +135,63 @@ def ensure_schema(db=None) -> None:
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
             """,
+            # Artifacts: versioned documents, tables, figures and code the
+            # assistant produces in a chat (each version is its own row).
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_artifacts (
+                id {pk},
+                uid TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1,
+                user_id INTEGER NOT NULL,
+                chat_id INTEGER,
+                project_id INTEGER,
+                kind TEXT NOT NULL,
+                title TEXT,
+                language TEXT,
+                content TEXT,
+                size INTEGER NOT NULL DEFAULT 0,
+                note TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                deleted_at TIMESTAMP
+            )
+            """,
+            # Knowledge graph (built-in backend): a property graph per scope
+            # ("project:<id>" or "user:<id>").
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_graph_nodes (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                node_key TEXT NOT NULL,
+                label TEXT NOT NULL,
+                name TEXT,
+                props TEXT,
+                source TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_graph_edges (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                src_key TEXT NOT NULL,
+                dst_key TEXT NOT NULL,
+                rel TEXT NOT NULL,
+                props TEXT,
+                source TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_phonos_agent_artifacts_uid "
+            "ON phonos_agent_artifacts(uid, version)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_artifacts_chat "
+            "ON phonos_agent_artifacts(chat_id, id)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_phonos_agent_graph_nodes_key "
+            "ON phonos_agent_graph_nodes(scope_key, node_key)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_phonos_agent_graph_edges_key "
+            "ON phonos_agent_graph_edges(scope_key, src_key, dst_key, rel)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_graph_edges_dst "
+            "ON phonos_agent_graph_edges(scope_key, dst_key)",
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_notes_user "
             "ON phonos_agent_notes(user_id, updated_at DESC)",
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_changes_user "

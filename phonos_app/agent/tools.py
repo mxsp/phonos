@@ -1531,18 +1531,32 @@ def tool_summary() -> dict:
 def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enabled: bool = True) -> dict:
     spec = TOOLS.get(str(name))
     if spec is None:
-        raise ToolError(f"Unknown tool: {name}")
+        from .harness import suggest_tools
+
+        close = suggest_tools(str(name), TOOLS.keys())
+        hint = f" Did you mean: {', '.join(close)}?" if close else ""
+        raise ToolError(f"Unknown tool: {name}.{hint}")
     if spec.network and not web_enabled:
         raise ToolError("Web access is switched off in the assistant settings.")
     if spec.admin_only and not ctx.is_admin:
         raise ToolError(f"{name} is available to administrators only.")
     if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments or "{}")
-        except json.JSONDecodeError as exc:
-            raise ToolError("The tool arguments are not valid JSON.") from exc
+        from .harness import repair_arguments
+
+        repaired, _note = repair_arguments(arguments)
+        if repaired is None:
+            raise ToolError("The tool arguments are not valid JSON.")
+        arguments = repaired
     if not isinstance(arguments, dict):
         raise ToolError("The tool arguments must be an object.")
+    # Coerce harmless type slips ("5" for an integer) and reject real mismatches
+    # with a precise message. Required keys stay the handler's business: many
+    # default to the entity in view.
+    from .harness import validate_arguments
+
+    arguments, problems = validate_arguments(spec.parameters, arguments, check_required=False)
+    if problems:
+        raise ToolError(f"Invalid arguments for {name}: " + "; ".join(problems) + ".")
     try:
         result = spec.handler(ctx, arguments)
         ctx.db.commit()
@@ -1568,6 +1582,9 @@ TOOL_SPECS.extend(BIO_SPECS)
 from .science_tools import SCIENCE_SPECS  # noqa: E402
 from .cowork_tools import COWORK_SPECS  # noqa: E402
 
+from .platform_tools import PLATFORM_SPECS  # noqa: E402
+
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
+TOOL_SPECS.extend(PLATFORM_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}

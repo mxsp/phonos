@@ -22,12 +22,15 @@ from datetime import datetime, timezone
 # cowork and science catalogs at its end.
 from .tools import TOOLS, ToolContext, ToolError, execute_tool, schemas_for, tool_summary  # isort: skip
 from . import approvals, notes, page_context, settings as agent_settings, store, subagents
+from .harness import LoopGuard, compact_history, repair_arguments, suggest_tools, validate_arguments
 from .concurrency import pause
 from .cowork_tools import delegate_result, parse_delegate_args
 from .llm import ProviderError, stream_completion
 
 MAX_STEPS_CAP = 30
 APPROVAL_TIMEOUT_S = 600
+REPEAT_LIMIT = 3            # identical tool calls per turn before the harness refuses
+DEFAULT_CONTEXT_CHARS = 160_000
 
 
 def _now() -> datetime:
@@ -131,6 +134,14 @@ def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: di
         "analysis sub-tasks use delegate_parallel (2-4 subagents) or delegate_task; give them full context, "
         "they cannot see this chat.\n"
         "- Save durable facts the user wants remembered with save_note (ask if unsure). Do not store secrets.\n"
+        "- Deliverables the user will keep or download (reports, tables, figures, code, structures, molecule "
+        "lists, diagrams) go into create_artifact; refine them with update_artifact instead of re-pasting. "
+        "Keep the chat reply short and point to the artifact.\n"
+        "- The project knowledge graph (graph_* tools) links proteins, compounds, targets, papers, jobs and "
+        "results. Record relationships you establish with graph_upsert (stable keys like protein:<UniProt>, "
+        "compound:CID<n>, paper:PMID<n>); use graph_import_project to load the project's jobs and files first.\n"
+        "- For 'is X configured / why does Y fail' questions use platform_status. Never ask the user to paste "
+        "API keys or passwords into the chat; point them to the settings page instead.\n"
         "- Prefer exact tools over mental arithmetic: calculate, convert_units, solution_calc, "
         "protein_extinction, statistics_summary, sequence tools.\n"
         "- Report tool errors plainly and suggest the next concrete step.\n"
@@ -237,8 +248,14 @@ def run_stream(
     tools = schemas_for(web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready)
     messages = [{"role": "system", "content": system_prompt(db, user, chat, context, prefs=prefs,
                                                             shell_ready=shell_ready, scope=scope)}]
-    messages.extend(store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int)))
+    history = store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int))
+    budget = agent_settings.numeric(settings, "context_chars", DEFAULT_CONTEXT_CHARS, int)
+    history, dropped = compact_history(history, max(0, budget - len(messages[0]["content"])))
+    messages.extend(history)
     db.commit()
+    if dropped:
+        yield {"type": "context", "dropped_messages": dropped,
+               "detail": f"{dropped} older message(s) were left out to fit the context budget."}
 
     max_steps = max(1, min(agent_settings.numeric(settings, "max_steps", 10, int), MAX_STEPS_CAP))
     temperature = agent_settings.numeric(settings, "temperature", 0.2, float)
@@ -266,6 +283,9 @@ def run_stream(
     last_assistant = None
     step = 0
     stopped = False
+    guard = LoopGuard(REPEAT_LIMIT)
+    totals = {"prompt_tokens": 0, "completion_tokens": 0, "tool_calls": 0, "tool_errors": 0, "retries": 0}
+    turn_started = time.monotonic()
 
     try:
         for step in range(1, max_steps + 1):
@@ -296,6 +316,11 @@ def run_stream(
                         yield {"type": "delta", "text": event["text"]}
                     elif event.get("type") == "reasoning":
                         yield {"type": "reasoning", "text": event["text"]}
+                    elif event.get("type") == "retry":
+                        totals["retries"] += 1
+                        yield {"type": "retry", "attempt": event.get("attempt"), "wait_s": event.get("wait_s"),
+                               "http_status": event.get("http_status"),
+                               "detail": "The model endpoint is busy or unreachable; retrying."}
                     elif event.get("type") == "done":
                         calls = event.get("tool_calls") or []
                         usage = event.get("usage") or {}
@@ -313,6 +338,11 @@ def run_stream(
                 return
 
             content = "".join(content_parts)
+            for key in ("prompt_tokens", "completion_tokens"):
+                try:
+                    totals[key] += int((usage or {}).get(key) or 0)
+                except (TypeError, ValueError):
+                    pass
             used_ids: set[str] = set()
             for call in calls:
                 if isinstance(call, dict):
@@ -347,14 +377,26 @@ def run_stream(
                 function = call.get("function") or {}
                 name = str(function.get("name") or "")
                 raw_arguments = function.get("arguments") or "{}"
-                try:
-                    parsed = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
-                    if not isinstance(parsed, dict):
-                        parsed = {}
-                except json.JSONDecodeError:
+                parsed, repair_note = repair_arguments(raw_arguments)
+                arg_error = ""
+                if parsed is None:
                     parsed = {}
+                    arg_error = (f"The arguments for {name} are not valid JSON ({repair_note}). "
+                                 "Send a single JSON object that matches the tool's parameters.")
                 call_id = str(call.get("id"))
                 spec = TOOLS.get(name)
+                if not arg_error and spec is not None:
+                    parsed, problems = validate_arguments(spec.parameters, parsed)
+                    if problems:
+                        arg_error = f"Invalid arguments for {name}: " + "; ".join(problems) + ". Fix them and call again."
+                if not arg_error and spec is None:
+                    close = suggest_tools(name, TOOLS.keys())
+                    arg_error = f"There is no tool named '{name}'." + (
+                        f" Did you mean: {', '.join(close)}?" if close else " Use only tools from the list you were given.")
+                if not arg_error and guard.hit(name, parsed):
+                    arg_error = (f"{name} was already called {REPEAT_LIMIT - 1} times with the same arguments in this "
+                                 "turn. Use the earlier result, change the arguments or answer the user.")
+                started = time.monotonic()
                 if cancel_event.is_set():
                     # Every announced call still needs a result so the history stays valid.
                     stopped = True
@@ -370,8 +412,10 @@ def run_stream(
                     }
                     result = None
                     ok = True
+                    if arg_error:
+                        result, ok = {"ok": False, "error": arg_error, "harness": True}, False
                     # -- approval gate ------------------------------------------------
-                    if spec is not None and spec.approval and mode != "auto":
+                    if result is None and spec is not None and spec.approval and mode != "auto":
                         approval_id = approvals.create(chat["id"])
                         yield {
                             "type": "approval",
@@ -434,6 +478,12 @@ def run_stream(
                         except ToolError as exc:
                             result = {"ok": False, "error": str(exc)}
                             ok = False
+                artifact_event = result.pop("_artifact_event", None) if isinstance(result, dict) else None
+                if repair_note and ok and isinstance(result, dict):
+                    result.setdefault("note", f"Arguments were {repair_note}; send valid JSON next time.")
+                totals["tool_calls"] += 1
+                if not ok:
+                    totals["tool_errors"] += 1
                 content_for_model = store.trim_result(result)
                 tool_message = store.add_message(
                     db, chat["id"], "tool", content_for_model,
@@ -451,6 +501,10 @@ def run_stream(
                     action = None
                 if result.get("change_id") or result.get("files_changed") or result.get("files_deleted"):
                     yield {"type": "workspace_changed", "tool": name}
+                if result.get("graph_changed"):
+                    yield {"type": "graph_changed", "tool": name}
+                if isinstance(artifact_event, dict):
+                    yield {**artifact_event, "call_id": call_id}
                 yield {
                     "type": "tool_result",
                     "id": call_id,
@@ -460,6 +514,7 @@ def run_stream(
                     "preview": store.preview(result),
                     "client_action": action,
                     "message_id": tool_message["id"],
+                    "duration_ms": int((time.monotonic() - started) * 1000),
                 }
             if stopped:
                 break
@@ -474,6 +529,7 @@ def run_stream(
             "steps": step,
             "stopped": stopped,
             "model": model,
+            "stats": {**totals, "duration_s": round(time.monotonic() - turn_started, 1)},
         }
     finally:
         if stopped:

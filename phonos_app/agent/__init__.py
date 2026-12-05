@@ -33,6 +33,7 @@ def _unbuffer_sse(app) -> None:
 def register_agent_routes(app):
     """Register the assistant blueprint and its page on ``app``."""
     from .router import agent_bp
+    from . import router_extra  # noqa: F401 - registers artifact, graph and connection routes
 
     if "agent" not in app.blueprints:
         app.register_blueprint(agent_bp)

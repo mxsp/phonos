@@ -433,3 +433,72 @@ served from the browser cache.
 `tests/test_agent_cowork.py` covers workspace + undo, privacy, memory, lab maths, plans,
 approvals (deny/approve/auto), parallel subagents, profiles, the enable gate, shell
 sync/demux, project chats + `.mxt`, viewer read-only access and database import.
+
+## 14. Harness, artifacts, knowledge graph, workflows and connections (Dec 2026)
+
+### Tool-calling harness (`agent/harness.py`, `runner.py`, `llm.py`)
+
+- **Argument repair**: arguments that are almost JSON (code fences, trailing commas, single quotes,
+  Python literals, a stream cut off mid-object) are repaired instead of silently becoming `{}`.
+  The model is told what was repaired.
+- **Schema validation**: arguments are checked against the tool's JSON schema before the tool runs
+  (required keys, primitive types, enums; harmless slips like `"5"` for an integer are coerced). A
+  bad call returns a precise error to the model, which can fix it in the next step.
+- **Unknown tools** get "did you mean" suggestions; **loop guard**: the third identical call in one
+  turn is refused with a hint to use the earlier result.
+- **Provider retries**: HTTP 408/409/425/429/5xx/529 and network errors are retried twice with
+  exponential backoff (honouring `Retry-After`); the UI shows a `retry` note.
+- **Context budget** (`context_chars`, default 160 000, Settings → Agent behaviour): older whole
+  turns are dropped first so tool calls and their results stay paired; a `context` event says so.
+- Every `tool_result` carries `duration_ms`; the `done` event carries `stats` (tool calls, errors,
+  retries, tokens, seconds), shown under each answer.
+- Keys starting with `_` in a tool result are runner side-channels and never reach the model or
+  the Tools tab.
+
+### Artifacts (`agent/artifacts.py`, table `phonos_agent_artifacts`)
+
+`create_artifact` / `update_artifact` / `list_artifacts` / `read_artifact`. Kinds: markdown, csv,
+json, svg, html, mermaid, code, pdb, cif, fasta, smiles, sdf, text. Every update is a new version
+(max 50 per artifact, 512 KB each). The runner streams an `artifact` event; the chat shows a card
+and the **Artifacts** tab shows list + viewer (version picker, copy, download, open, save to
+workspace, refine, delete). HTML renders in `<iframe sandbox>` without scripts and SVG via `<img>`;
+`/raw` and downloads are served with `Content-Security-Policy: sandbox`.
+
+Routes: `GET /api/agent/chats/<id>/artifacts`, `GET /api/agent/artifacts[?project=]`,
+`GET|DELETE /api/agent/artifacts/<uid>[?version=&download=1]`, `GET /api/agent/artifacts/<uid>/raw`,
+`POST /api/agent/artifacts/<uid>/save`.
+
+### Knowledge graph (`agent/graph.py`)
+
+A property graph per project (`project:<id>`) or personal scope (`user:<id>`), stored in
+`phonos_agent_graph_nodes` / `phonos_agent_graph_edges` (SQLite and PostgreSQL). Node keys are
+`<type>:<id>` (`protein:P00533`, `compound:CID176870`, `paper:PMID…`, `job:<job_id>`).
+Tools: `graph_upsert` (missing edge endpoints become stubs, props merge), `graph_query`
+(search / node / neighbors depth 1-3 / shortest path / stats), `graph_import_project` (project,
+jobs, models, files, pipelines, flows; idempotent), `graph_delete` (approval), `graph_cypher`.
+The **Graph** tab draws it (force layout, pan/zoom, label filter, search, node details).
+
+**Neo4j (optional)**: Settings → Connections (admin) or `PHONOS_NEO4J_URL`, `PHONOS_NEO4J_USER`,
+`PHONOS_NEO4J_PASSWORD`, `PHONOS_NEO4J_DATABASE`. Writes are mirrored as
+`(:PhonosNode {scope, key, label, name, props})-[:PHONOS_REL {rel}]->()`; `graph_cypher` (administrators
+only, because Neo4j holds every project's mirror) runs read-only Cypher (write clauses and admin procedures are refused, `access-mode: READ` is sent, a
+`LIMIT` is added). The password is sealed with `data_crypto` and never returned.
+
+Routes: `GET /api/agent/graph[?project=&label=&limit=]`, `GET /api/agent/graph/node?key=&depth=`,
+`POST /api/agent/graph/import`, `DELETE /api/agent/graph` (body `{"confirm": true}`).
+
+### Workflows and platform access
+
+- `workflow_status` and `GET /api/agent/workflows[?project=]`: pipelines and flow runs with
+  progress, jobs by status. The **Workflows** tab refreshes every 15 s while open.
+- `platform_status` and `GET /api/agent/connections`: Copilot endpoint, profiles, Docker/Shell,
+  model containers (admins), graph backend, science providers (key present + source, never the
+  value). Admin-only read tools `list_containers` and `container_logs`.
+- Keys are still set only in the UI (Server Settings → Providers, Copilot Settings); the system
+  prompt tells the model never to ask for keys in the chat.
+
+### Tests
+
+`tests/test_agent_platform.py` (harness functions, artifact lifecycle and sandbox headers, runner
+events and harness errors, graph upsert/query/path/import/access, Cypher guard, connections,
+provider retry).

@@ -940,6 +940,7 @@
                     h('span', { class: 'pa-tool-status is-' + status.key }, [
                         h('span', { class: 'pa-tool-dot' }),
                         h('span', { text: status.label }),
+                        result && result.duration_ms != null ? h('span', { class: 'pa-tool-ms', text: result.duration_ms < 1000 ? result.duration_ms + ' ms' : (result.duration_ms / 1000).toFixed(1) + ' s' }) : null,
                     ]),
                 ]),
                 h('td', { class: 'pa-tool-cell-summary', text: summary || 'No result stored.' }),
@@ -1242,6 +1243,7 @@
                 summary: event.summary,
                 preview: event.preview,
                 error: event.ok ? '' : event.summary,
+                duration_ms: event.duration_ms,
             };
             if (streamTools) {
                 const table = renderToolTable(state.streamToolCalls, function (id) { return state.streamToolResults[id]; });
@@ -1255,6 +1257,16 @@
             showError(event.detail || 'The assistant reported an error.');
         } else if (event.type === 'done') {
             if (state.autoSpeak || state.live) speakText(state.streamText);
+            const stats = event.stats || {};
+            const extras = streamExtras();
+            if (extras && stats.tool_calls) {
+                const bits = [stats.tool_calls + ' tool call' + (stats.tool_calls === 1 ? '' : 's')];
+                if (stats.tool_errors) bits.push(stats.tool_errors + ' failed');
+                if (stats.retries) bits.push(stats.retries + ' retr' + (stats.retries === 1 ? 'y' : 'ies'));
+                if (stats.prompt_tokens || stats.completion_tokens) bits.push(((stats.prompt_tokens || 0) + (stats.completion_tokens || 0)).toLocaleString() + ' tokens');
+                if (stats.duration_s != null) bits.push(stats.duration_s + 's');
+                extras.appendChild(h('div', { class: 'pa-turn-stats', text: bits.join(' · ') }));
+            }
         }
     }
 
@@ -1704,6 +1716,33 @@
             renderPlanCard();
             return true;
         }
+        if (event.type === 'artifact') {
+            const card = renderArtifactCard(event);
+            if (extras) extras.appendChild(card);
+            state.artifactStale = true;
+            if (state.tab === 'artifacts' && state.stageEls.panels && state.stageEls.panels.artifacts) {
+                state.artifactFocus = event.uid;
+                renderArtifactsPanel(state.stageEls.panels.artifacts);
+            }
+            scrollMessages();
+            return true;
+        }
+        if (event.type === 'graph_changed') {
+            state.graphStale = true;
+            if (state.tab === 'graph' && state.stageEls.panels && state.stageEls.panels.graph) {
+                renderGraphPanel(state.stageEls.panels.graph);
+            }
+            return true;
+        }
+        if (event.type === 'retry' || event.type === 'context') {
+            if (extras) {
+                const text = event.type === 'retry'
+                    ? 'Model endpoint busy' + (event.http_status ? ' (HTTP ' + event.http_status + ')' : '') + ' — retry ' + event.attempt + ' in ' + event.wait_s + 's…'
+                    : (event.detail || 'Older messages were left out to fit the context.');
+                extras.appendChild(h('div', { class: 'pa-harness-note', role: 'status', text: text }));
+            }
+            return true;
+        }
         if (event.type === 'workspace_changed') {
             state.wsStale = true;
             if (state.tab === 'workspace' && state.stageEls.panels && state.stageEls.panels.workspace) {
@@ -1810,6 +1849,13 @@
             } else if ((name === 'delegate_task' || name === 'delegate_parallel') && result) {
                 const node = renderSubagentSummary(result);
                 if (node) nodes.push(node);
+            } else if ((name === 'create_artifact' || name === 'update_artifact') && result && result.ok !== false) {
+                const data = parsePreview(result);
+                const art = data && data.artifact;
+                if (art && art.uid) {
+                    nodes.push(renderArtifactCard({ uid: art.uid, version: art.version, kind: art.kind, title: art.title,
+                        kind_label: art.kind, action: name === 'update_artifact' ? 'updated' : 'created' }));
+                }
             }
         });
         return nodes;
@@ -2564,6 +2610,7 @@
         host.appendChild(form);
         host.appendChild(renderProfilesSection());
         host.appendChild(renderCoworkSettings());
+        host.appendChild(renderConnectionsSection());
     }
 
     function renderEnableCard() {
@@ -2697,6 +2744,7 @@
         const permission = h('select', { class: 'pa-select', disabled: !isAdmin });
         [['ask', 'Ask before every command (recommended)'], ['auto', 'Run commands without asking']].forEach(function (pair) { permission.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         permission.value = settings.permission_default || 'ask';
+        const contextChars = h('input', { type: 'number', min: '8000', max: '2000000', step: '1000', value: settings.context_chars || 160000, disabled: !isAdmin });
         const status = h('span', { class: 'pa-muted' });
         section.appendChild(h('div', { class: 'pa-settings-form' }, [
             h('div', { class: 'pa-field-row' }, [field('Subagent endpoint', subProfile), field('Subagent model', subModel)]),
@@ -2704,6 +2752,7 @@
             h('label', { class: 'pa-check' }, [shellOn, h('span', { text: 'Terminal tools: let Copilot run commands in the administrator\'s Phonos Shell container' })]),
             h('p', { class: 'pa-muted', text: shell.available ? 'Phonos Shell: available on this server.' : ('Phonos Shell: ' + (shell.reason || 'not available')) }),
             field('Default permission for commands', permission),
+            field('Context budget (characters)', contextChars, 'Older turns are left out (tool calls and results stay paired) when a chat grows beyond this. ~4 characters ≈ 1 token.'),
             h('div', { class: 'pa-settings-actions' }, [
                 button('Save', 'pa-btn pa-btn-primary', async function () {
                     status.textContent = 'Saving…';
@@ -2711,6 +2760,7 @@
                         const data = await api('PUT', '/settings', {
                             subagent_profile: subProfile.value, subagent_model: subModel.value,
                             reasoning_effort: effort.value, shell_enabled: shellOn.checked, permission_default: permission.value,
+                            context_chars: contextChars.value,
                         });
                         state.config.settings = data.settings;
                         status.textContent = 'Saved.';
@@ -3049,6 +3099,663 @@
     // ---------------------------------------------------------------------
     // shared navigation
     // ---------------------------------------------------------------------
+    // ---------------------------------------------------------------------
+    // artifacts
+    // ---------------------------------------------------------------------
+    const ARTIFACT_ICONS = { markdown: 'file', csv: 'list', json: 'file', svg: 'spark', html: 'external', mermaid: 'spark', code: 'terminal', pdb: 'spark', cif: 'spark', fasta: 'file', smiles: 'file', sdf: 'file', text: 'file' };
+
+    function utf8Base64(text) {
+        try { return btoa(unescape(encodeURIComponent(String(text || '')))); } catch (err) { return ''; }
+    }
+
+    function parseCsv(text) {
+        const rows = [];
+        const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n').filter(function (l) { return l.trim() !== ''; });
+        if (!lines.length) return rows;
+        const sep = (lines[0].split('\t').length > lines[0].split(',').length) ? '\t' : ',';
+        lines.slice(0, 2000).forEach(function (line) {
+            const out = [];
+            let cur = '';
+            let quoted = false;
+            for (let i = 0; i < line.length; i += 1) {
+                const ch = line[i];
+                if (quoted) {
+                    if (ch === '"' && line[i + 1] === '"') { cur += '"'; i += 1; }
+                    else if (ch === '"') quoted = false;
+                    else cur += ch;
+                } else if (ch === '"') quoted = true;
+                else if (ch === sep) { out.push(cur); cur = ''; }
+                else cur += ch;
+            }
+            out.push(cur);
+            rows.push(out);
+        });
+        return rows;
+    }
+
+    function renderArtifactBody(item) {
+        const kind = item.kind || 'text';
+        const content = String(item.content || '');
+        if (kind === 'markdown') {
+            return h('div', { class: 'pa-art-doc' }, [renderMarkdown(content)]);
+        }
+        if (kind === 'csv') {
+            const rows = parseCsv(content);
+            if (!rows.length) return h('p', { class: 'pa-muted', text: 'Empty table.' });
+            const head = rows[0];
+            const table = h('table', { class: 'pa-art-table' }, [
+                h('thead', {}, [h('tr', {}, head.map(function (cell) { return h('th', { text: cell }); }))]),
+                h('tbody', {}, rows.slice(1).map(function (row) {
+                    return h('tr', {}, head.map(function (_, i) {
+                        const value = row[i] == null ? '' : row[i];
+                        return h('td', { class: /^-?\d+(\.\d+)?([eE]-?\d+)?$/.test(value.trim()) ? 'is-num' : '', text: value });
+                    }));
+                })),
+            ]);
+            const wrap = h('div', { class: 'pa-art-table-wrap' }, [table]);
+            if (rows.length >= 2000) wrap.appendChild(h('p', { class: 'pa-muted', text: 'Showing the first 2,000 rows. Download for the full table.' }));
+            return wrap;
+        }
+        if (kind === 'json') {
+            let pretty = content;
+            try { pretty = JSON.stringify(JSON.parse(content), null, 2); } catch (err) { /* show as is */ }
+            return h('pre', { class: 'pa-art-code', text: pretty });
+        }
+        if (kind === 'svg') {
+            // An <img> never runs scripts inside the SVG.
+            return h('div', { class: 'pa-art-figure' }, [h('img', { alt: item.title || 'SVG figure', src: 'data:image/svg+xml;base64,' + utf8Base64(content) })]);
+        }
+        if (kind === 'html') {
+            const frame = h('iframe', { class: 'pa-art-frame', title: item.title || 'HTML artifact', sandbox: '', referrerpolicy: 'no-referrer' });
+            frame.srcdoc = content;
+            return frame;
+        }
+        const pre = h('pre', { class: 'pa-art-code' + (kind === 'code' ? ' is-code' : '') });
+        const lines = content.split('\n');
+        lines.slice(0, 5000).forEach(function (line, index) {
+            pre.appendChild(h('span', { class: 'pa-art-line' }, [h('span', { class: 'pa-art-ln', text: String(index + 1) }), document.createTextNode(line + '\n')]));
+        });
+        if (lines.length > 5000) pre.appendChild(document.createTextNode('… ' + (lines.length - 5000) + ' more lines (download for the full file)'));
+        return pre;
+    }
+
+    async function fetchArtifact(uid, version) {
+        const data = await api('GET', '/artifacts/' + encodeURIComponent(uid) + (version ? '?version=' + version : ''));
+        return data.artifact;
+    }
+
+    function artifactToolbar(item, host, options) {
+        const versions = item.versions || [];
+        const bar = h('div', { class: 'pa-art-toolbar' });
+        if (versions.length > 1) {
+            const select = h('select', { class: 'pa-select pa-select-sm', 'aria-label': 'Version' });
+            versions.forEach(function (v) {
+                select.appendChild(h('option', { value: String(v.version), text: 'v' + v.version + (v.version === item.latest_version ? ' (latest)' : '') }));
+            });
+            select.value = String(item.version);
+            select.addEventListener('change', async function () {
+                try { renderArtifactViewer(host, await fetchArtifact(item.uid, select.value), options); } catch (err) { showError(err.message); }
+            });
+            bar.appendChild(select);
+        } else {
+            bar.appendChild(h('span', { class: 'pa-art-badge', text: 'v' + (item.version || 1) }));
+        }
+        bar.appendChild(button('Copy', 'pa-btn pa-btn-sm', function () {
+            if (navigator.clipboard) navigator.clipboard.writeText(String(item.content || '')).catch(function () { /* ignore */ });
+        }));
+        bar.appendChild(h('a', { class: 'pa-btn pa-btn-sm', href: '/api/agent/artifacts/' + encodeURIComponent(item.uid) + '?download=1&version=' + item.version, download: item.filename || '' }, [icon('download', 13), h('span', { text: 'Download' })]));
+        if (item.kind === 'html' || item.kind === 'svg') {
+            bar.appendChild(h('a', { class: 'pa-btn pa-btn-sm', href: '/api/agent/artifacts/' + encodeURIComponent(item.uid) + '/raw?version=' + item.version, target: '_blank', rel: 'noopener' }, [icon('external', 13), h('span', { text: 'Open' })]));
+        }
+        bar.appendChild(button('Save to workspace', 'pa-btn pa-btn-sm', async function () {
+            try {
+                const data = await api('POST', '/artifacts/' + encodeURIComponent(item.uid) + '/save' + (item.version ? '?version=' + item.version : ''), projectPayload({}));
+                state.wsStale = true;
+                bar.appendChild(h('span', { class: 'pa-muted', text: 'Saved as ' + data.path }));
+            } catch (err) { showError(err.message); }
+        }, 'save'));
+        bar.appendChild(button('Refine', 'pa-btn pa-btn-sm', function () {
+            askAbout('Refine the artifact "' + (item.title || item.uid) + '" (uid ' + item.uid + '): ');
+        }, 'spark'));
+        if (options && options.allowDelete) {
+            bar.appendChild(button('', 'pa-icon-btn is-danger', async function () {
+                if (!window.confirm('Delete the artifact "' + (item.title || '') + '" and all its versions?')) return;
+                try {
+                    await api('DELETE', '/artifacts/' + encodeURIComponent(item.uid));
+                    if (options.onDelete) options.onDelete();
+                } catch (err) { showError(err.message); }
+            }, 'trash'));
+        }
+        return bar;
+    }
+
+    function renderArtifactViewer(host, item, options) {
+        clear(host);
+        host.appendChild(h('div', { class: 'pa-art-head' }, [
+            h('div', { class: 'pa-art-title' }, [icon(ARTIFACT_ICONS[item.kind] || 'file', 16),
+                h('strong', { text: item.title || item.uid }),
+                h('span', { class: 'pa-muted', text: (item.kind_label || item.kind) + ' · ' + formatBytes(item.size || 0) })]),
+            artifactToolbar(item, host, options),
+        ]));
+        host.appendChild(h('div', { class: 'pa-art-body' }, [renderArtifactBody(item)]));
+    }
+
+    function renderArtifactCard(event) {
+        const card = h('div', { class: 'pa-art-card', role: 'group', 'aria-label': 'Artifact ' + (event.title || '') });
+        const open = function () {
+            state.artifactFocus = event.uid;
+            setTab('artifacts');
+        };
+        card.appendChild(h('button', { type: 'button', class: 'pa-art-card-head', onclick: open }, [
+            h('span', { class: 'pa-art-card-icon' }, [icon(ARTIFACT_ICONS[event.kind] || 'file', 16)]),
+            h('span', { class: 'pa-art-card-text' }, [
+                h('strong', { text: event.title || 'Artifact' }),
+                h('span', { class: 'pa-muted', text: (event.kind_label || event.kind || '') + ' · v' + (event.version || 1) + (event.action === 'updated' ? ' · updated' : '') }),
+            ]),
+            h('span', { class: 'pa-art-card-open', text: 'Open' }),
+        ]));
+        if (event.content && ['markdown', 'csv', 'svg', 'json', 'code', 'text', 'fasta', 'smiles', 'mermaid'].indexOf(event.kind) >= 0) {
+            const preview = h('div', { class: 'pa-art-card-preview' }, [renderArtifactBody(event)]);
+            card.appendChild(preview);
+        }
+        return card;
+    }
+
+    async function renderArtifactsPanel(host) {
+        clear(host);
+        const head = h('div', { class: 'pa-panel-head' }, [
+            h('div', {}, [h('h2', { text: 'Artifacts' }),
+                h('p', { class: 'pa-muted', text: 'Reports, tables, figures, code and structures Copilot produced. Every change is a new version.' })]),
+            h('div', { class: 'pa-panel-actions' }, [
+                (function () {
+                    const sel = h('select', { class: 'pa-select pa-select-sm', 'aria-label': 'Which artifacts' }, [
+                        h('option', { value: 'chat', text: 'This chat' }), h('option', { value: 'all', text: 'All chats' + (currentProject() ? ' in project' : '') })]);
+                    sel.value = state.artifactScope || 'chat';
+                    sel.addEventListener('change', function () { state.artifactScope = sel.value; renderArtifactsPanel(host); });
+                    return sel;
+                })(),
+                button('', 'pa-icon-btn', function () { renderArtifactsPanel(host); }, 'refresh'),
+            ]),
+        ]);
+        host.appendChild(head);
+        const layout = h('div', { class: 'pa-art-layout' });
+        const list = h('div', { class: 'pa-art-list', role: 'list' });
+        const viewer = h('div', { class: 'pa-art-viewer' }, [h('p', { class: 'pa-muted', text: 'Select an artifact.' })]);
+        layout.appendChild(list);
+        layout.appendChild(viewer);
+        host.appendChild(layout);
+        let items = [];
+        try {
+            if ((state.artifactScope || 'chat') === 'chat') {
+                if (!state.chat) { list.appendChild(h('p', { class: 'pa-muted', text: 'Open a chat to see its artifacts.' })); return; }
+                items = (await api('GET', '/chats/' + state.chat.id + '/artifacts')).artifacts || [];
+            } else {
+                items = (await api('GET', '/artifacts' + projectQuery('?'))).artifacts || [];
+            }
+        } catch (err) { list.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
+        if (!items.length) {
+            list.appendChild(h('p', { class: 'pa-muted', text: 'No artifacts yet. Ask Copilot for a report, a results table or a figure.' }));
+            return;
+        }
+        const select = async function (uid, btn) {
+            list.querySelectorAll('.pa-art-item').forEach(function (n) { n.classList.remove('is-active'); });
+            if (btn) btn.classList.add('is-active');
+            viewer.textContent = 'Loading…';
+            try {
+                renderArtifactViewer(viewer, await fetchArtifact(uid), { allowDelete: true, onDelete: function () { renderArtifactsPanel(host); } });
+            } catch (err) { clear(viewer); viewer.appendChild(h('p', { class: 'pa-error', text: err.message })); }
+        };
+        let first = null;
+        items.forEach(function (item) {
+            const btn = button('', 'pa-art-item', function () { select(item.uid, btn); });
+            btn.setAttribute('role', 'listitem');
+            btn.appendChild(icon(ARTIFACT_ICONS[item.kind] || 'file', 15));
+            btn.appendChild(h('span', { class: 'pa-art-item-text' }, [
+                h('strong', { text: item.title || item.uid }),
+                h('span', { class: 'pa-muted', text: (item.kind_label || item.kind) + ' · v' + item.version + ' · ' + relativeTime(item.created_at) }),
+            ]));
+            list.appendChild(btn);
+            if (!first || item.uid === state.artifactFocus) first = { uid: item.uid, btn: btn };
+        });
+        if (first) select(first.uid, first.btn);
+        state.artifactFocus = null;
+    }
+
+    // ---------------------------------------------------------------------
+    // knowledge graph
+    // ---------------------------------------------------------------------
+    const GRAPH_COLORS = ['#22d3ee', '#34d399', '#f59e0b', '#a78bfa', '#f472b6', '#60a5fa', '#fb7185', '#a3e635', '#fbbf24', '#2dd4bf'];
+
+    function graphColor(label, labels) {
+        const index = labels.indexOf(label);
+        return GRAPH_COLORS[(index < 0 ? 0 : index) % GRAPH_COLORS.length];
+    }
+
+    function layoutGraph(nodes, edges, width, height) {
+        const pos = {};
+        const n = nodes.length || 1;
+        nodes.forEach(function (node, i) {
+            const angle = (2 * Math.PI * i) / n;
+            const r = Math.min(width, height) * 0.35;
+            pos[node.key] = { x: width / 2 + r * Math.cos(angle) + (Math.random() - 0.5) * 10, y: height / 2 + r * Math.sin(angle) + (Math.random() - 0.5) * 10, vx: 0, vy: 0 };
+        });
+        const k = Math.sqrt((width * height) / n) * (n < 30 ? 0.8 : 0.55);
+        const iterations = n > 400 ? 80 : 180;
+        for (let it = 0; it < iterations; it += 1) {
+            const temp = (1 - it / iterations) * k * 0.6;
+            for (let i = 0; i < nodes.length; i += 1) {
+                const a = pos[nodes[i].key];
+                for (let j = i + 1; j < nodes.length; j += 1) {
+                    const b = pos[nodes[j].key];
+                    let dx = a.x - b.x; let dy = a.y - b.y;
+                    let d2 = dx * dx + dy * dy;
+                    if (d2 < 0.01) { dx = Math.random(); dy = Math.random(); d2 = 1; }
+                    if (d2 > 9 * k * k) continue;
+                    const f = (k * k) / d2;
+                    a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+                }
+            }
+            edges.forEach(function (e) {
+                const a = pos[e.src]; const b = pos[e.dst];
+                if (!a || !b) return;
+                const dx = a.x - b.x; const dy = a.y - b.y;
+                const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+                const f = (d * d) / k / d;
+                a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+            });
+            nodes.forEach(function (node) {
+                const p = pos[node.key];
+                p.vx += (width / 2 - p.x) * 0.03; p.vy += (height / 2 - p.y) * 0.03;
+                const v = Math.sqrt(p.vx * p.vx + p.vy * p.vy) || 1;
+                p.x += (p.vx / v) * Math.min(v, temp); p.y += (p.vy / v) * Math.min(v, temp);
+                p.vx = 0; p.vy = 0;
+            });
+        }
+        return pos;
+    }
+
+    function svgEl(tag, attrs) {
+        const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        Object.keys(attrs || {}).forEach(function (key) { el.setAttribute(key, attrs[key]); });
+        return el;
+    }
+
+    function renderGraphCanvas(host, data, onSelect) {
+        clear(host);
+        const nodes = data.nodes || [];
+        const edges = data.edges || [];
+        if (!nodes.length) {
+            host.appendChild(h('div', { class: 'pa-graph-empty' }, [
+                h('p', { text: 'The graph is empty.' }),
+                h('p', { class: 'pa-muted', text: 'Import the project\'s jobs, models and files, or ask Copilot to record what it finds (proteins, compounds, targets, papers).' }),
+            ]));
+            return;
+        }
+        const width = Math.max(320, host.clientWidth || 800);
+        const height = Math.max(320, Math.min(640, Math.round(width * 0.62)));
+        const labels = Object.keys((data.stats && data.stats.labels) || {}).sort();
+        const pos = layoutGraph(nodes, edges, width, height);
+        // Fit the drawing to the nodes (disconnected parts drift apart) and keep labels readable.
+        let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+        nodes.forEach(function (node) {
+            const p = pos[node.key];
+            minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
+        });
+        const pad = 60;
+        let vbW = Math.max(maxX - minX + pad * 2, width * 0.5);
+        let vbH = Math.max(maxY - minY + pad * 2, height * 0.5);
+        if (vbW / vbH > width / height) vbH = vbW * height / width; else vbW = vbH * width / height;
+        const vbX = (minX + maxX) / 2 - vbW / 2;
+        const vbY = (minY + maxY) / 2 - vbH / 2;
+        const unit = vbW / width; // SVG units per screen pixel
+        const svg = svgEl('svg', { viewBox: [vbX, vbY, vbW, vbH].join(' '), class: 'pa-graph-svg', role: 'img', 'aria-label': 'Knowledge graph with ' + nodes.length + ' nodes' });
+        svg.style.setProperty('--pa-graph-font', (12 * unit).toFixed(2) + 'px');
+        svg.style.setProperty('--pa-graph-stroke', (1.3 * unit).toFixed(2) + 'px');
+        const view = svgEl('g', {});
+        svg.appendChild(view);
+        const degree = {};
+        edges.forEach(function (e) { degree[e.src] = (degree[e.src] || 0) + 1; degree[e.dst] = (degree[e.dst] || 0) + 1; });
+        const edgeEls = [];
+        edges.forEach(function (e) {
+            const a = pos[e.src]; const b = pos[e.dst];
+            if (!a || !b) return;
+            const line = svgEl('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: 'pa-graph-edge' });
+            const title = svgEl('title', {}); title.textContent = e.src + ' —' + e.rel + '→ ' + e.dst;
+            line.appendChild(title);
+            line._edge = e;
+            view.appendChild(line);
+            edgeEls.push(line);
+        });
+        const nodeEls = {};
+        nodes.forEach(function (node) {
+            const p = pos[node.key];
+            const r = Math.min(18, 6 + Math.sqrt(degree[node.key] || 0) * 2.2) * unit;
+            const g = svgEl('g', { class: 'pa-graph-node', transform: 'translate(' + p.x + ',' + p.y + ')', tabindex: '0', role: 'button', 'aria-label': node.label + ' ' + node.name });
+            g.appendChild(svgEl('circle', { r: r, fill: graphColor(node.label, labels) }));
+            const text = svgEl('text', { x: r + 3 * unit, y: 4 * unit });
+            text.textContent = String(node.name || node.key).slice(0, 28);
+            g.appendChild(text);
+            const choose = function () {
+                Object.keys(nodeEls).forEach(function (key) { nodeEls[key].classList.remove('is-selected'); });
+                g.classList.add('is-selected');
+                edgeEls.forEach(function (line) {
+                    const hit = line._edge.src === node.key || line._edge.dst === node.key;
+                    line.classList.toggle('is-hot', hit);
+                });
+                onSelect(node);
+            };
+            g.addEventListener('click', function (event) { event.stopPropagation(); choose(); });
+            g.addEventListener('keydown', function (event) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); } });
+            nodeEls[node.key] = g;
+            view.appendChild(g);
+        });
+        // pan + zoom
+        let scale = 1; let tx = 0; let ty = 0; let drag = null;
+        const apply = function () { view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + scale + ')'); };
+        svg.addEventListener('wheel', function (event) {
+            event.preventDefault();
+            const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+            const rect = svg.getBoundingClientRect();
+            const mx = ((event.clientX - rect.left) / rect.width) * vbW;
+            const my = ((event.clientY - rect.top) / rect.height) * vbH;
+            tx = mx - (mx - tx) * factor; ty = my - (my - ty) * factor;
+            scale = Math.max(0.2, Math.min(6, scale * factor));
+            apply();
+        }, { passive: false });
+        svg.addEventListener('pointerdown', function (event) { if (event.target === svg || event.target.tagName === 'line') { drag = { x: event.clientX, y: event.clientY, tx: tx, ty: ty }; } });
+        window.addEventListener('pointerup', function () { drag = null; });
+        svg.addEventListener('pointermove', function (event) {
+            if (!drag) return;
+            const rect = svg.getBoundingClientRect();
+            tx = drag.tx + ((event.clientX - drag.x) / rect.width) * vbW;
+            ty = drag.ty + ((event.clientY - drag.y) / rect.height) * vbH;
+            apply();
+        });
+        host.appendChild(svg);
+        const legend = h('div', { class: 'pa-graph-legend' });
+        labels.forEach(function (label) {
+            legend.appendChild(h('span', { class: 'pa-graph-legend-item' }, [
+                h('span', { class: 'pa-graph-swatch', style: 'background:' + graphColor(label, labels) }),
+                h('span', { text: label + ' ' + data.stats.labels[label] }),
+            ]));
+        });
+        host.appendChild(legend);
+        host._select = function (key) { const el = nodeEls[key]; if (el) el.dispatchEvent(new Event('click')); };
+    }
+
+    async function renderGraphPanel(host) {
+        clear(host);
+        const project = currentProject();
+        host.appendChild(h('div', { class: 'pa-panel-head' }, [
+            h('div', {}, [h('h2', { text: 'Knowledge graph' }),
+                h('p', { class: 'pa-muted', text: project ? ('Project "' + project.name + '": proteins, compounds, targets, papers, jobs and how they relate.') : 'Your personal graph. Pick a project to see its graph.' })]),
+            h('div', { class: 'pa-panel-actions' }, [
+                project ? button('Import project data', 'pa-btn pa-btn-sm', async function () {
+                    try {
+                        const data = await api('POST', '/graph/import' + projectQuery('?'), projectPayload({}));
+                        status.textContent = 'Imported ' + data.jobs + ' jobs, ' + data.files + ' files, ' + data.models + ' models.';
+                        load();
+                    } catch (err) { showError(err.message); }
+                }, 'download') : null,
+                button('Ask Copilot', 'pa-btn pa-btn-sm', function () {
+                    askAbout('Use the project knowledge graph (graph_query) to ');
+                }, 'spark'),
+                button('', 'pa-icon-btn', function () { load(); }, 'refresh'),
+            ]),
+        ]));
+        const status = h('span', { class: 'pa-muted pa-graph-status', 'aria-live': 'polite' });
+        const search = h('input', { type: 'search', class: 'pa-input pa-graph-search', placeholder: 'Find node…', 'aria-label': 'Find node' });
+        const labelSel = h('select', { class: 'pa-select pa-select-sm', 'aria-label': 'Filter by label' }, [h('option', { value: '', text: 'All labels' })]);
+        const tools = h('div', { class: 'pa-graph-tools' }, [search, labelSel, status]);
+        const canvas = h('div', { class: 'pa-graph-canvas' });
+        const side = h('aside', { class: 'pa-graph-side' }, [h('p', { class: 'pa-muted', text: 'Click a node for details.' })]);
+        host.appendChild(tools);
+        host.appendChild(h('div', { class: 'pa-graph-layout' }, [canvas, side]));
+        let current = null;
+
+        const showNode = async function (node) {
+            clear(side);
+            side.appendChild(h('div', { class: 'pa-graph-node-head' }, [
+                h('span', { class: 'pa-art-badge', text: node.label }),
+                h('strong', { text: node.name }),
+            ]));
+            side.appendChild(h('code', { class: 'pa-graph-key', text: node.key }));
+            const props = node.props || {};
+            const keys = Object.keys(props);
+            if (keys.length) {
+                const dl = h('dl', { class: 'pa-graph-props' });
+                keys.slice(0, 40).forEach(function (key) {
+                    dl.appendChild(h('dt', { text: key }));
+                    dl.appendChild(h('dd', { text: typeof props[key] === 'object' ? JSON.stringify(props[key]) : String(props[key]) }));
+                });
+                side.appendChild(dl);
+            }
+            const rels = (current.edges || []).filter(function (e) { return e.src === node.key || e.dst === node.key; });
+            if (rels.length) {
+                side.appendChild(h('div', { class: 'pa-tool-detail-label', text: 'Relationships (' + rels.length + ')' }));
+                const ul = h('ul', { class: 'pa-graph-rels' });
+                rels.slice(0, 60).forEach(function (e) {
+                    const other = e.src === node.key ? e.dst : e.src;
+                    ul.appendChild(h('li', {}, [
+                        h('span', { class: 'pa-muted', text: (e.src === node.key ? '→ ' : '← ') + e.rel + ' ' }),
+                        button(other, 'pa-link-btn', function () { if (canvas._select) canvas._select(other); }),
+                    ]));
+                });
+                side.appendChild(ul);
+            }
+            side.appendChild(h('div', { class: 'pa-settings-actions' }, [
+                button('Ask about this', 'pa-btn pa-btn-sm', function () { askAbout('Using the knowledge graph, tell me about ' + node.key + ' (' + node.name + '): '); }, 'spark'),
+                /^job:/.test(node.key) ? button('Open job', 'pa-btn pa-btn-sm', function () { handleAction({ type: 'open_job', job_id: node.key.slice(4) }); }, 'external') : null,
+            ]));
+        };
+
+        const draw = function () {
+            const q = search.value.trim().toLowerCase();
+            let data = current;
+            if (labelSel.value) {
+                const keep = {};
+                data.nodes.forEach(function (n) { if (n.label === labelSel.value) keep[n.key] = true; });
+                data.edges.forEach(function (e) { if (keep[e.src] || keep[e.dst]) { keep[e.src] = true; keep[e.dst] = true; } });
+                data = Object.assign({}, data, { nodes: data.nodes.filter(function (n) { return keep[n.key]; }), edges: data.edges.filter(function (e) { return keep[e.src] && keep[e.dst]; }) });
+            }
+            renderGraphCanvas(canvas, data, showNode);
+            if (q) {
+                const hit = data.nodes.find(function (n) { return (n.name || '').toLowerCase().indexOf(q) >= 0 || n.key.toLowerCase().indexOf(q) >= 0; });
+                if (hit && canvas._select) canvas._select(hit.key);
+            }
+        };
+
+        const load = async function () {
+            status.textContent = 'Loading…';
+            try {
+                current = await api('GET', '/graph' + projectQuery('?'));
+                const stats = current.stats || {};
+                status.textContent = (stats.nodes || 0) + ' nodes · ' + (stats.edges || 0) + ' edges' + (current.truncated ? ' (showing the most recent)' : '');
+                const prev = labelSel.value;
+                while (labelSel.options.length > 1) labelSel.remove(1);
+                Object.keys(stats.labels || {}).sort().forEach(function (label) { labelSel.appendChild(h('option', { value: label, text: label })); });
+                labelSel.value = prev;
+                state.graphStale = false;
+                draw();
+            } catch (err) {
+                status.textContent = '';
+                clear(canvas);
+                canvas.appendChild(h('p', { class: 'pa-error', text: err.message }));
+            }
+        };
+        let timer = null;
+        search.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(function () { if (current) draw(); }, 250); });
+        labelSel.addEventListener('change', function () { if (current) draw(); });
+        load();
+    }
+
+    // ---------------------------------------------------------------------
+    // workflows
+    // ---------------------------------------------------------------------
+    function progressBar(value) {
+        const pct = value == null ? null : Math.max(0, Math.min(100, Number(value)));
+        return h('div', { class: 'pa-progress' + (pct == null ? ' is-unknown' : ''), role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': pct == null ? '' : String(pct) }, [
+            h('span', { class: 'pa-progress-fill', style: 'width:' + (pct == null ? 100 : pct) + '%' }),
+        ]);
+    }
+
+    async function renderWorkflowsPanel(host) {
+        clear(host);
+        host.appendChild(h('div', { class: 'pa-panel-head' }, [
+            h('div', {}, [h('h2', { text: 'Workflows' }),
+                h('p', { class: 'pa-muted', text: 'Pipelines, flow runs and job queue' + (currentProject() ? ' for "' + currentProject().name + '"' : ' across your projects') + '. Refreshes while open.' })]),
+            h('div', { class: 'pa-panel-actions' }, [
+                button('Ask Copilot', 'pa-btn pa-btn-sm', function () { askAbout('Summarize the state of my workflows and what needs attention.'); }, 'spark'),
+                button('', 'pa-icon-btn', function () { renderWorkflowsPanel(host); }, 'refresh'),
+            ]),
+        ]));
+        const body = h('div', { class: 'pa-wf-body' }, [h('p', { class: 'pa-muted', text: 'Loading…' })]);
+        host.appendChild(body);
+        let data;
+        try { data = await api('GET', '/workflows' + projectQuery('?')); } catch (err) {
+            clear(body); body.appendChild(h('p', { class: 'pa-error', text: err.message })); return;
+        }
+        clear(body);
+        const counts = data.jobs_by_status || {};
+        const chips = h('div', { class: 'pa-wf-chips' });
+        Object.keys(counts).sort().forEach(function (key) {
+            chips.appendChild(h('span', { class: 'pa-job-status is-' + jobStatusTone(key) }, [h('span', { class: 'pa-tool-dot' }), h('span', { text: key + ' ' + counts[key] })]));
+        });
+        if (!Object.keys(counts).length) chips.appendChild(h('span', { class: 'pa-muted', text: 'No jobs yet.' }));
+        body.appendChild(h('section', { class: 'pa-wf-section' }, [h('h3', { text: 'Jobs' }), chips]));
+
+        const pipes = h('section', { class: 'pa-wf-section' }, [h('h3', { text: 'Pipelines' })]);
+        (data.pipelines || []).forEach(function (p) {
+            pipes.appendChild(h('article', { class: 'pa-wf-row' }, [
+                h('div', { class: 'pa-run-head' }, [
+                    h('span', { class: 'pa-job-status is-' + jobStatusTone(p.status) }, [h('span', { class: 'pa-tool-dot' }), h('span', { text: String(p.status || '') })]),
+                    h('strong', { text: p.name || p.pipeline_id }),
+                    h('span', { class: 'pa-muted', text: 'stage ' + (p.current_stage || 0) + '/' + (p.total_stages || 0) + ' · ' + (p.completed_jobs || 0) + '/' + (p.total_jobs || 0) + ' jobs' + (p.failed_jobs ? ' · ' + p.failed_jobs + ' failed' : '') }),
+                ]),
+                progressBar(p.progress),
+                h('div', { class: 'pa-run-actions' }, [
+                    h('a', { class: 'pa-btn pa-btn-sm', href: '/view_pipeline/' + encodeURIComponent(p.pipeline_id), target: '_blank', rel: 'noopener' }, [icon('external', 13), h('span', { text: 'Open' })]),
+                ]),
+            ]));
+        });
+        if (!(data.pipelines || []).length) pipes.appendChild(h('p', { class: 'pa-muted', text: 'No pipelines.' }));
+        body.appendChild(pipes);
+
+        const flows = h('section', { class: 'pa-wf-section' }, [h('h3', { text: 'Flow runs' })]);
+        (data.flow_runs || []).forEach(function (f) {
+            flows.appendChild(h('article', { class: 'pa-wf-row' }, [
+                h('div', { class: 'pa-run-head' }, [
+                    h('span', { class: 'pa-job-status is-' + jobStatusTone(f.status) }, [h('span', { class: 'pa-tool-dot' }), h('span', { text: String(f.status || '') })]),
+                    h('strong', { text: f.name || f.flow_id }),
+                    h('span', { class: 'pa-muted', text: 'step ' + (f.current_step || 0) + '/' + (f.total_steps || 0) + ' · ' + relativeTime(f.started_at) }),
+                ]),
+                progressBar(f.progress),
+                f.error_message ? h('p', { class: 'pa-error', text: f.error_message }) : null,
+            ]));
+        });
+        if (!(data.flow_runs || []).length) flows.appendChild(h('p', { class: 'pa-muted', text: 'No flow runs.' }));
+        body.appendChild(flows);
+
+        clearTimeout(state.wfTimer);
+        state.wfTimer = setTimeout(function () {
+            if (state.tab === 'workflows' && host.isConnected && !document.hidden) renderWorkflowsPanel(host);
+        }, 15000);
+    }
+
+    // ---------------------------------------------------------------------
+    // connections (settings)
+    // ---------------------------------------------------------------------
+    function statusPill(ok, text) {
+        return h('span', { class: 'pa-conn-pill ' + (ok ? 'is-ok' : (ok === null ? 'is-off' : 'is-bad')) }, [h('span', { class: 'pa-tool-dot' }), h('span', { text: text })]);
+    }
+
+    function renderConnectionsSection() {
+        const config = state.config || {};
+        const isAdmin = config.user && config.user.is_admin;
+        const section = h('section', { class: 'pa-settings-section' });
+        section.appendChild(h('h3', { text: 'Connections' }));
+        section.appendChild(h('p', { class: 'pa-muted', text: 'What Copilot can reach on this server. Keys are shown as present or missing, never their values.' }));
+        const grid = h('div', { class: 'pa-conn-grid' }, [h('p', { class: 'pa-muted', text: 'Checking…' })]);
+        section.appendChild(grid);
+        const neoHost = h('div');
+        section.appendChild(neoHost);
+        api('GET', '/connections').then(function (data) {
+            clear(grid);
+            const card = function (title, pill, lines, action) {
+                return h('article', { class: 'pa-conn-card' }, [
+                    h('div', { class: 'pa-conn-head' }, [h('strong', { text: title }), pill]),
+                    h('div', { class: 'pa-conn-lines' }, (lines || []).filter(Boolean).map(function (line) { return h('div', { class: 'pa-muted', text: line }); })),
+                    action || null,
+                ]);
+            };
+            const llm = data.llm || {};
+            grid.appendChild(card('Copilot model', statusPill(llm.ok, llm.ok ? 'ready' : 'not set'),
+                [llm.label, llm.model, 'Key: ' + (llm.keyless ? 'not needed (local)' : (llm.key_set ? 'set (' + llm.key_source + ')' : 'missing'))]));
+            const docker = data.docker || {};
+            grid.appendChild(card('Docker & Phonos Shell', statusPill(docker.available, docker.available ? 'available' : 'unavailable'),
+                [docker.version ? 'Docker ' + docker.version : (docker.detail || ''), 'Shell tools: ' + ((data.shell || {}).enabled ? 'on' : 'off')]));
+            const containers = data.containers || {};
+            if (containers.models) {
+                const healthy = containers.models.filter(function (c) { return c.state === 'running'; }).length;
+                grid.appendChild(card('Model containers', statusPill(containers.models.length ? healthy === containers.models.length : null, healthy + '/' + containers.models.length + ' running'),
+                    containers.models.slice(0, 6).map(function (c) { return c.name + ' · ' + c.state + (c.health ? ' (' + c.health + ')' : '') + (c.ports.length ? ' · :' + c.ports.join(', :') : ''); }),
+                    h('a', { class: 'pa-link', href: '/admin#containers', text: 'Manage containers' })));
+            }
+            const neo = (data.graph || {}).neo4j || {};
+            grid.appendChild(card('Knowledge graph', statusPill(true, neo.enabled ? 'built-in + Neo4j' : 'built-in'),
+                [neo.enabled ? 'Neo4j ' + (neo.url || '') + ' / ' + (neo.database || 'neo4j') : 'Neo4j: not connected (optional)']));
+            const providers = data.providers || [];
+            if (providers.length) {
+                const missing = providers.filter(function (p) { return !p.has_key; });
+                grid.appendChild(card('Science providers', statusPill(!missing.length, (providers.length - missing.length) + '/' + providers.length + ' with key'),
+                    providers.slice(0, 8).map(function (p) { return (p.has_key ? '✓ ' : '· ') + p.label + (p.has_key ? ' (' + (p.keyless ? 'keyless' : p.key_source) + ')' : ' — no key'); }),
+                    h('a', { class: 'pa-link', href: '/custom-models', text: isAdmin ? 'Set provider keys' : 'Providers & endpoints' })));
+            }
+            if (isAdmin) renderNeo4jForm(neoHost, neo);
+        }).catch(function (err) { clear(grid); grid.appendChild(h('p', { class: 'pa-error', text: err.message })); });
+        return section;
+    }
+
+    function renderNeo4jForm(host, neo) {
+        clear(host);
+        const url = h('input', { type: 'url', value: neo.url || '', placeholder: 'http://neo4j:7474', disabled: neo.source === 'environment' });
+        const user = h('input', { type: 'text', value: neo.user || 'neo4j', autocomplete: 'off' });
+        const database = h('input', { type: 'text', value: neo.database || 'neo4j' });
+        const password = h('input', { type: 'password', value: '', autocomplete: 'new-password', placeholder: neo.password_set ? 'Stored — leave empty to keep' : 'Password' });
+        const mirror = h('input', { type: 'checkbox', checked: neo.mirror !== false });
+        const status = h('span', { class: 'pa-muted', 'aria-live': 'polite' });
+        host.appendChild(h('details', { class: 'pa-conn-details' }, [
+            h('summary', { text: 'Neo4j (optional graph database)' }),
+            h('div', { class: 'pa-settings-form' }, [
+                h('p', { class: 'pa-muted', text: 'The built-in graph always works. With Neo4j connected, graph writes are mirrored there and Copilot can run read-only Cypher (graph_cypher). Uses the HTTP API (port 7474).' }),
+                neo.source === 'environment' ? h('div', { class: 'pa-notice', text: 'Set by PHONOS_NEO4J_* environment variables; those win.' }) : null,
+                h('div', { class: 'pa-field-row' }, [field('HTTP URL', url), field('Database', database)]),
+                h('div', { class: 'pa-field-row' }, [field('User', user), field('Password', password)]),
+                h('label', { class: 'pa-check' }, [mirror, h('span', { text: 'Mirror graph writes to Neo4j' })]),
+                h('div', { class: 'pa-settings-actions' }, [
+                    button('Save', 'pa-btn pa-btn-primary', async function () {
+                        status.textContent = 'Saving…';
+                        const payload = { url: url.value.trim(), user: user.value.trim(), database: database.value.trim(), mirror: mirror.checked };
+                        if (password.value) payload.password = password.value;
+                        try {
+                            await api('PUT', '/connections/graph', payload);
+                            password.value = '';
+                            status.textContent = 'Saved.';
+                        } catch (err) { status.textContent = err.message; }
+                    }, 'check'),
+                    button('Test', 'pa-btn', async function () {
+                        status.textContent = 'Testing…';
+                        try { const r = await api('POST', '/connections/graph/test', {}); status.textContent = r.ok ? 'Connected.' : r.detail; } catch (err) { status.textContent = err.message; }
+                    }),
+                    neo.password_set ? button('Remove password', 'pa-btn pa-btn-danger', async function () {
+                        try { await api('PUT', '/connections/graph', { clear_password: true }); status.textContent = 'Password removed.'; } catch (err) { status.textContent = err.message; }
+                    }) : null,
+                    status,
+                ]),
+            ]),
+        ]));
+    }
+
     function setTab(tab) {
         state.tab = tab;
         try { localStorage.setItem(STORE_TAB, tab); } catch (err) { /* ignore */ }
@@ -3070,6 +3777,9 @@
             else if (tab === 'context') renderContextPanel(panel);
             else if (tab === 'workspace') renderWorkspacePanel(panel);
             else if (tab === 'memory') renderMemoryPanel(panel);
+            else if (tab === 'artifacts') renderArtifactsPanel(panel);
+            else if (tab === 'graph') renderGraphPanel(panel);
+            else if (tab === 'workflows') renderWorkflowsPanel(panel);
         }
     }
 
@@ -3270,6 +3980,9 @@
         const chatPanel = tabPanel('chat', buildChatPanel());
         const workspacePanel = tabPanel('workspace', h('div'));
         const memoryPanel = tabPanel('memory', h('div'));
+        const artifactsPanel = tabPanel('artifacts', h('div'));
+        const graphPanel = tabPanel('graph', h('div'));
+        const workflowsPanel = tabPanel('workflows', h('div'));
         const modelsPanel = tabPanel('models', h('div'));
         const runsPanel = tabPanel('runs', h('div'));
         const toolsPanel = tabPanel('tools', h('div'));
@@ -3280,7 +3993,8 @@
             h('div', { class: 'pa-topbar-title' }, [h('h1', { text: 'Phonos Copilot' }),
                 h('span', { class: 'pa-muted', text: 'Cowork with your projects, models and 3D context' })]),
             h('nav', { class: 'pa-tabs' }, [
-                tabButton('chat', 'Chat'), tabButton('workspace', 'Workspace'), tabButton('memory', 'Memory'),
+                tabButton('chat', 'Chat'), tabButton('artifacts', 'Artifacts'), tabButton('workspace', 'Workspace'),
+                tabButton('graph', 'Graph'), tabButton('workflows', 'Workflows'), tabButton('memory', 'Memory'),
                 tabButton('models', 'Models'), tabButton('runs', 'Runs'),
                 tabButton('tools', 'Tools'), tabButton('context', 'Context'),
                 tabButton('stats', 'Usage'), tabButton('settings', 'Settings'),
@@ -3289,7 +4003,7 @@
         ]);
         state.stageEls.banner = h('div', { class: 'pa-disabled-banner', hidden: true });
         const main = h('main', { class: 'pa-main' }, [topbar, state.stageEls.banner,
-            h('div', { class: 'pa-main-body' }, [chatPanel, workspacePanel, memoryPanel, modelsPanel, runsPanel, toolsPanel, contextPanel, statsPanel, settingsPanel])]);
+            h('div', { class: 'pa-main-body' }, [chatPanel, artifactsPanel, workspacePanel, graphPanel, workflowsPanel, memoryPanel, modelsPanel, runsPanel, toolsPanel, contextPanel, statsPanel, settingsPanel])]);
         const rail = h('aside', { class: 'pa-rail' }, [
             h('div', { class: 'pa-rail-head' }, [h('h2', { text: 'Context' }),
                 button('', 'pa-icon-btn', function () {

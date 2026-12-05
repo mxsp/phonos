@@ -34,6 +34,7 @@ DEFAULTS = {
     "max_steps": "10",
     "timeout_s": "90",
     "history_messages": "24",
+    "context_chars": "160000",
     "web_enabled": "1",
     "system_prompt": "",
     # Cowork defaults
@@ -300,6 +301,7 @@ def read_settings(db) -> dict:
         "max_steps": rows.get("max_steps") or DEFAULTS["max_steps"],
         "timeout_s": rows.get("timeout_s") or DEFAULTS["timeout_s"],
         "history_messages": rows.get("history_messages") or DEFAULTS["history_messages"],
+        "context_chars": rows.get("context_chars") or DEFAULTS["context_chars"],
         "web_enabled": rows.get("web_enabled", DEFAULTS["web_enabled"]) == "1",
         "system_prompt": rows.get("system_prompt") or "",
         "api_key_set": bool(key or db_key or keyless),
@@ -335,6 +337,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "max_steps",
         "timeout_s",
         "history_messages",
+        "context_chars",
         "web_enabled",
         "system_prompt",
         "reasoning_effort",
@@ -383,7 +386,8 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if not 0 <= temperature <= 2:
             raise SettingsError("Temperature must be between 0 and 2.")
         updates["temperature"] = str(temperature)
-    for name, low, high in (("max_steps", 1, 20), ("timeout_s", 15, 600), ("history_messages", 4, 100)):
+    for name, low, high in (("max_steps", 1, 30), ("timeout_s", 15, 600), ("history_messages", 4, 200),
+                            ("context_chars", 8000, 2_000_000)):
         if name in payload:
             try:
                 value = int(payload.get(name))

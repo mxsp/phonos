@@ -1,0 +1,273 @@
+"""Copilot artifacts: versioned outputs the assistant produces in a chat.
+
+An artifact is a self-contained document the user wants to keep, look at or
+download — a report in Markdown, a results table (CSV), a JSON record, an SVG
+figure, a Mermaid diagram, a code file, a structure (PDB/mmCIF), molecules
+(SMILES/SDF) or a sandboxed HTML page.  Every update stores a new version, so
+nothing the assistant wrote is ever lost; the user can step back through the
+history, download any version or copy one into the Copilot workspace.
+
+HTML artifacts are rendered by the browser inside ``<iframe sandbox>`` without
+``allow-scripts`` and are served with a restrictive CSP, so they cannot run
+code or reach the Phonos session.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+
+from .db import as_dict, as_dicts, ensure_schema, jsonable
+
+MAX_CONTENT = 512 * 1024          # per version
+MAX_VERSIONS = 50                 # per artifact
+MAX_PER_CHAT = 200
+MAX_TITLE = 160
+
+KINDS: dict[str, dict] = {
+    "markdown": {"mime": "text/markdown", "ext": "md", "label": "Document"},
+    "html": {"mime": "text/html", "ext": "html", "label": "HTML page"},
+    "svg": {"mime": "image/svg+xml", "ext": "svg", "label": "SVG figure"},
+    "csv": {"mime": "text/csv", "ext": "csv", "label": "Table"},
+    "json": {"mime": "application/json", "ext": "json", "label": "JSON"},
+    "mermaid": {"mime": "text/plain", "ext": "mmd", "label": "Diagram"},
+    "code": {"mime": "text/plain", "ext": "txt", "label": "Code"},
+    "pdb": {"mime": "chemical/x-pdb", "ext": "pdb", "label": "Structure (PDB)"},
+    "cif": {"mime": "chemical/x-mmcif", "ext": "cif", "label": "Structure (mmCIF)"},
+    "fasta": {"mime": "text/plain", "ext": "fasta", "label": "Sequences"},
+    "smiles": {"mime": "text/plain", "ext": "smi", "label": "Molecules (SMILES)"},
+    "sdf": {"mime": "chemical/x-mdl-sdfile", "ext": "sdf", "label": "Molecules (SDF)"},
+    "text": {"mime": "text/plain", "ext": "txt", "label": "Text"},
+}
+
+CODE_EXT = {
+    "python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts", "bash": "sh",
+    "shell": "sh", "sh": "sh", "r": "R", "sql": "sql", "yaml": "yaml", "toml": "toml", "julia": "jl",
+    "rust": "rs", "go": "go", "c": "c", "cpp": "cpp", "java": "java", "cypher": "cypher",
+}
+
+
+class ArtifactError(Exception):
+    pass
+
+
+def _title(value) -> str:
+    title = " ".join(str(value or "").split())[:MAX_TITLE]
+    if not title:
+        raise ArtifactError("An artifact needs a title.")
+    return title
+
+
+def _kind(value) -> str:
+    kind = str(value or "").strip().lower()
+    aliases = {"md": "markdown", "table": "csv", "tsv": "csv", "mmcif": "cif", "smi": "smiles",
+               "diagram": "mermaid", "txt": "text", "document": "markdown", "report": "markdown"}
+    kind = aliases.get(kind, kind)
+    if kind not in KINDS:
+        raise ArtifactError(f"Unknown artifact kind '{value}'. Use one of: {', '.join(KINDS)}.")
+    return kind
+
+
+def _content(value) -> str:
+    content = str(value if value is not None else "")
+    if not content.strip():
+        raise ArtifactError("The artifact content is empty.")
+    if len(content.encode("utf-8")) > MAX_CONTENT:
+        raise ArtifactError(f"The artifact is larger than {MAX_CONTENT // 1024} KB. Split it or write a workspace file.")
+    return content
+
+
+def validate(kind: str, content: str) -> list[str]:
+    """Light structural checks; problems are warnings returned to the model."""
+    warnings: list[str] = []
+    if kind == "json":
+        import json
+
+        try:
+            json.loads(content)
+        except json.JSONDecodeError as exc:
+            warnings.append(f"JSON does not parse: {exc}")
+    elif kind == "csv":
+        lines = [line for line in content.splitlines() if line.strip()]
+        if lines:
+            sep = "\t" if lines[0].count("\t") > lines[0].count(",") else ","
+            widths = {line.count(sep) for line in lines[:200]}
+            if len(widths) > 1:
+                warnings.append("Rows have different numbers of columns.")
+    elif kind == "svg":
+        if "<svg" not in content.lower():
+            warnings.append("SVG content has no <svg> element.")
+        if re.search(r"<script|on\w+\s*=", content, re.I):
+            warnings.append("Scripts and event handlers in SVG are not displayed.")
+    elif kind == "pdb":
+        if not re.search(r"^(ATOM|HETATM)", content, re.M):
+            warnings.append("No ATOM/HETATM records found.")
+    elif kind == "fasta":
+        if not content.lstrip().startswith(">"):
+            warnings.append("FASTA should start with a '>' header line.")
+    return warnings
+
+
+def filename(item: dict) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", str(item.get("title") or "artifact")).strip("-.")[:80] or "artifact"
+    kind = item.get("kind") or "text"
+    ext = KINDS.get(kind, KINDS["text"])["ext"]
+    if kind == "code":
+        ext = CODE_EXT.get(str(item.get("language") or "").lower(), "txt")
+    return f"{base}.{ext}"
+
+
+def _public(row, *, with_content: bool = True) -> dict:
+    item = jsonable(as_dict(row) or {})
+    kind = item.get("kind") or "text"
+    item["mime"] = KINDS.get(kind, KINDS["text"])["mime"]
+    item["kind_label"] = KINDS.get(kind, KINDS["text"])["label"]
+    item["filename"] = filename(item)
+    if not with_content:
+        item.pop("content", None)
+    return item
+
+
+def create(db, *, user_id: int, chat_id: int | None, project_id: int | None, kind: str, title: str,
+           content: str, language: str = "", note: str = "") -> dict:
+    ensure_schema(db)
+    kind = _kind(kind)
+    title = _title(title)
+    content = _content(content)
+    if chat_id is not None:
+        row = db.execute(
+            "SELECT COUNT(DISTINCT uid) AS n FROM phonos_agent_artifacts WHERE chat_id = %s AND deleted_at IS NULL",
+            (chat_id,),
+        ).fetchone()
+        if int((as_dict(row) or {}).get("n") or 0) >= MAX_PER_CHAT:
+            raise ArtifactError(f"This chat already has {MAX_PER_CHAT} artifacts.")
+    uid = "art_" + secrets.token_hex(6)
+    db.execute(
+        "INSERT INTO phonos_agent_artifacts (uid, version, user_id, chat_id, project_id, kind, title, language, "
+        "content, size, note) VALUES (%s, 1, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (uid, user_id, chat_id, project_id, kind, title, str(language or "")[:40], content,
+         len(content.encode("utf-8")), str(note or "")[:500]),
+    )
+    db.commit()
+    return get(db, user_id, uid) or {}
+
+
+def update(db, *, user_id: int, uid: str, content: str | None = None, title: str | None = None,
+           note: str = "", find: str | None = None, replace: str | None = None) -> dict:
+    """Store a new version. Either full ``content`` or a ``find``/``replace`` edit."""
+    ensure_schema(db)
+    current = get(db, user_id, uid)
+    if not current:
+        raise ArtifactError("Artifact not found.")
+    if current.get("version", 1) >= MAX_VERSIONS:
+        raise ArtifactError(f"This artifact reached {MAX_VERSIONS} versions; create a new one.")
+    if content is None and find is not None:
+        body = str(current.get("content") or "")
+        count = body.count(find) if find else 0
+        if count == 0:
+            raise ArtifactError("'find' does not occur in the current version.")
+        if count > 1:
+            raise ArtifactError(f"'find' occurs {count} times; make it unique.")
+        content = body.replace(find, str(replace or ""), 1)
+    if content is None and title is None:
+        raise ArtifactError("Pass new content, a find/replace edit or a new title.")
+    content = _content(content if content is not None else current.get("content"))
+    version = int(current.get("version") or 1) + 1
+    db.execute(
+        "INSERT INTO phonos_agent_artifacts (uid, version, user_id, chat_id, project_id, kind, title, language, "
+        "content, size, note) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (uid, version, current["user_id"], current.get("chat_id"), current.get("project_id"), current["kind"],
+         _title(title) if title else current.get("title"), current.get("language") or "", content,
+         len(content.encode("utf-8")), str(note or "")[:500]),
+    )
+    db.commit()
+    return get(db, user_id, uid) or {}
+
+
+def _owner_clause(user_id: int | None) -> tuple[str, tuple]:
+    if user_id is None:
+        return "", ()
+    return " AND user_id = %s", (user_id,)
+
+
+def get(db, user_id: int | None, uid: str, version: int | None = None) -> dict | None:
+    ensure_schema(db)
+    clause, params = _owner_clause(user_id)
+    if version:
+        row = db.execute(
+            "SELECT * FROM phonos_agent_artifacts WHERE uid = %s AND version = %s AND deleted_at IS NULL" + clause,
+            (uid, int(version), *params),
+        ).fetchone()
+    else:
+        row = db.execute(
+            "SELECT * FROM phonos_agent_artifacts WHERE uid = %s AND deleted_at IS NULL" + clause +
+            " ORDER BY version DESC LIMIT 1",
+            (uid, *params),
+        ).fetchone()
+    if not row:
+        return None
+    item = _public(row)
+    versions = db.execute(
+        "SELECT version, size, note, created_at FROM phonos_agent_artifacts WHERE uid = %s AND deleted_at IS NULL "
+        "ORDER BY version",
+        (uid,),
+    ).fetchall()
+    item["versions"] = [jsonable(v) for v in as_dicts(versions)]
+    item["latest_version"] = max((v["version"] for v in item["versions"]), default=item.get("version"))
+    return item
+
+
+def list_for_chat(db, user_id: int, chat_id: int) -> list[dict]:
+    ensure_schema(db)
+    rows = db.execute(
+        "SELECT a.* FROM phonos_agent_artifacts a WHERE a.chat_id = %s AND a.user_id = %s AND a.deleted_at IS NULL "
+        "AND a.version = (SELECT MAX(b.version) FROM phonos_agent_artifacts b WHERE b.uid = a.uid "
+        "AND b.deleted_at IS NULL) ORDER BY a.id DESC",
+        (chat_id, user_id),
+    ).fetchall()
+    return [_public(row, with_content=False) for row in rows]
+
+
+def list_for_user(db, user_id: int, *, project_id: int | None = None, limit: int = 100) -> list[dict]:
+    ensure_schema(db)
+    extra, params = "", [user_id]
+    if project_id is not None:
+        extra = " AND a.project_id = %s"
+        params.append(project_id)
+    rows = db.execute(
+        "SELECT a.* FROM phonos_agent_artifacts a WHERE a.user_id = %s AND a.deleted_at IS NULL" + extra +
+        " AND a.version = (SELECT MAX(b.version) FROM phonos_agent_artifacts b WHERE b.uid = a.uid "
+        "AND b.deleted_at IS NULL) ORDER BY a.id DESC LIMIT %s",
+        (*params, max(1, min(int(limit), 500))),
+    ).fetchall()
+    return [_public(row, with_content=False) for row in rows]
+
+
+def delete(db, user_id: int, uid: str) -> bool:
+    ensure_schema(db)
+    cursor = db.execute(
+        "UPDATE phonos_agent_artifacts SET deleted_at = CURRENT_TIMESTAMP WHERE uid = %s AND user_id = %s "
+        "AND deleted_at IS NULL",
+        (uid, user_id),
+    )
+    db.commit()
+    return bool(getattr(cursor, "rowcount", 1))
+
+
+def event_payload(item: dict, *, action: str) -> dict:
+    """The ``artifact`` SSE event: enough to render a card without a second request."""
+    content = str(item.get("content") or "")
+    return {
+        "type": "artifact",
+        "action": action,
+        "uid": item.get("uid"),
+        "version": item.get("version"),
+        "kind": item.get("kind"),
+        "kind_label": item.get("kind_label"),
+        "title": item.get("title"),
+        "language": item.get("language"),
+        "filename": item.get("filename"),
+        "size": item.get("size"),
+        # Small artifacts travel inline; the UI fetches large ones on demand.
+        "content": content if len(content) <= 64 * 1024 else None,
+    }

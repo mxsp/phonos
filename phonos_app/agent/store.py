@@ -235,7 +235,14 @@ def history(db, chat_id: int, limit: int = 24) -> list[dict]:
     return messages
 
 
+def _public_result(result):
+    if isinstance(result, dict):
+        return {key: value for key, value in result.items() if not str(key).startswith("_")}
+    return result
+
+
 def trim_result(result: dict) -> str:
+    result = _public_result(result)
     try:
         text = json.dumps(result, ensure_ascii=False, default=str)
     except Exception:  # noqa: BLE001
@@ -246,6 +253,7 @@ def trim_result(result: dict) -> str:
 
 
 def preview(result: dict, limit: int = 6000) -> str:
+    result = _public_result(result)
     try:
         text = json.dumps(result, ensure_ascii=False, default=str)
     except Exception:  # noqa: BLE001

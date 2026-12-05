@@ -484,6 +484,8 @@ def run_tool(name: str):
         )
     except ToolError as exc:
         return _json({"status": "error", "message": str(exc), "result": {"ok": False}}, 400)
+    # Keys starting with "_" are runner side-channels (e.g. the artifact event).
+    result = {key: value for key, value in result.items() if not str(key).startswith("_")}
     return _json({"status": "success", "result": result})
 
 

@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="{{ g.lang | default('en') }}" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>CellGemma Studio · Phonos</title>
+    <meta name="description" content="Predict how a single cell's transcriptome responds to a drug or a CRISPR knockdown with the self-hosted CellGemma model.">
+    <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/cellgemma.css') }}">
+</head>
+<body class="cg-body" data-is-admin="{{ '1' if current_user.is_admin else '0' }}">
+    {% include '_beta_banner.html' %}
+    <header class="cg-header">
+        <a class="cg-brand" href="{{ url_for('dashboard') }}">
+            <img src="{{ url_for('static', filename='logo-small.png') }}" alt="" width="24" height="24">
+            <span>Phonos</span><span class="cg-sep">/</span><strong>CellGemma Studio</strong>
+            <span class="cg-tag">E4B</span>
+        </a>
+        <nav class="cg-nav" aria-label="Phonos">
+            <a href="{{ url_for('dashboard') }}">Workspace</a>
+            <a href="/agent">Copilot</a>
+            {% if current_user.is_admin %}<a href="/admin/settings#models">Model Library</a>{% endif %}
+        </nav>
+    </header>
+
+    <div id="cg-server" class="cg-server" role="status" aria-live="polite" hidden></div>
+
+    <section class="cg-presets" aria-label="Presets">
+        <span class="cg-presets-label">Drugs</span>
+        <div id="cg-drug-presets" class="cg-pills"></div>
+        <span class="cg-presets-divider" aria-hidden="true"></span>
+        <span class="cg-presets-label">CRISPR</span>
+        <div id="cg-crispr-presets" class="cg-pills"></div>
+    </section>
+
+    <main class="cg-main">
+        <form id="cg-form" class="cg-panel cg-experiment" novalidate>
+            <h1 class="cg-panel-title">Experiment</h1>
+
+            <div class="cg-tabs" role="tablist" aria-label="Perturbation">
+                <button type="button" role="tab" class="cg-tab is-active" data-kind="drug" aria-selected="true">Drug</button>
+                <button type="button" role="tab" class="cg-tab" data-kind="crispr" aria-selected="false">CRISPR knockdown</button>
+                <button type="button" role="tab" class="cg-tab" data-kind="cytokine" aria-selected="false">Cytokine</button>
+                <button type="button" role="tab" class="cg-tab" data-kind="other" aria-selected="false">Other</button>
+            </div>
+
+            <label class="cg-field">
+                <span class="cg-label">Dataset / cell context</span>
+                <select id="cg-dataset" class="cg-input"></select>
+                <span class="cg-hint" id="cg-dataset-hint"></span>
+            </label>
+
+            <div class="cg-kind" data-kind="drug">
+                <label class="cg-field">
+                    <span class="cg-label">Drug name</span>
+                    <input id="cg-drug-name" class="cg-input" type="text" maxlength="60" value="Panobinostat" autocomplete="off">
+                </label>
+                <label class="cg-field">
+                    <span class="cg-label">SMILES structure</span>
+                    <input id="cg-smiles" class="cg-input cg-mono" type="text" maxlength="400" spellcheck="false" autocomplete="off">
+                </label>
+                <div class="cg-molecule" id="cg-molecule" aria-live="polite">
+                    <div class="cg-molecule-img" id="cg-molecule-img"></div>
+                    <dl class="cg-molecule-facts" id="cg-molecule-facts"></dl>
+                </div>
+                <label class="cg-field">
+                    <span class="cg-label">Concentration <output id="cg-dose-out" class="cg-readout">0.50 µM</output></span>
+                    <input id="cg-dose" type="range" min="0.05" max="5" step="0.05" value="0.5">
+                </label>
+            </div>
+
+            <div class="cg-kind" data-kind="crispr cytokine" hidden>
+                <label class="cg-field">
+                    <span class="cg-label" id="cg-gene-label">Target human gene</span>
+                    <input id="cg-gene" class="cg-input cg-mono" type="text" maxlength="20" value="MYC" autocomplete="off" spellcheck="false">
+                </label>
+                <div class="cg-chips" id="cg-gene-chips" aria-label="Featured genes"></div>
+            </div>
+
+            <div class="cg-kind" data-kind="other" hidden>
+                <label class="cg-field">
+                    <span class="cg-label">Describe the perturbation</span>
+                    <textarea id="cg-description" class="cg-input" rows="3" maxlength="2000" placeholder="e.g. anti-PD-1 therapy, 3 weeks"></textarea>
+                </label>
+            </div>
+
+            <label class="cg-field">
+                <span class="cg-label">Untreated control cell <output id="cg-cell-out" class="cg-readout">Cell #0</output></span>
+                <input id="cg-cell" type="range" min="0" max="99" step="1" value="0">
+                <span class="cg-hint">A control cell from the model's sample set (Tahoe and K562).</span>
+            </label>
+
+            <details class="cg-details">
+                <summary>Use my own control cell</summary>
+                <label class="cg-field">
+                    <span class="cg-label">Expression, one <code>GENE value</code> per line</span>
+                    <textarea id="cg-control" class="cg-input cg-mono" rows="5" placeholder="GAPDH 5.12&#10;ACTB 4.87"></textarea>
+                    <span class="cg-hint">log1p-normalised pseudobulk values, HGNC symbols. Overrides the sample cell.</span>
+                </label>
+            </details>
+
+            <details class="cg-details">
+                <summary>Sampling</summary>
+                <label class="cg-field">
+                    <span class="cg-label">Temperature <output id="cg-temp-out" class="cg-readout">0.0 (deterministic)</output></span>
+                    <input id="cg-temp" type="range" min="0" max="1" step="0.1" value="0">
+                </label>
+                <label class="cg-field">
+                    <span class="cg-label">Maximum output tokens</span>
+                    <input id="cg-tokens" class="cg-input" type="number" min="32" max="8192" step="32" value="1024">
+                </label>
+            </details>
+
+            <div class="cg-actions">
+                <button type="submit" id="cg-run" class="cg-btn cg-btn-primary">▶ Run CellGemma</button>
+                <button type="button" id="cg-reset" class="cg-btn">Reset</button>
+            </div>
+            <p id="cg-error" class="cg-error" role="alert" hidden></p>
+        </form>
+
+        <section class="cg-panel cg-results" aria-labelledby="cg-verdict">
+            <div class="cg-verdict-row">
+                <div>
+                    <h2 id="cg-verdict" class="cg-verdict">Awaiting simulation — choose a preset and run CellGemma</h2>
+                    <p id="cg-verdict-sub" class="cg-sub"></p>
+                </div>
+                <div class="cg-result-actions">
+                    <span class="cg-count is-up" id="cg-count-up">↑ —</span>
+                    <span class="cg-count is-down" id="cg-count-down">↓ —</span>
+                    <button type="button" class="cg-btn cg-btn-sm" id="cg-prompt-btn" disabled>Prompt</button>
+                    <button type="button" class="cg-btn cg-btn-sm" id="cg-csv-btn" disabled>↓ CSV</button>
+                </div>
+            </div>
+            <div class="cg-stage" id="cg-stage" aria-label="Untreated and predicted cell"></div>
+            <div class="cg-bars">
+                <div>
+                    <h3 class="cg-bars-title is-up">↑ Top genes turned up <small>% shift vs untreated</small></h3>
+                    <ol id="cg-bars-up" class="cg-bar-list"></ol>
+                </div>
+                <div>
+                    <h3 class="cg-bars-title is-down">↓ Top genes turned down <small>% shift vs untreated</small></h3>
+                    <ol id="cg-bars-down" class="cg-bar-list"></ol>
+                </div>
+            </div>
+            <p class="cg-footnote">CellGemma (Google DeepMind, Apache-2.0) runs on this Phonos server. Predictions are
+                model output for research hypotheses, not measurements.</p>
+        </section>
+    </main>
+
+    <div class="cg-modal-backdrop" id="cg-modal" hidden>
+        <div class="cg-modal" role="dialog" aria-modal="true" aria-labelledby="cg-modal-title">
+            <div class="cg-modal-head">
+                <h2 id="cg-modal-title">Stage 1 prompt and emitted gene tokens</h2>
+                <button type="button" class="cg-btn cg-btn-sm" id="cg-modal-close">Close</button>
+            </div>
+            <h3 class="cg-label">Prompt</h3>
+            <pre id="cg-modal-prompt" class="cg-pre"></pre>
+            <h3 class="cg-label">Model output</h3>
+            <pre id="cg-modal-output" class="cg-pre"></pre>
+            <div class="cg-actions"><button type="button" class="cg-btn cg-btn-sm" id="cg-modal-copy">Copy prompt</button></div>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/cellgemma.js') }}" defer></script>
+</body>
+</html>

@@ -238,9 +238,10 @@ def mean_delta(dataset):
 
 
 def baseline_cell(spec):
-    """``(genes, ctrl_expr)`` for the baseline cell."""
+    """``(genes, ctrl_expr)`` for the baseline cell; ``spec["cell_info"]`` gets its id and cell line."""
     if spec["control"] is not None:
         genes = list(spec["control"])
+        spec["cell_info"] = {"source": "user", "cell_id": "user-provided", "cell_line": ""}
         return genes, [spec["control"][g] for g in genes]
     block = controls().get(spec["dataset"])
     if not block:
@@ -252,6 +253,10 @@ def baseline_cell(spec):
     if spec["cell_index"] >= len(cells):
         raise ValueError(f"'cell_index' must be below {len(cells)} for '{spec['dataset']}'.")
     cell = cells[spec["cell_index"]]
+    spec["cell_info"] = {"source": "sample", "cell_index": spec["cell_index"], "cells_available": len(cells),
+                         "cell_id": str(cell.get("cell_id") or cell.get("id") or "") if isinstance(cell, dict) else "",
+                         "cell_line": str((cell.get("cell_line") if isinstance(cell, dict) else "")
+                                          or block.get("cell_line") or "")}
     genes = [str(g).upper() for g in block.get("genes") or []]
     expr = cell.get("expression") if isinstance(cell, dict) else cell
     if isinstance(expr, dict):
@@ -349,16 +354,27 @@ def run_decoder(decoder, features, ctrl_values, eps=1e-6, max_exp_arg=88.0):
     return residual.tolist()
 
 
-def changes(up, down, genes, ctrl, baseline, residual_by_gene, top_n):
+def gene_rows(up, down, genes, ctrl, baseline, residual_by_gene):
+    """Every emitted gene: untreated, dataset-mean and predicted log expression, residual and log-fold change."""
     index = {g: i for i, g in enumerate(genes)}
+    up_set = set(up)
     rows = []
-    for gene in up + down:
+    for rank, gene in enumerate(up + down):
         i = index.get(gene)
         if i is None:
             continue
-        predicted = baseline[i] + residual_by_gene.get(gene, 0.0)
-        rows.append({"gene": gene, "baseline": round(ctrl[i], 4), "predicted": round(predicted, 4),
-                     "lfc": round(predicted - ctrl[i], 4), "direction": "up" if gene in up else "down"})
+        residual = residual_by_gene.get(gene, 0.0)
+        predicted = baseline[i] + residual
+        rows.append({"gene": gene, "direction": "up" if gene in up_set else "down",
+                     "rank": rank if gene in up_set else rank - len(up),
+                     "baseline": round(ctrl[i], 4), "global_mean": round(baseline[i], 4),
+                     "predicted": round(predicted, 4), "residual": round(residual, 4),
+                     "lfc": round(predicted - ctrl[i], 4)})
+    return rows
+
+
+def changes(up, down, genes, ctrl, baseline, residual_by_gene, top_n):
+    rows = gene_rows(up, down, genes, ctrl, baseline, residual_by_gene)
     rows.sort(key=lambda r: abs(r["lfc"]), reverse=True)
     return rows[:top_n]
 
@@ -395,15 +411,21 @@ def infer(body):
     up, down = parse_genes(text, known=set(genes))
     result = {"up_genes": up, "down_genes": down, "raw_output": text.strip()[:20000], "dataset": spec["dataset"],
               "prompt_genes": min(TOP_K, sum(1 for v in ctrl if v > 0)), "model": NAME, "decoded": False,
-              "changes": []}
+              "count_up": len(up), "count_down": len(down), "cell": spec.get("cell_info") or {},
+              "expressed_genes": sum(1 for v in ctrl if v > 0), "total_genes": len(genes), "changes": []}
+    if str(body.get("return_prompt", "")).lower() in ("1", "true", "yes"):
+        result["prompt"] = prompt
+    residual_by_gene = {}
     if spec["decode"] and (up or down):
         decoder = load_decoder(spec["dataset"])
         rows = decoder_features(up, down)
         index = {g: i for i, g in enumerate(genes)}
         residual = run_decoder(decoder, [f for _, f in rows], [baseline[index[g]] for g, _ in rows])
-        result["changes"] = changes(up, down, genes, ctrl, baseline, {g: r for (g, _), r in zip(rows, residual)},
-                                    spec["top_n"])
+        residual_by_gene = {g: r for (g, _), r in zip(rows, residual)}
+        result["changes"] = changes(up, down, genes, ctrl, baseline, residual_by_gene, spec["top_n"])
         result["decoded"] = True
+    if str(body.get("all_genes", "")).lower() in ("1", "true", "yes"):
+        result["all_genes"] = gene_rows(up, down, genes, ctrl, baseline, residual_by_gene)
     if not up and not down:
         result["note"] = "The model returned no recognised +GENE/-GENE tokens; raise max_new_tokens or try sampling."
     return result

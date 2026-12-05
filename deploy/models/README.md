@@ -51,7 +51,7 @@ curl http://localhost:8101/v1/health/ready
 | `ligandmpnn` | **LigandMPNN** | `8114` | `/biology/ipd/ligandmpnn/predict` | MIT | Optional (0 GB / 4 GB) | Ligand-, metal- and nucleic-acid-aware sequence design; three checkpoints (~25 MB) fetched on first start |
 | `prostt5` | **ProstT5** | `8116` | `/biology/rostlab/prostt5/translate` | MIT | Recommended (8 GB / 24 GB) | Sequence to 3Di tokens, inverse folding, embeddings; ~11 GB checkpoint |
 | `protgpt2` | **ProtGPT2** | `8118` | `/biology/nferruz/protgpt2/generate` | MIT / Apache-2.0 (upstream inconsistent, verify) | Optional (0 GB / 12 GB) | Generates novel protein sequences; ~3.1 GB weights |
-| `cellgemma` | **CellGemma** | `8119` | `/biology/google/cellgemma/predict` | Apache-2.0 | Recommended (20 GB VRAM; CPU needs ~32 GB RAM) | Predicts single-cell transcriptional responses to drugs, CRISPR knockdowns and cytokines (Gemma 4 E4B + per-dataset decoders, ~16 GB download) |
+| `cellgemma` | **CellGemma** | `8119` | `/biology/google/cellgemma/predict` | Apache-2.0 | Recommended (20 GB VRAM; CPU needs ~32 GB RAM) | Predicts single-cell transcriptional responses to drugs, CRISPR knockdowns and cytokines (Gemma 4 E4B + per-dataset decoders, ~16 GB download). Interactive page: **CellGemma Studio** (`/cellgemma`, app switcher); without the Model Library it uses `PHONOS_CELLGEMMA_URL` |
 
 ---
 

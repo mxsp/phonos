@@ -374,6 +374,10 @@
     background: linear-gradient(140deg, #22d3ee, #075985);
 }
 
+.app-switcher-swatch.is-cellgemma {
+    background: linear-gradient(140deg, #34d399, #9f1239);
+}
+
 @media (max-width: 640px) {
     .app-switcher-label {
         display: none;

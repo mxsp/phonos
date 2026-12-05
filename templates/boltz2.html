@@ -6,7 +6,7 @@
 {% block page_title_text %}Phonos - Boltz2 Structure Prediction{% endblock %}
 
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/file-upload-preview.css') }}?v=54e85791">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/file-upload-preview.css') }}">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
 /* db-source toggle — de-ambered to accent (class-based now, not inline) */
@@ -643,7 +643,7 @@
 {% endblock %}
 
 {% block page_scripts %}
-<script src="{{ url_for('static', filename='js/file-upload-preview.js') }}?v=76d1aae8"></script>
-<script src="{{ url_for('static', filename='js/multimer-batch.js') }}?v=319a2091"></script>
-<script src="{{ url_for('static', filename='js/boltz2.js') }}?v=080dfa57"></script>
+<script src="{{ url_for('static', filename='js/file-upload-preview.js') }}"></script>
+<script src="{{ url_for('static', filename='js/multimer-batch.js') }}"></script>
+<script src="{{ url_for('static', filename='js/boltz2.js') }}"></script>
 {% endblock %}

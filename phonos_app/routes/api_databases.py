@@ -330,7 +330,7 @@ def register_database_routes(app):
         @login_required
         def _handler():
             try:
-                file_format = request.args.get('format')
+                file_format = request.args.get('format') or 'pdb'
                 db_manager = get_db_manager()
                 
                 content, filename = db_manager.fetch_file(database, identifier, file_format)

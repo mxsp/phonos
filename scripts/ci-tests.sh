@@ -42,6 +42,7 @@ TESTS=(
   tests/test_agent_lab.py
   tests/test_agent_cowork.py
   tests/test_agent_platform.py
+  tests/test_agent_harness.py
   tests/test_bunches.py
   tests/test_education.py
   tests/test_education_grading.py
@@ -55,6 +56,10 @@ TESTS=(
   tests/test_sql_dialect.py
   tests/test_trusted_tester.py
   tests/test_endpoint_regressions.py
+  tests/test_inprocess_runner.py
+  tests/test_duplicate_card_and_routing.py
+  tests/test_user_model_aliases.py
+  tests/test_job_status_sync.py
 )
 
 failed=()

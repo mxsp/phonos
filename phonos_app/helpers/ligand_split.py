@@ -301,6 +301,17 @@ def _ligand_lines_to_sdf(ligand_lines: List[str], is_cif: bool) -> Optional[str]
         sdf = None
         try:
             rdDetermineBonds.DetermineConnectivity(perceived)
+            # Clear explicit-valence/radical flags left by unsanitized RWMol so
+            # MolToMolBlock writes default valence (0) instead of stamping every
+            # heavy atom as a zero-hydrogen radical (which breaks HBD/HBA/MW/H-bonds).
+            for atom in perceived.GetAtoms():
+                atom.SetNoImplicit(False)
+                atom.SetNumExplicitHs(0)
+                atom.SetNumRadicalElectrons(0)
+            try:
+                Chem.SanitizeMol(perceived)
+            except Exception:
+                perceived.UpdatePropertyCache(strict=False)
             sdf = Chem.MolToMolBlock(perceived, kekulize=False)
         except Exception:
             sdf = None

@@ -465,16 +465,17 @@ def get_usage_analytics():
         # -> "type-9") and attach a human-readable name. Without this the same model
         # can appear as two separate buckets and show a raw id like "type-9" in the
         # statistics, depending on which id was persisted for each job.
-        from ..helpers.models import canonical_model_id, get_supported_model_name
+        from ..helpers.models import build_user_model_alias_map, resolve_model_identity
+        user_model_map = build_user_model_alias_map(get_db())
         merged_models: dict[str, dict] = {}
         for item in summary_raw.get('by_model', []):
             raw_id = item.get('model') or 'unknown'
-            canonical = canonical_model_id(raw_id) or raw_id
+            canonical, display_name = resolve_model_identity(raw_id, user_model_map=user_model_map, short=True)
             bucket = merged_models.get(canonical)
             if bucket is None:
                 bucket = {
                     'model': canonical,
-                    'model_name': get_supported_model_name(canonical, short=True),
+                    'model_name': display_name,
                     'job_count': 0,
                     'credits_used': 0,
                     'compute_time': 0,
@@ -484,7 +485,7 @@ def get_usage_analytics():
             bucket['credits_used'] += item.get('credits', 0) or 0
             bucket['compute_time'] += item.get('compute_time', 0) or 0
         by_model = sorted(
-            merged_models.values(), key=lambda b: b['credits_used'], reverse=True
+            merged_models.values(), key=lambda b: (b['credits_used'], b['job_count']), reverse=True
         )
 
         # Get daily usage using optimized helper

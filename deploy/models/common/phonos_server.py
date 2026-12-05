@@ -19,6 +19,22 @@ log = logging.getLogger("phonos-model")
 
 DEVICE = os.environ.get("PHONOS_DEVICE", "cpu")
 
+_PROGRESS = {"phase": "", "downloaded_bytes": 0, "total_bytes": 0, "percent": None, "detail": ""}
+
+
+def set_progress(*, phase="", downloaded_bytes=0, total_bytes=0, percent=None, detail=""):
+    """Update startup / weight-download progress surfaced by ``GET /v1/health/ready``."""
+    pct = percent
+    if pct is None and total_bytes and total_bytes > 0:
+        pct = min(100.0, round(downloaded_bytes * 100.0 / total_bytes, 1))
+    _PROGRESS.update({
+        "phase": str(phase or ""),
+        "downloaded_bytes": int(downloaded_bytes or 0),
+        "total_bytes": int(total_bytes or 0),
+        "percent": pct,
+        "detail": str(detail or ""),
+    })
+
 
 def create_app(name, path, load, infer):
     app = FastAPI(title=f"Phonos {name}")
@@ -42,7 +58,10 @@ def create_app(name, path, load, infer):
     def ready():
         if state["ready"]:
             return {"status": "ready", "model": name, "device": DEVICE}
-        return JSONResponse({"status": "loading", "model": name, "error": state["error"]}, status_code=503)
+        payload = {"status": "loading", "model": name, "error": state["error"]}
+        if _PROGRESS.get("phase") or _PROGRESS.get("total_bytes") or _PROGRESS.get("downloaded_bytes"):
+            payload["progress"] = dict(_PROGRESS)
+        return JSONResponse(payload, status_code=503)
 
     @app.get("/v1/health/live")
     def live():

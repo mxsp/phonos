@@ -3142,7 +3142,7 @@ tr.api-job:hover {
 
 .stats-overview {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: var(--space-3);
   margin-bottom: var(--space-4);
 }
@@ -4435,6 +4435,7 @@ body:has(.inline-job-form) .quick-action-fab {
 
 .job-card-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-1);
   justify-content: flex-end;
   margin-top: var(--space-2);

@@ -441,7 +441,7 @@ def advance_pipeline_after_job(db, r, job_id: str, status: str) -> None:
     # Exactly-once: only one listener fans out the next stage.
     lock_key = f"pipeline_stage_advance:{pipeline_id}:{stage_index}"
     try:
-        if not r.set(lock_key, "1", nx=True, ex=600):
+        if r is not None and not r.set(lock_key, "1", nx=True, ex=600):
             return
     except Exception:
         pass  # if Redis lock fails, fall through (single-listener deployments)

@@ -272,6 +272,33 @@ INFO: Dict[str, Dict[str, Any]] = {
         "Reidenbach D. et al. Improving Small Molecule Generation using Mutual Information Machine. arXiv:2208.09016.",
         "NGC page: 'for research and development only', downloads require an NVIDIA sign-in and its Terms of Service. Not downloadable by Phonos; "
         "reached through NVIDIA's API.", accept=True),
+    "ligandmpnn": _i(
+        "MIT", "MIT", "yes",
+        {"code": _GH + "dauparas/LigandMPNN", "code_license": _GH + "dauparas/LigandMPNN/blob/main/LICENSE",
+         "weights": _GH + "dauparas/LigandMPNN#readme", "weights_license": _GH + "dauparas/LigandMPNN#readme",
+         "paper": "https://doi.org/10.1038/s41592-025-02626-1"},
+        "Dauparas J. et al. Atomic context-conditioned protein sequence design using LigandMPNN. Nature Methods 22, 717-723 (2025); "
+        "Dauparas J. et al. ProteinMPNN. Science 378, 49-56 (2022).",
+        "README: 'The code and model parameters are available under the MIT license.' The checkpoints are downloaded from "
+        "files.ipd.uw.edu on first start. " + DUAL_USE),
+    "prostt5": _i(
+        "MIT", "MIT", "yes",
+        {"code": _GH + "mheinzinger/ProstT5", "code_license": _GH + "mheinzinger/ProstT5/blob/main/LICENSE",
+         "weights": _HF + "Rostlab/ProstT5", "weights_license": _HF + "Rostlab/ProstT5",
+         "paper": "https://doi.org/10.1093/nargab/lqae150"},
+        "Heinzinger M. et al. Bilingual language model for protein sequence and structure. NAR Genomics and Bioinformatics 6, lqae150 (2024).",
+        "Code (GitHub LICENSE) and weights (Hugging Face card) are both MIT. The 3Di alphabet it predicts is Foldseek's (GPL-3.0 code, "
+        "van Kempen et al. 2024), which Phonos only talks to over HTTP. " + DUAL_USE + " " + HF_NOTE),
+    "protgpt2": _i(
+        "MIT", "Apache-2.0 per the Hugging Face card; the repository's LICENSE file says MIT", "yes",
+        {"code": _HF + "nferruz/ProtGPT2", "code_license": _HF + "nferruz/ProtGPT2/blob/main/LICENSE",
+         "weights": _HF + "nferruz/ProtGPT2", "weights_license": _HF + "nferruz/ProtGPT2/blob/main/LICENSE",
+         "paper": "https://doi.org/10.1038/s41467-022-32007-7"},
+        "Ferruz N., Schmidt S., Hocker B. ProtGPT2 is a deep unsupervised language model for protein design. Nature Communications 13, 4348 (2022).",
+        "Upstream contradicts itself: the model card metadata declares apache-2.0 while the LICENSE file in the same repository is the MIT "
+        "license (Copyright 2022 Noelia Ferruz / ProtGPT2). Both are permissive and allow commercial use, but confirm which one applies "
+        "before you redistribute. Unconditional generator: it proposes sequences, it does not predict that they fold or work. "
+        + DUAL_USE + " " + HF_NOTE, verify=True),
 }
 
 # Services a model option can send data to; surfaced next to the option and on the Licenses page.

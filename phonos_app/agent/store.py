@@ -198,14 +198,20 @@ def add_message(db, chat_id: int, role: str, content: str = "", **extra) -> dict
 
 
 def history(db, chat_id: int, limit: int = 24) -> list[dict]:
-    """Build the provider message list, starting on a user turn and keeping tool pairs intact."""
+    """Build the provider message list, starting on a user turn and keeping tool pairs intact.
+
+    An assistant message keeps its ``tool_calls`` only when every call has a stored
+    result; tool results whose call is not in the preceding assistant message are
+    dropped.  Either leftover would make OpenAI-compatible and Anthropic APIs
+    reject the whole request.
+    """
     rows = db.execute(
-        "SELECT id, role, content, tool_calls, tool_call_id FROM phonos_agent_messages "
+        "SELECT id, role, content, tool_calls, tool_call_id, name FROM phonos_agent_messages "
         "WHERE chat_id = %s AND hidden_at IS NULL ORDER BY id DESC LIMIT %s",
         (chat_id, max(4, min(int(limit or 24), 200))),
     ).fetchall()
     items = [as_dict(row) or {} for row in reversed(rows)]
-    start = next((index for index, item in enumerate(items) if item.get("role") == "user"), 0)
+    start = next((index for index, item in enumerate(items) if item.get("role") == "user"), len(items))
     items = items[start:]
     result_ids = {
         str(item.get("tool_call_id"))
@@ -213,24 +219,32 @@ def history(db, chat_id: int, limit: int = 24) -> list[dict]:
         if item.get("role") == "tool" and item.get("tool_call_id")
     }
     messages: list[dict] = []
+    open_ids: set[str] = set()
     for item in items:
         role = item.get("role")
         content = item.get("content") or ""
         if role == "tool":
+            call_id = str(item.get("tool_call_id") or "")
+            if call_id not in open_ids:
+                continue
+            open_ids.discard(call_id)
             messages.append({
                 "role": "tool",
-                "tool_call_id": str(item.get("tool_call_id") or ""),
+                "tool_call_id": call_id,
+                "_name": item.get("name") or "",
                 "content": content,
             })
             continue
+        open_ids = set()
         message: dict = {"role": role, "content": content}
         calls = load_json(item.get("tool_calls"), [])
         if role == "assistant" and calls:
             ids = {str(call.get("id")) for call in calls if isinstance(call, dict)}
-            if not ids.issubset(result_ids):
-                message = {"role": "assistant", "content": content}
-            else:
+            if ids and ids.issubset(result_ids):
                 message["tool_calls"] = calls
+                open_ids = ids
+        if role == "assistant" and not content.strip() and not message.get("tool_calls"):
+            continue  # an empty assistant turn is rejected by several providers
         messages.append(message)
     return messages
 

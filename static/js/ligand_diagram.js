@@ -1,63 +1,120 @@
 /**
- * PhonosLigandDiagram - 2D protein-ligand interaction diagram.
+ * PhonosLigandDiagram - Schrödinger Maestro-style 2D protein-ligand interaction diagram.
  *
- * Renders the payload from POST /api/analysis/ligand-diagram as a Maestro-style
- * ligand interaction diagram: the ligand's real 2D chemical structure at the
- * centre, binding-site residues placed around it near the part of the ligand
- * they actually contact, and one styled connector per interaction type.
+ * Features:
+ * - Authentic Maestro teardrop/leaf-shaped residue petals oriented toward contacted ligand atoms
+ * - Continuous color-coded binding-pocket contour band with dashed solvent-accessible portals
+ * - Two visual themes: Maestro Light (publication white) & Dark Lab (carried into SVG/PNG export)
+ * - Maestro-style connectors: curved directional H-bond arrows, red-to-blue gradient salt bridges,
+ *   green pi-pi stacking with ring centroid markers, red cation-pi with (+) badge, halogen arrows,
+ *   metal coordination lines, and dog-leg water bridges
+ * - Grey-blue solvent exposure halos around exposed ligand atoms, pill-backed Å distance labels,
+ *   drag-to-rearrange residues (with live petal rotation & localStorage persistence), pan/zoom,
+ *   and interactive floating chemistry hover tooltip.
  *
- * Layout: each residue is anchored to the centroid of the ligand atoms it
- * touches, pushed radially outward past the ligand, then relaxed against its
- * neighbours so discs do not overlap. This is what makes the diagram readable -
- * a residue that hydrogen-bonds to the carboxylate sits by the carboxylate,
- * rather than at an arbitrary slot on a circle.
- *
- * The SVG is built with createElementNS rather than innerHTML so no payload
- * string (residue names, ligand names) is ever parsed as markup.
+ * All SVG nodes are built with createElementNS (never innerHTML).
  */
 (function (global) {
     'use strict';
 
     var SVG_NS = 'http://www.w3.org/2000/svg';
 
-    // Interaction styling. `dash` is an SVG stroke-dasharray; `directional`
-    // draws an arrowhead (donor -> acceptor); `ring` connects to a ring centroid
-    // rather than to a single atom.
-    var INTERACTION_STYLES = {
-        hydrogen_bond: { color: '#34d399', dash: '6 4', width: 1.8, label: 'H-bond', directional: true },
-        halogen_bond: { color: '#22d3ee', dash: '6 4', width: 1.8, label: 'Halogen bond', directional: true },
-        hydrophobic: { color: '#fbbf24', dash: '1 5', width: 2.2, label: 'Hydrophobic' },
-        salt_bridge: { color: '#f472b6', dash: '8 3 2 3', width: 2.0, label: 'Salt bridge' },
-        pi_stacking: { color: '#818cf8', dash: '3 3', width: 2.0, label: 'π-stacking', ring: true },
-        cation_pi: { color: '#f87171', dash: '3 3', width: 2.0, label: 'Cation-π', ring: true },
-        metal_coordination: { color: '#c084fc', dash: '0', width: 2.2, label: 'Metal coordination' },
-        water_bridge: { color: '#60a5fa', dash: '4 3', width: 1.6, label: 'Water bridge', viaWater: true },
-        contact: { color: '#94a3b8', dash: '2 4', width: 1.4, label: 'Contact' }
+    // Themes: 'maestro' (classic Schrödinger publication light) and 'dark' (Phonos dark lab)
+    var THEMES = {
+        maestro: {
+            bg: '#ffffff',
+            bond: '#1e293b',
+            carbon: '#1e293b',
+            atomBg: '#ffffff',
+            chargeColor: '#b45309',
+            distBg: '#ffffff',
+            distBorder: 'rgba(15, 23, 42, 0.16)',
+            solventColor: '#94a3b8',
+            solventOpacity: '0.42',
+            pocketGap: '#94a3b8',
+            waterFill: '#e0f2fe',
+            waterStroke: '#0284c7',
+            waterText: '#0369a1',
+            resText: '#0f172a',
+            resNumText: '#334155',
+            elements: {
+                N: '#1d4ed8', O: '#dc2626', S: '#ca8a04', P: '#ea580c',
+                F: '#15803d', CL: '#15803d', BR: '#7e22ce', I: '#6d28d9',
+                SE: '#ca8a04', B: '#be185d'
+            },
+            interactions: {
+                hydrogen_bond:      { color: '#9333ea', dash: '0',       width: 2.1, label: 'H-bond', directional: true, curved: true },
+                halogen_bond:       { color: '#0891b2', dash: '5 3',     width: 1.9, label: 'Halogen bond', directional: true, curved: true },
+                hydrophobic:        { color: '#16a34a', dash: '2 4',     width: 1.8, label: 'Hydrophobic' },
+                salt_bridge:        { color: '#e11d48', dash: '0',       width: 2.3, label: 'Salt bridge', gradient: true },
+                pi_stacking:        { color: '#15803d', dash: '0',       width: 2.0, label: 'π–π stacking', ring: true, piSymbol: true },
+                cation_pi:          { color: '#dc2626', dash: '0',       width: 2.0, label: 'π–cation', ring: true, cationSymbol: true },
+                metal_coordination: { color: '#64748b', dash: '0',       width: 2.2, label: 'Metal coord.', metalDot: true },
+                water_bridge:       { color: '#0284c7', dash: '4 3',     width: 1.8, label: 'Water bridge', viaWater: true },
+                contact:            { color: '#64748b', dash: '2 4',     width: 1.3, label: 'Contact' }
+            },
+            residues: {
+                charged_positive: { fill: '#dbeafe', stroke: '#2563eb', band: '#3b82f6', label: 'Charged (+)' },
+                charged_negative: { fill: '#fee2e2', stroke: '#dc2626', band: '#ef4444', label: 'Charged (−)' },
+                polar:            { fill: '#cffafe', stroke: '#0891b2', band: '#06b6d4', label: 'Polar' },
+                hydrophobic:      { fill: '#dcfce7', stroke: '#16a34a', band: '#22c55e', label: 'Hydrophobic' },
+                glycine:          { fill: '#f1f5f9', stroke: '#64748b', band: '#94a3b8', label: 'Glycine' },
+                metal:            { fill: '#ede9fe', stroke: '#7c3aed', band: '#8b5cf6', label: 'Metal' },
+                water:            { fill: '#e0f2fe', stroke: '#0284c7', band: '#38bdf8', label: 'Water' },
+                other:            { fill: '#f1f5f9', stroke: '#64748b', band: '#94a3b8', label: 'Other' }
+            }
+        },
+        dark: {
+            bg: '#0f1722',
+            bond: '#cbd5e1',
+            carbon: '#e5e7eb',
+            atomBg: '#0f1722',
+            chargeColor: '#fbbf24',
+            distBg: '#0f1722',
+            distBorder: 'rgba(148, 163, 184, 0.28)',
+            solventColor: '#38bdf8',
+            solventOpacity: '0.32',
+            pocketGap: '#475569',
+            waterFill: '#1e3a5f',
+            waterStroke: '#60a5fa',
+            waterText: '#bfdbfe',
+            resText: '#f8fafc',
+            resNumText: '#cbd5e1',
+            elements: {
+                N: '#60a5fa', O: '#f87171', S: '#fbbf24', P: '#fb923c',
+                F: '#4ade80', CL: '#4ade80', BR: '#c084fc', I: '#a78bfa',
+                SE: '#fbbf24', B: '#fda4af'
+            },
+            interactions: {
+                hydrogen_bond:      { color: '#c084fc', dash: '0',       width: 2.1, label: 'H-bond', directional: true, curved: true },
+                halogen_bond:       { color: '#22d3ee', dash: '5 3',     width: 1.9, label: 'Halogen bond', directional: true, curved: true },
+                hydrophobic:        { color: '#4ade80', dash: '2 4',     width: 1.8, label: 'Hydrophobic' },
+                salt_bridge:        { color: '#f472b6', dash: '0',       width: 2.3, label: 'Salt bridge', gradient: true },
+                pi_stacking:        { color: '#34d399', dash: '0',       width: 2.0, label: 'π–π stacking', ring: true, piSymbol: true },
+                cation_pi:          { color: '#f87171', dash: '0',       width: 2.0, label: 'π–cation', ring: true, cationSymbol: true },
+                metal_coordination: { color: '#a78bfa', dash: '0',       width: 2.2, label: 'Metal coord.', metalDot: true },
+                water_bridge:       { color: '#60a5fa', dash: '4 3',     width: 1.8, label: 'Water bridge', viaWater: true },
+                contact:            { color: '#94a3b8', dash: '2 4',     width: 1.3, label: 'Contact' }
+            },
+            residues: {
+                charged_positive: { fill: '#1e3a8a', stroke: '#60a5fa', band: '#3b82f6', label: 'Charged (+)' },
+                charged_negative: { fill: '#7f1d1d', stroke: '#f87171', band: '#ef4444', label: 'Charged (−)' },
+                polar:            { fill: '#155e63', stroke: '#22d3ee', band: '#06b6d4', label: 'Polar' },
+                hydrophobic:      { fill: '#14532d', stroke: '#4ade80', band: '#22c55e', label: 'Hydrophobic' },
+                glycine:          { fill: '#334155', stroke: '#94a3b8', band: '#64748b', label: 'Glycine' },
+                metal:            { fill: '#4c1d95', stroke: '#c084fc', band: '#a855f7', label: 'Metal' },
+                water:            { fill: '#1e3a5f', stroke: '#60a5fa', band: '#38bdf8', label: 'Water' },
+                other:            { fill: '#334155', stroke: '#94a3b8', band: '#64748b', label: 'Other' }
+            }
+        }
     };
 
-    // Residue disc colours by Maestro-style chemical category.
-    var RESIDUE_CATEGORY_STYLES = {
-        charged_positive: { fill: '#1e3a8a', stroke: '#60a5fa', label: 'Charged (positive)' },
-        charged_negative: { fill: '#7f1d1d', stroke: '#f87171', label: 'Charged (negative)' },
-        polar: { fill: '#155e63', stroke: '#22d3ee', label: 'Polar' },
-        hydrophobic: { fill: '#14532d', stroke: '#4ade80', label: 'Hydrophobic' },
-        glycine: { fill: '#3f3f46', stroke: '#a1a1aa', label: 'Glycine' },
-        metal: { fill: '#4c1d95', stroke: '#c084fc', label: 'Metal' },
-        water: { fill: '#1e3a5f', stroke: '#60a5fa', label: 'Water' },
-        other: { fill: '#3f3f46', stroke: '#a1a1aa', label: 'Other' }
-    };
+    var INTERACTION_STYLES = THEMES.dark.interactions;
+    var RESIDUE_CATEGORY_STYLES = THEMES.dark.residues;
 
-    // CPK-ish element colours for atom labels in the 2D sketch.
-    var ELEMENT_COLORS = {
-        N: '#60a5fa', O: '#f87171', S: '#fbbf24', P: '#fb923c',
-        F: '#4ade80', CL: '#4ade80', BR: '#c084fc', I: '#a78bfa',
-        SE: '#fbbf24', B: '#fda4af'
-    };
-    var CARBON_COLOR = '#e5e7eb';
-
-    var LIGAND_TARGET_RADIUS = 108;   // px, ligand drawing half-size
-    var RESIDUE_RADIUS = 26;          // px, residue disc radius
-    var RESIDUE_RING_GAP = 74;        // px beyond the ligand extent
+    var LIGAND_TARGET_RADIUS = 108;
+    var RESIDUE_RADIUS = 25;
+    var RESIDUE_RING_GAP = 80;
     var RELAX_ITERATIONS = 220;
 
     function svgEl(tag, attrs) {
@@ -77,16 +134,22 @@
         return node;
     }
 
-    function elementColor(element) {
-        return ELEMENT_COLORS[String(element || '').toUpperCase()] || CARBON_COLOR;
-    }
-
-    function residueStyle(category) {
-        return RESIDUE_CATEGORY_STYLES[category] || RESIDUE_CATEGORY_STYLES.other;
-    }
-
-    function interactionStyle(type) {
-        return INTERACTION_STYLES[type] || INTERACTION_STYLES.contact;
+    // Build a Schrödinger Maestro teardrop/petal SVG path centred at (0,0) with tip pointing +X
+    function teardropPath(r) {
+        var tip = r * 1.38;
+        var w = r * 0.96;
+        return [
+            'M', tip.toFixed(2), '0',
+            'C', (r * 0.72).toFixed(2), (-w * 0.92).toFixed(2),
+                 (-r * 0.45).toFixed(2), (-w * 1.15).toFixed(2),
+                 (-r * 0.95).toFixed(2), (-w * 0.55).toFixed(2),
+            'C', (-r * 1.24).toFixed(2), (-w * 0.22).toFixed(2),
+                 (-r * 1.24).toFixed(2), (w * 0.22).toFixed(2),
+                 (-r * 0.95).toFixed(2), (w * 0.55).toFixed(2),
+            'C', (-r * 0.45).toFixed(2), (w * 1.15).toFixed(2),
+                 (r * 0.72).toFixed(2), (w * 0.92).toFixed(2),
+                 tip.toFixed(2), '0', 'Z'
+        ].join(' ');
     }
 
     function LigandDiagram(container, options) {
@@ -95,11 +158,63 @@
         this.options = options || {};
         this.data = null;
         this.view = { scale: 1, x: 0, y: 0 };
-        this.typeFilter = null;      // null = show all
+        this.typeFilter = null;
         this.selectedResidue = null;
         this._layout = null;
         this._svg = null;
+        this._tooltip = null;
+
+        var savedTheme = null;
+        try { savedTheme = window.localStorage.getItem('phonosLidTheme'); } catch (e) {}
+        this.theme = this.options.theme || savedTheme || 'maestro';
+        this.showPocketContour = this.options.showPocketContour !== false;
+        this.showSolventExposure = this.options.showSolventExposure !== false;
+        this.showDistances = this.options.showDistances !== false;
     }
+
+    LigandDiagram.prototype._themeObj = function () {
+        return THEMES[this.theme] || THEMES.maestro;
+    };
+
+    LigandDiagram.prototype._elementColor = function (element) {
+        var t = this._themeObj();
+        return t.elements[String(element || '').toUpperCase()] || t.carbon;
+    };
+
+    LigandDiagram.prototype._residueStyle = function (category) {
+        var t = this._themeObj();
+        return t.residues[category] || t.residues.other;
+    };
+
+    LigandDiagram.prototype._interactionStyle = function (type) {
+        var t = this._themeObj();
+        return t.interactions[type] || t.interactions.contact;
+    };
+
+    LigandDiagram.prototype.setTheme = function (themeName) {
+        this.theme = (themeName === 'dark') ? 'dark' : 'maestro';
+        try { window.localStorage.setItem('phonosLidTheme', this.theme); } catch (e) {}
+        this.render();
+        return this;
+    };
+
+    LigandDiagram.prototype.setShowPocketContour = function (on) {
+        this.showPocketContour = !!on;
+        this.render();
+        return this;
+    };
+
+    LigandDiagram.prototype.setShowSolventExposure = function (on) {
+        this.showSolventExposure = !!on;
+        this.render();
+        return this;
+    };
+
+    LigandDiagram.prototype.setShowDistances = function (on) {
+        this.showDistances = !!on;
+        this.render();
+        return this;
+    };
 
     /** Replace the rendered payload. Pass null to clear. */
     LigandDiagram.prototype.setData = function (payload) {
@@ -107,7 +222,6 @@
         this.view = { scale: 1, x: 0, y: 0 };
         this.selectedResidue = null;
         this._externalHighlightKey = null;
-        // Any layout the user arranged for this ligand is restored with it.
         this._loadOverrides();
         this.render();
         return this;
@@ -120,7 +234,6 @@
         return this;
     };
 
-    /** Residue key in the form the payload uses, from chain + residue number. */
     LigandDiagram.prototype.findResidueKey = function (chain, resnum) {
         if (!this.data) return null;
         var match = (this.data.residues || []).filter(function (res) {
@@ -130,11 +243,6 @@
         return match ? match.key : null;
     };
 
-    /**
-     * Highlight a residue from outside the diagram (e.g. a pick in the 3D
-     * scene). Purely visual and cheap - it toggles classes rather than
-     * re-rendering, so it is safe to drive from a hover stream.
-     */
     LigandDiagram.prototype.highlightResidueByPosition = function (chain, resnum) {
         var key = this.findResidueKey(chain, resnum);
         this._setExternalHighlight(key);
@@ -163,7 +271,6 @@
         });
     };
 
-    /** Select a residue as if its disc had been clicked. */
     LigandDiagram.prototype.selectResidueByPosition = function (chain, resnum) {
         var key = this.findResidueKey(chain, resnum);
         if (!key) return false;
@@ -180,16 +287,13 @@
     LigandDiagram.prototype._showMessage = function (message) {
         if (!this.container) return;
         this.container.textContent = '';
+        this.container.classList.remove('lid-theme-maestro', 'lid-theme-dark');
         var note = document.createElement('div');
         note.className = 'lid-empty';
         note.textContent = message;
         this.container.appendChild(note);
     };
 
-    /**
-     * Project the ligand's RDKit 2D coordinates into diagram pixel space, then
-     * place and relax the residue discs around it.
-     */
     LigandDiagram.prototype._computeLayout = function () {
         var data = this.data;
         var ligand = data.ligand || {};
@@ -204,14 +308,10 @@
         });
         var spanX = Math.max(maxX - minX, 0.001);
         var spanY = Math.max(maxY - minY, 0.001);
-        // Uniform scale so the depiction keeps its aspect ratio (a squashed
-        // benzene ring reads as a chemistry error, not a layout choice).
         var scale = (LIGAND_TARGET_RADIUS * 2) / Math.max(spanX, spanY);
         var midX = (minX + maxX) / 2;
         var midY = (minY + maxY) / 2;
 
-        // SVG y grows downward, chemistry y grows upward - flip so the depiction
-        // is not drawn mirrored.
         var positions = {};
         atoms.forEach(function (a) {
             positions[a.idx] = {
@@ -225,24 +325,19 @@
             var p = positions[a.idx];
             ligandRadius = Math.max(ligandRadius, Math.hypot(p.x, p.y));
         });
-        ligandRadius = Math.max(ligandRadius, 40);
+        ligandRadius = Math.max(ligandRadius, 42);
 
-        // --- residue placement ---
         var self = this;
         var residues = (data.residues || []).filter(function (res) {
             return (res.types || []).some(function (type) { return self._typeEnabled(type); });
         });
 
-        // Size the ring so every disc fits around it. Without this, a busy
-        // binding site packs more discs than the circumference can hold and the
-        // relaxation can only trade one overlap for another.
-        var slotArc = RESIDUE_RADIUS * 2 + 12;
+        var slotArc = RESIDUE_RADIUS * 2 + 16;
         var requiredRadius = residues.length
             ? (residues.length * slotArc) / (2 * Math.PI) : 0;
         var ringRadius = Math.max(ligandRadius + RESIDUE_RING_GAP, requiredRadius);
 
         var nodes = residues.map(function (res, index) {
-            // Anchor on the ligand atoms this residue actually touches.
             var anchors = (res.ligand_atoms || [])
                 .map(function (idx) { return positions[idx]; })
                 .filter(Boolean);
@@ -253,14 +348,9 @@
                 ay /= anchors.length;
             }
             var dist = Math.hypot(ax, ay);
-            var angle;
-            if (dist < 1e-3) {
-                // Residue with no usable anchor: spread evenly so it still lands
-                // somewhere sensible instead of stacking at the origin.
-                angle = (index / Math.max(residues.length, 1)) * Math.PI * 2;
-            } else {
-                angle = Math.atan2(ay, ax);
-            }
+            var angle = dist < 1e-3
+                ? (index / Math.max(residues.length, 1)) * Math.PI * 2
+                : Math.atan2(ay, ax);
             return {
                 residue: res,
                 anchor: { x: ax, y: ay },
@@ -277,8 +367,6 @@
         });
         this._relaxNodes(nodes, ligandRadius);
 
-        // A user-dragged disc wins over the computed layout, and is applied
-        // after relaxation so the solver never pushes it back.
         var overrides = this._positionOverrides || {};
         nodes.forEach(function (node) {
             var saved = overrides[node.residue.key];
@@ -291,10 +379,10 @@
 
         var bounds = { minX: -ligandRadius, maxX: ligandRadius, minY: -ligandRadius, maxY: ligandRadius };
         nodes.forEach(function (n) {
-            bounds.minX = Math.min(bounds.minX, n.x - RESIDUE_RADIUS);
-            bounds.maxX = Math.max(bounds.maxX, n.x + RESIDUE_RADIUS);
-            bounds.minY = Math.min(bounds.minY, n.y - RESIDUE_RADIUS);
-            bounds.maxY = Math.max(bounds.maxY, n.y + RESIDUE_RADIUS);
+            bounds.minX = Math.min(bounds.minX, n.x - RESIDUE_RADIUS * 1.45);
+            bounds.maxX = Math.max(bounds.maxX, n.x + RESIDUE_RADIUS * 1.45);
+            bounds.minY = Math.min(bounds.minY, n.y - RESIDUE_RADIUS * 1.45);
+            bounds.maxY = Math.max(bounds.maxY, n.y + RESIDUE_RADIUS * 1.45);
         });
 
         return {
@@ -307,23 +395,11 @@
         };
     };
 
-    /**
-     * Enforce a minimum angular gap between discs before the free relaxation.
-     *
-     * Residues that contact the same part of the ligand get the same preferred
-     * angle - a pi-stacking and a cation-pi residue both anchor to the ring
-     * centroid, so both start at exactly the same point and pairwise repulsion
-     * alone separates them only slowly and arbitrarily. Sorting by angle and
-     * pushing neighbours apart in angular order resolves ties deterministically
-     * and keeps every disc on the side of the ligand it belongs to.
-     */
     LigandDiagram.prototype._spreadAngles = function (nodes, ringRadius) {
         if (nodes.length < 2) return;
-
-        var minGap = Math.min((RESIDUE_RADIUS * 2 + 10) / ringRadius,
+        var minGap = Math.min((RESIDUE_RADIUS * 2 + 12) / ringRadius,
                               (2 * Math.PI) / nodes.length);
         var TWO_PI = Math.PI * 2;
-
         var norm = function (a) {
             var v = a % TWO_PI;
             return v < 0 ? v + TWO_PI : v;
@@ -337,7 +413,7 @@
                 var current = nodes[i];
                 var next = nodes[(i + 1) % nodes.length];
                 var gap = next.angle - current.angle;
-                if (i === nodes.length - 1) gap += TWO_PI;   // wrap-around pair
+                if (i === nodes.length - 1) gap += TWO_PI;
                 if (gap >= minGap) continue;
                 var push = (minGap - gap) / 2;
                 current.angle = norm(current.angle - push);
@@ -349,20 +425,11 @@
         }
     };
 
-    /**
-     * Push residue discs apart and away from the ligand.
-     *
-     * Discs start on a ring at their anchor angle, which clusters them wherever
-     * the ligand is busiest; without relaxation those clusters overlap into an
-     * unreadable pile. Each pass applies pairwise repulsion, a minimum clearance
-     * from the ligand, and a weak pull back toward the anchor direction so a
-     * disc never drifts to the wrong side of the molecule.
-     */
     LigandDiagram.prototype._relaxNodes = function (nodes, ligandRadius) {
         if (nodes.length < 2) {
             if (nodes.length === 1) {
                 var only = nodes[0];
-                var minR = ligandRadius + RESIDUE_RADIUS + 24;
+                var minR = ligandRadius + RESIDUE_RADIUS + 28;
                 var r = Math.hypot(only.x, only.y);
                 if (r < minR) {
                     var s = minR / (r || 1);
@@ -372,12 +439,11 @@
             return;
         }
 
-        var minSeparation = RESIDUE_RADIUS * 2 + 8;
-        var minRadius = ligandRadius + RESIDUE_RADIUS + 22;
+        var minSeparation = RESIDUE_RADIUS * 2 + 12;
+        var minRadius = ligandRadius + RESIDUE_RADIUS + 26;
 
         for (var iter = 0; iter < RELAX_ITERATIONS; iter++) {
             var cooling = 1 - (iter / RELAX_ITERATIONS);
-
             for (var i = 0; i < nodes.length; i++) {
                 for (var j = i + 1; j < nodes.length; j++) {
                     var a = nodes[i], b = nodes[j];
@@ -385,8 +451,6 @@
                     var d = Math.hypot(dx, dy);
                     if (d >= minSeparation) continue;
                     if (d < 1e-6) {
-                        // Exactly coincident: nudge along a deterministic axis so
-                        // the pass is reproducible rather than randomised.
                         dx = Math.cos(i); dy = Math.sin(i); d = 1;
                     }
                     var push = ((minSeparation - d) / 2) * 0.55;
@@ -395,18 +459,13 @@
                     b.x += ux * push; b.y += uy * push;
                 }
             }
-
             for (var k = 0; k < nodes.length; k++) {
                 var n = nodes[k];
-
-                // Keep clear of the ligand drawing.
                 var r = Math.hypot(n.x, n.y);
                 if (r < minRadius) {
                     var scale = minRadius / (r || 1);
                     n.x *= scale; n.y *= scale;
                 }
-
-                // Weak restoring pull toward the anchor direction.
                 var targetAngle = n.angle;
                 var currentAngle = Math.atan2(n.y, n.x);
                 var delta = Math.atan2(Math.sin(targetAngle - currentAngle),
@@ -433,7 +492,11 @@
             return this;
         }
 
-        var pad = 26;
+        var theme = this._themeObj();
+        this.container.classList.toggle('lid-theme-maestro', this.theme === 'maestro');
+        this.container.classList.toggle('lid-theme-dark', this.theme === 'dark');
+
+        var pad = 32;
         var width = (layout.bounds.maxX - layout.bounds.minX) + pad * 2;
         var height = (layout.bounds.maxY - layout.bounds.minY) + pad * 2;
         var originX = layout.bounds.minX - pad;
@@ -442,32 +505,42 @@
         this.container.textContent = '';
 
         var svg = svgEl('svg', {
-            class: 'lid-svg',
+            class: 'lid-svg lid-svg-' + this.theme,
             viewBox: originX + ' ' + originY + ' ' + width + ' ' + height,
             preserveAspectRatio: 'xMidYMid meet',
             role: 'img',
-            'aria-label': 'Protein–ligand interaction diagram'
+            'aria-label': 'Schrödinger-style protein–ligand interaction diagram',
+            style: 'background:' + theme.bg + ';'
         });
         this._svg = svg;
         this._viewBoxBase = { x: originX, y: originY, w: width, h: height };
 
-        svg.appendChild(this._buildDefs());
+        svg.appendChild(this._buildDefs(layout));
 
         var scene = svgEl('g', { class: 'lid-scene' });
         this._scene = scene;
         svg.appendChild(scene);
 
-        // Draw order matters: connectors sit under the ligand and residue discs
-        // so a line never crosses over a label, but the distance labels go on
-        // top of everything or a disc can bury them.
         var labelLayer = svgEl('g', { class: 'lid-label-layer' });
-        scene.appendChild(this._buildInteractionLayer(layout, labelLayer));
+        // Draw order: pocket contour -> solvent halos -> interactions -> ligand -> residue petals -> distance pills
+        if (this.showPocketContour) {
+            scene.appendChild(this._buildPocketContourLayer(layout));
+        }
         scene.appendChild(this._buildSolventLayer(layout));
+        scene.appendChild(this._buildInteractionLayer(layout, labelLayer));
         scene.appendChild(this._buildLigandLayer(layout));
         scene.appendChild(this._buildResidueLayer(layout));
         scene.appendChild(labelLayer);
 
         this.container.appendChild(svg);
+
+        // Floating rich tooltip inside container
+        var tip = document.createElement('div');
+        tip.className = 'lid-hover-tooltip';
+        tip.hidden = true;
+        this.container.appendChild(tip);
+        this._tooltip = tip;
+
         this._attachInteractionHandlers();
         this._applyView();
         return this;
@@ -475,43 +548,164 @@
 
     LigandDiagram.prototype._buildDefs = function () {
         var defs = svgEl('defs');
-        Object.keys(INTERACTION_STYLES).forEach(function (type) {
-            var style = INTERACTION_STYLES[type];
+        var theme = this._themeObj();
+
+        Object.keys(theme.interactions).forEach(function (type) {
+            var style = theme.interactions[type];
             if (!style.directional) return;
             var marker = svgEl('marker', {
                 id: 'lid-arrow-' + type,
                 viewBox: '0 0 10 10',
-                refX: 9, refY: 5,
-                markerWidth: 5, markerHeight: 5,
+                refX: 8.5, refY: 5,
+                markerWidth: 6, markerHeight: 6,
                 orient: 'auto-start-reverse'
             });
-            marker.appendChild(svgEl('path', { d: 'M 0 1 L 9 5 L 0 9 z', fill: style.color }));
+            marker.appendChild(svgEl('path', { d: 'M 0 1.2 L 9 5 L 0 8.8 L 2.2 5 z', fill: style.color }));
             defs.appendChild(marker);
         });
 
-        // Radial fade used for the solvent-exposure halo.
+        // Classic Schrödinger salt-bridge red-to-blue gradient
+        var sbGrad = svgEl('linearGradient', { id: 'lid-salt-bridge-grad', x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+        sbGrad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': '#ef4444' }));
+        sbGrad.appendChild(svgEl('stop', { offset: '100%', 'stop-color': '#2563eb' }));
+        defs.appendChild(sbGrad);
+
+        // Soft drop shadow for residue petals
+        var shadow = svgEl('filter', { id: 'lid-petal-shadow', x: '-20%', y: '-20%', width: '140%', height: '140%' });
+        shadow.appendChild(svgEl('feDropShadow', {
+            dx: '0', dy: '1.2', stdDeviation: '1.6',
+            'flood-color': this.theme === 'maestro' ? '#0f172a' : '#000000',
+            'flood-opacity': this.theme === 'maestro' ? '0.12' : '0.35'
+        }));
+        defs.appendChild(shadow);
+
+        // Solvent-exposure radial halo
         var gradient = svgEl('radialGradient', { id: 'lid-solvent-halo' });
-        gradient.appendChild(svgEl('stop', { offset: '0%', 'stop-color': '#38bdf8', 'stop-opacity': '0.34' }));
-        gradient.appendChild(svgEl('stop', { offset: '100%', 'stop-color': '#38bdf8', 'stop-opacity': '0' }));
+        gradient.appendChild(svgEl('stop', { offset: '0%', 'stop-color': theme.solventColor, 'stop-opacity': theme.solventOpacity }));
+        gradient.appendChild(svgEl('stop', { offset: '65%', 'stop-color': theme.solventColor, 'stop-opacity': '0.14' }));
+        gradient.appendChild(svgEl('stop', { offset: '100%', 'stop-color': theme.solventColor, 'stop-opacity': '0' }));
         defs.appendChild(gradient);
+
         return defs;
     };
 
-    /** Grey-blue halos over solvent-exposed ligand atoms. */
+    /**
+     * Iconic Schrödinger Maestro binding-pocket contour band:
+     * Connects adjacent protein residues along the inner pocket perimeter with
+     * smooth quadratic segments colored by each residue's chemical category,
+     * leaving dashed solvent portals where angular gaps exceed ~55°.
+     */
+    LigandDiagram.prototype._buildPocketContourLayer = function (layout) {
+        var group = svgEl('g', { class: 'lid-pocket-layer' });
+        var self = this;
+        var theme = this._themeObj();
+
+        // Exclude waters/metals from the protein backbone pocket wall
+        var wallNodes = layout.nodes.filter(function (n) {
+            var cat = n.residue.category;
+            return cat !== 'water' && cat !== 'metal';
+        });
+        if (wallNodes.length < 3) return group;
+
+        // Sort around the ligand center by actual rendered angle
+        var ordered = wallNodes.slice().sort(function (a, b) {
+            return Math.atan2(a.y, a.x) - Math.atan2(b.y, b.x);
+        });
+
+        // Compute inner contour anchor point (inward from each residue petal)
+        var pts = ordered.map(function (n) {
+            var r = Math.hypot(n.x, n.y) || 1;
+            var ux = n.x / r, uy = n.y / r;
+            var inset = Math.max(layout.ligandRadius + 16, r - RESIDUE_RADIUS - 7);
+            return {
+                x: ux * inset,
+                y: uy * inset,
+                angle: Math.atan2(n.y, n.x),
+                band: self._residueStyle(n.residue.category).band
+            };
+        });
+
+        var TWO_PI = Math.PI * 2;
+        var nCount = pts.length;
+        for (var i = 0; i < nCount; i++) {
+            var curr = pts[i];
+            var next = pts[(i + 1) % nCount];
+            var dAng = next.angle - curr.angle;
+            if (dAng < 0) dAng += TWO_PI;
+
+            // Midpoint pulled gently outward for a smooth pocket curve
+            var midAng = curr.angle + dAng / 2;
+            var rCurr = Math.hypot(curr.x, curr.y);
+            var rNext = Math.hypot(next.x, next.y);
+            var rMid = ((rCurr + rNext) / 2) * (dAng > 1.0 ? 1.04 : 1.02);
+            var cx = Math.cos(midAng) * rMid;
+            var cy = Math.sin(midAng) * rMid;
+
+            var dPath = 'M ' + curr.x.toFixed(2) + ' ' + curr.y.toFixed(2)
+                + ' Q ' + cx.toFixed(2) + ' ' + cy.toFixed(2)
+                + ' ' + next.x.toFixed(2) + ' ' + next.y.toFixed(2);
+
+            var isSolventOpening = dAng > 1.05; // >60° gap = open solvent portal
+            if (isSolventOpening) {
+                group.appendChild(svgEl('path', {
+                    d: dPath,
+                    fill: 'none',
+                    stroke: theme.pocketGap,
+                    'stroke-width': '1.6',
+                    'stroke-dasharray': '4 5',
+                    'stroke-linecap': 'round',
+                    opacity: '0.55',
+                    class: 'lid-pocket-portal'
+                }));
+            } else {
+                // Split segment into two halves so each residue contributes its own color
+                var mx = 0.25 * curr.x + 0.5 * cx + 0.25 * next.x;
+                var my = 0.25 * curr.y + 0.5 * cy + 0.25 * next.y;
+                var c1x = 0.5 * (curr.x + cx), c1y = 0.5 * (curr.y + cy);
+                var c2x = 0.5 * (cx + next.x), c2y = 0.5 * (cy + next.y);
+
+                group.appendChild(svgEl('path', {
+                    d: 'M ' + curr.x.toFixed(2) + ' ' + curr.y.toFixed(2)
+                        + ' Q ' + c1x.toFixed(2) + ' ' + c1y.toFixed(2)
+                        + ' ' + mx.toFixed(2) + ' ' + my.toFixed(2),
+                    fill: 'none',
+                    stroke: curr.band,
+                    'stroke-width': '4.2',
+                    'stroke-linecap': 'round',
+                    opacity: this.theme === 'maestro' ? '0.68' : '0.52',
+                    class: 'lid-pocket-band'
+                }));
+                group.appendChild(svgEl('path', {
+                    d: 'M ' + mx.toFixed(2) + ' ' + my.toFixed(2)
+                        + ' Q ' + c2x.toFixed(2) + ' ' + c2y.toFixed(2)
+                        + ' ' + next.x.toFixed(2) + ' ' + next.y.toFixed(2),
+                    fill: 'none',
+                    stroke: next.band,
+                    'stroke-width': '4.2',
+                    'stroke-linecap': 'round',
+                    opacity: this.theme === 'maestro' ? '0.68' : '0.52',
+                    class: 'lid-pocket-band'
+                }));
+            }
+        }
+        return group;
+    };
+
+    /** Soft grey-blue clouds over solvent-exposed ligand atoms (Maestro style). */
     LigandDiagram.prototype._buildSolventLayer = function (layout) {
         var group = svgEl('g', { class: 'lid-solvent-layer' });
         var exposure = (this.data.ligand || {}).solvent_exposure || [];
-        if (!exposure.length || this.options.showSolventExposure === false) return group;
+        if (!exposure.length || !this.showSolventExposure) return group;
 
         layout.heavy.forEach(function (atom) {
             var info = exposure[atom.idx];
             if (!info) return;
             var exposed = 1 - (info.buried_fraction || 0);
-            if (exposed < 0.25) return;   // essentially buried, no halo
+            if (exposed < 0.22) return;
             var p = layout.positions[atom.idx];
             group.appendChild(svgEl('circle', {
                 cx: p.x.toFixed(2), cy: p.y.toFixed(2),
-                r: (10 + exposed * 14).toFixed(2),
+                r: (11 + exposed * 16).toFixed(2),
                 fill: 'url(#lid-solvent-halo)',
                 class: 'lid-solvent-halo'
             }));
@@ -525,6 +719,8 @@
         var positions = layout.positions;
         var atoms = layout.atoms;
         var bonds = (this.data.ligand || {}).bonds || [];
+        var theme = this._themeObj();
+        var self = this;
 
         var byIdx = {};
         atoms.forEach(function (a) { byIdx[a.idx] = a; });
@@ -538,32 +734,33 @@
 
             var dx = p2.x - p1.x, dy = p2.y - p1.y;
             var len = Math.hypot(dx, dy) || 1;
-            // Shorten each end so bonds stop at the atom label, not under it.
-            var trimA = a.element === 'C' ? 0 : 9;
-            var trimB = b.element === 'C' ? 0 : 9;
+            var trimA = a.element === 'C' ? 0 : 9.5;
+            var trimB = b.element === 'C' ? 0 : 9.5;
             var ux = dx / len, uy = dy / len;
             var x1 = p1.x + ux * trimA, y1 = p1.y + uy * trimA;
             var x2 = p2.x - ux * trimB, y2 = p2.y - uy * trimB;
 
             var order = bond.aromatic ? 2 : (bond.order || 1);
             if (order >= 2) {
-                // Offset pair for double/triple bonds, perpendicular to the bond.
-                var offset = 2.6;
+                var offset = 2.7;
                 var px = -uy * offset, py = ux * offset;
                 bondGroup.appendChild(svgEl('line', {
                     x1: (x1 + px).toFixed(2), y1: (y1 + py).toFixed(2),
                     x2: (x2 + px).toFixed(2), y2: (y2 + py).toFixed(2),
+                    stroke: theme.bond,
                     class: 'lid-bond'
                 }));
                 bondGroup.appendChild(svgEl('line', {
                     x1: (x1 - px).toFixed(2), y1: (y1 - py).toFixed(2),
                     x2: (x2 - px).toFixed(2), y2: (y2 - py).toFixed(2),
+                    stroke: theme.bond,
                     class: 'lid-bond' + (bond.aromatic ? ' lid-bond-aromatic' : '')
                 }));
                 if (order >= 3) {
                     bondGroup.appendChild(svgEl('line', {
                         x1: x1.toFixed(2), y1: y1.toFixed(2),
                         x2: x2.toFixed(2), y2: y2.toFixed(2),
+                        stroke: theme.bond,
                         class: 'lid-bond'
                     }));
                 }
@@ -571,14 +768,13 @@
                 bondGroup.appendChild(svgEl('line', {
                     x1: x1.toFixed(2), y1: y1.toFixed(2),
                     x2: x2.toFixed(2), y2: y2.toFixed(2),
+                    stroke: theme.bond,
                     class: 'lid-bond'
                 }));
             }
         });
         group.appendChild(bondGroup);
 
-        // Atom labels: heteroatoms and charged atoms only, as in a normal sketch
-        // (carbons are implied by the vertices).
         var labelGroup = svgEl('g', { class: 'lid-atoms' });
         layout.heavy.forEach(function (atom) {
             var p = positions[atom.idx];
@@ -590,19 +786,21 @@
             else if (atom.h_count > 1) label += 'H' + atom.h_count;
 
             labelGroup.appendChild(svgEl('circle', {
-                cx: p.x.toFixed(2), cy: p.y.toFixed(2), r: 9.5,
+                cx: p.x.toFixed(2), cy: p.y.toFixed(2), r: 9.8,
+                fill: theme.atomBg,
                 class: 'lid-atom-bg'
             }));
             labelGroup.appendChild(textNode('text', {
-                x: p.x.toFixed(2), y: (p.y + 3.6).toFixed(2),
+                x: p.x.toFixed(2), y: (p.y + 4).toFixed(2),
                 class: 'lid-atom-label',
-                fill: elementColor(atom.element),
+                fill: self._elementColor(atom.element),
                 'data-atom': atom.idx
             }, label));
 
             if (atom.charge) {
                 labelGroup.appendChild(textNode('text', {
-                    x: (p.x + 9).toFixed(2), y: (p.y - 6).toFixed(2),
+                    x: (p.x + 9.5).toFixed(2), y: (p.y - 6).toFixed(2),
+                    fill: theme.chargeColor,
                     class: 'lid-atom-charge'
                 }, atom.charge > 0 ? (atom.charge > 1 ? atom.charge + '+' : '+')
                                    : (atom.charge < -1 ? Math.abs(atom.charge) + '−' : '−')));
@@ -612,15 +810,24 @@
         return group;
     };
 
-    /** One disc per binding-site residue. */
+    /** Maestro teardrop petals (or circles for water/metal) per binding-site residue. */
     LigandDiagram.prototype._buildResidueLayer = function (layout) {
         var group = svgEl('g', { class: 'lid-residue-layer' });
         var self = this;
+        var theme = this._themeObj();
+        var petalD = teardropPath(RESIDUE_RADIUS);
 
         layout.nodes.forEach(function (node) {
             var res = node.residue;
-            var style = residueStyle(res.category);
+            var style = self._residueStyle(res.category);
             var isSelected = self.selectedResidue === res.key;
+            var isWater = res.category === 'water';
+            var isMetal = res.category === 'metal';
+
+            // Point the teardrop tip straight toward the contacted ligand anchor
+            var aimX = node.anchor ? node.anchor.x : 0;
+            var aimY = node.anchor ? node.anchor.y : 0;
+            var deg = (Math.atan2(aimY - node.y, aimX - node.x) * 180) / Math.PI;
 
             var g = svgEl('g', {
                 class: 'lid-residue' + (isSelected ? ' is-selected' : '')
@@ -628,47 +835,54 @@
                 'data-residue-key': res.key,
                 'data-chain': res.chain,
                 'data-resi': res.resnum,
+                'data-resname': res.resname,
+                'data-category': style.label,
+                'data-types': (res.types || []).map(function (t) { return self._interactionStyle(t).label; }).join(', '),
+                'data-dist': res.min_distance != null ? Number(res.min_distance).toFixed(2) : '',
                 tabindex: '0',
                 role: 'button',
                 'aria-label': res.resname + ' ' + res.chain + res.resnum
                     + ', ' + (res.types || []).join(', ')
             });
 
-            g.appendChild(svgEl('circle', {
-                cx: node.x.toFixed(2), cy: node.y.toFixed(2), r: RESIDUE_RADIUS,
-                fill: style.fill, stroke: style.stroke, 'stroke-width': isSelected ? 3 : 1.8,
-                class: 'lid-residue-disc'
-            }));
+            if (isWater || isMetal) {
+                g.appendChild(svgEl('circle', {
+                    cx: node.x.toFixed(2), cy: node.y.toFixed(2),
+                    r: (isWater ? 19 : 22),
+                    fill: style.fill, stroke: style.stroke,
+                    'stroke-width': isSelected ? 3 : 1.9,
+                    filter: 'url(#lid-petal-shadow)',
+                    class: 'lid-residue-disc'
+                }));
+            } else {
+                var shape = svgEl('path', {
+                    d: petalD,
+                    transform: 'translate(' + node.x.toFixed(2) + ',' + node.y.toFixed(2) + ') rotate(' + deg.toFixed(1) + ')',
+                    fill: style.fill,
+                    stroke: style.stroke,
+                    'stroke-width': isSelected ? 3 : 1.9,
+                    filter: 'url(#lid-petal-shadow)',
+                    class: 'lid-residue-disc lid-residue-petal'
+                });
+                g.appendChild(shape);
+            }
+
             g.appendChild(textNode('text', {
                 x: node.x.toFixed(2), y: (node.y - 2).toFixed(2),
+                fill: theme.resText,
                 class: 'lid-residue-name'
             }, res.resname));
             g.appendChild(textNode('text', {
                 x: node.x.toFixed(2), y: (node.y + 10).toFixed(2),
+                fill: theme.resNumText,
                 class: 'lid-residue-num'
             }, String(res.chain || '') + res.resnum));
-
-            var title = svgEl('title');
-            title.textContent = res.resname + ' ' + (res.chain || '') + res.resnum
-                + ' · ' + (res.types || []).map(function (t) { return interactionStyle(t).label; }).join(', ')
-                + (res.min_distance != null ? ' · closest ' + res.min_distance + ' Å' : '');
-            g.appendChild(title);
 
             group.appendChild(g);
         });
         return group;
     };
 
-    /**
-     * Collapse the raw interaction list to one connector per residue+type.
-     *
-     * A single hydrophobic residue routinely makes six or more atom-level
-     * contacts with a ring; drawing each one produces a fan of identical lines
-     * and a pile of overlapping "3.8 Å" labels. Maestro draws one mark per
-     * residue per interaction type, so contacts are merged here: the connector
-     * reports the closest approach and points at the centroid of the ligand
-     * atoms involved.
-     */
     LigandDiagram.prototype._aggregateInteractions = function (positions) {
         var self = this;
         var merged = {};
@@ -711,10 +925,10 @@
         return order.map(function (key) { return merged[key]; });
     };
 
-    /** Connectors between residue discs and ligand atoms. */
     LigandDiagram.prototype._buildInteractionLayer = function (layout, labelGroup) {
         var group = svgEl('g', { class: 'lid-interaction-layer' });
         var self = this;
+        var theme = this._themeObj();
         var positions = layout.positions;
 
         var nodeByKey = {};
@@ -722,10 +936,6 @@
 
         var aggregated = this._aggregateInteractions(positions);
 
-        // A residue making two kinds of interaction with the same part of the
-        // ligand (pi-stacking and hydrophobic with one ring, say) would draw two
-        // exactly collinear connectors, hiding one. Count them per residue so
-        // each can be fanned to its own offset.
         var perResidue = {};
         aggregated.forEach(function (item) {
             perResidue[item.residueKey] = (perResidue[item.residueKey] || 0) + 1;
@@ -738,14 +948,11 @@
             var node = nodeByKey[key];
             if (!node) return;
 
-            var style = interactionStyle(item.type);
+            var style = self._interactionStyle(item.type);
             var total = perResidue[key];
             var ordinal = (drawnPerResidue[key] = (drawnPerResidue[key] || 0) + 1) - 1;
-            // Symmetric fan: 1 connector -> 0, 2 -> -1/+1, 3 -> -2/0/+2 ...
-            var fanOffset = total > 1 ? (ordinal - (total - 1) / 2) * 11 : 0;
+            var fanOffset = total > 1 ? (ordinal - (total - 1) / 2) * 12 : 0;
 
-            // Ring-level interactions attach to the ring centroid; everything
-            // else to the centroid of the contacted ligand atoms.
             var target = null;
             if (item.atomIds.length) {
                 var sx = 0, sy = 0, n = 0;
@@ -757,21 +964,16 @@
             }
             if (!target) target = { x: 0, y: 0 };
 
-            // Stop the connector at the disc edge rather than at its centre, and
-            // shift it sideways by its fan offset so sibling connectors between
-            // the same pair stay individually visible.
             var dx = target.x - node.x, dy = target.y - node.y;
             var len = Math.hypot(dx, dy) || 1;
             var ux = dx / len, uy = dy / len;
             var px = -uy * fanOffset, py = ux * fanOffset;
-            var startX = node.x + ux * RESIDUE_RADIUS + px;
-            var startY = node.y + uy * RESIDUE_RADIUS + py;
+            var startOffset = (node.residue.category === 'water' || node.residue.category === 'metal') ? 20 : RESIDUE_RADIUS * 1.28;
+            var startX = node.x + ux * startOffset + px;
+            var startY = node.y + uy * startOffset + py;
             var endX = target.x - ux * 11 + px;
             var endY = target.y - uy * 11 + py;
 
-            // A water bridge is two hydrogen bonds through one water, so the
-            // connector is drawn as a dog-leg that visibly passes through the
-            // water node rather than as a straight line with a bead on it.
             var waterPoint = null;
             if (style.viaWater && item.water) {
                 waterPoint = {
@@ -780,72 +982,152 @@
                 };
             }
 
-            var line;
+            var midCtrl = null;
+            var elem;
             if (waterPoint) {
-                line = svgEl('polyline', {
+                elem = svgEl('polyline', {
                     points: startX.toFixed(2) + ',' + startY.toFixed(2) + ' '
                         + waterPoint.x.toFixed(2) + ',' + waterPoint.y.toFixed(2) + ' '
                         + endX.toFixed(2) + ',' + endY.toFixed(2),
                     fill: 'none'
                 });
+            } else if (style.curved) {
+                // Maestro gently curved H-bond / halogen arrow
+                var curveSign = (ordinal % 2 === 0 ? 1 : -1) * (total > 1 ? 14 : 10);
+                var mx = (startX + endX) / 2 - uy * curveSign;
+                var my = (startY + endY) / 2 + ux * curveSign;
+                midCtrl = { x: mx, y: my };
+                elem = svgEl('path', {
+                    d: 'M ' + startX.toFixed(2) + ' ' + startY.toFixed(2)
+                        + ' Q ' + mx.toFixed(2) + ' ' + my.toFixed(2)
+                        + ' ' + endX.toFixed(2) + ' ' + endY.toFixed(2),
+                    fill: 'none'
+                });
             } else {
-                line = svgEl('line', {
+                elem = svgEl('line', {
                     x1: startX.toFixed(2), y1: startY.toFixed(2),
                     x2: endX.toFixed(2), y2: endY.toFixed(2)
                 });
             }
-            [['stroke', style.color], ['stroke-width', style.width],
+
+            var strokePaint = style.gradient ? 'url(#lid-salt-bridge-grad)' : style.color;
+            [['stroke', strokePaint], ['stroke-width', style.width],
              ['stroke-dasharray', style.dash], ['stroke-linecap', 'round'],
              ['class', 'lid-interaction lid-interaction-' + item.type],
-             ['data-residue-key', key], ['data-type', item.type]
-            ].forEach(function (pair) { line.setAttribute(pair[0], String(pair[1])); });
+             ['data-residue-key', key],
+             ['data-type', item.type],
+             ['data-label', style.label],
+             ['data-res', (protein.resname || '') + ' ' + (protein.chain || '') + (protein.resnum != null ? protein.resnum : '')],
+             ['data-dist', item.distance != null ? Number(item.distance).toFixed(2) : ''],
+             ['data-angle', item.angle != null ? Math.round(item.angle) : ''],
+             ['data-geometry', item.geometry || ''],
+             ['data-count', item.count || 1]
+            ].forEach(function (pair) { elem.setAttribute(pair[0], String(pair[1])); });
+
             if (style.directional) {
-                // Protein-donor H-bonds point at the ligand; ligand-donor ones
-                // point back at the residue.
-                line.setAttribute('marker-end', 'url(#lid-arrow-' + item.type + ')');
+                elem.setAttribute('marker-end', 'url(#lid-arrow-' + item.type + ')');
             }
 
-            var title = svgEl('title');
-            title.textContent = style.label + ' · ' + (protein.resname || '')
-                + (protein.chain || '') + (protein.resnum != null ? protein.resnum : '')
-                + (item.distance != null ? ' · closest ' + item.distance + ' Å' : '')
-                + (item.angle != null ? ' · ' + item.angle + '°' : '')
-                + (item.geometry ? ' · ' + item.geometry : '')
-                + (item.count > 1 ? ' · ' + item.count + ' contacts' : '');
-            line.appendChild(title);
-            group.appendChild(line);
+            group.appendChild(elem);
 
+            // Maestro aromatic π–π centroid ring markers
+            if (style.piSymbol) {
+                [[startX, startY], [endX, endY]].forEach(function (pt) {
+                    group.appendChild(svgEl('circle', {
+                        cx: pt[0].toFixed(2), cy: pt[1].toFixed(2), r: '4.5',
+                        fill: theme.bg, stroke: style.color, 'stroke-width': '1.6',
+                        class: 'lid-pi-ring'
+                    }));
+                });
+            }
+
+            // Maestro π–cation (+) badge at midpoint
+            if (style.cationSymbol) {
+                var cxm = (startX + endX) / 2, cym = (startY + endY) / 2;
+                group.appendChild(svgEl('circle', {
+                    cx: cxm.toFixed(2), cy: cym.toFixed(2), r: '6.5',
+                    fill: theme.bg, stroke: style.color, 'stroke-width': '1.5'
+                }));
+                group.appendChild(textNode('text', {
+                    x: cxm.toFixed(2), y: (cym + 3.2).toFixed(2),
+                    fill: style.color, class: 'lid-cation-plus'
+                }, '+'));
+            }
+
+            // Metal coordination terminal dot
+            if (style.metalDot) {
+                group.appendChild(svgEl('circle', {
+                    cx: endX.toFixed(2), cy: endY.toFixed(2), r: '3.6',
+                    fill: style.color
+                }));
+            }
+
+            // Water bridge node
             if (waterPoint) {
                 group.appendChild(svgEl('circle', {
-                    cx: waterPoint.x.toFixed(2), cy: waterPoint.y.toFixed(2), r: 8,
+                    cx: waterPoint.x.toFixed(2), cy: waterPoint.y.toFixed(2), r: 9,
+                    fill: theme.waterFill, stroke: theme.waterStroke, 'stroke-width': 1.5,
                     class: 'lid-water-node'
                 }));
                 group.appendChild(textNode('text', {
                     x: waterPoint.x.toFixed(2), y: (waterPoint.y + 3).toFixed(2),
+                    fill: theme.waterText,
                     class: 'lid-water-label'
-                }, 'W'));
+                }, 'H₂O'));
             }
 
-            if (self.options.showDistances !== false && labelGroup) {
-                // A water bridge's `distance` is the summed two-leg path, which
-                // is not a distance anyone reads off a diagram; label the leg
-                // that touches the ligand instead.
+            // Crisp pill-backed distance label
+            if (self.showDistances && labelGroup) {
                 var labelled = style.viaWater ? item.ligandWaterDistance : item.distance;
                 if (labelled != null) {
-                    // For a dog-legged water bridge, label the ligand-side leg.
-                    var fromX = waterPoint ? waterPoint.x : startX;
-                    var fromY = waterPoint ? waterPoint.y : startY;
-                    var lx = fromX + (endX - fromX) * 0.58;
-                    var ly = fromY + (endY - fromY) * 0.58;
+                    var lx, ly;
+                    if (midCtrl) {
+                        lx = 0.25 * startX + 0.5 * midCtrl.x + 0.25 * endX;
+                        ly = 0.25 * startY + 0.5 * midCtrl.y + 0.25 * endY;
+                    } else {
+                        var fromX = waterPoint ? waterPoint.x : startX;
+                        var fromY = waterPoint ? waterPoint.y : startY;
+                        lx = fromX + (endX - fromX) * 0.55;
+                        ly = fromY + (endY - fromY) * 0.55;
+                    }
+                    var labelStr = Number(labelled).toFixed(1) + ' Å';
+                    var pillW = 28;
+                    labelGroup.appendChild(svgEl('rect', {
+                        x: (lx - pillW / 2).toFixed(2), y: (ly - 6.8).toFixed(2),
+                        width: pillW, height: 12.5, rx: 3,
+                        fill: theme.distBg, stroke: theme.distBorder, 'stroke-width': '0.8',
+                        class: 'lid-distance-pill'
+                    }));
                     labelGroup.appendChild(textNode('text', {
-                        x: lx.toFixed(2), y: (ly - 3).toFixed(2),
+                        x: lx.toFixed(2), y: (ly + 2.4).toFixed(2),
                         class: 'lid-distance-label',
                         fill: style.color
-                    }, Number(labelled).toFixed(1) + ' Å'));
+                    }, labelStr));
                 }
             }
         });
         return group;
+    };
+
+    LigandDiagram.prototype._showTooltip = function (event, lines) {
+        if (!this._tooltip || !this.container) return;
+        this._tooltip.textContent = '';
+        lines.forEach(function (row, idx) {
+            var div = document.createElement('div');
+            div.className = idx === 0 ? 'lid-tip-title' : 'lid-tip-row';
+            div.textContent = row;
+            this._tooltip.appendChild(div);
+        }, this);
+        this._tooltip.hidden = false;
+        var rect = this.container.getBoundingClientRect();
+        var x = Math.min(rect.width - 175, Math.max(8, event.clientX - rect.left + 12));
+        var y = Math.min(rect.height - 84, Math.max(8, event.clientY - rect.top - 10));
+        this._tooltip.style.left = x + 'px';
+        this._tooltip.style.top = y + 'px';
+    };
+
+    LigandDiagram.prototype._hideTooltip = function () {
+        if (this._tooltip) this._tooltip.hidden = true;
     };
 
     LigandDiagram.prototype._attachInteractionHandlers = function () {
@@ -876,30 +1158,60 @@
         });
 
         this._svg.addEventListener('mouseover', function (event) {
-            var target = event.target.closest ? event.target.closest('.lid-residue') : null;
-            if (!target) return;
-            self._highlightResidue(target.getAttribute('data-residue-key'), true);
-            if (typeof self.options.onResidueHover === 'function') {
-                self.options.onResidueHover({
-                    key: target.getAttribute('data-residue-key'),
-                    chain: target.getAttribute('data-chain'),
-                    resi: parseInt(target.getAttribute('data-resi'), 10)
-                });
+            var resTarget = event.target.closest ? event.target.closest('.lid-residue') : null;
+            if (resTarget) {
+                var rKey = resTarget.getAttribute('data-residue-key');
+                self._highlightResidue(rKey, true);
+                var lines = [
+                    resTarget.getAttribute('data-resname') + ' ' + (resTarget.getAttribute('data-chain') || '') + resTarget.getAttribute('data-resi'),
+                    resTarget.getAttribute('data-category') || '',
+                    resTarget.getAttribute('data-types') || ''
+                ];
+                if (resTarget.getAttribute('data-dist')) lines.push('Closest: ' + resTarget.getAttribute('data-dist') + ' Å');
+                self._showTooltip(event, lines.filter(Boolean));
+                if (typeof self.options.onResidueHover === 'function') {
+                    self.options.onResidueHover({
+                        key: rKey,
+                        chain: resTarget.getAttribute('data-chain'),
+                        resi: parseInt(resTarget.getAttribute('data-resi'), 10)
+                    });
+                }
+                return;
+            }
+            var intTarget = event.target.closest ? event.target.closest('.lid-interaction') : null;
+            if (intTarget) {
+                intTarget.classList.add('is-highlighted');
+                var iLines = [
+                    (intTarget.getAttribute('data-label') || 'Interaction') + ' · ' + (intTarget.getAttribute('data-res') || '')
+                ];
+                if (intTarget.getAttribute('data-dist')) iLines.push('Distance: ' + intTarget.getAttribute('data-dist') + ' Å');
+                if (intTarget.getAttribute('data-angle')) iLines.push('Angle: ' + intTarget.getAttribute('data-angle') + '°');
+                if (intTarget.getAttribute('data-geometry')) iLines.push('Geometry: ' + intTarget.getAttribute('data-geometry'));
+                var cnt = parseInt(intTarget.getAttribute('data-count'), 10) || 1;
+                if (cnt > 1) iLines.push(cnt + ' atom contacts');
+                self._showTooltip(event, iLines);
             }
         });
 
         this._svg.addEventListener('mouseout', function (event) {
-            var target = event.target.closest ? event.target.closest('.lid-residue') : null;
-            if (!target) return;
-            self._highlightResidue(target.getAttribute('data-residue-key'), false);
-            if (typeof self.options.onResidueHoverEnd === 'function') {
-                self.options.onResidueHoverEnd();
+            var resTarget = event.target.closest ? event.target.closest('.lid-residue') : null;
+            if (resTarget) {
+                self._highlightResidue(resTarget.getAttribute('data-residue-key'), false);
+                self._hideTooltip();
+                if (typeof self.options.onResidueHoverEnd === 'function') {
+                    self.options.onResidueHoverEnd();
+                }
+                return;
+            }
+            var intTarget = event.target.closest ? event.target.closest('.lid-interaction') : null;
+            if (intTarget) {
+                intTarget.classList.remove('is-highlighted');
+                self._hideTooltip();
             }
         });
 
         this._attachResidueDragHandlers();
 
-        // Wheel zoom and drag pan over the diagram.
         this._svg.addEventListener('wheel', function (event) {
             event.preventDefault();
             var factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -918,8 +1230,6 @@
         this._svg.addEventListener('pointermove', function (event) {
             if (!dragging) return;
             var rect = self._svg.getBoundingClientRect();
-            // Convert pixel drag into viewBox units so panning tracks the cursor
-            // at any zoom level.
             var unitsPerPx = self._viewBoxBase.w / (rect.width || 1);
             self.view.x += (event.clientX - lastX) * unitsPerPx / self.view.scale;
             self.view.y += (event.clientY - lastY) * unitsPerPx / self.view.scale;
@@ -936,20 +1246,11 @@
         this._svg.addEventListener('pointercancel', endDrag);
     };
 
-    /**
-     * Let a user drag residue discs to rearrange a crowded diagram.
-     *
-     * Dragged positions are kept per residue key and re-applied on every
-     * subsequent render (see _computeLayout), so switching interaction filters
-     * or refreshing the analysis does not undo the user's arrangement. A drag
-     * is distinguished from a click by distance, so dragging a disc does not
-     * also fire the click-to-focus handler.
-     */
     LigandDiagram.prototype._attachResidueDragHandlers = function () {
         var self = this;
         var active = null;
 
-        var toDiagramUnits = function (event) {
+        var toDiagramUnits = function () {
             var rect = self._svg.getBoundingClientRect();
             var unitsPerPx = self._viewBoxBase.w / (rect.width || 1);
             return unitsPerPx / self.view.scale;
@@ -964,29 +1265,24 @@
             })[0];
             if (!node) return;
 
-            event.stopPropagation();   // don't also start a canvas pan
+            event.stopPropagation();
             active = {
                 key: key, group: group, node: node,
                 startX: event.clientX, startY: event.clientY,
                 originX: node.x, originY: node.y,
                 moved: false, captured: false
             };
-            // Pointer capture is deliberately NOT taken here: capturing on
-            // pointerdown retargets the following `click` to the <svg>, so
-            // `closest('.lid-residue')` would miss and a simple click would
-            // stop selecting a residue. It is taken on first movement instead.
         });
 
         this._svg.addEventListener('pointermove', function (event) {
             if (!active) return;
-            var scale = toDiagramUnits(event);
+            var scale = toDiagramUnits();
             var dx = (event.clientX - active.startX) * scale;
             var dy = (event.clientY - active.startY) * scale;
-            if (!active.moved && Math.hypot(dx, dy) < 3) return;   // still a click
+            if (!active.moved && Math.hypot(dx, dy) < 3) return;
             if (!active.moved) {
                 active.moved = true;
-                // Now that this is unambiguously a drag, capture the pointer so
-                // it keeps tracking even if the cursor leaves the disc.
+                self._hideTooltip();
                 try {
                     self._svg.setPointerCapture(event.pointerId);
                     active.captured = true;
@@ -1004,7 +1300,6 @@
                 self._positionOverrides = self._positionOverrides || {};
                 self._positionOverrides[active.key] = { x: active.node.x, y: active.node.y };
                 self._persistOverrides();
-                // Connectors are anchored to the old position until redrawn.
                 self.render();
             }
             if (active.captured) {
@@ -1015,7 +1310,6 @@
         this._svg.addEventListener('pointerup', endDrag);
         this._svg.addEventListener('pointercancel', endDrag);
 
-        // Suppress the click that follows a drag, so it does not toggle focus.
         this._svg.addEventListener('click', function (event) {
             if (self._suppressNextClick) {
                 self._suppressNextClick = false;
@@ -1028,12 +1322,19 @@
         }, true);
     };
 
-    /** Move one already-rendered residue group without a full re-render. */
     LigandDiagram.prototype._redrawResidue = function (group, node) {
-        var circle = group.querySelector('.lid-residue-disc');
-        if (circle) {
-            circle.setAttribute('cx', node.x.toFixed(2));
-            circle.setAttribute('cy', node.y.toFixed(2));
+        var petal = group.querySelector('.lid-residue-petal');
+        if (petal) {
+            var aimX = node.anchor ? node.anchor.x : 0;
+            var aimY = node.anchor ? node.anchor.y : 0;
+            var deg = (Math.atan2(aimY - node.y, aimX - node.x) * 180) / Math.PI;
+            petal.setAttribute('transform', 'translate(' + node.x.toFixed(2) + ',' + node.y.toFixed(2) + ') rotate(' + deg.toFixed(1) + ')');
+        } else {
+            var circle = group.querySelector('.lid-residue-disc');
+            if (circle) {
+                circle.setAttribute('cx', node.x.toFixed(2));
+                circle.setAttribute('cy', node.y.toFixed(2));
+            }
         }
         var texts = group.querySelectorAll('text');
         if (texts[0]) {
@@ -1046,7 +1347,6 @@
         }
     };
 
-    /** Reset every dragged disc back to the computed layout. */
     LigandDiagram.prototype.resetLayout = function () {
         this._positionOverrides = {};
         this._persistOverrides();
@@ -1112,18 +1412,14 @@
         return this;
     };
 
-    /** Legend entries actually present in the current payload. */
     LigandDiagram.prototype.getLegend = function () {
         if (!this.data) return { interactions: [], residues: [] };
         var counts = this.data.counts || {};
         var self = this;
-        // Every type present in the payload is listed, including ones currently
-        // filtered out - otherwise a type toggled off would vanish from the
-        // legend and there would be no way to click it back on.
         var interactions = Object.keys(counts)
             .filter(function (type) { return counts[type]; })
             .map(function (type) {
-                var style = interactionStyle(type);
+                var style = self._interactionStyle(type);
                 return {
                     type: type, label: style.label, color: style.color,
                     count: counts[type], enabled: self._typeEnabled(type)
@@ -1133,21 +1429,31 @@
         var seen = {};
         (this.data.residues || []).forEach(function (res) { seen[res.category] = true; });
         var residues = Object.keys(seen).map(function (category) {
-            var style = residueStyle(category);
+            var style = self._residueStyle(category);
             return { category: category, label: style.label, fill: style.fill, stroke: style.stroke };
         });
         return { interactions: interactions, residues: residues };
     };
 
-    /** Serialize the current diagram as a standalone SVG string. */
     LigandDiagram.prototype.toSVGString = function () {
         if (!this._svg) return '';
+        var theme = this._themeObj();
         var clone = this._svg.cloneNode(true);
         clone.setAttribute('xmlns', SVG_NS);
-        // Inline the stylesheet rules the diagram depends on, so the exported
-        // file renders identically outside the app.
         var style = document.createElementNS(SVG_NS, 'style');
-        style.textContent = LigandDiagram.EXPORT_STYLES;
+        style.textContent = [
+            '.lid-svg{background:' + theme.bg + ';}',
+            '.lid-bond{stroke:' + theme.bond + ';stroke-width:1.95;stroke-linecap:round;}',
+            '.lid-bond-aromatic{stroke-dasharray:5 3;}',
+            '.lid-atom-bg{fill:' + theme.atomBg + ';}',
+            '.lid-atom-label{font:700 12px system-ui,sans-serif;text-anchor:middle;}',
+            '.lid-atom-charge{font:700 10px system-ui,sans-serif;text-anchor:middle;}',
+            '.lid-residue-name{font:700 10.5px system-ui,sans-serif;text-anchor:middle;}',
+            '.lid-residue-num{font:600 8.5px system-ui,sans-serif;text-anchor:middle;}',
+            '.lid-distance-label{font:700 8px system-ui,sans-serif;text-anchor:middle;}',
+            '.lid-cation-plus{font:700 10px system-ui,sans-serif;text-anchor:middle;}',
+            '.lid-water-label{font:700 7.5px system-ui,sans-serif;text-anchor:middle;}'
+        ].join('');
         clone.insertBefore(style, clone.firstChild);
         var rect = this._viewBoxBase;
         clone.setAttribute('width', Math.round(rect.w));
@@ -1169,12 +1475,12 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
     };
 
-    /** Rasterize to PNG at `scale`x the natural size. */
     LigandDiagram.prototype.downloadPNG = function (filename, scale) {
         var svgText = this.toSVGString();
         if (!svgText) return;
         var rect = this._viewBoxBase;
         var factor = scale || 2;
+        var bg = this._themeObj().bg;
         var blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
         var url = URL.createObjectURL(blob);
         var image = new Image();
@@ -1183,7 +1489,7 @@
             canvas.width = Math.round(rect.w * factor);
             canvas.height = Math.round(rect.h * factor);
             var ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#101821';
+            ctx.fillStyle = bg;
             ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
             URL.revokeObjectURL(url);
@@ -1203,22 +1509,7 @@
         image.src = url;
     };
 
-    // Styles duplicated into exported SVGs (the app stylesheet is not available
-    // to a downloaded file).
-    LigandDiagram.EXPORT_STYLES = [
-        '.lid-svg{background:#101821;}',
-        '.lid-bond{stroke:#cbd5e1;stroke-width:1.9;stroke-linecap:round;}',
-        '.lid-bond-aromatic{stroke-dasharray:5 3;}',
-        '.lid-atom-bg{fill:#101821;}',
-        '.lid-atom-label{font:600 12px system-ui,sans-serif;text-anchor:middle;}',
-        '.lid-atom-charge{font:600 10px system-ui,sans-serif;fill:#fbbf24;text-anchor:middle;}',
-        '.lid-residue-name{font:700 11px system-ui,sans-serif;fill:#f8fafc;text-anchor:middle;}',
-        '.lid-residue-num{font:500 9px system-ui,sans-serif;fill:#cbd5e1;text-anchor:middle;}',
-        '.lid-distance-label{font:500 8.5px system-ui,sans-serif;text-anchor:middle;}',
-        '.lid-water-node{fill:#1e3a5f;stroke:#60a5fa;stroke-width:1.4;}',
-        '.lid-water-label{font:600 8px system-ui,sans-serif;fill:#bfdbfe;text-anchor:middle;}'
-    ].join('');
-
+    LigandDiagram.THEMES = THEMES;
     LigandDiagram.INTERACTION_STYLES = INTERACTION_STYLES;
     LigandDiagram.RESIDUE_CATEGORY_STYLES = RESIDUE_CATEGORY_STYLES;
 

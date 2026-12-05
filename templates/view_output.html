@@ -9,24 +9,24 @@
     <meta http-equiv="Expires" content="0">
     <title data-i18n="viewOutput.pageTitle" data-i18n-params='{"name": {{ (job.name or job.job_id)|tojson }}}'>Phonos - Job output: {{ job.name or job.job_id }}</title>
     <!-- Preload critical CSS -->
-<link rel="preload" href="{{ url_for('static', filename='css/app.css') }}?v=6e8a3deb" as="style">
+<link rel="preload" href="{{ url_for('static', filename='css/app.css') }}" as="style">
 
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=6e8a3deb">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}?v=c76ad435">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/view_output.css') }}?v=b8724e13">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/model_io.css') }}?v=f733c2a0">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/view_output.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/model_io.css') }}">
     {% if evo2_view %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/evo2_output.css') }}?v=8368ac2b">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/evo2_output.css') }}">
     <script type="application/json" id="evo2-data">{{ {'job_id': job.job_id, 'seed': evo2_view.seed, 'generated': evo2_view.generated, 'probs': evo2_view.probs} | tojson }}</script>
-    <script defer src="{{ url_for('static', filename='js/evo2_output.js') }}?v=950c24ab"></script>
+    <script defer src="{{ url_for('static', filename='js/evo2_output.js') }}"></script>
     {% endif %}
     {% include '_molstar_head.html' %}
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.js"></script>
-    <script src="{{ url_for('static', filename='js/job-prefetch.js') }}?v=7ad42b28"></script>
-    <script src="{{ url_for('static', filename='js/model_io.js') }}?v=a2e0a9b5"></script>
+    <script src="{{ url_for('static', filename='js/job-prefetch.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/model_io.js') }}"></script>
     {% include "_i18n_scripts.html" %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}?v=9e43b44e">
-    <script src="{{ url_for('static', filename='js/grid-snap.js') }}?v=191f838c" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
+    <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
 <body>
     <!-- Top Navigation -->
@@ -850,6 +850,8 @@
                         {% if evo2_view %}
                         <button class="tab-btn active" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.overview">Overview</button>
                         <button class="tab-btn" onclick="switchTab('sequence')" data-i18n="viewOutput.tabs.dnaSequence">Sequence</button>
+                        {% elif job.model in ['molmim', 'genmol'] %}
+                        <button class="tab-btn active" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.metrics">Metrics &amp; Molecules</button>
                         {% else %}
                         <button class="tab-btn active" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.metrics">Metrics & Confidence</button>
                         <button class="tab-btn" onclick="switchTab('sequence')" data-i18n="viewOutput.tabs.sequence">Sequence View</button>
@@ -3622,17 +3624,26 @@
             }
         }
 
+        // Serialize structure toggle operations so rapid check/uncheck (e.g. RFDiffusion
+        // switching from Input Structure to Design 1) never races viewer.clear() against loadData().
+        let _structureToggleChain = Promise.resolve();
+
         // Toggle structure visibility (called by checkbox)
         async function toggleStructure(filename, checked, modelType = 'output') {
-             if (checked) {
-                 const loaded = await loadArtifact(JOB_ID, filename, true, modelType);
-                 if (!loaded) {
-                     const checkbox = document.querySelector(`.structure-toggle[data-filename="${filename}"]`);
-                     if (checkbox) checkbox.checked = false;
-                 }
-             } else {
-                 removeModel(filename);
-             }
+            _structureToggleChain = _structureToggleChain.then(async () => {
+                if (checked) {
+                    const loaded = await loadArtifact(JOB_ID, filename, true, modelType);
+                    if (!loaded) {
+                        const checkbox = document.querySelector(`.structure-toggle[data-filename="${filename}"]`);
+                        if (checkbox) checkbox.checked = false;
+                    }
+                } else {
+                    await removeModel(filename);
+                }
+            }).catch((err) => {
+                console.warn('Structure toggle failed:', err);
+            });
+            return _structureToggleChain;
         }
 
         // Toggle all ligands visibility (DiffDock)
@@ -5205,7 +5216,7 @@
             }
         }
 
-        function removeModel(filename) {
+        async function removeModel(filename) {
             if (!viewer || !loadedModels.has(filename)) return;
 
             loadedModels.delete(filename);
@@ -5217,24 +5228,20 @@
                     // Nothing left — actually empty the scene. clearFocus() only
                     // resets the camera, leaving the last model on screen (so the
                     // standalone ligand SDF could not be toggled off).
-                    viewer.clear();
+                    await viewer.clear();
                 } else {
-                    // Load first model normally, then append any ligands on top
+                    // Load first model normally, then append any remaining models on top
                     const first = remaining[0];
-                    viewer.loadData(first.data, first.format || 'pdb').then(function() {
-                        const rest = remaining.slice(1);
-                        return rest.reduce(function(p, m) {
-                            return p.then(function() {
-                                const isLigand = m.type === 'ligand' || m.format === 'sdf' || m.format === 'mol';
-                                if (isLigand) {
-                                    return viewer.appendData(m.data, m.format || 'pdb');
-                                }
-                                return viewer.appendData(m.data, m.format || 'pdb');
-                            });
-                        }, Promise.resolve());
-                    }).catch(function(e) {
-                        console.warn('Error rebuilding viewer after model removal:', e);
-                    });
+                    await viewer.loadData(first.data, first.format || 'pdb');
+                    const rest = remaining.slice(1);
+                    for (const m of rest) {
+                        await viewer.appendData(m.data, m.format || 'pdb');
+                    }
+                    try {
+                        await applyStyle(currentStyle, currentColor);
+                    } catch (styleErr) {
+                        console.warn('Error re-applying style after model removal:', styleErr);
+                    }
                 }
             } catch (e) {
                 console.warn('Error updating viewer after model removal:', filename, e);
@@ -6695,7 +6702,9 @@
             if (!IS_MOLMIM_JOB) return;
             if (container) {
                 container.classList.add('molmim-sidebar-enabled');
-                container.classList.add('molmim-detail-open');
+                if (window.innerWidth > 1400) {
+                    container.classList.add('molmim-detail-open');
+                }
             }
             initMolmimDropTarget();
             if (!dataNode || !grid) return;
@@ -6768,6 +6777,7 @@
             if (!summary) return;
 
             const scoredCount = MOLMIM_UI_STATE.visibleRows.filter(row => row.score !== null).length;
+            summary.removeAttribute('data-i18n');
             summary.textContent = `Showing ${renderedCount} of ${filteredCount} molecules (${scoredCount} with scores)`;
         }
 
@@ -7373,6 +7383,25 @@
                         noLogs.textContent = 'No logs available';
                         container.appendChild(noLogs);
                     }
+                } else if (response.status === 401) {
+                    container.replaceChildren();
+                    const authMsg = document.createElement('div');
+                    authMsg.style.color = 'var(--accent-warning, #f59e0b)';
+                    authMsg.textContent = 'Session expired. Please ';
+                    const loginLink = document.createElement('a');
+                    loginLink.href = '/login';
+                    loginLink.textContent = 'sign in again';
+                    loginLink.style.color = 'var(--accent-primary, #10b981)';
+                    loginLink.style.textDecoration = 'underline';
+                    authMsg.appendChild(loginLink);
+                    authMsg.appendChild(document.createTextNode(' to view job logs.'));
+                    container.appendChild(authMsg);
+                } else {
+                    container.replaceChildren();
+                    const errMsg = document.createElement('div');
+                    errMsg.style.color = 'var(--text-tertiary)';
+                    errMsg.textContent = 'Failed to load logs (HTTP ' + response.status + ')';
+                    container.appendChild(errMsg);
                 }
             } catch (e) {
                 container.replaceChildren();

@@ -12,65 +12,27 @@ os.environ.setdefault("ENABLE_COPILOT", "true")
 from production.database import init_db  # noqa: E402
 from production.main import app  # noqa: E402
 from phonos_app.helpers.database import get_db  # noqa: E402
-from phonos_app.agent import harness  # noqa: E402
+from phonos_app.agent.context_budget import compact_history  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
-# harness (pure functions)
+# context budget (pure function)
 # ---------------------------------------------------------------------------
-def test_repair_arguments_recovers_common_model_mistakes():
-    assert harness.repair_arguments('{"a": 1}') == ({"a": 1}, "")
-    assert harness.repair_arguments("") == ({}, "")
-    value, note = harness.repair_arguments('```json\n{"a": 1,}\n```')
-    assert value == {"a": 1} and note
-    value, note = harness.repair_arguments("{'a': True, 'b': None}")
-    assert value == {"a": True, "b": None} and "Python" in note
-    value, note = harness.repair_arguments('{"query": "kinase", "limit": 5')
-    assert value == {"query": "kinase", "limit": 5} and "truncated" in note
-    value, note = harness.repair_arguments("not json at all")
-    assert value is None and note
-    assert harness.repair_arguments("[1, 2]")[0] is None
-
-
-def test_validate_arguments_coerces_and_reports():
-    schema = {"type": "object", "required": ["q"], "properties": {
-        "q": {"type": "string"}, "limit": {"type": "integer"}, "flag": {"type": "boolean"},
-        "ids": {"type": "array", "items": {"type": "integer"}},
-        "mode": {"type": "string", "enum": ["fast", "slow"]},
-    }}
-    out, errors = harness.validate_arguments(schema, {"q": 5, "limit": "7", "flag": "yes", "ids": "[1, \"2\"]",
-                                                      "mode": "FAST"})
-    assert errors == []
-    assert out == {"q": "5", "limit": 7, "flag": True, "ids": [1, 2], "mode": "fast"}
-    _, errors = harness.validate_arguments(schema, {"limit": "many", "mode": "medium"})
-    assert any('"q" is required' in e for e in errors)
-    assert any('"limit"' in e for e in errors)
-    assert any('"mode"' in e for e in errors)
-    _, errors = harness.validate_arguments(schema, {}, check_required=False)
-    assert errors == []
-
-
-def test_suggest_loop_guard_and_compaction():
-    assert "list_jobs" in harness.suggest_tools("list_job", ["list_jobs", "get_job", "list_files"])
-    guard = harness.LoopGuard(3)
-    assert not guard.hit("x", {"a": 1})
-    assert not guard.hit("x", {"a": 1})
-    assert guard.hit("x", {"a": 1})
-    assert not guard.hit("x", {"a": 2})
-
+def test_compact_history_keeps_tool_pairs():
     history = []
     for i in range(6):
         history += [{"role": "user", "content": f"q{i}" * 50},
                     {"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}"}]},
                     {"role": "tool", "tool_call_id": f"c{i}", "content": "r" * 400},
                     {"role": "assistant", "content": "a" * 100}]
-    compacted, dropped = harness.compact_history(history, 1500)
+    compacted, dropped = compact_history(history, 1500)
     assert dropped > 0
     assert compacted[0]["role"] == "user"
     ids = {m.get("tool_call_id") for m in compacted if m["role"] == "tool"}
     calls = {c["id"] for m in compacted for c in (m.get("tool_calls") or [])}
-    assert ids == calls  # pairs stay intact
-    assert harness.compact_history(history, 10 ** 9) == (history, 0)
+    assert ids == calls
+    assert compact_history(history, 10 ** 9) == (history, 0)
+    assert compact_history(history, 0) == (history, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -162,14 +124,12 @@ def _script(steps):
 
 
 def _run_turn(client, monkeypatch, steps, *, project_id=None):
-    from phonos_app.agent import runner, settings as agent_settings
+    from phonos_app.agent import runner
 
     fake = _script(steps)
     monkeypatch.setattr(runner, "stream_completion", fake)
-    monkeypatch.setattr(agent_settings, "read_settings", lambda db: {
-        **agent_settings.DEFAULTS, "model": "fake-model", "api_key_set": True, "web_enabled": False,
-        "shell_enabled": False, "enabled": True, "permission_default": "ask",
-    })
+    assert client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
+                                                   "web_enabled": False, "max_steps": 10}).status_code == 200
     body = {"project_id": project_id} if project_id else {}
     chat_id = client.post("/api/agent/chats", json=body).get_json()["chat"]["id"]
     response = client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "go", "context": {}})
@@ -191,12 +151,10 @@ def test_catalog_has_new_tools(env):
     assert TOOLS["graph_cypher"].admin_only is True
 
 
-def test_execute_tool_suggests_and_validates(env):
+def test_tool_run_hides_side_channel_keys(env):
     client, *_ = env
-    status, data = _tool(client, "list_job", {})
-    assert status in (400, 404)
-    status, data = _tool(client, "graph_query", {"mode": "sideways"})
-    assert status == 400 and "mode" in data["message"]
+    status, data = _tool(client, "create_artifact", {"kind": "text", "title": "t", "content": "x"})
+    assert status == 200 and "_artifact_event" not in json.dumps(data)
 
 
 # ---------------------------------------------------------------------------
@@ -241,37 +199,28 @@ def test_artifact_lifecycle_and_routes(env):
     assert status == 400 and "Unknown artifact kind" in data["message"]
 
 
-def test_runner_streams_artifact_event_and_harness_errors(env, monkeypatch):
+def test_runner_streams_artifact_event_timings_and_stats(env, monkeypatch):
     client, *_ = env
     steps = [
         [("create_artifact", {"kind": "markdown", "title": "Report", "content": "# Result\nok"})],
-        [("graph_query", '{"mode": "stats",}')],            # malformed JSON -> repaired
-        [("no_such_tool", {})],                                # unknown tool -> suggestion error
-        [("calculate", {"expression": "1+1"})],
-        [("calculate", {"expression": "1+1"})],
-        [("calculate", {"expression": "1+1"})],                # third identical call -> loop guard
+        [("graph_query", '{"mode": "stats",}')],            # trailing comma -> repaired by toolcalls
+        [("no_such_tool", {})],                                # unknown tool -> error back to the model
         "Done.",
     ]
     chat_id, events, fake = _run_turn(client, monkeypatch, steps)
-    kinds = [e["type"] for e in events]
     art = next(e for e in events if e["type"] == "artifact")
     assert art["title"] == "Report" and art["content"].startswith("# Result") and art["action"] == "created"
     results = [e for e in events if e["type"] == "tool_result"]
     assert all("duration_ms" in r for r in results)
-    by_name = {}
-    for r in results:
-        by_name.setdefault(r["name"], []).append(r)
-    assert by_name["graph_query"][0]["ok"] is True
-    assert by_name["no_such_tool"][0]["ok"] is False
-    assert by_name["calculate"][2]["ok"] is False and "already called" in by_name["calculate"][2]["summary"]
+    by_name = {r["name"]: r for r in results}
+    assert by_name["graph_query"]["ok"] is True
+    assert by_name["no_such_tool"]["ok"] is False
     done = events[-1]
-    assert done["type"] == "done" and done["stats"]["tool_calls"] == 6 and done["stats"]["tool_errors"] == 2
-    assert "artifact" in kinds
+    assert done["type"] == "done" and done["stats"]["tool_calls"] == 3 and done["stats"]["tool_errors"] == 1
     listed = client.get(f"/api/agent/chats/{chat_id}/artifacts").get_json()["artifacts"]
     assert [a["title"] for a in listed] == ["Report"]
-    # The system prompt tells the model about artifacts and the graph.
     system = fake.calls["messages"][0][0]["content"]
-    assert "create_artifact" in system and "graph_upsert" in system
+    assert "create_artifact" in system and "graph_upsert" in system and "platform_status" in system
 
 
 def test_runner_rejects_invalid_arguments_before_running(env, monkeypatch):
@@ -279,10 +228,10 @@ def test_runner_rejects_invalid_arguments_before_running(env, monkeypatch):
     steps = [[("create_artifact", {"kind": "csv"})], "ok"]
     _, events, fake = _run_turn(client, monkeypatch, steps)
     result = next(e for e in events if e["type"] == "tool_result")
-    assert result["ok"] is False and "required" in result["summary"]
+    assert result["ok"] is False and "required" in result["summary"].lower()
     # The model saw the error as a tool message.
     second = fake.calls["messages"][1]
-    assert second[-1]["role"] == "tool" and "required" in second[-1]["content"]
+    assert second[-1]["role"] == "tool" and "required" in second[-1]["content"].lower()
 
 
 # ---------------------------------------------------------------------------
@@ -385,43 +334,3 @@ def test_workflows_and_connections_routes(env):
     assert status == 200 and "LLM" in data["result"]["summary"]
     login("psci")
     assert client.put("/api/agent/connections/graph", json={"url": "http://x:7474"}).status_code == 403
-
-
-def test_provider_retry_backoff(monkeypatch):
-    from phonos_app.agent import llm
-
-    attempts = {"n": 0}
-
-    class _Resp:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def __iter__(self):
-            yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n'
-            yield b"data: [DONE]\n"
-
-    def fake_post(info, payload, *, timeout, session_id):
-        attempts["n"] += 1
-        if attempts["n"] < 3:
-            raise llm.ProviderError("HTTP 429", 502, http_status=429, retryable=True, retry_after=0)
-        return _Resp()
-
-    monkeypatch.setattr(llm, "_post", fake_post)
-    monkeypatch.setattr(llm, "provider_config", lambda db, profile_id=None: {"api_key": "k", "base_url": "http://x"})
-    events = list(llm.stream_completion(db=None, model="m", messages=[]))
-    assert attempts["n"] == 3
-    assert [e["type"] for e in events] == ["retry", "retry", "text", "done"]
-
-    attempts["n"] = 0
-
-    def always_401(info, payload, *, timeout, session_id):
-        attempts["n"] += 1
-        raise llm.ProviderError("HTTP 401", 502, http_status=401, retryable=False)
-
-    monkeypatch.setattr(llm, "_post", always_401)
-    with pytest.raises(llm.ProviderError):
-        list(llm.stream_completion(db=None, model="m", messages=[]))
-    assert attempts["n"] == 1

@@ -1270,9 +1270,16 @@ def register_model(ref: str, db, actor_id: Optional[int]) -> Dict[str, Any]:
     if code != 200:
         detail = (body or {}).get("error") or (body or {}).get("status") or f"HTTP {code}"
         raise ValueError(f"{model['name']} is not ready yet: {detail}")
-    from .model_deploy import _register_custom_model
+    from .model_deploy import _register_custom_model, _set_override, has_live_builtin
 
     url = base + model["api_path"]
+    if has_live_builtin(model):
+        # The built-in card runs this model; point it at this container instead of making a
+        # duplicate "(self-hosted)" custom card (helpers/model_deploy.has_live_builtin).
+        _set_override(db, model, url, actor_id)
+        _register_custom_model(db, model, url, actor_id)  # retires any stale duplicate
+        return {"model": model["name"], "custom_model_id": None, "url": url,
+                "message": f"The built-in {model['name']} card now uses this container."}
     model_id = _register_custom_model(db, model, url, actor_id)
     if not model_id:
         raise ValueError("Registering the custom model failed; see the server log.")

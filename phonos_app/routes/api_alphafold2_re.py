@@ -14,7 +14,7 @@ from ..helpers.security import csrf_protect
 
 
 # AlphaFold2-RE API configuration (monomer)
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
 from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
@@ -23,8 +23,20 @@ except Exception:  # pragma: no cover - minimal worker environments
         return os.getenv(env_var, default)
 NVIDIA_ALPHAFOLD2_RE_URL = _nim_url(('alphafold2-re', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 
+
+def current_nvidia_alphafold2_re_url() -> str:
+    """NVIDIA_ALPHAFOLD2_RE_URL as configured right now (the constant above is its value when the server started)."""
+    return _live_url(('alphafold2-re', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
+
+
 # AlphaFold2-RE Multimer API configuration
 NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL = _nim_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
+
+
+def current_nvidia_alphafold2_re_multimer_url() -> str:
+    """NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL as configured right now (the constant above is its value when the server started)."""
+    return _live_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
+
 
 # NVCF status polling endpoint
 NVIDIA_STATUS_URL = os.getenv(
@@ -398,6 +410,7 @@ def alphafold2_re_predict():
     Returns:
         JSON with predicted PDB structure or async task_id
     """
+    endpoint_url = current_nvidia_alphafold2_re_url()  # looked up per request
     try:
         data = request.get_json()
 
@@ -439,12 +452,12 @@ def alphafold2_re_predict():
         msa_params = _validate_msa_params(data)
 
         # Build API payload
-        if _key_missing(NVIDIA_ALPHAFOLD2_RE_URL, NVIDIA_API_KEY):
+        if _key_missing(endpoint_url, NVIDIA_API_KEY):
             logger.error("AlphaFold2-RE request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            **_auth_headers(NVIDIA_ALPHAFOLD2_RE_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
             "NVCF-POLL-SECONDS": str(NVCF_POLL_SECONDS),
@@ -475,10 +488,10 @@ def alphafold2_re_predict():
         # For large sequences (>1000 residues), NVIDIA needs time for MSA generation
         # before returning a task ID or synchronous result.
         response = requests.post(
-            url=NVIDIA_ALPHAFOLD2_RE_URL,
+            url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=(60, NVCF_POLL_SECONDS + 120)
+            timeout=(60, _read_timeout(endpoint_url, NVCF_POLL_SECONDS + 120))
         )
 
         if response.status_code == 200:
@@ -543,6 +556,7 @@ def alphafold2_re_predict():
 @login_required
 def alphafold2_re_status(task_id):
     """Check status of an async AlphaFold2-RE monomer prediction task."""
+    endpoint_url = current_nvidia_alphafold2_re_url()  # looked up per request
     try:
         # Validate task_id format
         if not task_id or len(task_id) > 128 or not task_id.replace('-', '').replace('_', '').isalnum():
@@ -566,12 +580,12 @@ def alphafold2_re_status(task_id):
             return jsonify({'error': True, 'message': 'Access denied'}), 403
 
         # Poll NVIDIA status once
-        if _key_missing(NVIDIA_ALPHAFOLD2_RE_URL, NVIDIA_API_KEY):
+        if _key_missing(endpoint_url, NVIDIA_API_KEY):
             logger.error("AlphaFold2-RE status request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            **_auth_headers(NVIDIA_ALPHAFOLD2_RE_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Accept": "application/json"
         }
         try:
@@ -655,6 +669,7 @@ def alphafold2_re_multimer_predict():
     Returns:
         JSON with predicted PDB structure or async task_id
     """
+    endpoint_url = current_nvidia_alphafold2_re_multimer_url()  # looked up per request
     try:
         data = request.get_json()
 
@@ -737,12 +752,12 @@ def alphafold2_re_multimer_predict():
                 max_msa_sequences = None
 
         # Build API payload
-        if _key_missing(NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL, NVIDIA_API_KEY):
+        if _key_missing(endpoint_url, NVIDIA_API_KEY):
             logger.error("AlphaFold2-RE-Multimer request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            **_auth_headers(NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
             "NVCF-POLL-SECONDS": str(NVCF_POLL_SECONDS),
@@ -778,10 +793,10 @@ def alphafold2_re_multimer_predict():
         # Call AlphaFold2-Multimer API
         # connect timeout = 60s; read timeout = NVCF_POLL_SECONDS + 120s buffer
         response = requests.post(
-            url=NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL,
+            url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=(60, NVCF_POLL_SECONDS + 120)
+            timeout=(60, _read_timeout(endpoint_url, NVCF_POLL_SECONDS + 120))
         )
 
         if response.status_code == 200:
@@ -846,6 +861,7 @@ def alphafold2_re_multimer_predict():
 @login_required
 def alphafold2_re_multimer_status(task_id):
     """Check status of an async AlphaFold2-RE Multimer prediction task."""
+    endpoint_url = current_nvidia_alphafold2_re_multimer_url()  # looked up per request
     try:
         # Validate task_id format
         if not task_id or len(task_id) > 128 or not task_id.replace('-', '').replace('_', '').isalnum():
@@ -869,12 +885,12 @@ def alphafold2_re_multimer_status(task_id):
             return jsonify({'error': True, 'message': 'Access denied'}), 403
 
         # Poll NVIDIA status once
-        if _key_missing(NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL, NVIDIA_API_KEY):
+        if _key_missing(endpoint_url, NVIDIA_API_KEY):
             logger.error("AlphaFold2-RE-Multimer status request rejected: NVIDIA_API_KEY is not configured")
             return jsonify({'error': True, 'message': 'Model backend is not configured.'}), 503
 
         headers = {
-            **_auth_headers(NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Accept": "application/json"
         }
         try:

@@ -785,6 +785,17 @@ const API = {
             if (cached) return cached;
         }
 
+        // Deduplicate concurrent identical GET requests so rapid view switches
+        // don't pile up duplicate /api/projects fetches and saturate connections.
+        const inFlightKey = isGet && !skipCache ? this._getCacheKey(endpoint, options) : null;
+        if (inFlightKey) {
+            this._inFlight = this._inFlight || new Map();
+            if (this._inFlight.has(inFlightKey)) {
+                return this._inFlight.get(inFlightKey);
+            }
+        }
+
+        const runRequest = (async () => {
         const config = {
             headers: {
                 'Content-Type': 'application/json',
@@ -860,6 +871,7 @@ const API = {
 
             return data;
         } catch (error) {
+            clearTimeout(timeoutId);
             if (!silent) console.error('API Error:', error);
 
             if (error.name === 'AbortError') {
@@ -878,6 +890,18 @@ const API = {
 
             throw error;
         }
+        })();
+
+        if (inFlightKey) {
+            this._inFlight.set(inFlightKey, runRequest);
+            runRequest.finally(() => {
+                if (this._inFlight && this._inFlight.get(inFlightKey) === runRequest) {
+                    this._inFlight.delete(inFlightKey);
+                }
+            });
+        }
+
+        return runRequest;
     },
 
     _getErrorCodeFromStatus(status) {
@@ -1934,17 +1958,28 @@ const Animations = {
             return;
         }
 
+        if (this._transitionTimer) {
+            clearTimeout(this._transitionTimer);
+            this._transitionTimer = null;
+        }
+        if (this._enterTimer) {
+            clearTimeout(this._enterTimer);
+            this._enterTimer = null;
+        }
+
         // Exit animation
         contentArea.classList.add('view-transition-exit');
 
-        setTimeout(() => {
+        this._transitionTimer = setTimeout(() => {
+            this._transitionTimer = null;
             callback();
 
             // Enter animation
             contentArea.classList.remove('view-transition-exit');
             contentArea.classList.add('view-transition-enter');
 
-            setTimeout(() => {
+            this._enterTimer = setTimeout(() => {
+                this._enterTimer = null;
                 contentArea.classList.remove('view-transition-enter');
                 this.initScrollReveal(); // Re-init for new content
             }, 400);
@@ -2239,6 +2274,28 @@ const Socket = {
 
         this.socket.on('connect', () => {
             console.log('[Socket] Connected to server');
+            if (this._hasConnectedOnce) {
+                // Reconnected after a drop/restart — invalidate cached job lists and
+                // re-sync whichever view is active so no missed terminal event leaves
+                // a job stuck in 'running' or 'queued'.
+                API.invalidateCache('/api/jobs');
+                API.invalidateCache('/api/projects');
+                API.invalidateCache('/api/dashboard');
+                if (typeof Views !== 'undefined') {
+                    if (Views.current === 'jobs' && typeof Views.refreshJobsInPlace === 'function') {
+                        Views.refreshJobsInPlace();
+                    } else if (Views.current === 'dashboard' && typeof Views.fetchRecentJobs === 'function') {
+                        Views.fetchRecentJobs().then(fresh => {
+                            if (Array.isArray(fresh)) {
+                                Views._activityFeedJobs = fresh;
+                                Views._renderActivityFeedItems();
+                                Views.renderRecentResults(fresh);
+                            }
+                        }).catch(() => {});
+                    }
+                }
+            }
+            this._hasConnectedOnce = true;
         });
 
         this.socket.on('disconnect', (reason) => {
@@ -2252,57 +2309,124 @@ const Socket = {
         // Job status updates
         this.socket.on('job_update', (data) => {
             console.log('[Socket] Job update:', data);
-            const job = data.job;
-            if (job) {
-                // Show notification — include batch context when relevant
+            // Accept both canonical { job: {...} } and flat { job_id, status, ... } payloads
+            const job = (data && data.job) ? data.job : (data && data.job_id ? data : null);
+            if (!job || !job.job_id) return;
+
+            // Always invalidate cached job/project/dashboard snapshots so navigating
+            // or opening Job Details never serves a stale 'running' state from the 30s cache.
+            API.invalidateCache('/api/jobs');
+            API.invalidateCache('/api/projects');
+            API.invalidateCache('/api/dashboard');
+            API.invalidateCache('/api/analytics');
+
+            const isTerminal = (s) => s === 'completed' || s === 'failed';
+            const isActive = (s) => ['submitted', 'queued', 'processing', 'running'].includes(s);
+
+            // Guard client-side against an out-of-order active event overwriting a completed job
+            if (isActive(job.status)) {
+                const existing = (App.currentJobsDataRaw || []).find(j => j.job_id === job.job_id)
+                    || ((typeof Views !== 'undefined' && Views._activityFeedJobs) || []).find(j => j.job_id === job.job_id);
+                if (existing && existing.status === 'completed') {
+                    return;
+                }
+            }
+
+            // Show notification — include batch context when relevant
+            if (job.status === 'completed') {
+                const batchCtx = job.batch_name ? ' (' + job.batch_name + ')' : '';
+                Toast.success('Job completed' + batchCtx + ': ' + (job.output_display_name || job.name || job.job_id));
+            } else if (job.status === 'failed') {
+                Toast.error('Job failed: ' + (job.message || job.error || job.job_id));
+            } else if (job.status === 'processing') {
+                Toast.info('Job processing: ' + (job.name || job.job_id));
+            }
+
+            // Desktop notification + sound for terminal states. Driven from
+            // here because this handler is reliably bound to the live socket;
+            // notifications.js's own listener raced with socket setup and
+            // could silently no-op. show() plays the sound before its
+            // permission gate, so sound works even without desktop permission.
+            if (window.DesktopNotifications) {
                 if (job.status === 'completed') {
-                    const batchCtx = job.batch_name ? ' (' + job.batch_name + ')' : '';
-                    Toast.success('Job completed' + batchCtx + ': ' + (job.output_display_name || job.job_id));
+                    window.DesktopNotifications.jobCompleted(job);
                 } else if (job.status === 'failed') {
-                    Toast.error('Job failed: ' + (job.message || job.job_id));
-                } else if (job.status === 'processing') {
-                    Toast.info('Job processing: ' + job.job_id);
+                    window.DesktopNotifications.jobFailed(job);
                 }
+            }
 
-                // Desktop notification + sound for terminal states. Driven from
-                // here because this handler is reliably bound to the live socket;
-                // notifications.js's own listener raced with socket setup and
-                // could silently no-op. show() plays the sound before its
-                // permission gate, so sound works even without desktop permission.
-                if (window.DesktopNotifications) {
-                    if (job.status === 'completed') {
-                        window.DesktopNotifications.jobCompleted(job);
-                    } else if (job.status === 'failed') {
-                        window.DesktopNotifications.jobFailed(job);
-                    }
-                }
+            // Update job status in-place across table rows, cards, and dashboard feed
+            App.updateJobStatusInDOM(job);
 
-                // Update job status in-place without full page reload
-                App.updateJobStatusInDOM(job);
+            // When a job reaches a terminal state it may have produced (or
+            // removed) output files — refresh the file manager live if the
+            // user is looking at it, so they don't have to reload the page.
+            if (isTerminal(job.status) && Views && Views.current === 'files') {
+                Views.refreshFileManager();
+            }
 
-                // When a job reaches a terminal state it may have produced (or
-                // removed) output files — refresh the file manager live if the
-                // user is looking at it, so they don't have to reload the page.
-                if ((job.status === 'completed' || job.status === 'failed')
-                    && Views && Views.current === 'files') {
-                    Views.refreshFileManager();
-                }
-
-                // If on the jobs view and this job belongs to a batch,
-                // patch the raw data and re-render so the batch summary row updates live
-                if (job.batch_id && Views && Views.current === 'jobs' && App.currentJobsDataRaw) {
+            // Keep Jobs view list, tab counts, and action buttons live for ALL jobs (not just batches)
+            if (Views && Views.current === 'jobs') {
+                if (Array.isArray(App.currentJobsDataRaw)) {
                     const idx = App.currentJobsDataRaw.findIndex(j => j.job_id === job.job_id);
                     if (idx >= 0) {
                         App.currentJobsDataRaw[idx] = Object.assign({}, App.currentJobsDataRaw[idx], {
                             status: job.status,
-                            message: job.message,
-                            output_file: job.output_file,
-                            output_display_name: job.output_display_name,
-                            execution_time: job.execution_time
+                            message: job.message !== undefined ? job.message : App.currentJobsDataRaw[idx].message,
+                            output_file: job.output_file !== undefined ? job.output_file : App.currentJobsDataRaw[idx].output_file,
+                            output_display_name: job.output_display_name || App.currentJobsDataRaw[idx].output_display_name,
+                            execution_time: job.execution_time !== undefined ? job.execution_time : App.currentJobsDataRaw[idx].execution_time,
+                            model_name: job.model_name || App.currentJobsDataRaw[idx].model_name
                         });
                         App.currentJobsData = App.currentJobsDataRaw;
                         Views.sortAndFilterJobs();
+                        if (typeof Views._updateJobTabCounts === 'function') {
+                            Views._updateJobTabCounts();
+                        }
+                    } else if (typeof Views.refreshJobsInPlace === 'function') {
+                        Views.refreshJobsInPlace();
                     }
+                } else if (typeof Views.refreshJobsInPlace === 'function') {
+                    Views.refreshJobsInPlace();
+                }
+            }
+
+            // Keep Dashboard Activity Feed, Recent Results, and Quick Insights live
+            if (Views && Views.current === 'dashboard') {
+                if (Array.isArray(Views._activityFeedJobs)) {
+                    const fidx = Views._activityFeedJobs.findIndex(j => j.job_id === job.job_id);
+                    if (fidx >= 0) {
+                        Views._activityFeedJobs[fidx] = Object.assign({}, Views._activityFeedJobs[fidx], {
+                            status: job.status,
+                            message: job.message !== undefined ? job.message : Views._activityFeedJobs[fidx].message,
+                            output_file: job.output_file !== undefined ? job.output_file : Views._activityFeedJobs[fidx].output_file,
+                            execution_time: job.execution_time !== undefined ? job.execution_time : Views._activityFeedJobs[fidx].execution_time,
+                            model_name: job.model_name || Views._activityFeedJobs[fidx].model_name
+                        });
+                    } else {
+                        Views._activityFeedJobs.unshift(job);
+                    }
+                    Views._renderActivityFeedItems();
+                    Views.renderRecentResults(Views._activityFeedJobs);
+                }
+                if (isTerminal(job.status) && typeof Views.fetchRecentJobs === 'function') {
+                    Views.fetchRecentJobs().then(fresh => {
+                        if (Array.isArray(fresh) && Views.current === 'dashboard') {
+                            Views._activityFeedJobs = fresh;
+                            Views._renderActivityFeedItems();
+                            Views.renderRecentResults(fresh);
+                        }
+                    }).catch(() => {});
+                }
+            }
+
+            // If currently viewing the Job Details modal for this job, refresh it live on terminal transition
+            if (App._openJobDetailId === job.job_id && isTerminal(job.status)) {
+                const openModal = document.querySelector('.modal-overlay');
+                if (openModal) {
+                    App.showJobDetails(job.job_id);
+                } else {
+                    App._openJobDetailId = null;
                 }
             }
         });
@@ -2486,8 +2610,47 @@ const ModelRegistry = {
 
     /** Load once from /api/available_models; also merges the result into PHONOS_CONFIG.supportedModels. */
     _customModels: [],
+    _customByKey: new Map(),
+    _USER_MODEL_RE: /^(?:user[-_]?model[-_]|custom[-_])(\d+)$/i,
     setCustomModels(list) {
         this._customModels = Array.isArray(list) ? list.filter(m => m && m.id) : [];
+        this._customByKey = new Map();
+        this._customModels.forEach(um => {
+            const id = String(um.id);
+            const keys = [
+                'user-model-' + id,
+                'user_model_' + id,
+                'custom-' + id,
+                'custom_' + id,
+                id
+            ];
+            if (um.model_id) {
+                const slug = String(um.model_id).trim();
+                keys.push(slug, slug.toLowerCase());
+            }
+            if (um.model_name) {
+                const nm = String(um.model_name).trim();
+                keys.push(nm, nm.toLowerCase());
+            }
+            keys.forEach(k => {
+                if (k && !this._customByKey.has(k)) this._customByKey.set(k, um);
+            });
+        });
+    },
+    parseUserModelId(id) {
+        if (id == null) return null;
+        const m = String(id).trim().match(this._USER_MODEL_RE);
+        return m ? Number(m[1]) : null;
+    },
+    getCustom(id) {
+        if (id == null) return null;
+        const raw = String(id).trim();
+        if (!raw) return null;
+        const direct = this._customByKey.get(raw) || this._customByKey.get(raw.toLowerCase());
+        if (direct) return direct;
+        const num = this.parseUserModelId(raw);
+        if (num !== null) return this._customByKey.get('user-model-' + num) || null;
+        return null;
     },
     localityRank(idOrModel) {
         const loc = this.runsOn(idOrModel);
@@ -2537,16 +2700,47 @@ const ModelRegistry = {
     },
     state(id) { const m = this.get(id); return m ? m.ui_state : 'active'; },
     isRetired(id) { return this.state(id) === 'retired'; },
-    label(id) { const m = this.get(id); return (m && ((m.ui && m.ui.short_name) || m.short_name || m.name)) || id || 'Unknown'; },
-    token(id) { const m = this.get(id); return (m && m.ui && m.ui.color) || 'indigo'; },
+    label(id) {
+        const m = this.get(id);
+        if (m) return (m.ui && m.ui.short_name) || m.short_name || m.name || id;
+        const um = this.getCustom(id);
+        if (um) return um.model_name || um.name || ('Custom Model #' + um.id);
+        const num = this.parseUserModelId(id);
+        if (num !== null) return 'Custom Model #' + num;
+        return id || 'Unknown';
+    },
+    token(id) {
+        const m = this.get(id);
+        if (m && m.ui && m.ui.color) return m.ui.color;
+        if (this.getCustom(id) || this.parseUserModelId(id) !== null) return 'cyan';
+        return 'indigo';
+    },
     color(id) {
         const m = this.get(id);
-        if (!m || !m.ui) return '#6b7280';
-        return (this.PALETTE[m.ui.color] || this.PALETTE.gray)[0];
+        if (m && m.ui) return (this.PALETTE[m.ui.color] || this.PALETTE.gray)[0];
+        if (this.getCustom(id) || this.parseUserModelId(id) !== null) {
+            return (this.PALETTE.cyan || this.PALETTE.indigo)[0];
+        }
+        return '#6b7280';
     },
     /** Everything a card needs: c (colour), g (gradient), n (chip), d (tagline), p (SVG pattern), icon. */
     theme(id) {
         const m = this.get(id);
+        if (!m) {
+            const um = this.getCustom(id);
+            if (um || this.parseUserModelId(id) !== null) {
+                const pal = this.PALETTE.cyan || this.PALETTE.indigo;
+                const glyph = this.GLYPHS.generic;
+                return {
+                    c: pal[0],
+                    g: 'linear-gradient(135deg,' + pal[0] + ',' + pal[1] + ')',
+                    n: 'BYOM',
+                    d: (um && (um.model_name || um.description)) || 'Custom Model',
+                    p: glyph.pattern.replace(/"C"/g, '"' + pal[0] + '"'),
+                    icon: glyph.icon
+                };
+            }
+        }
         const ui = (m && m.ui) || {};
         const pal = this.PALETTE[ui.color] || this.PALETTE.indigo;
         const glyph = this.GLYPHS[ui.glyph] || this.GLYPHS.generic;
@@ -2634,6 +2828,24 @@ const ModelRegistry = {
         return Array.from(seen).join(', ');
     },
     cost(id) { const m = this.get(id); return m && Number.isFinite(Number(m.credit_cost)) ? Number(m.credit_cost) : null; },
+    isLocal(idOrModel) {
+        if (!idOrModel) return false;
+        const obj = typeof idOrModel === 'object' ? idOrModel : (this.get(idOrModel) || this.getCustom(idOrModel));
+        const loc = (obj && obj.runs_on && obj.runs_on.kind) ? obj.runs_on : this.runsOn(obj || idOrModel);
+        if (loc && ['local-worker', 'local-container', 'lan', 'self-hosted'].includes(loc.kind)) return true;
+        if (obj) {
+            const url = String(obj.worker_endpoint_url || '').toLowerCase();
+            if (/^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url)) return true;
+            const name = String(obj.model_name || obj.name || '').toLowerCase();
+            if (name.includes('(self-hosted)') || name.includes('(local)')) return true;
+        }
+        return false;
+    },
+    showCreditsFor(idOrModel) {
+        if (window.PHONOS_CONFIG?.creditsEnabled === false) return false;
+        if (idOrModel && this.isLocal(idOrModel)) return false;
+        return true;
+    },
     replacement(id) { const m = this.get(id); return m && m.replacement ? this.get(m.replacement) : null; },
     /** Localised state label: Retired / Offline / Degraded / Online. */
     stateLabel(id) {
@@ -2659,12 +2871,12 @@ const ModelRegistry = {
     apiDocRows() {
         return this.listVisible().filter(m => m.ui_state === 'active').map(m => {
             const c = this.color(m.id);
-            const cost = this.cost(m.id);
-            return '<div style="display: grid; grid-template-columns: 1fr auto auto; gap: 16px; padding: 16px; background: var(--color-bg-secondary); border-radius: var(--r-ui, 0px); border: 1px solid var(--color-border); align-items: center;">'
+            const cost = this.showCreditsFor(m) ? this.cost(m.id) : null;
+            return '<div style="display: grid; grid-template-columns: 1fr auto' + (cost != null ? ' auto' : '') + '; gap: 16px; padding: 16px; background: var(--color-bg-secondary); border-radius: var(--r-ui, 0px); border: 1px solid var(--color-border); align-items: center;">'
                 + '<div><div style="font-weight: 600; margin-bottom: 2px;">' + escapeHtml(this.label(m.id)) + '</div>'
                 + '<div class="text-sm text-muted">' + escapeHtml((m.ui && m.ui.tagline) || '') + ' &middot; ' + escapeHtml(this.runsAt(m.id)) + '</div></div>'
                 + '<code style="background: ' + c + '26; color: ' + c + '; padding: 4px 10px; border-radius: var(--r-ui, 0px); font-size: 12px;">' + escapeHtml(m.id) + '</code>'
-                + '<div style="font-weight: 600; color: var(--color-primary);">' + (cost == null ? '' : cost + ' ' + this._t('models.credits', 'credits')) + '</div>'
+                + (cost != null ? '<div data-credits-ui style="font-weight: 600; color: var(--color-primary);">' + cost + ' ' + this._t('models.credits', 'credits') + '</div>' : '')
                 + '</div>';
         }).join('');
     },
@@ -3105,8 +3317,13 @@ const Views = {
         });
     },
 
+    isStaleLoad(seq) {
+        return this._loadSeq !== seq;
+    },
+
     async load(viewName, options = {}) {
         console.log('[Views.load] viewName:', viewName, 'options:', options);
+        const loadSeq = (this._loadSeq = (this._loadSeq || 0) + 1);
         const previousView = this.current;
         if (previousView === 'visualizer' && viewName !== 'visualizer' && typeof this.cleanupMolVisRuntime === 'function') {
             this.cleanupMolVisRuntime();
@@ -3129,6 +3346,7 @@ const Views = {
 
         // Use page transition animation
         Animations.transitionPage(async () => {
+            if (this.isStaleLoad(loadSeq)) return;
             // Show view-matched skeleton loader
             const skeletonHTML = this.getViewSkeleton(viewName);
             this.contentArea.innerHTML = skeletonHTML;
@@ -3219,6 +3437,7 @@ const Views = {
                         this.renderNotFound();
                     }
             }
+                if (this.isStaleLoad(loadSeq)) return;
                 // Announce view change for screen readers
                 SrAnnouncer.viewChanged(viewName);
 
@@ -3230,8 +3449,18 @@ const Views = {
                     }
                 }
             } catch (error) {
+                if (this.isStaleLoad(loadSeq)) return;
                 console.error('Error loading view:', error);
                 Toast.error('Failed to load view');
+                if (this.contentArea) {
+                    this.contentArea.innerHTML = `
+                        <div class="empty-state" style="padding: var(--space-8, 32px); text-align: center;">
+                            <h3 class="empty-state-title">Could not load this view</h3>
+                            <p class="empty-state-description">${escapeHtml(error?.message || 'The request timed out or failed. Please try again.')}</p>
+                            <button type="button" class="btn btn-primary" onclick="Views.load('${escapeJs(viewName)}')">Try Again</button>
+                        </div>
+                    `;
+                }
             }
         });
     },
@@ -3309,15 +3538,13 @@ const Views = {
         `;
     },
 
-    // Dashboard View
+    // Dashboard View (v5 — single-scroll bento workbench aligned with Submit Job & Model Library)
     async renderDashboard() {
+        const seq = this._loadSeq;
         if (this.contentArea) {
-            // Full-frame mode (like the File Manager / 3D Visualizer): strips the
-            // content-area padding + outer scroll so the dashboard fits the frame
-            // instead of growing a page scrollframe. Removed in Views.load.
-            this.contentArea.classList.add('dash-fullframe');
+            this.contentArea.classList.remove('dash-fullframe');
             this.contentArea.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: center; height: 100%; flex-direction: column; gap: 1rem;">
+                <div style="display: flex; align-items: center; justify-content: center; min-height: 60vh; flex-direction: column; gap: 1rem;">
                     <div class="spinner"></div>
                     <div style="color: var(--color-text-secondary);">Loading dashboard…</div>
                 </div>
@@ -3325,18 +3552,18 @@ const Views = {
         }
 
         try {
-            // Use Promise.allSettled to handle partial failures gracefully
             const results = await Promise.allSettled([
                 API.get('/api/dashboard_stats'),
                 API.get('/api/projects'),
                 this.fetchRecentJobs(),
                 API.get('/api/user_info'),
                 API.get('/api/analytics/usage?days=30'),
-                API.get('/api/workers'),
-                API.get('/api/invitations/pending')
+                API.get('/api/invitations/pending'),
+                typeof ModelRegistry !== 'undefined' && ModelRegistry.load ? ModelRegistry.load() : Promise.resolve(null),
             ]);
+            if (this.isStaleLoad(seq)) return;
 
-        const [statsResult, projectsResult, jobsResult, userResult, usageResult, workersResult, invResult] = results;
+        const [statsResult, projectsResult, jobsResult, userResult, usageResult, invResult] = results;
         const invitations = invResult && invResult.status === 'fulfilled' && invResult.value ? invResult.value : [];
 
         const stats = statsResult.status === 'fulfilled' && statsResult.value ? statsResult.value : null;
@@ -3344,285 +3571,294 @@ const Views = {
         const jobsData = jobsResult.status === 'fulfilled' && jobsResult.value ? jobsResult.value : [];
         const user = userResult.status === 'fulfilled' && userResult.value ? userResult.value : null;
         const usageData = usageResult.status === 'fulfilled' && usageResult.value ? usageResult.value : null;
-        const workers = workersResult.status === 'fulfilled' && workersResult.value ? workersResult.value : [];
 
-        const username = user ? (user.username || user.email.split('@')[0]) : 'User';
-        const isVerified = user ? user.is_verified : false;
-        // Workers removed from UI but kept in logic if needed for background
-        const onlineWorkers = workers.filter(w => w.status === 'online').length;
+        const username = user ? (user.username || (user.email ? user.email.split('@')[0] : 'User')) : 'User';
+        const isAdmin = !!(user && (user.is_admin || user.system_role === 'admin' || user.role === 'admin'))
+            || !!document.querySelector('.nav-item[data-view="model-library"]');
 
-        // Command Bar + Stats + Grid
+        const totalProjects = stats ? (stats.total_projects || 0) : projects.length;
+        const totalJobs = stats ? (stats.total_jobs || 0) : jobsData.length;
+        const activeJobsCount = jobsData.filter(j => ['running', 'queued', 'submitted', 'pending', 'processing'].includes(String(j.status || '').toLowerCase())).length;
+        const completedCount = jobsData.filter(j => j.status === 'completed' || j.status === 'success').length;
+        const failedCount = jobsData.filter(j => j.status === 'failed' || j.status === 'error').length;
+        const finishedCount = completedCount + failedCount;
+        const successPct = finishedCount > 0 ? Math.round((completedCount / finishedCount) * 100) : null;
+
+        const creditsRem = stats && stats.credits_remaining != null
+            ? Number(stats.credits_remaining)
+            : (user ? Number(user.credits || 0) : 0);
+        const creditsTot = stats && stats.credits_total ? Number(stats.credits_total) : 0;
+        const creditsPct = creditsTot > 0 ? Math.min(100, Math.round((creditsRem / creditsTot) * 100)) : 100;
+
+        const storageUsedGb = stats && stats.storage_used_gb != null
+            ? Number(stats.storage_used_gb)
+            : (user ? Number((user.storage_used || 0) / (1024 * 1024 * 1024)) : 0);
+        const storageQuotaGb = stats && stats.storage_quota_gb
+            ? Number(stats.storage_quota_gb)
+            : (user && user.storage_quota ? Number(user.storage_quota / (1024 * 1024 * 1024)) : 0);
+        const storagePct = storageQuotaGb > 0 ? Math.min(100, Math.round((storageUsedGb / storageQuotaGb) * 100)) : 0;
+
+        const refreshCmd = "if (typeof API !== 'undefined' && API.invalidateCache) { API.invalidateCache('/api/dashboard'); API.invalidateCache('/api/projects'); API.invalidateCache('/api/jobs'); API.invalidateCache('/api/analytics'); API.invalidateCache('/api/user'); } Views.renderDashboard();";
+
         let html = `
-            <div class="dash-v4 dash-v4-fit">
-                <!-- Command Bar -->
-                <div class="dash-v4-command-bar">
-                    <div class="dash-v4-greeting">
-                        <h1>Overview</h1>
-                        <span class="dash-v4-greeting-meta">${this.escapeHtml(username)}</span>
+            <div class="dash-v5">
+                <!-- Hero Command Strip -->
+                <header class="dash-v5-hero">
+                    <svg class="dash-v5-hero-pattern" viewBox="0 0 120 120" preserveAspectRatio="xMaxYMin meet" aria-hidden="true">
+                        <path d="M60 12 L104 36 L104 84 L60 108 L16 84 L16 36 Z" fill="none" stroke="#10b981" stroke-width="1.5" opacity="0.16"/>
+                        <circle cx="60" cy="60" r="18" fill="none" stroke="#06b6d4" stroke-width="1.5" opacity="0.22"/>
+                        <circle cx="60" cy="60" r="5" fill="#10b981" opacity="0.32"/>
+                    </svg>
+                    <div class="dash-v5-hero-left">
+                        <h1>Workspace Overview</h1>
+                        <p class="dash-v5-hero-sub">${totalProjects} ${totalProjects === 1 ? 'project' : 'projects'} · ${totalJobs} total ${totalJobs === 1 ? 'job' : 'jobs'}${activeJobsCount > 0 ? ` · ${activeJobsCount} running` : ''}${successPct !== null ? ` · ${successPct}% success rate` : ''}</p>
                     </div>
-                    <div class="dash-v4-actions">
-                        <button type="button" class="dash-v4-btn" onclick="if (typeof API !== 'undefined' && API.invalidateCache) { API.invalidateCache('/api/dashboard'); API.invalidateCache('/api/projects'); API.invalidateCache('/api/jobs'); API.invalidateCache('/api/analytics'); API.invalidateCache('/api/user'); } Views.renderDashboard();" title="Refresh Data">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
-                            Refresh
+                    <div class="dash-v5-hero-actions">
+                        <button type="button" class="dash-v5-btn" onclick="${refreshCmd}" title="Refresh Data">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+                            <span>Refresh</span>
                         </button>
-                        <button class="dash-v4-btn" onclick="App.createProject()">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                            New Project
+                        <button type="button" class="dash-v5-btn" onclick="App.createProject()">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                            <span>New Project</span>
                         </button>
-                        <button class="dash-v4-btn dash-v4-btn-primary" onclick="Views.load('submit-job')">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                            Run Job
+                        <button type="button" class="dash-v5-btn dash-v5-btn--primary" onclick="Views.load('submit-job')">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                            <span>Run Job</span>
                         </button>
                     </div>
-                </div>
+                </header>
 
-                <!-- Stats Row -->
-                <div class="dash-v4-stats-row">
-                    <!-- Projects -->
-                    <div class="dash-v4-stat-card clickable" onclick="Views.load('projects')">
-                        <div class="dash-v4-stat-header">
-                            <span class="dash-v4-stat-title">Total Projects</span>
-                            <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                        </div>
-                        <div class="dash-v4-stat-body">
-                            <span class="dash-v4-stat-value">${stats ? stats.total_projects : 0}</span>
-                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">in this workspace</div>
-                        </div>
-                        <canvas id="sparkline-projects" class="dash-v4-stat-sparkline"></canvas>
-                    </div>
-
-                    <!-- Jobs -->
-                    <div class="dash-v4-stat-card clickable" onclick="Views.load('jobs')">
-                        <div class="dash-v4-stat-header">
-                            <span class="dash-v4-stat-title">Jobs Completed</span>
-                            <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-                        </div>
-                        <div class="dash-v4-stat-body">
-                            <span class="dash-v4-stat-value">${stats ? stats.total_jobs : 0}</span>
-                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">all time</div>
-                        </div>
-                        <canvas id="sparkline-jobs" class="dash-v4-stat-sparkline"></canvas>
-                    </div>
-
-                    <!-- Credits (hidden on local labs where credits are off) -->
-                    <div class="dash-v4-stat-card clickable" data-credits-ui onclick="Views.load('usage')">
-                        <div class="dash-v4-stat-header">
-                            <span class="dash-v4-stat-title">Credits Remaining</span>
-                            <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-                        </div>
-                        <div class="dash-v4-stat-body">
-                            <span class="dash-v4-stat-value">${stats ? (stats.credits_remaining != null ? Number(stats.credits_remaining).toFixed(1) : (user ? Number(user.credits || 0).toFixed(1) : '0.0')) : '0.0'}</span>
-                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">
-                                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                                of ${stats && stats.credits_total ? stats.credits_total : (user && user.credits ? 'plan' : '...')}
+                <!-- KPI Strip -->
+                <section class="dash-v5-kpis" aria-label="Workspace metrics">
+                    <article class="dash-v5-kpi clickable" style="--kpi-c:#3b82f6;--kpi-c2:#2563eb;" onclick="Views.load('projects')">
+                        <div class="dash-v5-kpi-head">
+                            <span class="dash-v5-kpi-label">Total Projects</span>
+                            <div class="dash-v5-kpi-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                             </div>
                         </div>
-                        <canvas id="sparkline-credits" class="dash-v4-stat-sparkline"></canvas>
-                    </div>
+                        <div class="dash-v5-kpi-val">${totalProjects}</div>
+                        <div class="dash-v5-kpi-meta">Active research workspaces</div>
+                    </article>
 
-                    <!-- Storage -->
-                    <div class="dash-v4-stat-card clickable" onclick="Views.load('files')">
-                        <div class="dash-v4-stat-header">
-                            <span class="dash-v4-stat-title">Storage</span>
-                            <svg class="dash-v4-stat-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
-                        </div>
-                        <div class="dash-v4-stat-body">
-                            <span class="dash-v4-stat-value">${stats ? stats.storage_used_gb : (user ? (user.storage_used / (1024*1024*1024)).toFixed(2) : '0.0')} GB</span>
-                            <div class="dash-v4-stat-trend dash-v4-trend-neutral">
-                                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                                of ${stats && stats.storage_quota_gb ? stats.storage_quota_gb + ' GB' : (user && user.storage_quota ? (user.storage_quota / (1024*1024*1024)).toFixed(1) + ' GB' : '...')}
+                    <article class="dash-v5-kpi clickable" style="--kpi-c:#10b981;--kpi-c2:#059669;" onclick="Views.load('jobs')">
+                        <div class="dash-v5-kpi-head">
+                            <span class="dash-v5-kpi-label">Jobs Run</span>
+                            <div class="dash-v5-kpi-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
                             </div>
                         </div>
-                        <canvas id="sparkline-storage" class="dash-v4-stat-sparkline"></canvas>
-                    </div>
-                </div>
+                        <div class="dash-v5-kpi-val">${totalJobs}</div>
+                        <div class="dash-v5-kpi-meta">${activeJobsCount > 0 ? `${activeJobsCount} running now` : (completedCount > 0 ? `${completedCount} completed` : 'All time')}</div>
+                    </article>
 
-                <!-- Body Grid -->
-                <div class="dash-v4-body-grid">
-                    <!-- Main Column -->
-                    <div class="dash-v4-main">
-                        <!-- Charts Row -->
-                        <div class="dash-v4-charts-row">
-                            <!-- Usage Trends (Area Chart) -->
-                            <div class="dash-v4-chart-container">
-                                <div class="dash-v4-panel-header">
-                                    <h3 class="dash-v4-panel-title">Usage Trends</h3>
-                                    <div class="dash-v4-chart-tabs" id="usage-tabs">
-                                        ${window.PHONOS_CONFIG?.creditsEnabled === false ? '' : '<button class="dash-v4-chart-tab active" data-target="credits">Credits</button>'}
-                                        <button class="dash-v4-chart-tab${window.PHONOS_CONFIG?.creditsEnabled === false ? ' active' : ''}" data-target="jobs">Jobs</button>
+                    <article class="dash-v5-kpi clickable" data-credits-ui style="--kpi-c:#f59e0b;--kpi-c2:#d97706;" onclick="Views.load('usage')">
+                        <div class="dash-v5-kpi-head">
+                            <span class="dash-v5-kpi-label">Credits Remaining</span>
+                            <div class="dash-v5-kpi-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                            </div>
+                        </div>
+                        <div class="dash-v5-kpi-val">${creditsRem.toFixed(1)}</div>
+                        <div class="dash-v5-kpi-meta">of ${creditsTot ? creditsTot : 'plan'}</div>
+                        <div class="dash-v5-meter"><div class="dash-v5-meter-fill" style="width:${creditsPct}%"></div></div>
+                    </article>
+
+                    <article class="dash-v5-kpi clickable" style="--kpi-c:#06b6d4;--kpi-c2:#0891b2;" onclick="Views.load('files')">
+                        <div class="dash-v5-kpi-head">
+                            <span class="dash-v5-kpi-label">Storage Used</span>
+                            <div class="dash-v5-kpi-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
+                            </div>
+                        </div>
+                        <div class="dash-v5-kpi-val">${storageUsedGb.toFixed(storageUsedGb > 0 && storageUsedGb < 0.1 ? 2 : 1)} GB</div>
+                        <div class="dash-v5-kpi-meta">of ${storageQuotaGb ? storageQuotaGb.toFixed(1) + ' GB quota' : 'workspace disk'}</div>
+                        <div class="dash-v5-meter"><div class="dash-v5-meter-fill" style="width:${storagePct}%"></div></div>
+                    </article>
+                </section>
+
+                <!-- Quick-Launch Workbench Strip -->
+                <section class="dash-v5-shortcuts" aria-label="Quick launch tools">
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#10b981;--sc-c2:#059669;" onclick="Views.load('submit-job')">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>New Prediction</strong><small>Fold, dock, or design</small></span>
+                    </button>
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#06b6d4;--sc-c2:#0891b2;" onclick="Views.load('visualizer')">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>3D Visualizer</strong><small>Inspect PDB &amp; mmCIF</small></span>
+                    </button>
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#f97316;--sc-c2:#ea580c;" onclick="window.open('/notebook', '_blank')">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>Bio Notebook</strong><small>Python, RDKit &amp; 3D</small></span>
+                    </button>
+                    ${isAdmin ? `
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#a855f7;--sc-c2:#9333ea;" onclick="Views.load('model-library')">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"></path></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>Model Library</strong><small>Deploy &amp; manage models</small></span>
+                    </button>` : `
+                    <button type="button" class="dash-v5-shortcut" style="--sc-c:#a855f7;--sc-c2:#9333ea;" onclick="window.location.href='/custom-models'">
+                        <span class="dash-v5-shortcut-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
+                        </span>
+                        <span class="dash-v5-shortcut-text"><strong>Custom Models</strong><small>BYOM &amp; local endpoints</small></span>
+                    </button>`}
+                </section>
+
+                <!-- Main Bento Grid -->
+                <div class="dash-v5-grid">
+                    <!-- Primary Column -->
+                    <div class="dash-v5-main">
+                        <!-- Activity & Live Jobs -->
+                        <section class="dash-v5-panel">
+                            <div class="dash-v5-panel-head">
+                                <div class="dash-v5-panel-title-wrap">
+                                    <h2>Activity &amp; Jobs</h2>
+                                    ${activeJobsCount > 0 ? `<span class="dash-v5-count-pill is-live">${activeJobsCount} active</span>` : ''}
+                                </div>
+                                <div class="dash-v5-filters" id="dash-v4-feed-filters">
+                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter active" data-filter="all">All${jobsData.length ? ` <span>${jobsData.length}</span>` : ''}</button>
+                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="running">Active${activeJobsCount ? ` <span>${activeJobsCount}</span>` : ''}</button>
+                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="success">Completed${completedCount ? ` <span>${completedCount}</span>` : ''}</button>
+                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="error">Failed${failedCount ? ` <span>${failedCount}</span>` : ''}</button>
+                                </div>
+                            </div>
+                            <div class="dash-v5-feed" id="dash-v4-activity-feed"></div>
+                            <div class="dash-v5-feed-foot" id="dash-v4-feed-footer" style="display:none;">
+                                <button type="button" class="dash-v5-link-btn" onclick="App.showAllActivity()">View all activity →</button>
+                            </div>
+                        </section>
+
+                        <!-- Analytics Row -->
+                        <div class="dash-v5-analytics">
+                            <section class="dash-v5-panel dash-v5-chart-card">
+                                <div class="dash-v5-panel-head">
+                                    <h2>Usage Trends <span class="dash-v5-sub-tag">30d</span></h2>
+                                    <div class="dash-v5-tabs" id="usage-tabs">
+                                        ${window.PHONOS_CONFIG?.creditsEnabled === false ? '' : '<button type="button" class="dash-v4-chart-tab dash-v5-tab active" data-target="credits">Credits</button>'}
+                                        <button type="button" class="dash-v4-chart-tab dash-v5-tab${window.PHONOS_CONFIG?.creditsEnabled === false ? ' active' : ''}" data-target="jobs">Jobs</button>
                                     </div>
                                 </div>
-                                <div class="dash-v4-chart-canvas-wrapper">
+                                <div class="dash-v5-chart-wrap" id="dash-v5-area-wrap">
                                     <canvas id="dash-v4-area-chart"></canvas>
                                 </div>
-                            </div>
+                            </section>
 
-                            <!-- Model Usage (Horizontal Bar) -->
-                            <div class="dash-v4-chart-container">
-                                <div class="dash-v4-panel-header">
-                                    <h3 class="dash-v4-panel-title">Compute by Model</h3>
+                            <section class="dash-v5-panel dash-v5-chart-card">
+                                <div class="dash-v5-panel-head">
+                                    <h2>Compute by Model</h2>
                                 </div>
-                                <div class="dash-v4-chart-canvas-wrapper">
+                                <div class="dash-v5-chart-wrap" id="dash-v5-model-wrap">
                                     <canvas id="dash-v4-model-chart"></canvas>
                                 </div>
-                            </div>
+                            </section>
                         </div>
 
-                        <!-- Activity Feed & Recent Results -->
-                        <div class="dash-v4-charts-row dash-v4-charts-row--half">
-                            <!-- Activity Feed -->
-                            <div class="dash-v4-panel">
-                                <div class="dash-v4-panel-header">
-                                    <h3 class="dash-v4-panel-title">Activity Feed</h3>
-                                    <div class="dash-v4-feed-filters" id="dash-v4-feed-filters">
-                                        <button class="dash-v4-feed-filter active" data-filter="all">All</button>
-                                        <button class="dash-v4-feed-filter" data-filter="running">Active</button>
-                                        <button class="dash-v4-feed-filter" data-filter="success">Completed</button>
-                                        <button class="dash-v4-feed-filter" data-filter="error">Failed</button>
-                                    </div>
-                                </div>
-                                <div class="dash-v4-feed" id="dash-v4-activity-feed">
-                                    <!-- Populated by renderActivityFeed -->
-                                </div>
-                                <div class="dash-v4-feed-footer" id="dash-v4-feed-footer" style="display:none;">
-                                    <button class="dash-v4-feed-view-all" onclick="App.showAllActivity()">View all activity</button>
-                                </div>
+                        <!-- Recent Results -->
+                        <section class="dash-v5-panel">
+                            <div class="dash-v5-panel-head">
+                                <h2>Recent Results</h2>
+                                <button type="button" class="dash-v5-link-btn" onclick="Views.load('jobs')">All Jobs →</button>
                             </div>
-
-                            <!-- Recent Results -->
-                            <div class="dash-v4-panel">
-                                <div class="dash-v4-panel-header">
-                                    <h3 class="dash-v4-panel-title">Recent Results</h3>
-                                </div>
-                                <div class="dash-v4-results-grid" id="dash-v4-recent-results">
-                                    <!-- Populated below -->
-                                </div>
-                            </div>
-                        </div>
+                            <div class="dash-v5-results" id="dash-v4-recent-results"></div>
+                        </section>
                     </div>
 
-                    <!-- Sidebar -->
-                    <div class="dash-v4-sidebar">
-                        <!-- Quick Insights -->
-                        <div class="dash-v4-panel">
-                            <div class="dash-v4-panel-header">
-                                <h3 class="dash-v4-panel-title">Quick Insights</h3>
-                            </div>
-                            <div class="dash-v4-insights" id="dash-v4-quick-insights">
-                                <!-- Populated by renderQuickInsights -->
-                            </div>
-                        </div>
-
-                        <!-- New User Guide (Visible if no projects) -->
-                        ${projects.length === 0 ? `
-                        <div class="dash-v4-panel dash-v4-panel--start">
-                            <div class="dash-v4-panel-header">
-                                <h3 class="dash-v4-panel-title">First steps</h3>
-                            </div>
-                            <div class="dash-v4-project-list">
-                                <div class="dash-v4-project-item clickable" onclick="App.createProject()">
-                                    <div class="dash-v4-project-color" style="background: var(--accent-primary)">1</div>
-                                    <div class="dash-v4-project-info">
-                                        <span class="dash-v4-project-name">Create Project</span>
-                                        <span class="dash-v4-project-count">Organize your research</span>
-                                    </div>
-                                </div>
-                                <div class="dash-v4-project-item clickable" onclick="Views.load('submit-job')">
-                                    <div class="dash-v4-project-color" style="background: var(--accent-success)">2</div>
-                                    <div class="dash-v4-project-info">
-                                        <span class="dash-v4-project-name">Run Prediction</span>
-                                        <span class="dash-v4-project-count">Fold or Dock proteins</span>
-                                    </div>
-                                </div>
-                                <div class="dash-v4-project-item clickable" onclick="Views.load('visualizer')">
-                                    <div class="dash-v4-project-color" style="background: var(--accent-info)">3</div>
-                                    <div class="dash-v4-project-info">
-                                        <span class="dash-v4-project-name">Explore 3D</span>
-                                        <span class="dash-v4-project-count">Visualize structures</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>` : ''}
-
+                    <!-- Right Rail -->
+                    <aside class="dash-v5-rail">
                         <div id="dash-invitations-slot">${App.renderInvitationsPanelHTML(invitations)}</div>
 
-                        <!-- Projects Compact -->
-                        <div class="dash-v4-panel">
-                            <div class="dash-v4-panel-header">
-                                <h3 class="dash-v4-panel-title">Recent Projects</h3>
-                                <button class="dash-v4-btn dash-v4-btn-sm" onclick="Views.load('projects')" style="font-size: 0.75rem; padding: 0.25rem 0.5rem;">View All</button>
+                        <!-- Performance Snapshot -->
+                        <section class="dash-v5-panel">
+                            <div class="dash-v5-panel-head">
+                                <h2>Performance</h2>
                             </div>
-                            <div class="dash-v4-project-list">
-                                ${projects.slice(0, 4).map((p, i) => {
-                                    const colors = ['var(--accent-primary)', 'var(--accent-success)', 'var(--accent-warning)', 'var(--accent-info)'];
+                            <div class="dash-v5-insights" id="dash-v4-quick-insights"></div>
+                        </section>
+
+                        ${projects.length === 0 ? `
+                        <section class="dash-v5-panel dash-v5-panel--guide">
+                            <div class="dash-v5-panel-head">
+                                <h2>First Steps</h2>
+                            </div>
+                            <div class="dash-v5-steps">
+                                <button type="button" class="dash-v5-step" onclick="App.createProject()">
+                                    <span class="dash-v5-step-num" style="background:#3b82f6;">1</span>
+                                    <span><strong>Create a project</strong><small>Organize sequences, ligands &amp; outputs</small></span>
+                                </button>
+                                <button type="button" class="dash-v5-step" onclick="Views.load('submit-job')">
+                                    <span class="dash-v5-step-num" style="background:#10b981;">2</span>
+                                    <span><strong>Run a prediction</strong><small>Fold, dock, or design proteins</small></span>
+                                </button>
+                                <button type="button" class="dash-v5-step" onclick="Views.load('visualizer')">
+                                    <span class="dash-v5-step-num" style="background:#06b6d4;">3</span>
+                                    <span><strong>Inspect in 3D</strong><small>Explore confidence &amp; binding poses</small></span>
+                                </button>
+                            </div>
+                        </section>` : ''}
+
+                        <!-- Recent Projects -->
+                        <section class="dash-v5-panel">
+                            <div class="dash-v5-panel-head">
+                                <h2>Recent Projects</h2>
+                                <button type="button" class="dash-v5-link-btn" onclick="Views.load('projects')">View All →</button>
+                            </div>
+                            <div class="dash-v5-projects">
+                                ${projects.slice(0, 5).map((p, i) => {
+                                    const colors = ['#10b981', '#3b82f6', '#a855f7', '#f97316', '#06b6d4'];
+                                    const c = colors[i % colors.length];
                                     return `
-                                    <div class="dash-v4-project-item clickable" onclick="App.selectProject(${p.id})">
-                                        <div class="dash-v4-project-color" style="background: ${colors[i % colors.length]}"></div>
-                                        <div class="dash-v4-project-info">
-                                            <span class="dash-v4-project-name">${this.escapeHtml(p.name)}</span>
-                                            <span class="dash-v4-project-count">${p.job_count || 0} jobs</span>
+                                    <div class="dash-v5-project clickable" style="--proj-c:${c};" onclick="App.selectProject(${p.id})">
+                                        <span class="dash-v5-project-bar" aria-hidden="true"></span>
+                                        <div class="dash-v5-project-info">
+                                            <strong>${this.escapeHtml(p.name)}</strong>
+                                            ${p.description ? `<small>${this.escapeHtml(p.description)}</small>` : ''}
                                         </div>
-                                    </div>
-                                    `;
-                                }).join('') || '<div style="color:var(--text-tertiary);font-size:0.875rem;">No projects yet</div>'}
+                                        <span class="dash-v5-project-jobs">${p.job_count || 0} ${(p.job_count || 0) === 1 ? 'job' : 'jobs'}</span>
+                                    </div>`;
+                                }).join('') || `<div class="dash-v5-empty-inline">No projects yet. <button type="button" class="dash-v5-link-btn" onclick="App.createProject()">Create one →</button></div>`}
                             </div>
-                        </div>
-                    </div>
+                        </section>
+                    </aside>
                 </div>
             </div>
         `;
 
         this.contentArea.innerHTML = html;
 
-        // Render Sparklines
-        const dailyUsage = usageData && usageData.daily_usage ? usageData.daily_usage : [];
-        const projectHistory = [2,3,4,4,5,7,8]; // Mock for projects as we don't have time series for it yet
-        const jobHistory = dailyUsage.length > 0 ? dailyUsage.map(d => d.event_count || d.jobs || 0) : [5,8,12,15,22,28,35];
-        const creditHistory = dailyUsage.length > 0 ? dailyUsage.map(d => d.credits_used || d.credits || 0) : [10,12,11,15,18,16,20];
-        const storageHistory = [2,2,2.5,2.5,3,2.8,3.2]; // Mock for storage
-
-        this.renderSparkline('sparkline-projects', projectHistory, 'var(--accent-primary)');
-        this.renderSparkline('sparkline-jobs', jobHistory, 'var(--accent-success)');
-        this.renderSparkline('sparkline-credits', creditHistory, 'var(--accent-warning)');
-        this.renderSparkline('sparkline-storage', storageHistory, 'var(--accent-danger)');
-
-        this.renderSparkline('sparkline-workers', [1,2,2,3,4,4,4], 'var(--accent-info)');
-
         // Render Data Components
-        if (usageData) {
-            this.renderDashboardAreaChartV4(usageData.daily_usage, window.PHONOS_CONFIG?.creditsEnabled === false ? 'jobs' : 'credits');
-            this.renderDashboardModelChartV4(usageData.by_model);
-            this.renderQuickInsights(usageData, jobsData);
+        this.renderDashboardAreaChartV4(usageData ? usageData.daily_usage : [], window.PHONOS_CONFIG?.creditsEnabled === false ? 'jobs' : 'credits');
+        this.renderDashboardModelChartV4(usageData ? usageData.by_model : []);
+        this.renderQuickInsights(usageData, jobsData);
 
-            // Tab switching for Area Chart
-            const tabs = document.querySelectorAll('.dash-v4-chart-tab');
-            tabs.forEach(tab => {
-                tab.addEventListener('click', (e) => {
-                    tabs.forEach(t => t.classList.remove('active'));
-                    e.target.classList.add('active');
-                    this.renderDashboardAreaChartV4(usageData.daily_usage, e.target.dataset.target);
-                });
+        const tabs = document.querySelectorAll('.dash-v4-chart-tab');
+        tabs.forEach(tab => {
+            tab.addEventListener('click', (e) => {
+                tabs.forEach(t => t.classList.remove('active'));
+                e.currentTarget.classList.add('active');
+                this.renderDashboardAreaChartV4(usageData ? usageData.daily_usage : [], e.currentTarget.dataset.target);
             });
-        }
+        });
 
-        if (jobsData && jobsData.length > 0) {
-            this.renderActivityFeed(jobsData);
-            this.renderRecentResults(jobsData);
-        } else {
-            const feedEl = document.getElementById('dash-v4-activity-feed');
-            const resultsEl = document.getElementById('dash-v4-recent-results');
-            if (feedEl) feedEl.innerHTML = '<div style="color:var(--text-tertiary);font-size:0.875rem;">No recent activity</div>';
-            if (resultsEl) resultsEl.innerHTML = '<div style="color:var(--text-tertiary);font-size:0.875rem;grid-column:1/-1;">No recent results</div>';
-        }
+        this.renderActivityFeed(jobsData || []);
+        this.renderRecentResults(jobsData || []);
     } catch (error) {
         console.error('Dashboard render error:', error);
         if (this.contentArea) {
             this.contentArea.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: center; height: 100%; flex-direction: column; gap: 1rem; padding: 2rem; text-align: center;">
+                <div style="display: flex; align-items: center; justify-content: center; min-height: 60vh; flex-direction: column; gap: 1rem; padding: 2rem; text-align: center;">
                     <div style="color: var(--color-error); font-size: 3rem;">⚠️</div>
                     <h2 style="margin: 0;">Failed to load dashboard</h2>
                     <p style="color: var(--color-text-secondary); max-width: 400px;">${this.escapeHtml(error.message || 'An unexpected error occurred while rendering the dashboard.')}</p>
-                    <button class="btn btn-primary" onclick="app.renderDashboard()">
+                    <button class="btn btn-primary" onclick="Views.renderDashboard()">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
                         Retry
                     </button>
@@ -3636,35 +3872,44 @@ const Views = {
         const container = document.getElementById('dash-v4-recent-results');
         if (!container) return;
 
-        const fileIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>';
-        const foldIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>';
-        const dockIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><circle cx="5" cy="6" r="3"></circle><circle cx="19" cy="6" r="3"></circle><circle cx="5" cy="18" r="3"></circle><circle cx="19" cy="18" r="3"></circle><line x1="10" y1="10" x2="6" y2="7"></line><line x1="14" y1="10" x2="18" y2="7"></line><line x1="10" y1="14" x2="6" y2="17"></line><line x1="14" y1="14" x2="18" y2="17"></line></svg>';
-        const getIcon = (modelName) => {
-            if (!modelName) return fileIcon;
-            const m = modelName.toLowerCase();
-            if (m.includes('fold')) return foldIcon;
-            if (m.includes('dock')) return dockIcon;
-            return fileIcon;
+        const fileIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>';
+        const foldIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="8" r="1.5" fill="white"/><circle cx="12" cy="16" r="1.5" fill="white"/></svg>';
+        const dockIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>';
+        const getTheme = (job) => {
+            const m = String(this.resolveJobModelLabel(job) || job.model || '').toLowerCase();
+            if (m.includes('boltz')) return { c: '#06b6d4', c2: '#0891b2', icon: foldIcon };
+            if (m.includes('omega') || m.includes('esm')) return { c: '#3b82f6', c2: '#2563eb', icon: foldIcon };
+            if (m.includes('alpha') || m.includes('openfold')) return { c: '#10b981', c2: '#059669', icon: foldIcon };
+            if (m.includes('dock') || m.includes('gnina') || m.includes('vina')) return { c: '#a855f7', c2: '#9333ea', icon: dockIcon };
+            if (m.includes('mpnn') || m.includes('rfdiff') || m.includes('evo')) return { c: '#f97316', c2: '#ea580c', icon: fileIcon };
+            return { c: '#6366f1', c2: '#4f46e5', icon: fileIcon };
         };
 
-        const resultItems = jobs.filter(j => (j.status === 'completed' || j.status === 'success') && !j.batch_id);
-        const topItems = resultItems.slice(0, 3);
+        const resultItems = (jobs || []).filter(j => (j.status === 'completed' || j.status === 'success') && !j.batch_id);
+        const topItems = resultItems.slice(0, 6);
 
         if (topItems.length === 0) {
             container.textContent = '';
-            container.insertAdjacentHTML('beforeend', '<div style="color:var(--text-tertiary);font-size:0.875rem;grid-column:1/-1;">No completed jobs yet</div>');
+            container.insertAdjacentHTML('beforeend',
+                '<div class="dash-v5-empty">' +
+                    '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>' +
+                    '<span>Completed predictions and structures will appear here for one-click inspection.</span>' +
+                '</div>'
+            );
             return;
         }
 
         const parts = topItems.map(job => {
-            const svgIcon = getIcon(job.model_name);
-            return '<div class="dash-v4-result-card clickable" onclick="App.showJobDetails(\'' + this.escapeHtml(job.job_id) + '\')">' +
-                        '<div class="dash-v4-result-preview">' + svgIcon + '</div>' +
-                        '<div class="dash-v4-result-info">' +
-                            '<span class="dash-v4-result-name" title="' + this.escapeHtml(job.name || job.job_id) + '">' + this.escapeHtml(job.name || job.job_id) + '</span>' +
-                            '<span class="dash-v4-result-model">' + this.escapeHtml(job.model_name || 'Unknown Model') + '</span>' +
+            const t = getTheme(job);
+            const jid = this.escapeHtml(job.job_id || '');
+            return '<article class="dash-v5-result clickable" style="--res-c:' + t.c + ';--res-c2:' + t.c2 + ';" onclick="App.showJobDetails(\'' + jid + '\')">' +
+                        '<div class="dash-v5-result-top">' +
+                            '<div class="dash-v5-result-icon" aria-hidden="true">' + t.icon + '</div>' +
+                            '<span class="dash-v5-result-time">' + this.timeAgo(job.end_time || job.created_at || job.start_time) + '</span>' +
                         '</div>' +
-                    '</div>';
+                        '<strong class="dash-v5-result-name" title="' + this.escapeHtml(job.name || job.job_id) + '">' + this.escapeHtml(job.name || job.job_id) + '</strong>' +
+                        '<span class="dash-v5-result-model">' + this.escapeHtml(this.resolveJobModelLabel(job) || 'Model') + '</span>' +
+                    '</article>';
         });
 
         container.textContent = '';
@@ -3752,23 +3997,32 @@ const Views = {
 
         this._renderActivityFeedItems();
 
-        // Start auto-refresh polling (every 30s) if not already running
-        if (!this._activityFeedInterval) {
-            this._activityFeedInterval = setInterval(async () => {
-                if (!document.getElementById('dash-v4-activity-feed')) {
-                    clearInterval(this._activityFeedInterval);
-                    this._activityFeedInterval = null;
-                    return;
-                }
-                try {
-                    const freshJobs = await this.fetchRecentJobs();
-                    if (freshJobs && freshJobs.length > 0) {
-                        this._activityFeedJobs = freshJobs;
-                        this._renderActivityFeedItems();
-                    }
-                } catch (e) { /* silent */ }
-            }, 30000);
+        // Start auto-refresh polling: every 5s while any job is active, every 30s when idle
+        if (this._activityFeedInterval) {
+            clearInterval(this._activityFeedInterval);
+            this._activityFeedInterval = null;
         }
+        const _isActiveJob = (j) => ['submitted', 'queued', 'processing', 'running'].includes(j && j.status);
+        let _tick = 0;
+        this._activityFeedInterval = setInterval(async () => {
+            if (!document.getElementById('dash-v4-activity-feed')) {
+                clearInterval(this._activityFeedInterval);
+                this._activityFeedInterval = null;
+                return;
+            }
+            _tick++;
+            const hasActive = (this._activityFeedJobs || []).some(_isActiveJob);
+            // Poll every 5s while jobs are running, otherwise every 30s (6 ticks)
+            if (!hasActive && (_tick % 6 !== 0)) return;
+            try {
+                const freshJobs = await this.fetchRecentJobs();
+                if (Array.isArray(freshJobs)) {
+                    this._activityFeedJobs = freshJobs;
+                    this._renderActivityFeedItems();
+                    this.renderRecentResults(freshJobs);
+                }
+            } catch (e) { /* silent */ }
+        }, 5000);
     },
 
     _renderActivityFeedItems() {
@@ -3802,20 +4056,25 @@ const Views = {
             const statusClass = getStatusClass(job.status);
             const iconSvg = statusClass === 'success' ? checkSvg : statusClass === 'error' ? crossSvg : clockSvg;
             const jobId = this.escapeHtml(job.job_id || '');
-            const metaParts = [this.escapeHtml(job.model_name || 'Unknown'), this.escapeHtml(job.status)];
-            if (job.batch_id) {
-                metaParts.push(this.escapeHtml(job.batch_name || ('Batch ' + job.batch_id)));
-            }
+            const modelLabel = this.escapeHtml(this.resolveJobModelLabel(job));
+            const statusLabel = this.escapeHtml(job.status || '');
+            const batchTag = job.batch_id
+                ? '<span class="dash-v5-feed-tag">' + this.escapeHtml(job.batch_name || ('Batch ' + job.batch_id)) + '</span>'
+                : '';
             parts.push(
-                '<div class="dash-v4-feed-item dash-v4-feed-item-interactive" data-status="' + statusClass + '" onclick="App.viewJob(\'' + jobId + '\')">' +
-                    '<div class="dash-v4-feed-icon ' + statusClass + '">' + iconSvg + '</div>' +
-                    '<div class="dash-v4-feed-content">' +
-                        '<div class="dash-v4-feed-title">' + this.escapeHtml(job.name || job.job_id) + '</div>' +
-                        '<div class="dash-v4-feed-meta">' + metaParts.join(' \u00b7 ') + '</div>' +
+                '<div class="dash-v5-feed-row clickable" data-job-id="' + jobId + '" data-status="' + statusClass + '" onclick="App.viewJob(\'' + jobId + '\')">' +
+                    '<div class="dash-v5-feed-icon is-' + statusClass + '">' + iconSvg + '</div>' +
+                    '<div class="dash-v5-feed-body">' +
+                        '<div class="dash-v5-feed-title">' + this.escapeHtml(job.name || job.job_id) + '</div>' +
+                        '<div class="dash-v5-feed-meta">' +
+                            '<span class="dash-v5-feed-model">' + modelLabel + '</span>' +
+                            '<span class="dash-v5-feed-status is-' + statusClass + '">' + statusLabel + '</span>' +
+                            batchTag +
+                        '</div>' +
                     '</div>' +
-                    '<div class="dash-v4-feed-actions">' +
-                        '<span class="dash-v4-feed-time">' + this.timeAgo(job.created_at || job.start_time) + '</span>' +
-                        '<span class="dash-v4-feed-arrow">' + arrowSvg + '</span>' +
+                    '<div class="dash-v5-feed-right">' +
+                        '<span class="dash-v5-feed-time">' + this.timeAgo(job.created_at || job.start_time) + '</span>' +
+                        '<span class="dash-v5-feed-arrow">' + arrowSvg + '</span>' +
                     '</div>' +
                 '</div>'
             );
@@ -3823,7 +4082,16 @@ const Views = {
         }
 
         if (parts.length === 0) {
-            parts.push('<div class="dash-v4-feed-empty">No ' + (filter === 'all' ? '' : filter + ' ') + 'activity to show</div>');
+            const cta = filter === 'all'
+                ? '<button type="button" class="dash-v5-btn dash-v5-btn--sm dash-v5-btn--primary" onclick="Views.load(\'submit-job\')">Run Job</button>'
+                : '';
+            parts.push(
+                '<div class="dash-v5-empty">' +
+                    '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>' +
+                    '<span>' + (filter === 'all' ? 'No recent jobs yet. Launch a folding, docking, or design run to see live progress here.' : 'No ' + filter + ' jobs to show.') + '</span>' +
+                    cta +
+                '</div>'
+            );
         }
 
         container.textContent = '';
@@ -3845,32 +4113,44 @@ const Views = {
         const container = document.getElementById('dash-v4-quick-insights');
         if (!container) return;
 
-        // Compute most used model
-        let mostUsedModel = 'None';
+        // Compute most used model (rank by job_count when credits are 0 on self-hosted labs)
+        let mostUsedModel = '—';
         if (usageData && usageData.by_model && Array.isArray(usageData.by_model) && usageData.by_model.length > 0) {
-            const sortedModels = [...usageData.by_model].sort((a, b) => (b.credits_used || 0) - (a.credits_used || 0));
+            const sortedModels = [...usageData.by_model].sort((a, b) =>
+                ((b.job_count || 0) - (a.job_count || 0)) || ((b.credits_used || 0) - (a.credits_used || 0))
+            );
             const top = sortedModels[0];
-            mostUsedModel = top.model_name || this.formatModelName(top.model) || 'Unknown';
+            mostUsedModel = this.resolveJobModelLabel(top) || '—';
+        } else if (jobs && jobs.length > 0) {
+            const counts = {};
+            jobs.forEach(j => {
+                const k = this.resolveJobModelLabel(j);
+                if (k && k !== 'Unknown') counts[k] = (counts[k] || 0) + 1;
+            });
+            const topEntry = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+            if (topEntry) mostUsedModel = topEntry[0];
         }
 
         // Compute success rate
-        let successRate = '0%';
+        let successNum = null;
         if (jobs && jobs.length > 0) {
             const completed = jobs.filter(j => j.status === 'success' || j.status === 'completed').length;
             const failed = jobs.filter(j => j.status === 'error' || j.status === 'failed').length;
             const total = completed + failed;
-            if (total > 0) {
-                successRate = Math.round((completed / total) * 100) + '%';
-            }
+            if (total > 0) successNum = Math.round((completed / total) * 100);
         }
+        const successRate = successNum !== null ? `${successNum}%` : '—';
 
-        // Compute avg compute time from real completed jobs (show em-dash when none)
+        // Compute avg compute time from real completed jobs
         let avgTime = '—';
         if (jobs && jobs.length > 0) {
             let totalTime = 0;
             let count = 0;
             jobs.forEach(j => {
-                if (j.start_time && j.end_time) {
+                if (j.execution_time && Number(j.execution_time) > 0) {
+                    totalTime += Number(j.execution_time) * 1000;
+                    count++;
+                } else if (j.start_time && j.end_time) {
                     const diff = new Date(j.end_time) - new Date(j.start_time);
                     if (diff > 0) {
                         totalTime += diff;
@@ -3880,61 +4160,71 @@ const Views = {
             });
             if (count > 0) {
                 const avgMs = totalTime / count;
-                avgTime = avgMs > 60000 ? Math.round(avgMs/60000) + 'm' : Math.round(avgMs/1000) + 's';
+                avgTime = avgMs > 60000 ? (avgMs / 60000).toFixed(1) + 'm' : Math.round(avgMs / 1000) + 's';
             }
         }
 
         container.innerHTML = `
-            <div class="dash-v4-insight-item">
-                <div class="dash-v4-insight-icon">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+            <div class="dash-v5-metric-row">
+                <div class="dash-v5-metric">
+                    <span class="dash-v5-metric-k">Top Model</span>
+                    <strong class="dash-v5-metric-v" title="${this.escapeHtml(mostUsedModel)}">${this.escapeHtml(mostUsedModel)}</strong>
                 </div>
-                <div class="dash-v4-insight-data">
-                    <span class="dash-v4-insight-label">Top Model</span>
-                    <span class="dash-v4-insight-value">${this.escapeHtml(mostUsedModel)}</span>
+                <div class="dash-v5-metric">
+                    <span class="dash-v5-metric-k">Success Rate</span>
+                    <strong class="dash-v5-metric-v${successNum !== null && successNum >= 80 ? ' is-good' : (successNum !== null && successNum < 50 ? ' is-warn' : '')}">${successRate}</strong>
                 </div>
-            </div>
-            <div class="dash-v4-insight-item">
-                <div class="dash-v4-insight-icon">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-                </div>
-                <div class="dash-v4-insight-data">
-                    <span class="dash-v4-insight-label">Success Rate</span>
-                    <span class="dash-v4-insight-value">${successRate}</span>
+                <div class="dash-v5-metric">
+                    <span class="dash-v5-metric-k">Avg Compute</span>
+                    <strong class="dash-v5-metric-v">${avgTime}</strong>
                 </div>
             </div>
-            <div class="dash-v4-insight-item">
-                <div class="dash-v4-insight-icon">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-                </div>
-                <div class="dash-v4-insight-data">
-                    <span class="dash-v4-insight-label">Avg Compute</span>
-                    <span class="dash-v4-insight-value">${avgTime}</span>
-                </div>
-            </div>
+            ${successNum !== null ? `<div class="dash-v5-rate-track" aria-label="Job success rate ${successNum}%"><div class="dash-v5-rate-fill" style="width:${successNum}%"></div></div>` : ''}
         `;
     },
 
     renderDashboardAreaChartV4(dailyUsage, type = 'credits') {
         const ctx = document.getElementById('dash-v4-area-chart');
+        const wrap = document.getElementById('dash-v5-area-wrap') || (ctx && ctx.parentElement);
         if (!ctx) return;
 
         if (this.charts && this.charts['dash-v4-area-chart']) {
             this.charts['dash-v4-area-chart'].destroy();
+            delete this.charts['dash-v4-area-chart'];
         }
+        const oldEmpty = wrap && wrap.querySelector('.dash-v5-chart-empty');
+        if (oldEmpty) oldEmpty.remove();
 
-        const labels = dailyUsage.map(d => {
+        const rows = Array.isArray(dailyUsage) ? dailyUsage : [];
+        const data = type === 'credits'
+            ? rows.map(d => Number(d.credits_used || d.credits || 0))
+            : rows.map(d => Number(d.event_count || d.jobs || 0));
+        const hasAny = data.some(v => v > 0);
+
+        if (!rows.length || !hasAny) {
+            ctx.style.display = 'none';
+            if (wrap) {
+                wrap.insertAdjacentHTML('beforeend',
+                    '<div class="dash-v5-chart-empty">' +
+                        '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>' +
+                        '<span>No ' + (type === 'credits' ? 'credit usage' : 'job runs') + ' recorded in the last 30 days.</span>' +
+                    '</div>'
+                );
+            }
+            return;
+        }
+        ctx.style.display = '';
+
+        const labels = rows.map(d => {
             const date = new Date(d.date);
             return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
         });
 
-        const data = type === 'credits' ? dailyUsage.map(d => d.credits_used || d.credits || 0) : dailyUsage.map(d => d.event_count || d.jobs || 0);
         const labelStr = type === 'credits' ? 'Credits Used' : 'Jobs Run';
-        const accentColor = '59, 130, 246'; // blue-500
+        const accentColor = type === 'credits' ? '59, 130, 246' : '16, 185, 129';
 
-        // Create gradient
-        const gradient = ctx.getContext('2d').createLinearGradient(0, 0, 0, 300);
-        gradient.addColorStop(0, `rgba(${accentColor}, 0.5)`);
+        const gradient = ctx.getContext('2d').createLinearGradient(0, 0, 0, 220);
+        gradient.addColorStop(0, `rgba(${accentColor}, 0.42)`);
         gradient.addColorStop(1, `rgba(${accentColor}, 0.0)`);
 
         const chart = new Chart(ctx, {
@@ -3949,11 +4239,11 @@ const Views = {
                     borderWidth: 2,
                     pointBackgroundColor: `rgb(${accentColor})`,
                     pointBorderColor: '#fff',
-                    pointBorderWidth: 2,
-                    pointRadius: 4,
-                    pointHoverRadius: 6,
+                    pointBorderWidth: 1.5,
+                    pointRadius: 3,
+                    pointHoverRadius: 5,
                     fill: true,
-                    tension: 0.4
+                    tension: 0.35
                 }]
             },
             options: {
@@ -3964,10 +4254,10 @@ const Views = {
                     tooltip: {
                         mode: 'index',
                         intersect: false,
-                        backgroundColor: 'rgba(41, 55, 66, 0.9)',
-                        titleColor: '#fff',
-                        bodyColor: '#a1a1aa',
-                        borderColor: 'rgba(255,255,255,0.1)',
+                        backgroundColor: 'rgba(30, 41, 52, 0.96)',
+                        titleColor: '#F5F8FA',
+                        bodyColor: '#C7D0DB',
+                        borderColor: 'rgba(255,255,255,0.16)',
                         borderWidth: 1,
                         padding: 10
                     }
@@ -3975,12 +4265,12 @@ const Views = {
                 scales: {
                     y: {
                         beginAtZero: true,
-                        grid: { color: 'rgba(255, 255, 255, 0.05)', drawBorder: false },
-                        ticks: { color: '#71717a', font: { size: 11 } }
+                        grid: { color: 'rgba(255, 255, 255, 0.06)', drawBorder: false },
+                        ticks: { color: '#A3B3C5', font: { size: 11 }, precision: 0 }
                     },
                     x: {
                         grid: { display: false, drawBorder: false },
-                        ticks: { color: '#71717a', font: { size: 11 }, maxTicksLimit: 7 }
+                        ticks: { color: '#A3B3C5', font: { size: 11 }, maxTicksLimit: 7 }
                     }
                 },
                 interaction: { mode: 'nearest', axis: 'x', intersect: false }
@@ -3993,49 +4283,68 @@ const Views = {
 
     renderDashboardModelChartV4(byModel) {
         const ctx = document.getElementById('dash-v4-model-chart');
+        const wrap = document.getElementById('dash-v5-model-wrap') || (ctx && ctx.parentElement);
         if (!ctx) return;
 
         if (this.charts && this.charts['dash-v4-model-chart']) {
             this.charts['dash-v4-model-chart'].destroy();
+            delete this.charts['dash-v4-model-chart'];
         }
+        const oldEmpty = wrap && wrap.querySelector('.dash-v5-chart-empty');
+        if (oldEmpty) oldEmpty.remove();
 
-        // by_model is an array of { model, job_count, credits_used, compute_time }
-        if (!byModel || !Array.isArray(byModel) || byModel.length === 0) return;
-        const labels = byModel.map(m => m.model_name || this.formatModelName(m.model) || 'Unknown');
-        const data = byModel.map(m => m.credits_used || m.credits || 0);
+        const rows = Array.isArray(byModel) ? byModel : [];
+        const creditsOff = window.PHONOS_CONFIG?.creditsEnabled === false;
+        const useJobs = creditsOff || rows.every(m => !Number(m.credits_used || m.credits || 0));
+        const data = rows.map(m => useJobs ? Number(m.job_count || m.jobs || 0) : Number(m.credits_used || m.credits || 0));
 
-        // Use brand colors for bars
-        const colors = [
-            'rgb(59, 130, 246)', // primary
-            'rgb(16, 185, 129)', // success
-            'rgb(139, 92, 246)', // purple
-            'rgb(245, 158, 11)', // warning
-            'rgb(236, 72, 153)'  // pink
-        ];
+        if (!rows.length || !data.some(v => v > 0)) {
+            ctx.style.display = 'none';
+            if (wrap) {
+                wrap.insertAdjacentHTML('beforeend',
+                    '<div class="dash-v5-chart-empty">' +
+                        '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="12" width="4" height="8"></rect><rect x="10" y="7" width="4" height="13"></rect><rect x="17" y="4" width="4" height="16"></rect></svg>' +
+                        '<span>Run a model to see per-model compute breakdown.</span>' +
+                    '</div>'
+                );
+            }
+            return;
+        }
+        ctx.style.display = '';
+
+        const labels = rows.map(m => this.resolveJobModelLabel(m) || 'Unknown');
+        const fallbackColors = ['#10b981', '#3b82f6', '#06b6d4', '#a855f7', '#f97316', '#ec4899'];
+        const barColors = rows.map((m, i) => {
+            if (typeof ModelRegistry !== 'undefined' && m.model) {
+                const c = ModelRegistry.color(m.model);
+                if (c && c !== '#6b7280') return c;
+            }
+            return fallbackColors[i % fallbackColors.length];
+        });
 
         const chart = new Chart(ctx, {
             type: 'bar',
             data: {
-                labels: labels.map(l => l.length > 15 ? l.substring(0,12)+'...' : l),
+                labels: labels.map(l => l.length > 18 ? l.substring(0, 15) + '…' : l),
                 datasets: [{
-                    label: 'Credits Used',
+                    label: useJobs ? 'Jobs' : 'Credits Used',
                     data: data,
-                    backgroundColor: labels.map((_, i) => colors[i % colors.length]),
-                    borderRadius: 4,
+                    backgroundColor: barColors,
+                    borderRadius: 2,
                     borderWidth: 0
                 }]
             },
             options: {
-                indexAxis: 'y', // Horizontal bar
+                indexAxis: 'y',
                 responsive: true,
                 maintainAspectRatio: false,
                 plugins: {
                     legend: { display: false },
                     tooltip: {
-                        backgroundColor: 'rgba(41, 55, 66, 0.9)',
-                        titleColor: '#fff',
-                        bodyColor: '#a1a1aa',
-                        borderColor: 'rgba(255,255,255,0.1)',
+                        backgroundColor: 'rgba(30, 41, 52, 0.96)',
+                        titleColor: '#F5F8FA',
+                        bodyColor: '#C7D0DB',
+                        borderColor: 'rgba(255,255,255,0.16)',
                         borderWidth: 1,
                         padding: 10
                     }
@@ -4043,12 +4352,12 @@ const Views = {
                 scales: {
                     x: {
                         beginAtZero: true,
-                        grid: { color: 'rgba(255, 255, 255, 0.05)', drawBorder: false },
-                        ticks: { color: '#71717a', font: { size: 11 } }
+                        grid: { color: 'rgba(255, 255, 255, 0.06)', drawBorder: false },
+                        ticks: { color: '#A3B3C5', font: { size: 11 }, precision: 0 }
                     },
                     y: {
                         grid: { display: false, drawBorder: false },
-                        ticks: { color: '#a1a1aa', font: { size: 12, weight: '500' } }
+                        ticks: { color: '#C7D0DB', font: { size: 12, weight: '500' } }
                     }
                 }
             }
@@ -4216,7 +4525,8 @@ const Views = {
 
     async fetchRecentJobs() {
         try {
-            const jobs = await API.get('/api/jobs/all');
+            // Always bypass the 30s GET cache so Dashboard never displays stale 'running' jobs
+            const jobs = await API.get('/api/jobs/all', { skipCache: true });
             if (!Array.isArray(jobs)) return [];
             // Return the 10 most recent jobs for dashboard display
             return jobs.slice(0, 10);
@@ -4499,10 +4809,12 @@ const Views = {
     },
 
     async renderProjects() {
+        const seq = this._loadSeq;
         const [response, apiJobsResponse] = await Promise.all([
             API.get('/api/projects'),
             API.get('/api/jobs/api-stats').catch(() => ({ api_jobs: { total: 0, running: 0 } }))
         ]);
+        if (this.isStaleLoad(seq)) return;
         // Ensure projects is always an array - handle API errors gracefully
         const projects = Array.isArray(response) ? response : [];
         if (!Array.isArray(response)) {
@@ -5032,6 +5344,7 @@ const Views = {
 
     // Project Workspace View
     async renderProject() {
+        const seq = this._loadSeq;
         const projectId = sessionStorage.getItem('selectedProject');
         if (!projectId) {
             Views.load('projects');
@@ -5042,12 +5355,13 @@ const Views = {
         const results = await Promise.allSettled([
             API.get('/api/projects'),
             API.get(`/api/projects/${projectId}/files`),
-            API.get(`/api/projects/${projectId}/jobs`),
+            API.get(`/api/projects/${projectId}/jobs`, { skipCache: true }),
             API.get(`/api/projects/${projectId}/bunches`),
             API.get('/api/user_info'),
             API.get('/api/user-models'),
             API.get(`/api/projects/${projectId}/assignments`)
         ]);
+        if (this.isStaleLoad(seq)) return;
 
         // Extract values with defaults for failed requests
         let projects = results[0].status === 'fulfilled' ? results[0].value : [];
@@ -7766,6 +8080,7 @@ console.log(data);`
     },
 
     async renderFiles() {
+        const seq = this._loadSeq;
         if (this.contentArea) {
             this.contentArea.classList.add('fm-fullframe');
             this.contentArea.innerHTML = `
@@ -7781,6 +8096,7 @@ console.log(data);`
                 API.get('/api/all_files_view'),
                 API.get('/api/projects')
             ]);
+            if (this.isStaleLoad(seq)) return;
 
             const files = Array.isArray(filesResponse) ? filesResponse : [];
             const projects = Array.isArray(projectsResponse) ? projectsResponse : (projectsResponse.projects || []);
@@ -7852,14 +8168,14 @@ console.log(data);`
                     </div>
 
                     <!-- File Manager Main Layout -->
-                    <div class="dash-v4-body-grid fm-main-grid" style="grid-template-columns: 280px 1fr; flex: 1; min-height: 0;">
+                    <div class="dash-v4-body-grid fm-main-grid">
                         <!-- Sidebar Panel -->
-                        <div class="dash-v4-panel" style="padding: 0; display: flex; flex-direction: column; height: 100%; overflow: hidden;">
-                            <div class="dash-v4-panel-header" style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-subtle); margin-bottom: 0;">
+                        <div class="dash-v4-panel" style="padding: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;">
+                            <div class="dash-v4-panel-header" style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-subtle); margin-bottom: 0; flex-shrink: 0;">
                                 <h3 class="dash-v4-panel-title" data-i18n="files.navigation">Navigation</h3>
                             </div>
-                            <div class="fm-tree" id="fm-tree" style="flex: 1; min-height: 0; overflow-y: auto; padding: 0.75rem;">
-                                <div class="fm-tree-item fm-tree-root active" onclick="Views.navigateToRoot()" style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--r-ui, 0px); cursor: pointer; color: var(--text-primary); margin-bottom: 4px;">
+                            <div class="fm-tree" id="fm-tree" style="flex: 1; min-height: 0; overflow-y: auto; padding: 0.65rem;">
+                                <div class="fm-tree-item fm-tree-root active" onclick="Views.navigateToRoot()" style="display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--r-ui, 0px); cursor: pointer; color: var(--text-primary); margin-bottom: 4px;">
                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--accent-primary);">
                                         <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                                     </svg>
@@ -7869,21 +8185,21 @@ console.log(data);`
                                 ${this.renderFileTree(fileTree)}
                             </div>
 
-                            <div class="fm-stats" style="padding: 1rem 1.25rem; background: var(--bg-tertiary); border-top: 1px solid var(--border-subtle); display: flex; gap: 1.5rem;">
+                            <div class="fm-stats" style="padding: 0.7rem 1rem; background: var(--bg-tertiary); border-top: 1px solid var(--border-subtle); display: flex; gap: 1.25rem; flex-shrink: 0;">
                                 <div class="fm-stat">
-                                    <span class="fm-stat-value" style="font-size: 0.9rem; font-weight: 600;">${files.length}</span>
+                                    <span class="fm-stat-value" style="font-size: 0.85rem; font-weight: 600;">${files.length}</span>
                                     <span class="fm-stat-label" style="font-size: 11px; color: var(--text-tertiary);" data-i18n="files.title">Files</span>
                                 </div>
                                 <div class="fm-stat">
-                                    <span class="fm-stat-value" style="font-size: 0.9rem; font-weight: 600;">${App.formatBytes(totalSize)}</span>
+                                    <span class="fm-stat-value" style="font-size: 0.85rem; font-weight: 600;">${App.formatBytes(totalSize)}</span>
                                     <span class="fm-stat-label" style="font-size: 11px; color: var(--text-tertiary);" data-i18n="files.used">Used</span>
                                 </div>
                             </div>
                         </div>
 
                         <!-- Content Panel -->
-                        <div class="dash-v4-panel" style="padding: 0; display: flex; flex-direction: column; height: 100%; overflow: hidden;">
-                             <div class="fm-content" id="fm-content" style="flex: 1; min-height: 0; overflow-y: auto; padding: 1.25rem;">
+                        <div class="dash-v4-panel" style="padding: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;">
+                             <div class="fm-content" id="fm-content" style="flex: 1; min-height: 0; overflow-y: auto; padding: 1rem;">
                                 ${this.renderFileManagerContent(fileTree, [])}
                             </div>
                         </div>
@@ -8040,33 +8356,34 @@ console.log(data);`
                 /* Grid View Improvements */
                 .fm-grid {
                     display: grid;
-                    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-                    gap: 1.5rem;
+                    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+                    gap: 12px;
                 }
                 .fm-grid .fm-item {
                     display: flex;
                     flex-direction: column;
                     align-items: center;
-                    padding: 2rem 1rem;
+                    padding: 1.15rem 0.85rem 1rem;
                     background: var(--bg-secondary);
                     border: 1px solid var(--border-subtle);
                     border-radius: var(--r-ui, 0px);
                     cursor: pointer;
-                    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
                     text-align: center;
                     position: relative;
+                    min-width: 0;
                     box-shadow: var(--shadow-sm);
                 }
                 .fm-grid .fm-item:hover {
                     border-color: var(--accent-primary);
                     background: var(--bg-tertiary);
-                    transform: translateY(-4px);
-                    box-shadow: 0 12px 24px -8px rgba(0, 0, 0, 0.15);
+                    transform: translateY(-2px);
+                    box-shadow: 0 8px 18px -6px rgba(0, 0, 0, 0.18);
                 }
                 .fm-grid .fm-item-icon {
-                    width: 64px;
-                    height: 64px;
-                    margin-bottom: 1.25rem;
+                    width: 48px;
+                    height: 48px;
+                    margin-bottom: 0.75rem;
                     display: flex;
                     align-items: center;
                     justify-content: center;
@@ -8078,18 +8395,19 @@ console.log(data);`
                     transform: scale(1.05);
                 }
                 .fm-grid .fm-icon-small { display: none; }
+                .fm-grid .fm-item-info { width: 100%; min-width: 0; }
                 .fm-grid .fm-item-actions {
                     position: absolute;
-                    top: 10px;
-                    right: 10px;
+                    top: 6px;
+                    right: 6px;
                     display: flex;
-                    gap: 6px;
+                    gap: 4px;
                     opacity: 0;
-                    transform: translateY(-5px);
-                    transition: all 0.2s;
+                    transform: translateY(-3px);
+                    transition: all 0.18s;
                 }
-                .fm-grid .fm-item:hover .fm-item-actions { 
-                    opacity: 1; 
+                .fm-grid .fm-item:hover .fm-item-actions {
+                    opacity: 1;
                     transform: translateY(0);
                 }
 
@@ -8097,59 +8415,84 @@ console.log(data);`
                 .fm-list {
                     display: flex;
                     flex-direction: column;
-                    gap: 6px;
+                    gap: 5px;
                 }
                 .fm-list .fm-item {
-                    display: grid;
-                    grid-template-columns: 48px 1fr auto;
+                    display: flex;
                     align-items: center;
-                    gap: 1.25rem;
-                    padding: 0.875rem 1.5rem;
+                    gap: 12px;
+                    padding: 9px 14px;
                     background: var(--bg-secondary);
                     border: 1px solid var(--border-subtle);
                     border-radius: var(--r-ui, 0px);
                     cursor: pointer;
-                    transition: all 0.2s;
+                    position: relative;
+                    min-width: 0;
+                    transition: background 0.15s, border-color 0.15s;
                 }
                 .fm-list .fm-item:hover {
                     background: var(--bg-tertiary);
                     border-color: var(--accent-primary);
-                    padding-left: 1.75rem;
                 }
-                .fm-list .fm-icon-large { display: none; }
+                .fm-list .fm-icon-large { display: none !important; }
+                .fm-list .fm-icon-small { display: flex !important; }
                 .fm-list .fm-item-icon {
                     width: 32px;
                     height: 32px;
+                    flex-shrink: 0;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     background: var(--bg-tertiary);
                     border-radius: var(--r-ui, 0px);
                 }
+                .fm-list .fm-item-info {
+                    flex: 1 1 auto;
+                    min-width: 0;
+                    margin-top: 0;
+                }
                 .fm-list .fm-item-actions {
                     display: flex;
-                    gap: 10px;
-                    opacity: 0;
+                    gap: 5px;
+                    flex-shrink: 0;
+                    margin-top: 0;
+                    opacity: 0.75;
                     transition: opacity 0.15s;
                 }
                 .fm-list .fm-item:hover .fm-item-actions { opacity: 1; }
+                /* When Preview sidebar is open, keep List View filenames readable by floating actions on hover */
+                .fm-main-grid.has-preview .fm-list .fm-item-actions {
+                    position: absolute;
+                    right: 10px;
+                    top: 50%;
+                    transform: translateY(-50%);
+                    background: var(--bg-tertiary);
+                    padding: 3px 4px;
+                    border: 1px solid var(--border-subtle);
+                    opacity: 0;
+                    pointer-events: none;
+                }
+                .fm-main-grid.has-preview .fm-list .fm-item:hover .fm-item-actions {
+                    opacity: 1;
+                    pointer-events: auto;
+                }
 
                 /* Common Item Styles */
                 .fm-item-name {
-                    font-size: 14px;
+                    font-size: 13px;
                     font-weight: 600;
                     color: var(--text-primary);
-                    margin-bottom: 4px;
-                    word-break: break-all;
-                    display: -webkit-box;
-                    -webkit-line-clamp: 1;
-                    -webkit-box-orient: vertical;
+                    margin-bottom: 2px;
+                    white-space: nowrap;
                     overflow: hidden;
+                    text-overflow: ellipsis;
+                    word-break: normal;
                 }
                 .fm-item-meta {
-                    font-size: 12px;
+                    font-size: 11px;
                     color: var(--text-tertiary);
                     font-family: var(--font-mono);
+                    white-space: nowrap;
                 }
                 .fm-item-icon.folder { color: #f59e0b; background: rgba(245, 158, 11, 0.08); }
                 .fm-item-icon.file { color: #6366f1; background: rgba(99, 102, 241, 0.08); }
@@ -8160,8 +8503,9 @@ console.log(data);`
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    width: 32px;
-                    height: 32px;
+                    width: 28px;
+                    height: 28px;
+                    padding: 0;
                     border: 1px solid var(--border-subtle);
                     background: var(--bg-secondary);
                     color: var(--text-secondary);
@@ -8196,14 +8540,15 @@ console.log(data);`
                 }
                 
                 /* Preview Sidebar */
-                .fm-main-grid { transition: grid-template-columns 0.25s ease; }
-                .fm-main-grid.has-preview { grid-template-columns: 220px 1fr 420px !important; }
+                .fm-main-grid { transition: grid-template-columns 0.22s ease; }
+                .fm-fullframe .fm-main-grid.has-preview { grid-template-columns: 200px minmax(0, 1fr) 390px !important; }
                 .fm-preview-sidebar {
                     display: none;
                     flex-direction: column;
                     height: 100%;
+                    min-height: 0;
                     background: var(--bg-card, var(--color-bg-primary));
-                    border-left: 1px solid var(--border-color, var(--color-border));
+                    border: 1px solid var(--bz-line, var(--border-color, var(--color-border)));
                     overflow: hidden;
                     min-width: 0;
                 }
@@ -8339,8 +8684,8 @@ console.log(data);`
                 }
                 .fm-preview-action-btn:hover { background: var(--accent-primary); color: white; border-color: var(--accent-primary); }
                 .fm-preview-action-3d:hover { background: #6366f1; border-color: #6366f1; }
-                .fm-preview-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-                .fm-preview-text-container { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+                .fm-preview-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+                .fm-preview-text-container { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
                 .fm-preview-textarea {
                     flex: 1;
                     width: 100%;
@@ -8362,11 +8707,11 @@ console.log(data);`
                     border-left: 2px solid var(--accent-primary);
                 }
                 .fm-preview-structure-container {
-                    flex: 1;
+                    flex: 1 1 auto;
+                    min-height: 0;
                     position: relative;
                     background: #000;
                     overflow: hidden;
-                    min-height: 300px;
                 }
                 .fm-preview-mol-loading {
                     position: absolute;
@@ -8432,16 +8777,17 @@ console.log(data);`
                 .fm-preview-save-btn:hover { opacity: 0.9; }
 
                 @media (max-width: 1200px) {
-                    .fm-main-grid.has-preview { grid-template-columns: 1fr 380px !important; }
-                    .fm-main-grid.has-preview > .dash-v4-panel:first-child { display: none; }
+                    .fm-fullframe .fm-main-grid:not(.has-preview) { grid-template-columns: 210px minmax(0, 1fr) !important; }
+                    .fm-fullframe .fm-main-grid.has-preview { grid-template-columns: minmax(0, 1fr) 360px !important; }
+                    .fm-fullframe .fm-main-grid.has-preview > .dash-v4-panel:first-child { display: none !important; }
                 }
                 @media (max-width: 1024px) {
-                    .fm-main-grid:not(.has-preview) { grid-template-columns: 1fr !important; }
-                    .fm-main-grid:not(.has-preview) > .dash-v4-panel:first-child { display: none; }
-                    .fm-main-grid.has-preview { grid-template-columns: 1fr !important; }
-                    .fm-main-grid.has-preview > .dash-v4-panel:first-child { display: none; }
-                    .fm-main-grid.has-preview > .dash-v4-panel:nth-child(2) { display: none; }
-                    .fm-main-grid.has-preview .fm-preview-sidebar {
+                    .fm-fullframe .fm-main-grid:not(.has-preview) { grid-template-columns: minmax(0, 1fr) !important; }
+                    .fm-fullframe .fm-main-grid:not(.has-preview) > .dash-v4-panel:first-child { display: none !important; }
+                    .fm-fullframe .fm-main-grid.has-preview { grid-template-columns: minmax(0, 1fr) !important; }
+                    .fm-fullframe .fm-main-grid.has-preview > .dash-v4-panel:first-child { display: none !important; }
+                    .fm-fullframe .fm-main-grid.has-preview > .dash-v4-panel:nth-child(2) { display: none !important; }
+                    .fm-fullframe .fm-main-grid.has-preview .fm-preview-sidebar {
                         width: 100%;
                         height: 100%;
                     }
@@ -8455,6 +8801,7 @@ console.log(data);`
             Views._allFiles = files;
 
         } catch (error) {
+            if (this.isStaleLoad(seq)) return;
             console.error('Failed to load files:', error);
             this.contentArea.innerHTML = `
                 <div class="dash-v4" style="align-items: center; justify-content: center; height: 100%; min-height: 0;">
@@ -9411,6 +9758,7 @@ console.log(data);`
 
     // Jobs View
     async renderJobs() {
+        const seq = this._loadSeq;
         // Initialize sorting and filtering states
         App.currentJobsData = [];
         App.currentSortBy = 'created_at';
@@ -9419,9 +9767,12 @@ console.log(data);`
         App.currentFilterStatus = 'all';
 
         try {
-            App.currentJobsData = await API.get('/api/jobs/all');
+            // Always fetch fresh job statuses (never serve stale 'running' state from 30s GET cache)
+            App.currentJobsData = await API.get('/api/jobs/all', { skipCache: true });
+            if (this.isStaleLoad(seq)) return;
             if (!Array.isArray(App.currentJobsData)) App.currentJobsData = [];
         } catch (error) {
+            if (this.isStaleLoad(seq)) return;
             console.error('Failed to load jobs:', error);
             UIEnhancements.showError((window.i18n ? window.i18n.t('jobs.failedToLoadJobs') : 'Failed to load jobs'), error);
             App.currentJobsData = [];
@@ -9691,7 +10042,7 @@ console.log(data);`
                         this.jobsPollingInterval = null;
                     }
                 }
-            }, 15000); // 15 seconds
+            }, 5000); // 5 seconds while jobs are actively running
         }
     },
 
@@ -10557,6 +10908,25 @@ console.log(data);`
         this.openProjectBatchSidebar(batchId);
     },
 
+    _updateJobTabCounts() {
+        const list = Array.isArray(App.currentJobsDataRaw) ? App.currentJobsDataRaw : [];
+        const isRunningStatus = (status) => ['submitted', 'queued', 'processing', 'running'].includes(status);
+        const runningCount = list.filter(j => isRunningStatus(j.status)).length;
+        const completedCount = list.filter(j => j.status === 'completed').length;
+        const failedCount = list.filter(j => j.status === 'failed').length;
+
+        const allCount = document.querySelector('.tab-v2[data-status="all"] .tab-v2-count');
+        const runningCountEl = document.querySelector('.tab-v2[data-status="running"] .tab-v2-count');
+        const completedCountEl = document.querySelector('.tab-v2[data-status="completed"] .tab-v2-count');
+        const failedCountEl = document.querySelector('.tab-v2[data-status="failed"] .tab-v2-count');
+
+        if (allCount) allCount.textContent = list.length;
+        if (runningCountEl) runningCountEl.textContent = runningCount;
+        if (completedCountEl) completedCountEl.textContent = completedCount;
+        if (failedCountEl) failedCountEl.textContent = failedCount;
+        return runningCount;
+    },
+
     // In-place job status refresh (no full reload)
     async refreshJobsInPlace() {
         try {
@@ -10572,20 +10942,7 @@ console.log(data);`
             // Re-render with current sort/filter settings
             Views.sortAndFilterJobs();
 
-            const isRunningStatus = (status) => ['submitted', 'queued', 'processing', 'running'].includes(status);
-            const runningCount = App.currentJobsDataRaw.filter(j => isRunningStatus(j.status)).length;
-            const completedCount = App.currentJobsDataRaw.filter(j => j.status === 'completed').length;
-            const failedCount = App.currentJobsDataRaw.filter(j => j.status === 'failed').length;
-
-            const allCount = document.querySelector('.tab-v2[data-status="all"] .tab-v2-count');
-            const runningCountEl = document.querySelector('.tab-v2[data-status="running"] .tab-v2-count');
-            const completedCountEl = document.querySelector('.tab-v2[data-status="completed"] .tab-v2-count');
-            const failedCountEl = document.querySelector('.tab-v2[data-status="failed"] .tab-v2-count');
-
-            if (allCount) allCount.textContent = App.currentJobsDataRaw.length;
-            if (runningCountEl) runningCountEl.textContent = runningCount;
-            if (completedCountEl) completedCountEl.textContent = completedCount;
-            if (failedCountEl) failedCountEl.textContent = failedCount;
+            const runningCount = this._updateJobTabCounts();
 
             // Stop polling if no more running jobs
             if (runningCount === 0 && this.jobsPollingInterval) {
@@ -10602,7 +10959,7 @@ console.log(data);`
     renderJobCard(job) {
         // This function now just renders a single card from a job object
         return `
-            <div class="job-card${!job.project_id ? ' api-job' : ''}" data-status="${job.status}" data-name="${escapeHtml(job.name || job.job_id).toLowerCase()}">
+            <div class="job-card${!job.project_id ? ' api-job' : ''}" data-job-id="${job.job_id}" data-status="${job.status}" data-name="${escapeHtml(job.name || job.job_id).toLowerCase()}">
                 <div class="job-card-header">
                     <span class="job-card-status ${job.status}">
                         <span class="status-pill-dot"></span>
@@ -10709,7 +11066,9 @@ console.log(data);`
 
     // Submit Job View
     async renderSubmitJob() {
+        const seq = this._loadSeq;
         const response = await API.get('/api/projects');
+        if (this.isStaleLoad(seq)) return;
         // Ensure projects is always an array - handle API errors gracefully
         const projects = Array.isArray(response) ? response : [];
         if (!Array.isArray(response)) {
@@ -10732,7 +11091,7 @@ console.log(data);`
                 ${this.renderRunWhereSummary()}
             </section>
 
-            <div class="card">
+            <div class="card submit-job-card">
                 <div class="card-header">
                     <h3 class="card-title">New job</h3>
                 </div>
@@ -10759,7 +11118,9 @@ console.log(data);`
         // Trigger wizard load if project is selected
         if (selectedProjectId) {
             setTimeout(() => {
-                App.submitJobForProject(selectedProjectId, document.getElementById('wizard-container'));
+                if (this.isStaleLoad(seq)) return;
+                const container = document.getElementById('wizard-container');
+                if (container) App.submitJobForProject(selectedProjectId, container);
             }, 100);
         } else if (projects.length === 0) {
             document.getElementById('wizard-container').innerHTML = `
@@ -10954,7 +11315,7 @@ console.log(data);`
                                     <span class="batch-stat-label">Completed:</span>
                                     <span class="batch-stat-value">${batch.completed_jobs}</span>
                                 </div>
-                                <div class="batch-stat">
+                                <div class="batch-stat" data-credits-ui>
                                     <span class="batch-stat-label">Cost:</span>
                                     <span class="batch-stat-value">${batch.total_cost.toFixed(2)} credits</span>
                                 </div>
@@ -11401,6 +11762,7 @@ console.log(data);`
 
     // Admin View
     async renderAdmin() {
+        const seq = this._loadSeq;
         if (!window.PHONOS_CONFIG.isAdmin) {
             this.contentArea.innerHTML = `
                 <div class="empty-state">
@@ -11418,6 +11780,7 @@ console.log(data);`
                 API.get('/api/admin/trusted-testers', { skipCache: true }).catch(() => ({ applications: [] })),
                 API.get('/api/workers', { skipCache: true }).catch(() => [])
             ]);
+            if (this.isStaleLoad(seq)) return;
             const t = (key, fallback) => (window.i18n ? window.i18n.t(`trustedTester.${key}`) : '') || fallback;
             const ttBadge = { pending: 'warning', approved: 'success', graduated: 'info', rejected: 'secondary', revoked: 'danger' };
             const ttActions = {
@@ -12068,7 +12431,9 @@ console.log(data);`
 
     // Settings View
     async renderSettings() {
+        const seq = this._loadSeq;
         const userInfo = await API.get('/api/user_info');
+        if (this.isStaleLoad(seq)) return;
 
         // Security toggles (remember-me + per-IP 2FA trust). Defaults match the
         // server: remember-me ON, 2FA-trust OFF. Failure → secure defaults.
@@ -12076,6 +12441,7 @@ console.log(data);`
         // would show a stale state after the user just toggled it (the cache is
         // not invalidated by the POST until the TTL lapses).
         const securityPrefs = await API.get('/api/user/preferences', { skipCache: true }).catch(() => ({}));
+        if (this.isStaleLoad(seq)) return;
         const rememberMeEnabled = securityPrefs.remember_me_enabled !== false;
         const twoFaTrustEnabled = securityPrefs.two_fa_trust_ip_enabled === true;
 
@@ -13665,7 +14031,7 @@ curl -X POST ${window.location.origin}/api/external/v1/jobs/poll \\<br>
                                     <span class="dev-stat-card__note">Current usage window</span>
                                 </div>
                             </article>
-                            <article class="dev-stat-card">
+                            <article class="dev-stat-card" data-credits-ui>
                                 <div class="dev-stat-card__icon dev-stat-card__icon--accent">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>
@@ -14640,11 +15006,11 @@ if signature == expected:
                             <svg class="mb-section-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
                         </div>
                         <div class="mb-section-body">
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px;">
-                                <div class="form-group" style="margin-bottom: 0;">
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 14px;">
+                                <div class="form-group" style="margin-bottom: 0;" data-credits-ui>
                                     <label class="form-label">Credit Cost / Job</label>
-                                    <input type="number" class="form-input" name="credit_cost" value="${creditCostVal}" min="1">
-                                    <p class="text-xs text-muted" style="margin-top: 4px;">Credits charged per run</p>
+                                    <input type="number" class="form-input" name="credit_cost" value="${Number(model.credit_cost || 0)}" min="0">
+                                    <p class="text-xs text-muted" style="margin-top: 4px;">0 for local / self-hosted models</p>
                                 </div>
                                 <div class="form-group" style="margin-bottom: 0;">
                                     <label class="form-label">Est. Runtime (sec)</label>
@@ -15073,7 +15439,7 @@ if signature == expected:
             <div style="display: flex; gap: 12px; margin-top: 20px;">
                 <button class="btn btn-primary" style="flex: 1; background: linear-gradient(135deg, #8b5cf6, #06b6d4); border: none;" onclick="App.generateWithEvo2()" id="evo2-generate-btn">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    Generate DNA (${ModelRegistry.cost('evo2') || 20} credits)
+                    Generate DNA${ModelRegistry.showCreditsFor('evo2') ? ` (${ModelRegistry.cost('evo2') || 20} credits)` : ''}
                 </button>
             </div>
             <div id="evo2-output-container" style="margin-top: 16px; display: none;">
@@ -17396,7 +17762,7 @@ if signature == expected:
                 btn.disabled = false;
                 btn.innerHTML = `
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    Generate DNA (${ModelRegistry.cost('evo2') || 20} credits)
+                    Generate DNA${ModelRegistry.showCreditsFor('evo2') ? ` (${ModelRegistry.cost('evo2') || 20} credits)` : ''}
                 `;
             }
         }
@@ -17464,7 +17830,7 @@ if signature == expected:
             '      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
             '      Submit Job',
             '    </button>',
-            '    <span class="cmc-cost" style="color:' + accent + ';background:' + accent + '12;">' + creditCost + ' credits</span>',
+            (ModelRegistry.showCreditsFor(model) && creditCost > 0) ? '    <span class="cmc-cost" data-credits-ui style="color:' + accent + ';background:' + accent + '12;">' + creditCost + ' credits</span>' : '',
             '  </div>',
             '  <div class="cmc-advanced-wrapper">',
             '    <button type="button" class="cmc-advanced-toggle" aria-expanded="false" onclick="var body=this.nextElementSibling;var open=this.getAttribute(\'aria-expanded\')==\'true\';this.setAttribute(\'aria-expanded\',String(!open));body.classList.toggle(\'is-open\');">',
@@ -18559,7 +18925,7 @@ if signature == expected:
                             <div class="usage-value">${data.summary.total_events.toLocaleString()}</div>
                             <div class="usage-subtext">API calls & actions</div>
                         </div>
-                        <div class="usage-stat-card usage-credits">
+                        <div class="usage-stat-card usage-credits" data-credits-ui>
                             <div class="usage-icon" style="background: rgba(16, 185, 129, 0.15);">
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-success)" stroke-width="2">
                                     <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
@@ -18581,7 +18947,7 @@ if signature == expected:
                             <div class="usage-value" style="color: #a855f7;">${this.formatComputeTime(data.summary.total_compute_time)}</div>
                             <div class="usage-subtext">Total GPU/CPU time</div>
                         </div>
-                        <div class="usage-stat-card usage-daily">
+                        <div class="usage-stat-card usage-daily" data-credits-ui>
                             <div class="usage-icon" style="background: rgba(245, 158, 11, 0.15);">
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-warning)" stroke-width="2">
                                     <path d="M12 20V10"/>
@@ -18599,7 +18965,7 @@ if signature == expected:
 
                     <!-- Charts Row - Enhanced -->
                     <div class="grid grid-2" style="margin-bottom: var(--space-6);">
-                        <div class="usage-chart-card">
+                        <div class="usage-chart-card" data-credits-ui>
                             <div class="chart-header">
                                 <div>
                                     <div class="chart-title">Credits Usage</div>
@@ -19225,11 +19591,29 @@ if signature == expected:
         return colors[eventType] || '#6b7280';
     },
 
-    // Format model name for display
+    // Format model name for display (handles built-ins + user-model aliases)
     formatModelName(modelId) {
         if (!modelId) return 'Unknown';
         if (modelId === 'type-5' && !ModelRegistry.get(modelId)) return 'ESM2-650M';
-        return ModelRegistry.get(modelId) ? ModelRegistry.label(modelId) : modelId;
+        if (ModelRegistry.get(modelId) || ModelRegistry.getCustom(modelId) || ModelRegistry.parseUserModelId(modelId) !== null) {
+            return ModelRegistry.label(modelId);
+        }
+        return modelId;
+    },
+
+    // Resolve a job/analytics row's human-readable model label even if model_name is missing or a raw alias
+    resolveJobModelLabel(job) {
+        if (!job) return 'Unknown';
+        const rawName = String(job.model_name || '').trim();
+        const rawId = String(job.model || '').trim();
+        if (rawName && ModelRegistry.parseUserModelId(rawName) === null && !/^type-\d+$/i.test(rawName)) {
+            const um = ModelRegistry.getCustom(rawName);
+            if (um && um.model_id && rawName.toLowerCase() === String(um.model_id).toLowerCase()) {
+                return um.model_name || rawName;
+            }
+            return rawName;
+        }
+        return this.formatModelName(rawId || rawName);
     },
 
     // Get color for model
@@ -21439,12 +21823,12 @@ if signature == expected:
                 }
 
                 .mol-vis-diagram-split {
-                    width: 420px;
-                    flex: 0 0 420px;
-                    max-width: 48%;
+                    width: 460px;
+                    flex: 0 0 460px;
+                    max-width: 50%;
                     display: flex;
                     flex-direction: column;
-                    background: rgba(11, 18, 29, 0.94);
+                    background: rgba(11, 18, 29, 0.96);
                     border-left: 1px solid rgba(255, 255, 255, 0.1);
                     min-height: 0;
                     overflow: hidden;
@@ -21455,21 +21839,59 @@ if signature == expected:
                     align-items: center;
                     justify-content: space-between;
                     gap: 8px;
-                    padding: 10px 12px;
+                    padding: 8px 12px;
                     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
                     background: rgba(48, 64, 77, 0.35);
+                    flex-shrink: 0;
                 }
 
                 .mol-vis-diagram-split-body {
                     flex: 1 1 auto;
                     min-height: 0;
                     overflow-y: auto;
-                    padding: 10px 12px;
+                    padding: 8px 10px;
+                    display: flex;
+                    flex-direction: column;
+                }
+
+                .mol-vis-diagram-split-body #mol-vis-diagram-host {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 6px;
+                    flex: 1 1 auto;
+                    min-height: 0;
+                }
+
+                .mol-vis-diagram-split-body #mol-vis-diagram-split-btn {
+                    display: none !important;
+                }
+
+                .mol-vis-diagram-split-body .mol-vis-diagram-toprow {
+                    display: grid;
+                    grid-template-columns: 1fr 124px;
+                    gap: 8px;
+                    align-items: end;
+                }
+
+                .mol-vis-diagram-split-body .mol-vis-int-typetoggles {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 3px 6px;
+                }
+
+                .mol-vis-diagram-split-body .mol-vis-int-typetoggle {
+                    font-size: 9px;
+                    padding: 2px 5px;
+                }
+
+                .mol-vis-diagram-split-body .lid-toolbar {
+                    padding: 2px 0;
                 }
 
                 .mol-vis-diagram-split .mol-vis-interaction-diagram {
+                    flex: 1 1 380px;
                     min-height: 360px;
-                    height: 380px;
+                    height: auto;
                 }
 
                 .mol-vis-preset-grid {
@@ -21564,10 +21986,142 @@ if signature == expected:
                 .mol-vis-scene-controls {
                     grid-column: 1 / -1;
                     display: grid;
-                    grid-template-columns: 1fr 56px 24px;
+                    grid-template-columns: 22px 1fr 56px 26px;
                     gap: 5px;
                     align-items: center;
                     margin-top: 2px;
+                }
+
+                .mol-vis-scene-color {
+                    width: 20px;
+                    height: 20px;
+                    padding: 0;
+                    border: 1px solid rgba(255, 255, 255, 0.25);
+                    background: transparent;
+                    cursor: pointer;
+                }
+
+                .mol-vis-drop-overlay {
+                    position: absolute;
+                    inset: 12px;
+                    z-index: 60;
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 8px;
+                    background: rgba(11, 18, 29, 0.86);
+                    border: 2px dashed #34d399;
+                    color: #f8fafc;
+                    pointer-events: none;
+                    backdrop-filter: blur(4px);
+                }
+
+                .mol-vis-drop-overlay[hidden] {
+                    display: none;
+                }
+
+                .mol-vis-add-modal-backdrop {
+                    position: fixed;
+                    inset: 0;
+                    z-index: 12000;
+                    background: rgba(6, 10, 18, 0.72);
+                    backdrop-filter: blur(4px);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    padding: 16px;
+                }
+
+                .mol-vis-add-modal {
+                    width: min(640px, 100%);
+                    max-height: 84vh;
+                    display: flex;
+                    flex-direction: column;
+                    background: var(--bg-surface, #1e293b);
+                    border: 1px solid var(--bz-line-strong, rgba(148, 163, 184, 0.35));
+                    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+                    overflow: hidden;
+                }
+
+                .mol-vis-add-modal-head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 12px;
+                    padding: 14px 18px;
+                    border-bottom: 1px solid var(--border-color);
+                    background: rgba(0, 0, 0, 0.2);
+                }
+
+                .mol-vis-add-modal-tabs {
+                    display: flex;
+                    border-bottom: 1px solid var(--border-color);
+                    background: rgba(0, 0, 0, 0.12);
+                    padding: 0 14px;
+                    gap: 4px;
+                }
+
+                .mol-vis-add-tab {
+                    padding: 10px 14px;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: var(--color-text-secondary);
+                    background: none;
+                    border: none;
+                    border-bottom: 2px solid transparent;
+                    cursor: pointer;
+                }
+
+                .mol-vis-add-tab.active {
+                    color: #34d399;
+                    border-bottom-color: #34d399;
+                }
+
+                .mol-vis-add-modal-body {
+                    padding: 16px 18px;
+                    overflow-y: auto;
+                    flex: 1;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 12px;
+                }
+
+                .mol-vis-add-list {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 6px;
+                    max-height: 320px;
+                    overflow-y: auto;
+                }
+
+                .mol-vis-add-row {
+                    display: grid;
+                    grid-template-columns: minmax(0, 1fr) auto;
+                    gap: 10px;
+                    align-items: center;
+                    padding: 9px 12px;
+                    background: rgba(11, 18, 29, 0.45);
+                    border: 1px solid var(--border-color);
+                }
+
+                .mol-vis-add-row:hover {
+                    border-color: rgba(52, 211, 153, 0.45);
+                }
+
+                .mol-vis-add-dropzone {
+                    border: 2px dashed rgba(52, 211, 153, 0.45);
+                    background: rgba(16, 185, 129, 0.06);
+                    padding: 28px 18px;
+                    text-align: center;
+                    cursor: pointer;
+                    transition: background 0.15s ease, border-color 0.15s ease;
+                }
+
+                .mol-vis-add-dropzone.is-dragover,
+                .mol-vis-add-dropzone:hover {
+                    background: rgba(16, 185, 129, 0.14);
+                    border-color: #34d399;
                 }
             </style>
         `;
@@ -21575,6 +22129,7 @@ if signature == expected:
 
     // Molecular Visualizer View
     async renderMolecularVisualizer() {
+        const seq = this._loadSeq;
         const state = this.molecularVisualizerState;
 
         this.cleanupMolVisRuntime();
@@ -21590,9 +22145,12 @@ if signature == expected:
             projects = await API.get('/api/projects');
             if (!Array.isArray(projects)) projects = [];
         } catch (e) {
+            if (this.isStaleLoad(seq)) return;
             console.error('Failed to load projects for visualizer', e);
             if (typeof Toast !== 'undefined') Toast.error('Failed to load projects');
         }
+        if (this.isStaleLoad(seq)) return;
+        state.projects = projects;
 
         const sidebarWidth = Math.min(Math.max(state.sidebarWidth, 340), 680);
         const projectCount = projects.length;
@@ -21612,7 +22170,7 @@ if signature == expected:
                                 <button type="button" class="mol-vis-hud-btn" data-vis-preset="illustrative" title="Bold outlines + publication AO">Illustrative</button>
                                 <button type="button" class="mol-vis-hud-btn" data-vis-preset="hydrophobic" title="Hydrophobic molecular surface">Surface</button>
                                 <span class="mol-vis-hud-sep"></span>
-                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-hud-add-file" title="Add another PDB, CIF, SDF, or MOL2 file to the scene">+ Add File</button>
+                                <button type="button" class="mol-vis-hud-btn" id="mol-vis-hud-add-file" title="Add a structure to the 3D scene from a project, PC, or PDB ID" style="border-color: rgba(52, 211, 153, 0.55); color: #34d399; font-weight: 700;">+ Add Structure</button>
                                 <input type="file" id="mol-vis-add-structure-input" accept=".pdb,.ent,.cif,.mmcif,.sdf,.mol,.mol2" multiple style="display:none;">
                                 <button type="button" class="mol-vis-hud-btn" id="mol-vis-dock-diagram-btn" title="Open 2D Protein–Ligand Interaction Map side-by-side">2D Map Split</button>
                                 <button type="button" class="mol-vis-hud-btn" id="mol-vis-3d-bonds-btn" title="Draw 3D distance bonds for ligand interactions">3D Bonds</button>
@@ -21624,17 +22182,29 @@ if signature == expected:
                                 <span style="font-size: 11px; color: var(--color-text-secondary); font-weight: 500;">Loading...</span>
                             </div>
 
+                            <div id="mol-vis-drop-overlay" class="mol-vis-drop-overlay" hidden>
+                                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                                <div style="font-size: 14px; font-weight: 700;">Drop structure file(s) to add to scene</div>
+                                <div style="font-size: 11px; color: var(--color-text-secondary);">.pdb, .ent, .cif, .mmcif, .sdf, .mol, .mol2 · Hold Shift to replace scene</div>
+                            </div>
+
                             <div id="mol-vis-empty" style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none;">
-                                <div class="empty-state" style="border-radius: var(--r-ui, 0px); padding: 32px; max-width: 340px; text-align: center;">
-                                    <div style="width: 48px; height: 48px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center; border-radius: var(--r-ui, 0px); color: var(--accent-primary);">
+                                <div class="empty-state" style="border-radius: var(--r-ui, 0px); padding: 28px 32px; max-width: 380px; text-align: center; pointer-events: auto;">
+                                    <div style="width: 48px; height: 48px; margin: 0 auto 14px; display: flex; align-items: center; justify-content: center; border-radius: var(--r-ui, 0px); color: var(--accent-primary);">
                                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                             <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
                                             <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
                                             <line x1="12" y1="22.08" x2="12" y2="12"/>
                                         </svg>
                                     </div>
-                                    <h3 class="empty-state-title" style="color: var(--color-text-primary); font-size: 16px; margin-bottom: 8px;">Ready to Visualize</h3>
-                                    <p class="empty-state-description" style="color: var(--color-text-muted); font-size: 13px; margin: 0;">Pick a project artifact or upload a structure from the workspace on the right.</p>
+                                    <h3 class="empty-state-title" style="color: var(--color-text-primary); font-size: 16px; margin-bottom: 6px;">Ready to Visualize</h3>
+                                    <p class="empty-state-description" style="color: var(--color-text-muted); font-size: 12.5px; margin: 0 0 16px;">Load or overlay structures from any project, your PC, or RCSB PDB.</p>
+                                    <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 10px;">
+                                        <button type="button" class="btn btn-primary btn-sm" id="mol-vis-empty-project-btn">From Project</button>
+                                        <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-empty-pc-btn">From PC</button>
+                                        <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-empty-pdb-btn" style="border:1px solid var(--border-color);">PDB ID</button>
+                                    </div>
+                                    <div style="font-size: 10.5px; color: var(--color-text-muted);">Or drag &amp; drop .pdb, .cif, .sdf, .mol2 files onto the viewport</div>
                                 </div>
                             </div>
                         </main>
@@ -21714,6 +22284,7 @@ if signature == expected:
                                             <select class="form-select" id="mol-vis-file-select" style="font-size: 11px; width: 100%; padding: 6px 8px;" disabled>
                                                 <option value="">Select File...</option>
                                             </select>
+                                            <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-source-add-job-btn" style="width:100%;margin-top:6px;font-size:10px;border:1px dashed rgba(52,211,153,0.4);color:#34d399;" title="Overlay the selected job output onto the current 3D scene without replacing it">+ Overlay Selected onto Scene</button>
                                         </div>
                                     </div>
 
@@ -21723,6 +22294,7 @@ if signature == expected:
                                             <select class="form-select" id="mol-vis-upload-select" style="font-size: 11px; width: 100%; padding: 6px 8px;" disabled>
                                                 <option value="">Select File...</option>
                                             </select>
+                                            <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-source-add-upload-btn" style="width:100%;margin-top:6px;font-size:10px;border:1px dashed rgba(52,211,153,0.4);color:#34d399;" title="Overlay the selected project file onto the current 3D scene without replacing it">+ Overlay Selected onto Scene</button>
                                         </div>
                                         <div class="mol-vis-drop-card">
                                             <label style="cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px;">
@@ -21738,14 +22310,21 @@ if signature == expected:
                         </details>
 
                         <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" open data-tool="scene">
-                            <summary>Scene &amp; Multi-File</summary>
+                            <summary>Scene &amp; Multi-File <span id="mol-vis-scene-count" style="margin-left:auto;font-family:var(--font-mono);font-size:10px;color:#34d399;"></span></summary>
                             <div class="mol-vis-sidebar-body">
                                 <div class="mol-vis-sidebar-grid">
-                                    <div class="mol-vis-source-note">Overlay multiple PDB, mmCIF, SDF, or MOL2 structures and style each independently.</div>
+                                    <div class="mol-vis-source-note">Overlay multiple PDB, mmCIF, SDF, or MOL2 structures from any project or your PC and style each independently.</div>
                                     <div id="mol-vis-scene-tree" class="mol-vis-scene-list">
                                         <div class="mol-vis-source-note">No structures loaded yet.</div>
                                     </div>
-                                    <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-scene-add-btn" style="width:100%;font-size:10.5px;">+ Add Structure / Pose to Scene</button>
+                                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                                        <button type="button" class="btn btn-primary btn-sm" id="mol-vis-scene-add-project-btn" style="font-size:10.5px;padding:6px 8px;">+ From Project</button>
+                                        <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-scene-add-btn" style="font-size:10.5px;padding:6px 8px;">+ From PC</button>
+                                    </div>
+                                    <div id="mol-vis-scene-bulk-actions" style="display:none;grid-template-columns:1fr 1fr;gap:6px;">
+                                        <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-scene-fit-all-btn" style="font-size:10px;border:1px solid var(--border-color);">Fit All</button>
+                                        <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-scene-clear-overlays-btn" style="font-size:10px;border:1px solid rgba(248,113,113,0.35);color:#f87171;">Clear Overlays</button>
+                                    </div>
                                 </div>
                             </div>
                         </details>
@@ -21818,21 +22397,23 @@ if signature == expected:
                             <summary>Ligand Interaction Diagram</summary>
                             <div class="mol-vis-sidebar-body" id="mol-vis-diagram-sidebar-slot">
                                 <div class="mol-vis-sidebar-grid" id="mol-vis-diagram-host">
-                                    <div style="display:flex;gap:6px;align-items:center;">
-                                        <div style="flex:1;min-width:0;">
-                                            <label class="mol-vis-field-label">Ligand</label>
-                                            <select class="form-select" id="mol-vis-interaction-ligand" style="font-size: 11px; width: 100%; padding: 6px 8px;">
-                                                <option value="">No ligands</option>
-                                            </select>
+                                    <div class="mol-vis-diagram-toprow">
+                                        <div style="display:flex;gap:6px;align-items:center;">
+                                            <div style="flex:1;min-width:0;">
+                                                <label class="mol-vis-field-label">Ligand</label>
+                                                <select class="form-select" id="mol-vis-interaction-ligand" style="font-size: 11px; width: 100%; padding: 5px 8px;">
+                                                    <option value="">No ligands</option>
+                                                </select>
+                                            </div>
+                                            <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-split-btn" style="margin-top:16px;white-space:nowrap;" title="Open 2D Map in side-by-side split pane">Split Pane</button>
                                         </div>
-                                        <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-split-btn" style="margin-top:16px;white-space:nowrap;" title="Open 2D Map in side-by-side split pane">Split Pane</button>
+                                        <div>
+                                            <label class="mol-vis-field-label">Cutoff · <span id="mol-vis-interaction-cutoff-val">4.0</span> Å</label>
+                                            <input type="range" id="mol-vis-interaction-cutoff" min="3.5" max="6" step="0.5" value="4" style="width:100%;accent-color:var(--accent-primary,#10b981);">
+                                        </div>
                                     </div>
-                                    <div>
-                                        <label class="mol-vis-field-label">Contact cutoff · <span id="mol-vis-interaction-cutoff-val">4.0</span> Å</label>
-                                        <input type="range" id="mol-vis-interaction-cutoff" min="3.5" max="6" step="0.5" value="4" style="width:100%;accent-color:var(--accent-primary,#10b981);">
-                                    </div>
-                                    <div>
-                                        <label class="mol-vis-field-label">Show interaction types</label>
+                                    <details id="mol-vis-int-filters" open>
+                                        <summary class="mol-vis-field-label" style="cursor:pointer;user-select:none;">Show interaction types</summary>
                                         <div class="mol-vis-int-typetoggles">
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrogen_bond" checked><i style="background:#34d399;"></i>H-bond</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrophobic" checked><i style="background:#fbbf24;"></i>Hydrophobic</label>
@@ -21844,16 +22425,20 @@ if signature == expected:
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="water_bridge" checked><i style="background:#60a5fa;"></i>Water bridge</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="contact" checked><i style="background:#94a3b8;"></i>Contact</label>
                                         </div>
-                                    </div>
+                                    </details>
                                     <div class="lid-toolbar">
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="zoom-in" title="Zoom in">+</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="zoom-out" title="Zoom out">−</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="reset" title="Reset view">Fit</button>
                                         <button type="button" class="lid-toolbar-btn" data-lid-act="reset-layout" title="Undo dragged residue positions">Re-layout</button>
+                                        <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-theme" id="mol-vis-lid-theme-btn" title="Switch between Schrödinger Maestro Light (publication) and Dark Lab themes">Maestro</button>
+                                        <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-pocket" id="mol-vis-lid-pocket-btn" title="Show/hide Maestro binding-pocket contour band">Pocket</button>
+                                        <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-solvent" id="mol-vis-lid-solvent-btn" title="Show/hide solvent exposure halos">Solvent</button>
+                                        <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-dist" id="mol-vis-lid-dist-btn" title="Show/hide Å distance labels">Å</button>
                                         <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-3d-sync-btn" title="Show 3D distance bonds in viewport">3D Bonds</button>
                                         <span class="lid-toolbar-spacer"></span>
-                                        <button type="button" class="lid-toolbar-btn" data-lid-act="export-svg" title="Download as SVG">SVG</button>
-                                        <button type="button" class="lid-toolbar-btn" data-lid-act="export-png" title="Download as PNG">PNG</button>
+                                        <button type="button" class="lid-toolbar-btn" data-lid-act="export-svg" title="Download publication SVG">SVG</button>
+                                        <button type="button" class="lid-toolbar-btn" data-lid-act="export-png" title="Download 2x PNG">PNG</button>
                                     </div>
                                     <div id="mol-vis-interaction-diagram" class="mol-vis-interaction-diagram lid-container">
                                         <div class="lid-empty">Load a protein–ligand complex to map interactions.</div>
@@ -21865,25 +22450,79 @@ if signature == expected:
                             </div>
                         </details>
 
-                        <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" data-tool="analytics">
+                        <details class="mol-vis-sidebar-section mol-vis-sidebar-accordion" open data-tool="analytics">
                             <summary>Advanced Analytics</summary>
                             <div class="mol-vis-sidebar-body">
-                                <div class="lid-analytics">
-                                    <div>
-                                        <label class="mol-vis-field-label">Ligand properties</label>
-                                        <div id="mol-vis-ligand-properties" class="lid-prop-grid"></div>
+                                <div class="lid-analytics" id="mol-vis-analytics-body">
+                                    <div id="mol-vis-an-empty" class="lid-empty" style="padding:14px 10px;">
+                                        Load a protein–ligand complex (or overlay a ligand onto a protein) to compute interaction fingerprints, bioavailability radar, QED, pocket composition, and binding contacts.
                                     </div>
-                                    <div id="mol-vis-druglikeness" class="lid-toolbar"></div>
-                                    <div>
-                                        <label class="mol-vis-field-label">Binding-site residues</label>
-                                        <div style="max-height: 260px; overflow: auto;">
-                                            <table class="lid-residue-table">
-                                                <thead><tr><th>Residue</th><th>Interactions</th><th>Å</th></tr></thead>
-                                                <tbody id="mol-vis-residue-table"></tbody>
-                                            </table>
+
+                                    <div id="mol-vis-an-content" style="display:none;flex-direction:column;gap:10px;">
+                                        <!-- Interaction Fingerprint -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Interaction Fingerprint</span>
+                                                <span class="lid-an-sub" id="mol-vis-an-total-contacts">0 contacts</span>
+                                            </div>
+                                            <div class="lid-stack-bar" id="mol-vis-an-fp-bar"></div>
+                                            <div class="lid-fp-pills" id="mol-vis-an-fp-pills"></div>
                                         </div>
+
+                                        <!-- Bioavailability Radar (SwissADME / QikProp style) -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Oral Bioavailability Radar</span>
+                                                <span class="lid-an-sub">Optimal Ro5 / Veber zone</span>
+                                            </div>
+                                            <div class="lid-radar-wrap" id="mol-vis-an-radar"></div>
+                                        </div>
+
+                                        <!-- QED & Ligand Burial Gauges -->
+                                        <div class="lid-gauge-row" id="mol-vis-an-gauges"></div>
+
+                                        <!-- Drug-Likeness & Medicinal Chemistry Rules -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Drug-Likeness &amp; MedChem</span>
+                                            </div>
+                                            <div id="mol-vis-druglikeness" class="lid-toolbar" style="margin:0;"></div>
+                                            <div id="mol-vis-ligand-properties" class="lid-prop-grid"></div>
+                                        </div>
+
+                                        <!-- Binding Pocket Chemical Composition -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Binding Pocket Composition</span>
+                                                <span class="lid-an-sub" id="mol-vis-an-pocket-count">0 residues</span>
+                                            </div>
+                                            <div class="lid-stack-bar" id="mol-vis-an-pocket-bar"></div>
+                                            <div class="lid-fp-pills" id="mol-vis-an-pocket-pills"></div>
+                                        </div>
+
+                                        <!-- Interactive Binding-Site Contact Table -->
+                                        <div class="lid-an-section">
+                                            <div class="lid-an-head">
+                                                <span class="lid-an-title">Binding-Site Contacts</span>
+                                                <button type="button" class="lid-toolbar-btn" id="mol-vis-export-csv-btn" title="Export binding analytics & contacts as CSV">Export CSV</button>
+                                            </div>
+                                            <div class="lid-table-controls">
+                                                <input type="search" id="mol-vis-residue-search" class="lid-table-search" placeholder="Filter residue / type…">
+                                                <select id="mol-vis-residue-sort" class="lid-table-sort" aria-label="Sort contacts">
+                                                    <option value="dist">Closest (Å)</option>
+                                                    <option value="count">Most contacts</option>
+                                                    <option value="resi">Residue #</option>
+                                                </select>
+                                            </div>
+                                            <div style="max-height: 260px; overflow: auto;">
+                                                <table class="lid-residue-table">
+                                                    <thead><tr><th>Residue</th><th>Interactions</th><th>Å</th></tr></thead>
+                                                    <tbody id="mol-vis-residue-table"></tbody>
+                                                </table>
+                                            </div>
+                                        </div>
+                                        <div id="mol-vis-interaction-criteria" class="lid-source-note"></div>
                                     </div>
-                                    <div id="mol-vis-interaction-criteria" class="lid-source-note"></div>
                                 </div>
                             </div>
                         </details>
@@ -23235,6 +23874,28 @@ if signature == expected:
                         diagram.resetLayout();
                         this.renderMolVisDiagramLegend(diagram);
                     }
+                    else if (act === 'toggle-theme') {
+                        const nextTheme = diagram.theme === 'maestro' ? 'dark' : 'maestro';
+                        diagram.setTheme(nextTheme);
+                        btn.textContent = nextTheme === 'maestro' ? 'Maestro' : 'Dark';
+                        btn.classList.toggle('active', nextTheme === 'maestro');
+                        this.renderMolVisDiagramLegend(diagram);
+                    }
+                    else if (act === 'toggle-pocket') {
+                        const next = !diagram.showPocketContour;
+                        diagram.setShowPocketContour(next);
+                        btn.classList.toggle('active', next);
+                    }
+                    else if (act === 'toggle-solvent') {
+                        const next = !diagram.showSolventExposure;
+                        diagram.setShowSolventExposure(next);
+                        btn.classList.toggle('active', next);
+                    }
+                    else if (act === 'toggle-dist') {
+                        const next = !diagram.showDistances;
+                        diagram.setShowDistances(next);
+                        btn.classList.toggle('active', next);
+                    }
                     else if (act === 'export-svg') diagram.downloadSVG(name + '.svg');
                     else if (act === 'export-png') diagram.downloadPNG(name + '.png', 2);
                 } catch (error) {
@@ -23249,6 +23910,15 @@ if signature == expected:
             const row = e.target.closest('tr[data-resi]');
             if (!row || !row.dataset.chain) return;
             this.onMolVisInteractionResidueClick(row.dataset.chain, parseInt(row.dataset.resi, 10));
+        });
+        document.getElementById('mol-vis-residue-search')?.addEventListener('input', () => {
+            this._renderMolVisAnalyticsTableRows();
+        });
+        document.getElementById('mol-vis-residue-sort')?.addEventListener('change', () => {
+            this._renderMolVisAnalyticsTableRows();
+        });
+        document.getElementById('mol-vis-export-csv-btn')?.addEventListener('click', () => {
+            this.exportMolVisAnalyticsCSV();
         });
 
         // Display accordion: opt-in/opt-out component visibility + auto-spin.
@@ -23424,7 +24094,7 @@ if signature == expected:
                 return;
             }
             if (e.target.closest('#mol-vis-hud-add-file')) {
-                document.getElementById('mol-vis-add-structure-input')?.click();
+                this.openMolVisAddStructureModal('project');
             } else if (e.target.closest('#mol-vis-dock-diagram-btn')) {
                 this.toggleMolVisDiagramDock();
             } else if (e.target.closest('#mol-vis-3d-bonds-btn')) {
@@ -23438,9 +24108,89 @@ if signature == expected:
         document.getElementById('mol-vis-undock-diagram-btn')?.addEventListener('click', () => this.toggleMolVisDiagramDock(false));
         document.getElementById('mol-vis-diagram-split-btn')?.addEventListener('click', () => this.toggleMolVisDiagramDock());
         document.getElementById('mol-vis-diagram-3d-sync-btn')?.addEventListener('click', () => this.toggleMolVis3DBonds());
+
+        // Empty-state & Scene add-structure triggers (Project / PC / PDB ID)
+        document.getElementById('mol-vis-empty-project-btn')?.addEventListener('click', () => this.openMolVisAddStructureModal('project'));
+        document.getElementById('mol-vis-empty-pc-btn')?.addEventListener('click', () => document.getElementById('mol-vis-add-structure-input')?.click());
+        document.getElementById('mol-vis-empty-pdb-btn')?.addEventListener('click', () => this.openMolVisAddStructureModal('pdb'));
+        document.getElementById('mol-vis-scene-add-project-btn')?.addEventListener('click', () => this.openMolVisAddStructureModal('project'));
         document.getElementById('mol-vis-scene-add-btn')?.addEventListener('click', () => {
             document.getElementById('mol-vis-add-structure-input')?.click();
         });
+        document.getElementById('mol-vis-scene-fit-all-btn')?.addEventListener('click', () => {
+            if (state.viewer && typeof state.viewer.resetView === 'function') state.viewer.resetView();
+        });
+        document.getElementById('mol-vis-scene-clear-overlays-btn')?.addEventListener('click', async () => {
+            if (state.viewer && typeof state.viewer.clearOverlays === 'function') {
+                await state.viewer.clearOverlays();
+                this.refreshMolVisSceneTree();
+                if (typeof Toast !== 'undefined') Toast.info('Cleared overlay structures');
+            }
+        });
+
+        // Inline "+ Overlay Selected onto Scene" buttons in Source & Target
+        document.getElementById('mol-vis-source-add-job-btn')?.addEventListener('click', async () => {
+            const sel = document.getElementById('mol-vis-file-select');
+            const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+            if (!sel || !sel.value) {
+                if (typeof Toast !== 'undefined') Toast.info('Select a project job output file first');
+                return;
+            }
+            if (opt?.dataset.artifact) {
+                await this.appendMolVisFromProjectSource({ kind: 'artifact', jobId: sel.value, artifact: opt.dataset.artifact, label: opt.dataset.name || opt.dataset.artifact });
+            } else {
+                const [type, ...rest] = sel.value.split('-');
+                const id = rest.join('-') || sel.value;
+                await this.appendMolVisFromProjectSource({ kind: type === 'file' ? 'file' : 'job', id, label: opt?.dataset.name || opt?.textContent || 'Structure' });
+            }
+        });
+        document.getElementById('mol-vis-source-add-upload-btn')?.addEventListener('click', async () => {
+            const sel = document.getElementById('mol-vis-upload-select');
+            const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+            if (!sel || !sel.value) {
+                if (typeof Toast !== 'undefined') Toast.info('Select an uploaded project file first');
+                return;
+            }
+            const [type, ...rest] = sel.value.split('-');
+            const id = type === 'file' ? rest.join('-') : sel.value;
+            await this.appendMolVisFromProjectSource({ kind: 'file', id, label: opt?.dataset.name || opt?.textContent || 'Structure' });
+        });
+
+        // Direct drag-and-drop onto the 3D viewport (#mol-vis-main)
+        const stageEl = document.getElementById('mol-vis-main');
+        const dropOverlay = document.getElementById('mol-vis-drop-overlay');
+        if (stageEl) {
+            let dragDepth = 0;
+            const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+            stageEl.addEventListener('dragenter', (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                dragDepth++;
+                if (dropOverlay) dropOverlay.hidden = false;
+            });
+            stageEl.addEventListener('dragover', (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+            });
+            stageEl.addEventListener('dragleave', (e) => {
+                if (!hasFiles(e)) return;
+                dragDepth = Math.max(0, dragDepth - 1);
+                if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+            });
+            stageEl.addEventListener('drop', async (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                dragDepth = 0;
+                if (dropOverlay) dropOverlay.hidden = true;
+                const files = Array.from(e.dataTransfer.files || []);
+                const replaceFirst = !!e.shiftKey;
+                for (let i = 0; i < files.length; i++) {
+                    await this.appendMolVisStructureFile(files[i], { replace: replaceFirst && i === 0 });
+                }
+            });
+        }
+
         document.getElementById('mol-vis-add-structure-input')?.addEventListener('change', async (e) => {
             const files = Array.from(e.target.files || []);
             for (const f of files) {
@@ -23462,6 +24212,11 @@ if signature == expected:
                 const styleSel = e.target.closest('[data-scene-style]');
                 if (styleSel && typeof v.setStructureStyle === 'function') {
                     v.setStructureStyle(styleSel.dataset.sceneStyle, { style: styleSel.value });
+                    return;
+                }
+                const colorInp = e.target.closest('[data-scene-color]');
+                if (colorInp && typeof v.setStructureStyle === 'function') {
+                    v.setStructureStyle(colorInp.dataset.sceneColor, { color: colorInp.value });
                 }
             });
             sceneTree.addEventListener('input', (e) => {
@@ -23582,8 +24337,12 @@ if signature == expected:
 
         if (normalizedMode === 'uploads') {
             const projectId = document.getElementById('mol-vis-project-select')?.value;
-            if (projectId && state.cachedFiles) {
-                this.populateUploadSelect(state.cachedFiles);
+            if (projectId) {
+                if (state.cachedFiles && String(state.currentProjectId || '') === String(projectId)) {
+                    this.populateUploadSelect(state.cachedFiles);
+                } else {
+                    this.populateMolVisProjectData(projectId);
+                }
             }
         }
     },
@@ -27124,35 +27883,445 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
     },
 
-    // Load an additional structure file (.pdb/.cif/.sdf/.mol/.mol2) into the same scene.
-    async appendMolVisStructureFile(file) {
-        if (!file) return;
+    molVisOverlayPalette: ['#34d399', '#f59e0b', '#a855f7', '#38bdf8', '#fb7185', '#22d3ee', '#fb923c'],
+
+    // Append raw structure text (.pdb/.cif/.sdf/.mol/.mol2) into the active 3D scene
+    // with an automatic distinct accent color (or load as Primary if scene is empty or replace=true).
+    async appendMolVisStructureText(rawText, label, options = {}) {
         const state = this.molecularVisualizerState;
+        const text = this.unwrapMolVisStructurePayload(rawText);
+        if (!text || !text.trim()) throw new Error('Structure file is empty');
+        const emptyEl = document.getElementById('mol-vis-empty');
+        if (emptyEl) emptyEl.style.display = 'none';
+
+        const existingEntries = (state.viewer && typeof state.viewer.getSceneEntries === 'function')
+            ? state.viewer.getSceneEntries() : [];
+        if (options.replace || !state.currentStructureText || !existingEntries.length) {
+            await this.processMolVisPDB(text, label || 'Structure');
+            this.refreshMolVisSceneTree();
+            return 'primary';
+        }
+        const format = this.getMolVisMolstarFormat(text, label || 'structure.pdb');
+        const entries = existingEntries;
+        const autoColor = options.color || this.molVisOverlayPalette[(Math.max(0, entries.length - 1)) % this.molVisOverlayPalette.length];
+        if (state.viewer && typeof state.viewer.appendStructure === 'function') {
+            await state.viewer.appendStructure(text, format, {
+                label: label || 'Overlay',
+                fileName: label || 'Overlay',
+                color: ['sdf', 'mol', 'mol2'].includes(format) ? null : autoColor
+            });
+            this.refreshMolVisSceneTree();
+            return 'overlay';
+        }
+        return 'none';
+    },
+
+    // Load an additional local structure file from PC (.pdb/.cif/.sdf/.mol/.mol2) into the same scene.
+    async appendMolVisStructureFile(file, options = {}) {
+        if (!file) return false;
         try {
             const rawText = await file.text();
-            const text = this.unwrapMolVisStructurePayload(rawText);
-            if (!text || !text.trim()) throw new Error('Structure file is empty');
-            if (!state.currentStructureText) {
-                await this.processMolVisPDB(text, file.name);
-                return;
+            const mode = await this.appendMolVisStructureText(rawText, file.name, options);
+            if (typeof Toast !== 'undefined') {
+                Toast.success(mode === 'primary' ? `Loaded ${file.name}` : `Added ${file.name} to scene`);
             }
-            const format = this.getMolVisMolstarFormat(text, file.name);
-            if (state.viewer && typeof state.viewer.appendStructure === 'function') {
-                await state.viewer.appendStructure(text, format, { label: file.name, fileName: file.name });
-                this.refreshMolVisSceneTree();
-                if (typeof Toast !== 'undefined') Toast.success(`Added ${file.name} to scene`);
-            }
+            return true;
         } catch (err) {
             console.error('[MolVis] append structure failed', err);
             if (typeof Toast !== 'undefined') Toast.error(`Failed to add ${file.name}: ${err.message}`);
+            return false;
         }
+    },
+
+    // Fetch a structure from any project (uploaded file, job output, or specific job artifact) and add to scene.
+    async appendMolVisFromProjectSource(source, options = {}) {
+        const loadingEl = document.getElementById('mol-vis-loading');
+        if (loadingEl) loadingEl.style.display = 'flex';
+        try {
+            let text = '';
+            let label = source.label || 'Structure';
+            if (source.kind === 'artifact' && source.jobId && source.artifact) {
+                try {
+                    const r = await fetch(`/api/jobs/${encodeURIComponent(source.jobId)}/artifacts/${encodeURIComponent(source.artifact)}/content`, {
+                        headers: { 'X-CSRF-Token': window.PHONOS_CONFIG?.csrfToken || '' }
+                    });
+                    if (r.ok) {
+                        const j = await r.json();
+                        if (j.status === 'success' && j.content) text = j.content;
+                    }
+                } catch (e) {}
+                if (!text) {
+                    const r2 = await fetch(`/download_job_artifact/${encodeURIComponent(source.jobId)}/${encodeURIComponent(source.artifact)}`);
+                    if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
+                    text = await r2.text();
+                }
+                label = source.label || source.artifact;
+            } else if (source.kind === 'job' && source.id) {
+                const resolved = await this.resolveMolVisJobStructure(source.id);
+                text = resolved.structureText;
+                label = source.label || resolved.fileName || 'Job Output';
+            } else if (source.kind === 'file' && source.id) {
+                const r = await fetch(`/download_file/${encodeURIComponent(source.id)}?view=true`);
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                text = await r.text();
+            } else {
+                throw new Error('Unknown project structure source');
+            }
+            const mode = await this.appendMolVisStructureText(text, label, options);
+            if (typeof Toast !== 'undefined') {
+                Toast.success(mode === 'primary' ? `Loaded ${label}` : `Added ${label} to scene`);
+            }
+            return true;
+        } catch (err) {
+            console.error('[MolVis] append from project failed', err);
+            if (typeof Toast !== 'undefined') Toast.error(`Failed to load ${source.label || 'structure'}: ${err.message}`);
+            return false;
+        } finally {
+            if (loadingEl) loadingEl.style.display = 'none';
+        }
+    },
+
+    // Fetch a 4-char RCSB PDB ID via backend proxy and add to scene.
+    async appendMolVisFromPdbId(pdbId, options = {}) {
+        const clean = String(pdbId || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!clean || clean.length < 4) {
+            if (typeof Toast !== 'undefined') Toast.warning('Enter a valid 4-character PDB ID (e.g. 1CRN)');
+            return false;
+        }
+        const loadingEl = document.getElementById('mol-vis-loading');
+        if (loadingEl) loadingEl.style.display = 'flex';
+        try {
+            let text = '';
+            const r = await fetch(`/api/databases/pdb/${encodeURIComponent(clean)}/download?format=pdb`);
+            if (!r.ok) throw new Error(`Could not fetch PDB ${clean} (HTTP ${r.status})`);
+            const ct = r.headers.get('content-type') || '';
+            if (ct.includes('application/json')) {
+                const j = await r.json();
+                text = j.content || j.pdb_content || j.data || '';
+            } else {
+                text = await r.text();
+            }
+            if (!text || text.length < 50) throw new Error(`Empty structure returned for PDB ${clean}`);
+            const mode = await this.appendMolVisStructureText(text, `${clean}.pdb`, options);
+            if (typeof Toast !== 'undefined') {
+                Toast.success(mode === 'primary' ? `Loaded PDB ${clean}` : `Added PDB ${clean} to scene`);
+            }
+            return true;
+        } catch (err) {
+            console.error('[MolVis] PDB fetch failed', err);
+            if (typeof Toast !== 'undefined') Toast.error(err.message || `Failed to fetch PDB ${clean}`);
+            return false;
+        } finally {
+            if (loadingEl) loadingEl.style.display = 'none';
+        }
+    },
+
+    // Unified "Add Structure to Scene" modal: From Project | From PC | From PDB ID
+    async openMolVisAddStructureModal(initialTab = 'project') {
+        document.getElementById('mol-vis-add-modal-backdrop')?.remove();
+        const state = this.molecularVisualizerState;
+        let projects = Array.isArray(state.projects) && state.projects.length ? state.projects : [];
+        if (!projects.length) {
+            try {
+                const resp = await API.get('/api/projects');
+                projects = Array.isArray(resp) ? resp : [];
+                state.projects = projects;
+            } catch (e) { projects = []; }
+        }
+        const currentProj = document.getElementById('mol-vis-project-select')?.value
+            || sessionStorage.getItem('selectedProject')
+            || (projects[0] ? String(projects[0].id) : '');
+
+        const backdrop = document.createElement('div');
+        backdrop.id = 'mol-vis-add-modal-backdrop';
+        backdrop.className = 'mol-vis-add-modal-backdrop';
+        backdrop.innerHTML = `
+            <div class="mol-vis-add-modal" role="dialog" aria-modal="true" aria-label="Add Structure to 3D Scene">
+                <div class="mol-vis-add-modal-head">
+                    <div>
+                        <div style="font-size:14px;font-weight:700;color:var(--color-text-primary);">Add Structure to 3D Scene</div>
+                        <div style="font-size:11px;color:var(--color-text-muted);">Overlay structures side-by-side or replace the current scene.</div>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="mol-vis-add-modal-close" aria-label="Close">✕</button>
+                </div>
+                <div class="mol-vis-add-modal-tabs" role="tablist">
+                    <button type="button" class="mol-vis-add-tab${initialTab === 'project' ? ' active' : ''}" data-add-tab="project" role="tab">From Project</button>
+                    <button type="button" class="mol-vis-add-tab${initialTab === 'pc' ? ' active' : ''}" data-add-tab="pc" role="tab">From PC</button>
+                    <button type="button" class="mol-vis-add-tab${initialTab === 'pdb' ? ' active' : ''}" data-add-tab="pdb" role="tab">From PDB ID</button>
+                </div>
+                <div class="mol-vis-add-modal-body">
+                    <!-- Tab: From Project -->
+                    <div data-add-panel="project"${initialTab === 'project' ? '' : ' hidden'}>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+                            <div>
+                                <label class="mol-vis-field-label">Project</label>
+                                <select class="form-select" id="mol-vis-modal-project" style="width:100%;font-size:12px;padding:6px 8px;">
+                                    ${projects.length
+                                        ? projects.map(p => `<option value="${p.id}"${String(p.id) === String(currentProj) ? ' selected' : ''}>${escapeHtml(p.name)}</option>`).join('')
+                                        : '<option value="">No projects found</option>'}
+                                </select>
+                            </div>
+                            <div>
+                                <label class="mol-vis-field-label">Search</label>
+                                <input type="search" class="form-input" id="mol-vis-modal-search" placeholder="Filter jobs or files…" style="width:100%;font-size:12px;padding:6px 8px;">
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap;align-items:center;">
+                            <button type="button" class="lid-toolbar-btn active" data-proj-filter="all">All</button>
+                            <button type="button" class="lid-toolbar-btn" data-proj-filter="jobs">Job Outputs</button>
+                            <button type="button" class="lid-toolbar-btn" data-proj-filter="files">Uploaded Files</button>
+                            <span style="margin-left:auto;font-size:10.5px;color:var(--color-text-muted);" id="mol-vis-modal-proj-count"></span>
+                        </div>
+                        <div class="mol-vis-add-list" id="mol-vis-modal-proj-list">
+                            <div class="mol-vis-source-note" style="padding:18px;text-align:center;">Loading project structures…</div>
+                        </div>
+                    </div>
+
+                    <!-- Tab: From PC -->
+                    <div data-add-panel="pc"${initialTab === 'pc' ? '' : ' hidden'}>
+                        <div style="display:flex;gap:12px;align-items:center;margin-bottom:10px;font-size:11.5px;color:var(--color-text-secondary);">
+                            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="radio" name="mol-vis-pc-mode" value="add" checked style="accent-color:#10b981;"> Add to Scene (Overlay)</label>
+                            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="radio" name="mol-vis-pc-mode" value="replace" style="accent-color:#10b981;"> Replace Current Scene</label>
+                        </div>
+                        <div class="mol-vis-add-dropzone" id="mol-vis-modal-pc-drop">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" style="margin:0 auto 8px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                            <div style="font-size:13px;font-weight:700;color:var(--color-text-primary);margin-bottom:4px;">Drop structure files here or click to browse PC</div>
+                            <div style="font-size:11px;color:var(--color-text-muted);">Supports multiple .pdb, .ent, .cif, .mmcif, .sdf, .mol, .mol2 files</div>
+                            <input type="file" id="mol-vis-modal-pc-input" accept=".pdb,.ent,.cif,.mmcif,.sdf,.mol,.mol2" multiple style="display:none;">
+                        </div>
+                        <div id="mol-vis-modal-pc-log" class="mol-vis-add-list" style="margin-top:10px;"></div>
+                    </div>
+
+                    <!-- Tab: From PDB ID -->
+                    <div data-add-panel="pdb"${initialTab === 'pdb' ? '' : ' hidden'}>
+                        <label class="mol-vis-field-label">RCSB PDB ID</label>
+                        <div style="display:flex;gap:8px;margin-bottom:10px;">
+                            <input type="text" class="form-input" id="mol-vis-modal-pdb-id" placeholder="e.g., 1CRN, 4HHB, 6LU7" maxlength="8" style="flex:1;font-family:var(--font-mono);text-transform:uppercase;">
+                            <button type="button" class="btn btn-primary btn-sm" id="mol-vis-modal-pdb-add">+ Add to Scene</button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="mol-vis-modal-pdb-replace">Replace</button>
+                        </div>
+                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px;color:var(--color-text-muted);">
+                            <span>Quick examples:</span>
+                            <button type="button" class="lid-toolbar-btn" data-pdb-example="1CRN">1CRN (Crambin)</button>
+                            <button type="button" class="lid-toolbar-btn" data-pdb-example="1UBQ">1UBQ (Ubiquitin)</button>
+                            <button type="button" class="lid-toolbar-btn" data-pdb-example="4HHB">4HHB (Hemoglobin)</button>
+                            <button type="button" class="lid-toolbar-btn" data-pdb-example="1ERE">1ERE (Estrogen Rec. + Ligand)</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(backdrop);
+
+        const closeModal = () => backdrop.remove();
+        backdrop.querySelector('#mol-vis-add-modal-close')?.addEventListener('click', closeModal);
+        backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+        const escHandler = (e) => { if (e.key === 'Escape') { closeModal(); document.removeEventListener('keydown', escHandler); } };
+        document.addEventListener('keydown', escHandler);
+
+        // Tab switcher
+        backdrop.querySelectorAll('[data-add-tab]').forEach((tbtn) => {
+            tbtn.addEventListener('click', () => {
+                const tab = tbtn.dataset.addTab;
+                backdrop.querySelectorAll('[data-add-tab]').forEach(b => b.classList.toggle('active', b.dataset.addTab === tab));
+                backdrop.querySelectorAll('[data-add-panel]').forEach(p => { p.hidden = p.dataset.addPanel !== tab; });
+            });
+        });
+
+        // Project structures loader
+        let projItems = [];
+        let projFilter = 'all';
+        const structExtRe = /\.(pdb|ent|cif|mmcif|sdf|mol|mol2)$/i;
+        const nonStructExtRe = /\.(fasta|fa|fna|faa|csv|tsv|txt|smi|smiles|log|md)$/i;
+        const structModels = new Set(['type-0','type-2','type-3','type-4','type-5','type-6','type-9','type-12','boltz2','boltz2-enhanced','openfold3','diffdock-re','esmfold-re','alphafold2-re','alphafold2-re-multimer']);
+        const modelBadgeMap = {
+            'type-0': 'OMEGAFOLD', 'type-2': 'ESMFOLD', 'type-3': 'DIFFDOCK',
+            'type-4': 'ALPHAFOLD2', 'type-5': 'OPENFOLD', 'type-6': 'COLABFOLD',
+            'type-9': 'BOLTZ2', 'type-12': 'RFDIFFUSION', 'boltz2': 'BOLTZ2',
+            'boltz2-enhanced': 'BOLTZ2', 'openfold3': 'OPENFOLD3', 'diffdock-re': 'DIFFDOCK-RE',
+            'esmfold-re': 'ESMFOLD', 'alphafold2-re': 'ALPHAFOLD2', 'alphafold2-re-multimer': 'AF2-MULTIMER'
+        };
+
+        const renderProjList = () => {
+            const listEl = backdrop.querySelector('#mol-vis-modal-proj-list');
+            const countEl = backdrop.querySelector('#mol-vis-modal-proj-count');
+            const q = (backdrop.querySelector('#mol-vis-modal-search')?.value || '').trim().toLowerCase();
+            const filtered = projItems.filter((it) => {
+                if (projFilter === 'jobs' && it.kind === 'file') return false;
+                if (projFilter === 'files' && it.kind !== 'file') return false;
+                if (q && !(it.label.toLowerCase().includes(q) || (it.meta || '').toLowerCase().includes(q))) return false;
+                return true;
+            });
+            if (countEl) countEl.textContent = `${filtered.length} structure${filtered.length === 1 ? '' : 's'}`;
+            if (!filtered.length) {
+                listEl.innerHTML = '<div class="mol-vis-source-note" style="padding:18px;text-align:center;">No matching 3D structure files or completed structure jobs in this project.</div>';
+                return;
+            }
+            listEl.innerHTML = filtered.map((it, idx) => `
+                <div class="mol-vis-add-row">
+                    <div style="min-width:0;">
+                        <div style="font-size:12px;font-weight:700;color:var(--color-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</div>
+                        <div style="font-size:10px;color:var(--color-text-muted);display:flex;gap:6px;align-items:center;margin-top:2px;">
+                            <span style="padding:1px 5px;background:rgba(52,211,153,0.14);color:#34d399;font-family:var(--font-mono);font-size:9px;font-weight:700;">${escapeHtml(it.badge)}</span>
+                            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.meta || '')}</span>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:5px;flex-shrink:0;">
+                        <button type="button" class="btn btn-primary btn-sm" data-proj-add="${idx}" style="font-size:10.5px;padding:4px 10px;">+ Add</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-proj-replace="${idx}" style="font-size:10.5px;padding:4px 8px;border:1px solid var(--border-color);" title="Replace current scene">Replace</button>
+                    </div>
+                </div>
+            `).join('');
+
+            listEl.querySelectorAll('[data-proj-add]').forEach((b) => {
+                b.addEventListener('click', async () => {
+                    const item = filtered[parseInt(b.dataset.projAdd, 10)];
+                    if (!item) return;
+                    b.disabled = true;
+                    b.textContent = 'Adding…';
+                    const ok = await this.appendMolVisFromProjectSource(item, { replace: false });
+                    b.disabled = false;
+                    b.textContent = ok ? '✓ Added' : '+ Add';
+                });
+            });
+            listEl.querySelectorAll('[data-proj-replace]').forEach((b) => {
+                b.addEventListener('click', async () => {
+                    const item = filtered[parseInt(b.dataset.projReplace, 10)];
+                    if (!item) return;
+                    b.disabled = true;
+                    const ok = await this.appendMolVisFromProjectSource(item, { replace: true });
+                    b.disabled = false;
+                    if (ok) closeModal();
+                });
+            });
+        };
+
+        const loadProjectStructures = async (pid) => {
+            const listEl = backdrop.querySelector('#mol-vis-modal-proj-list');
+            if (!pid) {
+                projItems = [];
+                renderProjList();
+                return;
+            }
+            listEl.innerHTML = '<div class="mol-vis-source-note" style="padding:18px;text-align:center;">Loading project structures…</div>';
+            try {
+                const [jobsRes, filesRes] = await Promise.allSettled([
+                    API.get(`/api/projects/${pid}/jobs`, { skipCache: true }),
+                    API.get(`/api/projects/${pid}/files`, { skipCache: true })
+                ]);
+                const items = [];
+                const jobs = jobsRes.status === 'fulfilled' && Array.isArray(jobsRes.value) ? jobsRes.value : [];
+                jobs.forEach((j) => {
+                    if (j.status !== 'completed') return;
+                    const modelId = String(j.model || '');
+                    const outName = String(j.output_display_name || j.output_file || '');
+                    if (outName && nonStructExtRe.test(outName)) return;
+                    const looks3d = structModels.has(modelId) || modelId.startsWith('user-model-') || /\.(pdb|cif|mmcif|sdf|mol2)(\.json)?$/i.test(outName);
+                    if (!looks3d) return;
+                    const badge = modelBadgeMap[modelId] || modelId.replace(/^type-/, 'MODEL-').toUpperCase().slice(0, 14) || 'JOB';
+                    items.push({
+                        kind: 'job',
+                        id: j.job_id,
+                        label: j.name || outName || j.job_id,
+                        badge,
+                        meta: `Job output · ${outName ? outName.split('/').pop() : j.job_id.slice(0, 8)}`
+                    });
+                });
+                const files = filesRes.status === 'fulfilled' && Array.isArray(filesRes.value) ? filesRes.value : [];
+                files.forEach((f) => {
+                    const fname = String(f.filename || f.name || '');
+                    if (!structExtRe.test(fname)) return;
+                    if (f.type === 'output' && f.artifact_filename && f.job_id) {
+                        items.push({
+                            kind: 'artifact',
+                            jobId: f.job_id,
+                            artifact: f.artifact_filename,
+                            label: `${f.job_name ? f.job_name + ' — ' : ''}${fname}`,
+                            badge: fname.split('.').pop().toUpperCase(),
+                            meta: 'Job artifact'
+                        });
+                    } else if (f.type !== 'output') {
+                        items.push({
+                            kind: 'file',
+                            id: f.id,
+                            label: fname,
+                            badge: fname.split('.').pop().toUpperCase(),
+                            meta: `Project upload${f.size ? ' · ' + (f.size > 1024 ? (f.size / 1024).toFixed(1) + ' KB' : f.size + ' B') : ''}`
+                        });
+                    }
+                });
+                projItems = items;
+                renderProjList();
+            } catch (e) {
+                listEl.innerHTML = `<div class="mol-vis-source-note" style="padding:18px;text-align:center;color:#f87171;">Failed to load project structures: ${escapeHtml(e.message)}</div>`;
+            }
+        };
+
+        backdrop.querySelector('#mol-vis-modal-project')?.addEventListener('change', (e) => loadProjectStructures(e.target.value));
+        backdrop.querySelector('#mol-vis-modal-search')?.addEventListener('input', renderProjList);
+        backdrop.querySelectorAll('[data-proj-filter]').forEach((fb) => {
+            fb.addEventListener('click', () => {
+                projFilter = fb.dataset.projFilter;
+                backdrop.querySelectorAll('[data-proj-filter]').forEach(x => x.classList.toggle('active', x.dataset.projFilter === projFilter));
+                renderProjList();
+            });
+        });
+        if (currentProj) loadProjectStructures(currentProj);
+
+        // From PC tab handlers
+        const pcDrop = backdrop.querySelector('#mol-vis-modal-pc-drop');
+        const pcInput = backdrop.querySelector('#mol-vis-modal-pc-input');
+        const pcLog = backdrop.querySelector('#mol-vis-modal-pc-log');
+        const handlePcFiles = async (fileList) => {
+            const files = Array.from(fileList || []);
+            const modeVal = backdrop.querySelector('input[name="mol-vis-pc-mode"]:checked')?.value || 'add';
+            for (let i = 0; i < files.length; i++) {
+                const ok = await this.appendMolVisStructureFile(files[i], { replace: modeVal === 'replace' && i === 0 });
+                if (pcLog) {
+                    const row = document.createElement('div');
+                    row.className = 'mol-vis-add-row';
+                    row.innerHTML = `<span style="font-size:11.5px;color:var(--color-text-primary);">${escapeHtml(files[i].name)}</span><span style="font-size:10.5px;font-weight:700;color:${ok ? '#34d399' : '#f87171'};">${ok ? '✓ Added' : 'Failed'}</span>`;
+                    pcLog.prepend(row);
+                }
+            }
+        };
+        pcDrop?.addEventListener('click', () => pcInput?.click());
+        pcInput?.addEventListener('change', async (e) => { await handlePcFiles(e.target.files); e.target.value = ''; });
+        pcDrop?.addEventListener('dragover', (e) => { e.preventDefault(); pcDrop.classList.add('is-dragover'); });
+        pcDrop?.addEventListener('dragleave', () => pcDrop.classList.remove('is-dragover'));
+        pcDrop?.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            pcDrop.classList.remove('is-dragover');
+            await handlePcFiles(e.dataTransfer?.files);
+        });
+
+        // From PDB ID tab handlers
+        const pdbInput = backdrop.querySelector('#mol-vis-modal-pdb-id');
+        backdrop.querySelectorAll('[data-pdb-example]').forEach((eb) => {
+            eb.addEventListener('click', () => { if (pdbInput) pdbInput.value = eb.dataset.pdbExample; });
+        });
+        backdrop.querySelector('#mol-vis-modal-pdb-add')?.addEventListener('click', async (e) => {
+            e.target.disabled = true;
+            await this.appendMolVisFromPdbId(pdbInput?.value, { replace: false });
+            e.target.disabled = false;
+        });
+        backdrop.querySelector('#mol-vis-modal-pdb-replace')?.addEventListener('click', async (e) => {
+            e.target.disabled = true;
+            const ok = await this.appendMolVisFromPdbId(pdbInput?.value, { replace: true });
+            e.target.disabled = false;
+            if (ok) closeModal();
+        });
     },
 
     refreshMolVisSceneTree() {
         const tree = document.getElementById('mol-vis-scene-tree');
+        const countEl = document.getElementById('mol-vis-scene-count');
+        const bulkEl = document.getElementById('mol-vis-scene-bulk-actions');
         const v = this.molecularVisualizerState.viewer;
         if (!tree) return;
         const entries = (v && typeof v.getSceneEntries === 'function') ? v.getSceneEntries() : [];
+        if (countEl) countEl.textContent = entries.length ? `(${entries.length})` : '';
+        if (bulkEl) bulkEl.style.display = entries.length > 1 ? 'grid' : 'none';
         if (!entries.length) {
             tree.innerHTML = '<div class="mol-vis-source-note">No structures loaded yet.</div>';
             return;
@@ -27161,8 +28330,9 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             ['cartoon', 'Cartoon'], ['surface', 'Surface'], ['gaussian-surface', 'Gaussian'],
             ['ball-and-stick', 'Ball & Stick'], ['spacefill', 'Spacefill'], ['line', 'Lines'], ['backbone', 'Backbone']
         ];
-        tree.innerHTML = entries.map((e) => {
+        tree.innerHTML = entries.map((e, idx) => {
             const opPct = Math.round((typeof e.opacity === 'number' ? e.opacity : 1) * 100);
+            const swatchColor = e.color || this.molVisOverlayPalette[Math.max(0, idx - 1) % this.molVisOverlayPalette.length];
             const optsHtml = styleOpts.map(([val, lbl]) =>
                 `<option value="${val}"${e.style === val ? ' selected' : ''}>${lbl}</option>`
             ).join('');
@@ -27179,6 +28349,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                     </div>
                     ${e.isPrimary ? '' : `
                     <div class="mol-vis-scene-controls">
+                        <input type="color" class="mol-vis-scene-color" data-scene-color="${escapeHtml(e.id)}" value="${escapeHtml(swatchColor)}" title="Overlay color">
                         <select class="form-select" data-scene-style="${escapeHtml(e.id)}" style="font-size:10px;padding:3px 6px;">${optsHtml}</select>
                         <input type="range" data-scene-op="${escapeHtml(e.id)}" min="10" max="100" value="${opPct}" title="Opacity" style="height:3px;accent-color:var(--accent-primary,#10b981);">
                         <span data-scene-opval="${escapeHtml(e.id)}" style="font-size:9px;color:var(--color-text-muted);text-align:right;">${opPct}%</span>
@@ -27206,7 +28377,12 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
         document.getElementById('mol-vis-dock-diagram-btn')?.classList.toggle('active', open);
         const sbBtn = document.getElementById('mol-vis-diagram-split-btn');
-        if (sbBtn) sbBtn.textContent = open ? 'Dock' : 'Split Pane';
+        if (sbBtn) {
+            sbBtn.textContent = open ? 'Dock' : 'Split Pane';
+            sbBtn.hidden = open;
+        }
+        const filtersEl = document.getElementById('mol-vis-int-filters');
+        if (filtersEl) filtersEl.open = !open;
         if (state._ligandDiagram && typeof state._ligandDiagram.render === 'function') {
             try { state._ligandDiagram.render(); } catch (e) {}
         }
@@ -28734,25 +29910,114 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         });
     },
 
-    // Advanced analytics: ligand descriptors, rule-of-five / Veber status, and
-    // the per-residue interaction breakdown.
+    // Schrödinger-grade Advanced Analytics: Interaction Fingerprint, Oral Bioavailability
+    // Radar SVG, QED & Ligand Burial gauges, MedChem scorecard, Pocket Composition, and
+    // searchable/sortable binding-site contacts table + CSV export.
     renderMolVisLigandAnalytics(payload) {
+        const state = this.molecularVisualizerState;
+        state._lastAnalyticsPayload = payload || null;
+
+        const emptyEl = document.getElementById('mol-vis-an-empty');
+        const contentEl = document.getElementById('mol-vis-an-content');
         const propGrid = document.getElementById('mol-vis-ligand-properties');
         const rules = document.getElementById('mol-vis-druglikeness');
-        const tableBody = document.getElementById('mol-vis-residue-table');
         const criteria = document.getElementById('mol-vis-interaction-criteria');
 
+        if (!payload) {
+            if (emptyEl) emptyEl.style.display = '';
+            if (contentEl) contentEl.style.display = 'none';
+            return;
+        }
+        if (emptyEl) emptyEl.style.display = 'none';
+        if (contentEl) contentEl.style.display = 'flex';
+
+        const themeName = state._ligandDiagram?.theme || 'maestro';
+        const themeObj = (typeof PhonosLigandDiagram !== 'undefined' && PhonosLigandDiagram.THEMES)
+            ? (PhonosLigandDiagram.THEMES[themeName] || PhonosLigandDiagram.THEMES.dark)
+            : null;
+        const intStyles = themeObj?.interactions || PhonosLigandDiagram?.INTERACTION_STYLES || {};
+        const resStyles = themeObj?.residues || PhonosLigandDiagram?.RESIDUE_CATEGORY_STYLES || {};
+
+        // 1. Interaction Fingerprint stacked bar + clickable pills
+        const counts = payload.counts || {};
+        const fpEntries = Object.keys(counts)
+            .filter((k) => Number(counts[k]) > 0)
+            .map((k) => ({ key: k, count: Number(counts[k]), style: intStyles[k] || { color: '#94a3b8', label: k } }))
+            .sort((a, b) => b.count - a.count);
+        const totalContacts = fpEntries.reduce((s, e) => s + e.count, 0);
+        const totalLbl = document.getElementById('mol-vis-an-total-contacts');
+        if (totalLbl) totalLbl.textContent = `${totalContacts} contact${totalContacts === 1 ? '' : 's'}`;
+        const fpBar = document.getElementById('mol-vis-an-fp-bar');
+        const fpPills = document.getElementById('mol-vis-an-fp-pills');
+        if (fpBar) {
+            fpBar.innerHTML = fpEntries.map((e) => {
+                const pct = totalContacts ? (e.count / totalContacts) * 100 : 0;
+                return `<div class="lid-stack-seg" style="width:${pct.toFixed(1)}%;background:${e.style.color};" title="${escapeHtml(e.style.label)}: ${e.count}"></div>`;
+            }).join('');
+        }
+        if (fpPills) {
+            fpPills.innerHTML = fpEntries.map((e) => `
+                <button type="button" class="lid-fp-pill" data-an-fp-type="${escapeHtml(e.key)}" title="Filter table by ${escapeHtml(e.style.label)}">
+                    <span class="lid-fp-dot" style="background:${e.style.color};"></span>
+                    ${escapeHtml(e.style.label)} <strong>${e.count}</strong>
+                </button>`).join('');
+            fpPills.querySelectorAll('[data-an-fp-type]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const searchEl = document.getElementById('mol-vis-residue-search');
+                    const lbl = (intStyles[btn.dataset.anFpType]?.label || btn.dataset.anFpType);
+                    if (searchEl) {
+                        searchEl.value = searchEl.value.toLowerCase() === lbl.toLowerCase() ? '' : lbl;
+                        this._renderMolVisAnalyticsTableRows();
+                    }
+                });
+            });
+        }
+
+        // 2. Oral Bioavailability Radar SVG (6 axes normalized to optimal Ro5/Veber boundary at r=0.75)
+        const props = payload.properties || {};
+        const radarEl = document.getElementById('mol-vis-an-radar');
+        if (radarEl) {
+            radarEl.innerHTML = this._buildMolVisBioavailabilityRadarSVG(props);
+        }
+
+        // 3. QED & Ligand Burial Gauges
+        const gaugesEl = document.getElementById('mol-vis-an-gauges');
+        if (gaugesEl) {
+            const qed = props.qed != null ? Number(props.qed) : null;
+            const exposure = (payload.ligand || {}).solvent_exposure || [];
+            let buriedPct = null;
+            if (exposure.length) {
+                const avgBuried = exposure.reduce((s, a) => s + Number(a?.buried_fraction || 0), 0) / exposure.length;
+                buriedPct = Math.round(avgBuried * 100);
+            }
+            const qedPct = qed != null ? Math.min(100, Math.max(0, Math.round(qed * 100))) : 0;
+            const qedColor = qed == null ? '#64748b' : (qed >= 0.67 ? '#34d399' : (qed >= 0.4 ? '#fbbf24' : '#f87171'));
+            gaugesEl.innerHTML = `
+                <div class="lid-gauge-card">
+                    <div class="lid-gauge-top">
+                        <span style="color:var(--color-text-secondary);font-weight:600;">QED Score</span>
+                        <span class="lid-gauge-val" style="color:${qedColor};">${qed != null ? qed.toFixed(2) : '—'}</span>
+                    </div>
+                    <div class="lid-gauge-track"><div class="lid-gauge-fill" style="width:${qedPct}%;background:${qedColor};"></div></div>
+                </div>
+                <div class="lid-gauge-card">
+                    <div class="lid-gauge-top">
+                        <span style="color:var(--color-text-secondary);font-weight:600;">Pocket Burial</span>
+                        <span class="lid-gauge-val" style="color:#38bdf8;">${buriedPct != null ? buriedPct + '%' : '—'}</span>
+                    </div>
+                    <div class="lid-gauge-track"><div class="lid-gauge-fill" style="width:${buriedPct != null ? buriedPct : 0}%;background:linear-gradient(90deg,#0284c7,#38bdf8);"></div></div>
+                </div>
+            `;
+        }
+
+        // 4. Drug-Likeness & MedChem Rules (Lipinski, Veber, Ghose, Lead-Like Ro3, CNS) + Descriptors
         if (propGrid) propGrid.textContent = '';
         if (rules) rules.textContent = '';
-        if (tableBody) tableBody.textContent = '';
-        if (criteria) criteria.textContent = '';
-        if (!payload) return;
 
-        const props = payload.properties || {};
         const FIELDS = [
-            ['molecular_weight', 'MW', 'MW > 500'],
+            ['molecular_weight', 'MW (Da)', 'MW > 500'],
             ['clogp', 'cLogP', 'cLogP > 5'],
-            ['tpsa', 'TPSA', 'TPSA > 140'],
+            ['tpsa', 'TPSA (Å²)', 'TPSA > 140'],
             ['hbd', 'HBD', 'HBD > 5'],
             ['hba', 'HBA', 'HBA > 10'],
             ['rotatable_bonds', 'Rot. bonds', 'Rotatable bonds > 10'],
@@ -28782,66 +30047,227 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
 
         if (rules) {
-            [['Lipinski', props.lipinski_pass, props.lipinski_violations],
-             ['Veber', props.veber_pass, props.veber_violations]
+            const mw = Number(props.molecular_weight);
+            const clogp = Number(props.clogp);
+            const tpsa = Number(props.tpsa);
+            const hbd = Number(props.hbd);
+            const hba = Number(props.hba);
+            const rot = Number(props.rotatable_bonds);
+            const heavy = Number(props.heavy_atoms);
+            const ghosePass = Number.isFinite(mw) && mw >= 160 && mw <= 480 && clogp >= -0.4 && clogp <= 5.6 && heavy >= 20 && heavy <= 70;
+            const ro3Pass = Number.isFinite(mw) && mw <= 300 && clogp <= 3 && hbd <= 3 && hba <= 3 && rot <= 3;
+            const cnsPass = Number.isFinite(mw) && mw <= 400 && tpsa <= 90 && hbd <= 3 && clogp >= 1 && clogp <= 4;
+
+            [
+                ['Lipinski Ro5', props.lipinski_pass, props.lipinski_violations],
+                ['Veber', props.veber_pass, props.veber_violations],
+                ['Ghose', Number.isFinite(mw) ? ghosePass : null, null],
+                ['Lead (Ro3)', Number.isFinite(mw) ? ro3Pass : null, null],
+                ['CNS BBB', Number.isFinite(mw) ? cnsPass : null, null]
             ].forEach(([name, passed, failures]) => {
                 if (passed === undefined || passed === null) return;
                 const badge = document.createElement('span');
                 badge.className = 'lid-rule-badge ' + (passed ? 'is-pass' : 'is-fail');
-                badge.textContent = name + (passed ? ' ✓' : ': ' + (failures || []).join(', '));
+                badge.textContent = name + (passed ? ' ✓' : (failures && failures.length ? ': ' + failures.join(', ') : ' ✕'));
                 rules.appendChild(badge);
             });
             if (props.formula) {
                 const formula = document.createElement('span');
                 formula.className = 'lid-rule-badge is-pass';
+                formula.style.fontFamily = 'var(--font-mono)';
                 formula.textContent = props.formula;
                 rules.appendChild(formula);
             }
         }
 
-        if (tableBody) {
-            const styles = (typeof PhonosLigandDiagram !== 'undefined'
-                && PhonosLigandDiagram.INTERACTION_STYLES) || {};
-            (payload.residues || []).forEach((residue) => {
-                const row = document.createElement('tr');
-                row.dataset.chain = residue.chain || '';
-                row.dataset.resi = residue.resnum;
+        // 5. Binding Pocket Chemical Composition
+        const residues = payload.residues || [];
+        const pocketCountEl = document.getElementById('mol-vis-an-pocket-count');
+        const pocketBarEl = document.getElementById('mol-vis-an-pocket-bar');
+        const pocketPillsEl = document.getElementById('mol-vis-an-pocket-pills');
+        if (pocketCountEl) pocketCountEl.textContent = `${residues.length} residue${residues.length === 1 ? '' : 's'}`;
+        const catCounts = {};
+        residues.forEach((r) => {
+            const cat = r.category || 'other';
+            catCounts[cat] = (catCounts[cat] || 0) + 1;
+        });
+        const catList = Object.keys(catCounts)
+            .map((cat) => ({ cat, count: catCounts[cat], style: resStyles[cat] || { band: '#64748b', stroke: '#94a3b8', label: cat } }))
+            .sort((a, b) => b.count - a.count);
+        if (pocketBarEl) {
+            pocketBarEl.innerHTML = catList.map((c) => {
+                const pct = residues.length ? (c.count / residues.length) * 100 : 0;
+                return `<div class="lid-stack-seg" style="width:${pct.toFixed(1)}%;background:${c.style.band || c.style.stroke};" title="${escapeHtml(c.style.label)}: ${c.count} (${Math.round(pct)}%)"></div>`;
+            }).join('');
+        }
+        if (pocketPillsEl) {
+            pocketPillsEl.innerHTML = catList.map((c) => {
+                const pct = residues.length ? Math.round((c.count / residues.length) * 100) : 0;
+                return `<span class="lid-fp-pill" style="cursor:default;"><span class="lid-fp-dot" style="background:${c.style.band || c.style.stroke};"></span>${escapeHtml(c.style.label)} ${pct}%</span>`;
+            }).join('');
+        }
 
-                const nameCell = document.createElement('td');
-                nameCell.textContent = residue.resname + ' ' + (residue.chain || '') + residue.resnum;
-                row.appendChild(nameCell);
+        // 6. Searchable, sortable Binding-Site Contacts Table
+        this._renderMolVisAnalyticsTableRows();
 
-                const typeCell = document.createElement('td');
-                (residue.types || []).forEach((type) => {
-                    const style = styles[type] || {};
-                    const chip = document.createElement('span');
-                    chip.className = 'lid-type-chip';
-                    chip.style.background = (style.color || '#94a3b8') + '2e';
-                    chip.style.color = style.color || '#94a3b8';
-                    chip.textContent = style.label || type;
-                    typeCell.appendChild(chip);
-                });
-                row.appendChild(typeCell);
+        if (criteria) criteria.textContent = payload.criteria_note || '';
+    },
 
-                const distCell = document.createElement('td');
-                distCell.textContent = residue.min_distance != null ? residue.min_distance.toFixed(2) : '—';
-                row.appendChild(distCell);
+    _buildMolVisBioavailabilityRadarSVG(props) {
+        const axes = [
+            { label: 'MW', val: Number(props.molecular_weight || 0), max: 500, fmt: (v) => `${Math.round(v)}` },
+            { label: 'cLogP', val: Math.max(0, Number(props.clogp || 0)), max: 5, fmt: (v) => v.toFixed(1) },
+            { label: 'TPSA', val: Number(props.tpsa || 0), max: 140, fmt: (v) => `${Math.round(v)}` },
+            { label: 'HBD', val: Number(props.hbd || 0), max: 5, fmt: (v) => `${v}` },
+            { label: 'HBA', val: Number(props.hba || 0), max: 10, fmt: (v) => `${v}` },
+            { label: 'RotB', val: Number(props.rotatable_bonds || 0), max: 10, fmt: (v) => `${v}` }
+        ];
+        const cx = 120, cy = 86, R = 58, optR = R * 0.75;
+        const pt = (i, r) => {
+            const ang = -Math.PI / 2 + (i * Math.PI * 2) / axes.length;
+            return [cx + Math.cos(ang) * r, cy + Math.sin(ang) * r];
+        };
+        const poly = (radii) => radii.map((r, i) => pt(i, r).map((v) => v.toFixed(1)).join(',')).join(' ');
+        const gridRings = [0.25, 0.5, 0.75, 1.0].map((f) =>
+            `<polygon points="${poly(axes.map(() => R * f))}" fill="${f === 0.75 ? 'rgba(16,185,129,0.10)' : 'none'}" stroke="${f === 0.75 ? 'rgba(52,211,153,0.45)' : 'rgba(148,163,184,0.18)'}" stroke-width="${f === 0.75 ? '1.3' : '0.8'}" ${f === 0.75 ? 'stroke-dasharray="3 2"' : ''}/>`
+        ).join('');
+        const spokes = axes.map((_, i) => {
+            const [x, y] = pt(i, R);
+            return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.18)" stroke-width="0.8"/>`;
+        }).join('');
+        const valRadii = axes.map((a) => Math.min(R, Math.max(4, (a.val / a.max) * optR)));
+        const anyExceeds = axes.some((a) => a.val > a.max);
+        const strokeCol = anyExceeds ? '#f59e0b' : '#34d399';
+        const fillCol = anyExceeds ? 'rgba(245,158,11,0.24)' : 'rgba(52,211,153,0.24)';
+        const dots = valRadii.map((r, i) => {
+            const [x, y] = pt(i, r);
+            const over = axes[i].val > axes[i].max;
+            return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" fill="${over ? '#f87171' : '#34d399'}"><title>${axes[i].label}: ${axes[i].fmt(axes[i].val)} (limit ≤ ${axes[i].max})</title></circle>`;
+        }).join('');
+        const labels = axes.map((a, i) => {
+            const [x, y] = pt(i, R + 15);
+            return `<text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="600" fill="${a.val > a.max ? '#fbbf24' : '#cbd5e1'}">${a.label}</text>`;
+        }).join('');
+        return `<svg class="lid-radar-svg" viewBox="0 0 240 172" role="img" aria-label="Oral Bioavailability Radar">
+            ${gridRings}${spokes}
+            <polygon points="${poly(valRadii)}" fill="${fillCol}" stroke="${strokeCol}" stroke-width="1.8"/>
+            ${dots}${labels}
+        </svg>`;
+    },
 
-                tableBody.appendChild(row);
+    _renderMolVisAnalyticsTableRows() {
+        const state = this.molecularVisualizerState;
+        const payload = state._lastAnalyticsPayload;
+        const tableBody = document.getElementById('mol-vis-residue-table');
+        if (!tableBody) return;
+        tableBody.textContent = '';
+        if (!payload) return;
+
+        const themeName = state._ligandDiagram?.theme || 'maestro';
+        const themeObj = (typeof PhonosLigandDiagram !== 'undefined' && PhonosLigandDiagram.THEMES)
+            ? (PhonosLigandDiagram.THEMES[themeName] || PhonosLigandDiagram.THEMES.dark)
+            : null;
+        const styles = themeObj?.interactions || PhonosLigandDiagram?.INTERACTION_STYLES || {};
+        const resStyles = themeObj?.residues || PhonosLigandDiagram?.RESIDUE_CATEGORY_STYLES || {};
+
+        const q = (document.getElementById('mol-vis-residue-search')?.value || '').trim().toLowerCase();
+        const sortBy = document.getElementById('mol-vis-residue-sort')?.value || 'dist';
+
+        const rows = (payload.residues || []).filter((r) => {
+            if (!q) return true;
+            const resText = `${r.resname} ${r.chain || ''}${r.resnum} ${r.category || ''}`.toLowerCase();
+            const typeText = (r.types || []).map((t) => (styles[t]?.label || t)).join(' ').toLowerCase();
+            return resText.includes(q) || typeText.includes(q);
+        }).slice();
+
+        rows.sort((a, b) => {
+            if (sortBy === 'count') return ((b.types || []).length - (a.types || []).length) || ((a.min_distance ?? 99) - (b.min_distance ?? 99));
+            if (sortBy === 'resi') return (Number(a.resnum) || 0) - (Number(b.resnum) || 0);
+            return (a.min_distance ?? 99) - (b.min_distance ?? 99);
+        });
+
+        rows.forEach((residue) => {
+            const row = document.createElement('tr');
+            row.dataset.chain = residue.chain || '';
+            row.dataset.resi = residue.resnum;
+
+            const nameCell = document.createElement('td');
+            const dot = document.createElement('span');
+            dot.className = 'lid-res-cat-dot';
+            const rStyle = resStyles[residue.category] || { band: '#94a3b8' };
+            dot.style.background = rStyle.band || rStyle.stroke || '#94a3b8';
+            dot.title = rStyle.label || residue.category || '';
+            nameCell.appendChild(dot);
+            nameCell.appendChild(document.createTextNode(residue.resname + ' ' + (residue.chain || '') + residue.resnum));
+            row.appendChild(nameCell);
+
+            const typeCell = document.createElement('td');
+            (residue.types || []).forEach((type) => {
+                const style = styles[type] || {};
+                const chip = document.createElement('span');
+                chip.className = 'lid-type-chip';
+                chip.style.background = (style.color || '#94a3b8') + '26';
+                chip.style.color = style.color || '#94a3b8';
+                chip.textContent = style.label || type;
+                typeCell.appendChild(chip);
             });
-            if (payload.residues_truncated) {
-                const row = document.createElement('tr');
-                const cell = document.createElement('td');
-                cell.colSpan = 3;
-                cell.textContent = 'Showing the closest residues only.';
-                row.appendChild(cell);
-                tableBody.appendChild(row);
-            }
-        }
+            row.appendChild(typeCell);
 
-        if (criteria && payload.criteria_note) {
-            criteria.textContent = payload.criteria_note;
+            const distCell = document.createElement('td');
+            distCell.textContent = residue.min_distance != null ? Number(residue.min_distance).toFixed(2) : '—';
+            row.appendChild(distCell);
+
+            tableBody.appendChild(row);
+        });
+
+        if (!rows.length) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 3;
+            cell.style.color = 'var(--color-text-muted)';
+            cell.textContent = q ? 'No contacts match that filter.' : 'No contacts within cutoff.';
+            row.appendChild(cell);
+            tableBody.appendChild(row);
+        } else if (payload.residues_truncated) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 3;
+            cell.textContent = 'Showing the closest residues only.';
+            row.appendChild(cell);
+            tableBody.appendChild(row);
         }
+    },
+
+    exportMolVisAnalyticsCSV() {
+        const payload = this.molecularVisualizerState._lastAnalyticsPayload;
+        if (!payload) {
+            if (typeof Toast !== 'undefined') Toast.info('Load a protein–ligand complex first');
+            return;
+        }
+        const escCsv = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+        const lines = ['Residue,Chain,ResNum,Category,Interactions,ClosestDistance_A'];
+        (payload.residues || []).forEach((r) => {
+            lines.push([
+                escCsv(r.resname), escCsv(r.chain || ''), escCsv(r.resnum),
+                escCsv(r.category || ''), escCsv((r.types || []).join('; ')),
+                escCsv(r.min_distance != null ? Number(r.min_distance).toFixed(2) : '')
+            ].join(','));
+        });
+        const p = payload.properties || {};
+        lines.push('', 'Property,Value');
+        Object.keys(p).forEach((k) => {
+            if (p[k] !== null && p[k] !== undefined) lines.push(`${escCsv(k)},${escCsv(Array.isArray(p[k]) ? p[k].join('; ') : p[k])}`);
+        });
+        const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(payload.ligand?.name || 'ligand')}-binding-analytics.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (typeof Toast !== 'undefined') Toast.success('Exported binding analytics CSV');
     },
 
     onMolVisInteractionResidueClick(chain, resi) {
@@ -31809,11 +33235,14 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     },
 
     async renderDatabases() {
+        const seq = this._loadSeq;
         if (window.DatabasesModule) {
             try {
                 await window.DatabasesModule.init();
+                if (this.isStaleLoad(seq)) return;
                 window.DatabasesModule.render(this.contentArea);
             } catch (error) {
+                if (this.isStaleLoad(seq)) return;
                 console.error('Error initializing Databases module:', error);
                 this.contentArea.textContent = 'Error loading databases view. Please refresh the page.';
             }
@@ -32449,15 +33878,53 @@ const App = {
 
     // Update job status in DOM without full page reload
     updateJobStatusInDOM(job) {
-        // Find all job elements with this job_id
-        const jobElements = document.querySelectorAll(`[data-job-id="${job.job_id}"]`);
+        if (!job || !job.job_id || !job.status) return;
+        const safeId = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(String(job.job_id)) : String(job.job_id).replace(/"/g, '\\"');
+        const jobElements = document.querySelectorAll(`[data-job-id="${safeId}"]`);
+        const isTerminal = job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled';
 
         jobElements.forEach(element => {
-            // Update status badge
+            // Update data-status attribute & status-* class on row/card
+            const feedClass = (job.status === 'completed' || job.status === 'success') ? 'success'
+                : (job.status === 'failed' || job.status === 'error') ? 'error' : 'running';
+            element.dataset.status = element.classList.contains('dash-v5-feed-row') ? feedClass : job.status;
+            element.className = element.className.replace(/\bstatus-[a-z_]+\b/g, '').trim() + ` status-${job.status}`;
+
+            // Jobs table & Project table status pill (.status-pill)
+            const statusPill = element.querySelector('.status-pill');
+            if (statusPill) {
+                statusPill.className = `status-pill ${job.status}`;
+                statusPill.innerHTML = `<span class="status-pill-dot"></span> ${escapeHtml(job.status)}`;
+            }
+
+            // Jobs card view status pill (.job-card-status)
+            const cardStatus = element.querySelector('.job-card-status');
+            if (cardStatus) {
+                cardStatus.className = `job-card-status ${job.status}`;
+                cardStatus.innerHTML = `<span class="status-pill-dot"></span> ${escapeHtml(job.status)}`;
+            }
+
+            // Dashboard activity feed row (.dash-v5-feed-status / .dash-v5-feed-icon)
+            const feedStatus = element.querySelector('.dash-v5-feed-status');
+            if (feedStatus) {
+                feedStatus.className = `dash-v5-feed-status is-${feedClass}`;
+                feedStatus.textContent = job.status;
+            }
+            const feedIcon = element.querySelector('.dash-v5-feed-icon');
+            if (feedIcon) {
+                feedIcon.className = `dash-v5-feed-icon is-${feedClass}`;
+            }
+
+            // Legacy status badge (.job-status)
             const statusBadge = element.querySelector('.job-status');
             if (statusBadge) {
                 statusBadge.className = `job-status status-${job.status}`;
                 statusBadge.textContent = job.status.charAt(0).toUpperCase() + job.status.slice(1);
+            }
+
+            // Remove active progress bars once terminal
+            if (isTerminal) {
+                element.querySelectorAll('.job-progress-bar, .job-card-progress').forEach(el => el.remove());
             }
 
             // Update any status-specific content
@@ -32477,10 +33944,10 @@ const App = {
             }
 
             // Update message if failed
-            if (job.status === 'failed' && job.message) {
+            if (job.status === 'failed' && (job.message || job.error)) {
                 const messageElement = element.querySelector('.job-message');
                 if (messageElement) {
-                    messageElement.textContent = job.message;
+                    messageElement.textContent = job.message || job.error;
                 }
             }
         });
@@ -33707,6 +35174,7 @@ const App = {
                 userModels: userModels,
                 files,
                 currentStep: 1,
+                _shownStep: 1,
                 userInfo: userInfo,
                 usageData: usageData,
                 wizardMode: savedWizardMode,
@@ -33770,7 +35238,7 @@ const App = {
                 let filteredFiles = files;
                 let hintText = '';
 
-                if (modelId === 'type-3') {
+                if (modelId === 'type-3' || modelId === 'diffdock-re') {
                     filteredFiles = files.filter(f => fileRealName(f).match(/\.pdb$/i));
                     hintText = 'Only PDB files are accepted for protein structure input';
                 }
@@ -34121,7 +35589,9 @@ const App = {
         }
         const outExt = model.output_extension || model.output_format;
         if (outExt) specs.push({ k: 'Output', v: String(outExt).replace(/^\./, '').toUpperCase() });
-        if (Number.isFinite(Number(model.credit_cost))) specs.push({ k: 'Cost', v: Number(model.credit_cost) + ' credits / job' });
+        if (ModelRegistry.showCreditsFor(model) && Number.isFinite(Number(model.credit_cost)) && Number(model.credit_cost) > 0) {
+            specs.push({ k: 'Cost', v: Number(model.credit_cost) + ' credits / job' });
+        }
         const specChips = specs.map(s => `
             <div style="background: var(--color-bg); border: 1px solid var(--color-border); border-radius: var(--r-ui, 0px); padding: 10px 14px; min-width: 120px;">
                 <div style="font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-text-tertiary); margin-bottom: 4px;">${escapeHtml(s.k)}</div>
@@ -34341,7 +35811,7 @@ const App = {
                 meta.insertAdjacentHTML('beforeend', ModelRegistry.locationBadge(resolvedModel, { compact: true }));
             }
 
-            if (creditCost) {
+            if (creditCost && ModelRegistry.showCreditsFor(resolvedModel)) {
                 var costBadge = document.createElement('span');
                 costBadge.setAttribute('data-credits-ui', '');
                 costBadge.style.cssText = 'font-size:11px;font-weight:700;padding:5px 10px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);color:var(--color-text-secondary);';
@@ -34795,10 +36265,11 @@ const App = {
                     </div>
                 </div>
                 <div style="display: flex; gap: var(--space-3); font-size: 0.8rem; color: var(--color-text-muted);">
-                    <span style="display: flex; align-items: center; gap: 4px;">
+                    ${(ModelRegistry.showCreditsFor(userModel) && Number(userModel.credit_cost) > 0) ? `
+                    <span data-credits-ui style="display: flex; align-items: center; gap: 4px;">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                        ${userModel.credit_cost || 20} credits
-                    </span>
+                        ${Number(userModel.credit_cost)} credits
+                    </span>` : ''}
                     <span style="display: flex; align-items: center; gap: 4px;">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                         ~${userModel.estimated_runtime_seconds || 60}s
@@ -35048,10 +36519,12 @@ const App = {
                     '<p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">' + umDesc + '</p>' +
                     '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
                         locBadge +
-                        '<span style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' +
-                            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + umc + '" stroke-width="2" style="margin-right:6px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' +
-                            (um.credit_cost || 20) + ' credits' +
-                        '</span>' +
+                        ((ModelRegistry.showCreditsFor(um) && Number(um.credit_cost) > 0)
+                            ? '<span data-credits-ui style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' +
+                                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + umc + '" stroke-width="2" style="margin-right:6px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' +
+                                Number(um.credit_cost) + ' credits' +
+                              '</span>'
+                            : '') +
                         (paramCount > 0 ? '<span style="padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' + paramCount + ' param' + (paramCount === 1 ? '' : 's') + '</span>' : '') +
                         '<span style="padding:6px 12px;background:' + umc + '20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:' + umc + ';">USER</span>' +
                     '</div>' +
@@ -35549,6 +37022,11 @@ const App = {
             }
         });
 
+        // Clear any stale snapped min-height on the wizard and its parent card when step height changes.
+        form.style.minHeight = '';
+        const outerCard = form.closest('.submit-job-card, .card:not(.inline-job-submission)');
+        if (outerCard && outerCard !== form) outerCard.style.minHeight = '';
+
         // Step 1 is a long model grid (self-hosted / custom models sit at the bottom). Moving
         // to another step keeps the old scroll position, so bring the new step's top into view.
         if (data._shownStep !== undefined && data._shownStep !== data.currentStep) {
@@ -35619,8 +37097,9 @@ const App = {
                 reviewExtraEl.innerHTML = extraParams;
             }
 
-            // Update credits for user model
-            const estimatedCost = userModel.credit_cost || 20;
+            // Update credits for user model (local / self-hosted models and credits-off labs cost 0)
+            const creditsOn = ModelRegistry.showCreditsFor(userModel);
+            const estimatedCost = creditsOn ? Number(userModel.credit_cost || 0) : 0;
             const availableCredits = data.userInfo?.credits || 0;
             const remainingCredits = Math.max(0, availableCredits - estimatedCost);
 
@@ -35641,7 +37120,7 @@ const App = {
                 }
             }
 
-            if (estimatedCost > availableCredits) {
+            if (creditsOn && estimatedCost > 0 && estimatedCost > availableCredits) {
                 Toast.warning(`Insufficient credits. This job requires ${estimatedCost} credits, but you have ${availableCredits}.`);
             }
 
@@ -35653,7 +37132,7 @@ const App = {
         if (!model) return;
 
         // Standardized form: use FormReview to build the configuration summary.
-        // Falls through to the legacy per-model review if FormBuilder doesn't
+        // Falls through to the legacy per-model review only if FormBuilder doesn't
         // have a schema for this model.
         if (data.standardized && this.FormReview && this.FormBuilder.getSchema(model).length > 0) {
             const reviewExtraEl = document.getElementById(`review-extra-params-${projectId}`);
@@ -35663,15 +37142,17 @@ const App = {
             // Set the model name in the existing review-model slot
             const reviewModelEl = document.getElementById(`review-model-${projectId}`);
             if (reviewModelEl) reviewModelEl.textContent = model.short_name || model.name || 'Not selected';
-            // Set a simple input summary
+            this.renderRunLocationReview(projectId, model);
+            // Set a clear input summary from FormReview lines
             const reviewInputEl = document.getElementById(`review-input-${projectId}`);
             if (reviewInputEl) {
-                const summary = (this.FormReview.build(projectId, model) || []).find(l => l.label && l.label.toLowerCase().includes('sequence'))
-                    || (this.FormReview.build(projectId, model) || [])[1];
+                const reviewLines = this.FormReview.build(projectId, model) || [];
+                const summary = reviewLines.find(l => l.label && l.label !== 'Model' && /sequence|protein|pdb|smiles|file|structure|ligand/i.test(l.label))
+                    || reviewLines[1];
                 reviewInputEl.textContent = summary ? summary.value : 'Configured';
             }
-            // Continue to the cost-estimate flow below
-        }
+            // Continue directly to the cost-estimate flow below without running legacy overwrite
+        } else {
 
         const hasLigandFields = model.custom_fields?.some(f => f.name === 'ligand' || f.name === 'ligand_input_type');
 
@@ -35686,11 +37167,22 @@ const App = {
         let inputSummary = '';
         let extraParams = '';
 
-        if (model.id === 'type-3') {
-            // DiffDock
-            const fileSelect = document.getElementById(`inline-param-protein_file-${projectId}`);
-            const fileName = fileSelect?.options[fileSelect.selectedIndex]?.text || 'Not selected';
-            inputSummary = `Protein File: ${fileName}`;
+        if (model.id === 'type-3' || model.id === 'diffdock-re') {
+            // DiffDock / DiffDock-RE
+            const proteinInputType = document.getElementById(`inline-param-protein_input_type-${projectId}`)?.value || 'file';
+            if (proteinInputType === 'pdb_id') {
+                const pdbId = data.fetchedPdbId || document.getElementById(`inline-param-protein_pdb_id-${projectId}`)?.value || 'Not fetched';
+                inputSummary = `PDB ID: ${pdbId}`;
+            } else if (proteinInputType === 'uniprot_id' || proteinInputType === 'alphafold') {
+                const afId = data.fetchedUniprotId || data.fetchedAlphaFoldId || 'Not fetched';
+                inputSummary = `AlphaFold: ${afId}`;
+            } else {
+                const fileSelect = document.getElementById(`inline-param-protein-${projectId}`)
+                    || document.getElementById(`inline-param-protein_file-${projectId}`);
+                const selectedOpt = fileSelect?.options?.[fileSelect.selectedIndex];
+                const fileName = (fileSelect?.value && selectedOpt?.text) ? selectedOpt.text : 'Not selected';
+                inputSummary = `Protein File: ${fileName}`;
+            }
 
             // diffdock-re ligand source uses 'text' | 'file' (see toggleDiffDockReLigandInput).
             const ligandType = document.getElementById(`inline-param-ligand_input_type-${projectId}`)?.value || 'text';
@@ -35777,10 +37269,19 @@ const App = {
                 }
             }
         } else {
-            // File-based models
-            const fileSelect = document.getElementById(`inline-job-file-${projectId}`);
-            const fileName = fileSelect?.options[fileSelect.selectedIndex]?.text || 'Not selected';
-            inputSummary = `File: ${fileName}`;
+            // File-based models (RFDiffusion, ProteinMPNN-RE, etc.)
+            const rfInputSource = document.getElementById(`inline-param-input_source-${projectId}`)?.value;
+            if (rfInputSource === 'pdb_id') {
+                const pdbId = data.fetchedPdbId || document.getElementById(`inline-param-pdb_id-${projectId}`)?.value || 'Not fetched';
+                inputSummary = `PDB ID: ${pdbId}`;
+            } else {
+                const fileSelect = document.getElementById(`inline-param-input_pdb-${projectId}`)
+                    || document.getElementById(`inline-param-protein-${projectId}`)
+                    || document.getElementById(`inline-job-file-${projectId}`);
+                const selectedOpt = fileSelect?.options?.[fileSelect.selectedIndex];
+                const fileName = (fileSelect?.value && selectedOpt?.text) ? selectedOpt.text : 'Not selected';
+                inputSummary = `File: ${fileName}`;
+            }
         }
 
         // Update input display
@@ -35794,6 +37295,7 @@ const App = {
         if (reviewExtraEl) {
             reviewExtraEl.innerHTML = extraParams;
         }
+        } // end legacy review branch
 
         // Estimate cost and update credits display
         try {
@@ -38821,8 +40323,9 @@ const App = {
     },
 
     async showJobDetails(jobId) {
+        this._openJobDetailId = jobId;
         try {
-            const job = await API.get(`/api/jobs/${jobId}`);
+            const job = await API.get(`/api/jobs/${jobId}`, { skipCache: true });
             if (!job) {
                 Toast.error('Job not found');
                 return;
@@ -39300,10 +40803,16 @@ const App = {
                         </div>
                     </div>
 
-                    ${job.sequence && job.model !== 'type-8' && job.model !== 'evo2' ? `
+                    ${(() => {
+                        if (!job.sequence || job.model === 'type-8' || job.model === 'evo2') return '';
+                        const isPdbLike = /^\s*(ATOM|HETATM|HEADER|TITLE|REMARK|DATA_)/im.test(job.sequence);
+                        const isSmilesModel = ['molmim', 'genmol'].includes(job.model);
+                        const seqLabel = isPdbLike ? 'Input Structure' : (isSmilesModel ? 'Input SMILES' : 'Input Sequence');
+                        const seqUnit = (isPdbLike || isSmilesModel) ? 'chars' : 'residues';
+                        return `
                         <div class="job-details-section">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                                <h4 class="job-details-section-title" style="margin: 0;">Input Sequence</h4>
+                                <h4 class="job-details-section-title" style="margin: 0;">${seqLabel}</h4>
                                 <button class="btn btn-ghost btn-sm" onclick="App.copyToClipboard('${escapeJs(job.sequence)}')" title="Copy Input">
                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -39314,10 +40823,10 @@ const App = {
                             </div>
                             <div class="job-details-sequence">
                                 <code>${escapeHtml(job.sequence.length > 200 ? job.sequence.substring(0, 200) + '...' : job.sequence)}</code>
-                                <span class="sequence-length">${job.sequence.length} residues</span>
+                                <span class="sequence-length">${job.sequence.length} ${seqUnit}</span>
                             </div>
-                        </div>
-                    ` : ''}
+                        </div>`;
+                    })()}
 
                     ${evo2ResultsHtml}
 
@@ -39755,20 +41264,31 @@ const App = {
 
             // Destroy previous viewer instance if it exists
             if (this._molViewer && this._molViewer.destroy) {
-                this._molViewer.destroy();
+                try { this._molViewer.destroy(); } catch (e) {}
             }
 
-            const viewer = PhonosViewer.create(container.id, { hideControls: true, sequencePanel: false, focusPanel: false });
-            this._molViewer = viewer;
-
-            // loadData auto-applies the default scheme (pLDDT when the file carries
-            // confidence scores, else native). Reflect that in the color dropdown so it
-            // doesn't claim "Confidence" for a ligand/SDF that has no scores.
-            viewer.loadData(content, format).then(() => {
-                const colorSel = document.getElementById('fm-mol-color');
-                if (colorSel) colorSel.value = viewer._colorScheme === 'confidence' ? 'confidence' : 'element';
-            }).catch(() => {});
-            loading.style.display = 'none';
+            // Wait a frame so #fm-structure-container has finished layout before Mol* mounts.
+            requestAnimationFrame(async () => {
+                try {
+                    const viewer = PhonosViewer.create(container.id, { hideControls: true, sequencePanel: false, focusPanel: false });
+                    this._molViewer = viewer;
+                    for (let attempt = 0; attempt < 3; attempt += 1) {
+                        try {
+                            await viewer.loadData(content, format);
+                            break;
+                        } catch (loadErr) {
+                            if (attempt === 2) throw loadErr;
+                            await new Promise((r) => setTimeout(r, 350));
+                        }
+                    }
+                    const colorSel = document.getElementById('fm-mol-color');
+                    if (colorSel) colorSel.value = viewer._colorScheme === 'confidence' ? 'confidence' : 'element';
+                    if (loading) loading.style.display = 'none';
+                } catch (e) {
+                    console.warn('File preview 3D load warning:', e);
+                    if (loading) loading.style.display = 'none';
+                }
+            });
 
         } catch (e) {
             console.error('Molecular viewer init error:', e);
@@ -42962,7 +44482,7 @@ const App = {
 
                         <!-- File Selection -->
                         <div id="rfdiffusion-input-file-${projectId}" class="form-group">
-                            <label class="form-label">Select PDB File</label>
+                            <label class="form-label">Select PDB File <span style="color: var(--color-danger);">*</span></label>
                             <select class="form-select" id="inline-param-input_pdb-${projectId}" onchange="App.loadPreviewStructureFromFile(this.value, 'rfdiffusion-viewer-${projectId}', '${projectId}', this.options[this.selectedIndex].dataset.type, this.options[this.selectedIndex].dataset.filename)">
                                 <option value="">-- Select PDB File --</option>
                                 ${files.filter(f => fileRealName(f).toLowerCase().endsWith('.pdb')).map(f => `<option value="${f.id}" data-type="${f.type || 'upload'}" data-filename="${escapeHtml(f.artifact_filename || f.filename)}">${escapeHtml(f.filename)}</option>`).join('')}
@@ -50740,7 +52260,7 @@ const Chat = {
         },
 
         render(projectId, model) {
-            const lines = this.build(projectId, model);
+            const lines = this.build(projectId, model).filter(l => l.label !== 'Model');
             return lines.map(l => `
                 <div style="display:flex;justify-content:space-between;align-items:start;padding:8px 0;border-bottom:1px solid var(--border-color);gap:12px;">
                     <span style="color:var(--text-tertiary);font-size:13px;flex-shrink:0;">${escapeHtml(l.label)}</span>

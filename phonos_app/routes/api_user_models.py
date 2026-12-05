@@ -618,6 +618,15 @@ def register_user_model_routes(app: Flask):
                 encrypt = None
 
             db = get_db()
+            from phonos_app.helpers.models import resolve_user_model_id
+            resolved_model_id = resolve_user_model_id(db, model_id)
+            if resolved_model_id is None:
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Model not found or access denied'
+                }), 404
+            model_id = resolved_model_id
+
             from phonos_app.helpers.custom_endpoint_runner import (
                 ensure_byom_schema,
                 execute_custom_model_job_async,
@@ -655,11 +664,17 @@ def register_user_model_routes(app: Flask):
                     'message': 'Model is currently inactive'
                 }), 400
 
-            # Check user credits (unlocked in LOCAL_LAB_MODE when credits == 0)
+            # Check user credits (always 0 for local/self-hosted endpoints or when credits are disabled)
+            from phonos_app.helpers.usage_limits import credits_enabled
             user_credits = db.execute('SELECT credits FROM users WHERE id = %s', (user_id,)).fetchone()
             avail_credits = int((user_credits['credits'] if user_credits else 0) or 0)
-            req_credits = int(model_dict.get('credit_cost') or 0)
-            if not has_enough_credits(db, avail_credits, req_credits):
+            ep_lower = str(model_dict.get('worker_endpoint_url') or '').lower()
+            is_local_model = (
+                any(h in ep_lower for h in ('127.0.0.1', 'localhost', '0.0.0.0', '[::1]'))
+                or '(self-hosted)' in str(model_dict.get('model_name') or '').lower()
+            )
+            req_credits = 0 if (is_local_model or not credits_enabled(db)) else int(model_dict.get('credit_cost') or 0)
+            if req_credits > 0 and not has_enough_credits(db, avail_credits, req_credits):
                 return jsonify({
                     'status': 'error',
                     'message': f'Insufficient credits. Required: {req_credits}, Available: {avail_credits}'
@@ -888,12 +903,16 @@ def register_user_model_routes(app: Flask):
                     return value.isoformat()
                 return str(value)
 
+            from phonos_app.helpers.models import get_supported_model_name
+            resolved_model_name = job['model_name'] or get_supported_model_name(job['model'], db=db)
+
             return jsonify({
                 'status': 'success',
                 'job': {
                     'job_id': job['job_id'],
                     'name': job['name'],
                     'model': job['model'],
+                    'model_name': resolved_model_name,
                     'job_status': job['status'],
                     'queue_status': job['queue_status'],
                     'execution_time': job['execution_time'],

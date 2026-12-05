@@ -36,7 +36,7 @@ curl http://localhost:8101/v1/health/ready
 | `evo2` | **Evo 2 (7B / 1B)** | `8105` | `/biology/arc/evo2-40b/generate` | Apache-2.0 | Required (24 GB / 32 GB) | DNA/RNA sequence generation; GPU required |
 | `rfdiffusion` | **RFdiffusion** | `8106` | `/biology/ipd/rfdiffusion/generate` | BSD-3-Clause | Required (12 GB / 16 GB) | De novo backbone design via contig maps |
 | `openfold3` | **OpenFold3** | `8107` | `/biology/openfold/openfold3/predict` | Apache-2.0 (gated weights) | Required (40 GB / 64 GB) | Needs `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms on Hugging Face |
-| `alphafold2` | **AlphaFold2 (ColabFold)** | `8108` | `/biology/deepmind/alphafold2` | Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback |
+| `alphafold2` | **AlphaFold2 (ColabFold)** | `8108` | `/biology/deepmind/alphafold2` | Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback. Several chains (`sequences`, up to 6) run AlphaFold-Multimer; not with the local DB yet |
 | `alphafold3` | **AlphaFold 3** | `8111` | `/biology/deepmind/alphafold3/predict` | CC-BY-NC-SA-4.0 code / DeepMind weights terms (non-commercial; terms must be accepted) | Required (40 GB / 64 GB) | Managed via **Server Settings → Containers**; mount user-obtained weights (`af3.bin.zst`) & DBs |
 | `chai1` | **Chai-1** | `8112` | `/biology/chaidiscovery/chai1/predict` | Apache-2.0 | Required (24 GB / 32 GB) | Biomolecular complex prediction (proteins, nucleic acids, ligands) |
 | `esm2` | **ESM-2** | `8113` | `/biology/meta/esm2/embeddings` | MIT | Optional (0 GB / 8 GB) | Variants `8M` to `3B` (default `esm2_t33_650M_UR50D`) |
@@ -48,6 +48,9 @@ curl http://localhost:8101/v1/health/ready
 | `p2rank` | **P2Rank** | `8129` | `/biology/rdk/p2rank/predict` | MIT | None (0 GB / 4 GB CPU) | Java random-forest binding-pocket predictor |
 | `prott5` | **ProtT5-XL** | `8130` | `/biology/rostlab/prott5/embeddings` | MIT code / AFL-3.0 weights | Recommended (8 GB / 16 GB) | Half-precision protein language-model encoder embeddings |
 | `chemberta` | **ChemBERTa-2** | `8131` | `/biology/deepchem/chemberta/embeddings` | MIT | Optional (0 GB / 4 GB) | Molecule SMILES embeddings |
+| `ligandmpnn` | **LigandMPNN** | `8114` | `/biology/ipd/ligandmpnn/predict` | MIT | Optional (0 GB / 4 GB) | Ligand-, metal- and nucleic-acid-aware sequence design; three checkpoints (~25 MB) fetched on first start |
+| `prostt5` | **ProstT5** | `8116` | `/biology/rostlab/prostt5/translate` | MIT | Recommended (8 GB / 24 GB) | Sequence to 3Di tokens, inverse folding, embeddings; ~11 GB checkpoint |
+| `protgpt2` | **ProtGPT2** | `8118` | `/biology/nferruz/protgpt2/generate` | MIT / Apache-2.0 (upstream inconsistent, verify) | Optional (0 GB / 12 GB) | Generates novel protein sequences; ~3.1 GB weights |
 
 ---
 

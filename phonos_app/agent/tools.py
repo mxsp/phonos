@@ -659,16 +659,55 @@ def _model_defs() -> list[dict]:
     return [dict(item) for item in Config.SUPPORTED_MODELS]
 
 
+def _model_key(value) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
 def _model_def(model_id: str) -> dict | None:
+    """Find a model by id, name or short name; tolerant of case, spaces and dashes ("boltz-2")."""
     wanted = _text(model_id, 120).lower()
-    for item in _model_defs():
-        if str(item.get("id") or "").lower() == wanted:
-            return item
-        if str(item.get("name") or "").lower() == wanted:
-            return item
-        if str(item.get("short_name") or "").lower() == wanted:
-            return item
+    if not wanted:
+        return None
+    items = _model_defs()
+    for item in items:
+        for key in ("id", "name", "short_name"):
+            if str(item.get(key) or "").lower() == wanted:
+                return item
+    loose = _model_key(wanted)
+    if not loose:
+        return None
+    matches = [item for item in items
+               if loose in {_model_key(item.get("id")), _model_key(item.get("name")), _model_key(item.get("short_name"))}]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        # Prefer the plain, active model over variants ("Boltz2" over "Boltz2+").
+        active = [item for item in matches if item.get("is_active") is not False and not item.get("retired")]
+        return (active or matches)[0]
     return None
+
+
+def unknown_model(model_id) -> str:
+    """An error text that names the closest real model ids, so the model can retry correctly."""
+    loose = _model_key(model_id)
+    scored = []
+    for item in _model_defs():
+        keys = [_model_key(item.get(k)) for k in ("id", "name", "short_name")]
+        best = max((difflib_ratio(loose, key) for key in keys if key), default=0.0)
+        if loose and any(loose in key or key in loose for key in keys if key):
+            best = max(best, 0.9)
+        scored.append((best, item))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    close = [f"{item.get('id')} ({item.get('short_name') or item.get('name')})"
+             for score, item in scored[:4] if score >= 0.5]
+    hint = f" Closest model ids: {', '.join(close)}." if close else ""
+    return f"Unknown model '{model_id}'.{hint} Use the model id exactly as list_models returns it."
+
+
+def difflib_ratio(a: str, b: str) -> float:
+    import difflib
+
+    return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
 
 
 def _model_brief(item: dict) -> dict:
@@ -690,22 +729,49 @@ def _model_brief(item: dict) -> dict:
 
 def list_models(ctx: ToolContext, args: dict) -> dict:
     include_retired = bool(args.get("include_retired"))
-    task = _text(args.get("task"), 80).lower()
+    task = _text(args.get("task") or args.get("query"), 80).lower()
+    words = _task_words(task)
     rows = []
+    active = []
     for item in _model_defs():
         if not include_retired and (item.get("retired") or item.get("is_active") is False):
             continue
-        if task and task not in str(item.get("task") or "").lower():
+        active.append(item)
+        if words and not _task_matches(item, words):
             continue
         rows.append(_model_brief(item))
+    if task and not rows:
+        # A filter that matches nothing is almost always a wording mismatch: show everything instead.
+        rows = [_model_brief(item) for item in active]
+        return _ok(f"No model matched '{task}'; listing all {len(rows)} active model(s).", models=rows)
     return _ok(f"{len(rows)} model(s).", models=rows)
+
+
+_TASK_SYNONYMS = {
+    "fold": ("fold", "structure"), "folding": ("fold", "structure"), "structure": ("structure", "fold"),
+    "dock": ("dock",), "docking": ("dock",), "ligand": ("dock", "ligand", "complex"),
+    "design": ("design",), "generate": ("generation", "generat"), "generation": ("generation", "generat"),
+    "molecule": ("molecule",), "dna": ("dna",), "msa": ("alignment",), "alignment": ("alignment",),
+}
+
+
+def _task_words(task: str) -> list[str]:
+    words: list[str] = []
+    for word in re.findall(r"[a-z0-9]+", task or ""):
+        words.extend(_TASK_SYNONYMS.get(word, (word,)))
+    return words
+
+
+def _task_matches(item: dict, words: list[str]) -> bool:
+    text = " ".join(str(item.get(key) or "") for key in ("task", "name", "short_name", "description", "id")).lower()
+    return any(word in text for word in words)
 
 
 def get_model(ctx: ToolContext, args: dict) -> dict:
     model_id = _need(args, "model_id")
     item = _model_def(str(model_id))
     if not item:
-        raise ToolError(f"Unknown model: {model_id}")
+        raise ToolError(unknown_model(model_id))
     fields = [
         {
             "name": field.get("name"),
@@ -1278,7 +1344,7 @@ def open_view(ctx: ToolContext, args: dict) -> dict:
 def prepare_job(ctx: ToolContext, args: dict) -> dict:
     model = _model_def(str(_need(args, "model_id")))
     if not model:
-        raise ToolError("Unknown model.")
+        raise ToolError(unknown_model(args.get("model_id")))
     if model.get("retired") or model.get("is_active") is False:
         raise ToolError(
             f"{model.get('short_name') or model.get('name')} is not active. "
@@ -1531,32 +1597,18 @@ def tool_summary() -> dict:
 def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enabled: bool = True) -> dict:
     spec = TOOLS.get(str(name))
     if spec is None:
-        from .harness import suggest_tools
-
-        close = suggest_tools(str(name), TOOLS.keys())
-        hint = f" Did you mean: {', '.join(close)}?" if close else ""
-        raise ToolError(f"Unknown tool: {name}.{hint}")
+        raise ToolError(f"Unknown tool: {name}")
     if spec.network and not web_enabled:
         raise ToolError("Web access is switched off in the assistant settings.")
     if spec.admin_only and not ctx.is_admin:
         raise ToolError(f"{name} is available to administrators only.")
     if isinstance(arguments, str):
-        from .harness import repair_arguments
-
-        repaired, _note = repair_arguments(arguments)
-        if repaired is None:
-            raise ToolError("The tool arguments are not valid JSON.")
-        arguments = repaired
+        try:
+            arguments = json.loads(arguments or "{}")
+        except json.JSONDecodeError as exc:
+            raise ToolError("The tool arguments are not valid JSON.") from exc
     if not isinstance(arguments, dict):
         raise ToolError("The tool arguments must be an object.")
-    # Coerce harmless type slips ("5" for an integer) and reject real mismatches
-    # with a precise message. Required keys stay the handler's business: many
-    # default to the entity in view.
-    from .harness import validate_arguments
-
-    arguments, problems = validate_arguments(spec.parameters, arguments, check_required=False)
-    if problems:
-        raise ToolError(f"Invalid arguments for {name}: " + "; ".join(problems) + ".")
     try:
         result = spec.handler(ctx, arguments)
         ctx.db.commit()

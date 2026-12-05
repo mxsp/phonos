@@ -9,8 +9,10 @@ Order (first match wins):
      is swapped, e.g. ``http://gpu-box:8000`` + ``/biology/mit/boltz2/predict``.
   4. The built-in cloud default
 
-Resolved once at import time (routes and standalone workers alike), so changes
-apply after a server restart (Server Settings has a restart button).
+``nim_url`` resolves once at import time, which is what a standalone worker process wants: its changes apply
+after the worker restarts. The web server's direct-run routes call ``live_nim_url`` (phonos_app/helpers/
+nim_endpoints.py) once per request instead, and the in-process job runner reloads the worker module per job,
+so for those a change applies at once.
 """
 from __future__ import annotations
 
@@ -93,21 +95,59 @@ def key_missing(url: str, key) -> bool:
     return is_nvidia_url(url) and not key
 
 
+# NVIDIA's hosted API answers the first POST with 202 within seconds and the worker polls for the result,
+# so the workers' first-request read timeouts are short (60-300 s). A self-hosted Phonos container or a
+# local NIM has no such handshake: the same POST stays open until the prediction is finished, which takes
+# minutes to an hour. With the short timeouts every job that ran longer failed with a read timeout while
+# the container was still computing.
+SELF_HOSTED_READ_TIMEOUT = 3 * 3600.0
+
+
+def post_read_timeout(url: str, nvidia_default: float) -> float:
+    """Read timeout (s) for a worker's first POST to ``url``.
+
+    ``nvidia_default`` is kept for NVIDIA's cloud; any other endpoint gets
+    ``PHONOS_SELFHOSTED_READ_TIMEOUT`` (default 3 h), never less than ``nvidia_default``.
+    """
+    if is_nvidia_url(url):
+        return nvidia_default
+    try:
+        configured = float(os.environ.get("PHONOS_SELFHOSTED_READ_TIMEOUT") or SELF_HOSTED_READ_TIMEOUT)
+    except ValueError:
+        configured = SELF_HOSTED_READ_TIMEOUT
+    if not 0 < configured < float("inf"):  # also rejects nan
+        configured = SELF_HOSTED_READ_TIMEOUT
+    return max(nvidia_default, configured)
+
+
 def reset_cache() -> None:
+    """Forget cached overrides (also in a second copy imported as top-level ``nim_endpoints``)."""
+    import sys
+
     global _cache
     _cache = None
+    for name in ("nim_endpoints", "production.nim_endpoints"):
+        other = sys.modules.get(name)
+        if other is not None and getattr(other, "_cache", None) is not None:
+            other._cache = None
 
 
-def nim_url(model_ids: Iterable[str] | str, env_var: str, default: str) -> str:
-    """Return the effective URL for a built-in NIM model (see module docstring)."""
+def resolve_url(model_ids: Iterable[str] | str, env_var: str, default: str,
+                overrides: Dict[str, str], base: str) -> str:
+    """The module-docstring precedence applied to the given ``overrides`` and NIM ``base`` URL (no I/O)."""
     explicit = (os.environ.get(env_var) or "").strip() if env_var else ""
     if explicit:
         return explicit
     ids = [model_ids] if isinstance(model_ids, str) else list(model_ids)
-    overrides, base = _load()
     for mid in ids:
         if overrides.get(mid):
             return overrides[mid]
     if base and base != CLOUD_BASE and default.startswith(CLOUD_BASE):
         return base + default[len(CLOUD_BASE):]
     return default
+
+
+def nim_url(model_ids: Iterable[str] | str, env_var: str, default: str) -> str:
+    """Return the effective URL for a built-in NIM model (see module docstring)."""
+    overrides, base = _load()
+    return resolve_url(model_ids, env_var, default, overrides, base)

@@ -29,9 +29,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 NVIDIA_DIFFDOCK_URL = _nim_url(('diffdock-re', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
 NVIDIA_STATUS_URL = os.getenv(
     "DIFFDOCK_STATUS_URL",
@@ -302,7 +302,8 @@ def call_diffdock_re_api(
     time_divisions: int = 20,
     steps: int = 18,
     save_trajectory: bool = False,
-    is_staged: bool = False
+    is_staged: bool = False,
+    no_final_step_noise: bool = True
 ) -> Dict[str, Any]:
     """
     Call NVIDIA DiffDock-RE molecular docking API with NVCF long-polling.
@@ -350,7 +351,8 @@ def call_diffdock_re_api(
         "time_divisions": min(max(1, time_divisions), 100),
         "steps": min(max(1, steps), 100),
         "save_trajectory": save_trajectory,
-        "is_staged": is_staged
+        "is_staged": is_staged,
+        "no_final_step_noise": no_final_step_noise
     }
 
     logger.info(
@@ -367,7 +369,7 @@ def call_diffdock_re_api(
                 url=NVIDIA_DIFFDOCK_URL,
                 headers=headers,
                 json=payload,
-                timeout=(DIFFDOCK_INITIAL_CONNECT_TIMEOUT, DIFFDOCK_INITIAL_READ_TIMEOUT)
+                timeout=(DIFFDOCK_INITIAL_CONNECT_TIMEOUT, _read_timeout(NVIDIA_DIFFDOCK_URL, DIFFDOCK_INITIAL_READ_TIMEOUT))
             )
             break
         except requests.exceptions.Timeout:
@@ -407,6 +409,15 @@ def call_diffdock_re_api(
 
         logger.info(f"Async task started, polling for results (task_id: {nvcf_reqid})")
         return poll_nvcf_status(nvcf_reqid)
+
+    elif response.status_code >= 500:
+        if "health.api.nvidia.com" in NVIDIA_DIFFDOCK_URL:
+            raise Exception(
+                f"Upstream NVIDIA cloud service error (HTTP {response.status_code}). "
+                "NVIDIA's hosted DiffDock NIM endpoint is currently returning InternalServerError. "
+                "Retry later or deploy a local container in Model Library."
+            )
+        raise Exception(f"DiffDock-RE API error: {response.status_code} - {response.text[:500]}")
 
     else:
         raise Exception(f"DiffDock-RE API error: {response.status_code} - {response.text[:500]}")
@@ -549,6 +560,7 @@ def process_diffdock_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
         steps = min(max(1, int(params.get('steps', 18))), 100)
         save_trajectory = bool(params.get('save_trajectory', False))
         is_staged = bool(params.get('is_staged', False))
+        no_final_step_noise = bool(params.get('no_final_step_noise', True))
 
         logger.info(
             f"Job {job_id}: Docking prediction with {num_poses} poses, "
@@ -564,7 +576,8 @@ def process_diffdock_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
             time_divisions=time_divisions,
             steps=steps,
             save_trajectory=save_trajectory,
-            is_staged=is_staged
+            is_staged=is_staged,
+            no_final_step_noise=no_final_step_noise
         )
 
         execution_time = time.time() - start_time

@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -125,7 +126,7 @@ def privilege() -> Dict[str, Any]:
 def init_system() -> str:
     if os.path.isdir("/run/systemd/system") and shutil.which("systemctl"):
         return "systemd"
-    if shutil.which("rc-service"):
+    if os.path.exists("/run/openrc/softlevel") and shutil.which("rc-service"):
         return "openrc"
     if shutil.which("service"):
         return "sysv"
@@ -156,7 +157,12 @@ def auto_on_launch_enabled(base_dir: Path) -> bool:
         return True
     if env in ("0", "false", "no", "off"):
         return False
-    return bool(load_settings(base_dir).get("auto_on_launch"))
+    if os.environ.get("PHONOS_IN_DOCKER") == "1":
+        return False
+    settings = load_settings(base_dir)
+    if "auto_on_launch" in settings:
+        return bool(settings["auto_on_launch"])
+    return True
 
 
 # --------------------------------------------------------------------------- jobs
@@ -402,12 +408,14 @@ def _start_docker_daemon(runner: _Privileged, say) -> None:
         runner.run(["rc-service", "docker", "start"], check=False)
     elif init == "sysv":
         runner.run(["service", "docker", "start"], check=False)
-    if _wait_for(_docker_ok, 20):
+    if init != "none" and _wait_for(_docker_ok, 20):
         return
     if shutil.which("dockerd"):
-        # No init system (WSL, minimal containers): start the daemon directly, detached.
+        # No init system (WSL, minimal containers): start the daemon directly in its own session so
+        # restarting Phonos cannot kill dockerd or its docker-proxy port forwarders.
         say("Starting dockerd directly (no init system manages it here).")
-        runner.run(["sh", "-c", f"nohup dockerd >{DOCKERD_LOG} 2>&1 </dev/null &"], check=False)
+        detach = "setsid dockerd" if shutil.which("setsid") else "nohup dockerd"
+        runner.run(["sh", "-c", f"{detach} >{DOCKERD_LOG} 2>&1 </dev/null &"], check=False)
         if _wait_for(_docker_ok, 40):
             return
         say(f"dockerd did not come up; its log is in {DOCKERD_LOG}.")
@@ -528,14 +536,26 @@ def fix_gpu(runner: _Privileged, say) -> str:
     return "configured"
 
 
+def _tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            return s.connect_ex((host, port)) == 0
+    except OSError:
+        return False
+
+
 def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=None) -> str:
     """Start everything that should be running: Docker, Redis, stopped Phonos containers, missing models."""
     say(step="Relaunching services")
     done: List[str] = []
     if shutil.which("docker") and not _docker_ok():
         say("Docker is installed but not running: starting it…")
-        _start_docker_daemon(runner, say)
-        done.append("docker")
+        try:
+            _start_docker_daemon(runner, say)
+            done.append("docker")
+        except (NeedsPassword, RuntimeError) as exc:
+            say(f"Could not start Docker automatically ({exc}); continuing with local fallbacks.")
     from . import redis_bootstrap as rb
 
     res = rb.ensure_redis(base_dir, mode)
@@ -557,14 +577,23 @@ def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=
     own = [c for kind, rows in grouped.items() if kind != "other" for c in rows or []]
     for c in own:
         state = str(c.get("state") or "").lower()
+        ref = c.get("name") or c.get("id")
         if state in ("exited", "created", "stopped", "dead"):
-            ref = c.get("name") or c.get("id")
             try:
                 cm.action(ref, "start")
                 say(f"Started container {ref}.")
                 done.append(str(ref))
             except Exception as exc:  # noqa: BLE001
                 say(f"Could not start {ref}: {exc}")
+        elif state == "running":
+            host_ports = [int(p["host"]) for p in (c.get("ports") or []) if p.get("host")]
+            if host_ports and not any(_tcp_open("127.0.0.1", hp) for hp in host_ports):
+                try:
+                    cm.action(ref, "restart")
+                    say(f"Restarted {ref} (host port {host_ports[0]} was not answering).")
+                    done.append(str(ref))
+                except Exception as exc:  # noqa: BLE001
+                    say(f"Could not restart {ref}: {exc}")
     done += _relaunch_models(say, app)
     return ", ".join(done) or "everything was already running"
 
@@ -639,8 +668,10 @@ def plan(base_dir: Path) -> Dict[str, Any]:
             key, auto = "redis", True
             how = "Phonos-managed Redis (Docker container, or the system redis-server)"
         elif name == "Docker":
-            key, auto = "docker", can_root and sys.platform != "darwin" and bool(SYSTEM_PACKAGES["docker"].get(pm or ""))
-            how = f"install with {pm} and start the daemon" if auto else "install Docker manually"
+            installed = bool(shutil.which("docker"))
+            can_pkg = bool(SYSTEM_PACKAGES["docker"].get(pm or ""))
+            key, auto = "docker", can_root and sys.platform != "darwin" and (installed or can_pkg)
+            how = ("start the Docker daemon" if installed else f"install with {pm} and start the daemon") if auto else "install Docker manually"
         elif name == "NVIDIA GPU":
             key = "gpu"
             auto = bool(shutil.which("nvidia-smi")) and can_root and bool(SYSTEM_PACKAGES["nvidia"].get(pm or ""))
@@ -663,7 +694,7 @@ def plan(base_dir: Path) -> Dict[str, Any]:
 
 def autofix_on_launch(base_dir: Path, mode: Optional[str] = None) -> None:
     """Called by the launcher when auto-install is on: fix what is missing without asking (root/sudo -n only)."""
-    if not auto_on_launch_enabled(base_dir):
+    if os.environ.get("PHONOS_AUTOFIX_DONE") == "1" or not auto_on_launch_enabled(base_dir):
         return
     try:
         p = plan(base_dir)
@@ -672,8 +703,9 @@ def autofix_on_launch(base_dir: Path, mode: Optional[str] = None) -> None:
         return
     items = [k for k in FIXABLE if k in p["fixable"]] + ["relaunch"]
     if p["privilege"]["needs_password"]:
-        print("[Phonos] Auto-install is on but root needs a password: open Server Settings → Dependencies.",
-              file=sys.stderr)
+        if any(i in ("docker", "gpu") for i in items):
+            print("[Phonos] Auto-install is on but root needs a password: open Server Settings → Dependencies.",
+                  file=sys.stderr)
         items = [i for i in items if i in ("packages", "redis", "relaunch")]
     print(f"[Phonos] Auto-install: fixing {', '.join(items)} …", file=sys.stderr)
     job_id = start_fix(base_dir, items, mode=mode, actor="launcher")
@@ -681,6 +713,6 @@ def autofix_on_launch(base_dir: Path, mode: Optional[str] = None) -> None:
         job = get_job(job_id) or {}
         if job.get("state") in ("done", "failed"):
             break
-        time.sleep(1.0)
+        time.sleep(0.25)
     for line in (job.get("log") or [])[-40:]:
         print(f"[Phonos]   {line}", file=sys.stderr)

@@ -30,6 +30,11 @@ def infer(body):
               "top_k": max(1, int(float(body.get("top_k") or 3)))}
     if body.get("top_p"):
         kwargs["top_p"] = float(body["top_p"])
+    seed = body.get("random_seed")
+    if seed not in (None, "", "null"):
+        import torch
+
+        torch.manual_seed(min(max(0, int(seed)), 4294967295))
     started = time.time()
     output = MODEL["model"].generate(**kwargs)
     return {"sequence": output.sequences[0], "sampled_probs": [], "elapsed_ms": int((time.time() - started) * 1000)}

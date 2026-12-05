@@ -219,6 +219,10 @@ class Config:
     ESMFOLD_TIMEOUT = int(os.environ.get('ESMFOLD_TIMEOUT', 1800))
 
     # Models hidden from user-facing model pickers (kept for compatibility paths)
+    # Hidden from the model picker: pipeline/enhanced helpers that are not run on their own.
+    # Retired models (ESMFold, AlphaFold2, old DiffDock) stay visible on purpose so their past
+    # results remain reachable; the doubled "(self-hosted)" card is prevented in model_deploy
+    # (has_live_builtin), not here.
     UI_HIDDEN_MODEL_IDS = {'type-5', 'type-6', 'boltz2-enhanced'}
 
     # Models shown in UI but greyed out / disabled (visible but not runnable)

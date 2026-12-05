@@ -31,27 +31,29 @@
     <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
     <link rel="dns-prefetch" href="https://unpkg.com">
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}?v=6248268e">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}?v=c76ad435">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=c4a12e8f">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/model_io.css') }}?v=f733c2a0">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}?v=a941d0e2">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/custom-models-spa.css') }}?v=24e25a2b">
-    <link rel="preload" href="{{ url_for('static', filename='css/notifications-sidebar.css') }}?v=19a4ecca" as="style" onload="this.onload=null;this.rel='stylesheet'">
-    <link rel="preload" href="{{ url_for('static', filename='css/file-upload-preview.css') }}?v=54e85791" as="style" onload="this.onload=null;this.rel='stylesheet'">
-    <link rel="preload" href="{{ url_for('static', filename='css/wolfram_nb.css') }}?v=bd5d9fe0" as="style" onload="this.onload=null;this.rel='stylesheet'">
-    <link rel="preload" href="{{ url_for('static', filename='css/databases.css') }}?v=a2fac745" as="style" onload="this.onload=null;this.rel='stylesheet'">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/pipeline.css') }}?v=709660b6">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/ligand_diagram.css') }}?v=f6729a4e">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/oversight.css') }}?v=72ffc802">
+    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/model_io.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/custom-models-spa.css') }}">
+    <link rel="preload" href="{{ url_for('static', filename='css/notifications-sidebar.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
+    <link rel="preload" href="{{ url_for('static', filename='css/file-upload-preview.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
+    <link rel="preload" href="{{ url_for('static', filename='css/wolfram_nb.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
+    <link rel="preload" href="{{ url_for('static', filename='css/databases.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/pipeline.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/ligand_diagram.css') }}">
+{% set _copilot_state = copilot_nav() if copilot_nav is defined else '' %}
+{% if _copilot_state %}    <link rel="stylesheet" href="{{ url_for('static', filename='css/agent.css') }}">
+{% endif %}    <link rel="stylesheet" href="{{ url_for('static', filename='css/oversight.css') }}">
     {% include '_i18n_scripts.html' %}
     <script defer src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     {% include '_molstar_head.html' %}
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}?v=9e43b44e">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/sidebar-update.css') }}">
-    <script src="{{ url_for('static', filename='js/grid-snap.js') }}?v=191f838c" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
+    <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card, .submit-job-card, .inline-job-submission, .inline-job-submission .card, #wizard-container .card, .fm-fullframe .dash-v4-panel, .fm-fullframe .dash-v4-command-bar" defer></script>
 </head>
 {% set phonos_credits_on = credits_enabled() if credits_enabled is defined else not config.get('LOCAL_LAB_MODE', True) %}
 <body data-page="dashboard"{% if not phonos_credits_on %} class="credits-off"{% endif %}>
@@ -169,9 +171,8 @@
                         </svg>
                         <span data-i18n="hub.nav.models">Custom Models</span>
                     </button>
-{% set _copilot_state = copilot_nav() if copilot_nav is defined else '' %}
 {% if _copilot_state %}
-                    <button class="nav-item" onclick="window.location.href='/agent'" aria-label="Copilot" style="--nav-accent-color: #22d3ee;">
+                    <button class="nav-item" data-agent-open aria-label="Copilot" title="Phonos Copilot (Ctrl+Shift+A)" style="--nav-accent-color: #22d3ee;">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #22d3ee;">
                             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                         </svg>
@@ -268,6 +269,14 @@
                 <h1 class="header-title" id="page-title" data-i18n="dashboard.title">Dashboard</h1>
 
                 <div class="header-actions">
+{% if _copilot_state %}
+                    <button class="btn btn-ghost btn-icon" id="pa-header-toggle" aria-label="Open Phonos Copilot" title="Phonos Copilot (Ctrl+Shift+A)" data-agent-open>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <path d="M12 3l1.9 4.6L18.5 9.5 13.9 11.4 12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/>
+                            <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>
+                        </svg>
+                    </button>
+{% endif %}
 
                     <button class="btn btn-ghost btn-icon" id="notifications-btn" data-i18n-aria="header.notifications" data-i18n-title="header.notifications" aria-label="Notifications" title="Notifications">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -542,37 +551,43 @@
             supportedModels: {{ supported_models | tojson }},
             storageSummary: {{ storage_summary | tojson }},
             pendingInvitations: {{ pending_invitations | length }},
-            copilot: {{ (copilot_nav() if copilot_nav is defined else '') | tojson }},
+            copilot: {{ _copilot_state | tojson }},
             csrfToken: {{ csrf_token | tojson }}
         };
     </script>
     <script defer src="{{ url_for('static', filename='js/sidebar-update.js') }}"></script>
-    {% if session.get('is_admin') %}<script defer src="{{ url_for('static', filename='js/server_views.js') }}?v=d34b912e"></script>{% endif %}
+{% if _copilot_state %}
+    <!-- Phonos Copilot: launcher and right-hand panel (Ctrl+Shift+A); the full page is /agent. -->
+    <div id="phonos-agent-root"></div>
+    <script defer src="{{ url_for('static', filename='js/agent-context.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/agent.js') }}"></script>
+{% endif %}
+    {% if session.get('is_admin') %}<script defer src="{{ url_for('static', filename='js/server_views.js') }}"></script>{% endif %}
     <!-- Legacy monolithic scripts (used when Vite bundle is not active) -->
     <script>
     (function() {
         var useVite = window.PHONOS_CONFIG && window.PHONOS_CONFIG.useViteBundle;
         if (!useVite) {
-            document.write('<script defer src="{{ url_for('static', filename='js/file-upload-preview.js') }}?v=76d1aae8"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/job-prefetch.js') }}?v=7ad42b28"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/ui-utils.js') }}?v=fb3eacd8"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/theme-manager.js') }}?v=7dd5e1dc"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/model_io.js') }}?v=a2e0a9b5"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/ligand_diagram.js') }}?v=496f5c40"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}?v=cop20261203"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/app-shell.js') }}?v=c4128740"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/bunches.js') }}?v=42858b45"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/flows_module.js') }}?v=4dfcbd80"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/databases.js') }}?v=fea076bd"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/pipelines.js') }}?v=448d3a55"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/user_model_format_examples.js') }}?v=1219d3ea"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/notebook.js') }}?v=4ae6a9be"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/wolfram_nb.js') }}?v=283211a9"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/iot.js') }}?v=b2a69b97"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/system_warnings.js') }}?v=8ab47f32"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/notifications-sidebar.js') }}?v=0b9f0309"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/notifications.js') }}?v=1a4474e4"><\/script>');
-            document.write('<script defer src="{{ url_for('static', filename='js/oversight.js') }}?v=aa02e540"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/file-upload-preview.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/job-prefetch.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/ui-utils.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/theme-manager.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/model_io.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/ligand_diagram.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/app-shell.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/bunches.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/flows_module.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/databases.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/pipelines.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/user_model_format_examples.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/notebook.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/wolfram_nb.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/iot.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/system_warnings.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/notifications-sidebar.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/notifications.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/oversight.js') }}"><\/script>');
         }
     })();
     </script>

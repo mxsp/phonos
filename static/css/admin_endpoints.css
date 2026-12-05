@@ -55,13 +55,23 @@
 }
 
 /* Model Library additions (Hugging Face link, family filter, deploy options) */
-.ml-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.ml-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    padding: 12px 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--bz-line, var(--border-color));
+    border-radius: var(--r-ui, 0px);
+}
 .ml-toolbar .ml-cat { width: auto; min-width: 14rem; }
-.ml-toolbar .ml-search { width: 13rem; }
+.ml-toolbar .ml-search { width: 14rem; }
+.ml-toolbar #ml-count { margin-left: auto; font-weight: 600; }
 .ml-hfrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
 .ml-hfform { flex-wrap: wrap; margin-bottom: var(--space-2); }
 .ml-hfform .form-input { flex: 1 1 16rem; }
-.ml-gated { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) 0; font-size: var(--text-sm); }
+.ml-gated { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; padding: 10px 12px; background: rgba(0, 0, 0, .18); border: 1px solid rgba(255, 255, 255, .1); border-radius: var(--r-ui, 0px); font-size: var(--text-sm); }
 .ml-cat-tag { display: inline-block; border: 1px solid var(--border-color); padding: 0 var(--space-2); color: var(--text-muted); }
 .ml-options { border: 1px solid var(--bz-line, var(--border-color)); padding: var(--space-3); margin: var(--space-3) 0; display: grid; gap: var(--space-3); }
 .ml-options legend { padding: 0 var(--space-2); font-weight: 700; }

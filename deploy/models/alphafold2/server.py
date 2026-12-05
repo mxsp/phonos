@@ -3,8 +3,13 @@
 POST /biology/deepmind/alphafold2  {"sequence": "MKT..."}  (other fields of the NVIDIA request are ignored)
 -> {"pdbs": ["<PDB text>"]}
 
+Several chains (a complex) are predicted with AlphaFold-Multimer, because Phonos' AlphaFold2-Multimer card is pointed at
+this same endpoint: send ``{"sequences": ["CHAIN_A", "CHAIN_B"]}`` (up to 6) or ``{"sequence": "CHAIN_A:CHAIN_B"}``.
+The multimer parameters (~3.5 GB more) are downloaded by ColabFold on the first complex request.
+
 Where the multiple sequence alignment comes from (the main quality lever):
 * ``PHONOS_MSA_URL`` set: the Phonos ColabFold database container (``POST <url>/v1/msa``). Stays on your network.
+  Single chains only: a complex needs paired alignments, which that service does not produce.
 * ``PHONOS_COLABFOLD_MSA_SERVER=1``: the public ColabFold server (api.colabfold.com). SENDS THE SEQUENCE OUT.
 * neither: no MSA (single sequence). Works, but with clearly lower accuracy.
 """
@@ -20,7 +25,9 @@ from phonos_server import DEVICE, create_app
 MSA_URL = os.environ.get("PHONOS_MSA_URL", "").strip().rstrip("/")
 PUBLIC_MSA = os.environ.get("PHONOS_COLABFOLD_MSA_SERVER", "0") == "1"
 MODEL_TYPE = "alphafold2_ptm"
-MAX_LEN = 1500
+MULTIMER_TYPE = "alphafold2_multimer_v3"
+MAX_LEN = 1500  # residues; for a complex this is the total over all chains
+MAX_CHAINS = 6  # same limit as the Phonos AlphaFold2-Multimer card
 
 
 def _int_env(name, default, low, high):
@@ -43,8 +50,31 @@ def clean(seq):
     return seq
 
 
+def chains_of(body):
+    """The chains of a request: ``sequences`` (list, or one per line), else ``sequence`` (``A:B`` = two chains)."""
+    raw = body.get("sequences")
+    if isinstance(raw, str):
+        raw = [ln for ln in raw.replace(",", "\n").splitlines()]
+    if not raw:
+        raw = str(body.get("sequence") or "").split(":")
+    chains = [clean(s) for s in raw if str(s or "").strip()]
+    if not chains:
+        raise ValueError("'sequence' (or 'sequences') must contain amino-acid letters only.")
+    if len(chains) > MAX_CHAINS:
+        raise ValueError(f"At most {MAX_CHAINS} chains per request.")
+    if sum(map(len, chains)) > MAX_LEN:
+        raise ValueError(f"Too many residues in total (max {MAX_LEN}).")
+    return chains
+
+
 def plan(seq, work):
-    """Write the ColabFold input and return ``(input_path, extra_args)`` for the MSA source in use."""
+    """Write the ColabFold input and return ``(input_path, extra_args)`` for the MSA source in use.
+
+    ``seq`` is one chain, or several joined with ``:`` (ColabFold's complex notation).
+    """
+    if ":" in seq and MSA_URL:
+        raise ValueError("Complex prediction with a local MSA database is not supported by this container yet. "
+                         "Clear the database URL for this model, or enable the public ColabFold server option.")
     if MSA_URL:
         req = urllib.request.Request(MSA_URL + "/v1/msa", json.dumps({"sequence": seq}).encode(),
                                      {"content-type": "application/json"})
@@ -69,12 +99,13 @@ def load():
 
 
 def infer(body):
-    seq = clean(body.get("sequence"))
+    chains = chains_of(body)
+    seq = ":".join(chains)
     with tempfile.TemporaryDirectory() as work:
         path, extra = plan(seq, work)
         out = os.path.join(work, "out")
-        cmd = ["colabfold_batch", path, out, "--model-type", MODEL_TYPE, "--num-models", str(MODELS),
-               "--num-recycle", str(RECYCLES), "--num-relax", "0"] + extra
+        cmd = ["colabfold_batch", path, out, "--model-type", MULTIMER_TYPE if len(chains) > 1 else MODEL_TYPE,
+               "--num-models", str(MODELS), "--num-recycle", str(RECYCLES), "--num-relax", "0"] + extra
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=7200, check=False)
         pdbs = sorted(glob.glob(os.path.join(out, "*_unrelaxed_rank_001*.pdb")))
         if run.returncode != 0 or not pdbs:

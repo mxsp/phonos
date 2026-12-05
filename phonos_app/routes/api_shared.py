@@ -476,11 +476,13 @@ def get_all_jobs():
             ORDER BY j.batch_id NULLS LAST, j.created_at DESC
         ''', (user_id, user_id))
 
+        from ..helpers.models import build_user_model_alias_map, get_supported_model_name
+        user_model_map = build_user_model_alias_map(db)
+
         jobs = []
         for row in cursor.fetchall():
             model_type = row['model']
-            model_info = Config.get_model_definition(model_type)
-            model_name = model_info.get('name', model_type) if model_info else model_type
+            model_name = get_supported_model_name(model_type, user_model_map=user_model_map)
 
             jobs.append({
                 'id': row['id'],
@@ -574,11 +576,13 @@ def get_api_jobs_list():
             ORDER BY j.created_at DESC
         ''', (user_id, user_id))
 
+        from ..helpers.models import build_user_model_alias_map, get_supported_model_name
+        user_model_map = build_user_model_alias_map(db)
+
         jobs = []
         for row in cursor.fetchall():
             model_type = row['model']
-            model_info = Config.get_model_definition(model_type)
-            model_name = model_info.get('name', model_type) if model_info else model_type
+            model_name = get_supported_model_name(model_type, user_model_map=user_model_map)
 
             jobs.append({
                 'id': row['id'],
@@ -766,6 +770,9 @@ def get_external_api_activity():
             LIMIT %s
         ''', (project_id, limit))
 
+        from ..helpers.models import build_user_model_alias_map, get_supported_model_name
+        user_model_map = build_user_model_alias_map(db)
+
         activity = []
         for row in cursor.fetchall():
             activity.append({
@@ -773,6 +780,7 @@ def get_external_api_activity():
                 'job_id': row['job_id'],
                 'name': row['name'],
                 'model': row['model'],
+                'model_name': get_supported_model_name(row['model'], user_model_map=user_model_map),
                 'status': row['status'],
                 'activity_type': row['activity_type'],
                 'timestamp': row['updated_at'].isoformat() if row['updated_at'] else row['created_at'].isoformat()
@@ -814,11 +822,13 @@ def get_project_api_jobs(project_id):
             ORDER BY j.created_at DESC
         ''', (project_id,))
 
+        from ..helpers.models import build_user_model_alias_map, get_supported_model_name
+        user_model_map = build_user_model_alias_map(db)
+
         jobs = []
         for row in cursor.fetchall():
             model_type = row['model']
-            model_info = Config.get_model_definition(model_type)
-            model_name = model_info.get('name', model_type) if model_info else model_type
+            model_name = get_supported_model_name(model_type, user_model_map=user_model_map)
 
             jobs.append({
                 'id': row['id'],
@@ -874,9 +884,9 @@ def get_job_details(job_id):
         if not role and not is_creator:
             return jsonify({'status': 'error', 'message': 'Access denied'}), 403
 
+        from ..helpers.models import get_supported_model_name
         model_type = row['model']
-        model_info = Config.get_model_definition(model_type)
-        model_name = model_info.get('name', model_type) if model_info else model_type
+        model_name = get_supported_model_name(model_type, db=db)
 
         # Parse policy metadata and convert artifacts to artifacts_info if needed
         metadata = {}

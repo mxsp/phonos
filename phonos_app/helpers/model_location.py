@@ -45,7 +45,9 @@ def _host_kind(url: str) -> str:
         return "remote"
     if not host:
         return "remote"
-    if host.endswith("nvidia.com"):
+    # Same rule as nim_endpoints.is_nvidia_url: "nvidia.com" or a subdomain. A bare endswith() would also
+    # label look-alikes such as "evilnvidia.com" as NVIDIA's cloud.
+    if host == "nvidia.com" or host.endswith(".nvidia.com"):
         return "nvidia"
     if host in LOCAL_NAMES or host.endswith(".localhost"):
         return "local"
@@ -310,13 +312,19 @@ def split_url(url: str) -> Dict[str, str]:
 
 
 def _live_url(spec: Dict[str, Any]) -> Optional[str]:
-    """URL the running server resolved at import time (None when the route is not loaded)."""
+    """URL the running server resolved at import time (None when the route is not loaded).
+
+    A route that defines ``current_<constant>()`` looks the URL up again for every request, so a changed
+    endpoint applies at once and there is nothing a restart would add: report nothing for it.
+    """
     import sys
 
     live = spec.get("live")
     if not live:
         return None
     mod = sys.modules.get(f"phonos_app.routes.{live[0]}")
+    if mod is not None and callable(getattr(mod, f"current_{live[1].lower()}", None)):
+        return None
     val = getattr(mod, live[1], None) if mod else None
     return str(val) if val else None
 

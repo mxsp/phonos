@@ -301,6 +301,7 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
     # Create and queue jobs for each item
     r = get_redis_connection()
     submitted_jobs = []
+    run_here = []
     failed_items = []
 
     for item in items:
@@ -364,7 +365,11 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
             }
 
             # Queue to Redis
-            r.lpush(NEW_JOBS_QUEUE, json.dumps(job_payload))
+            from .inprocess_runner import should_run_in_process
+            if should_run_in_process(job_payload.get('model')):
+                run_here.append(job_payload)  # started after the commit below
+            else:
+                r.lpush(NEW_JOBS_QUEUE, json.dumps(job_payload))
             submitted_jobs.append(job_id)
 
         except Exception as e:
@@ -377,6 +382,13 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
             failed_items.append(item['id'])
 
     db.commit()
+
+    if run_here:
+        from flask import current_app
+
+        from .inprocess_runner import start
+        for payload in run_here:
+            start(current_app._get_current_object(), payload)
 
     logger.info("Started bunch %s: %d jobs submitted, %d failed", bunch_id, len(submitted_jobs), len(failed_items))
 

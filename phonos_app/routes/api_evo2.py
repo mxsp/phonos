@@ -13,7 +13,7 @@ from ..helpers.security import csrf_protect
 
 
 # Evo2 API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
 from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
@@ -21,6 +21,12 @@ except Exception:  # pragma: no cover - minimal worker environments
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
 NVIDIA_EVO2_URL = _nim_url(('evo2', 'type-8'), "EVO2_API_URL", "https://health.api.nvidia.com/v1/biology/arc/evo2-40b/generate")
+
+
+def current_nvidia_evo2_url() -> str:
+    """NVIDIA_EVO2_URL as configured right now (the constant above is its value when the server started)."""
+    return _live_url(('evo2', 'type-8'), "EVO2_API_URL", "https://health.api.nvidia.com/v1/biology/arc/evo2-40b/generate")
+
 class _DynamicNvidiaKey:
     """Resolves NVIDIA_API_KEY dynamically (User BYOK -> Env -> Encrypted Instance DB)."""
     def _val(self) -> str:
@@ -139,6 +145,7 @@ def evo2_generate():
     Returns:
         JSON with generated sequence and optional probabilities
     """
+    endpoint_url = current_nvidia_evo2_url()  # looked up per request
     try:
         data = request.get_json()
 
@@ -226,7 +233,7 @@ def evo2_generate():
 
         # Prepare API request
         headers = {
-            **_auth_headers(NVIDIA_EVO2_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "NVCF-POLL-SECONDS": "15",
         }
@@ -248,10 +255,10 @@ def evo2_generate():
 
         # Call Evo2 API (30s connect, 300s read — model can be slow to start)
         response = requests.post(
-            url=NVIDIA_EVO2_URL,
+            url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=(30, 300)
+            timeout=(30, _read_timeout(endpoint_url, 300))
         )
 
         if response.status_code == 202:
@@ -263,7 +270,7 @@ def evo2_generate():
 
             logger.info(f"Evo2 async task: {task_id}, user={session['user_id']}")
             status_url = f"{NVIDIA_EVO2_STATUS_URL}/{task_id}"
-            poll_headers = {**_auth_headers(NVIDIA_EVO2_URL, NVIDIA_API_KEY), "Accept": "application/json"}
+            poll_headers = {**_auth_headers(endpoint_url, NVIDIA_API_KEY), "Accept": "application/json"}
             import time as _time
             deadline = _time.time() + 600  # 10 minute inline poll max
 

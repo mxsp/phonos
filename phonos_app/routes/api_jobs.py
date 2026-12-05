@@ -106,6 +106,7 @@ from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, s
 from ..helpers.file_scanner import scan_upload
 from ..helpers.advanced_validation import AdvancedSanitizer
 from ..helpers.usage_limits import charge_credits, credits_enabled, has_enough_credits
+from ..helpers import rfdiffusion_params
 
 IMAGE_ALLOWED_EXTENSIONS = Config.IMAGE_ALLOWED_EXTENSIONS
 PROJECT_ALLOWED_EXTENSIONS = Config.PROJECT_ALLOWED_EXTENSIONS
@@ -714,12 +715,14 @@ def list_project_jobs(project_id: int):
             (project_id,),
         ).fetchall()
 
+        from ..helpers.models import build_user_model_alias_map
+        user_model_map = build_user_model_alias_map(db)
+
         jobs = []
         for row in rows:
             job = dict(row)
             model_type = job.get('model')
-            model_info = Config.get_model_definition(model_type)
-            job['model_name'] = model_info.get('name', model_type) if model_info else model_type
+            job['model_name'] = get_supported_model_name(model_type, user_model_map=user_model_map)
             jobs.append(job)
 
         return jsonify(jobs)
@@ -997,6 +1000,160 @@ def get_job_logs(job_id):
         return jsonify({'status': 'error', 'message': 'Failed to fetch job logs.'}), 500
 
 
+def _decode_user_model_input(raw_job_data):
+    """Extract the saved ``input_data`` dict from ``jobs.job_data`` (encrypted or plain JSON)."""
+    if not raw_job_data:
+        return None
+    if isinstance(raw_job_data, (bytes, memoryview)):
+        data_bytes = bytes(raw_job_data)
+    elif isinstance(raw_job_data, str):
+        data_bytes = raw_job_data.encode('utf-8')
+    else:
+        return None
+
+    payload = None
+    try:
+        from encryption_util import decrypt
+        decrypted = decrypt(data_bytes)
+        if decrypted:
+            payload = json.loads(decrypted.decode('utf-8'))
+    except Exception:
+        pass
+    if payload is None:
+        try:
+            payload = json.loads(data_bytes.decode('utf-8'))
+        except Exception:
+            return None
+    if isinstance(payload, dict) and isinstance(payload.get('input_data'), dict):
+        return payload['input_data']
+    return None
+
+
+def _retry_user_model_job(db, job, user_id):
+    """Re-submit a failed local/custom model (``user-model-<id>`` or slug alias) job with its original input."""
+    from ..helpers.custom_endpoint_runner import ensure_byom_schema, execute_custom_model_job_async
+    from ..helpers.models import resolve_user_model_id
+
+    job_id = job['job_id']
+    job_db_id = job['id']
+    model_str = str(job['model'] or '').strip()
+    user_model_id = resolve_user_model_id(db, model_str)
+    if user_model_id is None:
+        eq_row = db.execute(
+            'SELECT user_model_id FROM external_job_queue WHERE job_id = %s ORDER BY id DESC LIMIT 1',
+            (job_db_id,),
+        ).fetchone()
+        if eq_row:
+            user_model_id = eq_row['user_model_id'] if hasattr(eq_row, 'keys') else eq_row[0]
+    if user_model_id is None:
+        return None
+
+    ensure_byom_schema(db)
+    model_row = db.execute('SELECT * FROM user_models WHERE id = %s', (user_model_id,)).fetchone()
+    if not model_row:
+        return jsonify({'status': 'error', 'message': 'Custom model for this job no longer exists.'}), 404
+    model_dict = dict(model_row) if isinstance(model_row, dict) or hasattr(model_row, 'keys') else {}
+    if not model_dict.get('is_active'):
+        return jsonify({'status': 'error', 'message': 'Model is currently inactive.'}), 400
+
+    input_data = _decode_user_model_input(job['job_data'])
+    if input_data is None:
+        return jsonify({'status': 'error', 'message': 'Original job input is unavailable; cannot retry.'}), 400
+
+    creator_id = job['creator_id']
+    ensure_monthly_credit_reset(db, creator_id)
+    user = db.execute('SELECT credits FROM users WHERE id = %s', (creator_id,)).fetchone()
+    avail_credits = int((user['credits'] if user else 0) or 0)
+    retry_cost = max(0, int(model_dict.get('credit_cost') or 0))
+    if not has_enough_credits(db, avail_credits, retry_cost):
+        return jsonify({'status': 'error', 'message': 'The job creator has insufficient credits to retry the job.'}), 402
+
+    try:
+        db.execute(
+            "UPDATE jobs SET status = 'queued', message = NULL, created_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
+            (job_id,),
+        )
+        updated = db.execute(
+            "UPDATE external_job_queue SET status = 'pending', completed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
+            (job_db_id,),
+        )
+        if getattr(updated, 'rowcount', 0) == 0:
+            db.execute(
+                "INSERT INTO external_job_queue (job_id, user_model_id, status, created_at) VALUES (%s, %s, 'pending', CURRENT_TIMESTAMP)",
+                (job_db_id, user_model_id),
+            )
+        db.execute(
+            'INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)',
+            (job_id, 'submitted', 'Job retried by user.'),
+        )
+        if avail_credits >= retry_cost and retry_cost > 0:
+            charge_credits(db, creator_id, retry_cost)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.error(f"DB error while retrying user model job {job_id} for user {user_id}.", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'Database error during job retry.'}), 500
+
+    try:
+        from phonos_app.app import socketio as _sio_retry
+        from ..helpers.custom_endpoint_runner import _emit_custom_job_update
+        _emit_custom_job_update(
+            _sio_retry,
+            db,
+            job_id=job_id,
+            project_id=int(job['project_id']),
+            user_id=int(user_id),
+            fallback={'job_id': job_id, 'status': 'queued', 'project_id': int(job['project_id'])},
+            terminal=False,
+        )
+    except Exception:
+        pass
+
+    endpoint_url = (model_dict.get('worker_endpoint_url') or '').strip()
+    endpoint_mode = (model_dict.get('endpoint_mode') or ('direct_http' if endpoint_url else 'webhook_bridge')).strip().lower()
+    if endpoint_url and endpoint_mode in ('direct_http', 'nvidia_nim', 'openai_compat', 'huggingface'):
+        try:
+            from phonos_app.app import socketio as _sio
+        except Exception:
+            _sio = None
+        execute_custom_model_job_async(
+            app=app,
+            socketio=_sio,
+            job_id=job_id,
+            job_db_id=int(job_db_id),
+            project_id=int(job['project_id']),
+            user_id=int(user_id),
+            model_row=model_dict,
+            input_data=input_data,
+        )
+    elif endpoint_url:
+        import threading
+        import requests as _requests
+
+        def _send_webhook():
+            try:
+                _requests.post(
+                    endpoint_url,
+                    json={
+                        'event': 'job.created',
+                        'job_id': job_id,
+                        'model_id': user_model_id,
+                        'model_name': model_dict.get('model_name'),
+                        'input_data': input_data,
+                        'created_at': datetime.utcnow().isoformat(),
+                        'callback_url': f'/api/bridge/v1/jobs/{job_id}/result',
+                    },
+                    headers={'Content-Type': 'application/json'},
+                    timeout=10,
+                )
+            except Exception as webhook_error:
+                logger.warning(f"Failed to send retry webhook for job {job_id}: {webhook_error}")
+
+        threading.Thread(target=_send_webhook, daemon=True).start()
+
+    return jsonify({'status': 'success', 'message': 'Job re-submitted successfully.', 'job_id': job_id}), 200
+
+
 @app.route('/api/jobs/<string:job_id>/retry', methods=['POST'])
 @login_required
 @csrf_protect
@@ -1016,6 +1173,9 @@ def retry_job(job_id):
 
     model_info = Config.get_model_definition(job['model'])
     if not model_info:
+        custom_resp = _retry_user_model_job(db, job, user_id)
+        if custom_resp is not None:
+            return custom_resp
         return jsonify({'status': 'error', 'message': 'Unknown model for retry.'}), 400
 
     creator_id = job['creator_id']
@@ -1151,11 +1311,16 @@ def retry_job(job_id):
                 job_payload['artifacts'] = artifacts_for_worker
         if target_queue:
             job_payload['target_queue'] = target_queue
+        from ..helpers.inprocess_runner import dispatch, should_run_in_process
         r = get_redis_connection()
         # The retry reuses job_id; drop the previous run's terminal-status lock
         # (helpers/listeners.py) or this run's result is skipped as a duplicate.
-        r.delete(f"job_terminal_lock:{job_id}")
-        r.lpush("queue:new_jobs", json.dumps(job_payload))
+        try:
+            r.delete(f"job_terminal_lock:{job_id}")
+        except redis.RedisError:
+            if not should_run_in_process(job['model'], r):
+                raise  # no Redis and no in-process runner: the job cannot run
+        dispatch(app, job_payload, r)
     except redis.RedisError:
         # If queuing fails, roll back the DB transaction
         logger.error(f"Redis error while re-queuing job {job_id} for user {user_id}.", exc_info=True)
@@ -3090,7 +3255,7 @@ def view_output(job_id):
             'view_output.html',
             job=dict(job),
             project_name=project['name'],
-            model_display_name=get_supported_model_name(job.get('model'), short=True),
+            model_display_name=get_supported_model_name(job.get('model'), short=True, db=db),
             metadata=metadata,
             embedding_summary=embedding_summary,
             evo2_view=evo2_view,
@@ -3267,6 +3432,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             # Preserve 'chains' for multimer mode (Boltz2, OpenFold3)
             if 'chains' in custom_params and isinstance(custom_params['chains'], list):
                 validated_params['chains'] = custom_params['chains']
+            # Inputs a card sends besides its declared fields (RFdiffusion's fetched RCSB structure).
+            for extra_key in rfdiffusion_params.EXTRA_CUSTOM_PARAMS:
+                if isinstance(custom_params.get(extra_key), str) and custom_params[extra_key].strip():
+                    validated_params[extra_key] = custom_params[extra_key]
             custom_params = validated_params
             job_metadata['custom_params'] = custom_params
 
@@ -4291,80 +4460,12 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             'output_path': output_path
         }
     elif job_task == 'protein_design' and model_type == 'type-12':
-        # RFDiffusion expects raw PDB content in params.input_pdb.
-        input_pdb = ''
-        pdb_source = 'unknown'
-
-        input_pdb_content = custom_params.get('input_pdb_content')
-        if isinstance(input_pdb_content, str) and input_pdb_content.strip():
-            input_pdb = input_pdb_content.strip()
-            pdb_source = 'custom_params.input_pdb_content'
-
-        if not input_pdb and isinstance(sequence_value, str) and _looks_like_pdb(sequence_value):
-            input_pdb = sequence_value.strip()
-            pdb_source = 'sequence_value'
-
-        custom_input_pdb = custom_params.get('input_pdb')
-        if not input_pdb and isinstance(custom_input_pdb, str) and _looks_like_pdb(custom_input_pdb):
-            input_pdb = custom_input_pdb.strip()
-            pdb_source = 'custom_params.input_pdb'
-
-        if not input_pdb:
-            return jsonify({
-                'status': 'error',
-                'message': 'RFDiffusion requires a valid PDB file or fetched PDB structure.'
-            }), 400
-
-        if not _has_atom_records(input_pdb):
-            return jsonify({
-                'status': 'error',
-                'message': 'RFDiffusion input PDB must contain ATOM or HETATM records.'
-            }), 400
-
-        logger.info(
-            "RFDiffusion job %s normalized input_pdb (%d chars) from %s",
-            job_id,
-            len(input_pdb),
-            pdb_source,
-        )
-
-        contigs = str(custom_params.get('contigs', '')).strip()
-        if not contigs:
-            return jsonify({'status': 'error', 'message': 'RFDiffusion requires a contig specification.'}), 400
-
-        hotspot_res_raw = custom_params.get('hotspot_res', [])
-        if isinstance(hotspot_res_raw, str):
-            hotspot_res = [part.strip() for part in hotspot_res_raw.split(',') if part.strip()]
-        elif isinstance(hotspot_res_raw, list):
-            hotspot_res = [str(part).strip() for part in hotspot_res_raw if str(part).strip()]
-        else:
-            hotspot_res = []
-
-        try:
-            diffusion_steps = int(custom_params.get('diffusion_steps', 50) or 50)
-            num_designs = int(custom_params.get('num_designs', 1) or 1)
-            noise_scale = float(custom_params.get('noise_scale', 1.0) or 1.0)
-        except (TypeError, ValueError):
-            return jsonify({
-                'status': 'error',
-                'message': 'RFDiffusion parameters diffusion_steps/num_designs/noise_scale are invalid.'
-            }), 400
-
-        params_payload = {
-            'input_pdb': input_pdb,
-            'contigs': contigs,
-            'hotspot_res': hotspot_res,
-            'diffusion_steps': diffusion_steps,
-            'num_designs': num_designs,
-            'noise_scale': noise_scale,
-        }
-
-        partial_t = custom_params.get('partial_T')
-        if partial_t not in (None, ''):
-            try:
-                params_payload['partial_T'] = int(partial_t)
-            except (TypeError, ValueError):
-                return jsonify({'status': 'error', 'message': 'RFDiffusion parameter partial_T must be an integer.'}), 400
+        # RFDiffusion expects raw PDB content in params.input_pdb (helpers/rfdiffusion_params.py).
+        rfd_params, rfd_error = rfdiffusion_params.build_params(custom_params, sequence_value)
+        if rfd_error:
+            return jsonify({'status': 'error', 'message': rfd_error}), 400
+        params_payload = rfd_params
+        logger.info("RFDiffusion job %s normalized input_pdb (%d chars)", job_id, len(rfd_params['input_pdb']))
 
         output_display_name = 'RFDiffusion Designs'
     elif job_task == 'protein_embedding':
@@ -4640,16 +4741,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
         # Keys already explicitly handled for specific job types
         handled_keys = {'ligand', 'protein', 'output_pdb', 'output_sdf'}
         if job_task == 'protein_design' and model_type == 'type-12':
-            handled_keys.update({
-                'input_pdb',
-                'input_pdb_content',
-                'contigs',
-                'hotspot_res',
-                'diffusion_steps',
-                'num_designs',
-                'noise_scale',
-                'partial_T',
-            })
+            handled_keys.update(rfdiffusion_params.HANDLED_KEYS)
         # Never let raw custom params overwrite explicitly mapped worker params.
         filtered_params = {
             k: v for k, v in custom_params.items()
@@ -4731,8 +4823,9 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
                     value_len = len(value) if value else 0
                     logger.info(f"[DiffDock Job {job_id}] {key}: length={value_len}, has_content={bool(value)}")
 
-        r = get_redis_connection()
-        r.lpush("queue:new_jobs", json.dumps(job_payload))
+        # No worker for this model: the server runs it itself (helpers/inprocess_runner.py).
+        from ..helpers.inprocess_runner import dispatch
+        dispatch(app, job_payload, get_redis_connection())
     except Exception:
         logger.error(f"Failed to queue job {job_id} for user {user_id} after DB insert.", exc_info=True)
         db.execute('DELETE FROM jobs WHERE job_id = %s', (job_id,))
@@ -4787,8 +4880,35 @@ def estimate_job_cost():
     if not model_type:
         return jsonify({'status': 'error', 'message': 'Missing model selection.'}), 400
 
+    from ..helpers.usage_limits import credits_enabled
+    from ..helpers.model_location import resolve_custom_run_location, resolve_run_location
+
+    db = get_db()
     model_info = Config.get_model_definition(model_type)
     if not model_info:
+        from ..helpers.models import resolve_user_model_id
+        uid = resolve_user_model_id(db, model_type)
+        if uid is not None:
+            row = db.execute(
+                'SELECT id, model_name, credit_cost, worker_endpoint_url FROM user_models WHERE id = %s',
+                (uid,),
+            ).fetchone()
+            if row:
+                d = dict(row) if hasattr(row, 'keys') else {
+                    'id': row[0], 'model_name': row[1], 'credit_cost': row[2], 'worker_endpoint_url': row[3]
+                }
+                loc = resolve_custom_run_location(d.get('worker_endpoint_url'))
+                is_local = (
+                    (loc and loc.get('kind') in ('local-worker', 'local-container', 'lan', 'self-hosted'))
+                    or '(self-hosted)' in str(d.get('model_name') or '').lower()
+                )
+                cost = 0 if (is_local or not credits_enabled(db)) else int(d.get('credit_cost') or 0)
+                return jsonify({
+                    'status': 'success',
+                    'estimated_cost': cost,
+                    'model': f"user-model-{d['id']}",
+                    'model_name': d.get('model_name') or f"Custom Model #{d['id']}",
+                })
         return jsonify({'status': 'error', 'message': 'Unknown model requested.'}), 400
 
     # Extract sequence and custom params
@@ -4797,8 +4917,19 @@ def estimate_job_cost():
     sequence = strip_fasta_header(raw_sequence)
     custom_params = payload.get('custom_params', {})
 
-    # Calculate adaptive cost
-    estimated_cost = Config.calculate_adaptive_credit_cost(model_type, sequence, custom_params)
+    # Calculate adaptive cost (0 when credits are disabled or model runs locally)
+    if not credits_enabled(db):
+        estimated_cost = 0
+    else:
+        loc = None
+        try:
+            loc = resolve_run_location(model_info)
+        except Exception:
+            loc = None
+        if loc and loc.get('kind') in ('local-worker', 'local-container', 'lan', 'self-hosted'):
+            estimated_cost = 0
+        else:
+            estimated_cost = Config.calculate_adaptive_credit_cost(model_type, sequence, custom_params)
 
     return jsonify({
         'status': 'success',

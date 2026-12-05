@@ -929,10 +929,13 @@ def run_both(
         if admin_name:
             prod_cmd += ["--admin-name", admin_name]
 
+    # Install/start missing dependencies (Docker, Redis, Python packages) once before spawning both children.
+    _autofix_dependencies(base_dir, None)
     # Start (or find) the shared Redis once, before both children look for it.
     _ensure_redis(base_dir, None)
+    child_env = dict(os.environ, PHONOS_AUTOFIX_DONE="1")
     print(f"Starting Phonos Playground (:{playground_port}) and Production (:{production_port}) side by side…")
-    procs = [subprocess.Popen(pg_cmd), subprocess.Popen(prod_cmd)]
+    procs = [subprocess.Popen(pg_cmd, env=child_env), subprocess.Popen(prod_cmd, env=child_env)]
 
     def _shutdown(*_args):
         for proc in procs:

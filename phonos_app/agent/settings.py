@@ -1,10 +1,13 @@
 """Provider, model and assistant settings for Phonos Copilot (Gimel AgentLab parity).
 
-Secrets live in ``phonos_agent_settings`` (and bridge automatically with the
-unified ``model_providers`` vault) sealed via ``data_crypto``. Environment
-variables take precedence when set, local inference servers (Ollama, LM Studio,
-vLLM, LAN endpoints) work keylessly out-of-the-box, and plaintext keys are
-never returned to the browser.
+Secrets live in ``phonos_agent_settings`` sealed via ``data_crypto``; plaintext
+keys are never returned to the browser.  Key resolution for an endpoint:
+
+1. ``PHONOS_AGENT_API_KEY`` (environment override, main endpoint only),
+2. the key stored on the endpoint itself (main settings or a profile),
+3. the provider key saved under Settings → API keys (``key:<provider>`` rows),
+4. the provider's own environment variable (``OPENAI_API_KEY`` …),
+5. none – local inference servers (Ollama, LM Studio, vLLM, LAN) work keyless.
 """
 from __future__ import annotations
 
@@ -13,23 +16,25 @@ import json
 import os
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 from ..helpers import data_crypto
+from . import providers as _providers
 from .db import as_dict, ensure_schema
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_MODELS = GEMINI_BASE + "/models"
 LABEL = "phonos_agent.api_key"
+VAULT_LABEL = "phonos_agent.vault_key"
+VAULT_PREFIX = "key:"
 MODEL_CACHE_SECONDS = 600
+TOOL_MODES = ("auto", "native", "text")
 
 DEFAULTS = {
     "provider_label": "Google Gemini",
     "base_url": GEMINI_BASE,
     "models_url": GEMINI_MODELS,
-    "model": "gemini-2.5-flash",
+    "model": "gemini-3.5-flash",
     "temperature": "0.2",
     "max_steps": "10",
     "timeout_s": "90",
@@ -44,6 +49,10 @@ DEFAULTS = {
     "shell_enabled": "1",
     "permission_default": "ask",
     "enabled": "0",
+    # Harness
+    "harness_prompt": "",
+    "tool_mode": "auto",
+    "max_tokens": "8192",
 }
 
 DEFAULT_PROFILE = "default"
@@ -55,10 +64,10 @@ PERMISSION_MODES = ("ask", "auto")
 PRESETS = [
     {
         "id": "gemini",
-        "label": "Google Gemini (OpenAI-compatible)",
+        "label": "Google Gemini",
         "base_url": GEMINI_BASE,
         "models_url": GEMINI_MODELS,
-        "model": "gemini-2.5-flash",
+        "model": "gemini-3.5-flash",
         "key_env": "GEMINI_API_KEY",
     },
     {
@@ -71,10 +80,10 @@ PRESETS = [
     },
     {
         "id": "anthropic",
-        "label": "Anthropic Claude (OpenAI-compatible)",
+        "label": "Anthropic Claude (native Messages API)",
         "base_url": "https://api.anthropic.com/v1",
         "models_url": "https://api.anthropic.com/v1/models",
-        "model": "claude-sonnet-4-20250514",
+        "model": "claude-opus-5-5",
         "key_env": "ANTHROPIC_API_KEY",
     },
     {
@@ -248,9 +257,143 @@ def env_key(base_url: str) -> str:
     return ""
 
 
-def _vault_fallback_key(db, base_url: str) -> str:  # noqa: ARG001 - kept for API compatibility
-    """The unified vault only stores NVIDIA / Wolfram / IBM keys; Copilot LLM keys live in agent settings."""
-    return ""
+def _override_key() -> str:
+    """``PHONOS_AGENT_API_KEY`` forces one key for the main endpoint."""
+    return _env("PHONOS_AGENT_API_KEY") or _env("AGENT_API_KEY")
+
+
+def provider_env_key(base_url: str) -> str:
+    """The provider's own environment variable (OPENAI_API_KEY …), ignoring the override."""
+    preset = provider_for_url(base_url)
+    if not preset or not preset.get("key_env"):
+        return ""
+    value = _env(preset["key_env"])
+    if not value and preset["id"] == "gemini":
+        value = _env("GOOGLE_API_KEY")
+    return value
+
+
+def provider_for_url(base_url: str) -> dict | None:
+    """The cloud preset whose host matches ``base_url`` (None for local/custom hosts)."""
+    host = _providers.host_of(base_url)
+    if not host:
+        return None
+    for preset in PRESETS:
+        if preset.get("keyless"):
+            continue
+        preset_host = _providers.host_of(preset["base_url"])
+        if preset_host and (host == preset_host or host.endswith("." + preset_host)):
+            return preset
+    return None
+
+
+def _key_hint(key: str) -> str:
+    key = _strip(key)
+    if not key:
+        return ""
+    return ("…" + key[-4:]) if len(key) > 8 else "set"
+
+
+def _clean_key(value) -> str:
+    key = _strip(value)
+    if not key:
+        return ""
+    if any(ch.isspace() for ch in key):
+        raise SettingsError("The API key must not contain spaces or line breaks.")
+    if len(key) > 512:
+        raise SettingsError("The API key is too long.")
+    return key
+
+
+def _vault_read(rows: dict, provider_id: str) -> str:
+    sealed = rows.get(VAULT_PREFIX + provider_id) or ""
+    if not sealed:
+        return ""
+    try:
+        return data_crypto.unseal(VAULT_LABEL, sealed) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _vault_fallback_key(db, base_url: str, rows: dict | None = None) -> str:
+    """The key saved under Settings → API keys for the provider of ``base_url``."""
+    preset = provider_for_url(base_url)
+    if not preset:
+        return ""
+    rows = rows if rows is not None else _read_rows(db)
+    return _vault_read(rows, preset["id"])
+
+
+def key_providers() -> list[dict]:
+    """Cloud providers that take an API key."""
+    return [p for p in PRESETS if not p.get("keyless")]
+
+
+def key_status(db) -> list[dict]:
+    """One row per cloud provider: where its key comes from, never the key itself."""
+    rows = _read_rows(db)
+    out = []
+    for preset in key_providers():
+        stored = _vault_read(rows, preset["id"])
+        env = _env(preset.get("key_env") or "") or (_env("GOOGLE_API_KEY") if preset["id"] == "gemini" else "")
+        out.append({
+            "id": preset["id"],
+            "label": preset["label"],
+            "env_var": preset.get("key_env") or "",
+            "base_url": preset["base_url"],
+            "stored": bool(stored),
+            "stored_hint": _key_hint(stored),
+            "env": bool(env),
+            "source": "database" if stored else ("environment" if env else "none"),
+            "set": bool(stored or env),
+        })
+    return out
+
+
+def save_vault_key(db, user_id: int, provider_id: str, api_key: str) -> dict:
+    ensure_schema(db)
+    if provider_id not in {p["id"] for p in key_providers()}:
+        raise SettingsError("Unknown provider.")
+    key = _clean_key(api_key)
+    if not key:
+        raise SettingsError("Paste an API key first.")
+    try:
+        sealed = data_crypto.seal(VAULT_LABEL, key)
+    except Exception as exc:  # noqa: BLE001
+        raise SettingsError(f"The API key could not be stored: {exc}") from exc
+    _upsert_setting(db, VAULT_PREFIX + provider_id, sealed, user_id)
+    db.commit()
+    model_cache_clear()
+    return next(row for row in key_status(db) if row["id"] == provider_id)
+
+
+def delete_vault_key(db, provider_id: str) -> bool:
+    ensure_schema(db)
+    cursor = db.execute(
+        "DELETE FROM phonos_agent_settings WHERE setting_key = %s", (VAULT_PREFIX + provider_id,)
+    )
+    db.commit()
+    model_cache_clear()
+    return bool(cursor.rowcount)
+
+
+def test_vault_key(db, provider_id: str, api_key: str | None = None) -> dict:
+    """List models of a cloud provider with its stored (or a just-typed) key."""
+    preset = next((p for p in key_providers() if p["id"] == provider_id), None)
+    if not preset:
+        raise SettingsError("Unknown provider.")
+    key = _clean_key(api_key) if api_key else ""
+    if not key:
+        key = _vault_read(_read_rows(db), provider_id) or provider_env_key(preset["base_url"])
+    if not key:
+        raise SettingsError("No key is stored for this provider yet.")
+    info = {"base_url": preset["base_url"], "models_url": preset["models_url"], "api_key": key, "keyless": False}
+    try:
+        result = _providers.list_models(info)
+    except _providers.ProviderHTTPError as exc:
+        raise SettingsError(exc.detail) from exc
+    return {"ok": True, "provider": provider_id, "models": len(result["models"]),
+            "sample": [m["id"] for m in result["models"][:8]]}
 
 
 def _read_rows(db) -> dict[str, str]:
@@ -281,16 +424,24 @@ def read_settings(db) -> dict:
         or (base_url.rstrip("/") + "/models")
     )
     keyless = is_keyless_url(base_url)
-    key = env_key(base_url)
-    db_key = rows.get("api_key") or _vault_fallback_key(db, base_url)
-    if key:
-        key_source = "environment"
-    elif db_key:
-        key_source = "database"
+    override = _override_key()
+    main_key = _open_key(rows.get("api_key") or "")
+    vault_key = _vault_fallback_key(db, base_url, rows)
+    provider_env = provider_env_key(base_url)
+    if override:
+        key_source, active = "environment", override
+    elif main_key:
+        key_source, active = "database", main_key
+    elif vault_key:
+        key_source, active = "vault", vault_key
+    elif provider_env:
+        key_source, active = "environment", provider_env
     elif keyless:
-        key_source = "keyless"
+        key_source, active = "keyless", ""
     else:
-        key_source = "none"
+        key_source, active = "none", ""
+    key_provider = provider_for_url(base_url)
+    tool_mode = rows.get("tool_mode") or DEFAULTS["tool_mode"]
 
     return {
         "provider_label": rows.get("provider_label") or DEFAULTS["provider_label"],
@@ -304,11 +455,19 @@ def read_settings(db) -> dict:
         "context_chars": rows.get("context_chars") or DEFAULTS["context_chars"],
         "web_enabled": rows.get("web_enabled", DEFAULTS["web_enabled"]) == "1",
         "system_prompt": rows.get("system_prompt") or "",
-        "api_key_set": bool(key or db_key or keyless),
+        "api_key_set": bool(active or keyless),
         "api_key_source": key_source,
+        "api_key_hint": _key_hint(active),
+        "main_key_stored": bool(main_key),
+        "key_provider": key_provider["id"] if key_provider else "",
+        "key_provider_label": key_provider["label"] if key_provider else "",
+        "kind": _providers.kind_for(base_url),
         "keyless": keyless,
         "key_managed": False,
-        "env_locked": bool(_env("PHONOS_AGENT_BASE_URL") or _env("PHONOS_AGENT_API_KEY")),
+        "env_locked": bool(_env("PHONOS_AGENT_BASE_URL") or override),
+        "harness_prompt": rows.get("harness_prompt") or "",
+        "tool_mode": tool_mode if tool_mode in TOOL_MODES else "auto",
+        "max_tokens": rows.get("max_tokens") or DEFAULTS["max_tokens"],
         "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
         "subagent_profile": rows.get("subagent_profile") or "",
         "subagent_model": rows.get("subagent_model") or "",
@@ -346,8 +505,18 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "shell_enabled",
         "permission_default",
         "enabled",
+        "harness_prompt",
+        "tool_mode",
+        "max_tokens",
     }
     updates: dict[str, str] = {}
+    if "harness_prompt" in payload:
+        updates["harness_prompt"] = str(payload.get("harness_prompt") or "").strip()[:16000]
+    if "tool_mode" in payload:
+        mode = _strip(payload.get("tool_mode")).lower() or "auto"
+        if mode not in TOOL_MODES:
+            raise SettingsError("Tool calling must be auto, native or text.")
+        updates["tool_mode"] = mode
     if "reasoning_effort" in payload:
         effort = _strip(payload.get("reasoning_effort")).lower()
         if effort not in EFFORTS:
@@ -372,8 +541,10 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         _ENABLED_CACHE.clear()
     if "base_url" in payload:
         updates["base_url"] = validate_url(payload.get("base_url"), field="Base URL")
-    if "models_url" in payload and _strip(payload.get("models_url")):
-        updates["models_url"] = validate_url(payload.get("models_url"), field="Models URL")
+    if "models_url" in payload:
+        # Empty means "derive from the base URL" (<base>/models).
+        raw_models = _strip(payload.get("models_url"))
+        updates["models_url"] = validate_url(raw_models, field="Models URL") if raw_models else ""
     if "model" in payload:
         updates["model"] = _strip(payload.get("model"))[:160]
     if "provider_label" in payload:
@@ -386,8 +557,9 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if not 0 <= temperature <= 2:
             raise SettingsError("Temperature must be between 0 and 2.")
         updates["temperature"] = str(temperature)
-    for name, low, high in (("max_steps", 1, 30), ("timeout_s", 15, 600), ("history_messages", 4, 200),
-                            ("context_chars", 8000, 2_000_000)):
+    for name, low, high in (("max_steps", 1, 30), ("timeout_s", 15, 900), ("history_messages", 4, 100),
+                            ("context_chars", 8000, 2_000_000),
+                            ("max_tokens", 256, 128000)):
         if name in payload:
             try:
                 value = int(payload.get(name))
@@ -425,7 +597,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
             "DELETE FROM phonos_agent_settings WHERE setting_key = %s", ("api_key",)
         )
     if _strip(payload.get("api_key")):
-        sealed = _seal_key(payload.get("api_key"))
+        sealed = _seal_key(_clean_key(payload.get("api_key")))
         existing = db.execute(
             "SELECT setting_key FROM phonos_agent_settings WHERE setting_key = %s",
             ("api_key",),
@@ -451,23 +623,20 @@ def provider(db, profile_id: str | None = None) -> dict:
     if profile_id and profile_id != DEFAULT_PROFILE:
         profile = get_profile(db, profile_id, with_key=True)
         if profile:
-            return profile_provider(profile)
+            return profile_provider(profile, db=db)
     settings = read_settings(db)
     base_url = validate_url(settings["base_url"])
     keyless = is_keyless_url(base_url)
-    key = env_key(base_url)
-    source = "environment" if key else "none"
+    rows = _read_rows(db)
+    key, source = _override_key(), "environment"
     if not key:
-        rows = _read_rows(db)
-        key = _open_key(rows.get("api_key") or "")
-        if key:
-            source = "database"
-        else:
-            key = _vault_fallback_key(db, base_url)
-            if key:
-                source = "vault"
-            elif keyless:
-                source = "keyless"
+        key, source = _open_key(rows.get("api_key") or ""), "database"
+    if not key:
+        key, source = _vault_fallback_key(db, base_url, rows), "vault"
+    if not key:
+        key, source = provider_env_key(base_url), "environment"
+    if not key:
+        source = "keyless" if keyless else "none"
     models_url = settings.get("models_url") or (base_url + "/models")
     try:
         models_url = validate_url(models_url, field="Models URL")
@@ -480,85 +649,55 @@ def provider(db, profile_id: str | None = None) -> dict:
         "api_key": key,
         "keyless": keyless,
         "api_key_source": source,
+        "kind": _providers.kind_for(base_url),
     }
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
+def fetch_models_full(db, *, refresh: bool = False, profile_id: str | None = None,
+                      include_all: bool = False) -> dict:
+    """The endpoint's models with metadata, cached for ten minutes per endpoint and key."""
+    info = provider(db, profile_id)
+    if not info.get("api_key") and not info.get("keyless"):
+        raise SettingsError(
+            "No API key for this endpoint. Add one under Settings → API keys "
+            "(or pick a local, keyless preset such as Ollama)."
+        )
+    cache_key = "|".join([info["models_url"], info["base_url"], _key_hint(info.get("api_key") or ""),
+                          "all" if include_all else "chat"])
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _MODEL_CACHE.get(cache_key)
+    if cached and not refresh and now - cached[0] < MODEL_CACHE_SECONDS:
+        return cached[1]
+    try:
+        result = _providers.list_models(info, include_all=include_all)
+    except _providers.ProviderHTTPError as exc:
+        raise SettingsError(exc.detail) from exc
+    result["kind"] = info.get("kind") or _providers.kind_for(info["base_url"])
+    result["key_source"] = info.get("api_key_source")
+    with _CACHE_LOCK:
+        _MODEL_CACHE[cache_key] = (now, result)
+    return result
 
 
 def fetch_models(db, *, refresh: bool = False, profile_id: str | None = None) -> list[dict]:
-    """Return the endpoint's model list, cached for ten minutes."""
-    info = provider(db, profile_id)
-    key = info["models_url"]
-    base_url = info["base_url"]
-    now = time.time()
-    with _CACHE_LOCK:
-        cached = _MODEL_CACHE.get(key)
-    if cached and not refresh and now - cached[0] < MODEL_CACHE_SECONDS:
-        return cached[1]
-
-    headers = {"Accept": "application/json", "User-Agent": "phonos-agent/1.0"}
-    if info["api_key"]:
-        if "api.anthropic.com" in base_url:
-            headers["x-api-key"] = info["api_key"]
-            headers["anthropic-version"] = "2023-06-01"
-        else:
-            headers["Authorization"] = "Bearer " + info["api_key"]
-    request = urllib.request.Request(info["models_url"], headers=headers)
-    try:
-        with _OPENER.open(request, timeout=20) as response:
-            body = response.read(2 * 1024 * 1024)
-    except urllib.error.HTTPError as exc:
-        raise SettingsError(f"The model endpoint answered with HTTP {exc.code}.") from exc
-    except Exception as exc:
-        raise SettingsError(f"The model endpoint is not reachable: {exc}") from exc
-    try:
-        payload = json.loads(body.decode("utf-8", "replace"))
-    except ValueError as exc:
-        raise SettingsError("The model endpoint did not return JSON.") from exc
-    rows = payload.get("data") if isinstance(payload, dict) else payload
-    if isinstance(payload, dict) and not rows:
-        rows = payload.get("models") or payload.get("items") or []
-    models: list[dict] = []
-    for row in rows or []:
-        if isinstance(row, str):
-            models.append({"id": row})
-            continue
-        if not isinstance(row, dict):
-            continue
-        ident = row.get("id") or row.get("name") or row.get("model")
-        if not ident:
-            continue
-        ident = str(ident)
-        if _base_is_gemini(base_url) and ident.startswith("models/"):
-            ident = ident[len("models/"):]
-        item = {"id": ident[:200]}
-        if row.get("name") and row.get("name") != ident:
-            item["name"] = str(row["name"])[:200]
-        models.append(item)
-    models.sort(key=lambda item: item["id"])
-    with _CACHE_LOCK:
-        _MODEL_CACHE[key] = (now, models)
-    return models
+    """Return the endpoint's chat models (list form, kept for older callers)."""
+    return fetch_models_full(db, refresh=refresh, profile_id=profile_id)["models"]
 
 
 def test_provider(db, profile_id: str | None = None) -> dict:
     info = provider(db, profile_id)
-    if not info["api_key"] and not info.get("keyless"):
-        raise SettingsError(
-            "No API key is configured. Set one in Settings, Models & Endpoints, or the server environment."
-        )
-    models = fetch_models(db, refresh=True, profile_id=profile_id)
+    result = fetch_models_full(db, refresh=True, profile_id=profile_id)
+    model = _strip(info.get("model"))
+    ids = {m["id"] for m in result["models"]}
     return {
         "ok": True,
         "base_url": info["base_url"],
-        "models": len(models),
+        "kind": result.get("kind"),
+        "models": len(result["models"]),
         "key_source": info["api_key_source"],
+        "model": model,
+        "model_listed": (model in ids) if model and ids else None,
     }
 
 
@@ -592,10 +731,7 @@ def model_cache_clear() -> None:
 
 
 def build_chat_url(base_url: str) -> str:
-    base = base_url.rstrip("/")
-    if base.endswith("/chat/completions"):
-        return base
-    return base + "/chat/completions"
+    return _providers.chat_url(base_url)
 
 
 # ---------------------------------------------------------------------------
@@ -625,13 +761,14 @@ def enabled_source(rows: dict | None = None) -> str:
 
 
 def copilot_ui_visible() -> bool:
-    """Whether Phonos shows Copilot's entry points (sidebar, project tab, buttons).
+    """Whether Phonos shows Copilot's entry points (sidebar, panel, project tab, buttons).
 
-    Copilot is hidden from the UI for now. ``PHONOS_SHOW_COPILOT=1`` shows the entry
-    points again; ``/agent`` itself and its API are unchanged.
+    Shown by default; ``PHONOS_SHOW_COPILOT=0`` (or false/no/off) hides them. Users only
+    see them once Copilot is enabled; administrators also see them while it is off, to set
+    it up. ``/agent`` and its API do not depend on this switch.
     """
-    raw = os.environ.get("PHONOS_SHOW_COPILOT", "")
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    raw = os.environ.get("PHONOS_SHOW_COPILOT", "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
 
 
 def copilot_enabled(db=None, rows: dict | None = None) -> bool:
@@ -685,11 +822,13 @@ def _upsert_setting(db, key: str, value: str, user_id: int | None) -> None:
         )
 
 
-def _profile_public(item: dict) -> dict:
+def _profile_public(item: dict, rows: dict | None = None) -> dict:
     base_url = item.get("base_url") or ""
     sealed = item.get("api_key") or ""
-    env = env_key(base_url) if item.get("use_env_key", True) else ""
+    env = provider_env_key(base_url) if item.get("use_env_key", True) else ""
     keyless = is_keyless_url(base_url)
+    preset = provider_for_url(base_url)
+    vault = bool(preset and rows is not None and rows.get(VAULT_PREFIX + preset["id"]))
     return {
         "id": item.get("id"),
         "label": item.get("label") or item.get("id"),
@@ -697,9 +836,10 @@ def _profile_public(item: dict) -> dict:
         "models_url": item.get("models_url") or (base_url.rstrip("/") + "/models" if base_url else ""),
         "model": item.get("model") or "",
         "fast_model": item.get("fast_model") or "",
-        "api_key_set": bool(sealed or env or keyless),
-        "api_key_source": "database" if sealed else ("environment" if env else ("keyless" if keyless else "none")),
+        "api_key_set": bool(sealed or vault or env or keyless),
+        "api_key_source": "database" if sealed else ("vault" if vault else ("environment" if env else ("keyless" if keyless else "none"))),
         "keyless": keyless,
+        "kind": _providers.kind_for(base_url) if base_url else "openai",
     }
 
 
@@ -727,7 +867,7 @@ def list_profiles(db) -> list[dict]:
         except ValueError:
             continue
         if isinstance(item, dict) and item.get("id"):
-            out.append(_profile_public(item))
+            out.append(_profile_public(item, rows))
     return out
 
 
@@ -752,19 +892,22 @@ def get_profile(db, profile_id: str, *, with_key: bool = False) -> dict | None:
         except Exception:  # noqa: BLE001
             item["api_key_plain"] = ""
         return item
-    return _profile_public(item)
+    return _profile_public(item, rows)
 
 
-def profile_provider(item: dict) -> dict:
+def profile_provider(item: dict, db=None) -> dict:
     base_url = validate_url(item.get("base_url") or "")
-    key = item.get("api_key_plain") or env_key(base_url)
+    key = item.get("api_key_plain") or ""
+    vault = _vault_fallback_key(db, base_url) if (not key and db is not None) else ""
+    key = key or vault or provider_env_key(base_url)
     keyless = is_keyless_url(base_url)
     models_url = item.get("models_url") or (base_url + "/models")
     try:
         models_url = validate_url(models_url, field="Models URL")
     except SettingsError:
         models_url = base_url + "/models"
-    source = "database" if item.get("api_key_plain") else ("environment" if key else ("keyless" if keyless else "none"))
+    source = "database" if item.get("api_key_plain") else (
+        "vault" if vault else ("environment" if key else ("keyless" if keyless else "none")))
     return {
         "base_url": base_url,
         "model": _strip(item.get("model")),
@@ -773,6 +916,7 @@ def profile_provider(item: dict) -> dict:
         "keyless": keyless,
         "api_key_source": source,
         "profile": item.get("id"),
+        "kind": _providers.kind_for(base_url),
     }
 
 
@@ -795,13 +939,13 @@ def save_profile(db, user_id: int, payload: dict) -> dict:
         item["api_key"] = ""
     if _strip(payload.get("api_key")):
         try:
-            item["api_key"] = data_crypto.seal(PROFILE_KEY_LABEL, _strip(payload.get("api_key")))
+            item["api_key"] = data_crypto.seal(PROFILE_KEY_LABEL, _clean_key(payload.get("api_key")))
         except Exception as exc:  # noqa: BLE001
             raise SettingsError(f"The API key could not be stored: {exc}") from exc
     _upsert_setting(db, PROFILE_PREFIX + profile_id, json.dumps(item), user_id)
     db.commit()
     model_cache_clear()
-    return _profile_public(item)
+    return _profile_public(item, _read_rows(db))
 
 
 def delete_profile(db, profile_id: str) -> bool:

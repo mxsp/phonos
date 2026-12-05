@@ -436,6 +436,7 @@
                         h('p', { class: 'pa-muted', text: (job.name || job.job_id) + ' · ' + (job.status || 'submitted') }),
                     ]),
                 ]));
+                if (job.job_id) followUpJob(job, action);
                 if (auto && job.job_id) {
                     close();
                     showJobOutput(job.job_id);
@@ -491,6 +492,24 @@
             .catch(function () { /* current project remains */ });
 
         if (auto) setTimeout(function () { if (overlay.parentNode) run.click(); }, 900);
+    }
+
+    // After the user confirmed a run, tell Copilot so it can follow the job and explain the result.
+    function followUpJob(job, action) {
+        const model = (action && (action.model_name || action.model_label || action.model_id)) || job.model || 'the model';
+        const text = '[Phonos] I confirmed the run. Job ' + job.job_id + ' (' + model + ') has started. '
+            + 'Wait for it with wait_for_job, then summarize the result and suggest the next step.';
+        state.pendingFollowUp = text;
+        if (!state.busy) setTimeout(flushFollowUp, 400);
+    }
+
+    function flushFollowUp() {
+        const text = state.pendingFollowUp;
+        if (!text || state.busy || !state.chat) return;
+        state.pendingFollowUp = '';
+        if (state.stageEls.input) state.stageEls.input.value = text;
+        setTab('chat');
+        sendMessage();
     }
 
     function consumePendingAction() {
@@ -587,8 +606,10 @@
             const query = params.toString();
             const data = await api('GET', '/models' + (query ? '?' + query : ''));
             state.models = data.models || [];
+            state.modelsError = '';
         } catch (err) {
             state.models = [];
+            state.modelsError = err.message || 'Models could not be loaded.';
         }
         renderModelPicker();
         return state.models;
@@ -1140,6 +1161,10 @@
         const assistantWrap = h('div', { class: 'pa-msg pa-msg-assistant' }, [
             h('div', { class: 'pa-msg-avatar' }, [icon('spark', 16)]),
             h('div', { class: 'pa-msg-bubble' }, [
+                h('details', { class: 'pa-thinking', hidden: true }, [
+                    h('summary', { text: 'Thinking…' }),
+                    h('div', { class: 'pa-thinking-text' }),
+                ]),
                 h('div', { class: 'pa-stream-tools' }),
                 h('div', { class: 'pa-stream-extras' }),
                 h('div', { class: 'pa-stream-text', text: '' }),
@@ -1153,6 +1178,9 @@
         }
         state.streamEl = assistantWrap.querySelector('.pa-stream-text');
         state.streamExtras = assistantWrap.querySelector('.pa-stream-extras');
+        state.streamThinking = assistantWrap.querySelector('.pa-thinking');
+        state.streamThinkingText = '';
+        if (!state.streamText) state.streamEl.appendChild(h('span', { class: 'pa-typing', text: 'Working…' }));
         state.subCards = {};
         state.approvalCards = {};
         const streamTools = assistantWrap.querySelector('.pa-stream-tools');
@@ -1207,6 +1235,7 @@
                 renderMessages();
                 loadChats().catch(function () { /* ignore */ });
             } catch (err) { /* keep the streamed text visible */ }
+            if (state.pendingFollowUp) setTimeout(flushFollowUp, 300);
         }
     }
 
@@ -1223,9 +1252,17 @@
         if (event.type === 'delta') {
             state.streamText += event.text || '';
             if (state.streamEl) state.streamEl.textContent = state.streamText;
+            if (state.streamThinking && state.streamThinkingText) state.streamThinking.querySelector('summary').textContent = 'Thought';
             scrollMessages();
         } else if (event.type === 'reasoning') {
-            // Reasoning is intentionally not stored; show nothing to keep the answer clean.
+            // Shown live in a collapsed block; reasoning is not stored with the chat.
+            state.streamThinkingText += event.text || '';
+            if (state.streamThinking) {
+                state.streamThinking.hidden = false;
+                state.streamThinking.querySelector('.pa-thinking-text').textContent = state.streamThinkingText;
+            }
+        } else if (event.type === 'notice') {
+            if (state.streamExtras) state.streamExtras.appendChild(h('div', { class: 'pa-notice pa-notice-sm', text: event.text || '' }));
         } else if (event.type === 'tool_call') {
             state.streamToolCalls.push({
                 id: event.id,
@@ -1252,10 +1289,18 @@
             }
             if (event.client_action) handleAction(event.client_action);
         } else if (event.type === 'assistant') {
-            if (event.content && state.streamEl) state.streamEl.textContent = event.content;
+            // Keep the text of every step; separate steps that end in tool calls.
+            if ((event.tool_calls || []).length && state.streamText && !/\n$/.test(state.streamText)) state.streamText += '\n\n';
         } else if (event.type === 'error') {
             showError(event.detail || 'The assistant reported an error.');
+            const settingsIssue = event.code === 'auth' || event.code === 'not_found' || /API key|model/i.test(event.detail || '');
+            if (settingsIssue && state.stageEls.error && state.stageEls.error.firstChild) {
+                state.stageEls.error.firstChild.insertBefore(
+                    button('Open settings', 'pa-btn pa-btn-sm', function () { setTab('settings'); }, 'tools'),
+                    state.stageEls.error.firstChild.lastChild);
+            }
         } else if (event.type === 'done') {
+            if (event.step_limit && state.streamExtras) state.streamExtras.appendChild(h('div', { class: 'pa-notice pa-notice-sm', text: 'Step limit reached – ask Copilot to continue if more is needed.' }));
             if (state.autoSpeak || state.live) speakText(state.streamText);
             const stats = event.stats || {};
             const extras = streamExtras();
@@ -1406,10 +1451,13 @@
             picker.appendChild(h('option', { value: model.id, text: model.id }));
         });
         if (current && !seen.has(current)) picker.appendChild(h('option', { value: current, text: current }));
-        if (!picker.children.length) picker.appendChild(h('option', { value: '', text: 'Default model' }));
+        if (!picker.children.length) picker.appendChild(h('option', { value: '', text: state.modelsError ? 'No models – see Settings' : 'Default model' }));
         picker.value = current;
         const provider = state.config && state.config.settings && state.config.settings.provider_label;
-        picker.title = 'Model for this chat' + (provider ? ' · ' + provider : '');
+        picker.title = state.modelsError
+            ? 'Models could not be loaded: ' + state.modelsError
+            : 'Model for this chat' + (provider ? ' · ' + provider : '');
+        picker.classList.toggle('is-warn', !!state.modelsError);
     }
 
     async function selectChatModel(value) {
@@ -2429,6 +2477,33 @@
         return wrap;
     }
 
+    function keySourceText(settings) {
+        const src = settings.api_key_source;
+        const hint = settings.api_key_hint ? ' (' + settings.api_key_hint + ')' : '';
+        if (src === 'keyless') return 'Local endpoint: no key needed.';
+        if (src === 'database') return 'Using the key stored on this endpoint' + hint + '.';
+        if (src === 'vault') return 'Using the ' + (settings.key_provider_label || 'provider') + ' key from API keys' + hint + '.';
+        if (src === 'environment') return 'Using a key from the server environment' + hint + '.';
+        return settings.key_provider
+            ? 'No key yet: add your ' + (settings.key_provider_label || settings.key_provider) + ' key under API keys below.'
+            : 'No key yet: paste one under “Endpoint key” (or use a local, keyless server).';
+    }
+
+    function modelLabel(model) {
+        const bits = [model.id];
+        if (model.name && model.name !== model.id) bits.push('· ' + model.name);
+        if (model.context) bits.push('· ' + Math.round(model.context / 1000) + 'k ctx');
+        if (model.tools === false) bits.push('· no tools');
+        return bits.join(' ');
+    }
+
+    function section(title, subtitle) {
+        const node = h('section', { class: 'pa-settings-section' });
+        node.appendChild(h('h3', { text: title }));
+        if (subtitle) node.appendChild(h('p', { class: 'pa-muted', text: subtitle }));
+        return node;
+    }
+
     function renderSettingsPanel(host) {
         clear(host);
         const config = state.config;
@@ -2438,179 +2513,314 @@
             return;
         }
         const settings = config.settings || {};
-        const isAdmin = config.user && config.user.is_admin;
+        const isAdmin = !!(config.user && config.user.is_admin);
         host.appendChild(h('div', { class: 'pa-panel-head' }, [
-            h('div', {}, [h('h2', { text: 'Assistant settings' }),
-                h('p', { class: 'pa-muted', text: isAdmin ? 'Admins can change the provider. Keys are never shown back.' : 'Only an administrator can change the provider.' })]),
+            h('div', {}, [h('h2', { text: 'Copilot settings' }),
+                h('p', { class: 'pa-muted', text: isAdmin
+                    ? 'Choose a provider and model, add API keys, and tune the harness. Keys are sealed on the server and never shown again.'
+                    : 'Only an administrator can change the provider, keys and harness.' })]),
         ]));
         if (settings.env_locked) {
-            host.appendChild(h('div', { class: 'pa-notice', text: 'The endpoint or key is set in the server environment; environment values win.' }));
+            host.appendChild(h('div', { class: 'pa-notice', text: 'PHONOS_AGENT_BASE_URL / PHONOS_AGENT_API_KEY is set in the server environment; those values win over this form.' }));
         }
-        const form = h('form', { class: 'pa-settings-form' });
+        host.appendChild(renderEnableCard());
+        host.appendChild(renderProviderSection(host));
+        if (isAdmin) host.appendChild(renderKeysSection(host));
+        host.appendChild(renderHarnessSection());
+        host.appendChild(renderProfilesSection());
+        host.appendChild(renderCoworkSettings());
+        host.appendChild(renderConnectionsSection());
+    }
 
+    // -- provider & model --------------------------------------------------
+    function renderProviderSection(host) {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const isAdmin = !!(config.user && config.user.is_admin);
+        const node = section('Provider & model', 'The main endpoint every chat uses unless it picks another endpoint profile.');
+        const form = h('form', { class: 'pa-settings-form' });
+        form.addEventListener('submit', function (event) { event.preventDefault(); });
         let providerLabel = settings.provider_label || '';
-        let keyManaged = !!settings.key_managed;
 
         const presets = h('select', { class: 'pa-select', disabled: !isAdmin });
-        presets.appendChild(h('option', { value: '', text: 'Choose a preset…' }));
+        presets.appendChild(h('option', { value: '', text: 'Custom endpoint' }));
         (config.presets || []).forEach(function (preset) {
             presets.appendChild(h('option', { value: preset.id, text: preset.label }));
         });
-        const matchingPreset = (config.presets || []).find(function (preset) {
-            return preset.label === providerLabel || (preset.base_url && preset.base_url === settings.base_url);
-        });
-        if (matchingPreset) presets.value = matchingPreset.id;
-        form.appendChild(field('Preset', presets));
+        const match = (config.presets || []).find(function (preset) { return preset.base_url && preset.base_url === settings.base_url; });
+        presets.value = match ? match.id : '';
+        const baseUrl = h('input', { type: 'url', value: settings.base_url || '', disabled: !isAdmin, placeholder: 'https://…/v1' });
+        const modelsUrl = h('input', { type: 'url', value: settings.models_url || '', disabled: !isAdmin, placeholder: 'default: <base URL>/models' });
+        const keyStatus = h('p', { class: 'pa-key-status' + (settings.api_key_set ? '' : ' is-warn'), text: keySourceText(settings) });
+        const endpointKey = h('input', { type: 'password', autocomplete: 'off', disabled: !isAdmin,
+            placeholder: settings.main_key_stored ? 'A key is stored on this endpoint – leave empty to keep it' : 'Optional – overrides the provider key from API keys' });
 
-        const baseUrl = h('input', { type: 'url', value: settings.base_url || '', disabled: !isAdmin });
-        const modelsUrl = h('input', { type: 'url', value: settings.models_url || '', disabled: !isAdmin });
-        const modelSelect = h('select', { class: 'pa-select', disabled: !isAdmin });
-        const customModel = h('input', { type: 'text', placeholder: 'Custom model id', disabled: !isAdmin, hidden: true });
-        const apiKey = h('input', { type: 'password', placeholder: settings.api_key_set ? 'Key is set (' + (settings.api_key_source || '') + ')' : 'Paste an API key', disabled: !isAdmin });
-        const keyRow = h('div', { class: 'pa-key-row' });
-        const keyNote = h('div', { class: 'pa-notice', text: 'The API key for this provider is managed on the server. It is used by the assistant and never shown or stored from this form.' });
-        const temperature = h('input', { type: 'number', min: '0', max: '2', step: '0.1', value: settings.temperature || '0.2', disabled: !isAdmin });
-        const maxSteps = h('input', { type: 'number', min: '1', max: '20', value: settings.max_steps || '8', disabled: !isAdmin });
-        const timeout = h('input', { type: 'number', min: '15', max: '110', value: settings.timeout_s || '90', disabled: !isAdmin });
-        const history = h('input', { type: 'number', min: '4', max: '100', value: settings.history_messages || '24', disabled: !isAdmin });
-        const web = h('input', { type: 'checkbox', checked: !!settings.web_enabled, disabled: !isAdmin });
-        const systemPrompt = h('textarea', { rows: '4', disabled: !isAdmin, placeholder: 'Optional operator instruction appended to the system prompt.' });
-        systemPrompt.value = settings.system_prompt || '';
-
-        const populateModelSelect = function (current) {
-            const value = current || (state.pendingModel || settings.model || '');
+        // model chooser: search box + list + custom id
+        let chosen = state.pendingModelSetting || settings.model || '';
+        let showAll = false;
+        const modelSearch = h('input', { type: 'search', class: 'pa-model-search', placeholder: 'Search models…', disabled: !isAdmin });
+        const modelSelect = h('select', { class: 'pa-select pa-model-select', size: '7', disabled: !isAdmin, 'aria-label': 'Model' });
+        const modelCustom = h('input', { type: 'text', placeholder: 'or type a model id', value: chosen, disabled: !isAdmin });
+        const modelMeta = h('div', { class: 'pa-muted pa-model-meta' });
+        const allToggle = h('input', { type: 'checkbox', disabled: !isAdmin });
+        const fillModels = function () {
             clear(modelSelect);
-            const seen = new Set();
-            (state.models || []).forEach(function (model) {
-                if (!model.id || seen.has(model.id)) return;
-                seen.add(model.id);
-                modelSelect.appendChild(h('option', { value: model.id, text: model.id }));
+            const term = modelSearch.value.trim().toLowerCase();
+            const list = (state.settingsModels || []).filter(function (m) {
+                return !term || m.id.toLowerCase().indexOf(term) >= 0 || String(m.name || '').toLowerCase().indexOf(term) >= 0;
             });
-            if (value && !seen.has(value)) modelSelect.appendChild(h('option', { value: value, text: value }));
-            const custom = h('option', { value: '__custom__', text: 'Custom model id…' });
-            modelSelect.appendChild(custom);
-            if (value) {
-                modelSelect.value = value;
-                customModel.value = '';
-                customModel.hidden = true;
-            } else if (modelSelect.options.length) {
-                modelSelect.selectedIndex = 0;
-            }
+            list.slice(0, 500).forEach(function (m) { modelSelect.appendChild(h('option', { value: m.id, text: modelLabel(m) })); });
+            if (chosen && list.some(function (m) { return m.id === chosen; })) modelSelect.value = chosen;
+            const info = state.settingsModelsInfo || {};
+            if (state.settingsModelsError) modelMeta.textContent = state.settingsModelsError;
+            else if (!(state.settingsModels || []).length) modelMeta.textContent = 'No models loaded yet. Save the endpoint and its key, then press “Load models”.';
+            else modelMeta.textContent = (state.settingsModels || []).length + ' models' + (info.hidden ? ' (' + info.hidden + ' non-chat hidden)' : '') + (term ? ' · ' + list.length + ' match' : '') + (chosen ? ' · selected: ' + chosen : '');
         };
-        modelSelect.addEventListener('change', function () {
-            customModel.hidden = modelSelect.value !== '__custom__';
-            if (!customModel.hidden) customModel.focus();
-        });
-        populateModelSelect(settings.model);
-
-        const updateKeyVisibility = function () {
-            clear(keyRow);
-            keyNote.hidden = !keyManaged;
-            if (keyManaged) {
-                keyRow.appendChild(h('p', { class: 'pa-muted', text: settings.api_key_set ? 'A server-side key is available to Copilot.' : 'No server-side key is configured yet.' }));
-            } else {
-                keyRow.appendChild(apiKey);
+        const loadSettingsModels = async function (refresh) {
+            modelMeta.textContent = 'Loading models…';
+            state.settingsModelsError = '';
+            try {
+                const params = new URLSearchParams();
+                if (refresh) params.set('refresh', '1');
+                if (showAll) params.set('all', '1');
+                const data = await api('GET', '/models' + (params.toString() ? '?' + params : ''));
+                state.settingsModels = data.models || [];
+                state.settingsModelsInfo = data;
+            } catch (err) {
+                state.settingsModels = [];
+                state.settingsModelsError = err.message;
             }
+            fillModels();
         };
-        updateKeyVisibility();
+        modelSearch.addEventListener('input', fillModels);
+        modelSelect.addEventListener('change', function () { chosen = modelSelect.value; modelCustom.value = chosen; fillModels(); });
+        modelCustom.addEventListener('input', function () { chosen = modelCustom.value.trim(); });
+        allToggle.addEventListener('change', function () { showAll = allToggle.checked; loadSettingsModels(true); });
 
-        const applyPreset = function (preset) {
+        presets.addEventListener('change', function () {
+            const preset = (config.presets || []).find(function (item) { return item.id === presets.value; });
             if (!preset) return;
             baseUrl.value = preset.base_url || '';
             modelsUrl.value = preset.models_url || '';
+            lastBase = baseUrl.value.replace(/\/+$/, '');
             providerLabel = preset.label || providerLabel;
-            keyManaged = !!preset.hidden_key;
-            populateModelSelect(preset.model || '');
-            updateKeyVisibility();
-            loadModels(true).then(function () { populateModelSelect(preset.model || ''); }).catch(function () { /* ignore */ });
-        };
-        presets.addEventListener('change', function () {
-            const preset = (config.presets || []).find(function (item) { return item.id === presets.value; });
-            applyPreset(preset);
+            chosen = preset.model || '';
+            modelCustom.value = chosen;
+            state.settingsModels = [];
+            state.settingsModelsError = '';
+            const keyRow = (config.keys || []).find(function (k) { return k.id === preset.id; });
+            keyStatus.className = 'pa-key-status' + (preset.keyless || (keyRow && keyRow.set) ? '' : ' is-warn');
+            keyStatus.textContent = preset.keyless ? 'Local endpoint: no key needed. Save, then load models.'
+                : (keyRow && keyRow.set ? 'A ' + preset.label + ' key is available (' + keyRow.source + '). Save, then load models.'
+                    : 'Add your ' + preset.label + ' key under API keys below, then save.');
+            modelMeta.textContent = 'Press Save to switch to ' + preset.label + ', then Load models.';
+            clear(modelSelect);
         });
 
-        form.appendChild(field('Base URL', baseUrl, 'OpenAI-compatible endpoint, e.g. a local Ollama, LM Studio or vLLM server, or Gemini / OpenAI.'));
-        form.appendChild(field('Models URL', modelsUrl));
-        const modelField = field('Model', modelSelect, 'Loads from the provider model endpoint. Choose “Custom model id…” to type one.');
-        modelField.appendChild(customModel);
+        // Editing the URL by hand: follow it with the provider label and a derived models URL.
+        let lastBase = baseUrl.value.trim().replace(/\/+$/, '');
+        baseUrl.addEventListener('input', function () {
+            const base = baseUrl.value.trim().replace(/\/+$/, '');
+            const preset = (config.presets || []).find(function (item) { return item.base_url === base; });
+            presets.value = preset ? preset.id : '';
+            if (preset) providerLabel = preset.label;
+            else {
+                try { providerLabel = 'Custom (' + new URL(base).host + ')'; } catch (err) { providerLabel = 'Custom endpoint'; }
+            }
+            const derived = !modelsUrl.value.trim() || modelsUrl.value.trim().replace(/\/+$/, '') === lastBase + '/models'
+                || (config.presets || []).some(function (item) { return item.models_url === modelsUrl.value.trim(); });
+            if (derived) modelsUrl.value = preset ? preset.models_url : '';
+            lastBase = base;
+        });
+        form.appendChild(field('Provider', presets));
+        form.appendChild(field('Base URL', baseUrl, 'Any OpenAI-compatible /v1 endpoint (local Ollama, LM Studio, vLLM, or a cloud API). api.anthropic.com uses the native Messages API automatically.'));
+        const advanced = h('details', { class: 'pa-advanced' }, [h('summary', { text: 'Advanced: models URL and endpoint key' })]);
+        advanced.appendChild(field('Models URL', modelsUrl));
+        advanced.appendChild(field('Endpoint key', endpointKey, 'Only needed for custom endpoints or to override the provider key.'));
+        form.appendChild(advanced);
+        form.appendChild(keyStatus);
+        const modelField = h('div', { class: 'pa-field' }, [
+            h('span', { class: 'pa-field-label', text: 'Model' }),
+            h('div', { class: 'pa-model-tools' }, [modelSearch,
+                button('Load models', 'pa-btn pa-btn-sm', function () { loadSettingsModels(true); }, 'refresh'),
+                h('label', { class: 'pa-check pa-check-sm' }, [allToggle, h('span', { text: 'show non-chat' })])]),
+            modelSelect, modelCustom, modelMeta,
+        ]);
         form.appendChild(modelField);
-        form.appendChild(field('API key', keyRow));
-        form.appendChild(keyNote);
-        keyNote.hidden = !keyManaged;
-        const pair = h('div', { class: 'pa-field-row' }, [
-            field('Temperature', temperature), field('Max steps', maxSteps),
-        ]);
-        form.appendChild(pair);
-        const pair2 = h('div', { class: 'pa-field-row' }, [
-            field('Timeout (s)', timeout), field('History messages', history),
-        ]);
-        form.appendChild(pair2);
-        const webLabel = h('label', { class: 'pa-check' }, [web, h('span', { text: 'Allow public web search and page fetch' })]);
-        form.appendChild(webLabel);
-        form.appendChild(h('p', { class: 'pa-muted', text: 'Live mode uses the browser microphone and the browser\'s speech service; audio may leave this device. Read-aloud uses the local browser voice. Do not dictate confidential data.' }));
-        form.appendChild(field('Additional system instruction', systemPrompt));
 
-        const status = h('div', { class: 'pa-settings-status' });
-        const refreshModels = button('Load models', 'pa-btn', async function () {
-            status.textContent = 'Loading models…';
-            const current = modelSelect.value === '__custom__' ? customModel.value : modelSelect.value;
-            try {
-                const models = await loadModels(true);
-                populateModelSelect(current);
-                status.textContent = (models || []).length + ' model(s) loaded.';
-            } catch (err) { status.textContent = err.message; }
-        }, 'refresh');
-        const test = button('Test connection', 'pa-btn', async function () {
-            status.textContent = 'Testing…';
-            try {
-                const data = await api('POST', '/provider/test', {});
-                status.textContent = 'OK · ' + data.models + ' models · key: ' + data.key_source;
-            } catch (err) { status.textContent = err.message; }
-        }, 'check');
-        const clearKey = button('Remove stored key', 'pa-btn pa-btn-danger', async function () {
-            if (!window.confirm('Remove the stored API key?')) return;
-            await api('PUT', '/settings', { clear_api_key: true });
-            await loadConfig();
-            renderSettingsPanel(host);
-        }, 'trash');
+        const status = h('div', { class: 'pa-settings-status', role: 'status' });
         const save = button('Save', 'pa-btn pa-btn-primary', async function () {
-            const selectedModel = modelSelect.value === '__custom__' ? customModel.value.trim() : modelSelect.value;
-            const payload = {
-                provider_label: providerLabel,
-                base_url: baseUrl.value,
-                models_url: modelsUrl.value,
-                model: selectedModel,
-                temperature: temperature.value,
-                max_steps: maxSteps.value,
-                timeout_s: timeout.value,
-                history_messages: history.value,
-                web_enabled: web.checked,
-                system_prompt: systemPrompt.value,
-            };
-            if (!keyManaged && apiKey.value.trim()) payload.api_key = apiKey.value.trim();
+            const payload = { provider_label: providerLabel, base_url: baseUrl.value.trim(), models_url: modelsUrl.value.trim(), model: (modelCustom.value || chosen).trim() };
+            if (endpointKey.value.trim()) payload.api_key = endpointKey.value.trim();
             status.textContent = 'Saving…';
             try {
                 const data = await api('PUT', '/settings', payload);
                 state.config.settings = data.settings;
-                keyManaged = !!data.settings.key_managed;
-                providerLabel = data.settings.provider_label || providerLabel;
-                status.textContent = 'Saved.';
+                endpointKey.value = '';
+                state.pendingModelSetting = '';
                 await loadConfig();
                 await loadModels(true);
-                populateModelSelect(data.settings.model || '');
                 renderModelPicker();
-                status.textContent = 'Saved · ' + (state.models || []).length + ' model(s) available.';
+                status.textContent = 'Saved.';
+                renderSettingsPanel(host);
             } catch (err) { status.textContent = err.message; }
         }, 'check');
+        const test = button('Test connection', 'pa-btn', async function () {
+            status.textContent = 'Testing…';
+            try {
+                const data = await api('POST', '/provider/test', {});
+                let text = 'Connected · ' + (data.kind === 'anthropic' ? 'Anthropic Messages API' : 'OpenAI-compatible') + ' · ' + data.models + ' models · key: ' + data.key_source;
+                if (data.model_listed === false) text += ' · warning: the selected model “' + data.model + '” is not in the list';
+                status.textContent = text;
+            } catch (err) { status.textContent = err.message; }
+        }, 'check');
+        const clearKey = settings.main_key_stored ? button('Remove endpoint key', 'pa-btn pa-btn-danger', async function () {
+            if (!window.confirm('Remove the key stored on the main endpoint? A provider key from API keys (if any) is used instead.')) return;
+            try { await api('PUT', '/settings', { clear_api_key: true }); await loadConfig(); renderSettingsPanel(host); } catch (err) { status.textContent = err.message; }
+        }, 'trash') : null;
         save.disabled = !isAdmin;
-        clearKey.disabled = !isAdmin;
-        form.appendChild(h('div', { class: 'pa-settings-actions' }, [save, test, refreshModels, clearKey]));
+        test.disabled = !isAdmin;
+        form.appendChild(h('div', { class: 'pa-settings-actions' }, [save, test, clearKey]));
         form.appendChild(status);
-        host.insertBefore(renderEnableCard(), host.children[1] || null);
-        host.appendChild(form);
-        host.appendChild(renderProfilesSection());
-        host.appendChild(renderCoworkSettings());
-        host.appendChild(renderConnectionsSection());
+        node.appendChild(form);
+        if (isAdmin) {
+            if (state.settingsModels && state.settingsModels.length) fillModels();
+            else if (settings.api_key_set) loadSettingsModels(false);
+            else fillModels();
+        } else {
+            node.appendChild(h('p', { class: 'pa-muted', text: 'Current: ' + (settings.provider_label || settings.base_url || '') + ' · ' + (settings.model || 'no model') }));
+        }
+        return node;
+    }
+
+    // -- API keys ------------------------------------------------------------
+    function renderKeysSection(host) {
+        const config = state.config || {};
+        const node = section('API keys', 'One key per cloud provider. Every endpoint on that provider (main endpoint, profiles, subagents) uses it unless the endpoint has its own key. Server environment variables are used when no key is stored here.');
+        const list = h('div', { class: 'pa-key-list' });
+        (config.keys || []).forEach(function (row) {
+            const input = h('input', { type: 'password', autocomplete: 'off', placeholder: row.stored ? 'Stored (' + row.stored_hint + ') – paste to replace' : 'Paste ' + row.label + ' API key' });
+            const status = h('span', { class: 'pa-muted pa-key-msg', role: 'status' });
+            const badge = h('span', { class: 'pa-badge' + (row.set ? ' is-ok' : ' is-warn'),
+                text: row.stored ? 'stored ' + row.stored_hint : (row.env ? 'env ' + row.env_var : 'not set') });
+            const active = (config.settings || {}).key_provider === row.id;
+            const save = button('Save', 'pa-btn pa-btn-sm pa-btn-primary', async function () {
+                if (!input.value.trim()) { status.textContent = 'Paste a key first.'; return; }
+                status.textContent = 'Saving…';
+                try {
+                    const data = await api('PUT', '/keys/' + encodeURIComponent(row.id), { api_key: input.value.trim() });
+                    state.config.keys = data.keys;
+                    state.config.settings = data.settings;
+                    input.value = '';
+                    if (active) { state.settingsModels = []; loadModels(true); }
+                    renderSettingsPanel(host);
+                } catch (err) { status.textContent = err.message; }
+            }, 'check');
+            const test = button('Test', 'pa-btn pa-btn-sm', async function () {
+                status.textContent = 'Testing…';
+                try {
+                    const data = await api('POST', '/keys/' + encodeURIComponent(row.id) + '/test', input.value.trim() ? { api_key: input.value.trim() } : {});
+                    status.textContent = 'OK · ' + data.models + ' models' + (data.sample && data.sample.length ? ' (e.g. ' + data.sample.slice(0, 3).join(', ') + ')' : '');
+                } catch (err) { status.textContent = err.message; }
+            });
+            const remove = row.stored ? button('', 'pa-icon-btn is-danger', async function () {
+                if (!window.confirm('Remove the stored ' + row.label + ' key?')) return;
+                try {
+                    const data = await api('DELETE', '/keys/' + encodeURIComponent(row.id));
+                    state.config.keys = data.keys;
+                    state.config.settings = data.settings;
+                    renderSettingsPanel(host);
+                } catch (err) { status.textContent = err.message; }
+            }, 'trash') : null;
+            if (remove) remove.setAttribute('aria-label', 'Remove ' + row.label + ' key');
+            input.addEventListener('keydown', function (event) { if (event.key === 'Enter') { event.preventDefault(); save.click(); } });
+            list.appendChild(h('div', { class: 'pa-key-row' + (active ? ' is-active' : '') }, [
+                h('div', { class: 'pa-key-name' }, [h('strong', { text: row.label }), active ? h('span', { class: 'pa-badge', text: 'main endpoint' }) : null, badge]),
+                h('div', { class: 'pa-key-input' }, [input, save, test, remove]),
+                status,
+            ]));
+        });
+        node.appendChild(list);
+        return node;
+    }
+
+    // -- harness & tool calling ----------------------------------------------
+    function renderHarnessSection() {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const isAdmin = !!(config.user && config.user.is_admin);
+        const node = section('Harness & tool calling', 'How the agent loop runs and the system instruction every chat starts from.');
+        const toolMode = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['auto', 'Auto – native tool calls, text protocol if the model has none'], ['native', 'Native function calling only'], ['text', 'Text protocol (for models without tool support)']]
+            .forEach(function (pair) { toolMode.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        toolMode.value = settings.tool_mode || 'auto';
+        const maxSteps = h('input', { type: 'number', min: '1', max: '30', value: settings.max_steps || '10', disabled: !isAdmin });
+        const maxTokens = h('input', { type: 'number', min: '256', max: '128000', step: '256', value: settings.max_tokens || '8192', disabled: !isAdmin });
+        const temperature = h('input', { type: 'number', min: '0', max: '2', step: '0.1', value: settings.temperature || '0.2', disabled: !isAdmin });
+        const timeout = h('input', { type: 'number', min: '15', max: '900', value: settings.timeout_s || '90', disabled: !isAdmin });
+        const history = h('input', { type: 'number', min: '4', max: '100', value: settings.history_messages || '24', disabled: !isAdmin });
+        const web = h('input', { type: 'checkbox', checked: !!settings.web_enabled, disabled: !isAdmin });
+        const harness = h('textarea', { rows: '16', class: 'pa-harness-text', disabled: !isAdmin, spellcheck: 'false' });
+        const operator = h('textarea', { rows: '4', disabled: !isAdmin, placeholder: 'Optional extra instruction for your team (house style, preferred tools, project conventions …).' });
+        operator.value = settings.system_prompt || '';
+        const harnessNote = h('p', { class: 'pa-muted', text: 'Loading the harness instruction…' });
+        const preview = h('pre', { class: 'pa-prompt-preview', hidden: true });
+        let defaultHarness = '';
+        if (isAdmin) {
+            api('GET', '/harness').then(function (data) {
+                defaultHarness = data.default || '';
+                harness.value = data.custom || data.default || '';
+                harnessNote.textContent = (data.custom ? 'Customised harness instruction. ' : 'Shipped default harness instruction. ')
+                    + 'Placeholders: ' + Object.keys(data.placeholders || {}).map(function (k) { return '{' + k + '}'; }).join(', ')
+                    + '. The rules block (data integrity, safety, permissions) is always added after it.';
+            }).catch(function (err) { harnessNote.textContent = err.message; });
+        } else {
+            harnessNote.textContent = 'Only administrators can view and change the harness instruction.';
+            harness.hidden = true;
+        }
+        const status = h('div', { class: 'pa-settings-status', role: 'status' });
+        const save = button('Save harness', 'pa-btn pa-btn-primary', async function () {
+            status.textContent = 'Saving…';
+            const text = harness.value.trim();
+            try {
+                const data = await api('PUT', '/settings', {
+                    tool_mode: toolMode.value, max_steps: maxSteps.value, max_tokens: maxTokens.value,
+                    temperature: temperature.value, timeout_s: timeout.value, history_messages: history.value,
+                    web_enabled: web.checked, system_prompt: operator.value,
+                    harness_prompt: text === defaultHarness.trim() ? '' : text,
+                });
+                state.config.settings = data.settings;
+                status.textContent = 'Saved. New turns use it right away.';
+                if (!preview.hidden) previewBtn.click();
+            } catch (err) { status.textContent = err.message; }
+        }, 'check');
+        const reset = button('Reset to default', 'pa-btn', function () {
+            if (!defaultHarness) return;
+            harness.value = defaultHarness;
+            status.textContent = 'Default restored in the editor – press Save harness to apply.';
+        }, 'undo');
+        const previewBtn = button('Preview system prompt', 'pa-btn', async function () {
+            preview.hidden = false;
+            preview.textContent = 'Building…';
+            try {
+                const data = await api('GET', '/harness' + (state.chat ? '?chat=' + state.chat.id : ''));
+                preview.textContent = data.preview + '\n\n— ' + data.preview_chars + ' characters · ' + data.tools + ' tools offered —';
+            } catch (err) { preview.textContent = err.message; }
+        }, 'file');
+        [save, reset, previewBtn].forEach(function (b) { b.disabled = !isAdmin; });
+        node.appendChild(h('div', { class: 'pa-settings-form' }, [
+            field('Tool calling', toolMode, 'Auto detects endpoints that reject native tools (many local models) and describes the tools in the prompt instead.'),
+            h('div', { class: 'pa-field-row' }, [field('Max tool steps per turn', maxSteps), field('Max output tokens', maxTokens)]),
+            h('div', { class: 'pa-field-row' }, [field('Temperature', temperature), field('Timeout (s)', timeout)]),
+            h('div', { class: 'pa-field-row' }, [field('History messages', history), h('div')]),
+            h('label', { class: 'pa-check' }, [web, h('span', { text: 'Allow public web search and page fetch tools' })]),
+            h('div', { class: 'pa-field' }, [h('span', { class: 'pa-field-label', text: 'Harness instruction (system prompt)' }), harness, harnessNote]),
+            field('Operator instruction', operator, 'Appended after the rules; it cannot override them.'),
+            h('div', { class: 'pa-settings-actions' }, [save, reset, previewBtn]),
+            status,
+            preview,
+        ]));
+        return node;
     }
 
     function renderEnableCard() {
@@ -2687,7 +2897,7 @@
             const modelsUrl = h('input', { type: 'url', placeholder: 'optional, default <base>/models', value: profile ? profile.models_url : '' });
             const model = h('input', { type: 'text', placeholder: 'default model id', value: profile ? profile.model : '' });
             const fastModel = h('input', { type: 'text', placeholder: 'fast model for subagents (optional)', value: profile ? profile.fast_model : '' });
-            const key = h('input', { type: 'password', placeholder: profile && profile.api_key_set ? 'Key is set — leave empty to keep' : 'API key (empty for local / keyless)' });
+            const key = h('input', { type: 'password', autocomplete: 'off', placeholder: profile && profile.api_key_source === 'database' ? 'Key is set — leave empty to keep' : 'Optional: empty uses the provider key from API keys (or none for local)' });
             const status = h('span', { class: 'pa-muted' });
             presets.addEventListener('change', function () {
                 const preset = (config.presets || []).find(function (p) { return p.id === presets.value; });

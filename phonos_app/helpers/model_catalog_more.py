@@ -25,11 +25,11 @@ CATEGORIES = {
 CATEGORY_OF = {
     "esmfold": "structure", "alphafold2": "structure", "omegafold": "structure",
     "openfold3": "complex", "alphafold3": "complex", "boltz2": "complex", "chai1": "complex", "protenix": "complex",
-    "proteinmpnn": "design", "rfdiffusion": "design",
+    "proteinmpnn": "design", "rfdiffusion": "design", "ligandmpnn": "design", "protgpt2": "design",
     "diffdock": "docking", "vina": "docking", "gnina": "docking", "unimol-docking": "docking", "p2rank": "docking",
     "genmol": "molecules", "molmim": "molecules", "chemberta": "molecules",
     "evo2": "genomics", "dnabert2": "genomics", "nucleotide-transformer": "genomics",
-    "esm2": "embeddings", "prott5": "embeddings", "foldseek": "embeddings",
+    "esm2": "embeddings", "prott5": "embeddings", "prostt5": "embeddings", "foldseek": "embeddings",
 }
 
 # Models whose weights are hosted on Hugging Face: the Model Library links to the repo so the license,
@@ -40,6 +40,7 @@ HF_REPOS = {
     "prott5": "Rostlab/prot_t5_xl_half_uniref50-enc", "chemberta": "DeepChem/ChemBERTa-77M-MTR",
     "dnabert2": "zhihan1996/DNABERT-2-117M",
     "nucleotide-transformer": "InstaDeepAI/nucleotide-transformer-v2-100m-multi-species",
+    "prostt5": "Rostlab/ProstT5", "protgpt2": "nferruz/ProtGPT2",
 }
 
 _URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/\-]*)?$")
@@ -76,7 +77,7 @@ NEW_MODELS: List[Dict[str, Any]] = [
            gpu="required", vram=24, ram=32, disk=30, cpu="Not supported on CPU.",
            note="Catalog only for now. Run it yourself and connect it with “Use existing server”."),
     _entry("omegafold", "OmegaFold", "Protein structure from a single sequence (no MSA)", 8128,
-           "Apache-2.0 (check the weights' terms upstream)", "Downloaded on first run (~700 MB)",
+           "Apache-2.0 (check the weights' terms upstream)", "Downloaded on first run (~3.2 GB)",
            "github.com/HeliXonProtein/OmegaFold", gpu="recommended", vram=8, ram=16, disk=8,
            cpu="CPU works for short sequences.", deployable=True, api_path="/biology/helixon/omegafold/predict"),
     _entry("vina", "AutoDock Vina", "Classic physics-based molecular docking", 8115, "Apache-2.0",
@@ -109,6 +110,20 @@ NEW_MODELS: List[Dict[str, Any]] = [
            "github.com/instadeepai/nucleotide-transformer", ram=8, disk=6, cpu="Small variants work on CPU.",
            open_=False, deployable=True, api_path="/biology/instadeep/nucleotide-transformer/embeddings",
            note="Non-commercial license: check the model card before use."),
+    _entry("ligandmpnn", "LigandMPNN", "Sequence design for a backbone that sees ligands, metals and nucleic acids", 8114,
+           "MIT", "Three checkpoints (~25 MB) from files.ipd.uw.edu, downloaded on first run",
+           "github.com/dauparas/LigandMPNN", ram=4, disk=6, cpu="Fast on CPU (seconds per design).",
+           deployable=True, api_path="/biology/ipd/ligandmpnn/predict"),
+    _entry("prostt5", "ProstT5", "Protein sequence to Foldseek 3Di structure tokens, inverse folding and embeddings", 8116,
+           "MIT", "huggingface.co/Rostlab/ProstT5 (~11 GB checkpoint)", "github.com/mheinzinger/ProstT5",
+           gpu="recommended", vram=8, ram=24, disk=30,
+           cpu="Runs on CPU in full precision, slowly; loading the 11 GB checkpoint needs about 24 GB RAM.",
+           deployable=True, api_path="/biology/rostlab/prostt5/translate",
+           note="Pairs with Foldseek: the 3Di strings it predicts are Foldseek's structure alphabet."),
+    _entry("protgpt2", "ProtGPT2", "Generate novel protein sequences with a protein language model", 8118,
+           "MIT / Apache-2.0 (upstream is inconsistent)", "huggingface.co/nferruz/ProtGPT2 (~3.1 GB)", "huggingface.co/nferruz/ProtGPT2",
+           ram=12, disk=10, cpu="Runs on CPU, a few seconds per sequence.",
+           deployable=True, api_path="/biology/nferruz/protgpt2/generate"),
 ]
 
 _DEMO = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ"
@@ -243,6 +258,50 @@ INPUTS: Dict[str, List[Dict[str, Any]]] = {
         _in("num_designs", "Designs", "number", False, "1", min=1, max=4, step=1),
         _pdb_file("input_pdb", "Input structure (optional)", False),
     ],
+    "ligandmpnn": [
+        _pdb_file("input_pdb", "Backbone structure"),
+        _in("model_type", "Model", "select", False, "ligand_mpnn",
+            options=[{"value": "ligand_mpnn", "label": "LigandMPNN (sees ligands, metals, nucleic acids)"},
+                     {"value": "protein_mpnn", "label": "ProteinMPNN (protein only)"},
+                     {"value": "soluble_mpnn", "label": "SolubleMPNN (soluble proteins)"}],
+            help="LigandMPNN uses the HETATM ligands, metals and nucleotides in the file as design context."),
+        _in("num_seq_per_target", "Sequences to design", "number", False, "4", min=1, max=50, step=1,
+            help="How many different sequences to propose for the backbone."),
+        _in("temperature", "Sampling temperature", "number", False, "0.1", min=0.01, max=1.0, step=0.05,
+            help="Low (0.1) stays close to the most likely sequence; higher is more diverse."),
+        _in("chains_to_design", "Chains to redesign (optional)", "text", False, placeholder="e.g. A B",
+            help="Space- or comma-separated chain IDs. Leave empty to design all chains."),
+        _in("redesigned_residues", "Residues to redesign (optional)", "text", False, placeholder="e.g. A12 A13 A27",
+            help="Only these positions change and everything else stays fixed. Leave empty to redesign whole chains."),
+        _in("seed", "Random seed", "number", False, "37", min=1, max=999999, step=1,
+            help="Reproducible RNG seed for sampling."),
+    ],
+    "prostt5": [
+        _in("sequence", "Sequence", "sequence", True, _DEMO,
+            help="Amino acids for Sequence → 3Di and Embedding; a 3Di string (20 letters) for Inverse folding.",
+            placeholder="MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ"),
+        _in("mode", "Task", "select", False, "aa2fold",
+            options=[{"value": "aa2fold", "label": "Sequence → 3Di structure tokens"},
+                     {"value": "fold2aa", "label": "Inverse folding: 3Di → sequences"},
+                     {"value": "embedding", "label": "Embedding (one vector)"}],
+            help="3Di is the structure alphabet Foldseek searches with."),
+        _in("num_sequences", "Sequences to generate", "number", False, "3", min=1, max=8, step=1,
+            help="Only used by Inverse folding."),
+    ],
+    "protgpt2": [
+        _in("num_sequences", "Sequences", "number", False, "3", min=1, max=10, step=1,
+            help="How many new protein sequences to generate."),
+        _in("max_tokens", "Maximum length (tokens)", "number", False, "100", min=10, max=512, step=10,
+            help="A token is about four residues, so 100 tokens is roughly 400 residues at most."),
+        _in("top_k", "Top-k", "number", False, "950", min=1, max=5000, step=10,
+            help="Sample from the k most likely tokens (the model card uses 950)."),
+        _in("repetition_penalty", "Repetition penalty", "number", False, "1.2", min=1.0, max=2.0, step=0.05,
+            help="Above 1 discourages repeats; 1.2 is the model card's value."),
+        _in("temperature", "Temperature", "number", False, "1.0", min=0.1, max=2.0, step=0.05,
+            help="Higher gives more varied sequences."),
+        _in("seed", "Random seed (optional)", "number", False, "1", min=0, max=999999, step=1,
+            help="Set for reproducible output."),
+    ],
     "p2rank": [_pdb_file()],
     "foldseek": [
         _pdb_file("structure", "Query structure"),
@@ -308,6 +367,18 @@ NEW_RUN_SPECS: Dict[str, Dict[str, Any]] = {
     "nucleotide-transformer": {
         "output": "json", "result_path": "", "runtime_s": 120,
         "schema": [_field("sequence", "DNA sequence", "textarea", default="ATGGCGTACGTTAGC")],
+    },
+    "ligandmpnn": {
+        "output": "fasta", "result_path": "mfasta", "runtime_s": 300,
+        "schema": [_field("input_pdb", "Backbone structure (PDB text)", "textarea")],
+    },
+    "prostt5": {
+        "output": "json", "result_path": "", "runtime_s": 300,
+        "schema": [_field("sequence", "Sequence", "textarea", default=_DEMO)],
+    },
+    "protgpt2": {
+        "output": "fasta", "result_path": "mfasta", "runtime_s": 300,
+        "schema": [_field("num_sequences", "Number of sequences", "number", False, "3")],
     },
 }
 
@@ -375,7 +446,7 @@ def validate_options(model_id: str, raw: Optional[Dict[str, Any]]) -> Dict[str, 
     for key, o in spec.items():
         val = raw.get(key, o.get("default"))
         if o["type"] == "bool":
-            env[o["env"]] = "1" if val in (True, "1", "true", "on", 1) else "0"
+            env[o["env"]] = "1" if str(val).strip().lower() in ("1", "true", "on", "yes") else "0"
         elif o["type"] == "text":
             val = str(val or "").strip()
             if val and not _URL_RE.match(val):
@@ -388,7 +459,7 @@ def validate_options(model_id: str, raw: Optional[Dict[str, Any]]) -> Dict[str, 
         else:
             try:
                 num = int(float(val))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):  # OverflowError: "inf"
                 raise ValueError(f"{o['label']}: enter a number.") from None
             if not o["min"] <= num <= o["max"]:
                 raise ValueError(f"{o['label']}: between {o['min']} and {o['max']}.")

@@ -15,7 +15,7 @@ from ..helpers.security import csrf_protect
 
 
 # MolMIM API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
 from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
@@ -23,6 +23,12 @@ except Exception:  # pragma: no cover - minimal worker environments
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
 NVIDIA_MOLMIM_URL = _nim_url(('molmim',), "MOLMIM_API_URL", "https://health.api.nvidia.com/v1/biology/nvidia/molmim/generate")
+
+
+def current_nvidia_molmim_url() -> str:
+    """NVIDIA_MOLMIM_URL as configured right now (the constant above is its value when the server started)."""
+    return _live_url(('molmim',), "MOLMIM_API_URL", "https://health.api.nvidia.com/v1/biology/nvidia/molmim/generate")
+
 NVIDIA_STATUS_URL = os.getenv(
     "MOLMIM_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"
@@ -125,6 +131,7 @@ def molmim_generate():
         iterations: Optimization iterations (1-100, default 10)
         particles: Particles for CMA-ES (1-200, default 30)
     """
+    endpoint_url = current_nvidia_molmim_url()  # looked up per request
     try:
         data = request.get_json()
 
@@ -178,7 +185,7 @@ def molmim_generate():
 
         # Prepare API request
         headers = {
-            **_auth_headers(NVIDIA_MOLMIM_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
             "NVCF-POLL-SECONDS": "30",
@@ -203,10 +210,10 @@ def molmim_generate():
 
         # Call MolMIM API (60s connect, 120s read)
         response = requests.post(
-            url=NVIDIA_MOLMIM_URL,
+            url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=(60, 120)
+            timeout=(60, _read_timeout(endpoint_url, 120))
         )
 
         if response.status_code == 200:
@@ -278,6 +285,7 @@ def molmim_generate():
 @login_required
 def molmim_status(task_id):
     """Check status of an async MolMIM generation task."""
+    endpoint_url = current_nvidia_molmim_url()  # looked up per request
     try:
         if not task_id or len(task_id) > 128 or not task_id.replace('-', '').replace('_', '').isalnum():
             return jsonify({'error': True, 'message': 'Invalid task ID'}), 400
@@ -298,7 +306,7 @@ def molmim_status(task_id):
             return jsonify({'error': True, 'message': 'Access denied'}), 403
 
         headers = {
-            **_auth_headers(NVIDIA_MOLMIM_URL, NVIDIA_API_KEY),
+            **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Accept": "application/json"
         }
         status_url = NVIDIA_STATUS_URL.format(task_id=task_id)

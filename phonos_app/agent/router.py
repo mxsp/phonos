@@ -164,6 +164,8 @@ def config():
         "shell": shell_exec.availability(bool(user.get("is_admin"))),
         "efforts": list(agent_settings.EFFORTS),
         "permission_modes": list(agent_settings.PERMISSION_MODES),
+        "tool_modes": list(agent_settings.TOOL_MODES),
+        "keys": agent_settings.key_status(db) if user.get("is_admin") else [],
         "tools": tool_summary(),
         "limits": {
             "max_steps": 30,
@@ -203,16 +205,18 @@ def write_settings():
 @login_required
 def models():
     db = get_db()
+    truthy = ("1", "true", "yes")
     try:
         profile = request.args.get("profile") or None
         if profile == agent_settings.DEFAULT_PROFILE:
             profile = None
-        rows = agent_settings.fetch_models(
-            db, refresh=request.args.get("refresh") in ("1", "true", "yes"), profile_id=profile,
+        result = agent_settings.fetch_models_full(
+            db, refresh=request.args.get("refresh") in truthy, profile_id=profile,
+            include_all=request.args.get("all") in truthy,
         )
     except agent_settings.SettingsError as exc:
         return _error(str(exc), 502)
-    return _json({"status": "success", "models": rows})
+    return _json({"status": "success", **result})
 
 
 @agent_bp.route("/api/agent/provider/test", methods=["POST"])
@@ -224,11 +228,124 @@ def test_provider():
     denied = _require_admin(user)
     if denied:
         return denied
+    payload = request.get_json(silent=True) or {}
+    profile = str(payload.get("profile") or "") or None
+    if profile == agent_settings.DEFAULT_PROFILE:
+        profile = None
     try:
-        result = agent_settings.test_provider(db)
+        result = agent_settings.test_provider(db, profile)
     except agent_settings.SettingsError as exc:
         return _error(str(exc), 502)
     return _json({"status": "success", **result})
+
+
+# ---------------------------------------------------------------------------
+# provider API keys (Settings → API keys)
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/keys", methods=["GET"])
+@login_required
+def list_keys():
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    return _json({"status": "success", "keys": agent_settings.key_status(db)})
+
+
+@agent_bp.route("/api/agent/keys/<provider_id>", methods=["PUT"])
+@login_required
+@csrf_protect
+def save_key(provider_id: str):
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    payload = request.get_json(silent=True) or {}
+    try:
+        row = agent_settings.save_vault_key(db, user["id"], provider_id, payload.get("api_key") or "")
+    except agent_settings.SettingsError as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "key": row, "keys": agent_settings.key_status(db),
+                  "settings": agent_settings.public_settings(db)})
+
+
+@agent_bp.route("/api/agent/keys/<provider_id>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def delete_key(provider_id: str):
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    agent_settings.delete_vault_key(db, provider_id)
+    return _json({"status": "success", "keys": agent_settings.key_status(db),
+                  "settings": agent_settings.public_settings(db)})
+
+
+@agent_bp.route("/api/agent/keys/<provider_id>/test", methods=["POST"])
+@login_required
+@csrf_protect
+def test_key(provider_id: str):
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = agent_settings.test_vault_key(db, provider_id, payload.get("api_key") or None)
+    except agent_settings.SettingsError as exc:
+        return _error(str(exc), 502)
+    return _json({"status": "success", **result})
+
+
+# ---------------------------------------------------------------------------
+# harness (system instruction)
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/harness", methods=["GET"])
+@login_required
+def harness_info():
+    """The default and current harness instruction plus the assembled system prompt."""
+    from . import harness
+    from .runner import system_prompt
+    from .tools import schemas_for
+
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    settings = agent_settings.read_settings(db)
+    chat = {"id": 0, "model": settings.get("model")}
+    chat_id = request.args.get("chat", type=int)
+    prefs: dict = {}
+    if chat_id:
+        found = store.get_chat(db, user["id"], chat_id)
+        if found:
+            chat = found
+            prefs = store.get_prefs(db, chat_id)
+    tools = schemas_for(web_enabled=bool(settings.get("web_enabled")), is_admin=True,
+                        shell_enabled=bool(settings.get("shell_enabled", True)))
+    text_tools = settings.get("tool_mode") == "text"
+    try:
+        preview = system_prompt(db, user, chat, None, prefs=prefs, shell_ready=False, scope=None,
+                                tools=tools, text_tools=text_tools, settings=settings,
+                                model=chat.get("model") or settings.get("model") or "")
+    except Exception as exc:  # noqa: BLE001
+        preview = f"(preview failed: {exc})"
+    return _json({
+        "status": "success",
+        "default": harness.DEFAULT_HARNESS,
+        "custom": settings.get("harness_prompt") or "",
+        "operator": settings.get("system_prompt") or "",
+        "placeholders": harness.PLACEHOLDERS,
+        "preview": preview,
+        "preview_chars": len(preview),
+        "tools": len(tools),
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -384,7 +501,6 @@ def post_message(chat_id: int):
     )
     response.headers["Cache-Control"] = "no-cache, no-store"
     response.headers["X-Accel-Buffering"] = "no"
-    response.headers["Connection"] = "keep-alive"
     response.headers["Content-Security-Policy"] = "default-src 'none'"
     return response
 
@@ -558,12 +674,17 @@ def submit_agent_job():
             return _error("Auto-run is not enabled for this chat.", 403)
         if not jobtokens.verify(auto_token, user["id"], chat_id, draft):
             return _error("The auto-run permission expired or does not match this job.", 403)
-    # Support BYOM custom model jobs (user-model-<id>) directly from Copilot
-    if model.startswith("user-model-"):
-        try:
-            custom_db_id = int(model.split("user-model-", 1)[1])
-        except ValueError:
+    # Support BYOM custom model jobs (user-model-<id>, user_model_<id>, custom-<id>,
+    # 16-char model_id slug, or Model Library catalog key) directly from Copilot
+    from ..helpers.models import canonical_model_id, resolve_user_model_id
+    from config import Config as _Cfg
+    custom_db_id = None
+    if not _Cfg.get_model_definition(canonical_model_id(model)):
+        custom_db_id = resolve_user_model_id(db, model)
+    if custom_db_id is not None or model.startswith("user-model-"):
+        if custom_db_id is None:
             return _error("Invalid custom model identifier.", 400)
+        canonical_model = f"user-model-{custom_db_id}"
         import uuid as _uuid
         from ..helpers.custom_endpoint_runner import ensure_byom_schema, execute_custom_model_job_async
         ensure_byom_schema(db)
@@ -579,7 +700,7 @@ def submit_agent_job():
         cur = db.execute(
             "INSERT INTO jobs (job_id, project_id, creator_id, name, model, status, created_at) "
             "VALUES (%s, %s, %s, %s, %s, 'queued', CURRENT_TIMESTAMP) RETURNING id",
-            (job_id, project_id, user["id"], jname, model),
+            (job_id, project_id, user["id"], jname, canonical_model),
         )
         jf = cur.fetchone()
         job_db_id = int((jf["id"] if isinstance(jf, dict) or hasattr(jf, "keys") else jf[0]) if jf else cur.lastrowid)
@@ -605,7 +726,8 @@ def submit_agent_job():
             "job": {
                 "job_id": job_id,
                 "name": jname,
-                "model": model,
+                "model": canonical_model,
+                "model_name": mdict.get("model_name") or canonical_model,
                 "status": "running" if mdict.get("worker_endpoint_url") else "queued",
                 "cost": 0,
                 "project_id": project_id,

@@ -539,7 +539,8 @@ def bridge_submit_result(job_id):
             UPDATE jobs
             SET status = %s,
                 message = %s,
-                execution_time = %s
+                execution_time = %s,
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = %s
         """, (job_status, result_message, metrics.get('runtime_seconds'), job_db_id))
 
@@ -547,6 +548,24 @@ def bridge_submit_result(job_id):
         increment_model_usage(job_check['user_model_id'])
 
         db.commit()
+
+        # Notify connected clients immediately so UI never stays stuck on 'running'
+        try:
+            from phonos_app.app import socketio as _sio
+            from phonos_app.helpers.custom_endpoint_runner import _emit_custom_job_update
+            jinfo = db.execute("SELECT project_id, creator_id FROM jobs WHERE id = %s", (job_db_id,)).fetchone()
+            if jinfo:
+                _emit_custom_job_update(
+                    _sio,
+                    db,
+                    job_id=job_id,
+                    project_id=jinfo['project_id'],
+                    user_id=jinfo['creator_id'],
+                    fallback={'job_id': job_id, 'status': job_status, 'project_id': jinfo['project_id']},
+                    terminal=job_status in ('completed', 'failed'),
+                )
+        except Exception:
+            pass
 
         logger.info(f"Job {job_id} result submitted successfully by worker via Bridge API")
 

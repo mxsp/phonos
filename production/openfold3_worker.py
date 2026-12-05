@@ -29,9 +29,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 NVIDIA_OPENFOLD3_URL = _nim_url(('openfold3',), "OPENFOLD3_API_URL", "https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "OPENFOLD3_STATUS_URL",
@@ -507,7 +507,7 @@ def call_openfold3_api(
                 url=NVIDIA_OPENFOLD3_URL,
                 headers=headers,
                 json=payload,
-                timeout=API_TIMEOUT
+                timeout=_read_timeout(NVIDIA_OPENFOLD3_URL, API_TIMEOUT)
             )
 
             if response.status_code == 200:
@@ -537,6 +537,15 @@ def call_openfold3_api(
                     time.sleep(wait_time)
                     continue
                 raise Exception(f"Rate limited after {API_MAX_RETRIES + 1} attempts")
+
+            elif response.status_code >= 500:
+                if "health.api.nvidia.com" in NVIDIA_OPENFOLD3_URL:
+                    raise Exception(
+                        f"Upstream NVIDIA cloud service error (HTTP {response.status_code}). "
+                        "Your inputs passed validation, but NVIDIA's hosted OpenFold3 NIM endpoint is currently returning InternalServerError. "
+                        "Retry later or deploy a local container in Model Library."
+                    )
+                raise Exception(f"API error: {response.status_code} - {response.text[:500]}")
 
             else:
                 raise Exception(f"API error: {response.status_code} - {response.text[:500]}")

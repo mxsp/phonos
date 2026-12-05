@@ -790,56 +790,28 @@
 
 
 /* ======================================================================
-   Claude Cowork-inspired skin — scoped to Copilot only.
-   Warm charcoal, cream text, terracotta accent, soft cards, flat answers.
+   Copilot layout skin — scoped to Copilot only (soft cards, flat answers).
+   Uses the app palette; the console look further down sets the final details.
    ====================================================================== */
-.agent-page-body,
-#pa-panel {
-    --bg-body: #1f1e1b;
-    --bg-surface: #262521;
-    --bg-card: #2b2925;
-    --bg-card-hover: #34322d;
-    --bg-hover: #34322d;
-    --bg-elevated: #302e29;
-    --bg-active: #3a3731;
-    --border-color: rgba(245, 242, 234, 0.10);
-    --border-color-light: rgba(245, 242, 234, 0.20);
-    --text-primary: #f4f1e8;
-    --text-secondary: #c9c3b7;
-    --text-tertiary: #a8a195;
-    --text-muted: #8f887d;
-    --accent-primary: #0F9960;
-    --accent-primary-light: #34d399;
-    --accent-primary-dark: #0A6B43;
-    --accent-primary-muted: rgba(16, 185, 129, 0.14);
-    --accent-primary-glow: rgba(16, 185, 129, 0.32);
-    --accent-success: #7fa88a;
-    --accent-danger: #c9645a;
-    --radius-xs: 6px;
-    --radius-sm: 8px;
-    --radius-md: 12px;
-    --radius-lg: 16px;
-    --radius-xl: 20px;
-    --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-}
+/* Colours come from variables.css (the app palette); this section only shapes layout. */
 
 .agent-page-body {
     background:
         radial-gradient(900px 500px at 20% -10%, rgba(16, 185, 129, 0.10), transparent 60%),
-        radial-gradient(700px 380px at 100% 0%, rgba(127, 168, 138, 0.05), transparent 55%),
-        #1f1e1b;
+        radial-gradient(700px 380px at 100% 0%, rgba(16, 185, 129, 0.05), transparent 55%),
+        var(--bg-body, #293742);
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 .agent-page-header {
-    background: rgba(31, 30, 27, 0.82);
-    border-bottom-color: rgba(245, 242, 234, 0.08);
+    background: rgba(41, 55, 66, 0.82);
+    border-bottom-color: rgba(255, 255, 255, 0.08);
     height: 64px;
     padding: 0 26px;
 }
 
 .agent-brand {
-    font-family: var(--font-serif);
+    font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
     font-size: 1.02rem;
     letter-spacing: 0.01em;
 }
@@ -847,17 +819,17 @@
 .agent-brand-sep { color: var(--text-muted); }
 .agent-page-nav a { color: var(--text-tertiary); }
 .agent-page-nav a:hover { color: var(--accent-primary-light); }
-.agent-pill { background: transparent; border-color: rgba(245, 242, 234, 0.14); color: var(--text-secondary); }
+.agent-pill { background: transparent; border-color: rgba(255, 255, 255, 0.14); color: var(--text-secondary); }
 
 .pa-shell { grid-template-columns: 272px minmax(0, 1fr) 320px; }
 
 .pa-side {
     background: rgba(0, 0, 0, 0.10);
-    border-right-color: rgba(245, 242, 234, 0.07);
+    border-right-color: rgba(255, 255, 255, 0.07);
     padding: 6px 10px 12px;
 }
 .pa-side-head { padding: 14px 8px 10px; }
-.pa-side-brand { color: var(--text-primary); font-family: var(--font-serif); font-size: 1rem; }
+.pa-side-brand { color: var(--text-primary); font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); font-size: 1rem; }
 .pa-side-brand svg { color: var(--accent-primary); }
 .pa-side-list { padding: 2px 0 14px; }
 .pa-side-section-title {
@@ -867,22 +839,22 @@
     text-transform: uppercase;
     color: var(--text-muted);
 }
-.pa-side-foot { border-top-color: rgba(245, 242, 234, 0.07); padding: 12px 10px; }
+.pa-side-foot { border-top-color: rgba(255, 255, 255, 0.07); padding: 12px 10px; }
 
 .pa-btn {
     border-radius: 10px;
-    border-color: rgba(245, 242, 234, 0.14);
+    border-color: rgba(255, 255, 255, 0.14);
     background: transparent;
     color: var(--text-secondary);
     padding: 8px 12px;
 }
-.pa-btn:hover { background: rgba(245, 242, 234, 0.06); border-color: rgba(245, 242, 234, 0.22); color: var(--text-primary); }
+.pa-btn:hover { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.22); color: var(--text-primary); }
 .pa-btn-primary { background: var(--accent-primary); border-color: var(--accent-primary); color: #04251a; font-weight: 600; }
 .pa-btn-primary:hover { background: var(--accent-primary-light); border-color: var(--accent-primary-light); color: #04251a; }
 .pa-btn-sm { padding: 6px 10px; }
 
 .pa-chat-item { border-radius: 10px; margin-bottom: 2px; }
-.pa-chat-item:hover { background: rgba(245, 242, 234, 0.05); }
+.pa-chat-item:hover { background: rgba(255, 255, 255, 0.05); }
 .pa-chat-item.is-active { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.24); }
 .pa-chat-title { font-size: 0.8rem; color: var(--text-secondary); }
 .pa-chat-item.is-active .pa-chat-title { color: var(--text-primary); }
@@ -892,7 +864,7 @@
 
 .pa-main { background: transparent; }
 .pa-topbar {
-    border-bottom-color: rgba(245, 242, 234, 0.07);
+    border-bottom-color: rgba(255, 255, 255, 0.07);
     padding: 16px 28px 10px;
     max-width: 980px;
     width: 100%;
@@ -907,7 +879,7 @@
     margin-top: 8px;
     padding-top: 0;
 }
-.pa-topbar-title h1 { font-family: var(--font-serif); font-weight: 500; font-size: 1.22rem; letter-spacing: 0; }
+.pa-topbar-title h1 { font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); font-weight: 500; font-size: 1.22rem; letter-spacing: 0; }
 .pa-topbar-title .pa-muted { font-size: 0.76rem; color: var(--text-muted); }
 .pa-topbar > .pa-btn { border-radius: 999px; font-size: 0.72rem; }
 
@@ -918,9 +890,9 @@
     font-size: 0.74rem;
     color: var(--text-muted);
 }
-.pa-tab:hover { background: rgba(245, 242, 234, 0.06); color: var(--text-primary); }
-.pa-tab.is-active { background: rgba(245, 242, 234, 0.09); border-color: transparent; color: var(--text-primary); }
-.pa-panel .pa-tabs { padding: 8px 12px; border-bottom-color: rgba(245, 242, 234, 0.07); }
+.pa-tab:hover { background: rgba(255, 255, 255, 0.06); color: var(--text-primary); }
+.pa-tab.is-active { background: rgba(255, 255, 255, 0.09); border-color: transparent; color: var(--text-primary); }
+.pa-panel .pa-tabs { padding: 8px 12px; border-bottom-color: rgba(255, 255, 255, 0.07); }
 .pa-panel .pa-tab { border-radius: 999px; }
 
 .pa-main-body { overflow: hidden; }
@@ -948,7 +920,7 @@
     padding: 10px 14px;
     border-radius: 18px;
     background: var(--bg-card);
-    border: 1px solid rgba(245, 242, 234, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.07);
 }
 .pa-msg-text {
     font-size: 0.9rem;
@@ -965,8 +937,8 @@
 .pa-interrupted { font-size: 0.68rem; color: var(--accent-primary-light); }
 
 .pa-tool-card {
-    border: 1px solid rgba(245, 242, 234, 0.08);
-    background: rgba(245, 242, 234, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.035);
     border-radius: 12px;
     padding: 8px 11px;
 }
@@ -984,7 +956,7 @@
     width: calc(100% - 60px);
     margin: 0 auto 22px;
     padding: 10px 12px 9px;
-    border: 1px solid rgba(245, 242, 234, 0.13);
+    border: 1px solid rgba(255, 255, 255, 0.13);
     border-radius: 18px;
     background: var(--bg-card);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
@@ -1008,17 +980,17 @@
 .pa-composer-actions { flex-direction: row; align-items: flex-end; }
 .pa-composer-tools { padding: 0 2px 6px; }
 .pa-mini-btn { border: 0; padding: 2px 6px; font-size: 0.64rem; color: var(--text-muted); }
-.pa-mini-btn:hover { background: rgba(245, 242, 234, 0.06); color: var(--text-primary); }
+.pa-mini-btn:hover { background: rgba(255, 255, 255, 0.06); color: var(--text-primary); }
 .pa-mini-btn.is-active { background: rgba(16, 185, 129, 0.14); color: var(--accent-primary-light); border: 0; }
 .pa-mini-btn.is-live { background: var(--accent-primary); color: #04251a; border: 0; }
 .pa-composer-foot { font-size: 0.62rem; color: var(--text-muted); padding: 0 2px; }
-.pa-kbd { border-color: rgba(245, 242, 234, 0.12); }
+.pa-kbd { border-color: rgba(255, 255, 255, 0.12); }
 
 .pa-context-bar {
     max-width: 840px;
     margin: 0 auto;
     border: 0;
-    border-bottom: 1px solid rgba(245, 242, 234, 0.06);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
     background: transparent;
     padding: 9px 30px;
     font-size: 0.68rem;
@@ -1035,29 +1007,29 @@
     color: var(--accent-primary);
     border-radius: 14px;
 }
-.pa-empty h2 { font-family: var(--font-serif); font-weight: 500; font-size: 1.55rem; letter-spacing: -0.01em; }
+.pa-empty h2 { font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); font-weight: 500; font-size: 1.55rem; letter-spacing: -0.01em; }
 .pa-empty p { color: var(--text-tertiary); max-width: 30rem; line-height: 1.65; }
 .pa-suggestions { gap: 10px; }
 .pa-suggestion {
-    border: 1px solid rgba(245, 242, 234, 0.09);
-    background: rgba(245, 242, 234, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.025);
     border-radius: 14px;
     padding: 12px 14px;
     color: var(--text-tertiary);
 }
-.pa-suggestion:hover { background: rgba(245, 242, 234, 0.055); border-color: rgba(245, 242, 234, 0.16); }
+.pa-suggestion:hover { background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.16); }
 .pa-suggestion strong { color: var(--text-primary); font-weight: 500; }
 
 .pa-panel {
     color: var(--text-primary);
     width: min(520px, 100vw);
     border-radius: 18px 0 0 18px;
-    border-left-color: rgba(245, 242, 234, 0.10);
+    border-left-color: rgba(255, 255, 255, 0.10);
     background: var(--bg-surface);
     box-shadow: -26px 0 60px rgba(0, 0, 0, 0.38);
 }
-.pa-panel-header { padding: 14px 16px; border-bottom-color: rgba(245, 242, 234, 0.08); }
-.pa-panel-title strong { font-family: var(--font-serif); font-weight: 500; font-size: 1rem; }
+.pa-panel-header { padding: 14px 16px; border-bottom-color: rgba(255, 255, 255, 0.08); }
+.pa-panel-title strong { font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); font-weight: 500; font-size: 1rem; }
 .pa-panel-title svg { color: var(--accent-primary); }
 .pa-beta { border-color: rgba(16, 185, 129, 0.35); color: var(--accent-primary-light); }
 .pa-panel .pa-chat { max-width: none; }
@@ -1076,13 +1048,13 @@
 }
 .pa-launcher:hover { filter: brightness(1.06); }
 
-.pa-rail { border-left-color: rgba(245, 242, 234, 0.07); background: rgba(0, 0, 0, 0.10); }
-.pa-rail-head { border-bottom-color: rgba(245, 242, 234, 0.06); }
-.pa-rail-head h2 { font-family: var(--font-serif); text-transform: none; letter-spacing: 0; font-size: 0.92rem; color: var(--text-primary); }
+.pa-rail { border-left-color: rgba(255, 255, 255, 0.07); background: rgba(0, 0, 0, 0.10); }
+.pa-rail-head { border-bottom-color: rgba(255, 255, 255, 0.06); }
+.pa-rail-head h2 { font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); text-transform: none; letter-spacing: 0; font-size: 0.92rem; color: var(--text-primary); }
 .pa-rail-body { padding: 16px; }
 .pa-context-card {
-    border: 1px solid rgba(245, 242, 234, 0.08);
-    background: rgba(245, 242, 234, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.025);
     border-radius: 14px;
     padding: 12px 13px;
 }
@@ -1090,29 +1062,29 @@
 .pa-context-value { color: var(--text-secondary); }
 .pa-section-title { font-size: 0.64rem; letter-spacing: 0.12em; color: var(--text-muted); margin-top: 22px; }
 .pa-rail-actions .pa-btn { justify-content: flex-start; border-radius: 12px; }
-.pa-rail-meta { border-top: 1px solid rgba(245, 242, 234, 0.06); padding-top: 10px; margin-top: 16px; }
+.pa-rail-meta { border-top: 1px solid rgba(255, 255, 255, 0.06); padding-top: 10px; margin-top: 16px; }
 
-.pa-panel-head h2 { font-family: var(--font-serif); font-weight: 500; font-size: 1.05rem; }
-.pa-model-card, .pa-tool { border-color: rgba(245, 242, 234, 0.08); background: rgba(245, 242, 234, 0.025); border-radius: 14px; }
+.pa-panel-head h2 { font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); font-weight: 500; font-size: 1.05rem; }
+.pa-model-card, .pa-tool { border-color: rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.025); border-radius: 14px; }
 .pa-model-head strong { font-weight: 500; }
 .pa-model-cost { color: var(--accent-primary-light); }
-.pa-kind { background: rgba(127, 168, 138, 0.10); border-color: rgba(127, 168, 138, 0.28); color: #a8c6b2; }
+.pa-kind { background: rgba(16, 185, 129, 0.10); border-color: rgba(16, 185, 129, 0.28); color: #a8c6b2; }
 .pa-badge { border-color: rgba(16, 185, 129, 0.35); color: var(--accent-primary-light); }
-.pa-stat-card { border-color: rgba(245, 242, 234, 0.08); background: rgba(245, 242, 234, 0.025); border-radius: 12px; }
+.pa-stat-card { border-color: rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.025); border-radius: 12px; }
 .pa-chart-bar { background: linear-gradient(to top, #0A6B43, #34d399); }
 .pa-table th { color: var(--text-muted); }
-.pa-table td { border-bottom-color: rgba(245, 242, 234, 0.07); }
+.pa-table td { border-bottom-color: rgba(255, 255, 255, 0.07); }
 .pa-field input, .pa-field textarea, .pa-select, .pa-filter-input {
-    border-color: rgba(245, 242, 234, 0.12);
+    border-color: rgba(255, 255, 255, 0.12);
     background: rgba(0, 0, 0, 0.18);
     border-radius: 10px;
 }
 .pa-field input:focus, .pa-field textarea:focus, .pa-select:focus, .pa-filter-input:focus {
     border-color: rgba(16, 185, 129, 0.55);
 }
-.pa-modal { background: var(--bg-surface); border-radius: 18px; border-color: rgba(245, 242, 234, 0.12); }
-.pa-modal-head h2 { font-family: var(--font-serif); font-weight: 500; }
-.pa-job-ok { border-color: rgba(127, 168, 138, 0.35); background: rgba(127, 168, 138, 0.10); }
+.pa-modal { background: var(--bg-surface); border-radius: 18px; border-color: rgba(255, 255, 255, 0.12); }
+.pa-modal-head h2 { font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); font-weight: 500; }
+.pa-job-ok { border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.10); }
 .pa-job-ok svg { color: var(--accent-success); }
 
 @media (max-width: 1200px) {
@@ -1129,9 +1101,9 @@
     appearance: none;
     max-width: 190px;
     padding: 3px 22px 3px 8px;
-    border: 1px solid rgba(245, 242, 234, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 999px;
-    background: rgba(245, 242, 234, 0.04);
+    background: rgba(255, 255, 255, 0.04);
     color: var(--text-secondary);
     font: inherit;
     font-size: 0.64rem;
@@ -1151,9 +1123,9 @@
 
 .pa-job-output {
     margin-top: 12px;
-    border: 1px solid rgba(245, 242, 234, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 14px;
-    background: rgba(245, 242, 234, 0.025);
+    background: rgba(255, 255, 255, 0.025);
     padding: 12px 13px;
 }
 .pa-job-output-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -1163,7 +1135,7 @@
 .pa-job-status.is-error { color: #c9645a; }
 .pa-job-status.is-running { color: var(--accent-primary-light); }
 .pa-tool-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
-.pa-job-output-rows { border-top: 1px dashed rgba(245, 242, 234, 0.08); }
+.pa-job-output-rows { border-top: 1px dashed rgba(255, 255, 255, 0.08); }
 .pa-job-message { margin-top: 8px; font-size: 0.72rem; color: var(--text-tertiary); }
 .pa-job-output-actions { display: flex; gap: 6px; margin-top: 10px; }
 .pa-job-output-actions .pa-btn { padding: 5px 10px; font-size: 0.7rem; }
@@ -1171,8 +1143,8 @@
 /* ---------------------------------------------------------------- runs */
 .pa-runs-list { padding: 0 14px 24px; overflow-y: auto; height: calc(100% - 80px); }
 .pa-run-row {
-    border: 1px solid rgba(245, 242, 234, 0.08);
-    background: rgba(245, 242, 234, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.025);
     border-radius: 14px;
     padding: 11px 12px;
     margin-bottom: 8px;
@@ -1187,10 +1159,10 @@
 /* ---------------------------------------------------------------- tool table (Gimel-like) */
 .pa-tool-table-wrap {
     margin-top: 10px;
-    border: 1px solid rgba(245, 242, 234, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 12px;
     overflow: hidden;
-    background: rgba(245, 242, 234, 0.025);
+    background: rgba(255, 255, 255, 0.025);
 }
 .pa-tool-table { width: 100%; border-collapse: collapse; font-size: 0.72rem; }
 .pa-tool-table thead th {
@@ -1203,12 +1175,12 @@
     color: var(--text-muted);
     background: rgba(0, 0, 0, 0.12);
 }
-.pa-tool-table tbody tr.pa-tool-row { border-top: 1px solid rgba(245, 242, 234, 0.06); cursor: pointer; }
-.pa-tool-table tbody tr.pa-tool-row:hover { background: rgba(245, 242, 234, 0.035); }
+.pa-tool-table tbody tr.pa-tool-row { border-top: 1px solid rgba(255, 255, 255, 0.06); cursor: pointer; }
+.pa-tool-table tbody tr.pa-tool-row:hover { background: rgba(255, 255, 255, 0.035); }
 .pa-tool-table tbody tr.pa-tool-row.is-error { background: rgba(201, 100, 90, 0.06); }
 .pa-tool-table td { padding: 7px 10px; vertical-align: middle; }
 .pa-tool-cell-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.pa-tool-table-icon { width: 22px; height: 22px; display: inline-grid; place-items: center; border-radius: 6px; background: rgba(245, 242, 234, 0.05); color: var(--text-muted); flex: 0 0 auto; }
+.pa-tool-table-icon { width: 22px; height: 22px; display: inline-grid; place-items: center; border-radius: 6px; background: rgba(255, 255, 255, 0.05); color: var(--text-muted); flex: 0 0 auto; }
 .pa-tool-row.is-ok .pa-tool-table-icon { color: var(--accent-success); }
 .pa-tool-row.is-error .pa-tool-table-icon { color: #c9645a; }
 .pa-tool-table-nameblock { display: flex; flex-direction: column; min-width: 0; }
@@ -1253,7 +1225,7 @@
     margin: 10px 0;
     padding: 10px 12px;
     overflow-x: auto;
-    border: 1px solid rgba(245, 242, 234, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 10px;
     background: rgba(0, 0, 0, 0.28);
     color: #cfe6dd;
@@ -1261,14 +1233,14 @@
     font-size: 0.72rem;
     line-height: 1.5;
 }
-.pa-inline-code { padding: 1px 4px; border-radius: 4px; background: rgba(245, 242, 234, 0.08); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82em; }
-.pa-md-rule { border: 0; border-top: 1px solid rgba(245, 242, 234, 0.10); margin: 14px 0; }
+.pa-inline-code { padding: 1px 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82em; }
+.pa-md-rule { border: 0; border-top: 1px solid rgba(255, 255, 255, 0.10); margin: 14px 0; }
 
 /* markdown tables */
 .pa-md-table-wrap {
     margin: 8px 0 14px;
     overflow-x: auto;
-    border: 1px solid rgba(245, 242, 234, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 12px;
 }
 .pa-md-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
@@ -1278,17 +1250,17 @@
     font-weight: 500;
     color: var(--text-secondary);
     background: rgba(0, 0, 0, 0.16);
-    border-bottom: 1px solid rgba(245, 242, 234, 0.10);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
     white-space: nowrap;
 }
 .pa-md-table td {
     padding: 7px 10px;
     color: var(--text-tertiary);
-    border-bottom: 1px solid rgba(245, 242, 234, 0.06);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
     vertical-align: top;
 }
 .pa-md-table tr:last-child td { border-bottom: 0; }
-.pa-md-table tr:hover td { background: rgba(245, 242, 234, 0.025); }
+.pa-md-table tr:hover td { background: rgba(255, 255, 255, 0.025); }
 .pa-tool-table-wrap + .pa-msg-text,
 .pa-tool-table-wrap + .pa-md-table-wrap { margin-top: 14px; }
 
@@ -1701,7 +1673,9 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
      status            → ok emerald · running cyan · warning amber · error red · info blue
    Surfaces stay the app's slate tokens from variables.css.
    ========================================================================== */
-.agent-page-body {
+.agent-page-body,
+#pa-panel,
+.pa-launcher {
     --pa-accent: #22d3ee;
     --pa-accent-ink: #052e36;
     --pa-accent-soft: rgba(34, 211, 238, 0.10);
@@ -1805,6 +1779,47 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
     .pa-shell { grid-template-columns: 240px minmax(0, 1fr); }
     .pa-rail { display: none; }
 }
+
+/* ---------------------------------------------------------------------------
+   Copilot v2: settings (provider, API keys, harness) and stream extras
+   --------------------------------------------------------------------------- */
+.pa-key-status { margin: 0 0 10px; padding: 6px 10px; border-radius: var(--radius-sm, 4px); font-size: 0.74rem;
+    border: 1px solid rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.07); color: var(--text-secondary, #C7D0DB); }
+.pa-key-status.is-warn { border-color: rgba(217, 130, 43, 0.5); background: rgba(217, 130, 43, 0.1); color: #ffd59e; }
+.pa-advanced { margin: 0 0 10px; font-size: 0.76rem; }
+.pa-advanced > summary { cursor: pointer; color: var(--text-tertiary, #AFBDCC); margin-bottom: 8px; }
+.pa-model-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.pa-model-tools .pa-model-search { flex: 1 1 180px; min-width: 0; }
+.pa-model-select { width: 100%; min-height: 9.5em; font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.74rem; }
+.pa-model-meta { font-size: 0.7rem; margin-top: 4px; word-break: break-word; }
+.pa-field > input + .pa-model-meta, .pa-field > select + input { margin-top: 6px; }
+.pa-check-sm { margin: 0; font-size: 0.7rem; }
+.pa-key-list { display: flex; flex-direction: column; gap: 6px; }
+.pa-key-list .pa-key-row { display: grid; grid-template-columns: minmax(150px, 220px) 1fr; gap: 4px 10px; align-items: center;
+    padding: 8px 10px; border: 1px solid var(--border-color, rgba(255, 255, 255, 0.16)); border-radius: var(--radius-md, 8px); }
+.pa-key-list .pa-key-row.is-active { border-color: rgba(16, 185, 129, 0.5); }
+.pa-key-name { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.78rem; }
+.pa-key-input { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.pa-key-input input { flex: 1 1 auto; min-width: 0; }
+.pa-key-msg { grid-column: 1 / -1; font-size: 0.7rem; }
+.pa-key-msg:empty { display: none; }
+.pa-badge.is-ok { border-color: rgba(16, 185, 129, 0.45); color: var(--accent-primary-light, #34d399); }
+.pa-harness-text { width: 100%; font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.74rem; line-height: 1.45; resize: vertical; }
+.pa-prompt-preview { margin: 10px 0 0; padding: 10px; max-height: 50vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
+    font-size: 0.7rem; line-height: 1.45; border: 1px solid var(--border-color, rgba(255, 255, 255, 0.16)); border-radius: var(--radius-md, 8px);
+    background: rgba(0, 0, 0, 0.18); }
+.pa-prompt-preview[hidden] { display: none; }
+.pa-select.is-warn { border-color: rgba(217, 130, 43, 0.6); }
+.pa-notice-sm { font-size: 0.7rem; padding: 5px 8px; margin: 4px 0; }
+.pa-thinking { margin: 0 0 6px; font-size: 0.74rem; color: var(--text-tertiary, #AFBDCC); }
+.pa-thinking[hidden] { display: none; }
+.pa-thinking > summary { cursor: pointer; }
+.pa-thinking-text { white-space: pre-wrap; max-height: 220px; overflow-y: auto; margin-top: 4px; padding-left: 8px;
+    border-left: 2px solid var(--border-color, rgba(255, 255, 255, 0.16)); }
+.pa-typing { color: var(--text-tertiary, #AFBDCC); font-size: 0.78rem; animation: pa-pulse 1.4s ease-in-out infinite; }
+@keyframes pa-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+@media (max-width: 640px) { .pa-key-list .pa-key-row { grid-template-columns: 1fr; } }
+.pa-check-sm { white-space: nowrap; }
 
 /* ---------------------------------------------------------------------------
    Artifacts, knowledge graph, workflows, connections (2026-12)

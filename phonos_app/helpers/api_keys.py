@@ -234,10 +234,10 @@ def toggle_api_key(user_id: int, key_id: int, is_active: bool) -> bool:
 
 
 def log_api_usage(api_key_id: int, user_id: int, endpoint: str, model_type: str,
-                  status_code: int, response_time_ms: int, credits_used: int,
+                  status_code: int, response_time_ms: int,
                   ip_address: str = None, user_agent: str = None):
     """
-    Log an API request for analytics and billing.
+    Log an API request for analytics.
 
     Args:
         api_key_id: The API key ID used
@@ -246,7 +246,6 @@ def log_api_usage(api_key_id: int, user_id: int, endpoint: str, model_type: str,
         model_type: The model type (e.g., 'type-0', 'type-2')
         status_code: HTTP status code
         response_time_ms: Response time in milliseconds
-        credits_used: Number of credits deducted
         ip_address: Client IP address
         user_agent: Client user agent
     """
@@ -255,10 +254,10 @@ def log_api_usage(api_key_id: int, user_id: int, endpoint: str, model_type: str,
     db.execute("""
         INSERT INTO api_usage
         (api_key_id, user_id, endpoint, model_type, status_code,
-         response_time_ms, credits_used, ip_address, user_agent)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+         response_time_ms, ip_address, user_agent)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
     """, (api_key_id, user_id, endpoint, model_type, status_code,
-          response_time_ms, credits_used, ip_address, user_agent))
+          response_time_ms, ip_address, user_agent))
 
     db.commit()
 

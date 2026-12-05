@@ -16,7 +16,6 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from .database import get_db
-from .usage_limits import charge_credits, has_enough_credits
 
 logger = logging.getLogger(__name__)
 
@@ -218,10 +217,9 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
     """Start processing a bunch - submit all jobs.
 
     This will:
-    1. Check user has enough credits
-    2. Create job records for each item
-    3. Queue jobs to Redis
-    4. Update bunch status to running
+    1. Create job records for each item
+    2. Queue jobs to Redis
+    3. Update bunch status to running
 
     Args:
         bunch_id: The bunch UUID
@@ -264,8 +262,6 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
     if not model_info:
         return {'status': 'error', 'message': f'Unknown model: {model_type}'}
 
-    cost_per_job = 20
-
     # Get pending items
     items_result = db.execute("""
         SELECT * FROM job_bunch_items
@@ -277,19 +273,8 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
     if not items:
         return {'status': 'error', 'message': 'No pending items in bunch'}
 
-    total_cost = cost_per_job * len(items)
+    total_cost = 0  # job_bunches.total_cost is kept for older databases; jobs are free
 
-    # Check user credits
-    user_result = db.execute("SELECT credits FROM users WHERE id = %s", (user_id,))
-    user = user_result.fetchone()
-    if not user or not has_enough_credits(db, user['credits'], total_cost):
-        return {
-            'status': 'error',
-            'message': f'Insufficient credits. Need {total_cost}, have {user["credits"] if user else 0}'
-        }
-
-    # Deduct credits upfront
-    charge_credits(db, user_id, total_cost)
 
     # Update bunch status
     db.execute("""
@@ -342,7 +327,7 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
                 (job_id, project_id, creator_id, name, model, sequence, status, cost, created_at)
                 VALUES (%s, %s, %s, %s, %s, %s, 'queued', %s, CURRENT_TIMESTAMP)
                 RETURNING id
-            """, (job_id, project_id, user_id, job_name, model_type, sequence, cost_per_job))
+            """, (job_id, project_id, user_id, job_name, model_type, sequence, 0))
 
             job_db_id = db.execute("SELECT id FROM jobs WHERE job_id = %s", (job_id,)).fetchone()['id']
 
@@ -518,7 +503,7 @@ def cancel_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
         user_id: User requesting cancellation
 
     Returns:
-        Dict with status and refund amount
+        Dict with status and the number of cancelled jobs
     """
     db = get_db()
 
@@ -540,18 +525,13 @@ def cancel_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
 
     bunch_db_id = bunch['id']
 
-    # Count pending items for refund calculation
-    from production.config import Config
-    model_info = Config.get_model_definition(bunch['model'])
-    cost_per_job = 20
-
+    # Count pending items
     pending_result = db.execute("""
         SELECT COUNT(*) as count FROM job_bunch_items
         WHERE bunch_id = %s AND status IN ('pending', 'submitted')
     """, (bunch_db_id,))
 
     pending_count = pending_result.fetchone()['count']
-    refund_amount = pending_count * cost_per_job
 
     # Mark pending items as cancelled
     db.execute("""
@@ -567,22 +547,15 @@ def cancel_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
         WHERE id = %s
     """, (BUNCH_STATUS_CANCELLED, bunch_db_id))
 
-    # Refund credits
-    if refund_amount > 0:
-        db.execute("""
-            UPDATE users SET credits = credits + %s WHERE id = %s
-        """, (refund_amount, user_id))
-
     db.commit()
 
-    logger.info("Cancelled bunch %s, refunded %d credits", bunch_id, refund_amount)
+    logger.info("Cancelled bunch %s", bunch_id)
 
     return {
         'status': 'success',
         'bunch_id': bunch_id,
         'cancelled_jobs': pending_count,
-        'refund_amount': refund_amount,
-        'message': f'Cancelled {pending_count} pending jobs, refunded {refund_amount} credits'
+        'message': f'Cancelled {pending_count} pending jobs'
     }
 
 

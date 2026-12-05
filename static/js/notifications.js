@@ -290,16 +290,6 @@ const DesktopNotifications = {
         }
     },
 
-    creditsLow(credits) {
-        if (credits <= 10) {
-            this.show('Credits Running Low', {
-                body: 'You have ' + credits + ' credits remaining. Credits reset monthly.',
-                tag: 'credits-warning',
-                icon: '/static/favicon.ico'
-            });
-        }
-    },
-
     // Socket.io integration
     setupSocketListeners() {
         const socket = window.socket;

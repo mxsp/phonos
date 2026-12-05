@@ -20,7 +20,6 @@ from phonos_app.helpers.user_model_crypto import (
 )
 
 logger = logging.getLogger(__name__)
-CUSTOM_MODEL_CREDIT_COST = 20
 
 
 def _serialize_datetime(value: Any) -> Optional[str]:
@@ -126,7 +125,6 @@ def create_user_model(
     model_type: str = 'custom',
     output_format: str = 'json',
     outline_color: str = 'gray',
-    credit_cost: int = CUSTOM_MODEL_CREDIT_COST,
     estimated_runtime_seconds: int = 60,
     worker_endpoint_url: Optional[str] = None,
     is_public: bool = False,
@@ -151,7 +149,6 @@ def create_user_model(
         model_type: Type of model ('custom', 'python', 'docker')
         output_format: Output file extension
         outline_color: Color for UI display
-        credit_cost: Cost in credits per job
         estimated_runtime_seconds: Estimated runtime
         worker_endpoint_url: Optional custom worker endpoint
         is_public: Whether other users can use this model
@@ -191,8 +188,7 @@ def create_user_model(
     headers_dict = sanitize_custom_headers(custom_headers)
     sealed_key = seal_endpoint_key(upstream_api_key)
 
-    # Custom models are fixed-price.
-    credit_cost = CUSTOM_MODEL_CREDIT_COST
+    credit_cost = 0  # column kept (NOT NULL on older databases); nothing is charged
 
     # Generate unique 16-char model_id
     unique_model_id = get_unique_model_id()
@@ -270,7 +266,6 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
             um.outline_color,
             um.badge,
             um.badge_color,
-            um.credit_cost,
             um.estimated_runtime_seconds,
             um.worker_endpoint_url,
             um.endpoint_mode,
@@ -326,7 +321,6 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
             'outline_color': row['outline_color'],
             'badge': row['badge'],
             'badge_color': row['badge_color'],
-            'credit_cost': row['credit_cost'],
             'estimated_runtime_seconds': row['estimated_runtime_seconds'],
             'worker_endpoint_url': endpoint_url,
             'endpoint_mode': endpoint_mode,
@@ -377,7 +371,6 @@ def get_user_model(db_id: int, user_id: Optional[int] = None) -> Optional[Dict[s
             um.outline_color,
             um.badge,
             um.badge_color,
-            um.credit_cost,
             um.estimated_runtime_seconds,
             um.worker_endpoint_url,
             um.is_active,
@@ -425,7 +418,6 @@ def get_user_model(db_id: int, user_id: Optional[int] = None) -> Optional[Dict[s
         'outline_color': row['outline_color'],
         'badge': row['badge'],
         'badge_color': row['badge_color'],
-        'credit_cost': row['credit_cost'],
         'estimated_runtime_seconds': row['estimated_runtime_seconds'],
         'worker_endpoint_url': row['worker_endpoint_url'],
         'is_active': bool(row['is_active']),
@@ -465,7 +457,6 @@ def get_user_model_by_model_id(model_id: str, user_id: Optional[int] = None) -> 
             um.outline_color,
             um.badge,
             um.badge_color,
-            um.credit_cost,
             um.estimated_runtime_seconds,
             um.worker_endpoint_url,
             um.is_active,
@@ -513,7 +504,6 @@ def get_user_model_by_model_id(model_id: str, user_id: Optional[int] = None) -> 
         'outline_color': row['outline_color'],
         'badge': row['badge'],
         'badge_color': row['badge_color'],
-        'credit_cost': row['credit_cost'],
         'estimated_runtime_seconds': row['estimated_runtime_seconds'],
         'worker_endpoint_url': row['worker_endpoint_url'],
         'is_active': bool(row['is_active']),
@@ -538,7 +528,7 @@ def update_user_model(
         user_id: The user's ID (for permission checking)
         **updates: Fields to update. Allowed fields are 'model_name', 'model_description',
                    'input_schema', 'output_format', 'outline_color', 'badge',
-                   'badge_color', 'credit_cost', 'estimated_runtime_seconds',
+                   'badge_color', 'estimated_runtime_seconds',
                    'worker_endpoint_url', 'is_active', 'is_public'.
 
     Returns:
@@ -561,7 +551,7 @@ def update_user_model(
 
     allowed_fields = {
         'model_name', 'model_description', 'input_schema', 'output_format',
-        'outline_color', 'badge', 'badge_color', 'credit_cost',
+        'outline_color', 'badge', 'badge_color',
         'estimated_runtime_seconds', 'worker_endpoint_url', 'is_active', 'is_public',
         'endpoint_mode', 'auth_type', 'auth_header_name', 'request_template_json',
         'response_output_path', 'upstream_model_name',
@@ -590,9 +580,7 @@ def update_user_model(
         if not filtered_updates['model_name'] or not filtered_updates['model_name'].strip():
             raise ValueError("model_name cannot be empty")
 
-    # Custom models remain fixed-price regardless of incoming payload.
-    if 'credit_cost' in filtered_updates:
-        filtered_updates['credit_cost'] = CUSTOM_MODEL_CREDIT_COST
+    filtered_updates.pop('credit_cost', None)
 
     # Build UPDATE query
     set_clauses = []

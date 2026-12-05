@@ -18,14 +18,11 @@ from flask import Blueprint, request, jsonify, render_template, session, current
 from phonos_app.helpers.auth import login_required
 from phonos_app.helpers.security import csrf_protect
 from phonos_app.helpers.database import get_db
-from phonos_app.helpers.credits import ensure_monthly_credit_reset
 
 logger = logging.getLogger(__name__)
 
 rfdiffusion_bp = Blueprint('rfdiffusion', __name__)
 
-# Credit cost per prediction
-CREDIT_COST = 20
 
 # NVIDIA API configuration
 class _DynamicNvidiaKey:
@@ -56,7 +53,6 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover
@@ -127,15 +123,12 @@ def rfdiffusion_page():
 @rfdiffusion_bp.route('/api/rfdiffusion/info', methods=['GET'])
 @login_required
 def get_rfdiffusion_info():
-    """Get RFDiffusion model info and user credits."""
+    """Get RFDiffusion model info."""
     user_id = session.get('user_id')
     db = get_db()
 
-    # Ensure monthly credit reset
-    ensure_monthly_credit_reset(db, user_id)
-
     user = db.execute(
-        'SELECT credits, plan FROM users WHERE id = %s',
+        'SELECT plan FROM users WHERE id = %s',
         (user_id,)
     ).fetchone()
 
@@ -146,8 +139,6 @@ def get_rfdiffusion_info():
         'model': 'RFDiffusion',
         'provider': 'Institute for Protein Design',
         'description': 'Protein structure generation using diffusion-based de novo design',
-        'credit_cost': CREDIT_COST,
-        'user_credits': user['credits'],
         'user_plan': user['plan'],
         'parameters': {
             'diffusion_steps': {
@@ -200,22 +191,6 @@ def predict():
     """
     user_id = session.get('user_id')
     db = get_db()
-
-    # Ensure monthly credit reset
-    ensure_monthly_credit_reset(db, user_id)
-
-    # Check credits
-    user = db.execute(
-        'SELECT credits FROM users WHERE id = %s',
-        (user_id,)
-    ).fetchone()
-
-    if not user or not has_enough_credits(db, user['credits'], CREDIT_COST):
-        return jsonify({
-            'error': 'Insufficient credits',
-            'required': CREDIT_COST,
-            'available': user['credits'] if user else 0
-        }), 402
 
     data = request.get_json()
     if not data:
@@ -322,8 +297,6 @@ def _sync_predict(db, user_id, input_pdb, contigs, hotspot_res,
         result = response.json()
         execution_time = time.time() - start_time
 
-        # Deduct credits
-        charge_credits(db, user_id, CREDIT_COST)
         db.commit()
 
         # Parse output structures
@@ -333,7 +306,6 @@ def _sync_predict(db, user_id, input_pdb, contigs, hotspot_res,
             'status': 'success',
             'structures': structures,
             'execution_time': execution_time,
-            'credits_used': CREDIT_COST,
             'parameters': {
                 'contigs': contigs,
                 'diffusion_steps': diffusion_steps,
@@ -371,7 +343,6 @@ def _async_predict(db, user_id, input_pdb, contigs, hotspot_res,
             'partial_T': partial_T
         },
         'created_at': datetime.utcnow().isoformat(),
-        'credit_cost': CREDIT_COST
     }
 
     try:

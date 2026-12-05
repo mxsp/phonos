@@ -1,4 +1,4 @@
-"""Model registry tests (roadmap task 19, step 2: truth about models and credits).
+"""Model registry tests (roadmap task 19, step 2: truth about models; credits were removed later).
 
 Config-level checks need no app. The route checks use the same throw-away
 SQLite setup as test_access_control.py.
@@ -52,12 +52,12 @@ class ConfigRegistryTests(unittest.TestCase):
         self.assertEqual(BY_ID["type-8"]["alias_of"], "evo2")
         self.assertIn("evo2", BY_ID)
 
-    def test_hosted_by_and_credit_cost_everywhere(self):
+    def test_hosted_by_everywhere_and_no_credit_cost(self):
         for m in MODELS:
             hb = m.get("hosted_by")
             self.assertTrue(hb and hb.get("provider") and hb.get("region"), m["id"])
-            self.assertIsInstance(m.get("credit_cost"), int, m["id"])
-            self.assertEqual(Config.calculate_adaptive_credit_cost(m["id"]), m["credit_cost"], m["id"])
+            self.assertNotIn("credit_cost", m, m["id"])
+        self.assertFalse(hasattr(Config, "calculate_adaptive_credit_cost"))
 
     def test_ui_block_everywhere(self):
         for m in MODELS:
@@ -131,31 +131,18 @@ class RegistryRouteTests(unittest.TestCase):
         models = {m["id"]: m for m in r.get_json()}
         self.assertIn("type-9", models)
         for m in models.values():
-            for key in ("ui_state", "offline_reason", "replacement", "hosted_by", "credit_cost", "ui"):
+            for key in ("ui_state", "offline_reason", "replacement", "hosted_by", "ui"):
                 self.assertIn(key, m, m["id"])
+            self.assertNotIn("credit_cost", m, m["id"])
             self.assertIn(m["ui_state"], ("active", "offline", "retired"))
         self.assertEqual(models["type-2"]["ui_state"], "retired")
         self.assertEqual(models["type-2"]["replacement"], "openfold3")
         self.assertEqual(models["esmfold-re"]["ui_state"], "retired")
 
-    def test_estimate_requires_login(self):
-        r = self.client.get("/api/models/type-9/estimate")
-        self.assertIn(r.status_code, (302, 401, 403))
-
-    def test_estimate_returns_cost_and_balance(self):
+    def test_cost_estimate_endpoints_are_gone(self):
         self.login()
-        r = self.client.post("/api/models/type-9/estimate", json={"sequence": "MKT" * 10})
-        self.assertEqual(r.status_code, 200)
-        d = r.get_json()
-        self.assertEqual(d["credit_cost"], Config.calculate_adaptive_credit_cost("type-9"))
-        self.assertEqual(d["balance"], 1000)
-        self.assertEqual(d["balance_after"], 1000 - d["credit_cost"])
-        self.assertTrue(d["sufficient"])
-        self.assertEqual(d["hosted_by"]["provider"], Config.DEFAULT_HOSTED_BY["provider"])
-
-    def test_estimate_unknown_model(self):
-        self.login()
-        self.assertEqual(self.client.get("/api/models/nope/estimate").status_code, 404)
+        self.assertEqual(self.client.post("/api/models/type-9/estimate", json={}).status_code, 404)
+        self.assertEqual(self.client.post("/api/estimate_job_cost", json={"model": "type-9"}).status_code, 404)
 
     def test_version_endpoint_matches_package(self):
         import phonos_app

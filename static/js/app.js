@@ -908,7 +908,6 @@ const API = {
         const codeMap = {
             400: 'INVALID_INPUT',
             401: 'UNAUTHORIZED',
-            402: 'INSUFFICIENT_CREDITS',
             403: 'FORBIDDEN',
             404: 'NOT_FOUND',
             429: 'RATE_LIMIT',
@@ -923,7 +922,6 @@ const API = {
         const suggestions = {
             'INVALID_INPUT': 'Please check your input and try again.',
             'UNAUTHORIZED': 'Your session may have expired. Please log in again.',
-            'INSUFFICIENT_CREDITS': 'You need more credits to perform this action. Credits reset monthly.',
             'FORBIDDEN': 'You do not have permission to perform this action.',
             'NOT_FOUND': 'The requested resource was not found. It may have been deleted.',
             'RATE_LIMIT': 'You have made too many requests. Please wait a moment and try again.',
@@ -2431,10 +2429,9 @@ const Socket = {
             }
         });
 
-        // User info updates (credits, storage)
+        // User info updates (storage)
         this.socket.on('user_info_update', () => {
             console.log('[Socket] User info update');
-            // Could refresh user credits display here
         });
 
         // Subscription plan upgraded via Stripe webhook
@@ -2827,7 +2824,6 @@ const ModelRegistry = {
         });
         return Array.from(seen).join(', ');
     },
-    cost(id) { const m = this.get(id); return m && Number.isFinite(Number(m.credit_cost)) ? Number(m.credit_cost) : null; },
     isLocal(idOrModel) {
         if (!idOrModel) return false;
         const obj = typeof idOrModel === 'object' ? idOrModel : (this.get(idOrModel) || this.getCustom(idOrModel));
@@ -2840,11 +2836,6 @@ const ModelRegistry = {
             if (name.includes('(self-hosted)') || name.includes('(local)')) return true;
         }
         return false;
-    },
-    showCreditsFor(idOrModel) {
-        if (window.PHONOS_CONFIG?.creditsEnabled === false) return false;
-        if (idOrModel && this.isLocal(idOrModel)) return false;
-        return true;
     },
     replacement(id) { const m = this.get(id); return m && m.replacement ? this.get(m.replacement) : null; },
     /** Localised state label: Retired / Offline / Degraded / Online. */
@@ -2867,16 +2858,14 @@ const ModelRegistry = {
         }
         return m.offline_reason || '';
     },
-    /** Rows for the API docs "Available Models" list: active models only, price from config. */
+    /** Rows for the API docs "Available Models" list: active models only. */
     apiDocRows() {
         return this.listVisible().filter(m => m.ui_state === 'active').map(m => {
             const c = this.color(m.id);
-            const cost = this.showCreditsFor(m) ? this.cost(m.id) : null;
-            return '<div style="display: grid; grid-template-columns: 1fr auto' + (cost != null ? ' auto' : '') + '; gap: 16px; padding: 16px; background: var(--color-bg-secondary); border-radius: var(--r-ui, 0px); border: 1px solid var(--color-border); align-items: center;">'
+            return '<div style="display: grid; grid-template-columns: 1fr auto; gap: 16px; padding: 16px; background: var(--color-bg-secondary); border-radius: var(--r-ui, 0px); border: 1px solid var(--color-border); align-items: center;">'
                 + '<div><div style="font-weight: 600; margin-bottom: 2px;">' + escapeHtml(this.label(m.id)) + '</div>'
                 + '<div class="text-sm text-muted">' + escapeHtml((m.ui && m.ui.tagline) || '') + ' &middot; ' + escapeHtml(this.runsAt(m.id)) + '</div></div>'
                 + '<code style="background: ' + c + '26; color: ' + c + '; padding: 4px 10px; border-radius: var(--r-ui, 0px); font-size: 12px;">' + escapeHtml(m.id) + '</code>'
-                + (cost != null ? '<div data-credits-ui style="font-weight: 600; color: var(--color-primary);">' + cost + ' ' + this._t('models.credits', 'credits') + '</div>' : '')
                 + '</div>';
         }).join('');
     },
@@ -3584,12 +3573,6 @@ const Views = {
         const finishedCount = completedCount + failedCount;
         const successPct = finishedCount > 0 ? Math.round((completedCount / finishedCount) * 100) : null;
 
-        const creditsRem = stats && stats.credits_remaining != null
-            ? Number(stats.credits_remaining)
-            : (user ? Number(user.credits || 0) : 0);
-        const creditsTot = stats && stats.credits_total ? Number(stats.credits_total) : 0;
-        const creditsPct = creditsTot > 0 ? Math.min(100, Math.round((creditsRem / creditsTot) * 100)) : 100;
-
         const storageUsedGb = stats && stats.storage_used_gb != null
             ? Number(stats.storage_used_gb)
             : (user ? Number((user.storage_used || 0) / (1024 * 1024 * 1024)) : 0);
@@ -3651,18 +3634,6 @@ const Views = {
                         </div>
                         <div class="dash-v5-kpi-val">${totalJobs}</div>
                         <div class="dash-v5-kpi-meta">${activeJobsCount > 0 ? `${activeJobsCount} running now` : (completedCount > 0 ? `${completedCount} completed` : 'All time')}</div>
-                    </article>
-
-                    <article class="dash-v5-kpi clickable" data-credits-ui style="--kpi-c:#f59e0b;--kpi-c2:#d97706;" onclick="Views.load('usage')">
-                        <div class="dash-v5-kpi-head">
-                            <span class="dash-v5-kpi-label">Credits Remaining</span>
-                            <div class="dash-v5-kpi-icon" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-                            </div>
-                        </div>
-                        <div class="dash-v5-kpi-val">${creditsRem.toFixed(1)}</div>
-                        <div class="dash-v5-kpi-meta">of ${creditsTot ? creditsTot : 'plan'}</div>
-                        <div class="dash-v5-meter"><div class="dash-v5-meter-fill" style="width:${creditsPct}%"></div></div>
                     </article>
 
                     <article class="dash-v5-kpi clickable" style="--kpi-c:#06b6d4;--kpi-c2:#0891b2;" onclick="Views.load('files')">
@@ -3742,10 +3713,6 @@ const Views = {
                             <section class="dash-v5-panel dash-v5-chart-card">
                                 <div class="dash-v5-panel-head">
                                     <h2>Usage Trends <span class="dash-v5-sub-tag">30d</span></h2>
-                                    <div class="dash-v5-tabs" id="usage-tabs">
-                                        ${window.PHONOS_CONFIG?.creditsEnabled === false ? '' : '<button type="button" class="dash-v4-chart-tab dash-v5-tab active" data-target="credits">Credits</button>'}
-                                        <button type="button" class="dash-v4-chart-tab dash-v5-tab${window.PHONOS_CONFIG?.creditsEnabled === false ? ' active' : ''}" data-target="jobs">Jobs</button>
-                                    </div>
                                 </div>
                                 <div class="dash-v5-chart-wrap" id="dash-v5-area-wrap">
                                     <canvas id="dash-v4-area-chart"></canvas>
@@ -3835,18 +3802,9 @@ const Views = {
         this.contentArea.innerHTML = html;
 
         // Render Data Components
-        this.renderDashboardAreaChartV4(usageData ? usageData.daily_usage : [], window.PHONOS_CONFIG?.creditsEnabled === false ? 'jobs' : 'credits');
+        this.renderDashboardAreaChartV4(usageData ? usageData.daily_usage : []);
         this.renderDashboardModelChartV4(usageData ? usageData.by_model : []);
         this.renderQuickInsights(usageData, jobsData);
-
-        const tabs = document.querySelectorAll('.dash-v4-chart-tab');
-        tabs.forEach(tab => {
-            tab.addEventListener('click', (e) => {
-                tabs.forEach(t => t.classList.remove('active'));
-                e.currentTarget.classList.add('active');
-                this.renderDashboardAreaChartV4(usageData ? usageData.daily_usage : [], e.currentTarget.dataset.target);
-            });
-        });
 
         this.renderActivityFeed(jobsData || []);
         this.renderRecentResults(jobsData || []);
@@ -4113,11 +4071,11 @@ const Views = {
         const container = document.getElementById('dash-v4-quick-insights');
         if (!container) return;
 
-        // Compute most used model (rank by job_count when credits are 0 on self-hosted labs)
+        // Compute most used model (rank by job_count)
         let mostUsedModel = '—';
         if (usageData && usageData.by_model && Array.isArray(usageData.by_model) && usageData.by_model.length > 0) {
             const sortedModels = [...usageData.by_model].sort((a, b) =>
-                ((b.job_count || 0) - (a.job_count || 0)) || ((b.credits_used || 0) - (a.credits_used || 0))
+                (b.job_count || 0) - (a.job_count || 0)
             );
             const top = sortedModels[0];
             mostUsedModel = this.resolveJobModelLabel(top) || '—';
@@ -4183,7 +4141,7 @@ const Views = {
         `;
     },
 
-    renderDashboardAreaChartV4(dailyUsage, type = 'credits') {
+    renderDashboardAreaChartV4(dailyUsage) {
         const ctx = document.getElementById('dash-v4-area-chart');
         const wrap = document.getElementById('dash-v5-area-wrap') || (ctx && ctx.parentElement);
         if (!ctx) return;
@@ -4196,9 +4154,7 @@ const Views = {
         if (oldEmpty) oldEmpty.remove();
 
         const rows = Array.isArray(dailyUsage) ? dailyUsage : [];
-        const data = type === 'credits'
-            ? rows.map(d => Number(d.credits_used || d.credits || 0))
-            : rows.map(d => Number(d.event_count || d.jobs || 0));
+        const data = rows.map(d => Number(d.event_count || d.jobs || 0));
         const hasAny = data.some(v => v > 0);
 
         if (!rows.length || !hasAny) {
@@ -4207,7 +4163,7 @@ const Views = {
                 wrap.insertAdjacentHTML('beforeend',
                     '<div class="dash-v5-chart-empty">' +
                         '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>' +
-                        '<span>No ' + (type === 'credits' ? 'credit usage' : 'job runs') + ' recorded in the last 30 days.</span>' +
+                        '<span>No job runs recorded in the last 30 days.</span>' +
                     '</div>'
                 );
             }
@@ -4220,8 +4176,8 @@ const Views = {
             return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
         });
 
-        const labelStr = type === 'credits' ? 'Credits Used' : 'Jobs Run';
-        const accentColor = type === 'credits' ? '59, 130, 246' : '16, 185, 129';
+        const labelStr = 'Jobs Run';
+        const accentColor = '16, 185, 129';
 
         const gradient = ctx.getContext('2d').createLinearGradient(0, 0, 0, 220);
         gradient.addColorStop(0, `rgba(${accentColor}, 0.42)`);
@@ -4294,9 +4250,7 @@ const Views = {
         if (oldEmpty) oldEmpty.remove();
 
         const rows = Array.isArray(byModel) ? byModel : [];
-        const creditsOff = window.PHONOS_CONFIG?.creditsEnabled === false;
-        const useJobs = creditsOff || rows.every(m => !Number(m.credits_used || m.credits || 0));
-        const data = rows.map(m => useJobs ? Number(m.job_count || m.jobs || 0) : Number(m.credits_used || m.credits || 0));
+        const data = rows.map(m => Number(m.job_count || m.jobs || 0));
 
         if (!rows.length || !data.some(v => v > 0)) {
             ctx.style.display = 'none';
@@ -4327,7 +4281,7 @@ const Views = {
             data: {
                 labels: labels.map(l => l.length > 18 ? l.substring(0, 15) + '…' : l),
                 datasets: [{
-                    label: useJobs ? 'Jobs' : 'Credits Used',
+                    label: 'Jobs',
                     data: data,
                     backgroundColor: barColors,
                     borderRadius: 2,
@@ -4389,59 +4343,6 @@ const Views = {
         }).join('') + '</div>';
     },
 
-    // Dashboard credits mini chart
-    renderDashboardCreditsChart(dailyUsage) {
-        const ctx = document.getElementById('dashboard-credits-chart');
-        if (!ctx) return;
-
-        const labels = dailyUsage.map(d => {
-            const date = new Date(d.date);
-            return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-        });
-        const values = dailyUsage.map(d => d.credits_used || 0);
-
-        new Chart(ctx, {
-            type: 'line',
-            data: {
-                labels: labels,
-                datasets: [{
-                    label: 'Credits',
-                    data: values,
-                    borderColor: '#3b82f6',
-                    backgroundColor: 'rgba(59, 130, 246, 0.1)',
-                    borderWidth: 2,
-                    fill: true,
-                    tension: 0.4,
-                    pointRadius: 0,
-                    pointHoverRadius: 4
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                    legend: { display: false },
-                    tooltip: {
-                        backgroundColor: 'rgba(17, 24, 39, 0.9)',
-                        titleColor: '#f9fafb',
-                        bodyColor: '#f9fafb',
-                        padding: 8,
-                        displayColors: false
-                    }
-                },
-                scales: {
-                    x: {
-                        display: false
-                    },
-                    y: {
-                        beginAtZero: true,
-                        grid: { color: 'rgba(75, 85, 99, 0.2)', drawBorder: false },
-                        ticks: { color: '#9ca3af' }
-                    }
-                }
-            }
-        });
-    },
 
     // Dashboard job status mini chart
     renderDashboardJobStatusChart(jobStatuses) {
@@ -4509,11 +4410,9 @@ const Views = {
                             label: function(context) {
                                 const total = context.dataset.data.reduce((a, b) => a + b, 0);
                                 const percentage = ((context.parsed / total) * 100).toFixed(1);
-                                const statusData = jobStatuses[context.dataIndex];
-                                const credits = statusData.credits_used || 0;
                                 return [
                                     `${context.label}: ${context.parsed.toLocaleString()} jobs`,
-                                    `${percentage}% • ${credits.toLocaleString()} credits`
+                                    `${percentage}%`
                                 ];
                             }
                         }
@@ -6200,16 +6099,6 @@ const Views = {
                                             <label class="form-label">Description</label>
                                             <textarea class="form-textarea" id="project-desc-input">${escapeHtml(project.description || '')}</textarea>
                                         </div>
-                                        ${project.role === 'Manager' ? `
-                                        <div class="form-group">
-                                            <label class="form-label">Job Billing Mode</label>
-                                            <select class="form-input" id="project-billing-mode">
-                                                <option value="collaborator_credits" ${project.collaboration_billing_model !== 'admin_credits' ? 'selected' : ''}>Each member pays for their own jobs</option>
-                                                <option value="admin_credits" ${project.collaboration_billing_model === 'admin_credits' ? 'selected' : ''}>Project admin covers all job costs</option>
-                                            </select>
-                                            <div class="form-hint">Choose who pays for jobs submitted in this project</div>
-                                        </div>
-                                        ` : ''}
                                         <button type="button" class="btn btn-primary" onclick="App.saveProjectSettings(${projectId})">Save Changes</button>
                                     </form>
                                 </div>
@@ -6218,21 +6107,9 @@ const Views = {
                             <div>
                                 <div class="card" style="margin-bottom: var(--space-4);">
                                     <div class="card-header">
-                                        <h3 class="card-title">Usage & Billing</h3>
+                                        <h3 class="card-title">Usage</h3>
                                     </div>
                                     <div class="card-body">
-                                        <div class="form-group" style="margin-bottom: var(--space-4);">
-                                            <label class="form-label">Credit Billing Model</label>
-                                            <select class="form-select" id="project-billing-model">
-                                                <option value="admin_credits" ${(project.collaboration_billing_model || 'admin_credits') === 'admin_credits' ? 'selected' : ''}>
-                                                    Project Owner Pays - Owner's credits used for all jobs
-                                                </option>
-                                                <option value="collaborator_credits" ${project.collaboration_billing_model === 'collaborator_credits' ? 'selected' : ''}>
-                                                    Individual Billing - Each member uses their own credits
-                                                </option>
-                                            </select>
-                                            <div class="form-hint">Controls who is charged credits when jobs are submitted</div>
-                                        </div>
                                         <div style="margin-bottom: var(--space-4);">
                                             <div class="flex justify-between items-center" style="margin-bottom: var(--space-2);">
                                                 <span class="text-sm">Storage Used</span>
@@ -6249,15 +6126,6 @@ const Views = {
                                                 <span class="text-sm font-semibold">${jobs.length}</span>
                                             </div>
                                         </div>
-                                        <div style="margin-bottom: var(--space-4);">
-                                            <div class="flex justify-between items-center">
-                                                <span class="text-sm">Your Credits</span>
-                                                <span class="text-sm font-semibold">${userInfo.credits || 0}</span>
-                                            </div>
-                                        </div>
-                                        <button class="btn btn-primary" style="width: 100%; margin-bottom: var(--space-3);" onclick="App.saveBillingSettings(${projectId})">
-                                            Save Billing Settings
-                                        </button>
                                     </div>
                                 </div>
 
@@ -11315,10 +11183,6 @@ console.log(data);`
                                     <span class="batch-stat-label">Completed:</span>
                                     <span class="batch-stat-value">${batch.completed_jobs}</span>
                                 </div>
-                                <div class="batch-stat" data-credits-ui>
-                                    <span class="batch-stat-label">Cost:</span>
-                                    <span class="batch-stat-value">${batch.total_cost.toFixed(2)} credits</span>
-                                </div>
                             </div>
                             ${batch.description ? `<p class="batch-description">${escapeHtml(batch.description)}</p>` : ''}
                         </div>
@@ -12465,12 +12329,6 @@ console.log(data);`
         // Account at-a-glance values for the info header (guard every field —
         // /api/user_info may return nulls; never render "undefined"/"null").
         const headerPlan = userInfo.plan ? String(userInfo.plan).charAt(0).toUpperCase() + String(userInfo.plan).slice(1) : '';
-        const headerCredits = (userInfo.credits !== null && userInfo.credits !== undefined) ? Number(userInfo.credits).toLocaleString() : '—';
-        let headerCreditsReset = '';
-        if (userInfo.next_credit_reset) {
-            const resetDate = new Date(userInfo.next_credit_reset);
-            if (!isNaN(resetDate.getTime())) headerCreditsReset = resetDate.toLocaleDateString();
-        }
         const headerProjects = (userInfo.project_count !== null && userInfo.project_count !== undefined) ? Number(userInfo.project_count).toLocaleString() : '—';
         const headerActiveJobs = (userInfo.active_job_count !== null && userInfo.active_job_count !== undefined) ? Number(userInfo.active_job_count).toLocaleString() : '—';
         const headerCompletedJobs = (userInfo.completed_job_count !== null && userInfo.completed_job_count !== undefined) ? Number(userInfo.completed_job_count).toLocaleString() : null;
@@ -12498,7 +12356,6 @@ console.log(data);`
                         </div>
                     </div>
                     <div class="settings-headbar__stats">
-                        <div class="settings-headbar__chip" data-credits-ui><span>Credits</span><strong>${headerCredits}</strong>${headerCreditsReset ? `<small>resets ${escapeHtml(headerCreditsReset)}</small>` : ''}</div>
                         <div class="settings-headbar__chip"><span>Storage</span><strong style="color:${storageBarColor}">${escapeHtml(storageSummary)}</strong><small>${storagePercent.toFixed(0)}%</small></div>
                         <div class="settings-headbar__chip"><span>Projects</span><strong>${headerProjects}</strong></div>
                         <div class="settings-headbar__chip"><span>Jobs</span><strong>${headerActiveJobs} active</strong>${headerCompletedJobs !== null ? `<small>${headerCompletedJobs} done</small>` : ''}</div>
@@ -12633,17 +12490,8 @@ console.log(data);`
                                 <p class="text-xs text-muted" style="margin-top: 4px;">${storageSummary}</p>
                             </div>
 
-                            <div style="margin-bottom: var(--space-4);" data-credits-ui>
-                                <div class="flex justify-between items-center">
-                                    <span class="text-sm" data-i18n="settings.credits">Credits</span>
-                                    <span class="text-sm font-semibold">${Number(userInfo.credits || 0).toLocaleString()}</span>
-                                </div>
-                            </div>
-
                             <p class="settings-plan-note">
-                                ${window.PHONOS_CONFIG?.creditsEnabled === false
-                                    ? `Local lab: jobs are not limited by credits. Your storage limit is set by ${isAdminUser ? '<a href="/admin/settings#updates">you in Server Settings</a>' : 'your lab admin'}.`
-                                    : 'Research preview: free, limited testing.'}
+                                Your storage limit is set by ${isAdminUser ? '<a href="/admin/settings#updates">you in Server Settings</a>' : 'your lab admin'}.
                             </p>
                         </div>
                     </div>
@@ -13250,7 +13098,7 @@ console.log(data);`
             ]);
 
             const apiKeys = keysResponse.status === 'success' ? keysResponse.keys : [];
-            const stats = statsResponse.status === 'success' ? statsResponse.stats : { total_requests: 0, total_credits: 0, avg_response_time: 0 };
+            const stats = statsResponse.status === 'success' ? statsResponse.stats : { total_requests: 0, avg_response_time: 0 };
             const webhooks = webhooksResponse.webhooks || [];
             const workerKeys = workerKeysResponse.status === 'success' ? workerKeysResponse.keys : [];
             const queueStatus = queueResponse.queue || { pending: 0, assigned: 0, completed: 0, failed: 0, total: 0 };
@@ -13287,10 +13135,6 @@ console.log(data);`
                 '  <div class="stats-overview-item">',
                 '    <div class="stats-overview-value">' + (stats.total_requests || 0).toLocaleString() + '</div>',
                 '    <div class="stats-overview-label">Requests (30d)</div>',
-                '  </div>',
-                '  <div class="stats-overview-item">',
-                '    <div class="stats-overview-value">' + (stats.total_credits || 0).toLocaleString() + '</div>',
-                '    <div class="stats-overview-label">Credits</div>',
                 '  </div>',
                 '  <div class="stats-overview-item">',
                 '    <div class="stats-overview-value">' + latencyVal + '<small style="margin-left:2px; font-size:12px; color:var(--text-tertiary);">ms</small></div>',
@@ -14005,7 +13849,6 @@ curl -X POST ${window.location.origin}/api/external/v1/jobs/poll \\<br>
     _renderAPIUsageTab(stats) {
         // All values are numeric — safe for template
         const totalReq = (stats.total_requests || 0).toLocaleString();
-        const totalCred = (stats.total_credits || 0).toLocaleString();
         const avgLatency = Math.round(stats.avg_response_time || 0);
 
         return `
@@ -14029,18 +13872,6 @@ curl -X POST ${window.location.origin}/api/external/v1/jobs/poll \\<br>
                                     <span class="dev-stat-card__value">${totalReq}</span>
                                     <span class="dev-stat-card__label">Requests</span>
                                     <span class="dev-stat-card__note">Current usage window</span>
-                                </div>
-                            </article>
-                            <article class="dev-stat-card" data-credits-ui>
-                                <div class="dev-stat-card__icon dev-stat-card__icon--accent">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>
-                                    </svg>
-                                </div>
-                                <div>
-                                    <span class="dev-stat-card__value">${totalCred}</span>
-                                    <span class="dev-stat-card__label">Credits</span>
-                                    <span class="dev-stat-card__note">Billed across keys</span>
                                 </div>
                             </article>
                             <article class="dev-stat-card">
@@ -14803,7 +14634,6 @@ if signature == expected:
             model = {
                 model_name: '',
                 model_description: '',
-                credit_cost: 20,
                 estimated_runtime_seconds: 60,
                 input_schema: [],
                 project_id: projects.length > 0 ? projects[0].id : null
@@ -14818,7 +14648,6 @@ if signature == expected:
         const safeModelDesc = escapeHtml(model.model_description || '');
         const safeModelId = model.id ? String(parseInt(model.id)) : '';
         const safeModelIdDisplay = safeModelId || 'NEW';
-        const creditCostVal = parseInt(model.credit_cost) || 20;
         const runtimeVal = parseInt(model.estimated_runtime_seconds) || 60;
         const projectOptions = projects.map(p => {
             const sel = model.project_id == p.id ? ' selected' : '';
@@ -15007,11 +14836,6 @@ if signature == expected:
                         </div>
                         <div class="mb-section-body">
                             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 14px;">
-                                <div class="form-group" style="margin-bottom: 0;" data-credits-ui>
-                                    <label class="form-label">Credit Cost / Job</label>
-                                    <input type="number" class="form-input" name="credit_cost" value="${Number(model.credit_cost || 0)}" min="0">
-                                    <p class="text-xs text-muted" style="margin-top: 4px;">0 for local / self-hosted models</p>
-                                </div>
                                 <div class="form-group" style="margin-bottom: 0;">
                                     <label class="form-label">Est. Runtime (sec)</label>
                                     <input type="number" class="form-input" name="estimated_runtime_seconds" value="${runtimeVal}" min="1">
@@ -15281,15 +15105,6 @@ if signature == expected:
         // Restore module expansion state
         this.restoreExpandedModules();
 
-        // Fetch user credits for Evo2 display
-        let userCredits = 0;
-        try {
-            const infoRes = await API.get('/api/evo2/info');
-            userCredits = infoRes.user_credits || 0;
-        } catch (e) {
-            console.warn('Could not fetch Evo2 info:', e);
-        }
-
         // Build the dashboard HTML
         const centralDogmaContent = `
             <!-- Visual Flow -->
@@ -15439,7 +15254,7 @@ if signature == expected:
             <div style="display: flex; gap: 12px; margin-top: 20px;">
                 <button class="btn btn-primary" style="flex: 1; background: linear-gradient(135deg, #8b5cf6, #06b6d4); border: none;" onclick="App.generateWithEvo2()" id="evo2-generate-btn">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    Generate DNA${ModelRegistry.showCreditsFor('evo2') ? ` (${ModelRegistry.cost('evo2') || 20} credits)` : ''}
+                    Generate DNA
                 </button>
             </div>
             <div id="evo2-output-container" style="margin-top: 16px; display: none;">
@@ -15727,8 +15542,7 @@ if signature == expected:
                                 'evo2',
                                 'Arc Evo DNA Generation',
                                 'Generate DNA with Evo2-40B model',
-                                evo2Content,
-                                { text: `${userCredits} credits`, class: '' }
+                                evo2Content
                             )}
                         </div>
                     </div>
@@ -17762,7 +17576,7 @@ if signature == expected:
                 btn.disabled = false;
                 btn.innerHTML = `
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    Generate DNA${ModelRegistry.showCreditsFor('evo2') ? ` (${ModelRegistry.cost('evo2') || 20} credits)` : ''}
+                    Generate DNA
                 `;
             }
         }
@@ -17807,7 +17621,6 @@ if signature == expected:
         var outputFormat = escapeHtml((model.output_format || 'json').toUpperCase());
         var projectName = model.project_name ? escapeHtml(model.project_name) : '';
         var isActive = model.is_active !== false;
-        var creditCost = parseInt(model.credit_cost) || 0;
         var totalRuns = parseInt(model.total_jobs_run) || 0;
 
         return [
@@ -17830,7 +17643,6 @@ if signature == expected:
             '      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
             '      Submit Job',
             '    </button>',
-            (ModelRegistry.showCreditsFor(model) && creditCost > 0) ? '    <span class="cmc-cost" data-credits-ui style="color:' + accent + ';background:' + accent + '12;">' + creditCost + ' credits</span>' : '',
             '  </div>',
             '  <div class="cmc-advanced-wrapper">',
             '    <button type="button" class="cmc-advanced-toggle" aria-expanded="false" onclick="var body=this.nextElementSibling;var open=this.getAttribute(\'aria-expanded\')==\'true\';this.setAttribute(\'aria-expanded\',String(!open));body.classList.toggle(\'is-open\');">',
@@ -18012,7 +17824,7 @@ if signature == expected:
                             </div>
                         </section>
 
-                        <!-- Models & Pricing -->
+                        <!-- Models -->
                         <section id="api-models" class="card" style="margin-bottom: 20px;">
                             <div class="card-body">
                                 <h3 style="margin: 0 0 16px; display: flex; align-items: center; gap: 10px;">
@@ -18056,7 +17868,7 @@ if signature == expected:
                                     <span class="api-method-badge api-method-get">GET</span>
                                     <code style="font-size: 15px; font-weight: 500;">/v1/models</code>
                                 </div>
-                                <p class="text-muted" style="margin: 0 0 16px;">List all available prediction models with their costs.</p>
+                                <p class="text-muted" style="margin: 0 0 16px;">List all available prediction models.</p>
                                 <details class="api-details">
                                     <summary style="cursor: pointer; color: var(--color-primary); font-weight: 500; font-size: 14px; user-select: none;">View Example</summary>
                                     <div style="margin-top: 12px;">
@@ -18125,7 +17937,6 @@ if signature == expected:
   "job_id": "550e8400-e29b-41d4-a716-446655440000",
   "model": "esmfold",
   "status": "pending",
-  "credits_used": 10,
   "message": "Job submitted successfully"
 }</code></pre>
                                     </div>
@@ -18228,13 +18039,12 @@ if signature == expected:
                                     <span class="api-method-badge api-method-get">GET</span>
                                     <code style="font-size: 15px; font-weight: 500;">/v1/account</code>
                                 </div>
-                                <p class="text-muted" style="margin: 0 0 16px;">Get account info, credit balance, and job statistics.</p>
+                                <p class="text-muted" style="margin: 0 0 16px;">Get account info and job statistics.</p>
                                 <details class="api-details">
                                     <summary style="cursor: pointer; color: var(--color-primary); font-weight: 500; font-size: 14px; user-select: none;">View Response</summary>
                                     <div style="margin-top: 12px;">
                                         <pre style="margin: 0; padding: 16px; background: #0d0d0d; border-radius: var(--r-ui, 0px); overflow-x: auto; border: 1px solid var(--color-border);"><code style="color: #e5e7eb; font-family: 'Monaco', 'Courier New', monospace; font-size: 13px;">{
   "account": { "id": 123, "username": "researcher", "email": "..." },
-  "credits": { "balance": 5000, "currency": "credits" },
   "jobs": { "total": 150, "completed": 142, "active": 3, "failed": 5 }
 }</code></pre>
                                     </div>
@@ -18753,14 +18563,14 @@ if signature == expected:
                         <path d="M6 20v-4"/>
                     </svg>`,
                     title: 'Usage Analytics',
-                    description: 'Track your credits consumption, compute time, and activity patterns across all your computational jobs.',
+                    description: 'Track your compute time and activity patterns across all your computational jobs.',
                     buttons: []
                 })}
 
                 <div class="flex justify-between items-center" style="margin-bottom: var(--space-4);">
                     <div>
                         <h3 style="margin: 0;">Usage Analytics</h3>
-                        <p class="text-sm text-muted">Track your credits, compute time, and activity</p>
+                        <p class="text-sm text-muted">Track your compute time and activity</p>
                     </div>
                     <div class="flex gap-2">
                         <button class="btn ${days === 7 ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick="Views.refreshUsageCharts(7);">7 Days</button>
@@ -18770,8 +18580,8 @@ if signature == expected:
                 </div>
 
                 <!-- Stats Grid Skeleton -->
-                 <div class="grid grid-4" style="margin-bottom: var(--space-6);">
-                    ${[1,2,3,4].map(() => `
+                 <div class="grid grid-3" style="margin-bottom: var(--space-6);">
+                    ${[1,2,3].map(() => `
                         <div class="card">
                             <div class="card-body">
                                 <div class="skeleton-text" style="width: 60%; height: 14px; margin-bottom: 8px; background: rgba(255,255,255,0.05);"></div>
@@ -18784,8 +18594,8 @@ if signature == expected:
                 <!-- Charts Row Skeleton -->
                 <div class="grid grid-2" style="margin-bottom: var(--space-6);">
                     <div class="card">
-                        <div class="card-header"><h3 class="card-title">Credits Usage</h3></div>
-                        <div class="card-body"><div style="height: 300px; position: relative;"><canvas id="credits-chart"></canvas></div></div>
+                        <div class="card-header"><h3 class="card-title">Daily Activity</h3></div>
+                        <div class="card-body"><div style="height: 300px; position: relative;"><canvas id="activity-chart"></canvas></div></div>
                     </div>
                     <div class="card">
                         <div class="card-header"><h3 class="card-title">Compute Time</h3></div>
@@ -18795,7 +18605,7 @@ if signature == expected:
             `;
 
             // Draw skeleton charts
-            this.renderSkeletonChart('credits-chart');
+            this.renderSkeletonChart('activity-chart');
             this.renderSkeletonChart('compute-chart');
 
             try {
@@ -18810,7 +18620,7 @@ if signature == expected:
 
                 // Handle missing or malformed data
                 const data = {
-                    summary: response.summary || { total_events: 0, total_credits_used: 0, total_compute_time: 0 },
+                    summary: response.summary || { total_events: 0, total_compute_time: 0 },
                     daily_usage: response.daily_usage || [],
                     by_event_type: response.by_event_type || [],
                     by_job_status: response.by_job_status || [],
@@ -18895,7 +18705,7 @@ if signature == expected:
                             <path d="M6 20v-4"/>
                         </svg>`,
                         title: 'Usage Analytics',
-                        description: 'Track your credits consumption, compute time, and activity patterns across all your computational jobs.',
+                        description: 'Track your compute time and activity patterns across all your computational jobs.',
                         buttons: []
                     })}
 
@@ -18913,7 +18723,7 @@ if signature == expected:
                     </div>
 
                     <!-- Summary Cards - Enhanced -->
-                    <div class="grid grid-4" style="margin-bottom: var(--space-6);">
+                    <div class="grid grid-3" style="margin-bottom: var(--space-6);">
                         <div class="usage-stat-card usage-events">
                             <div class="usage-icon" style="background: rgba(99, 102, 241, 0.15);">
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent)" stroke-width="2">
@@ -18924,16 +18734,6 @@ if signature == expected:
                             <div class="usage-label">Total Events</div>
                             <div class="usage-value">${data.summary.total_events.toLocaleString()}</div>
                             <div class="usage-subtext">API calls & actions</div>
-                        </div>
-                        <div class="usage-stat-card usage-credits" data-credits-ui>
-                            <div class="usage-icon" style="background: rgba(16, 185, 129, 0.15);">
-                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-success)" stroke-width="2">
-                                    <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
-                                </svg>
-                            </div>
-                            <div class="usage-label">Credits Used</div>
-                            <div class="usage-value" style="color: var(--color-success);">${data.summary.total_credits_used.toLocaleString()}</div>
-                            <div class="usage-subtext">Computation costs</div>
                         </div>
                         <div class="usage-stat-card usage-compute">
                             <div class="usage-icon" style="background: rgba(168, 85, 247, 0.15);">
@@ -18947,7 +18747,7 @@ if signature == expected:
                             <div class="usage-value" style="color: #a855f7;">${this.formatComputeTime(data.summary.total_compute_time)}</div>
                             <div class="usage-subtext">Total GPU/CPU time</div>
                         </div>
-                        <div class="usage-stat-card usage-daily" data-credits-ui>
+                        <div class="usage-stat-card usage-daily">
                             <div class="usage-icon" style="background: rgba(245, 158, 11, 0.15);">
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-warning)" stroke-width="2">
                                     <path d="M12 20V10"/>
@@ -18957,28 +18757,28 @@ if signature == expected:
                             </div>
                             <div class="usage-label">Avg. Daily</div>
                             <div class="usage-value" style="color: var(--color-warning);">
-                                ${data.daily_usage.length > 0 ? Math.round(data.summary.total_credits_used / data.daily_usage.length).toLocaleString() : '0'}
+                                ${data.daily_usage.length > 0 ? Math.round(data.summary.total_events / data.daily_usage.length).toLocaleString() : '0'}
                             </div>
-                            <div class="usage-subtext">Credits per day</div>
+                            <div class="usage-subtext">Events per day</div>
                         </div>
                     </div>
 
                     <!-- Charts Row - Enhanced -->
                     <div class="grid grid-2" style="margin-bottom: var(--space-6);">
-                        <div class="usage-chart-card" data-credits-ui>
+                        <div class="usage-chart-card">
                             <div class="chart-header">
                                 <div>
-                                    <div class="chart-title">Credits Usage</div>
-                                    <div class="chart-subtitle">Daily consumption trend</div>
+                                    <div class="chart-title">Daily Activity</div>
+                                    <div class="chart-subtitle">Events per day</div>
                                 </div>
                                 <div style="display: flex; align-items: center; gap: 8px;">
-                                    <div style="width: 12px; height: 3px; background: var(--color-success); border-radius: var(--r-ui, 0px);"></div>
-                                    <span class="text-xs text-muted">Credits</span>
+                                    <div style="width: 12px; height: 3px; background: #3b82f6; border-radius: var(--r-ui, 0px);"></div>
+                                    <span class="text-xs text-muted">Events</span>
                                 </div>
                             </div>
                             <div class="chart-body">
                                 <div style="height: 280px; position: relative;">
-                                    <canvas id="credits-chart"></canvas>
+                                    <canvas id="activity-chart"></canvas>
                                 </div>
                             </div>
                         </div>
@@ -19208,17 +19008,16 @@ if signature == expected:
                                 <table class="model-table">
                                     <thead>
                                         <tr>
-                                            <th style="width: 28%;">Model</th>
-                                            <th style="width: 14%; text-align: right;">Jobs</th>
-                                            <th style="width: 14%; text-align: right;">Credits</th>
-                                            <th style="width: 14%; text-align: right;">Compute</th>
-                                            <th style="width: 30%;">Share</th>
+                                            <th style="width: 34%;">Model</th>
+                                            <th style="width: 16%; text-align: right;">Jobs</th>
+                                            <th style="width: 16%; text-align: right;">Compute</th>
+                                            <th style="width: 34%;">Share</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        ${data.by_model.map(model => {
-                                            const pct = data.summary.total_credits_used > 0
-                                                ? ((model.credits_used / data.summary.total_credits_used) * 100).toFixed(1)
+                                        ${(() => { const totalModelJobs = data.by_model.reduce((sum, m) => sum + (m.job_count || 0), 0); return data.by_model.map(model => {
+                                            const pct = totalModelJobs > 0
+                                                ? (((model.job_count || 0) / totalModelJobs) * 100).toFixed(1)
                                                 : '0.0';
                                             const computeTime = model.compute_time || 0;
                                             const modelColor = this.getModelColor(model.model);
@@ -19234,9 +19033,6 @@ if signature == expected:
                                                     <span style="font-weight: 600;">${model.job_count.toLocaleString()}</span>
                                                 </td>
                                                 <td style="text-align: right;">
-                                                    <span style="font-weight: 600; color: var(--color-success);">${model.credits_used.toLocaleString()}</span>
-                                                </td>
-                                                <td style="text-align: right;">
                                                     <span class="text-muted">${this.formatComputeTime(computeTime)}</span>
                                                 </td>
                                                 <td>
@@ -19248,7 +19044,7 @@ if signature == expected:
                                                     </div>
                                                 </td>
                                             </tr>
-                                        `}).join('')}
+                                        `}).join(''); })()}
                                     </tbody>
                                 </table>
                             ` : `
@@ -19270,11 +19066,11 @@ if signature == expected:
 
                 // Render charts if there's data, otherwise show animated skeleton
                 if (data.daily_usage.length > 0) {
-                    this.renderCreditsChart(data.daily_usage);
+                    this.renderActivityChart(data.daily_usage);
                     this.renderComputeChart(data.daily_usage);
                 } else {
                     // Show animated skeleton graphs for empty state
-                    this.renderSkeletonChart('credits-chart');
+                    this.renderSkeletonChart('activity-chart');
                     this.renderSkeletonChart('compute-chart');
                 }
 
@@ -19621,23 +19417,23 @@ if signature == expected:
         return ModelRegistry.color(modelId);
     },
 
-    // Render credits usage line chart
-    renderCreditsChart(dailyUsage) {
-        const ctx = document.getElementById('credits-chart');
+    // Render daily activity (events) line chart
+    renderActivityChart(dailyUsage) {
+        const ctx = document.getElementById('activity-chart');
         if (!ctx) return;
 
         const labels = dailyUsage.map(d => {
             const date = new Date(d.date);
             return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
         });
-        const values = dailyUsage.map(d => d.credits_used || 0);
+        const values = dailyUsage.map(d => d.event_count || 0);
 
         new Chart(ctx, {
             type: 'line',
             data: {
                 labels: labels,
                 datasets: [{
-                    label: 'Credits Used',
+                    label: 'Events',
                     data: values,
                     borderColor: '#3b82f6',
                     backgroundColor: 'rgba(59, 130, 246, 0.1)',
@@ -19671,7 +19467,7 @@ if signature == expected:
                         displayColors: false,
                         callbacks: {
                             label: function(context) {
-                                return `Credits: ${context.parsed.y.toLocaleString()}`;
+                                return `Events: ${context.parsed.y.toLocaleString()}`;
                             }
                         }
                     }
@@ -19846,12 +19642,7 @@ if signature == expected:
                             label: function(context) {
                                 const total = context.dataset.data.reduce((a, b) => a + b, 0);
                                 const percentage = ((context.parsed / total) * 100).toFixed(1);
-                                const eventData = eventTypes[context.dataIndex];
-                                const credits = eventData.credits_used || 0;
-                                return [
-                                    `${context.label}: ${context.parsed.toLocaleString()} events (${percentage}%)`,
-                                    `Credits: ${credits.toLocaleString()}`
-                                ];
+                                return `${context.label}: ${context.parsed.toLocaleString()} events (${percentage}%)`;
                             }
                         }
                     }
@@ -19940,12 +19731,7 @@ if signature == expected:
                             label: function(context) {
                                 const total = context.dataset.data.reduce((a, b) => a + b, 0);
                                 const percentage = ((context.parsed / total) * 100).toFixed(1);
-                                const statusData = jobStatuses[context.dataIndex];
-                                const credits = statusData.credits_used || 0;
-                                return [
-                                    `${context.label}: ${context.parsed.toLocaleString()} jobs (${percentage}%)`,
-                                    `Credits: ${credits.toLocaleString()}`
-                                ];
+                                return `${context.label}: ${context.parsed.toLocaleString()} jobs (${percentage}%)`;
                             }
                         }
                     }
@@ -34752,19 +34538,15 @@ const App = {
             return;
         }
         try {
-            // Fetch models, project files, user info, usage analytics, and user models
-            const [modelsResponse, filesResponse, userInfoResponse, usageResponse, userModelsResponse] = await Promise.all([
+            // Fetch models, project files and user models
+            const [modelsResponse, filesResponse, userModelsResponse] = await Promise.all([
                 API.get('/api/available_models'),
                 API.get(`/api/projects/${projectId}/files`),
-                API.get('/api/user_info'),
-                API.get('/api/analytics/usage?days=30').catch(() => ({ summary: { total_credits_used: 0 } })),
                 API.get('/api/user-models').catch(() => [])
             ]);
 
             const models = Array.isArray(modelsResponse) ? modelsResponse : (modelsResponse.models || []);
             const files = filesResponse || [];
-            const userInfo = userInfoResponse || { credits: 0 };
-            const usageData = usageResponse || { summary: { total_credits_used: 0 } };
             const userModels = Array.isArray(userModelsResponse) ? userModelsResponse : (userModelsResponse.models || []);
 
             // The server registry decides what is shown: UI-hidden models are not served, retired and
@@ -35051,32 +34833,6 @@ const App = {
                                     <div class="card-body" id="review-where-body-${projectId}"><p class="text-muted text-sm">Pick a model first.</p></div>
                                 </div>
 
-                                <div class="card" data-credits-ui>
-                                    <div class="card-header"><h4 class="card-title">Credits Summary</h4></div>
-                                    <div class="card-body" style="display: flex; flex-direction: column; gap: var(--space-4);">
-                                        <div style="display: flex; justify-content: space-between; align-items: center; padding: var(--space-3); background: var(--color-bg-secondary); border-radius: var(--radius-md);">
-                                            <span style="font-size: 0.9rem; color: var(--color-text-secondary);">Available Credits</span>
-                                            <span id="available-credits-${projectId}" style="font-size: 1.5rem; font-weight: 700; color: var(--color-success);">${userInfo.credits || 0}</span>
-                                        </div>
-                                        <div style="display: flex; justify-content: space-between; align-items: center; padding: var(--space-3); background: linear-gradient(135deg, rgba(59, 130, 246, 0.1), rgba(147, 51, 234, 0.1)); border: 1px solid rgba(59, 130, 246, 0.3); border-radius: var(--radius-md);">
-                                            <span style="font-size: 0.9rem; color: var(--color-text-secondary);">Job Cost (Estimated)</span>
-                                            <span id="cost-estimate-${projectId}" style="font-size: 1.5rem; font-weight: 700; color: var(--color-primary);">Calculating...</span>
-                                        </div>
-                                        <div style="display: flex; justify-content: space-between; align-items: center; padding: var(--space-3); background: var(--color-bg-secondary); border-radius: var(--radius-md); border: 2px solid var(--color-border);">
-                                            <span style="font-size: 0.9rem; color: var(--color-text-secondary); font-weight: 600;">Remaining After Job</span>
-                                            <span id="remaining-credits-${projectId}" style="font-size: 1.5rem; font-weight: 700; color: var(--color-text-primary);">--</span>
-                                        </div>
-                                        <div style="padding-top: var(--space-2); border-top: 1px solid var(--color-border);">
-                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-2);">
-                                                <span style="font-size: 0.85rem; color: var(--color-text-muted);">Used (30 days)</span>
-                                                <span style="font-size: 0.85rem; font-weight: 600; color: var(--color-text-secondary);">${usageData.summary?.total_credits_used || 0}</span>
-                                            </div>
-                                            <p class="text-sm text-muted" style="text-align: center; margin-top: var(--space-3);">
-                                                Credits will be deducted from your balance upon job completion.
-                                            </p>
-                                        </div>
-                                    </div>
-                                </div>
                             </div>
                         </div>
                     </div>
@@ -35165,7 +34921,7 @@ const App = {
                 });
             }
 
-            // Store models data and credit info for later use
+            // Store models data for later use
             window._inlineJobData = window._inlineJobData || {};
             const savedWizardMode = sessionStorage.getItem('job-wizard-mode') || 'simple';
             window._inlineJobData[projectId] = {
@@ -35175,8 +34931,6 @@ const App = {
                 files,
                 currentStep: 1,
                 _shownStep: 1,
-                userInfo: userInfo,
-                usageData: usageData,
                 wizardMode: savedWizardMode,
                 selectedModel: null,
                 simpleCategory: null
@@ -35589,9 +35343,6 @@ const App = {
         }
         const outExt = model.output_extension || model.output_format;
         if (outExt) specs.push({ k: 'Output', v: String(outExt).replace(/^\./, '').toUpperCase() });
-        if (ModelRegistry.showCreditsFor(model) && Number.isFinite(Number(model.credit_cost)) && Number(model.credit_cost) > 0) {
-            specs.push({ k: 'Cost', v: Number(model.credit_cost) + ' credits / job' });
-        }
         const specChips = specs.map(s => `
             <div style="background: var(--color-bg); border: 1px solid var(--color-border); border-radius: var(--r-ui, 0px); padding: 10px 14px; min-width: 120px;">
                 <div style="font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-text-tertiary); margin-bottom: 4px;">${escapeHtml(s.k)}</div>
@@ -35758,7 +35509,6 @@ const App = {
             var modelName = resolvedModel ? (resolvedModel.short_name || resolvedModel.name) : 'Unavailable';
             var isAvailable = !!resolvedModel;
             var resolvedId = resolvedModel ? resolvedModel.id : cat.defaultModelId;
-            var creditCost = resolvedModel ? (resolvedModel.credit_cost || null) : null;
 
             var card = document.createElement('div');
             card.className = 'simple-category-card' + (isAvailable ? '' : ' category-unavailable');
@@ -35809,14 +35559,6 @@ const App = {
 
             if (resolvedModel) {
                 meta.insertAdjacentHTML('beforeend', ModelRegistry.locationBadge(resolvedModel, { compact: true }));
-            }
-
-            if (creditCost && ModelRegistry.showCreditsFor(resolvedModel)) {
-                var costBadge = document.createElement('span');
-                costBadge.setAttribute('data-credits-ui', '');
-                costBadge.style.cssText = 'font-size:11px;font-weight:700;padding:5px 10px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);color:var(--color-text-secondary);';
-                costBadge.textContent = creditCost + ' credits';
-                meta.appendChild(costBadge);
             }
 
             inner.appendChild(meta);
@@ -36265,11 +36007,6 @@ const App = {
                     </div>
                 </div>
                 <div style="display: flex; gap: var(--space-3); font-size: 0.8rem; color: var(--color-text-muted);">
-                    ${(ModelRegistry.showCreditsFor(userModel) && Number(userModel.credit_cost) > 0) ? `
-                    <span data-credits-ui style="display: flex; align-items: center; gap: 4px;">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                        ${Number(userModel.credit_cost)} credits
-                    </span>` : ''}
                     <span style="display: flex; align-items: center; gap: 4px;">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                         ~${userModel.estimated_runtime_seconds || 60}s
@@ -36519,12 +36256,6 @@ const App = {
                     '<p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">' + umDesc + '</p>' +
                     '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
                         locBadge +
-                        ((ModelRegistry.showCreditsFor(um) && Number(um.credit_cost) > 0)
-                            ? '<span data-credits-ui style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' +
-                                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + umc + '" stroke-width="2" style="margin-right:6px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' +
-                                Number(um.credit_cost) + ' credits' +
-                              '</span>'
-                            : '') +
                         (paramCount > 0 ? '<span style="padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' + paramCount + ' param' + (paramCount === 1 ? '' : 's') + '</span>' : '') +
                         '<span style="padding:6px 12px;background:' + umc + '20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:' + umc + ';">USER</span>' +
                     '</div>' +
@@ -37097,33 +36828,6 @@ const App = {
                 reviewExtraEl.innerHTML = extraParams;
             }
 
-            // Update credits for user model (local / self-hosted models and credits-off labs cost 0)
-            const creditsOn = ModelRegistry.showCreditsFor(userModel);
-            const estimatedCost = creditsOn ? Number(userModel.credit_cost || 0) : 0;
-            const availableCredits = data.userInfo?.credits || 0;
-            const remainingCredits = Math.max(0, availableCredits - estimatedCost);
-
-            const costEl = document.getElementById(`cost-estimate-${projectId}`);
-            if (costEl) {
-                costEl.textContent = estimatedCost;
-            }
-
-            const remainingEl = document.getElementById(`remaining-credits-${projectId}`);
-            if (remainingEl) {
-                remainingEl.textContent = remainingCredits;
-                if (remainingCredits < 10) {
-                    remainingEl.style.color = 'var(--color-error)';
-                } else if (remainingCredits < 50) {
-                    remainingEl.style.color = 'var(--color-warning)';
-                } else {
-                    remainingEl.style.color = 'var(--color-success)';
-                }
-            }
-
-            if (creditsOn && estimatedCost > 0 && estimatedCost > availableCredits) {
-                Toast.warning(`Insufficient credits. This job requires ${estimatedCost} credits, but you have ${availableCredits}.`);
-            }
-
             return;
         }
 
@@ -37151,7 +36855,7 @@ const App = {
                     || reviewLines[1];
                 reviewInputEl.textContent = summary ? summary.value : 'Configured';
             }
-            // Continue directly to the cost-estimate flow below without running legacy overwrite
+            // Skip the legacy review overwrite below
         } else {
 
         const hasLigandFields = model.custom_fields?.some(f => f.name === 'ligand' || f.name === 'ligand_input_type');
@@ -37296,63 +37000,6 @@ const App = {
             reviewExtraEl.innerHTML = extraParams;
         }
         } // end legacy review branch
-
-        // Estimate cost and update credits display
-        try {
-            const customParams = this.collectCustomParams(projectId, model);
-            
-            // Check for batch sequences
-            const batchSequences = this.collectBatchSequences(projectId);
-            const sequenceCount = batchSequences ? batchSequences.length : 1;
-            const sequence = batchSequences?.[0]?.sequence || document.getElementById(`inline-job-sequence-${projectId}`)?.value.trim() || '';
-
-            const response = await API.post('/api/estimate_job_cost', {
-                model: data.selectedModel,
-                sequence: sequence,
-                custom_params: customParams
-            });
-
-            const singleJobCost = response.estimated_cost || model.credit_cost || 0;
-            const estimatedCost = singleJobCost * sequenceCount;
-            const availableCredits = data.userInfo?.credits || 0;
-            const remainingCredits = Math.max(0, availableCredits - estimatedCost);
-
-            // Update cost estimate
-            const costEl = document.getElementById(`cost-estimate-${projectId}`);
-            if (costEl) {
-                costEl.textContent = estimatedCost;
-            }
-
-            // Update remaining credits
-            const remainingEl = document.getElementById(`remaining-credits-${projectId}`);
-            if (remainingEl) {
-                remainingEl.textContent = remainingCredits;
-                // Change color based on remaining credits
-                if (remainingCredits < 10) {
-                    remainingEl.style.color = 'var(--color-error)';
-                } else if (remainingCredits < 50) {
-                    remainingEl.style.color = 'var(--color-warning)';
-                } else {
-                    remainingEl.style.color = 'var(--color-success)';
-                }
-            }
-
-            // Warn if insufficient credits
-            if (estimatedCost > availableCredits) {
-                const batchMsg = sequenceCount > 1 ? ` for ${sequenceCount} jobs` : '';
-                Toast.warning(`Insufficient credits. This job requires ${estimatedCost} credits${batchMsg}, but you have ${availableCredits}.`);
-            }
-        } catch (error) {
-            console.error('Cost estimation error:', error);
-            const costEl = document.getElementById(`cost-estimate-${projectId}`);
-            if (costEl) {
-                costEl.textContent = model.credit_cost || 'Unknown';
-            }
-            const remainingEl = document.getElementById(`remaining-credits-${projectId}`);
-            if (remainingEl) {
-                remainingEl.textContent = '--';
-            }
-        }
     },
 
     // Sniff a pasted ligand to reconcile its real format with the declared one.
@@ -37492,7 +37139,6 @@ const App = {
             created_at: new Date().toISOString(),
             output_display_name: 'N/A', // Placeholder
             execution_time: 0,
-            cost: 0,
             projectId: optimisticJobData.project_id
         };
 
@@ -37593,15 +37239,11 @@ const App = {
         try {
             console.log('Loading batch form for project:', projectId);
             
-            // Fetch models, user info, and project files
-            const [modelsResponse, userInfoResponse, filesResponse] = await Promise.all([
+            // Fetch models and project files
+            const [modelsResponse, filesResponse] = await Promise.all([
                 API.get('/api/available_models').catch(err => {
                     console.error('Failed to fetch models:', err);
                     return [];
-                }),
-                API.get('/api/user_info').catch(err => {
-                    console.error('Failed to fetch user info:', err);
-                    return { credits: 0 };
                 }),
                 API.get('/api/projects/' + projectId + '/files').catch(err => {
                     console.error('Failed to fetch project files:', err);
@@ -37609,16 +37251,15 @@ const App = {
                 })
             ]);
 
-            console.log('API responses:', { modelsResponse, userInfoResponse });
+            console.log('API responses:', { modelsResponse });
 
             const models = Array.isArray(modelsResponse) ? modelsResponse : ((modelsResponse && modelsResponse.models) || []);
-            const userInfo = userInfoResponse || { credits: 0 };
             const projectFiles = filesResponse || [];
 
             // Filter for sequence-compatible files
             const sequenceFiles = projectFiles.filter(f => fileRealName(f).match(/\.(fasta|fa|faa|fna|txt|seq|csv|tsv)$/i));
 
-            console.log('Processed data:', { modelsCount: models.length, credits: userInfo.credits, sequenceFiles: sequenceFiles.length });
+            console.log('Processed data:', { modelsCount: models.length, sequenceFiles: sequenceFiles.length });
 
             // Filter for models that support sequence input (required for batch)
             const availableModels = models.filter(model => 
@@ -37723,7 +37364,6 @@ const App = {
                                                 <h4 class="model-card-title">${m.short_name || m.name}</h4>
                                                 <p class="model-card-description">${m.description}</p>
                                                 <div class="model-card-meta" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
-                                                    <span class="model-card-cost">${m.credit_cost || 20} credits per job</span>
                                                     ${App.researchPreviewBadge('sm')}
                                                 </div>
                                             </div>
@@ -37824,12 +37464,6 @@ const App = {
                         </div>
                     </div>
 
-                    <!-- Credits Summary -->
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: var(--space-3) var(--space-6); background: var(--color-bg-secondary); border-top: 1px solid var(--color-border);">
-                        <span>Available Credits</span>
-                        <span id="batch-available-credits-${projectId}" style="font-size: 1.5rem; font-weight: 700; color: var(--color-success);">${userInfo.credits || 0}</span>
-                    </div>
-
                     <!-- Navigation Buttons -->
                     <div style="display: flex; justify-content: space-between; padding: var(--space-4) var(--space-6); background: var(--color-bg-secondary); border-top: 1px solid var(--color-border);">
                         <button class="btn btn-secondary" id="batch-prev-btn" onclick="App.previousBatchStep(${projectId})" disabled>
@@ -37850,7 +37484,6 @@ const App = {
                 availableModels: availableModels,
                 items: [],
                 config: {},
-                userInfo: userInfo,
                 sequenceFiles: sequenceFiles,
                 selectedFileIds: new Set()
             };
@@ -38359,8 +37992,6 @@ const App = {
 
         // Count valid items (those with sequences)
         const validItems = window._batchItems.filter(item => item.sequence && item.sequence.trim().length > 0);
-        const totalCredits = (window._batchSelectedModel?.credit_cost || 20) * validItems.length;
-        const availableCredits = window._batchUserInfo?.credits || 0;
 
         document.getElementById('batch-preview-content').innerHTML = `
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-4);">
@@ -38392,54 +38023,12 @@ const App = {
                         </div>
                     </div>
                 </div>
-                <div class="dashboard-stat-card ${totalCredits > availableCredits ? 'stat-warning' : 'stat-info'}">
-                    <div style="display: flex; align-items: center; gap: var(--space-3);">
-                        <div class="stat-icon" style="background: linear-gradient(135deg, rgba(245, 158, 11, 0.15) 0%, rgba(217, 119, 6, 0.08) 100%); color: #f59e0b;">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <line x1="12" y1="1" x2="12" y2="23"/>
-                                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
-                            </svg>
-                        </div>
-                        <div>
-                            <div class="stat-label">Credits Required</div>
-                            <div class="stat-value">${totalCredits}</div>
-                        </div>
-                    </div>
-                </div>
-                <div class="dashboard-stat-card ${totalCredits > availableCredits ? 'stat-warning' : 'stat-success'}">
-                    <div style="display: flex; align-items: center; gap: var(--space-3);">
-                        <div class="stat-icon">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M12 2v20m8-10H4"/>
-                            </svg>
-                        </div>
-                        <div>
-                            <div class="stat-label">Available Credits</div>
-                            <div class="stat-value">${availableCredits}</div>
-                        </div>
-                    </div>
-                </div>
             </div>
             
-            ${totalCredits > availableCredits ? `
-                <div style="margin-top: var(--space-4); padding: var(--space-3); background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: var(--radius-lg);">
-                    <div style="display: flex; align-items: center; gap: var(--space-2); color: var(--color-error);">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="10"/>
-                            <line x1="15" y1="9" x2="9" y2="15"/>
-                            <line x1="9" y1="9" x2="15" y2="15"/>
-                        </svg>
-                        <span style="font-weight: 500;">Insufficient Credits</span>
-                    </div>
-                    <p style="margin: var(--space-2) 0 0 0; font-size: 0.9rem; color: var(--color-error);">
-                        You need ${totalCredits - availableCredits} more credits to submit this batch.
-                    </p>
-                </div>
-            ` : ''}
         `;
 
         preview.style.display = 'block';
-        submitBtn.disabled = validItems.length === 0 || totalCredits > availableCredits;
+        submitBtn.disabled = validItems.length === 0;
         
         // Show submit container if there are valid items
         const submitContainer = document.getElementById('batch-submit-container');
@@ -38770,9 +38359,8 @@ const App = {
     },
 
     updateBatchReviewStep(projectId) {
-        const { selectedModel, items, config, userInfo } = window._batchFormData;
+        const { selectedModel, items, config } = window._batchFormData;
         const validItems = items.filter(item => item.sequence && item.sequence.trim().length > 0);
-        const totalCredits = (selectedModel?.credit_cost || 20) * validItems.length;
         
         document.getElementById('batch-preview-content').innerHTML = `
             <div class="review-grid">
@@ -38783,14 +38371,6 @@ const App = {
                 <div class="review-item">
                     <span class="review-label">Items</span>
                     <span class="review-value">${validItems.length}</span>
-                </div>
-                <div class="review-item">
-                    <span class="review-label">Cost per Item</span>
-                    <span class="review-value">${selectedModel?.credit_cost || 20} credits</span>
-                </div>
-                <div class="review-item">
-                    <span class="review-label">Total Cost</span>
-                    <span class="review-value" style="font-weight: 700; color: var(--color-primary);">${totalCredits} credits</span>
                 </div>
             </div>
             
@@ -40088,7 +39668,6 @@ const App = {
                         <li style="margin-bottom: var(--space-2);">Unlimited projects</li>
                         <li style="margin-bottom: var(--space-2);">Priority job processing</li>
                         <li style="margin-bottom: var(--space-2);">2GB storage</li>
-                        <li style="margin-bottom: var(--space-2);">10,000 credits per month</li>
                         <li style="margin-bottom: var(--space-2);">Advanced collaboration</li>
                         <li style="margin-bottom: var(--space-2);">Priority support</li>
                     </ul>
@@ -43370,8 +42949,6 @@ const App = {
         const description = document.getElementById('project-desc-input').value.trim();
         // All projects are private for now; public projects are disabled.
         const isPrivate = true;
-        const billingModeSelect = document.getElementById('project-billing-mode');
-        const billingMode = billingModeSelect ? billingModeSelect.value : null;
 
         if (!name) {
             Toast.error('Project name is required');
@@ -43385,11 +42962,6 @@ const App = {
                 is_private: isPrivate
             };
 
-            // Only include billing mode if the selector exists (manager only)
-            if (billingMode) {
-                payload.collaboration_billing_model = billingMode;
-            }
-
             await API.patch(`/api/projects/${projectId}`, payload);
             API.invalidateCache('/api/projects');
             API.invalidateCache('/api/dashboard');
@@ -43397,19 +42969,6 @@ const App = {
             App.selectProject(projectId);
         } catch (error) {
             Toast.error(error.message || 'Failed to save project settings');
-        }
-    },
-
-    async saveBillingSettings(projectId) {
-        const billingModel = document.getElementById('project-billing-model').value;
-
-        try {
-            await API.patch(`/api/projects/${projectId}`, {
-                collaboration_billing_model: billingModel
-            });
-            Toast.success('Billing settings saved');
-        } catch (error) {
-            Toast.error(error.message || 'Failed to save billing settings');
         }
     },
 
@@ -48836,15 +48395,9 @@ App.createUserModel = function() {
                             <textarea class="form-textarea" name="model_description" required placeholder="What does this model do?"></textarea>
                         </div>
                         
-                        <div class="grid grid-2" style="gap: 16px;">
-                            <div class="form-group">
-                                <label class="form-label">Credit Cost</label>
-                                <input type="number" class="form-input" name="credit_cost" value="20" min="1">
-                            </div>
-                            <div class="form-group">
-                                <label class="form-label">Est. Runtime (s)</label>
-                                <input type="number" class="form-input" name="estimated_runtime_seconds" value="60" min="1">
-                            </div>
+                        <div class="form-group">
+                            <label class="form-label">Est. Runtime (s)</label>
+                            <input type="number" class="form-input" name="estimated_runtime_seconds" value="60" min="1">
                         </div>
 
                         <div class="form-group">
@@ -48917,7 +48470,6 @@ App.createUserModel = function() {
                 await API.post('/api/user-models', {
                     model_name: formData.get('model_name'),
                     model_description: formData.get('model_description'),
-                    credit_cost: parseInt(formData.get('credit_cost')),
                     estimated_runtime_seconds: parseInt(formData.get('estimated_runtime_seconds')),
                     input_schema: schema
                 });
@@ -49208,7 +48760,6 @@ App.saveUserModel = async function() {
         model_name: modelName,
         model_description: modelDesc,
         project_id: parseInt(projectId),
-        credit_cost: parseInt(formData.get('credit_cost')),
         estimated_runtime_seconds: parseInt(formData.get('estimated_runtime_seconds')),
         input_schema: schema
     };
@@ -50120,10 +49671,6 @@ App.submitJobToUserModel = async function(modelId) {
                         <div style="flex: 1;">
                             <p style="margin: 0 0 12px 0; color: var(--color-text-secondary); line-height: 1.5;">${escapeHtml(model.model_description || 'Custom model')}</p>
                             <div style="display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.85rem;">
-                                <span style="display: flex; align-items: center; gap: 6px; padding: 6px 12px; background: var(--color-bg); border-radius: var(--r-ui, 0px); color: var(--color-text-secondary);">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${modelColor}" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                                    <strong>${model.credit_cost || 20}</strong> credits
-                                </span>
                                 <span style="display: flex; align-items: center; gap: 6px; padding: 6px 12px; background: var(--color-bg); border-radius: var(--r-ui, 0px); color: var(--color-text-secondary);">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${modelColor}" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                                     ~${model.estimated_runtime_seconds || 60}s

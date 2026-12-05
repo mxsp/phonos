@@ -1209,15 +1209,6 @@ async function pollPredictionStatus(taskId, startTime) {
 function _handlePredictionResult(result) {
     // Handle successful prediction
     displayResults(result);
-
-    // Update credits
-    if (result.credits_remaining !== undefined) {
-        document.getElementById('user-credits').textContent = result.credits_remaining;
-    } else {
-        // No balance in the response: take the real one from the server (price comes from config)
-        if (window.ModelCost) window.ModelCost.refresh();
-    }
-    if (window.ModelCost && result.credits_remaining !== undefined) window.ModelCost.refresh();
 }
 
 function displayResults(result) {

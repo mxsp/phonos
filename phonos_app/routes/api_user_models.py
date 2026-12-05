@@ -10,9 +10,7 @@ import logging
 from phonos_app.helpers import login_required
 from phonos_app.helpers.security import csrf_protect, rate_limit
 from phonos_app.helpers.projects import get_project_assignment
-from phonos_app.helpers.usage_limits import charge_credits, has_enough_credits
 from phonos_app.helpers.user_models import (
-    CUSTOM_MODEL_CREDIT_COST,
     create_user_model,
     get_user_models,
     get_user_model,
@@ -163,7 +161,6 @@ def register_user_model_routes(app: Flask):
                 model_type=data.get('model_type', 'custom'),
                 output_format=data.get('output_format', 'json'),
                 outline_color=data.get('outline_color', 'gray'),
-                credit_cost=CUSTOM_MODEL_CREDIT_COST,
                 estimated_runtime_seconds=data.get('estimated_runtime_seconds', 60),
                 worker_endpoint_url=data.get('worker_endpoint_url'),
                 is_public=data.get('is_public', False),
@@ -635,7 +632,7 @@ def register_user_model_routes(app: Flask):
 
             # Get user model details (including BYOM endpoint configuration)
             model = db.execute("""
-                SELECT DISTINCT um.id, um.model_id, um.user_id, um.model_name, um.credit_cost,
+                SELECT DISTINCT um.id, um.model_id, um.user_id, um.model_name,
                        um.input_schema, um.output_format, um.estimated_runtime_seconds,
                        um.is_active, um.worker_endpoint_url, um.project_id,
                        um.endpoint_mode, um.auth_type, um.auth_header_name,
@@ -664,22 +661,6 @@ def register_user_model_routes(app: Flask):
                     'message': 'Model is currently inactive'
                 }), 400
 
-            # Check user credits (always 0 for local/self-hosted endpoints or when credits are disabled)
-            from phonos_app.helpers.usage_limits import credits_enabled
-            user_credits = db.execute('SELECT credits FROM users WHERE id = %s', (user_id,)).fetchone()
-            avail_credits = int((user_credits['credits'] if user_credits else 0) or 0)
-            ep_lower = str(model_dict.get('worker_endpoint_url') or '').lower()
-            is_local_model = (
-                any(h in ep_lower for h in ('127.0.0.1', 'localhost', '0.0.0.0', '[::1]'))
-                or '(self-hosted)' in str(model_dict.get('model_name') or '').lower()
-            )
-            req_credits = 0 if (is_local_model or not credits_enabled(db)) else int(model_dict.get('credit_cost') or 0)
-            if req_credits > 0 and not has_enough_credits(db, avail_credits, req_credits):
-                return jsonify({
-                    'status': 'error',
-                    'message': f'Insufficient credits. Required: {req_credits}, Available: {avail_credits}'
-                }), 402
-
             # Validate input data against schema
             raw_schema = model_dict.get('input_schema')
             input_schema = raw_schema if isinstance(raw_schema, list) else json.loads(raw_schema or '[]')
@@ -707,9 +688,6 @@ def register_user_model_routes(app: Flask):
                     'status': 'error',
                     'message': 'Project ID is required. Please create or select a project first.'
                 }), 400
-
-            if avail_credits >= req_credits and req_credits > 0:
-                charge_credits(db, user_id, req_credits)
 
             # Create job record (compatible with both PostgreSQL RETURNING id and SQLite)
             cursor = db.execute("""
@@ -803,7 +781,6 @@ def register_user_model_routes(app: Flask):
                 'message': 'Job submitted successfully',
                 'job_id': job_id,
                 'endpoint_mode': endpoint_mode,
-                'credits_used': req_credits if avail_credits >= req_credits else 0
             }), 201
 
         except Exception as e:
@@ -838,7 +815,7 @@ def register_user_model_routes(app: Flask):
                 SELECT j.id, j.job_id, j.name, j.model, j.status, j.message, j.metadata,
                        j.output_file, j.execution_time, j.created_at, j.updated_at, j.job_data,
                        eq.user_model_id, eq.status as queue_status, eq.completed_at,
-                       um.model_name, um.model_description, um.output_format, um.credit_cost
+                       um.model_name, um.model_description, um.output_format
                 FROM jobs j
                 LEFT JOIN external_job_queue eq ON j.id = eq.job_id
                 LEFT JOIN user_models um ON eq.user_model_id = um.id
@@ -923,8 +900,7 @@ def register_user_model_routes(app: Flask):
                         'id': job['user_model_id'],
                         'name': job['model_name'],
                         'description': job['model_description'],
-                        'output_format': job['output_format'],
-                        'credit_cost': job['credit_cost']
+                        'output_format': job['output_format']
                     } if job['user_model_id'] else None,
                     'input_data': input_data,
                     'result': result_data,
@@ -965,7 +941,7 @@ def register_user_model_routes(app: Flask):
                        j.output_file, j.execution_time, j.created_at, j.updated_at, j.job_data,
                        j.project_id,
                        eq.user_model_id, eq.status as queue_status, eq.completed_at,
-                       um.model_name, um.model_description, um.output_format, um.credit_cost,
+                       um.model_name, um.model_description, um.output_format,
                        p.name as project_name
                 FROM jobs j
                 LEFT JOIN external_job_queue eq ON j.id = eq.job_id
@@ -1051,8 +1027,7 @@ def register_user_model_routes(app: Flask):
                     'id': job['user_model_id'],
                     'name': job['model_name'],
                     'description': job['model_description'],
-                    'output_format': job['output_format'],
-                    'credit_cost': job['credit_cost']
+                    'output_format': job['output_format']
                 } if job['user_model_id'] else None,
                 result_data=result_data,
                 input_data=input_data,

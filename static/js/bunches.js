@@ -713,7 +713,7 @@ window.BunchesModule = {
     },
 
     async startBunch(bunchId) {
-        if (!confirm('Start this batch? Credits will be deducted for all items.')) return;
+        if (!confirm('Start this batch?')) return;
 
         try {
             var response = await API.post('/api/bunches/' + bunchId + '/start');

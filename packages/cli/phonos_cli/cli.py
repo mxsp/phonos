@@ -439,7 +439,6 @@ def analytics_summary():
 
         console.print("\n[cyan]Usage Summary[/cyan]")
         console.print(f"Total Events: {summary.get('total_events', 0)}")
-        console.print(f"Total Credits: {summary.get('total_credits', 0)}")
         console.print(f"Total Compute Time: {summary.get('total_compute_time', 0):.2f} seconds")
         console.print(f"Projects Used: {summary.get('projects_used', 0)}")
         console.print(f"Active Days: {summary.get('active_days', 0)}")
@@ -448,7 +447,7 @@ def analytics_summary():
         if by_type:
             console.print("\n[cyan]By Event Type:[/cyan]")
             for event in by_type:
-                console.print(f"  {event['event_type']}: {event['count']} events, {event['credits']} credits")
+                console.print(f"  {event['event_type']}: {event['count']} events")
 
     except PhonosAPIError as e:
         console.print(f"[red]Error: {e}[/red]")
@@ -472,14 +471,12 @@ def analytics_daily(days):
         table = Table(title=f"Daily Usage (Last {days} Days)")
         table.add_column("Date", style="cyan")
         table.add_column("Events", justify="right")
-        table.add_column("Credits", justify="right")
         table.add_column("Compute Time", justify="right")
 
         for day in daily_usage:
             table.add_row(
                 day["date"],
                 str(day.get("events", 0)),
-                str(day.get("credits", 0)),
                 f"{day.get('compute_time', 0):.2f}s"
             )
 

@@ -10,7 +10,6 @@ from .database import get_db
 def track_event(
     user_id: int,
     event_type: str,
-    credits_used: int = 0,
     storage_delta: int = 0,
     compute_time: float = None,
     project_id: int = None,
@@ -25,17 +24,16 @@ def track_event(
     result = db.execute(
         """
         INSERT INTO usage_analytics (
-            user_id, project_id, job_id, event_type, credits_used,
+            user_id, project_id, job_id, event_type,
             storage_delta, compute_time, metadata
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         """,
         (
             user_id,
             project_id,
             job_id,
             event_type,
-            credits_used,
             storage_delta,
             compute_time,
             metadata_json,
@@ -65,7 +63,7 @@ def get_user_analytics(
 
     result = db.execute(
         """
-        SELECT id, user_id, project_id, job_id, event_type, credits_used,
+        SELECT id, user_id, project_id, job_id, event_type,
                storage_delta, compute_time, metadata, created_at
         FROM usage_analytics
         WHERE user_id = %s AND created_at BETWEEN %s AND %s
@@ -100,7 +98,7 @@ def get_project_analytics(
 
     result = db.execute(
         """
-        SELECT id, user_id, project_id, job_id, event_type, credits_used,
+        SELECT id, user_id, project_id, job_id, event_type,
                storage_delta, compute_time, metadata, created_at
         FROM usage_analytics
         WHERE project_id = %s AND created_at BETWEEN %s AND %s
@@ -137,7 +135,6 @@ def get_usage_summary(
         """
         SELECT
             COUNT(*) as total_events,
-            SUM(credits_used) as total_credits,
             SUM(storage_delta) as storage_change,
             SUM(compute_time) as total_compute_time,
             COUNT(DISTINCT project_id) as projects_used,
@@ -163,8 +160,7 @@ def get_usage_summary(
                 WHEN status IN ('submitted', 'queued', 'pending', 'running') THEN 'other'
                 ELSE 'other'
             END as job_status,
-            COUNT(*) as count,
-            COALESCE(SUM(cost), 0) as credits
+            COUNT(*) as count
         FROM jobs
         WHERE creator_id = %s AND created_at BETWEEN %s AND %s
         GROUP BY (CASE
@@ -175,7 +171,7 @@ def get_usage_summary(
                     WHEN status IN ('submitted', 'queued', 'pending', 'running') THEN 'other'
                     ELSE 'other'
                   END)
-        ORDER BY credits DESC
+        ORDER BY count DESC
         """,
         (user_id, start_date, end_date),
     )
@@ -187,11 +183,11 @@ def get_usage_summary(
     # Get breakdown by event type
     result = db.execute(
         """
-        SELECT event_type, COUNT(*) as count, SUM(credits_used) as credits
+        SELECT event_type, COUNT(*) as count, SUM(compute_time) as compute_time
         FROM usage_analytics
         WHERE user_id = %s AND created_at BETWEEN %s AND %s
         GROUP BY event_type
-        ORDER BY credits DESC
+        ORDER BY count DESC
         """,
         (user_id, start_date, end_date),
     )
@@ -203,13 +199,12 @@ def get_usage_summary(
     # Get breakdown by project
     result = db.execute(
         """
-        SELECT ua.project_id, p.name as project_name, COUNT(*) as count,
-               SUM(ua.credits_used) as credits
+        SELECT ua.project_id, p.name as project_name, COUNT(*) as count
         FROM usage_analytics ua
         LEFT JOIN projects p ON ua.project_id = p.id
         WHERE ua.user_id = %s AND ua.created_at BETWEEN %s AND %s
         GROUP BY ua.project_id, p.name
-        ORDER BY credits DESC
+        ORDER BY count DESC
         """,
         (user_id, start_date, end_date),
     )
@@ -224,7 +219,6 @@ def get_usage_summary(
         SELECT
             ua.metadata::jsonb->>'model' as model,
             COUNT(*) as count,
-            SUM(ua.credits_used) as credits,
             SUM(ua.compute_time) as compute_time
         FROM usage_analytics ua
         WHERE ua.user_id = %s
@@ -233,7 +227,7 @@ def get_usage_summary(
         AND ua.metadata IS NOT NULL
         AND ua.metadata::jsonb->>'model' IS NOT NULL
         GROUP BY ua.metadata::jsonb->>'model'
-        ORDER BY credits DESC
+        ORDER BY count DESC
         """,
         (user_id, start_date, end_date),
     )
@@ -270,7 +264,7 @@ def get_team_analytics(
     member_ids = [row["user_id"] for row in result.fetchall()]
 
     if not member_ids:
-        return {"total_events": 0, "total_credits": 0, "by_user": []}
+        return {"total_events": 0, "by_user": []}
 
     placeholders = ",".join(["%s"] * len(member_ids))
 
@@ -278,7 +272,6 @@ def get_team_analytics(
         f"""
         SELECT
             COUNT(*) as total_events,
-            SUM(credits_used) as total_credits,
             SUM(storage_delta) as storage_change,
             SUM(compute_time) as total_compute_time
         FROM usage_analytics
@@ -292,12 +285,12 @@ def get_team_analytics(
     # Get breakdown by user
     result = db.execute(
         f"""
-        SELECT ua.user_id, u.username, COUNT(*) as count, SUM(ua.credits_used) as credits
+        SELECT ua.user_id, u.username, COUNT(*) as count
         FROM usage_analytics ua
         JOIN users u ON ua.user_id = u.id
         WHERE ua.user_id IN ({placeholders}) AND ua.created_at BETWEEN %s AND %s
         GROUP BY ua.user_id, u.username
-        ORDER BY credits DESC
+        ORDER BY count DESC
         """,
         (*member_ids, start_date, end_date),
     )
@@ -323,7 +316,7 @@ def get_daily_usage(
         SELECT
             DATE(created_at) as date,
             COUNT(*) as events,
-            SUM(credits_used) as credits,
+            SUM(compute_time) as compute_time,
             SUM(compute_time) as compute_time
         FROM usage_analytics
         WHERE user_id = %s AND created_at >= %s

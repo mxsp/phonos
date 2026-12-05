@@ -30,7 +30,6 @@ A definition of a computational tool.
 - **Model ID**: Unique 16-character alphanumeric ID.
 - **Input Schema**: JSON schema defining what inputs the model accepts.
 - **Worker Endpoint**: Optional URL for webhook notifications when jobs are created.
-- **Credit Cost**: How many credits a user pays to run this model.
 
 ### Bridge API (`user_model_api_keys` table)
 Secure credentials for workers to authenticate with Phonos.

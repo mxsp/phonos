@@ -515,7 +515,6 @@ def external_bridge_poll_jobs():
             model_type=model_filter or 'all',
             status_code=200,
             response_time_ms=response_time,
-            credits_used=0,
             ip_address=request.remote_addr,
             user_agent=request.headers.get('User-Agent')
         )
@@ -706,7 +705,6 @@ def external_bridge_submit_result(job_id):
             model_type=job_check['model_type'],
             status_code=200,
             response_time_ms=response_time,
-            credits_used=0,
             ip_address=request.remote_addr,
             user_agent=request.headers.get('User-Agent')
         )

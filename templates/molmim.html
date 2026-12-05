@@ -26,8 +26,6 @@
 .score-high { background: var(--cfg-success-bg); color: var(--cfg-success); }
 .score-mid { background: rgba(245,158,11,0.15); color: var(--cfg-warning); }
 .score-low { background: var(--cfg-error-bg); color: var(--cfg-error); }
-.credits-info { font-size: 12px; color: var(--cfg-text-4); padding: 8px 0; }
-.credits-info span { color: var(--cfg-accent); font-weight: 600; }
 .toggle-row { display: flex; align-items: center; gap: 12px; }
 .toggle-label { font-size: 13px; color: var(--cfg-text-2); }
 </style>
@@ -37,7 +35,6 @@
 {% block model_name %}<span data-i18n="molmim.heading">MolMIM Molecule Generation</span>{% endblock %}
 {% block model_tagline %}<span data-i18n="molmim.subheading">Generate novel drug-like molecules via latent space optimization</span>{% endblock %}
 {% block header_badge %}{{ runs_at('molmim') }}{% endblock %}
-{% block credits %}{% endblock %}
 
 {% block input_sidebar %}
             <div>
@@ -97,8 +94,6 @@
                                     <label class="toggle-label" for="minimize-prop" data-i18n="molmim.minimizeProp">Minimize property (instead of maximize)</label>
                                 </div>
                             </div>
-
-                            <span id="user-credits" hidden>{{ user_credits }}</span>
 
                             <div class="status-bar" id="status-bar">
                                 <div class="status-dot idle" id="status-dot"></div>

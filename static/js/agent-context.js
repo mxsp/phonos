@@ -175,8 +175,8 @@
 
     const SUGGESTIONS = {
         dashboard: [
-            { title: 'What needs attention?', text: 'What needs my attention right now? Check running jobs, failed jobs and low credits.' },
-            { title: 'Explain my workspace', text: 'Summarize my projects, recent jobs and credit usage.' },
+            { title: 'What needs attention?', text: 'What needs my attention right now? Check running and failed jobs.' },
+            { title: 'Explain my workspace', text: 'Summarize my projects and recent jobs.' },
         ],
         jobs: [
             { title: 'Running jobs', text: 'Which jobs are running or queued right now?' },
@@ -195,7 +195,7 @@
             { title: 'Prepare a run', text: 'Help me prepare a job. Ask for the project, model and sequence before calling prepare_job.' },
         ],
         usage: [
-            { title: 'Credit forecast', text: 'How many credits have I used in the last 30 days, and what does the trend look like?' },
+            { title: 'Job trend', text: 'How many jobs have I run in the last 30 days, and what does the trend look like?' },
         ],
         settings: [
             { title: 'Provider check', text: 'Is the assistant provider configured correctly? Summarize the endpoint and model without revealing the key.' },

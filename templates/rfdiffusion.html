@@ -64,9 +64,6 @@
 .rf-status.error { background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); color: #f87171; }
 .rf-spinner { width: 16px; height: 16px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: rf-spin 0.8s linear infinite; }
 @keyframes rf-spin { to { transform: rotate(360deg); } }
-.rf-credits { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-primary); border-radius: var(--r-ui, 0px); margin-bottom: 16px; }
-.rf-credits-label { font-size: 13px; color: var(--text-secondary); }
-.rf-credits-value { font-weight: 600; color: var(--rf-primary); }
 .rf-examples { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; }
 .rf-example-card { padding: 12px; background: var(--bg-primary); border: 1px solid var(--border-primary); border-radius: var(--r-ui, 0px); cursor: pointer; transition: all 0.2s; }
 .rf-example-card:hover { border-color: var(--rf-primary); background: rgba(147, 51, 234, 0.05); }
@@ -98,10 +95,6 @@
             <div class="rf-card">
                 <div class="rf-card-header"><span data-i18n="rfdiffusion.configuration"><span>&#9881;</span> Configuration</span></div>
                 <div class="rf-card-body">
-                    <div class="rf-credits">
-                        <span class="rf-credits-label" data-i18n="rfdiffusion.creditCost">Credit Cost</span>
-                        <span class="rf-credits-value"><span data-model-cost>{{ model_cost("type-12") }}</span> <span data-i18n="models.credits">credits</span></span>
-                    </div>
                     <div class="rf-form-group">
                         <label class="rf-label" data-i18n="rfdiffusion.pdbStructure">Input PDB Structure</label>
                         <div class="rf-file-upload" id="pdb-upload">
@@ -177,7 +170,6 @@
         </div>
     </div>
 </div>
-<script src="{{ url_for('static', filename='js/model-cost.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/rfdiffusion.js') }}"></script>
 </body>
 </html>

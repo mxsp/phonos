@@ -100,7 +100,6 @@ class Config:
             'input_modes': ['sequence', 'file'],
             'output_extension': '.pdb',
             'available': True,
-            'credit_cost': 10,
             'custom_fields': [
                 {
                     'name': 'num_recycles',
@@ -135,7 +134,6 @@ class Config:
             'input_modes': ['sequence', 'file'],
             'output_extension': '.pdb',
             'available': True,
-            'credit_cost': 15,
             'custom_fields': [
                 {
                     'name': 'ligand_input_type',
@@ -319,54 +317,5 @@ YQIDAQAB
     @classmethod
     def get_available_models(cls) -> list[dict]:
         return [model for model in cls.SUPPORTED_MODELS if model.get('available', True)]
-
-    @classmethod
-    def calculate_adaptive_credit_cost(cls, model_id: str, sequence: str = '', custom_params: dict = None) -> int:
-        """
-        Calculate adaptive credit cost based on model, sequence length, and custom parameters.
-
-        Args:
-            model_id: The model identifier
-            sequence: The input sequence (for length-based calculation)
-            custom_params: Custom parameters that affect compute time
-
-        Returns:
-            Calculated credit cost (minimum 5 credits)
-        """
-        model_info = cls.get_model_definition(model_id)
-        if not model_info:
-            return 10  # Default fallback
-
-        base_cost = model_info.get('credit_cost', 10)
-
-        # Only apply adaptive pricing for models that support it
-        if model_id == 'type-0':  # ESMFold node
-            # Base cost starts at 5 credits
-            cost = 5
-
-            # Add cost based on sequence length (longer = more compute)
-            seq_length = len(sequence) if sequence else 0
-            if seq_length > 0:
-                # Add 1 credit per 100 amino acids
-                length_cost = max(1, seq_length // 100)
-                cost += length_cost
-
-            # Add cost based on num_recycles parameter
-            if custom_params and isinstance(custom_params, dict):
-                num_recycles = custom_params.get('num_recycles', 4)
-                if isinstance(num_recycles, (int, float)):
-                    # Each recycle above 4 (default) adds 1 credit
-                    # Each recycle below 4 reduces by 0.5 credits
-                    recycle_diff = int(num_recycles) - 4
-                    if recycle_diff > 0:
-                        cost += recycle_diff
-                    elif recycle_diff < 0:
-                        cost = max(5, cost + (recycle_diff * 0.5))
-
-            # Ensure minimum cost
-            return max(5, int(cost))
-
-        # For other models, use the base cost
-        return base_cost
 
     # Placeholder for future worker-specific configuration.

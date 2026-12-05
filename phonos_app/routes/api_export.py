@@ -237,7 +237,6 @@ def export_analytics():
         rows = db.execute("""
             SELECT
                 ua.event_type,
-                ua.credits_used,
                 ua.storage_delta,
                 ua.compute_time,
                 ua.created_at,
@@ -256,7 +255,6 @@ def export_analytics():
             data = [
                 {
                     'event_type': r['event_type'],
-                    'credits_used': r['credits_used'],
                     'storage_delta': r['storage_delta'],
                     'compute_time': r['compute_time'],
                     'project_name': r['project_name'],
@@ -275,11 +273,10 @@ def export_analytics():
         # CSV format
         out = io.StringIO()
         writer = csv.writer(out, lineterminator='\n')
-        writer.writerow(['Event Type', 'Credits Used', 'Storage Delta', 'Compute Time', 'Project', 'Job', 'Model', 'Date'])
+        writer.writerow(['Event Type', 'Storage Delta', 'Compute Time', 'Project', 'Job', 'Model', 'Date'])
         for r in rows:
             writer.writerow([
                 r['event_type'] or '',
-                r['credits_used'] or 0,
                 r['storage_delta'] or 0,
                 r['compute_time'] or '',
                 r['project_name'] or '',

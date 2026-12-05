@@ -304,22 +304,19 @@
       "id": "esmfold",
       "name": "ESMFold",
       "description": "Fast protein structure prediction from Meta AI",
-      "type": "structure_prediction",
-      "cost_credits": 10
+      "type": "structure_prediction"
     },
     {
       "id": "alphafold2",
       "name": "AlphaFold2",
       "description": "High-accuracy protein structure prediction from DeepMind",
-      "type": "structure_prediction",
-      "cost_credits": 50
+      "type": "structure_prediction"
     },
     {
       "id": "diffdock",
       "name": "DiffDock",
       "description": "Molecular docking for protein-ligand interactions",
-      "type": "docking",
-      "cost_credits": 30
+      "type": "docking"
     }
   ]
 }</pre>
@@ -393,7 +390,6 @@
   "job_id": "550e8400-e29b-41d4-a716-446655440000",
   "model": "esmfold",
   "status": "pending",
-  "credits_used": 10,
   "message": "Job submitted successfully"
 }</pre>
                         </div>
@@ -620,7 +616,7 @@
                             <span class="endpoint-path">/v1/account</span>
                         </div>
                         <p class="text-secondary" style="margin-bottom: var(--space-4);" data-i18n="api.accountInfoDesc">
-                            Get your account information including credit balance and job statistics.
+                            Get your account information and job statistics.
                         </p>
                         <h4 style="margin: var(--space-3) 0;" data-i18n="api.responseExample">Response Example</h4>
                         <div class="code-block">
@@ -630,10 +626,6 @@
     "username": "researcher",
     "email": "user@example.com",
     "created_at": "2024-01-15T08:30:00Z"
-  },
-  "credits": {
-    "balance": 5000,
-    "currency": "credits"
   },
   "jobs": {
     "total": 150,
@@ -747,12 +739,11 @@
   "summary": {
     "total": 2,
     "successful": 2,
-    "failed": 0,
-    "total_credits_used": 20
+    "failed": 0
   },
   "results": [
-    {"index": 0, "success": true, "job_id": "550e8400...", "model": "esmfold", "credits_used": 10},
-    {"index": 1, "success": true, "job_id": "550e8401...", "model": "esmfold", "credits_used": 10}
+    {"index": 0, "success": true, "job_id": "550e8400...", "model": "esmfold"},
+    {"index": 1, "success": true, "job_id": "550e8401...", "model": "esmfold"}
   ]
 }</pre>
                         </div>
@@ -810,10 +801,10 @@
                         <div class="code-block">
                             <pre>{
   "period": {"days": 30, "start_date": "...", "end_date": "..."},
-  "totals": {"requests": 1250, "credits_used": 15000, "avg_response_time_ms": 45.2},
-  "by_endpoint": [{"endpoint": "/v1/predict", "requests": 1000, "credits_used": 15000}],
-  "by_model": [{"model": "esmfold", "requests": 800, "credits_used": 8000}],
-  "daily": [{"date": "2025-12-17", "requests": 50, "credits_used": 500}]
+  "totals": {"requests": 1250, "avg_response_time_ms": 45.2},
+  "by_endpoint": [{"endpoint": "/v1/predict", "requests": 1000}],
+  "by_model": [{"model": "esmfold", "requests": 800}],
+  "daily": [{"date": "2025-12-17", "requests": 50}]
 }</pre>
                         </div>
                     </div>
@@ -993,7 +984,7 @@
                     <div class="endpoint-card">
                         <h3 style="margin-bottom: var(--space-3); color: var(--color-primary);" data-i18n="api.monitoringDebugging">📊 Monitoring & Debugging</h3>
                         <ul class="text-secondary" style="line-height: 1.8; padding-left: var(--space-5);">
-                            <li><strong data-i18n="api.trackUsage">Track usage:</strong> <span data-i18n="api.trackUsageText">Monitor your API usage and credit consumption in the dashboard.</span></li>
+                            <li><strong data-i18n="api.trackUsage">Track usage:</strong> <span data-i18n="api.trackUsageText">Monitor your API usage in the dashboard.</span></li>
                             <li><strong data-i18n="api.requestIds">Request IDs:</strong> <span data-i18n="api.requestIdsText">Log job IDs for all predictions to trace issues.</span></li>
                             <li><strong data-i18n="api.healthChecks">Health checks:</strong> <span data-i18n="api.healthChecksText">Implement regular health checks using <code>/v1/health</code> endpoint.</span></li>
                             <li><strong data-i18n="api.alertFailures">Alert on failures:</strong> <span data-i18n="api.alertFailuresText">Set up alerts for consecutive failures or unusual error rates.</span></li>

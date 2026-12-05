@@ -615,7 +615,6 @@ def execute_custom_model_job_async(
                     track_event(
                         user_id=user_id,
                         event_type="job_completed",
-                        credits_used=int(model_row.get("credit_cost") or 0),
                         compute_time=exec_sec,
                         project_id=project_id,
                         job_id=job_db_id,

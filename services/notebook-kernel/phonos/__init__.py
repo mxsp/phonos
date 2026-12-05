@@ -8,7 +8,7 @@ Quick start in a notebook cell::
     # List available models
     phonos.list_models()                # all catalog models
     phonos.list_online_models()         # only currently online
-    phonos.get_model('boltz2')          # details (parameters, credit cost, ...)
+    phonos.get_model('boltz2')          # details (parameters, ...)
 
     # Submit a job (two equivalent forms)
     job = phonos.boltz2.run(sequence='MKTIIALSYIFCLVAD')
@@ -22,9 +22,9 @@ Quick start in a notebook cell::
 
     # Inspect
     info = phonos.get_job_info(job)
-    print(info.status, info.credits_used)
+    print(info.status, info.execution_time)
 
-    # User / project / credits
+    # User / project
     me   = phonos.get_user_info()
     proj = phonos.list_projects()
 
@@ -93,7 +93,6 @@ class ModelInfo:
     output_extension: str
     available: bool
     is_active: bool
-    credit_cost: int
     outline_color: str
     node_id: Optional[str] = None
     badge: Optional[str] = None
@@ -129,7 +128,6 @@ class ModelInfo:
             output_extension=data.get('output_extension', ''),
             available=bool(data.get('available', True)),
             is_active=bool(data.get('is_active', True)),
-            credit_cost=int(data.get('credit_cost') or 0),
             outline_color=data.get('outline_color', 'gray'),
             node_id=data.get('node_id'),
             badge=data.get('badge'),
@@ -176,7 +174,6 @@ class Job:
     sequence: Optional[str]
     input_file_id: Optional[str]
     project_id: str
-    credits_used: Optional[int] = None
     custom_params: Dict[str, Any] = field(default_factory=dict)
     artifacts: List[Artifact] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
@@ -215,7 +212,6 @@ class Job:
         self.execution_time = updated.execution_time
         self.output_file = updated.output_file
         self.output_file_size = updated.output_file_size
-        self.credits_used = updated.credits_used
         return self
 
     # ---- waiting ----
@@ -265,7 +261,6 @@ class Job:
             'output_file': self.output_file,
             'output_file_size': self.output_file_size,
             'execution_time': self.execution_time,
-            'credits_used': self.credits_used,
             'artifacts': [a.__dict__ for a in self.artifacts],
         }
 
@@ -561,7 +556,6 @@ class ModelHandle:
         ]
         try:
             info = self.info()
-            lines.append(f"  credit cost    : {info.credit_cost}")
             if info.parameters:
                 lines.append("  parameters     :")
                 for p in info.parameters:
@@ -752,19 +746,8 @@ def list_projects(refresh: bool = False) -> List[ProjectInfo]:
 
 
 def get_user_info() -> Dict[str, Any]:
-    """Return the current user's profile (credits, plan, storage, job counts)."""
+    """Return the current user's profile (storage, job counts, ...)."""
     return _api_request('GET', '/api/user') or {}
-
-
-def get_credits() -> Optional[int]:
-    """Convenience: current credit balance, or None if unknown."""
-    info = get_user_info()
-    if 'credits' in info:
-        try:
-            return int(info['credits'])
-        except (TypeError, ValueError):
-            return None
-    return None
 
 
 # ----------------------------------------------------------------------------
@@ -807,7 +790,6 @@ def submit_job(model: str, name: Optional[str] = None, **kwargs) -> Job:
         sequence=kwargs.get('sequence') or kwargs.get('protein_sequence'),
         input_file_id=response.get('input_file_id'),
         project_id=str(_PROJECT_ID),
-        credits_used=response.get('credits_used'),
         custom_params=kwargs.get('custom_params') or {},
         raw=response,
     )
@@ -1088,7 +1070,6 @@ def _parse_iso(value: Any) -> Optional[datetime]:
 def _job_from_api(data: Dict[str, Any], fallback_id: Optional[str] = None) -> Job:
     if not isinstance(data, dict):
         raise PhonosError(f"Unexpected job payload: {data!r}")
-    credits_used = data.get('credits_used')
     custom_params = data.get('custom_params') or {}
     return Job(
         job_id=data.get('job_id') or fallback_id or '',
@@ -1104,7 +1085,6 @@ def _job_from_api(data: Dict[str, Any], fallback_id: Optional[str] = None) -> Jo
         sequence=data.get('sequence'),
         input_file_id=data.get('input_file_id'),
         project_id=str(data.get('project_id') or _PROJECT_ID or ''),
-        credits_used=credits_used,
         custom_params=custom_params,
         raw=data,
     )
@@ -1139,7 +1119,7 @@ def _job_from_api(data: Dict[str, Any], fallback_id: Optional[str] = None) -> Jo
 #   'batch'              -- batch_submit
 #   'discovery'          -- list_models, list_online_models, get_model, models()
 #   'projects'           -- list_projects, get_project_info
-#   'user'               -- get_user_info, get_credits
+#   'user'               -- get_user_info
 #   'workspace'          -- list/read/write_project_file
 #   'errors'             -- PhonosError, troubleshooting
 #
@@ -1666,7 +1646,6 @@ _FEATURE_REFERENCE: Dict[str, Dict[str, Any]] = {
                 '  sampling steps. Long diffusion jobs may take up to a few minutes to stop.',
                 '* A cancelled job ends with status="cancelled". job.is_success will be False,',
                 '  job.is_failed will be False.',
-                '* You do not get a credit refund for cancelled jobs.',
             ]),
         ],
         'see_also': ['wait', 'logs'],
@@ -1691,10 +1670,9 @@ _FEATURE_REFERENCE: Dict[str, Dict[str, Any]] = {
                 'for j in jobs:',
                 '    j.wait()',
             ]),
-            ('Credits and rate limits', [
-                'Each job consumes one credit_cost unit. Check phonos.get_credits() before',
-                'launching a big batch. Some models enforce a per-user rate limit (e.g.',
-                '20 ESMFold runs/day); the SDK surfaces "rate limit exceeded" as a 400.',
+            ('Rate limits', [
+                'Some models enforce a per-user rate limit (e.g. 20 ESMFold runs/day);',
+                'the SDK surfaces "rate limit exceeded" as a 400.',
             ]),
         ],
         'see_also': ['wait', 'download', 'user'],
@@ -1705,7 +1683,7 @@ _FEATURE_REFERENCE: Dict[str, Dict[str, Any]] = {
         'sections': [
             ('phonos.list_models(refresh=False) -> List[ModelInfo]', [
                 'for m in phonos.list_models():',
-                '    print(m.id, m.name, m.available, m.credit_cost)',
+                '    print(m.id, m.name, m.available)',
                 '',
                 'Cached after the first call; pass refresh=True to re-fetch.',
             ]),
@@ -1723,7 +1701,7 @@ _FEATURE_REFERENCE: Dict[str, Dict[str, Any]] = {
             ]),
             ('ModelInfo dataclass', [
                 'id, name, short_name, description, task, input_modes,',
-                'output_extension, available, is_active, credit_cost,',
+                'output_extension, available, is_active,',
                 'outline_color, node_id, badge, badge_color,',
                 'parameters (alias for custom_fields), required_parameters,',
                 'raw (full dict from API)',
@@ -1756,22 +1734,17 @@ _FEATURE_REFERENCE: Dict[str, Dict[str, Any]] = {
         'see_also': ['user', 'discovery'],
     },
     'user': {
-        'title': 'User / credits / account',
-        'summary': 'Inspect your account, credit balance, and active job counts.',
+        'title': 'User / account',
+        'summary': 'Inspect your account and active job counts.',
         'sections': [
             ('phonos.get_user_info() -> dict', [
                 '{',
                 '  "id": 1, "username": "alice", "email": "...",',
-                '  "credits": 240, "plan": "pro", "storage_used": 12345678,',
+                '  "plan": "pro", "storage_used": 12345678,',
                 '  "storage_quota": 1073741824,',
                 '  "active_job_count": 2, "completed_job_count": 47,',
                 '  "failed_job_count": 3, ...',
                 '}',
-            ]),
-            ('phonos.get_credits() -> int', [
-                'credits = phonos.get_credits()',
-                'if credits is not None and credits < 5:',
-                '    print("low credits -- top up soon")',
             ]),
         ],
         'see_also': ['projects', 'batch'],
@@ -1826,9 +1799,6 @@ _FEATURE_REFERENCE: Dict[str, Dict[str, Any]] = {
                 '  Missing primary input. For multimer models you can pass sequences=[...] or',
                 '  a single string (auto-wrapped to a one-element list).',
                 '',
-                '"Insufficient credits." (402)',
-                '  Check phonos.get_credits() and top up your plan.',
-                '',
                 '"rate limit exceeded" (429)',
                 '  You sent too many jobs in a short window. Wait and retry.',
                 '',
@@ -1862,15 +1832,15 @@ _MODEL_EXAMPLES: Dict[str, List[Dict[str, str]]] = {
         {'title': 'Predict a single protein',
          'code': "# Basic ESMFold prediction\nimport phonos\n\njob = phonos.esmfold.run('MVLSPADKTNVKAAWGKVGAHAGEYGAEALERMFLSFPTTKTYFPHFDLSH')\njob.wait()\nphonos.download_output(job, 'structure.pdb')\n"},
         {'title': 'Predict and measure execution time',
-         'code': "import phonos, time\n\nt0 = time.time()\njob = phonos.esmfold.run('MKTAYIAKQRQISFVKSHRSRQHARE', num_recycles=8, output_format='cif')\nok = job.wait()\nprint(f'ok={ok}  elapsed={time.time()-t0:.1f}s  credits_used={job.credits_used}')\n"},
+         'code': "import phonos, time\n\nt0 = time.time()\njob = phonos.esmfold.run('MKTAYIAKQRQISFVKSHRSRQHARE', num_recycles=8, output_format='cif')\nok = job.wait()\nprint(f'ok={ok}  elapsed={time.time()-t0:.1f}s')\n"},
         {'title': 'Batch a list of sequences',
          'code': "import phonos\n\nseqs = ['MKTAYIAKQRQISFVKSHRSRQHARE', 'MVLSPADKTNVKAAWGKVGAHAGEYGAE', 'MQTLKDFFAAYLEM']\njobs = phonos.batch_submit('esmfold', [{'sequence': s} for s in seqs])\nfor j in jobs:\n    j.wait()\n    print(j.job_id, j.status)\n"},
     ],
     'esmfold-re': [
         {'title': 'Quick refined prediction',
          'code': "import phonos\njob = phonos.esmfold_re.run(sequence='MKTAYIAKQRQISFVKSHRSRQHARE', num_recycles=6)\njob.wait(progress=True)\n"},
-        {'title': 'Inspect result + credits',
-         'code': "import phonos\njob = phonos.esmfold_re.run('MKTAYIAKQRQISFVKSHRSRQHARE')\njob.wait()\nprint('status:', job.status, 'credits:', job.credits_used, 'time:', job.execution_time)\nphonos.download_output(job)\n"},
+        {'title': 'Inspect result',
+         'code': "import phonos\njob = phonos.esmfold_re.run('MKTAYIAKQRQISFVKSHRSRQHARE')\njob.wait()\nprint('status:', job.status, 'time:', job.execution_time)\nphonos.download_output(job)\n"},
     ],
     'alphafold2': [
         {'title': 'Standard AlphaFold2 with MSA',
@@ -2112,7 +2082,7 @@ _FEATURE_ALIASES: Dict[str, str] = {
     'projects': 'projects', 'list_projects': 'projects', 'project': 'projects',
     'get_project_info': 'projects',
 
-    'user': 'user', 'credits': 'user', 'get_user_info': 'user', 'get_credits': 'user',
+    'user': 'user', 'get_user_info': 'user',
     'account': 'user',
 
     'workspace': 'workspace', 'files': 'workspace', 'project_files': 'workspace',
@@ -2188,7 +2158,7 @@ def help(topic: Optional[str] = None) -> str:
             phonos.help('batch')       -- batch_submit
             phonos.help('discovery')   -- list_models / get_model
             phonos.help('projects')    -- list_projects / get_project_info
-            phonos.help('user')        -- get_user_info / get_credits
+            phonos.help('user')        -- get_user_info
             phonos.help('workspace')   -- read/write/list project files
             phonos.help('errors')      -- PhonosError + troubleshooting
 
@@ -2215,7 +2185,7 @@ def help(topic: Optional[str] = None) -> str:
         "  phonos.help('batch')    -- batch_submit\\n"
         "  phonos.help('discovery')-- list_models / get_model\\n"
         "  phonos.help('projects') -- list_projects\\n"
-        "  phonos.help('user')     -- get_user_info / get_credits\\n"
+        "  phonos.help('user')     -- get_user_info\\n"
         "  phonos.help('workspace')-- file helpers\\n"
         "  phonos.help('errors')   -- troubleshooting\\n"
         "  phonos.help('<model>')  -- e.g. phonos.help('boltz2')\\n"
@@ -2304,7 +2274,6 @@ def api() -> Dict[str, Any]:
     _entry(list_projects, 'projects')
     _entry(get_project_info, 'projects')
     _entry(get_user_info, 'user')
-    _entry(get_credits, 'user')
 
     # Jobs
     _entry(submit_job, 'batch')
@@ -2403,7 +2372,7 @@ __all__ = [
     'JobStatus', 'ModelInfo', 'Artifact', 'ProjectInfo', 'Job', 'ModelHandle', 'PhonosError',
     # discovery
     'list_models', 'list_online_models', 'get_model', 'models',
-    'get_project_info', 'list_projects', 'get_user_info', 'get_credits',
+    'get_project_info', 'list_projects', 'get_user_info',
     # jobs
     'submit_job', 'batch_submit', 'get_job', 'get_job_info', 'list_jobs',
     'cancel_job', 'get_job_logs',

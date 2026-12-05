@@ -23,7 +23,6 @@ PROJECT_MUTABLE_ROLES = Config.PROJECT_MUTABLE_ROLES
 
 from .auth import admin_required, login_required, organization_role_required, project_role_required
 from .credits import (
-    ensure_monthly_credit_reset,
     organization_has_organization_plan,
     organization_is_enterprise,
     parse_sqlite_timestamp,
@@ -118,7 +117,6 @@ __all__ = [
     "organization_role_required",
     "team_role_required",
     "project_role_required",
-    "ensure_monthly_credit_reset",
     "organization_has_organization_plan",
     "organization_is_enterprise",
     "team_has_team_plan",

@@ -63,7 +63,6 @@ from ..helpers import (
     create_user_notification,
     delete_job_file_and_update_storage,
     determine_job_target_queue,
-    ensure_monthly_credit_reset,
     ensure_notifications_table,
     ensure_personal_team,
     ensure_user_layout_columns,
@@ -432,35 +431,26 @@ def get_usage_analytics():
         # Map summary keys to frontend expectations
         summary = {
             'total_events': summary_raw.get('total_events', 0) or 0,
-            'total_credits_used': summary_raw.get('total_credits', 0) or 0,
             'total_compute_time': summary_raw.get('total_compute_time', 0) or 0
         }
 
         # Get job status breakdown from helper result
-        # Helper returns list of dicts: {'job_status': '...', 'count': ..., 'credits': ...}
-        # Frontend expects: {'job_status': '...', 'job_count': ..., 'credits_used': ...}
         by_job_status = []
         for item in summary_raw.get('by_job_status', []):
             by_job_status.append({
                 'job_status': item.get('job_status', 'unknown'),
-                'job_count': item.get('count', 0),
-                'credits_used': item.get('credits', 0)
+                'job_count': item.get('count', 0)
             })
 
         # Get event type breakdown from helper result
-        # Helper returns list of dicts: {'event_type': '...', 'count': ..., 'credits': ...}
-        # Frontend expects: {'event_type': '...', 'event_count': ..., 'credits_used': ...}
         by_event_type = []
         for item in summary_raw.get('by_event_type', []):
             by_event_type.append({
                 'event_type': item.get('event_type', 'unknown'),
-                'event_count': item.get('count', 0),
-                'credits_used': item.get('credits', 0)
+                'event_count': item.get('count', 0)
             })
 
         # Get model breakdown from helper result
-        # Helper returns list of dicts: {'model': '...', 'count': ..., 'credits': ..., 'compute_time': ...}
-        # Frontend expects: {'model': '...', 'job_count': ..., 'credits_used': ..., 'compute_time': ...}
         # Merge alias ids onto their canonical model (e.g. "boltz2" / "type-boltz2"
         # -> "type-9") and attach a human-readable name. Without this the same model
         # can appear as two separate buckets and show a raw id like "type-9" in the
@@ -477,29 +467,24 @@ def get_usage_analytics():
                     'model': canonical,
                     'model_name': display_name,
                     'job_count': 0,
-                    'credits_used': 0,
                     'compute_time': 0,
                 }
                 merged_models[canonical] = bucket
             bucket['job_count'] += item.get('count', 0) or 0
-            bucket['credits_used'] += item.get('credits', 0) or 0
             bucket['compute_time'] += item.get('compute_time', 0) or 0
         by_model = sorted(
-            merged_models.values(), key=lambda b: (b['credits_used'], b['job_count']), reverse=True
+            merged_models.values(), key=lambda b: (b['job_count'], b['compute_time']), reverse=True
         )
 
         # Get daily usage using optimized helper
         daily_raw = get_daily_usage(user_id, days)
         
         # Map daily keys to frontend expectations
-        # Helper: date, events, credits, compute_time
-        # Frontend: date, event_count, credits_used, compute_time
         daily_usage = []
         for item in daily_raw:
             daily_usage.append({
                 'date': item.get('date'),
                 'event_count': item.get('events', 0),
-                'credits_used': item.get('credits', 0),
                 'compute_time': item.get('compute_time', 0)
             })
 
@@ -519,7 +504,6 @@ def get_usage_analytics():
             'status': 'error',
             'summary': {
                 'total_events': 0,
-                'total_credits_used': 0,
                 'total_compute_time': 0
             },
             'daily_usage': [],

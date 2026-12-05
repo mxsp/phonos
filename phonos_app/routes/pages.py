@@ -427,8 +427,7 @@ def evo2_page():
     # no-store so browsers always fetch fresh HTML (the seed-loader markup is
     # inline in the document, not in a versioned asset, so a stale cached page
     # would hide it).
-    user = get_db().execute('SELECT credits FROM users WHERE id = %s', (session.get('user_id'),)).fetchone()
-    response = make_response(render_template('evo2.html', user_credits=user['credits'] if user else 0))
+    response = make_response(render_template('evo2.html'))
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     response.headers['Pragma'] = 'no-cache'
     return response

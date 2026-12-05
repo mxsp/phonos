@@ -14,7 +14,6 @@ from ..helpers.security import csrf_protect
 
 # MSA-Search API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -55,8 +54,6 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 
-# Cost per search (credits) - cheap utility
-MSA_SEARCH_CREDIT_COST = 20
 
 # Sequence validation pattern
 PROTEIN_SEQUENCE_RE = re.compile(r'^[ARNDCQEGHILKMFPSTWYV]+$')
@@ -241,21 +238,15 @@ def msa_search_predict():
                 'message': f'Invalid search_type: {search_type}. Valid options: colabfold, alphafold2'
             }), 400
 
-        # --- Check user credits ---
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s',
+            'SELECT id FROM users WHERE id = %s',
             (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], MSA_SEARCH_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {MSA_SEARCH_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # --- Build API payload ---
         headers = {
@@ -307,8 +298,6 @@ def msa_search_predict():
 
         result = response.json()
 
-        # Deduct credits
-        charge_credits(db, session['user_id'], MSA_SEARCH_CREDIT_COST)
         db.commit()
 
         logger.info(f"MSA-Search completed: user={session['user_id']}, seq_len={len(sequence)}")
@@ -332,22 +321,14 @@ def msa_search_predict():
 @app.route('/api/msa-search/info', methods=['GET'])
 @login_required
 def msa_search_info():
-    """Get MSA-Search endpoint information and user's available credits."""
+    """Get MSA-Search endpoint information."""
     try:
-        db = get_db()
-        user = db.execute(
-            'SELECT credits FROM users WHERE id = %s',
-            (session['user_id'],)
-        ).fetchone()
-
         return jsonify({
             'service': 'MSA-Search (ColabFold)',
             'provider': 'Hosted',
             'description': 'Multiple Sequence Alignment search for protein structure prediction pipelines',
             'type': 'utility',
             'max_sequence_length': 4096,
-            'credit_cost': MSA_SEARCH_CREDIT_COST,
-            'user_credits': user['credits'] if user else 0,
             'parameters': {
                 'sequence': {
                     'type': 'string',

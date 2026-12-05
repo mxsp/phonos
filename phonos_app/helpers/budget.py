@@ -195,15 +195,6 @@ def update_budget_alert_value(alert_id: int, current_value: int) -> bool:
     return True
 
 
-def check_and_update_user_budget_alerts(user_id: int, credits_used: int) -> None:
-    """Check and update all budget alerts for a user based on credit usage."""
-    alerts = get_user_budget_alerts(user_id, active_only=True)
-
-    for alert in alerts:
-        if alert["alert_type"] == "credits":
-            update_budget_alert_value(alert["id"], credits_used)
-
-
 def deactivate_budget_alert(alert_id: int) -> bool:
     """Deactivate a budget alert."""
     db = get_db()

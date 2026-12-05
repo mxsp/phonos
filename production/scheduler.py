@@ -25,7 +25,7 @@ def run_bulk_schedules():
         job_ids = [row[0] for row in cursor.fetchall()]
 
         for job_id in job_ids:
-            # Here you would add the logic to check user credits and submit the job.
+            # Here you would add the logic to submit the job.
             # For now, we'll just print the job id.
             print(f"Submitting job {job_id} for schedule {schedule_id}")
 

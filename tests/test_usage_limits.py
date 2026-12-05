@@ -1,4 +1,4 @@
-"""Instance usage limits: credits on/off (local labs) and admin-set storage limits."""
+"""Instance usage limits: admin-set storage limits (credits were removed)."""
 import os
 import sys
 
@@ -37,45 +37,9 @@ def _local(monkeypatch, local: bool):
     monkeypatch.setattr(cfg, "LOCAL_LAB_MODE", local, raising=False)
 
 
-def test_credits_off_by_default_on_local_lab(settings, monkeypatch):
-    _local(monkeypatch, True)
-    assert ul.credits_enabled(FakeDB()) is False
-
-
-def test_credits_on_by_default_when_hosted(settings, monkeypatch):
-    _local(monkeypatch, False)
-    assert ul.credits_enabled(FakeDB()) is True
-
-
-def test_env_overrides_default(settings, monkeypatch):
-    _local(monkeypatch, True)
-    monkeypatch.setenv("PHONOS_CREDITS_ENABLED", "1")
-    assert ul.credits_enabled(FakeDB()) is True
-
-
-def test_admin_choice_overrides_env_and_default(settings, monkeypatch):
-    _local(monkeypatch, True)
-    monkeypatch.setenv("PHONOS_CREDITS_ENABLED", "1")
-    settings["credits_enabled"] = "0"
-    assert ul.credits_enabled(FakeDB()) is False
-
-
-def test_disabled_credits_skip_check_and_charge(settings, monkeypatch):
-    _local(monkeypatch, True)
-    db = FakeDB()
-    assert ul.has_enough_credits(db, 0, 500) is True
-    ul.charge_credits(db, 7, 500)
-    assert db.executed == []
-
-
-def test_enabled_credits_check_and_charge(settings, monkeypatch):
-    _local(monkeypatch, True)
-    settings["credits_enabled"] = "1"
-    db = FakeDB()
-    assert ul.has_enough_credits(db, 10, 500) is False
-    assert ul.has_enough_credits(db, 500, 500) is True
-    ul.charge_credits(db, 7, 500)
-    assert db.executed == [("UPDATE users SET credits = credits - %s WHERE id = %s", (500, 7))]
+def test_credits_are_gone():
+    for name in ("credits_enabled", "credits_default", "has_enough_credits", "charge_credits"):
+        assert not hasattr(ul, name), name
 
 
 def test_gb_to_bytes_validates():
@@ -89,7 +53,7 @@ def test_gb_to_bytes_validates():
 def test_save_usage_settings_sets_default_storage(settings):
     db = FakeDB()
     changed = ul.save_usage_settings(db, {"credits_enabled": True, "default_storage_gb": 5})
-    assert settings["credits_enabled"] == "1"
+    assert "credits_enabled" not in settings  # ignored: there are no credits any more
     assert settings["default_storage_quota_bytes"] == str(5 * ul.GB)
     assert ul.default_storage_quota(db) == 5 * ul.GB
     assert "applied_to_all" not in changed

@@ -146,10 +146,9 @@ class TestUserModelsLogic(unittest.TestCase):
         
         self.assertIn("UPDATE user_models", sql)
         self.assertIn("model_name = %s", sql)
-        self.assertIn("credit_cost = %s", sql)
-        # Check params contains values
+        self.assertNotIn("credit_cost", sql)  # credits were removed; the key is ignored
         self.assertIn('Updated Name', params)
-        self.assertIn(20, params)
+        self.assertNotIn(20, params)
 
     def test_update_user_model_validation(self):
         # Setup

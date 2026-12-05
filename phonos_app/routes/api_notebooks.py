@@ -2976,7 +2976,6 @@ def get_notebook_models():
                 'model_name': model.get('model_name'),
                 'model_type': model.get('model_type'),
                 'project_id': model.get('project_id'),
-                'credit_cost': model.get('credit_cost', 10),
                 'encryption_status': model.get('encryption_status'),
                 'output_format': model.get('output_format'),
             })

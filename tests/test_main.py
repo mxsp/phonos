@@ -823,11 +823,9 @@ class CollaborationTestCase(MainAppTestCase):
     @patch('phonos_app.routes.api_jobs.get_redis_connection')
     @patch('phonos_app.routes.api_jobs.determine_job_target_queue', return_value=None)
     @patch('phonos_app.routes.api_jobs.get_model_state', return_value=(True, True))
-    @patch('phonos_app.routes.api_jobs.ensure_monthly_credit_reset')
     @patch.dict(os.environ, {'PHONOS_INPROCESS_JOBS': '0'})  # tests the queued payload
     def test_project_job_submission_accepts_dna_fasta_file_for_boltz2(
         self,
-        _mock_credit_reset,
         _mock_model_state,
         _mock_target_queue,
         mock_get_redis,
@@ -878,11 +876,9 @@ class CollaborationTestCase(MainAppTestCase):
     @patch('phonos_app.routes.api_jobs.get_redis_connection')
     @patch('phonos_app.routes.api_jobs.determine_job_target_queue', return_value=None)
     @patch('phonos_app.routes.api_jobs.get_model_state', return_value=(True, True))
-    @patch('phonos_app.routes.api_jobs.ensure_monthly_credit_reset')
     @patch.dict(os.environ, {'PHONOS_INPROCESS_JOBS': '0'})  # tests the queued payload
     def test_batch_job_submission_preserves_dna_molecule_type(
         self,
-        _mock_credit_reset,
         _mock_model_state,
         _mock_target_queue,
         mock_get_redis,
@@ -1738,7 +1734,7 @@ class CollaborationTestCase(MainAppTestCase):
         self.assertIsNotNone(standard_entry)
         self.assertIn('storage_quota_bytes', standard_entry)
         self.assertIn('storage_quota_human', standard_entry)
-        self.assertIn('monthly_credits', standard_entry)
+        self.assertNotIn('monthly_credits', standard_entry)
         self.assertTrue(any(item for item in standard_entry.get('highlights', []) if 'storage' in item.lower()))
 
     def test_plan_update_via_api(self):
@@ -1750,13 +1746,12 @@ class CollaborationTestCase(MainAppTestCase):
         self.assertEqual(upgrade_resp.status_code, 200)
         upgrade_payload = upgrade_resp.get_json()
         self.assertEqual(upgrade_payload['plan'], 'Premium')
-        self.assertEqual(upgrade_payload['credits'], get_plan_definition('Premium').monthly_credits)
+        self.assertNotIn('credits', upgrade_payload)
 
         with app.app_context():
             db = get_db()
-            row = db.execute("SELECT plan, credits FROM users WHERE username = 'planupdate'").fetchone()
+            row = db.execute("SELECT plan FROM users WHERE username = 'planupdate'").fetchone()
             self.assertEqual(row['plan'], 'Premium')
-            self.assertEqual(row['credits'], get_plan_definition('Premium').monthly_credits)
 
         alias_resp = self.app.post('/api/account/plan', json={'plan': 'Pro'})
         self.assertEqual(alias_resp.status_code, 200)
@@ -2650,11 +2645,9 @@ class JobRetryTestCase(unittest.TestCase):
     @patch('phonos_app.routes.api_jobs.get_redis_connection')
     @patch('phonos_app.routes.api_jobs.determine_job_target_queue', return_value=None)
     @patch('phonos_app.routes.api_jobs.get_model_state', return_value=(True, True))
-    @patch('phonos_app.routes.api_jobs.ensure_monthly_credit_reset')
     @patch.dict(os.environ, {'PHONOS_INPROCESS_JOBS': '0'})  # tests the queued payload
     def test_retry_job_preserves_openfold3_ligand_params_and_cost(
         self,
-        _mock_credit_reset,
         _mock_model_state,
         _mock_target_queue,
         mock_get_redis,
@@ -2749,7 +2742,7 @@ class JobRetryTestCase(unittest.TestCase):
         self.assertEqual(retried_job['status'], 'submitted')
         self.assertEqual(updated_policy['custom_params']['ligand_ccd'], 'FAD')
         self.assertEqual(updated_policy['custom_params']['ligand_input_type'], 'ccd')
-        self.assertEqual(remaining_credits, 495)
+        self.assertEqual(remaining_credits, 500)  # retries are free: nothing is charged
 
 
 if __name__ == '__main__':

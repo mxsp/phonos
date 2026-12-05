@@ -120,7 +120,7 @@ def test_bio_tools(agent_client):
     action = data["result"]["client_action"]
     assert action["type"] == "confirm_job"
     assert action["draft"]["model"] == "openfold3"
-    assert action["cost"] >= 1
+    assert "cost" not in action
 
 
 def test_chat_and_sse(agent_client, monkeypatch):

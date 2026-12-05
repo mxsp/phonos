@@ -16,7 +16,6 @@ from ..helpers.security import csrf_protect
 
 # ESMFold-RE API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -61,8 +60,6 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 
-# Cost per prediction (credits)
-ESMFOLD_RE_CREDIT_COST = 20
 
 # NVCF polling settings
 NVCF_POLL_SECONDS = 300
@@ -145,13 +142,8 @@ def esmfold_re_page():
     db = get_db()
     user_id = session.get('user_id')
 
-    # Get user credits
-    user = db.execute(
-        'SELECT credits FROM users WHERE id = %s', (user_id,)
-    ).fetchone()
-    user_credits = user['credits'] if user else 0
 
-    return render_template('esmfold_re.html', user_credits=user_credits)
+    return render_template('esmfold_re.html')
 
 
 # ============================================================================
@@ -201,21 +193,15 @@ def esmfold_re_predict():
                 'message': f'Sequence length must be between 1 and {ESMFOLD_RE_MAX_SEQ_LENGTH} residues (got {len(sequence_clean)})'
             }), 400
 
-        # Get user and check credits
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s',
+            'SELECT id FROM users WHERE id = %s',
             (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], ESMFOLD_RE_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {ESMFOLD_RE_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # Prepare API request
         headers = {
@@ -247,8 +233,6 @@ def esmfold_re_predict():
                 logger.error(f"ESMFold-RE unexpected content type: {content_type}")
                 return _cloudflare_error(520)
 
-            # Immediate result - deduct credits and return
-            charge_credits(db, session['user_id'], ESMFOLD_RE_CREDIT_COST)
             db.commit()
             logger.info(f"ESMFold-RE prediction completed (sync): user={session['user_id']}")
             return jsonify(result)
@@ -267,7 +251,6 @@ def esmfold_re_predict():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'credit_cost': ESMFOLD_RE_CREDIT_COST,
                     'started_at': time.time()
                 })
                 r.setex(f"esmfold-re:task:{nvcf_reqid}", 28800, task_meta)
@@ -356,9 +339,7 @@ def esmfold_re_status(task_id):
             else:
                 result = {"raw_content": status_response.text[:5000]}
 
-            # Deduct credits
             db = get_db()
-            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis
@@ -392,21 +373,13 @@ def esmfold_re_status(task_id):
 @app.route('/api/esmfold-re/info', methods=['GET'])
 @login_required
 def esmfold_re_info():
-    """Get ESMFold-RE model information and user's available credits."""
+    """Get ESMFold-RE model information."""
     try:
-        db = get_db()
-        user = db.execute(
-            'SELECT credits FROM users WHERE id = %s',
-            (session['user_id'],)
-        ).fetchone()
-
         return jsonify({
             'model': 'ESMFold-RE',
             'provider': 'Meta',
             'description': 'Protein structure prediction from amino acid sequence using ESMFold',
             'max_sequence_length': ESMFOLD_RE_MAX_SEQ_LENGTH,
-            'credit_cost': ESMFOLD_RE_CREDIT_COST,
-            'user_credits': user['credits'] if user else 0,
             'valid_characters': 'ARNDCQEGHILKMFPSTWYVXBOU',
             'output_format': 'PDB',
             'capabilities': [

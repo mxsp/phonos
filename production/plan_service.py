@@ -28,7 +28,6 @@ class PlanDefinition:
     tagline: str
     description: str
     highlights: Tuple[str, ...]
-    monthly_credits: int
     storage_quota_bytes: int
     max_projects: int = 10
     price_display: str = ""
@@ -47,7 +46,6 @@ class PlanDefinition:
             "tagline": self.tagline,
             "description": self.description,
             "highlights": list(self.highlights),
-            "monthly_credits": self.monthly_credits,
             "storage_quota_bytes": self.storage_quota_bytes,
             "max_projects": self.max_projects,
             "price_display": self.price_display,
@@ -69,15 +67,14 @@ PLAN_DEFINITIONS: Dict[str, PlanDefinition] = {
         tagline="Perfect for individual researchers and lightweight collaborations.",
         description=(
             "Launch personal research and collaborate with a close-knit team without "
-            "overhead. Standard keeps credits topped off monthly so side projects stay moving."
+            "overhead."
         ),
         highlights=(
             "1 GB secure storage",
-            "1,000 compute credits each month",
+            "Shared compute queue",
             "Up to 10 projects",
             "Community support & shared best practices",
         ),
-        monthly_credits=1000,
         storage_quota_bytes=Config.USER_STORAGE_QUOTA,
         max_projects=10,
         price_display="Free",
@@ -96,13 +93,12 @@ PLAN_DEFINITIONS: Dict[str, PlanDefinition] = {
         ),
         highlights=(
             "2 GB encrypted storage",
-            "10,000 compute credits & burst capacity",
+            "Burst capacity",
             "Up to 100 projects",
             "Project collaboration workspace with role controls",
             "Priority queueing for AlphaFold & RosettaFold",
             "Dedicated success engineer & onboarding",
         ),
-        monthly_credits=10000,
         storage_quota_bytes=2 * 1024 * 1024 * 1024,
         max_projects=100,
         price_display="$249",
@@ -129,11 +125,10 @@ PLAN_DEFINITIONS: Dict[str, PlanDefinition] = {
             "Organization workspaces with role management",
             "Dedicated onboarding and workspace migration support",
             "15 GB encrypted storage pooled across the team",
-            "15,000 compute credits with proactive burst scheduling",
+            "Proactive burst scheduling",
             "Up to 100 projects",
             "Quarterly roadmap sessions with a success engineer",
         ),
-        monthly_credits=15000,
         storage_quota_bytes=15 * 1024 * 1024 * 1024,
         max_projects=100,
         price_display="$399",
@@ -157,7 +152,7 @@ PLAN_DEFINITIONS: Dict[str, PlanDefinition] = {
         ),
         highlights=(
             "Unlimited encrypted storage & retention policies",
-            "50,000 compute credits with dedicated allocation",
+            "Dedicated allocation",
             "Unlimited projects",
             "Granular admin roles with audit exports",
             "Dedicated compute clusters & isolation guarantees",
@@ -165,7 +160,6 @@ PLAN_DEFINITIONS: Dict[str, PlanDefinition] = {
             "SAML/SCIM SSO with automatic provisioning",
             "Change management playbooks & compliance toolkit",
         ),
-        monthly_credits=50000,
         storage_quota_bytes=100 * 1024 * 1024 * 1024 * 1024,  # 100 TB equivalent
         max_projects=10000,  # Effectively unlimited
         price_display="Custom",
@@ -284,12 +278,6 @@ def list_plan_definitions() -> List[PlanDefinition]:
     """Return all plan definitions in display order."""
 
     return [PLAN_DEFINITIONS[key] for key in PLAN_ORDER]
-
-
-def get_plan_credit_quota(plan: Optional[str]) -> int:
-    """Return the monthly credit allowance for a plan label."""
-
-    return get_plan_definition(plan).monthly_credits
 
 
 def get_plan_storage_quota(plan: Optional[str]) -> int:

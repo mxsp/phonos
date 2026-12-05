@@ -28,7 +28,6 @@ def main():
     try:
         user = client.users.get_info()
         print(f"\nLogged in as: {user['username']}")
-        print(f"Current credits: {user['credits_balance']}")
         print(f"Storage used: {user['storage_used']} bytes")
     except Exception as e:
         print(f"Error getting user info: {e}")
@@ -40,7 +39,6 @@ def main():
     for model in models[:5]:  # Show first 5
         print(f"  {model['id']}: {model['name']}")
         print(f"    Task: {model['task']}")
-        print(f"    Cost: {model['credit_cost']} credits")
         print()
 
     # List existing projects

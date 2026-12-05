@@ -153,8 +153,7 @@ class BatchLoader:
                 COUNT(*) as total_jobs,
                 COUNT(*) FILTER (WHERE status = 'completed') as completed_jobs,
                 COUNT(*) FILTER (WHERE status = 'failed') as failed_jobs,
-                COUNT(*) FILTER (WHERE status IN ('submitted', 'queued', 'processing', 'running')) as active_jobs,
-                COALESCE(SUM(credits_used), 0) as total_credits_used
+                COUNT(*) FILTER (WHERE status IN ('submitted', 'queued', 'processing', 'running')) as active_jobs
             FROM jobs
             WHERE project_id IN ({placeholders})
             GROUP BY project_id
@@ -313,7 +312,6 @@ class OptimizedQueries:
             project['completed_jobs'] = job_stats.get('completed_jobs', 0)
             project['failed_jobs'] = job_stats.get('failed_jobs', 0)
             project['active_jobs'] = job_stats.get('active_jobs', 0)
-            project['total_credits_used'] = job_stats.get('total_credits_used', 0)
 
             file_stats = file_stats_map.get(proj_id, {})
             project['file_count'] = file_stats.get('file_count', 0)
@@ -343,7 +341,6 @@ class OptimizedQueries:
                 SELECT
                     event_type,
                     COUNT(*) as count,
-                    SUM(credits_used) as credits,
                     SUM(compute_time) as compute_time
                 FROM usage_analytics
                 WHERE user_id = %s
@@ -354,7 +351,6 @@ class OptimizedQueries:
                 SELECT
                     metadata::jsonb->>'model' as model,
                     COUNT(*) as count,
-                    SUM(credits_used) as credits,
                     SUM(compute_time) as compute_time
                 FROM usage_analytics
                 WHERE user_id = %s
@@ -366,7 +362,6 @@ class OptimizedQueries:
                 SELECT
                     DATE(created_at) as date,
                     COUNT(*) as events,
-                    SUM(credits_used) as credits,
                     SUM(compute_time) as compute_time
                 FROM usage_analytics
                 WHERE user_id = %s

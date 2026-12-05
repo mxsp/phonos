@@ -55,8 +55,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/sidebar-update.css') }}">
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card, .submit-job-card, .inline-job-submission, .inline-job-submission .card, #wizard-container .card, .fm-fullframe .dash-v4-panel, .fm-fullframe .dash-v4-command-bar" defer></script>
 </head>
-{% set phonos_credits_on = credits_enabled() if credits_enabled is defined else not config.get('LOCAL_LAB_MODE', True) %}
-<body data-page="dashboard"{% if not phonos_credits_on %} class="credits-off"{% endif %}>
+<body data-page="dashboard">
     {% include '_beta_banner.html' %}
     <div class="app-container">
         <!-- Skip to main content for accessibility -->
@@ -546,7 +545,6 @@
             systemRole: {{ session.get('system_role', 'admin' if session.get('is_admin') else 'scientist') | tojson }},
             enable2FA: {{ (config.get('ENABLE_2FA', False)) | tojson }},
             localLabMode: {{ (config.get('LOCAL_LAB_MODE', True)) | tojson }},
-            creditsEnabled: {{ phonos_credits_on | tojson }},
             currentPlan: {{ current_plan | tojson }},
             supportedModels: {{ supported_models | tojson }},
             storageSummary: {{ storage_summary | tojson }},

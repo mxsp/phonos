@@ -203,7 +203,7 @@ JSON schemas. The UI can run any tool manually in the Tools tab.
 
 The model tools use the same sources as the product:
 
-- `Config.SUPPORTED_MODELS` for the catalog and credit cost
+- `Config.SUPPORTED_MODELS` for the catalog
 - `helpers.model_io` for payload kinds, format detection, FASTA/structure
   parsing and the compatibility matrix
 - `helpers.sequence_utils` for validation, composition, translation, GC,
@@ -214,9 +214,9 @@ The model tools use the same sources as the product:
 ## 7. Running a real bio-model job
 
 `propose_job` validates the model, project, sequence/file, required custom
-fields and credit balance, then returns a `confirm_job` client action with a
-draft. The chat renders a modal with model, project, input summary, cost and
-balance. On **Run job**, the browser calls:
+fields, then returns a `confirm_job` client action with a
+draft. The chat renders a modal with model, project, input summary and
+files. On **Run job**, the browser calls:
 
 ```
 POST /api/agent/jobs   { "draft": { ... } }

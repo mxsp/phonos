@@ -51,7 +51,6 @@
             </div>
             <div class="header-right">
                 {% block header_badge %}{% endblock %}
-                {% block credits %}{% if user_credits is defined %}<div class="credits-display"><span id="user-credits">{{ user_credits }}</span> <span data-i18n="jobs.credits">Credits</span></div>{% endif %}{% endblock %}
             </div>
         </div>
 
@@ -85,7 +84,6 @@
         {% block after_grid %}{% endblock %}
     </div>
 
-    <script src="{{ url_for('static', filename='js/model-cost.js') }}" defer></script>
     {% block page_scripts %}{% endblock %}
 </body>
 </html>

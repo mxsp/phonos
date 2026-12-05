@@ -14,7 +14,6 @@ from ..helpers.security import csrf_protect
 
 # Evo2 API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -59,8 +58,6 @@ NVIDIA_EVO2_STATUS_URL = os.getenv(
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status"
 )
 
-# Cost per generation (credits)
-EVO2_CREDIT_COST = 20
 
 
 def _cloudflare_error(status_code: int = 502) -> tuple:
@@ -195,21 +192,15 @@ def evo2_generate():
                 'message': 'Invalid sequence: must contain only A, T, C, G, N'
             }), 400
 
-        # Get user and check credits
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s',
+            'SELECT id FROM users WHERE id = %s',
             (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], EVO2_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {EVO2_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # Extract parameters
         num_tokens = min(max(1, int(data.get('num_tokens', 100))), 1200)
@@ -319,8 +310,6 @@ def evo2_generate():
 
         result = response.json()
 
-        # Deduct credits
-        charge_credits(db, session['user_id'], EVO2_CREDIT_COST)
         db.commit()
 
         logger.info(f"Evo2 generation completed: user={session['user_id']}, generated_len={len(result.get('sequence', ''))}")
@@ -344,19 +333,11 @@ def evo2_generate():
 @app.route('/api/evo2/info', methods=['GET'])
 @login_required
 def evo2_info():
-    """Get Evo2 model information and user's available credits."""
+    """Get Evo2 model information."""
     try:
-        db = get_db()
-        user = db.execute(
-            'SELECT credits FROM users WHERE id = %s',
-            (session['user_id'],)
-        ).fetchone()
-
         return jsonify({
             'model': 'Evo2-40B',
             'max_tokens': 1200,
-            'credit_cost': EVO2_CREDIT_COST,
-            'user_credits': user['credits'] if user else 0,
             'parameters': {
                 'num_tokens': {'min': 1, 'max': 1200, 'default': 100},
                 'temperature': {'min': 0.01, 'max': 1.3, 'default': 0.7},

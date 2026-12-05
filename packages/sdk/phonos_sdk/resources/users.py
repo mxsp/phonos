@@ -12,11 +12,11 @@ class UsersResource:
         """Get current user information.
 
         Returns:
-            User info dict with username, email, credits, etc.
+            User info dict with username, email, storage, etc.
 
         Example:
             >>> user = client.users.get_info()
-            >>> print(f"Credits: {user['credits_balance']}")
+            >>> print(f"User: {user['username']}")
         """
         return self.client._request('GET', '/api/user_info')
 

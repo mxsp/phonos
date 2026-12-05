@@ -17737,22 +17737,6 @@ textarea:focus-visible {
   display: none;
 }
 
-/* Local labs (credits off): hide every credit counter and cost. */
-body.credits-off [data-credits-ui],
-body.credits-off .credits-ui {
-  display: none !important;
-}
-
-body.credits-off .dash-v4-stats-row {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-@media (max-width: 860px) {
-  body.credits-off .dash-v4-stats-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 768px) {
   .settings-subnav {
     top: 0;

@@ -407,14 +407,11 @@ def handle_job_status_update(data, r=None):
 
                 # Track job completion event
                 try:
-                    job_row = db.execute("SELECT id, project_id, model, cost FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
+                    job_row = db.execute("SELECT id, project_id, model FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
                     if job_row:
-                        # Use the actual cost from the job record for analytics display
-                        job_cost = job_row.get('cost', 0) or 0
                         track_event(
                             user_id=creator_id,
                             event_type='job_completed',
-                            credits_used=job_cost,  # Show actual cost in analytics
                             compute_time=execution_time,
                             project_id=job_row['project_id'],
                             job_id=job_row['id'],
@@ -434,10 +431,6 @@ def handle_job_status_update(data, r=None):
             result_data = data.get("data", {})
             execution_time = result_data.get("execution_time", 0)
 
-            # Get the cost of the failed job
-            job_cost_row = db.execute("SELECT cost FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
-            refund_amount = job_cost_row["cost"] if job_cost_row and job_cost_row["cost"] is not None else 1
-
             db.execute(
                 "UPDATE jobs SET status = %s, message = %s, execution_time = %s, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
                 ("failed", error_message, execution_time, job_id),
@@ -445,11 +438,6 @@ def handle_job_status_update(data, r=None):
             db.execute(
                 "INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)",
                 (job_id, "failed", error_message),
-            )
-            # Refund the actual cost
-            db.execute(
-                "UPDATE users SET credits = credits + %s WHERE id = %s",
-                (refund_amount, creator_id),
             )
 
         db.commit()

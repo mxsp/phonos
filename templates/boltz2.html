@@ -46,20 +46,7 @@
 {% block model_name %}<span data-i18n="boltz2.title">Boltz2 Structure Prediction</span>{% endblock %}
 {% block model_tagline %}<span data-i18n="boltz2.pageSubtitle">Predict 3D structures for proteins, DNA, RNA, and complexes with ligands</span>{% endblock %}
 
-{% block header_badge %}<span class="badge badge-primary">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-                        <circle cx="12" cy="12" r="3"/>
-                    </svg>
-                    <span data-i18n="models.creditsPerRun" data-i18n-options='{"count": {{ model_cost("type-9") }}}'>{{ model_cost("type-9") }} credits/run</span>
-                </span>{% endblock %}
-
-{% block credits %}<div class="credits-display">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display: inline; margin-right: 6px;">
-                        <circle cx="12" cy="12" r="10"/>
-                        <path d="M12 6v6l4 2"/>
-                    </svg>
-                    <span id="user-credits">{{ user_credits }}</span> <span data-i18n="boltz2.credits">Credits</span>
-                </div>{% endblock %}
+{% block header_badge %}{% endblock %}
 
 {% block input_sidebar %}
             <div>

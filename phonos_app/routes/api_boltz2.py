@@ -15,7 +15,6 @@ from ..helpers.security import csrf_protect
 
 # Boltz2 API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -60,8 +59,6 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 
-# Cost per prediction (credits)
-BOLTZ2_CREDIT_COST = 20
 
 # NVCF polling settings
 NVCF_POLL_SECONDS = 300
@@ -182,13 +179,8 @@ def boltz2_page():
     db = get_db()
     user_id = session.get('user_id')
 
-    # Get user credits
-    user = db.execute(
-        'SELECT credits FROM users WHERE id = %s', (user_id,)
-    ).fetchone()
-    user_credits = user['credits'] if user else 0
 
-    return render_template('boltz2.html', user_credits=user_credits)
+    return render_template('boltz2.html')
 
 
 # ============================================================================
@@ -352,21 +344,15 @@ def boltz2_predict():
 
             polymers = [polymer]
 
-        # Get user and check credits
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s',
+            'SELECT id FROM users WHERE id = %s',
             (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], BOLTZ2_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {BOLTZ2_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # Build ligands list
         ligands = []
@@ -467,8 +453,6 @@ def boltz2_predict():
                 logger.error(f"Boltz2 unexpected content type: {content_type}")
                 return _cloudflare_error(520)
 
-            # Immediate result - deduct credits and return
-            charge_credits(db, session['user_id'], BOLTZ2_CREDIT_COST)
             db.commit()
             logger.info(f"Boltz2 prediction completed (sync): user={session['user_id']}, confidence={result.get('confidence_scores', [None])[0]}")
             return jsonify(result)
@@ -487,7 +471,6 @@ def boltz2_predict():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'credit_cost': BOLTZ2_CREDIT_COST,
                     'started_at': time.time()
                 })
                 r.setex(f"boltz2:task:{nvcf_reqid}", 28800, task_meta)
@@ -576,9 +559,7 @@ def boltz2_status(task_id):
             else:
                 result = {"raw_content": status_response.text[:5000]}
 
-            # Deduct credits
             db = get_db()
-            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis
@@ -612,21 +593,13 @@ def boltz2_status(task_id):
 @app.route('/api/boltz2/info', methods=['GET'])
 @login_required
 def boltz2_info():
-    """Get Boltz2 model information and user's available credits."""
+    """Get Boltz2 model information."""
     try:
-        db = get_db()
-        user = db.execute(
-            'SELECT credits FROM users WHERE id = %s',
-            (session['user_id'],)
-        ).fetchone()
-
         return jsonify({
             'model': 'Boltz2',
             'provider': 'MIT',
             'description': 'Biomolecular structure prediction with protein-ligand binding',
             'max_sequence_length': 4096,
-            'credit_cost': BOLTZ2_CREDIT_COST,
-            'user_credits': user['credits'] if user else 0,
             'parameters': {
                 'recycling_steps': {'min': 1, 'max': 6, 'default': 1},
                 'sampling_steps': {'min': 10, 'max': 1000, 'default': 50},

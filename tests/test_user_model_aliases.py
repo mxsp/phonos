@@ -277,16 +277,3 @@ def test_submit_user_model_job_accepts_aliases_and_canonicalizes(alias_env, subm
         db = get_db()
         row = db.execute("SELECT model FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
         assert row["model"] == f"user-model-{um_id}"
-
-
-def test_estimate_job_cost_supports_user_model_aliases(alias_env):
-    client = alias_env["client"]
-    um_id = alias_env["um_id"]
-    slug = alias_env["slug"]
-
-    for alias in (f"user-model-{um_id}", f"user_model_{um_id}", slug, "omegafold"):
-        resp = client.post("/api/estimate_job_cost", json={"model": alias, "sequence": "MKTAY"})
-        assert resp.status_code == 200, f"alias={alias}: {resp.get_data(as_text=True)}"
-        data = resp.get_json()
-        assert data["model"] == f"user-model-{um_id}"
-        assert data["model_name"] == alias_env["name"]

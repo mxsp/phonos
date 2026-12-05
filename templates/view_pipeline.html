@@ -40,7 +40,6 @@
                 <span class="pipe-pill pipe-status-{{ pipeline.status }}">{{ pipeline.status }}</span>
                 &middot; Stage {{ (pipeline.current_stage or 0) + 1 }}/{{ pipeline.total_stages }}
                 &middot; {{ pipeline.completed_jobs or 0 }}/{{ pipeline.total_jobs or 0 }} jobs
-                &middot; {{ pipeline.cost }} credits
             </p>
         </div>
 

@@ -213,7 +213,6 @@ def _submit_one(db, pipeline, stage_index: int, category: str, model: str,
         resp = _handle_job_submission(
             pipeline["project_id"], payload,
             user_id=pipeline["creator_id"],
-            skip_credit=True, cost_override=0,
             pipeline_id=pipeline["pipeline_id"], pipeline_stage=stage_index,
             skip_role_check=True, skip_rate_limit=True,
         )

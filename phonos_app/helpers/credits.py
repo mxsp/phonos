@@ -1,7 +1,7 @@
-"""Credit and plan state helpers."""
+"""Plan state helpers (credits were removed; the module name is kept for imports)."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from .organizations import ORGANIZATION_ROLE_BILLING
 
@@ -10,20 +10,18 @@ def _get_plan_service():
     """Lazy import for plan_service to support different runtime layouts (tests vs prod)."""
     try:
         from production.plan_service import (
-            get_plan_credit_quota,
             is_enterprise_plan,
             normalize_plan,
             plan_supports_organizations,
         )
-        return get_plan_credit_quota, is_enterprise_plan, normalize_plan, plan_supports_organizations
+        return None, is_enterprise_plan, normalize_plan, plan_supports_organizations
     except ImportError:
         from plan_service import (
-            get_plan_credit_quota,
             is_enterprise_plan,
             normalize_plan,
             plan_supports_organizations,
         )
-        return get_plan_credit_quota, is_enterprise_plan, normalize_plan, plan_supports_organizations
+        return None, is_enterprise_plan, normalize_plan, plan_supports_organizations
 
 
 def parse_sqlite_timestamp(value):
@@ -108,60 +106,3 @@ def organization_has_organization_plan(db, organization_id: int) -> bool:
     _, _, _, plan_supports_organizations = _get_plan_service()
     return _organization_plan_check(db, organization_id, plan_supports_organizations)
 
-
-def ensure_credits_reset_column(db):
-    # Check if column exists using PostgreSQL syntax
-    column_exists = db.execute(
-        "SELECT column_name FROM information_schema.columns "
-        "WHERE table_name = 'users' AND column_name = 'credits_last_reset'"
-    ).fetchone()
-
-    if not column_exists:
-        db.execute("ALTER TABLE users ADD COLUMN credits_last_reset TIMESTAMP")
-        db.commit()
-
-
-def ensure_monthly_credit_reset(db, user_id):
-    ensure_credits_reset_column(db)
-    user_row = db.execute(
-        "SELECT plan, credits_last_reset, is_admin FROM users WHERE id = %s",
-        (user_id,),
-    ).fetchone()
-    if not user_row:
-        return None
-
-    get_plan_credit_quota, _, normalize_plan, _ = _get_plan_service()
-    plan = normalize_plan(user_row["plan"])
-    if plan != user_row["plan"]:
-        db.execute("UPDATE users SET plan = %s WHERE id = %s", (plan, user_id))
-        db.commit()
-    last_reset_dt = parse_sqlite_timestamp(user_row["credits_last_reset"])
-    now = datetime.utcnow()
-
-    if user_row["is_admin"]:
-        if not last_reset_dt:
-            db.execute(
-                "UPDATE users SET credits_last_reset = %s WHERE id = %s",
-                (now.strftime("%Y-%m-%d %H:%M:%S"), user_id),
-            )
-            db.commit()
-            return now
-        return last_reset_dt
-
-    needs_reset = False
-    if not last_reset_dt:
-        needs_reset = True
-    else:
-        needs_reset = (now - last_reset_dt >= timedelta(days=30)) or (
-            (now.year, now.month) != (last_reset_dt.year, last_reset_dt.month)
-        )
-
-    if needs_reset:
-        db.execute(
-            "UPDATE users SET credits = %s, credits_last_reset = %s WHERE id = %s",
-            (get_plan_credit_quota(plan), now.strftime("%Y-%m-%d %H:%M:%S"), user_id),
-        )
-        db.commit()
-        return now
-
-    return last_reset_dt

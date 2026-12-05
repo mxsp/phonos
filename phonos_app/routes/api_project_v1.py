@@ -272,7 +272,6 @@ def project_api_models():
             "task": m.get("task"),
             "input_modes": m.get("input_modes"),
             "output_extension": m.get("output_extension"),
-            "credit_cost": m.get("credit_cost", m.get("cost", 20)),
             "parameters": m.get("custom_fields", []),
         })
     return jsonify({"status": "success", "models": models})
@@ -327,7 +326,7 @@ def project_api_submit_job():
     })
 
     # Submit through the same helper the UI/internal routes use (real pipeline,
-    # credit accounting, MRS queue).
+    # MRS queue).
     result = submit_job_helper(
         user_id=ctx["user_id"],
         project_id=ctx["project_id"],
@@ -339,8 +338,7 @@ def project_api_submit_job():
 
     if result.get("status") != "success":
         msg = result.get("message", "Job submission failed")
-        status = 402 if "credit" in msg.lower() else 400
-        return _err("submit_failed", status, msg)
+        return _err("submit_failed", 400, msg)
 
     job_uuid = result["job_id"]
 
@@ -361,7 +359,6 @@ def project_api_submit_job():
             "name": name,
             "status": "queued",
             "project_id": ctx["project_id"],
-            "credits_used": result.get("credits_used"),
             "input_encrypted": True,
         },
     }), 201

@@ -894,10 +894,6 @@ async function pollPredictionStatus(taskId, startTime) {
 function handlePredictionResult(result) {
     hideLoading();
     displayResults(result);
-
-    // Update credits display
-    // Server knows the balance and the price (config); no hard-coded deduction here
-    if (window.ModelCost) window.ModelCost.refresh();
 }
 
 function displayResults(result) {

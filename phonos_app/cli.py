@@ -50,7 +50,7 @@ def _accounts_cmd(args: argparse.Namespace) -> int:
         if action == "list":
             rows = db.execute(
                 """
-                SELECT u.id, u.username, u.system_role, u.is_admin, u.is_active, u.credits, uc.email
+                SELECT u.id, u.username, u.system_role, u.is_admin, u.is_active, uc.email
                 FROM users u
                 LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id
                 ORDER BY u.username ASC, u.id ASC
@@ -59,14 +59,14 @@ def _accounts_cmd(args: argparse.Namespace) -> int:
             if not rows:
                 print("No accounts yet. Create one with: phonos accounts add admin --role admin")
                 return 0
-            print(f"{'ID':<5} {'USERNAME':<24} {'ROLE':<12} {'STATUS':<10} {'CREDITS':<10} {'EMAIL'}")
+            print(f"{'ID':<5} {'USERNAME':<24} {'ROLE':<12} {'STATUS':<10} {'EMAIL'}")
             for r in rows:
                 d = dict(r) if isinstance(r, dict) else {k: r[k] for k in r.keys()}
                 role = "admin" if d.get("is_admin") else (d.get("system_role") or "scientist")
                 st = "active" if (d.get("is_active", 1) in (1, True, None)) else "disabled"
                 print(
                     f"{d['id']:<5} {str(d.get('username') or ''):<24} {role:<12} "
-                    f"{st:<10} {str(d.get('credits') or 0):<10} {str(d.get('email') or '')}"
+                    f"{st:<10} {str(d.get('email') or '')}"
                 )
             return 0
 

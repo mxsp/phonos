@@ -303,7 +303,6 @@ def _format_account_row(db, row: Any, default_team_id: int | None) -> Dict[str, 
         "role": role,
         "is_admin": bool(d.get("is_admin")) or role == ROLE_ADMIN,
         "active": active,
-        "credits": int(d.get("credits") or 0),
         "storage_quota": int(d.get("storage_quota") or 0),
         "storage_used": int(d.get("storage_used") or 0),
         "project_count": proj_cnt,
@@ -323,7 +322,7 @@ def api_accounts_summary():
     default_tid = get_default_lab_team_id(db)
     rows = db.execute(
         """
-        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
+        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.storage_quota, u.storage_used,
                u.created_at, u.last_login_at, uc.email
         FROM users u
         LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id
@@ -360,7 +359,7 @@ def api_accounts_collection():
         role_filter = (request.args.get("role") or "").strip().lower()
         rows = db.execute(
             """
-            SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
+            SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.storage_quota, u.storage_used,
                    u.created_at, u.last_login_at, uc.email
             FROM users u
             LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id
@@ -394,7 +393,6 @@ def api_accounts_collection():
             system_role=data.get("role") or ROLE_SCIENTIST,
             email=data.get("email"),
             legal_name=data.get("legal_name"),
-            credits=int(data["credits"]) if data.get("credits") is not None and str(data["credits"]).strip() != "" else None,
             lab_team_role=data.get("lab_team_role"),
             actor=actor,
         )
@@ -402,7 +400,7 @@ def api_accounts_collection():
         db.commit()
         row = db.execute(
             """
-            SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
+            SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.storage_quota, u.storage_used,
                    u.created_at, u.last_login_at, uc.email
             FROM users u LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE u.id = %s
             """,
@@ -428,7 +426,7 @@ def api_accounts_item(target_id: int):
 
     existing = db.execute(
         """
-        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
+        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.storage_quota, u.storage_used,
                u.created_at, u.last_login_at, uc.email
         FROM users u LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE u.id = %s
         """,
@@ -547,14 +545,6 @@ def api_accounts_item(target_id: int):
             db.execute("UPDATE users SET is_active = %s WHERE id = %s", (1 if new_active else 0, target_id))
             changed["active"] = [old_active, new_active]
 
-    if "credits" in data and data["credits"] is not None:
-        try:
-            new_credits = max(0, int(data["credits"]))
-            db.execute("UPDATE users SET credits = %s WHERE id = %s", (new_credits, target_id))
-            changed["credits"] = [int(cur.get("credits") or 0), new_credits]
-        except (TypeError, ValueError):
-            return jsonify({"status": "error", "message": "Credits must be an integer."}), 400
-
     if data.get("storage_quota_gb") not in (None, ""):
         try:
             new_quota = gb_to_bytes(data["storage_quota_gb"])
@@ -582,7 +572,7 @@ def api_accounts_item(target_id: int):
 
     refreshed = db.execute(
         """
-        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.credits, u.storage_quota, u.storage_used,
+        SELECT u.id, u.username, u.legal_name, u.is_admin, u.system_role, u.is_active, u.storage_quota, u.storage_used,
                u.created_at, u.last_login_at, uc.email
         FROM users u LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE u.id = %s
         """,

@@ -79,7 +79,7 @@ class PromoCodeService:
 
             # Check if user already has premium
             cursor.execute(
-                "SELECT plan, credits, storage_quota FROM users WHERE id = ?",
+                "SELECT plan, storage_quota FROM users WHERE id = ?",
                 (user_id,)
             )
             user_data = cursor.fetchone()
@@ -102,7 +102,6 @@ class PromoCodeService:
 
             # Grant Premium for 1 month
             new_plan = "Premium"
-            new_credits = 1000  # Premium credits
             new_storage_quota = 10 * 1024 * 1024 * 1024  # 10 GB in bytes
 
             # Calculate expiration date (30 days from now)
@@ -113,12 +112,11 @@ class PromoCodeService:
                 """
                 UPDATE users
                 SET plan = ?,
-                    credits = credits + ?,
                     storage_quota = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (new_plan, new_credits, new_storage_quota, user_id)
+                (new_plan, new_storage_quota, user_id)
             )
 
             # Log promo code usage
@@ -146,7 +144,6 @@ class PromoCodeService:
                 "success": True,
                 "message": f"Premium access granted for 30 days!",
                 "plan": new_plan,
-                "credits_added": new_credits,
                 "storage_quota": new_storage_quota,
                 "expires_at": expiration_date.isoformat()
             }
@@ -237,7 +234,6 @@ class PromoCodeService:
                     """
                     UPDATE users
                     SET plan = 'Standard',
-                        credits = 100,
                         storage_quota = 1073741824
                     WHERE id = ?
                     """,

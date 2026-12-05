@@ -419,7 +419,7 @@ def build_from_project(db, project_id: int, *, limit: int = 500) -> dict:
         jkey = f"job:{job['job_id']}"
         nodes.append({"key": jkey, "label": "Job", "name": job.get("name") or job["job_id"],
                       "props": jsonable({"status": job.get("status"), "model": job.get("model"),
-                                         "created_at": job.get("created_at"), "cost": job.get("cost")})})
+                                         "created_at": job.get("created_at")})})
         edges.append({"src": pkey, "dst": jkey, "rel": "HAS_JOB"})
         model = str(job.get("model") or "").strip()
         if model:

@@ -61,7 +61,6 @@ from ..helpers import (
     create_user_notification,
     delete_job_file_and_update_storage,
     determine_job_target_queue,
-    ensure_monthly_credit_reset,
     ensure_notifications_table,
     ensure_personal_team,
     ensure_user_layout_columns,
@@ -101,7 +100,6 @@ from ..helpers import (
 # Import security decorators
 from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, sanitize_html, sanitize_input, validate_sql_identifier
 from ..helpers.file_scanner import scan_upload
-from ..helpers.usage_limits import charge_credits, credits_enabled, has_enough_credits
 from ..helpers import rfdiffusion_params
 
 IMAGE_ALLOWED_EXTENSIONS = Config.IMAGE_ALLOWED_EXTENSIONS
@@ -171,20 +169,11 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
     db = get_db()
 
     project = db.execute(
-        "SELECT t.creator_id, p.collaboration_billing_model FROM projects p JOIN teams t ON p.team_id = t.id WHERE p.id = %s",
+        "SELECT p.id FROM projects p WHERE p.id = %s",
         (project_id,)
     ).fetchone()
     if not project:
         return jsonify({'status': 'error', 'message': 'Project not found.'}), 404
-
-    project_creator_id = project['creator_id']
-    collaboration_billing_model = project['collaboration_billing_model']
-
-    billing_user_id = None
-    if collaboration_billing_model == 'admin_credits':
-        billing_user_id = project_creator_id
-    else:  # 'collaborator_credits' or any other default
-        billing_user_id = user_id
 
     is_active, is_visible = get_model_state(db, model_type)
     if not (is_active and is_visible):
@@ -675,27 +664,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
             'name': input_file_row['name'],
         }
 
-    # Calculate adaptive credit cost based on sequence and parameters
-    job_cost = Config.calculate_adaptive_credit_cost(model_type, sequence_value, custom_params)
-
-    # DiffDock daily limit removed - no restrictions
-
-    # Check if billing user has enough credits
-    billing_user_credits = db.execute(
-        "SELECT credits FROM users WHERE id = %s",
-        (billing_user_id,)
-    ).fetchone()['credits']
-
-    if not has_enough_credits(db, billing_user_credits, job_cost):
-        return jsonify({
-            'status': 'error',
-            'message': f'Insufficient credits. This job requires {job_cost} credits, but you have {billing_user_credits}.'
-        }), 402
-
-    ensure_monthly_credit_reset(db, user_id)
-    user = db.execute('SELECT credits FROM users WHERE id = %s', (user_id,)).fetchone()
-    if credits_enabled(db) and user['credits'] <= 0:
-        return jsonify({'status': 'error', 'message': 'Insufficient credits to submit a job.'}), 402
+    job_cost = 0  # jobs cost nothing; the jobs.cost column is kept for older databases
 
     project = db.execute('SELECT team_id FROM projects WHERE id = %s', (project_id,)).fetchone()
     if not project:
@@ -1100,8 +1069,6 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
             (project_id, user_id, job_id, job_name, model_type, sequence_value, 'submitted', input_file_id, job_metadata_json, job_cost)
         )
         db.execute('INSERT INTO job_logs (job_id, status) VALUES (%s, %s)', (job_id, 'submitted'))
-        # Deduct the calculated adaptive credit cost from the billing user
-        charge_credits(db, billing_user_id, job_cost)
         db.commit()
     except Exception:
         db.rollback()
@@ -1135,7 +1102,6 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
     except Exception:
         logger.error(f"Failed to queue job {job_id} for user {user_id} after DB insert.", exc_info=True)
         db.execute('DELETE FROM jobs WHERE job_id = %s', (job_id,))
-        db.execute('UPDATE users SET credits = credits + %s WHERE id = %s', (job_cost, billing_user_id))
         db.commit()
         return jsonify({'status': 'error', 'message': 'Failed to queue job. Please try again.'}), 500
 

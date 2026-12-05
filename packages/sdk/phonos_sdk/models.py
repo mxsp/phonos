@@ -16,7 +16,6 @@ class Model:
     input_modes: List[str]
     output_extension: str
     available: bool
-    credit_cost: int
 
 
 @dataclass
@@ -79,7 +78,6 @@ class User:
     email: str
     plan: str
     created_at: str
-    credits_balance: int = 0
     storage_used: int = 0
 
 

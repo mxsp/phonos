@@ -16,7 +16,6 @@ from ..helpers.security import csrf_protect
 
 # MolMIM API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -61,8 +60,6 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 
-# Cost per generation (credits)
-MOLMIM_CREDIT_COST = 20
 
 # Valid algorithms per NVIDIA docs
 VALID_ALGORITHMS = {'CMA-ES', 'SGA', 'Greedy', 'Random'}
@@ -104,10 +101,7 @@ def _cloudflare_error(status_code: int = 502) -> tuple:
 @login_required
 def molmim_page():
     """Render the MolMIM molecule generation page."""
-    db = get_db()
-    user_id = session.get('user_id')
-    user = db.execute('SELECT credits FROM users WHERE id = %s', (user_id,)).fetchone()
-    return render_template('molmim.html', user_credits=user['credits'] if user else 0)
+    return render_template('molmim.html')
 
 
 # ============================================================================
@@ -146,20 +140,14 @@ def molmim_generate():
         if len(smi) > 2000:
             return jsonify({'error': True, 'message': 'SMILES string too long (max 2000 characters)'}), 400
 
-        # Get user and check credits
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s', (session['user_id'],)
+            'SELECT id FROM users WHERE id = %s', (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], MOLMIM_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {MOLMIM_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # Validate and extract parameters
         num_molecules = min(max(1, int(data.get('num_molecules', 10))), 100)
@@ -224,8 +212,6 @@ def molmim_generate():
                 logger.error(f"MolMIM unexpected content type: {content_type}")
                 return _cloudflare_error(520)
 
-            # Deduct credits on success
-            charge_credits(db, session['user_id'], MOLMIM_CREDIT_COST)
             db.commit()
 
             num_generated = len(result.get('molecules', []))
@@ -245,7 +231,6 @@ def molmim_generate():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'credit_cost': MOLMIM_CREDIT_COST,
                     'started_at': time.time(),
                     'num_molecules': num_molecules,
                     'algorithm': algorithm,
@@ -331,7 +316,6 @@ def molmim_status(task_id):
                 result = {"raw_content": status_response.text[:5000]}
 
             db = get_db()
-            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             try:
@@ -363,17 +347,14 @@ def molmim_status(task_id):
 @app.route('/api/molmim/info', methods=['GET'])
 @login_required
 def molmim_info():
-    """Get MolMIM model information and user's available credits."""
+    """Get MolMIM model information."""
     try:
         db = get_db()
-        user = db.execute('SELECT credits FROM users WHERE id = %s', (session['user_id'],)).fetchone()
 
         return jsonify({
             'model': 'MolMIM',
             'provider': 'BioNeMo',
             'description': 'Generate novel drug-like molecules from input SMILES using CMA-ES optimization',
-            'credit_cost': MOLMIM_CREDIT_COST,
-            'user_credits': user['credits'] if user else 0,
             'parameters': {
                 'smi': {'type': 'string', 'required': True, 'max_length': 2000, 'description': 'Input SMILES molecule'},
                 'num_molecules': {'type': 'integer', 'min': 1, 'max': 100, 'default': 10},

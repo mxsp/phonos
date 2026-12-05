@@ -265,7 +265,7 @@ def _user(ctx: ToolContext) -> dict:
     row = _one(
         ctx,
         "SELECT u.id, u.username, u.legal_name, u.company, u.university, u.plan, "
-        "u.credits, u.storage_quota, u.storage_used, u.is_admin, u.created_at, "
+        "u.storage_quota, u.storage_used, u.is_admin, u.created_at, "
         "u.last_login_at, uc.email "
         "FROM users u LEFT JOIN user_credentials uc ON uc.id = u.user_credential_id "
         "WHERE u.id = %s",
@@ -381,26 +381,24 @@ def get_usage(ctx: ToolContext, args: dict) -> dict:
     user = _user(ctx)
     jobs = _one(
         ctx,
-        "SELECT COUNT(*) AS jobs, COALESCE(SUM(cost), 0) AS credits "
+        "SELECT COUNT(*) AS jobs "
         "FROM jobs WHERE creator_id = %s "
         "AND created_at >= CURRENT_TIMESTAMP - (%s * INTERVAL '1 day')",
         (ctx.user_id, days),
     ) if not _is_sqlite() else _one(
         ctx,
-        "SELECT COUNT(*) AS jobs, COALESCE(SUM(cost), 0) AS credits "
+        "SELECT COUNT(*) AS jobs "
         "FROM jobs WHERE creator_id = %s "
         "AND created_at >= datetime('now', ?)",
         (ctx.user_id, f"-{days} days"),
     )
     return _ok(
-        f"{user.get('credits', 0)} credits left; {jobs.get('jobs', 0)} jobs in the last {days} days.",
+        f"{jobs.get('jobs', 0)} jobs in the last {days} days.",
         plan=user.get("plan"),
-        credits=user.get("credits"),
         storage_quota=user.get("storage_quota"),
         storage_used=user.get("storage_used"),
         days=days,
         jobs_created=jobs.get("jobs", 0),
-        credits_used=jobs.get("credits", 0),
     )
 
 
@@ -495,21 +493,21 @@ def get_project_stats(ctx: ToolContext, args: dict) -> dict:
     )
     by_model = _all(
         ctx,
-        "SELECT model, COUNT(*) AS count, COALESCE(SUM(cost), 0) AS credits, "
+        "SELECT model, COUNT(*) AS count, "
         "COALESCE(SUM(output_file_size), 0) AS bytes "
         "FROM jobs WHERE project_id = %s GROUP BY model ORDER BY count DESC LIMIT 40",
         (project["id"],),
     )
     totals = _one(
         ctx,
-        "SELECT COUNT(*) AS jobs, COALESCE(SUM(cost), 0) AS credits, "
+        "SELECT COUNT(*) AS jobs, "
         "COALESCE(SUM(output_file_size), 0) AS bytes, "
         "MIN(created_at) AS first_job, MAX(created_at) AS last_job "
         "FROM jobs WHERE project_id = %s",
         (project["id"],),
     ) or {}
     return _ok(
-        f"{totals.get('jobs', 0)} jobs, {totals.get('credits', 0)} credits.",
+        f"{totals.get('jobs', 0)} jobs.",
         project={"id": project["id"], "name": project["name"]},
         totals=jsonable(totals),
         by_status=by_status,
@@ -719,7 +717,6 @@ def _model_brief(item: dict) -> dict:
         "description": item.get("description"),
         "is_active": item.get("is_active"),
         "retired": item.get("retired", False),
-        "credit_cost": item.get("credit_cost", item.get("cost")),
         "input_modes": item.get("input_modes"),
         "output_extension": item.get("output_extension"),
         "replacement": item.get("replacement"),
@@ -1393,9 +1390,9 @@ TOOL_SPECS: list[ToolSpec] = [
     # context / account
     ToolSpec("get_page_context", "Read the view the user is currently looking at (route, open entity, selection, visible facts).",
              _schema(), get_page_context, "Context"),
-    ToolSpec("get_me", "Read the signed-in account: plan, credits, storage and role.",
+    ToolSpec("get_me", "Read the signed-in account: plan, storage and role.",
              _schema(), get_me, "Account"),
-    ToolSpec("get_usage", "Read credits, storage and job/credit usage for the last N days.",
+    ToolSpec("get_usage", "Read storage and job usage for the last N days.",
              _schema({"days": {"type": "integer"}}), get_usage, "Account"),
 
     # projects
@@ -1408,7 +1405,7 @@ TOOL_SPECS: list[ToolSpec] = [
              _schema(_PROJECT), get_project_members, "Projects"),
     ToolSpec("get_project_activity", "Read recent project history entries (who changed what).",
              _schema({**_PROJECT, "limit": {"type": "integer"}}), get_project_activity, "Projects"),
-    ToolSpec("get_project_stats", "Read job counts by status and model, credits and output bytes for a project.",
+    ToolSpec("get_project_stats", "Read job counts by status and model and output bytes for a project.",
              _schema(_PROJECT), get_project_stats, "Projects"),
     ToolSpec("search_projects", "Search accessible projects by name or description.",
              _schema({"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"]),
@@ -1436,7 +1433,7 @@ TOOL_SPECS: list[ToolSpec] = [
              _schema({"job_id": {"type": "string"}}), get_job_timeline, "Jobs"),
 
     # models
-    ToolSpec("list_models", "List the models available on this Phonos instance, with task and credit cost.",
+    ToolSpec("list_models", "List the models available on this Phonos instance, with their task.",
              _schema({"include_retired": {"type": "boolean"}, "task": {"type": "string"}}),
              list_models, "Models"),
     ToolSpec("get_model", "Read one model definition, including its input fields and limits.",
@@ -1469,7 +1466,7 @@ TOOL_SPECS: list[ToolSpec] = [
              list_notebook_runs, "Notebooks"),
 
     # pipelines / flows
-    ToolSpec("list_pipelines", "List multi-stage pipelines with progress and credits.",
+    ToolSpec("list_pipelines", "List multi-stage pipelines with progress.",
              _schema({**_PROJECT, **_LIMIT}), list_pipelines, "Pipelines"),
     ToolSpec("get_pipeline", "Read one pipeline and its steps.",
              _schema({"pipeline_id": {"type": "string"}}), get_pipeline, "Pipelines"),

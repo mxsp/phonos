@@ -64,7 +64,6 @@ from ..helpers import (
     create_user_notification,
     delete_job_file_and_update_storage,
     determine_job_target_queue,
-    ensure_monthly_credit_reset,
     ensure_notifications_table,
     ensure_personal_team,
     ensure_user_layout_columns,
@@ -307,7 +306,7 @@ def handle_projects():
         projects_q = db.execute('''
             SELECT p.id, p.name, p.description, p.created_at, p.team_id,
                    COALESCE(pa.role, %s) as role,
-                   p.collaboration_billing_model, p.auto_open_chat, p.is_private, p.display_anonymous, p.project_type,
+                   p.auto_open_chat, p.is_private, p.display_anonymous, p.project_type,
                    1 as is_manager,
                    (SELECT COUNT(*) FROM project_assignments pa3 WHERE pa3.project_id = p.id AND pa3.role = %s) as total_managers,
                    (SELECT u2.username FROM project_assignments pa_own JOIN users u2 ON u2.id = pa_own.user_id
@@ -329,7 +328,7 @@ def handle_projects():
                            ELSE %s
                        END
                    ) as role,
-                   p.collaboration_billing_model, p.auto_open_chat, p.is_private, p.display_anonymous, p.project_type,
+                   p.auto_open_chat, p.is_private, p.display_anonymous, p.project_type,
                    (SELECT COUNT(*) FROM project_assignments pa2 WHERE pa2.project_id = p.id AND pa2.user_id = %s AND pa2.role = %s) as is_manager,
                    (SELECT COUNT(*) FROM project_assignments pa3 WHERE pa3.project_id = p.id AND pa3.role = %s) as total_managers
             FROM projects p
@@ -361,7 +360,6 @@ def handle_projects():
         project['is_invited'] = is_not_manager or is_not_sole_manager
 
         project.setdefault('organization_id', project.get('team_id'))
-        project.setdefault('collaboration_billing_model', project.get('collaboration_billing_model'))
         project['is_private'] = bool(project.get('is_private'))
         project['display_anonymous'] = bool(project.get('display_anonymous'))
 
@@ -859,7 +857,7 @@ def update_project_settings(project_id):
     update_fields = []
     update_params = []
     current_role = g.current_project_role
-    manager_only_fields = {'collaboration_billing_model', 'is_private', 'display_anonymous', 'category_id'}
+    manager_only_fields = {'is_private', 'display_anonymous', 'category_id'}
 
     if current_role != PROJECT_ROLE_MANAGER and any(field in data for field in manager_only_fields):
         return jsonify({'status': 'error', 'message': 'Only project managers can change project settings.'}), 403
@@ -875,13 +873,6 @@ def update_project_settings(project_id):
         description = sanitize_html(data.get('description', '').strip())
         update_fields.append('description = %s')
         update_params.append(description)
-
-    if 'collaboration_billing_model' in data:
-        billing_model = data['collaboration_billing_model']
-        if billing_model not in ['admin_credits', 'collaborator_credits']:
-            return jsonify({'status': 'error', 'message': 'Invalid billing model'}), 400
-        update_fields.append('collaboration_billing_model = %s')
-        update_params.append(billing_model)
 
     if 'is_private' in data:
         # Public projects are disabled for now: all projects are forced private,
@@ -2258,9 +2249,7 @@ def get_project_assignments(project_id):
             'inviter_name': inviter_name,
         })
 
-    # Get collaboration billing model
-    project_q = db.execute('SELECT collaboration_billing_model, team_id, organization_id FROM projects WHERE id = %s', (project_id,)).fetchone()
-    collaboration_billing_model = project_q['collaboration_billing_model'] if project_q else 'admin_credits'
+    project_q = db.execute('SELECT team_id, organization_id FROM projects WHERE id = %s', (project_id,)).fetchone()
 
     # Check if user is a direct project manager
     manager_q = db.execute("SELECT 1 FROM project_assignments WHERE project_id = %s AND user_id = %s AND role = %s", (project_id, current_user_id, PROJECT_ROLE_MANAGER)).fetchone()
@@ -2279,7 +2268,6 @@ def get_project_assignments(project_id):
         'pending_invitations': pending_invitations,
         'roster': {'members': assignments, 'pending_invitations': pending_invitations},
         'is_owner': is_owner,
-        'collaboration_billing_model': collaboration_billing_model
     })
 
 
@@ -2777,14 +2765,10 @@ def update_project(project_id):
     new_name = str(data.get('name', project_info['name']) or '').replace('\x00', '').strip()[:200]
     new_description = str(data.get('description', project_info['description'] or '') or '').replace('\x00', '').strip()[:5000]
     new_notes = sanitize_html(data.get('notes', project_info['notes'] or '').strip()) if 'notes' in data else None
-    new_billing_model = data.get('collaboration_billing_model')
     new_auto_open_chat = data.get('auto_open_chat')
 
     if not new_name:
         return jsonify({'status': 'error', 'message': 'Project name cannot be empty.'}), 400
-
-    if new_billing_model and new_billing_model not in ['admin_credits', 'collaborator_credits']:
-        return jsonify({'status': 'error', 'message': 'Invalid collaboration billing model.'}), 400
 
     # Check for name uniqueness within the team's projects
     team_id = project_info['team_id']
@@ -2798,10 +2782,6 @@ def update_project(project_id):
     if new_notes is not None:
         update_fields.append("notes = %s")
         update_params.append(new_notes)
-
-    if new_billing_model:
-        update_fields.append("collaboration_billing_model = %s")
-        update_params.append(new_billing_model)
 
     if new_auto_open_chat is not None:
         # Convert to integer 0 or 1 for SQLite boolean

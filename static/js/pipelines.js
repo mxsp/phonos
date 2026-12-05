@@ -1,8 +1,7 @@
 /* Pipelines: New Pipeline builder + Pipelines list.
  * Self-contained module (mirrors DatabasesModule/BunchesModule pattern) so the
  * monolithic app.js only needs two switch cases that delegate here.
- * Chains interchangeable ONLINE models (Fold/Dock/MolGen/DNAGen/Design); a
- * pipeline always costs a flat 100 credits regardless of matrix size.
+ * Chains interchangeable ONLINE models (Fold/Dock/MolGen/DNAGen/Design).
  */
 (function () {
   "use strict";
@@ -161,7 +160,7 @@
         .join("");
       const hidden = this.state.projectId ? "" : "pipe-hidden";
       this.area.innerHTML = `
-        ${this._hero("New Pipeline", "Chain interchangeable online models. Generated outputs matrix-expand into the next stage. Flat 100 credits per pipeline.")}
+        ${this._hero("New Pipeline", "Chain interchangeable online models. Generated outputs matrix-expand into the next stage.")}
 
         <div class="card">
           <div class="card-header"><h3 class="card-title">Configure Pipeline</h3></div>
@@ -211,7 +210,7 @@
         </div>
 
         <div id="pipe-launch-bar" class="pipe-footer ${hidden}">
-          <div class="pipe-cost"><span class="pipe-cost-num">100</span> credits<span id="pipe-est" class="pipe-est"></span></div>
+          <div class="pipe-cost"><span id="pipe-est" class="pipe-est"></span></div>
           <button id="pipe-launch" class="btn btn-primary" disabled>Launch pipeline</button>
         </div>`;
       this._bindShell();
@@ -502,8 +501,8 @@
       this._estTimer = setTimeout(async () => {
         try {
           const r = await API.post(`/api/projects/${this.state.projectId}/pipelines/estimate`, this._payload());
-          el.textContent = ` · ≈ up to ${r.estimated_max_jobs} jobs${r.capped ? " (capped)" : ""}`;
-        } catch (e) { el.textContent = ` · ${esc(e.message)}`; }
+          el.textContent = `≈ up to ${r.estimated_max_jobs} jobs${r.capped ? " (capped)" : ""}`;
+        } catch (e) { el.textContent = e.message || ""; }
       }, 350);
     },
 
@@ -544,7 +543,7 @@
       ];
       const rows = list.map((p) => this._listRow(p)).join("");
       contentArea.innerHTML = `
-        ${this._hero("Pipelines", "Multi-stage model runs. Each pipeline is a flat 100 credits.",
+        ${this._hero("Pipelines", "Multi-stage model runs.",
           [`<button class="btn btn-primary" style="background:white;color:#7c3aed;border:none;font-weight:600;" onclick="Views.load('submit-pipeline')">+ New Pipeline</button>`])}
         <div class="pipe-stats">
           ${stats.map((s) => `<div class="pipe-stat"><div class="pipe-stat-val" style="color:${s.color};">${s.value}</div><div class="pipe-stat-lbl">${s.label}</div></div>`).join("")}
@@ -584,7 +583,6 @@
             <span>${esc(p.project_name || "")}</span>
             <span>${stageTxt}</span>
             <span>${done}/${total} jobs${failed ? ` &middot; ${failed} failed` : ""}</span>
-            <span>${p.cost || 100} credits</span>
           </div>
         </div>`;
     },

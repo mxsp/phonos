@@ -9465,7 +9465,7 @@ window.NotebookModule = {
     // ========================================================================
 
 
-    _createModelItem: function(name, task, credits, color, isActive, encBadge, statusBadge, modelObj) {
+    _createModelItem: function(name, task, color, isActive, encBadge, statusBadge, modelObj) {
         var item = document.createElement('div');
         var baseStyle = 'padding:8px 12px;display:flex;align-items:center;gap:10px;border-radius: var(--r-ui, 0px);margin:2px 6px;transition:background 0.15s;';
         if (!isActive) {
@@ -9490,7 +9490,7 @@ window.NotebookModule = {
         nameEl.textContent = name;
         var metaEl = document.createElement('div');
         metaEl.style.cssText = 'font-size:11px;color:#71717a;';
-        metaEl.textContent = task + ' · ' + (window.i18n ? window.i18n.t('notebook.creditsCount').replace('{n}', credits) : credits + ' credits');
+        metaEl.textContent = task;
         info.appendChild(nameEl);
         info.appendChild(metaEl);
         item.appendChild(info);
@@ -10005,7 +10005,6 @@ window.NotebookModule = {
         var desc = model.description || (isUserModel ? 'Custom user-defined model' : '');
         var outExt = model.output_extension || model.output_format || '';
         var inputs = Array.isArray(model.input_modes) ? model.input_modes.join(', ') : '';
-        var credit = model.credit_cost != null ? String(model.credit_cost) : '-';
         var status = model.available !== false && model.is_active !== false ? 'online' : 'offline';
 
         var html = '';
@@ -10037,7 +10036,6 @@ window.NotebookModule = {
         var metaRows = [
             ['Task', task],
             ['Status', status],
-            ['Credit cost', credit],
             ['Output', outExt || '-'],
             ['Inputs', inputs || '-']
         ];
@@ -10127,7 +10125,7 @@ window.NotebookModule = {
                   'phonos.download_output(job.job_id, "result.pdb")\n' +
                   '\n' +
                   '# Inspect job metadata\n' +
-                  'print(job.status, job.credits_used, job.execution_time)') + '</pre>'
+                  'print(job.status, job.execution_time)') + '</pre>'
               + '</div>';
 
         html += '<div class="nb-md-snippet" style="margin-top:8px">'
@@ -10185,7 +10183,7 @@ window.NotebookModule = {
                   '])\n' +
                   'for j in jobs:\n' +
                   '    j.wait()\n' +
-                  '    print(j.job_id, j.status, j.credits_used)') + '</pre>'
+                  '    print(j.job_id, j.status)') + '</pre>'
               + '</div>';
 
         var examples = this._getModelExamples(model);
@@ -10252,8 +10250,7 @@ window.NotebookModule = {
                 fns: [
                     ['get_project_info()', 'Return the current kernel project context (project_id, api_url, etc.).'],
                     ['list_projects(refresh=False)', 'List projects the current user has access to.'],
-                    ['get_user_info()', 'Return the current user\'s profile (credits, plan, storage, job counts).'],
-                    ['get_credits()', 'Return current credit balance, or None if unknown.'],
+                    ['get_user_info()', 'Return the current user\'s profile (plan, storage, job counts).'],
                 ]
             },
             {
@@ -10305,7 +10302,7 @@ window.NotebookModule = {
             'phonos.download_output(job.job_id, "result.pdb")\n' +
             '\n' +
             '# Inspect job metadata\n' +
-            'print(job.status, job.credits_used, job.execution_time)',
+            'print(job.status, job.execution_time)',
             '# List all output files for a completed job\n' +
             'artifacts = phonos.list_outputs(job.job_id)\n' +
             'for a in artifacts:\n' +
@@ -10329,7 +10326,7 @@ window.NotebookModule = {
             '])\n' +
             'for j in jobs:\n' +
             '    j.wait()\n' +
-            '    print(j.job_id, j.status, j.credits_used)'
+            '    print(j.job_id, j.status)'
         ].concat(examples.map(function(e) { return e.code; }));
 
         // Tabs
@@ -10501,7 +10498,7 @@ window.NotebookModule = {
                     var c = colorMap[m.id] || '#6366f1';
                     var task = (m.task || 'analysis').replace(/_/g, ' ');
                     container.appendChild(self._createModelItem(
-                        m.short_name || m.name, task, m.credit_cost || 10, c, true, false, null, m
+                        m.short_name || m.name, task, c, true, false, null, m
                     ));
                 });
             }
@@ -10514,7 +10511,7 @@ window.NotebookModule = {
 
                 onlineUserModels.forEach(function(um) {
                     container.appendChild(self._createModelItem(
-                        um.model_name || 'Custom Model', (um.model_type || 'custom'), um.credit_cost || 10, '#f97316', true,
+                        um.model_name || 'Custom Model', (um.model_type || 'custom'), '#f97316', true,
                         um.encryption_status === 'encrypted', null, um
                     ));
                 });
@@ -11746,13 +11743,11 @@ window.NotebookDocs = {
                     return;
                 }
                 var online = NotebookDocs._t('online', 'Online');
-                var costLabel = NotebookDocs._t('creditCost', 'Credit cost:');
                 container.innerHTML = models.map(function (m) {
                     return '<div class="nb-docs-model">' +
                         '<div class="nb-docs-model-name"><span>' + NotebookDocs._esc(m.name || m.short_name) + '</span>' +
                         '<span class="nb-docs-model-badge">● ' + online + '</span></div>' +
                         '<div class="nb-docs-model-desc">' + NotebookDocs._esc(m.description || '') + '</div>' +
-                        '<div class="nb-docs-model-cost">' + costLabel + ' ' + (m.credit_cost || 0) + '</div>' +
                         '</div>';
                 }).join('');
                 container.dataset.loaded = '1';

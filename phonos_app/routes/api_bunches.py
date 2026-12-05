@@ -247,7 +247,7 @@ def start_bunch_route(bunch_id: str):
 @login_required
 @csrf_protect
 def cancel_bunch_route(bunch_id: str):
-    """Cancel a bunch and refund credits for pending jobs."""
+    """Cancel a bunch and its pending jobs."""
     user_id = g.user['id']
 
     result = cancel_bunch(bunch_id, user_id)

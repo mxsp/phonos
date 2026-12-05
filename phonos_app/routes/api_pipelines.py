@@ -1,9 +1,8 @@
 """API routes for multi-stage model pipelines.
 
 A pipeline chains models from different functional categories (Fold -> Dock,
-DNAGen -> Fold -> Dock, Fold + MolGen -> Dock, ...).  It charges a single flat
-fee (Config.PIPELINE_FLAT_CREDITS) up front; the internal jobs run for free and
-are orchestrated by helpers/pipelines.py from the result listener.
+DNAGen -> Fold -> Dock, Fold + MolGen -> Dock, ...).  The internal jobs are
+orchestrated by helpers/pipelines.py from the result listener.
 """
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ from model_overrides import apply_overrides_to_models, fetch_model_overrides
 
 from ..app import app, logger
 from ..helpers import (
-    ensure_monthly_credit_reset,
     get_db,
     get_project_assignment,
     login_required,
@@ -28,7 +26,6 @@ from ..helpers.analytics import track_event
 from ..helpers.models import get_supported_model_name
 from ..helpers.security import csrf_protect
 from ..helpers.worker_runtime import apply_runtime_status_to_models
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 
 PROJECT_ROLE_MANAGER = Config.PROJECT_ROLE_MANAGER
 PROJECT_ROLE_CONTRIBUTOR = Config.PROJECT_ROLE_CONTRIBUTOR
@@ -46,16 +43,10 @@ def _online_models(db) -> dict:
 
 
 def _resolve_billing_user(db, project_id, user_id):
-    project = db.execute(
-        "SELECT p.id, p.collaboration_billing_model, t.creator_id "
-        "FROM projects p LEFT JOIN teams t ON p.team_id = t.id WHERE p.id = %s",
-        (project_id,),
-    ).fetchone()
+    """The project row and the user a pipeline belongs to (the submitter; nothing is charged)."""
+    project = db.execute("SELECT p.id FROM projects p WHERE p.id = %s", (project_id,)).fetchone()
     if not project:
         return None, None
-    model = project["collaboration_billing_model"] or "collaborator_credits"
-    if model == "admin_credits" and project["creator_id"]:
-        return project["creator_id"], project
     return user_id, project
 
 
@@ -201,7 +192,6 @@ def register_pipeline_routes(app):
         est, capped = _estimate_jobs(stages)
         return jsonify({
             "status": "ok",
-            "cost": Config.PIPELINE_FLAT_CREDITS,
             "estimated_max_jobs": est,
             "cap": Config.PIPELINE_MAX_TOTAL_JOBS,
             "capped": capped,
@@ -230,23 +220,12 @@ def register_pipeline_routes(app):
         if not project:
             return jsonify({"status": "error", "message": "Project not found."}), 404
 
-        ensure_monthly_credit_reset(db, billing_user_id)
-        credits_row = db.execute(
-            "SELECT credits FROM users WHERE id = %s", (billing_user_id,)
-        ).fetchone()
-        cost = Config.PIPELINE_FLAT_CREDITS
-        if not credits_row or not has_enough_credits(db, credits_row["credits"], cost):
-            have = credits_row["credits"] if credits_row else 0
-            return jsonify({
-                "status": "error",
-                "message": f"Insufficient credits. A pipeline costs {cost} credits, "
-                           f"but you have {have}.",
-            }), 402
+        cost = 0  # job_pipelines.cost is kept for older databases; pipelines are free
 
         pipeline_id = f"pipeline_{int(time.time())}_{uuid.uuid4().hex[:8]}"
         definition = {"stages": stages}
 
-        # Charge the flat fee and create the pipeline atomically.
+        # Create the pipeline atomically.
         db.execute("BEGIN")
         try:
             db.execute(
@@ -261,7 +240,6 @@ def register_pipeline_routes(app):
                  json.dumps(definition), json.dumps(seed_input), cost,
                  billing_user_id, len(stages), Config.PIPELINE_MAX_TOTAL_JOBS),
             )
-            charge_credits(db, billing_user_id, cost)
             db.commit()
         except Exception:
             db.rollback()
@@ -282,9 +260,7 @@ def register_pipeline_routes(app):
             submitted = 0
 
         if submitted == 0:
-            # Refund and mark failed: nothing actually launched.
-            db.execute("UPDATE users SET credits = credits + %s WHERE id = %s",
-                       (cost, billing_user_id))
+            # Mark failed: nothing actually launched.
             db.execute("UPDATE job_pipelines SET status = 'failed' WHERE id = %s",
                        (pipeline["id"],))
             db.commit()
@@ -299,7 +275,7 @@ def register_pipeline_routes(app):
 
         try:
             track_event(user_id=user_id, event_type="pipeline_submitted",
-                        credits_used=cost, project_id=project_id,
+                        project_id=project_id,
                         metadata={"pipeline_id": pipeline_id, "stages": len(stages)})
         except Exception:
             pass

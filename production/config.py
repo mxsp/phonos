@@ -245,7 +245,6 @@ class Config:
             'offline_reason': 'Retired: NVIDIA ended the ESMFold endpoint on 2026-08-25. Use OpenFold3 or Boltz2.',
             'replacement': 'openfold3',
             'outline_color': 'blue',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'num_recycles',
@@ -285,7 +284,6 @@ class Config:
             'offline_reason': 'Retired: the self-hosted DiffDock node is superseded by DiffDock-RE.',
             'replacement': 'diffdock-re',
             'outline_color': 'purple',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'protein_input_type',
@@ -410,7 +408,6 @@ class Config:
             'badge': 'Alpha',
             'badge_color': 'orange',
             'outline_color': 'orange',
-            'credit_cost': 20,
             'rate_limit': {
                 'max_requests': 5,
                 'period': 'day',
@@ -445,7 +442,6 @@ class Config:
             'offline_reason': 'Retired: NVIDIA ended the AlphaFold2 endpoint on 2026-09-24. Use OpenFold3 or Boltz2.',
             'replacement': 'openfold3',
             'outline_color': 'green',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'num_recycles',
@@ -481,7 +477,6 @@ class Config:
             'is_active': False,
             'coming_soon': True,
             'outline_color': 'green',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'num_sequences',
@@ -519,7 +514,6 @@ class Config:
             'available': True,
             'is_active': True,
             'outline_color': 'teal',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'ligand_input_type',
@@ -585,7 +579,6 @@ class Config:
             'available': False,
             'is_active': False,
             'outline_color': 'indigo',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'protein_input_type',
@@ -682,7 +675,6 @@ class Config:
             'available': True,
             'is_active': True,
             'outline_color': 'green',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'num_tokens',
@@ -776,7 +768,6 @@ class Config:
             'badge': 'New',
             'badge_color': 'cyan',
             'outline_color': 'cyan',
-            'credit_cost': 20,
             'custom_fields': [
                 # Molecule Type Configuration
                 {
@@ -946,7 +937,6 @@ class Config:
             'badge': 'New',
             'badge_color': 'teal',
             'outline_color': 'teal',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'molecule_type',
@@ -1049,7 +1039,6 @@ class Config:
             'badge': 'New',
             'badge_color': 'purple',
             'outline_color': 'purple',
-            'credit_cost': 20,
             'custom_fields': [
                 # Input PDB Configuration
                 {
@@ -1148,7 +1137,6 @@ class Config:
             'is_visible': True,
             'runtime_managed': True,
             'outline_color': 'blue',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'databases',
@@ -1238,7 +1226,6 @@ class Config:
             'is_visible': True,
             'runtime_managed': True,
             'outline_color': 'blue',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'databases',
@@ -1356,7 +1343,6 @@ class Config:
             'badge': 'Advanced',
             'badge_color': 'red',
             'outline_color': 'red',
-            'credit_cost': 20,
             'custom_fields': [
                 # Core Boltz2 parameters
                 {
@@ -1596,7 +1582,6 @@ class Config:
             'replacement': 'openfold3',
             'offline_reason': 'Retired: NVIDIA ended the ESMFold endpoint on 2026-08-25. Use OpenFold3 or Boltz2.',
             'outline_color': 'green',
-            'credit_cost': 20,
             'custom_fields': [],
         },
         {
@@ -1613,7 +1598,6 @@ class Config:
             'badge': 'Hosted',
             'badge_color': 'orange',
             'outline_color': 'orange',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'protein',
@@ -1718,7 +1702,6 @@ class Config:
             'badge': 'Hosted',
             'badge_color': 'indigo',
             'outline_color': 'indigo',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'input_pdb',
@@ -1831,7 +1814,6 @@ class Config:
             'badge': 'Hosted',
             'badge_color': 'pink',
             'outline_color': 'pink',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'smi',
@@ -1935,7 +1917,6 @@ class Config:
             'badge': 'Hosted',
             'badge_color': 'pink',
             'outline_color': 'pink',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'smiles',
@@ -2025,7 +2006,6 @@ class Config:
             'badge': 'Utility',
             'badge_color': 'gray',
             'outline_color': 'gray',
-            'credit_cost': 20,
             'custom_fields': [
                 {
                     'name': 'sequence',
@@ -2298,23 +2278,13 @@ class Config:
             out['offline_reason'] = 'Currently offline'
         out['replacement'] = out.get('replacement')
         out['hosted_by'] = dict(out.get('hosted_by') or cls.DEFAULT_HOSTED_BY)
-        out['credit_cost'] = cls.calculate_adaptive_credit_cost(out.get('id', ''))
         return out
-
-    @classmethod
-    def calculate_adaptive_credit_cost(cls, model_id: str, sequence: str = '', custom_params: dict = None) -> int:
-        """
-        Flat 20-credit cost per job regardless of model, sequence, or parameters.
-        """
-        return 20
 
     # ------------------------------------------------------------------
     # Multi-stage pipelines
     # ------------------------------------------------------------------
     # A pipeline chains models from different functional categories
-    # (e.g. Fold -> Dock, DNAGen -> Fold -> Dock) and charges a single flat
-    # fee regardless of how many internal jobs the matrix expansion produces.
-    PIPELINE_FLAT_CREDITS = 100        # flat charge per pipeline, once at creation
+    # (e.g. Fold -> Dock, DNAGen -> Fold -> Dock).
     PIPELINE_STAGE_TOPN = 10           # carry forward only the top-N outputs per stage
     PIPELINE_MAX_TOTAL_JOBS = 200      # hard ceiling on internal jobs across the pipeline
     PIPELINE_MAX_STAGES = 5            # max chain length

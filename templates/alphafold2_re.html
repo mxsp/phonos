@@ -10,12 +10,7 @@
 {% block model_name %}<span data-i18n="alphafold2re.heading">AlphaFold2-RE Structure Prediction</span>{% endblock %}
 {% block model_tagline %}<span data-i18n="alphafold2re.subheading">Accelerated AlphaFold2 with configurable MSA databases</span>{% endblock %}
 
-{% block header_badge %}{% endblock %}
-{% block credits %}
-<span class="credits-pill"><span data-i18n="alphafold2re.creditCost">Cost</span>: <b>{{ model_cost("alphafold2-re") }}</b></span>
-<span class="credits-pill" id="credits-pill" title="Your available credits"><b>{{ user_credits }}</b> <span data-i18n="alphafold2re.creditsAvailable">credits</span></span>
-{{ retired_badge("badge-hosted") }}
-{% endblock %}
+{% block header_badge %}{{ retired_badge("badge-hosted") }}{% endblock %}
 
 {% block input_sidebar %}
             <div>

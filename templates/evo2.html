@@ -1124,33 +1124,6 @@
             line-height: 1.5;
         }
 
-        /* Credits Display */
-        .credits-display {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 8px 14px;
-            background: rgba(99, 102, 241, 0.1);
-            border: 1px solid rgba(99, 102, 241, 0.2);
-            border-radius: var(--r-ui, 0px);
-        }
-
-        .credits-icon {
-            width: 20px;
-            height: 20px;
-            color: var(--accent-primary);
-        }
-
-        .credits-text {
-            font-size: 12px;
-            color: #a1a1aa;
-        }
-
-        .credits-value {
-            font-weight: 600;
-            color: #fafafa;
-        }
-
         /* Cloudflare Error Modal */
         .cf-error-overlay {
             position: fixed;
@@ -1843,28 +1816,6 @@
 
                 <div class="card" style="margin-top: 16px;">
                     <div class="card-header">
-                        <span class="card-title" data-i18n="evo2.creditsTitle">
-                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                            </svg>
-                            Credits
-                        </span>
-                    </div>
-                    <div class="card-body">
-                        <div class="credits-display">
-                            <svg class="credits-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                            </svg>
-                            <span class="credits-text"><span data-i18n="evo2.available">Available:</span> <span class="credits-value" id="user-credits">{{ user_credits if user_credits is defined else '–' }}</span> <span data-i18n="evo2.credits">credits</span></span>
-                        </div>
-                        <p style="font-size: 11px; color: #71717a; margin-top: 10px;" data-i18n="models.flatCost" data-i18n-options='{"count": {{ model_cost("evo2") }}}'>
-                            Flat price: {{ model_cost("evo2") }} credits per run, whatever the sequence length.
-                        </p>
-                    </div>
-                </div>
-
-                <div class="card" style="margin-top: 16px;">
-                    <div class="card-header">
                         <span class="card-title" data-i18n="evo2.modelInfo">
                             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
@@ -1979,28 +1930,20 @@
             const valueEl = document.getElementById(id + '-value');
             const val = divisor > 1 ? (slider.value / divisor).toFixed(2) : slider.value;
             valueEl.value = val;
-            // Update cost estimate when tokens change
-            if (id === 'num-tokens') updateCostEstimate();
         }
 
         function syncSlider(id, multiplier = 1) {
             const slider = document.getElementById(id);
             const valueEl = document.getElementById(id + '-value');
             slider.value = parseFloat(valueEl.value) * multiplier;
-            // Update cost estimate when tokens change
-            if (id === 'num-tokens') updateCostEstimate();
         }
 
-        // Sequence length and cost estimate
+        // Sequence length
         function updateSequenceLength() {
             const input = document.getElementById('input-sequence').value;
             const clean = input.replace(/[^ATCGatcgNn]/g, '');
             document.getElementById('sequence-length').textContent = `${clean.length} nucleotides`;
-            updateCostEstimate();
         }
-
-        // Cost is a flat per-run price from config (shown by model-cost.js); nothing to compute here.
-        function updateCostEstimate() {}
 
         // Examples dropdown
         function toggleExamples() {
@@ -2497,13 +2440,11 @@
             });
         }
 
-        // Initialize cost estimate on page load
+        // Initialize on page load
         document.addEventListener('DOMContentLoaded', function() {
             // Force enable-probs to true on load to override browser cache
             const enableProbs = document.getElementById('enable-probs');
             if (enableProbs) enableProbs.checked = true;
-            
-            updateCostEstimate();
 
             // Initialize FileUploadPreview for DNA sequence input
             initializeFileUploadPreview();
@@ -2796,6 +2737,5 @@
         }
     </script>
     <script src="{{ url_for('static', filename='js/file-upload-preview.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/model-cost.js') }}" defer></script>
 </body>
 </html>

@@ -57,7 +57,6 @@ from ..helpers import (
     create_user_notification,
     delete_job_file_and_update_storage,
     determine_job_target_queue,
-    ensure_monthly_credit_reset,
     ensure_notifications_table,
     ensure_personal_team,
     ensure_user_layout_columns,
@@ -105,7 +104,6 @@ from ..helpers.evo2_view import build_evo2_view
 from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, sanitize_html, sanitize_input, validate_sql_identifier
 from ..helpers.file_scanner import scan_upload
 from ..helpers.advanced_validation import AdvancedSanitizer
-from ..helpers.usage_limits import charge_credits, credits_enabled, has_enough_credits
 from ..helpers import rfdiffusion_params
 
 IMAGE_ALLOWED_EXTENSIONS = Config.IMAGE_ALLOWED_EXTENSIONS
@@ -1060,14 +1058,6 @@ def _retry_user_model_job(db, job, user_id):
     if input_data is None:
         return jsonify({'status': 'error', 'message': 'Original job input is unavailable; cannot retry.'}), 400
 
-    creator_id = job['creator_id']
-    ensure_monthly_credit_reset(db, creator_id)
-    user = db.execute('SELECT credits FROM users WHERE id = %s', (creator_id,)).fetchone()
-    avail_credits = int((user['credits'] if user else 0) or 0)
-    retry_cost = max(0, int(model_dict.get('credit_cost') or 0))
-    if not has_enough_credits(db, avail_credits, retry_cost):
-        return jsonify({'status': 'error', 'message': 'The job creator has insufficient credits to retry the job.'}), 402
-
     try:
         db.execute(
             "UPDATE jobs SET status = 'queued', message = NULL, created_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
@@ -1086,8 +1076,6 @@ def _retry_user_model_job(db, job, user_id):
             'INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)',
             (job_id, 'submitted', 'Job retried by user.'),
         )
-        if avail_credits >= retry_cost and retry_cost > 0:
-            charge_credits(db, creator_id, retry_cost)
         db.commit()
     except Exception:
         db.rollback()
@@ -1178,23 +1166,6 @@ def retry_job(job_id):
             return custom_resp
         return jsonify({'status': 'error', 'message': 'Unknown model for retry.'}), 400
 
-    creator_id = job['creator_id']
-    ensure_monthly_credit_reset(db, creator_id)
-    user = db.execute('SELECT credits FROM users WHERE id = %s', (creator_id,)).fetchone()
-
-    retry_cost = job['cost']
-    for candidate in (retry_cost, model_info.get('credit_cost'), 0):
-        try:
-            retry_cost = max(0, int(float(candidate)))
-            break
-        except (TypeError, ValueError):
-            continue
-    else:
-        retry_cost = 0
-
-    if not has_enough_credits(db, user['credits'], retry_cost):
-        return jsonify({'status': 'error', 'message': 'The job creator has insufficient credits to retry the job.'}), 402
-
     project = db.execute('SELECT * FROM projects WHERE id = %s', (job['project_id'],)).fetchone()
     if not project:
         return jsonify({'status': 'error', 'message': 'Project not found.'}), 404
@@ -1268,13 +1239,12 @@ def retry_job(job_id):
 
     db.execute('BEGIN')
     try:
-        # Reset job status and message, debit credit from the original creator
+        # Reset job status and message
         db.execute(
             "UPDATE jobs SET status = 'submitted', message = NULL, created_at = CURRENT_TIMESTAMP, policy = %s WHERE job_id = %s",
             (job_metadata_json, job_id),
         )
         db.execute('INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)', (job_id, 'submitted', 'Job retried by user.'))
-        charge_credits(db, creator_id, retry_cost)
         db.commit()
     except psycopg2.Error:
         db.rollback()
@@ -1328,7 +1298,6 @@ def retry_job(job_id):
             db = get_db()
             db.execute('BEGIN')
             db.execute("UPDATE jobs SET status = 'failed', message = 'Failed to re-queue' WHERE job_id = %s", (job_id,))
-            db.execute('UPDATE users SET credits = credits + %s WHERE id = %s', (retry_cost, creator_id))
             db.commit()
         return jsonify({'status': 'error', 'message': 'Failed to re-queue job. Please try again.'}), 500
 
@@ -3288,8 +3257,6 @@ def view_output(job_id):
 
 def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
                            user_id: int = None,
-                           skip_credit: bool = False,
-                           cost_override: int = None,
                            pipeline_id: str = None,
                            pipeline_stage: int = None,
                            skip_role_check: bool = False,
@@ -3338,20 +3305,11 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
 
     # Use LEFT JOIN to handle projects without team_id (e.g., forked projects)
     project = db.execute(
-        "SELECT p.id, p.collaboration_billing_model, t.creator_id FROM projects p LEFT JOIN teams t ON p.team_id = t.id WHERE p.id = %s",
+        "SELECT p.id FROM projects p WHERE p.id = %s",
         (project_id,)
     ).fetchone()
     if not project:
         return jsonify({'status': 'error', 'message': 'Project not found.'}), 404
-
-    project_creator_id = project['creator_id']
-    collaboration_billing_model = project['collaboration_billing_model'] or 'collaborator_credits'
-
-    billing_user_id = None
-    if collaboration_billing_model == 'admin_credits' and project_creator_id:
-        billing_user_id = project_creator_id
-    else:  # 'collaborator_credits' or any other default, or no team creator
-        billing_user_id = user_id
 
     is_active, is_visible = get_model_state(db, model_type)
     if not (is_active and is_visible):
@@ -3912,31 +3870,8 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             'name': input_file_row['name'],
         }
 
-    # Calculate adaptive credit cost based on sequence and parameters.
-    # Internal pipeline jobs are free here: the pipeline already paid a flat fee.
-    if skip_credit:
-        job_cost = 0 if cost_override is None else cost_override
-    else:
-        job_cost = Config.calculate_adaptive_credit_cost(model_type, sequence_value, custom_params)
-
-        # DiffDock daily limit removed - no restrictions
-
-        # Check if billing user has enough credits
-        billing_user_credits = db.execute(
-            "SELECT credits FROM users WHERE id = %s",
-            (billing_user_id,)
-        ).fetchone()['credits']
-
-        if not has_enough_credits(db, billing_user_credits, job_cost):
-            return jsonify({
-                'status': 'error',
-                'message': f'Insufficient credits. This job requires {job_cost} credits, but you have {billing_user_credits}.'
-            }), 402
-
-        ensure_monthly_credit_reset(db, billing_user_id)
-        billing_user = db.execute('SELECT credits FROM users WHERE id = %s', (billing_user_id,)).fetchone()
-        if credits_enabled(db) and billing_user['credits'] <= 0:
-            return jsonify({'status': 'error', 'message': 'Insufficient credits to submit a job.'}), 402
+    # Jobs cost nothing: the ``jobs.cost`` column is kept (always 0) for older databases and exports.
+    job_cost = 0
 
     project = db.execute('SELECT * FROM projects WHERE id = %s', (project_id,)).fetchone()
     if not project:
@@ -4707,16 +4642,12 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             (project_id, user_id, job_id, job_name, model_type, sequence_value, 'submitted', input_file_id, job_metadata_json, job_cost, pipeline_id, pipeline_stage)
         )
         db.execute('INSERT INTO job_logs (job_id, status) VALUES (%s, %s)', (job_id, 'submitted'))
-        # Deduct the calculated adaptive credit cost from the billing user
-        # (job_cost is 0 for internal pipeline jobs, so this is a no-op there).
-        charge_credits(db, billing_user_id, job_cost)
 
         # Track job submission event
         try:
             track_event(
                 user_id=user_id,
                 event_type='job_submitted',
-                credits_used=job_cost,
                 project_id=project_id,
                 job_id=None,  # Will be set when job completes
                 metadata={
@@ -4829,7 +4760,6 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
     except Exception:
         logger.error(f"Failed to queue job {job_id} for user {user_id} after DB insert.", exc_info=True)
         db.execute('DELETE FROM jobs WHERE job_id = %s', (job_id,))
-        db.execute('UPDATE users SET credits = credits + %s WHERE id = %s', (job_cost, billing_user_id))
         db.commit()
         return jsonify({'status': 'error', 'message': 'Failed to queue job. Please try again.'}), 500
 
@@ -4842,12 +4772,12 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
         for assignment in assignments:
             socketio.emit('job_update', {'job': new_job_data}, room=f"user_{assignment['user_id']}")
             socketio.emit('user_info_update', room=f"user_{assignment['user_id']}")
-        _notify_admin_new_job(job_id, job_name, model_type, new_job, user_id, project_id, job_cost)
+        _notify_admin_new_job(job_id, job_name, model_type, new_job, user_id, project_id)
 
     return jsonify(dict(new_job)), 202
 
 
-def _notify_admin_new_job(job_id, job_name, model_type, new_job, user_id, project_id, job_cost):
+def _notify_admin_new_job(job_id, job_name, model_type, new_job, user_id, project_id):
     # Notify admin about new job submission
     try:
         admin_email = os.environ.get("ADMIN_JOB_NOTIFICATION_EMAIL", "").strip()
@@ -4861,79 +4791,8 @@ def _notify_admin_new_job(job_id, job_name, model_type, new_job, user_id, projec
         <p><strong>Model:</strong> {model_type}</p>
         <p><strong>User:</strong> {new_job['creator_username']} (ID: {user_id})</p>
         <p><strong>Project ID:</strong> {project_id}</p>
-        <p><strong>Cost:</strong> {job_cost} credits</p>
         <p><strong>Status:</strong> Submitted</p>
         """
         send_email(admin_email, subject, body)
     except Exception as e:
         logger.error(f"Failed to send admin notification email for job {job_id}: {e}")
-
-
-@app.route('/api/estimate_job_cost', methods=['POST'])
-@login_required
-@csrf_protect
-def estimate_job_cost():
-    """Estimate the credit cost for a job before submission."""
-    payload = request.json or {}
-    model_type = payload.get('model')
-
-    if not model_type:
-        return jsonify({'status': 'error', 'message': 'Missing model selection.'}), 400
-
-    from ..helpers.usage_limits import credits_enabled
-    from ..helpers.model_location import resolve_custom_run_location, resolve_run_location
-
-    db = get_db()
-    model_info = Config.get_model_definition(model_type)
-    if not model_info:
-        from ..helpers.models import resolve_user_model_id
-        uid = resolve_user_model_id(db, model_type)
-        if uid is not None:
-            row = db.execute(
-                'SELECT id, model_name, credit_cost, worker_endpoint_url FROM user_models WHERE id = %s',
-                (uid,),
-            ).fetchone()
-            if row:
-                d = dict(row) if hasattr(row, 'keys') else {
-                    'id': row[0], 'model_name': row[1], 'credit_cost': row[2], 'worker_endpoint_url': row[3]
-                }
-                loc = resolve_custom_run_location(d.get('worker_endpoint_url'))
-                is_local = (
-                    (loc and loc.get('kind') in ('local-worker', 'local-container', 'lan', 'self-hosted'))
-                    or '(self-hosted)' in str(d.get('model_name') or '').lower()
-                )
-                cost = 0 if (is_local or not credits_enabled(db)) else int(d.get('credit_cost') or 0)
-                return jsonify({
-                    'status': 'success',
-                    'estimated_cost': cost,
-                    'model': f"user-model-{d['id']}",
-                    'model_name': d.get('model_name') or f"Custom Model #{d['id']}",
-                })
-        return jsonify({'status': 'error', 'message': 'Unknown model requested.'}), 400
-
-    # Extract sequence and custom params
-    # Strip FASTA headers if present for accurate cost calculation
-    raw_sequence = (payload.get('sequence') or '').strip()
-    sequence = strip_fasta_header(raw_sequence)
-    custom_params = payload.get('custom_params', {})
-
-    # Calculate adaptive cost (0 when credits are disabled or model runs locally)
-    if not credits_enabled(db):
-        estimated_cost = 0
-    else:
-        loc = None
-        try:
-            loc = resolve_run_location(model_info)
-        except Exception:
-            loc = None
-        if loc and loc.get('kind') in ('local-worker', 'local-container', 'lan', 'self-hosted'):
-            estimated_cost = 0
-        else:
-            estimated_cost = Config.calculate_adaptive_credit_cost(model_type, sequence, custom_params)
-
-    return jsonify({
-        'status': 'success',
-        'estimated_cost': estimated_cost,
-        'model': model_type,
-        'model_name': model_info.get('name', model_type),
-    })

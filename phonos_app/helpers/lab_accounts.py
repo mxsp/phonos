@@ -50,8 +50,6 @@ _WEAK_PASSWORDS = {
     "qwertyuiop", "qwertzuiop", "changeme", "letmein1", "welcome1", "admin123",
 }
 
-DEFAULT_LOCAL_LAB_CREDITS = 100000
-
 _SCHEMA_READY_CONNS: set[int] = set()
 _DUMMY_HASH: bytes | None = None
 
@@ -164,7 +162,6 @@ def ensure_lab_accounts_schema(db) -> None:
     for col_sql in (
         "ALTER TABLE users ADD COLUMN system_role TEXT NOT NULL DEFAULT 'scientist'",
         "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1",
-        "ALTER TABLE users ADD COLUMN credit_limit INTEGER",
     ):
         try:
             db.execute(col_sql)
@@ -379,7 +376,6 @@ def create_local_account(
     system_role: str = ROLE_SCIENTIST,
     email: Optional[str] = None,
     legal_name: Optional[str] = None,
-    credits: Optional[int] = None,
     lab_team_role: Optional[str] = None,
     actor: str = "system",
 ) -> Dict[str, Any]:
@@ -400,9 +396,6 @@ def create_local_account(
         raise ValueError(f"Email '{norm_email}' is already registered.")
 
     is_admin_int = 1 if norm_role == ROLE_ADMIN else 0
-    if credits is None:
-        credits = DEFAULT_LOCAL_LAB_CREDITS if getattr(Config, "LOCAL_LAB_MODE", True) else 100
-
     user_plan = "Enterprise" if (getattr(Config, "LOCAL_LAB_MODE", True) and norm_role in (ROLE_ADMIN, ROLE_SCIENTIST)) else DEFAULT_PLAN
     access_tier = "full" if getattr(Config, "LOCAL_LAB_MODE", True) else initial_access_tier()
     hashed_pw = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
@@ -411,11 +404,11 @@ def create_local_account(
 
     cur = db.execute(
         """
-        INSERT INTO users (user_id, username, legal_name, plan, credits, is_admin, system_role, is_active, access_tier)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, 1, %s)
+        INSERT INTO users (user_id, username, legal_name, plan, is_admin, system_role, is_active, access_tier)
+        VALUES (%s, %s, %s, %s, %s, %s, 1, %s)
         RETURNING id
         """,
-        (user_uuid, norm_username, display_name, user_plan, int(credits), is_admin_int, norm_role, access_tier),
+        (user_uuid, norm_username, display_name, user_plan, is_admin_int, norm_role, access_tier),
     )
     fetched = cur.fetchone()
     user_id = int(_row_dict(fetched).get("id") if fetched else cur.lastrowid)
@@ -455,5 +448,4 @@ def create_local_account(
         "system_role": norm_role,
         "is_admin": bool(is_admin_int),
         "active": True,
-        "credits": int(credits),
     }

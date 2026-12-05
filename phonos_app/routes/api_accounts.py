@@ -60,7 +60,6 @@ from ..helpers import (
     create_user_notification,
     delete_job_file_and_update_storage,
     determine_job_target_queue,
-    ensure_monthly_credit_reset,
     ensure_notifications_table,
     ensure_personal_team,
     ensure_user_layout_columns,
@@ -201,7 +200,7 @@ def export_account_data():
     # User profile data
     user = db.execute('''
         SELECT u.id, u.username, u.legal_name, u.address, u.university, u.age,
-               u.plan, u.credits, u.storage_used, u.storage_quota, u.created_at,
+               u.plan, u.storage_used, u.storage_quota, u.created_at,
                u.profile_picture_url, u.layout_density, u.table_style,
                uc.email, uc.email_notifications_enabled
         FROM users u
@@ -483,9 +482,8 @@ def resend_change_2fa(token):
 def get_user_info():
     db = get_db()
     user_id = session['user_id']
-    ensure_monthly_credit_reset(db, user_id)
     ensure_user_layout_columns(db)
-    user = db.execute('SELECT u.storage_used, u.credits, u.university, u.age, u.plan, u.storage_quota, u.legal_name, u.address, u.profile_picture_url, u.credits_last_reset, u.layout_density, u.table_style, uc.email, uc.email_notifications_enabled FROM users u LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE u.id = %s', (user_id,)).fetchone()
+    user = db.execute('SELECT u.storage_used, u.university, u.age, u.plan, u.storage_quota, u.legal_name, u.address, u.profile_picture_url, u.layout_density, u.table_style, uc.email, uc.email_notifications_enabled FROM users u LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id WHERE u.id = %s', (user_id,)).fetchone()
     if user is None:
         session.clear()
         return jsonify({'status': 'error', 'message': 'User not found.'}), 404
@@ -508,9 +506,6 @@ def get_user_info():
         db.execute('UPDATE users SET plan = %s WHERE id = %s', (normalized_plan, user_id))
         db.commit()
 
-    last_reset_dt = parse_sqlite_timestamp(user['credits_last_reset'])
-    next_reset_at = (last_reset_dt + timedelta(days=30)).isoformat() if last_reset_dt else None
-
     storage_state = get_user_storage_state(db, user_id)
 
     # Calculate storage percentage for progress bar
@@ -527,7 +522,7 @@ def get_user_info():
         'storage_overage': storage_state['overage'],
         'storage_over_quota': storage_state['overage'] > 0,
         'storage_percent': round(storage_percent, 1),
-        'credits': user['credits'], 'project_count': project_count,
+        'project_count': project_count,
         'active_job_count': active_job_count, 'completed_job_count': completed_job_count,
         'failed_job_count': failed_job_count,
         'university': user['university'], 'age': user['age'],
@@ -535,7 +530,6 @@ def get_user_info():
         'legal_name': user['legal_name'],
         'address': user['address'],
         'profile_picture_url': user['profile_picture_url'],
-        'next_credit_reset': next_reset_at,
         'layout_density': user['layout_density'] or 'cozy',
         'table_style': user['table_style'] or 'zebra',
         'email_notifications_enabled': bool(user['email_notifications_enabled']) if user['email_notifications_enabled'] is not None else False
@@ -550,7 +544,7 @@ def account_plan():
     user_id = session['user_id']
 
     if request.method == 'GET':
-        user = db.execute('SELECT plan, credits FROM users WHERE id = %s', (user_id,)).fetchone()
+        user = db.execute('SELECT plan FROM users WHERE id = %s', (user_id,)).fetchone()
         if not user:
             session.clear()
             return jsonify({'status': 'error', 'message': 'User not found.'}), 404
@@ -564,7 +558,6 @@ def account_plan():
         return jsonify({
             'status': 'success',
             'plan': plan,
-            'credits': user['credits'] if user['credits'] is not None else 0,
             'storage': storage_state,
             'plans': build_plan_catalog(),
         })
@@ -609,7 +602,6 @@ def account_plan():
         'status': 'success',
         'plan': plan_def.name,
         'message': f'Switched to {plan_def.name} plan.',
-        'credits': plan_def.monthly_credits,
         'storage': storage_state,
         'plans': build_plan_catalog(),
     }

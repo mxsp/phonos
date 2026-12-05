@@ -67,7 +67,8 @@ def test_analytics_export_csv(client):
     assert resp.status_code == 200, resp.get_data(as_text=True)
     rows = list(csv.reader(io.StringIO(resp.get_data(as_text=True))))
     assert rows[0][0] == "Event Type"
-    assert rows[1][4] == 'Old "quoted", project'
+    assert "Credits Used" not in rows[0]
+    assert rows[1][3] == 'Old "quoted", project'
     assert client.get("/api/analytics/export?days=abc").status_code == 400
 
 

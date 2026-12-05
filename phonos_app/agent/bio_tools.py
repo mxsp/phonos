@@ -23,7 +23,6 @@ from ..helpers import model_io
 from ..helpers import sequence_utils
 from ..helpers.paths import resolve_file_path
 from . import viewer_context
-from ..helpers.usage_limits import has_enough_credits
 from .tools import (
     TEXT_EXTENSIONS,
     ToolContext,
@@ -162,7 +161,6 @@ def model_input_schema(ctx: ToolContext, args: dict) -> dict:
             "task": model.get("task"),
             "input_modes": model.get("input_modes"),
             "output_extension": model.get("output_extension"),
-            "credit_cost": model.get("credit_cost"),
             "accepts": accepted,
             "accepts_labels": [model_io.KIND_LABELS.get(kind, kind) for kind in accepted],
             "active": bool(model.get("is_active")) and not bool(model.get("retired")),
@@ -236,26 +234,6 @@ def check_model_ready(ctx: ToolContext, args: dict) -> dict:
             "offline_reason": enriched.get("offline_reason"),
             "replacement": enriched.get("replacement"),
         },
-    )
-
-
-def estimate_job_cost(ctx: ToolContext, args: dict) -> dict:
-    model = _model_def(str(args.get("model_id") or ""))
-    if not model:
-        raise ToolError(unknown_model(args.get("model_id")))
-    sequence = str(args.get("sequence") or "")
-    custom = args.get("custom_params") if isinstance(args.get("custom_params"), dict) else {}
-    cost = Config.calculate_adaptive_credit_cost(model.get("id"), sequence, custom)
-    user = ctx.db.execute("SELECT credits FROM users WHERE id = %s", (ctx.user_id,)).fetchone()
-    credits = int((dict(user) if user else {}).get("credits") or 0)
-    return _ok(
-        f"{cost} credits for one {model.get('short_name') or model.get('name')} job "
-        f"({credits} available).",
-        model={"id": model.get("id"), "name": model.get("name"),
-               "credit_cost": model.get("credit_cost")},
-        cost=cost,
-        credits_available=credits,
-        affordable=credits >= cost,
     )
 
 
@@ -609,11 +587,6 @@ def propose_job(ctx: ToolContext, args: dict) -> dict:
                 break
     except Exception:
         duplicates = []
-    cost = Config.calculate_adaptive_credit_cost(model.get("id"), sequence, custom)
-    user = ctx.db.execute("SELECT credits FROM users WHERE id = %s", (ctx.user_id,)).fetchone()
-    credits = int((dict(user) if user else {}).get("credits") or 0)
-    if not has_enough_credits(ctx.db, credits, cost):
-        raise ToolError(f"Not enough credits: the job costs {cost}, you have {credits}.")
 
     draft = {
         "model": model.get("id"),
@@ -636,8 +609,6 @@ def propose_job(ctx: ToolContext, args: dict) -> dict:
         "draft": draft,
         "model_name": model.get("short_name") or model.get("name"),
         "project_name": project["name"],
-        "cost": cost,
-        "credits": credits,
         "input_summary": input_summary,
         "files": files,
         "duplicates": duplicates,
@@ -650,7 +621,7 @@ def propose_job(ctx: ToolContext, args: dict) -> dict:
         action["auto_token"] = jobtokens.issue(ctx.user_id, ctx.chat_id, draft)
     summary = (
         f"Ready to run {model.get('short_name') or model.get('name')} on {input_summary} "
-        f"in \"{project['name']}\" for {cost} credits. "
+        f"in \"{project['name']}\". "
         + ("Auto-run is enabled; the job will be submitted now." if action.get("auto") else "The user must confirm.")
         + (" A matching job already exists; auto-run is paused." if duplicates else "")
     )
@@ -658,8 +629,6 @@ def propose_job(ctx: ToolContext, args: dict) -> dict:
         summary,
         client_action=action,
         draft=draft,
-        cost=cost,
-        credits=credits,
         files=files,
         duplicates=duplicates,
     )
@@ -710,7 +679,6 @@ def propose_pipeline(ctx: ToolContext, args: dict) -> dict:
             "task": model.get("task"),
             "accepts": list(model_io.MODEL_INPUT_KINDS.get(model.get("id"), ())),
             "output_extension": model.get("output_extension"),
-            "credit_cost": model.get("credit_cost"),
         })
     return _ok(
         f"Suggested {len(out)}-stage pipeline. Submit each stage from the wizard; nothing is queued yet.",
@@ -916,7 +884,6 @@ def propose_custom_model_job(ctx: ToolContext, args: dict) -> dict:
         "name": name,
         "sequence": str(inputs.get("sequence") or inputs.get("prompt") or ""),
         "custom_params": inputs,
-        "cost": int(model.get("credit_cost") or 0),
     }
     auto_token = ""
     if getattr(ctx, "write_mode", False) and getattr(ctx, "chat_id", None):
@@ -1127,7 +1094,7 @@ _MODEL_ID = {"model_id": {"type": "string", "description": "Model id from list_m
 BIO_SPECS = [
     ToolSpec(
         "model_input_schema",
-        "Read exactly what a bio model needs: accepted payload kinds, input fields, formats, output and credit cost.",
+        "Read exactly what a bio model needs: accepted payload kinds, input fields, formats and output.",
         _schema(_MODEL_ID, ["model_id"]), model_input_schema, "Models",
     ),
     ToolSpec(
@@ -1146,13 +1113,6 @@ BIO_SPECS = [
         "check_model_ready",
         "Check whether one model is active and has workers/queue capacity right now.",
         _schema(_MODEL_ID, ["model_id"]), check_model_ready, "Models",
-    ),
-    ToolSpec(
-        "estimate_job_cost",
-        "Estimate the credits for one model job and compare them with the user's balance.",
-        _schema({**_MODEL_ID, "sequence": {"type": "string"},
-                 "custom_params": {"type": "object"}}, ["model_id"]),
-        estimate_job_cost, "Models",
     ),
     ToolSpec(
         "sequence_analysis",

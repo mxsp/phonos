@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 def check_job_timeouts():
     """
     Background task to check for jobs that have exceeded the timeout limit.
-    Marks them as failed and refunds credits.
+    Marks them as failed.
     """
     # Timeout threshold (8 hours)
     TIMEOUT_HOURS = 8
@@ -39,7 +39,7 @@ def check_job_timeouts():
 
                 timed_out_jobs = db.execute(
                     """
-                    SELECT job_id, creator_id, project_id, cost, model, created_at
+                    SELECT job_id, creator_id, project_id, model, created_at
                     FROM jobs
                     WHERE status IN ('processing', 'running', 'submitted', 'queued')
                     AND created_at < %s
@@ -55,7 +55,6 @@ def check_job_timeouts():
                 for job in timed_out_jobs:
                     job_id = job['job_id']
                     creator_id = job['creator_id']
-                    cost = job['cost'] or 1 # Default to 1 if cost is missing (legacy jobs)
 
                     logger.info(f"Timing out job {job_id} (created {job['created_at']})")
 
@@ -71,12 +70,6 @@ def check_job_timeouts():
                     db.execute(
                         "INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)",
                         (job_id, "failed", error_message)
-                    )
-
-                    # Refund credits
-                    db.execute(
-                        "UPDATE users SET credits = credits + %s WHERE id = %s",
-                        (cost, creator_id)
                     )
 
                     # Commit the changes for this job

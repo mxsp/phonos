@@ -289,11 +289,10 @@ def register_stripe_routes(app):
 
                 if user_id and customer_id:
                     from phonos_app.helpers.database import get_db
-                    from plan_service import get_plan_storage_quota, get_plan_credit_quota
+                    from plan_service import get_plan_storage_quota
 
                     db = get_db()
                     storage_quota = get_plan_storage_quota(plan_name)
-                    monthly_credits = get_plan_credit_quota(plan_name)
 
                     # Link Stripe customer to user and upgrade plan
                     db.execute(
@@ -302,10 +301,9 @@ def register_stripe_routes(app):
                                stripe_subscription_id = %s,
                                plan = %s,
                                subscription_status = 'active',
-                               storage_quota = %s,
-                               credits = %s
+                               storage_quota = %s
                            WHERE id = %s""",
-                        (customer_id, subscription_id, plan_name, storage_quota, monthly_credits, user_id)
+                        (customer_id, subscription_id, plan_name, storage_quota, user_id)
                     )
                     db.commit()
                     logger.info(f"Upgraded user {user_id} to {plan_name}")
@@ -397,11 +395,10 @@ def register_stripe_routes(app):
 
                 if user_id and customer_id:
                     from phonos_app.helpers.database import get_db
-                    from plan_service import get_plan_storage_quota, get_plan_credit_quota
+                    from plan_service import get_plan_storage_quota
 
                     db = get_db()
                     storage_quota = get_plan_storage_quota(plan_name)
-                    monthly_credits = get_plan_credit_quota(plan_name)
 
                     # Link Stripe customer to user and upgrade plan
                     db.execute(
@@ -410,10 +407,9 @@ def register_stripe_routes(app):
                                stripe_subscription_id = %s,
                                plan = %s,
                                subscription_status = 'active',
-                               storage_quota = %s,
-                               credits = %s
+                               storage_quota = %s
                            WHERE id = %s""",
-                        (customer_id, subscription_id, plan_name, storage_quota, monthly_credits, user_id)
+                        (customer_id, subscription_id, plan_name, storage_quota, user_id)
                     )
                     db.commit()
                     logger.info(f"Upgraded user {user_id} to {plan_name}")

@@ -69,7 +69,7 @@ def _sse(event: dict) -> str:
 def _user(db) -> dict:
     uid = session.get("user_id")
     row = db.execute(
-        "SELECT u.id, u.username, u.plan, u.credits, u.is_admin, u.storage_quota, "
+        "SELECT u.id, u.username, u.plan, u.is_admin, u.storage_quota, "
         "u.storage_used, uc.email "
         "FROM users u LEFT JOIN user_credentials uc ON uc.id = u.user_credential_id "
         "WHERE u.id = %s",
@@ -154,7 +154,6 @@ def config():
             "email": user.get("email"),
             "plan": user.get("plan"),
             "is_admin": bool(user.get("is_admin")),
-            "credits": user.get("credits"),
             "storage_quota": user.get("storage_quota"),
             "storage_used": user.get("storage_used"),
         },
@@ -639,7 +638,7 @@ def submit_agent_job():
 
     The heavy lifting stays in the existing submission path
     (``routes.api_jobs._handle_job_submission``): role check, model state,
-    credit debit, validation, output path and queueing are not duplicated here.
+    validation, output path and queueing are not duplicated here.
     """
     db = get_db()
     user = _user(db)

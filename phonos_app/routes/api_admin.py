@@ -62,7 +62,6 @@ from ..helpers import (
     create_user_notification,
     delete_job_file_and_update_storage,
     determine_job_target_queue,
-    ensure_monthly_credit_reset,
     ensure_notifications_table,
     ensure_personal_team,
     ensure_user_layout_columns,
@@ -486,13 +485,8 @@ def get_dashboard_stats():
         except Exception:
             pass
 
-        # Get user's credit and storage info
-        user_info = db.execute('SELECT credits, storage_used, storage_quota, plan FROM users WHERE id = %s', (user_id,)).fetchone()
-        credits_remaining = user_info['credits'] if user_info else 0
-        plan_name = user_info['plan'] if user_info else DEFAULT_PLAN
-        plan_def = get_plan_definition(plan_name)
-        credits_total = plan_def.monthly_credits if plan_def else 1000
-        total_credits_used = max(0, credits_total - credits_remaining)
+        # Get user's storage info
+        user_info = db.execute('SELECT storage_used, storage_quota FROM users WHERE id = %s', (user_id,)).fetchone()
         storage_used = user_info['storage_used'] if user_info else 0
         storage_quota = user_info['storage_quota'] if user_info else 0
         storage_used_gb = round(storage_used / (1024 * 1024 * 1024), 2)
@@ -502,9 +496,6 @@ def get_dashboard_stats():
             'total_projects': 0,
             'total_jobs': 0,
             'running_jobs': 0,
-            'total_credits_used': total_credits_used,
-            'credits_remaining': credits_remaining,
-            'credits_total': credits_total,
             'storage_used_gb': storage_used_gb,
             'storage_quota_gb': storage_quota_gb,
             'model_usage': [],
@@ -597,13 +588,8 @@ def get_dashboard_stats():
     except Exception:
         pass  # IoT table may not exist for all users
 
-    # Get user's credit and storage info
-    user_info = db.execute('SELECT credits, storage_used, storage_quota, plan FROM users WHERE id = %s', (user_id,)).fetchone()
-    credits_remaining = user_info['credits'] if user_info else 0
-    plan_name = user_info['plan'] if user_info else DEFAULT_PLAN
-    plan_def = get_plan_definition(plan_name)
-    credits_total = plan_def.monthly_credits if plan_def else 1000
-    total_credits_used = max(0, credits_total - credits_remaining)
+    # Get user's storage info
+    user_info = db.execute('SELECT storage_used, storage_quota FROM users WHERE id = %s', (user_id,)).fetchone()
     storage_used = user_info['storage_used'] if user_info else 0
     storage_quota = user_info['storage_quota'] if user_info else 0
     storage_used_gb = round(storage_used / (1024 * 1024 * 1024), 2)
@@ -613,9 +599,6 @@ def get_dashboard_stats():
         'total_projects': total_projects,
         'total_jobs': total_jobs,
         'running_jobs': running_jobs,
-        'total_credits_used': total_credits_used,
-        'credits_remaining': credits_remaining,
-        'credits_total': credits_total,
         'storage_used_gb': storage_used_gb,
         'storage_quota_gb': storage_quota_gb,
         'model_usage': model_usage,
@@ -751,7 +734,7 @@ def get_admin_stats():
     users_q = db.execute('''
         SELECT u.id, u.username, uc.email, u.plan,
                u.system_role AS role, u.is_admin, u.is_active,
-               u.credits, u.storage_used, u.created_at, u.last_login_at
+               u.storage_used, u.created_at, u.last_login_at
         FROM users u
         LEFT JOIN user_credentials uc ON u.user_credential_id = uc.id
         ORDER BY u.id
@@ -1064,17 +1047,16 @@ def admin_update_user(user_id):
         return jsonify({'status': 'error', 'message': 'Invalid plan specified.'}), 400
     normalized_plan = normalize_plan(plan)
 
-    # Validate credits and storage
+    # Validate storage
     try:
-        credits = int(data.get('credits'))
         storage_quota_gb = int(data.get('storage_quota'))
         storage_quota_bytes = storage_quota_gb * 1024 * 1024 * 1024
     except (ValueError, TypeError):
-        return jsonify({'status': 'error', 'message': 'Credits and storage quota must be valid integers.'}), 400
+        return jsonify({'status': 'error', 'message': 'Storage quota must be a valid integer.'}), 400
 
     db.execute(
-        'UPDATE users SET plan = %s, credits = %s, storage_quota = %s WHERE id = %s',
-        (normalized_plan, credits, storage_quota_bytes, user_id)
+        'UPDATE users SET plan = %s, storage_quota = %s WHERE id = %s',
+        (normalized_plan, storage_quota_bytes, user_id)
     )
     db.commit()
 

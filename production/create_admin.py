@@ -54,9 +54,9 @@ def create_admin_user():
 
         # Insert new user into users table
         cursor.execute(
-            """INSERT INTO users (user_id, username, is_admin, plan, credits, storage_quota, storage_used, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP) RETURNING id""",
-            (user_uuid, username, 1, 'Premium', 999999, 10737418240, 0)  # 10GB for admin
+            """INSERT INTO users (user_id, username, is_admin, plan, storage_quota, storage_used, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP) RETURNING id""",
+            (user_uuid, username, 1, 'Premium', 10737418240, 0)  # 10GB for admin
         )
         user_id = cursor.fetchone()['id']
 
@@ -79,7 +79,6 @@ def create_admin_user():
         print(f"  Email: {email}")
         print(f"  Admin privileges: Yes")
         print(f"  Plan: Premium")
-        print(f"  Credits: 999999")
         print(f"  Storage: 10GB")
 
     except psycopg2.Error as e:

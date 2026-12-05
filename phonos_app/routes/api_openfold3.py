@@ -15,7 +15,6 @@ from ..helpers.security import csrf_protect
 
 # OpenFold3 API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -60,8 +59,6 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 
-# Cost per prediction (credits)
-OPENFOLD3_CREDIT_COST = 20
 
 # NVCF initial long-poll: short so we get a 202 quickly and poll async
 NVCF_INITIAL_POLL = 30
@@ -140,12 +137,8 @@ def openfold3_page():
     db = get_db()
     user_id = session.get('user_id')
 
-    user = db.execute(
-        'SELECT credits FROM users WHERE id = %s', (user_id,)
-    ).fetchone()
-    user_credits = user['credits'] if user else 0
 
-    return render_template('openfold3.html', user_credits=user_credits)
+    return render_template('openfold3.html')
 
 
 # ============================================================================
@@ -304,21 +297,15 @@ def openfold3_predict():
 
             molecules = [molecule]
 
-        # Get user and check credits
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s',
+            'SELECT id FROM users WHERE id = %s',
             (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], OPENFOLD3_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {OPENFOLD3_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # Add ligand molecule if specified (NIM format: smiles or ccd_code)
         ligand_smiles = data.get('ligand_smiles', '').strip()
@@ -397,8 +384,6 @@ def openfold3_predict():
                     "request_id": request_id
                 }
 
-            # Deduct credits
-            charge_credits(db, session['user_id'], OPENFOLD3_CREDIT_COST)
             db.commit()
             logger.info(f"OpenFold3 prediction completed (sync): user={session['user_id']}")
             return jsonify(result)
@@ -417,7 +402,6 @@ def openfold3_predict():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'credit_cost': OPENFOLD3_CREDIT_COST,
                     'started_at': time.time(),
                     'output_format': output_format
                 })
@@ -510,9 +494,7 @@ def openfold3_status(task_id):
                     "output_format": task_meta.get('output_format', 'pdb')
                 }
 
-            # Deduct credits
             db = get_db()
-            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis
@@ -545,21 +527,13 @@ def openfold3_status(task_id):
 @app.route('/api/openfold3/info', methods=['GET'])
 @login_required
 def openfold3_info():
-    """Get OpenFold3 model information and user's available credits."""
+    """Get OpenFold3 model information."""
     try:
-        db = get_db()
-        user = db.execute(
-            'SELECT credits FROM users WHERE id = %s',
-            (session['user_id'],)
-        ).fetchone()
-
         return jsonify({
             'model': 'OpenFold3',
             'provider': 'OpenFold Consortium',
             'description': 'Next-generation biomolecular structure prediction supporting proteins, DNA, RNA, and ligands with high accuracy.',
             'max_sequence_length': None,
-            'credit_cost': OPENFOLD3_CREDIT_COST,
-            'user_credits': user['credits'] if user else 0,
             'parameters': {
                 'output_format': {'options': ['pdb', 'mmcif'], 'default': 'pdb'}
             },

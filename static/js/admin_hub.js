@@ -291,12 +291,10 @@
             $('mu-role').disabled = editing && Number(a.id) === ME;
             const team = editing ? (a.lab_team_role === 'owner' ? 'admin' : a.lab_team_role) : 'member';
             $('mu-team').value = ['none', 'member', 'billing', 'admin'].includes(team) ? team : 'member';
-            $('mu-credits').value = editing ? Number(a.credits || 0) : 100000;
             const GBb = 1024 * 1024 * 1024;
             const defGb = this.usage ? this.usage.default_storage_quota_gb : '';
             $('mu-storage').value = editing && a.storage_quota ? +(a.storage_quota / GBb).toFixed(2) : defGb;
             $('mu-storage-used').textContent = editing ? T('hub.users.storageUsed', 'In use: ') + (Number(a.storage_used || 0) / GBb).toFixed(2) + ' GB' : '';
-            if (this.usage) $('mu-credits-row').hidden = !this.usage.credits_enabled;
             $('mu-err').classList.remove('show');
             this.openModal('m-user');
             setTimeout(() => $('mu-username').focus(), 30);
@@ -309,11 +307,9 @@
                 username: $('mu-username').value.trim(),
                 role: $('mu-role').value,
                 lab_team_role: $('mu-team').value,
-                credits: parseInt($('mu-credits').value || '0', 10),
             };
             const storageGb = $('mu-storage').value.trim();
             if (storageGb !== '') body.storage_quota_gb = parseFloat(storageGb);
-            if (this.usage && !this.usage.credits_enabled) delete body.credits;
             try {
                 if (id) {
                     if (Number(id) === ME) delete body.role;
@@ -596,14 +592,6 @@
         applyUsage(u) {
             if (!u) return;
             this.usage = u;
-            const ce = $('s-credits-enabled');
-            if (ce) ce.checked = !!u.credits_enabled;
-            const hint = $('s-credits-hint');
-            if (hint) {
-                hint.textContent = u.credits_enabled
-                    ? T('hub.usage.creditsOnHint', 'Jobs are checked against and charged from each user\'s credit balance.')
-                    : T('hub.usage.creditsOffHint', 'Off: jobs run without credit checks and credit counters are hidden.');
-            }
             const sl = $('s-storage-limits-enabled');
             if (sl) sl.checked = !!u.storage_limits_enabled;
             const ds = $('s-default-storage');
@@ -611,8 +599,6 @@
             this.toggleStorageLimitFields();
             const all = $('s-apply-storage-all');
             if (all) all.checked = false;
-            const cr = $('mu-credits-row');
-            if (cr) cr.hidden = !u.credits_enabled;
         },
 
         toggleStorageLimitFields() {
@@ -634,7 +620,6 @@
             if (applyAll && !(await hubConfirm(T('hub.usage.confirmAll', 'Set the storage limit of every user to ') + gb + ' GB?'))) return;
             try {
                 const r = await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({
-                    credits_enabled: $('s-credits-enabled').checked,
                     storage_limits_enabled: limitsOn,
                     ...(limitsOn ? { default_storage_gb: gb, apply_storage_to_all: applyAll } : {}),
                 }) });

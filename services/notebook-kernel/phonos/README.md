@@ -15,7 +15,7 @@ import phonos
 # Browse models
 phonos.list_models()             # all catalog models
 phonos.list_online_models()      # only models currently online
-phonos.get_model('boltz2')       # full details (parameters, credit cost)
+phonos.get_model('boltz2')       # full details (parameters)
 
 # Submit a job
 job = phonos.boltz2.run(sequence='MKTIIALSYIFCLVAD')
@@ -28,7 +28,7 @@ phonos.download_output(job, 'structure.cif')
 phonos.list_outputs(job)         # all artifacts (for DiffDock multi-pose etc.)
 
 # User / project context
-phonos.get_credits()             # current credit balance
+phonos.get_user_info()           # your account profile
 phonos.list_projects()           # projects you have access to
 phonos.list_jobs(limit=20)       # recent jobs
 ```
@@ -61,8 +61,7 @@ that the convenience form works regardless of style:
 - `models()` → `Dict[str, ModelHandle]` (every registered handle)
 
 ### User / project
-- `get_user_info()` → dict with `credits`, `plan`, `project_count`, …
-- `get_credits()` → int or `None`
+- `get_user_info()` → dict with `plan`, `project_count`, …
 - `list_projects()` → `List[ProjectInfo]`
 - `get_project_info()` → current kernel's project context
 

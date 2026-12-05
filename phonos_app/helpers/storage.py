@@ -79,15 +79,12 @@ def get_user_storage_state(db, user_id: int) -> dict:
 
 def apply_plan_to_user(db, user_id: int, target_plan: str):
     plan_def = get_plan_definition(target_plan)
-    timestamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
     db.execute(
-        "UPDATE users SET plan = %s, credits = %s, storage_quota = %s, credits_last_reset = %s WHERE id = %s",
+        "UPDATE users SET plan = %s, storage_quota = %s WHERE id = %s",
         (
             plan_def.name,
-            plan_def.monthly_credits,
             plan_def.storage_quota_bytes,
-            timestamp,
             user_id,
         ),
     )

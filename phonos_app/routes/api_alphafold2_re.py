@@ -15,7 +15,6 @@ from ..helpers.security import csrf_protect
 
 # AlphaFold2-RE API configuration (monomer)
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -72,8 +71,6 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 
-# Cost per prediction (credits)
-ALPHAFOLD2_RE_CREDIT_COST = 20
 
 # NVCF polling settings
 # Use a longer poll window for initial POST so NVIDIA has time to either
@@ -380,12 +377,8 @@ def alphafold2_re_page():
     db = get_db()
     user_id = session.get('user_id')
 
-    user = db.execute(
-        'SELECT credits FROM users WHERE id = %s', (user_id,)
-    ).fetchone()
-    user_credits = user['credits'] if user else 0
 
-    return render_template('alphafold2_re.html', user_credits=user_credits)
+    return render_template('alphafold2_re.html')
 
 
 # ============================================================================
@@ -432,21 +425,15 @@ def alphafold2_re_predict():
                 'message': f'Sequence too long: max 4096 residues (got {len(sequence_clean)})'
             }), 400
 
-        # Check credits
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s',
+            'SELECT id FROM users WHERE id = %s',
             (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], ALPHAFOLD2_RE_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {ALPHAFOLD2_RE_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # Extract and validate MSA parameters
         msa_params = _validate_msa_params(data)
@@ -506,8 +493,6 @@ def alphafold2_re_predict():
                     "sequence_length": len(sequence_clean)
                 }
 
-            # Deduct credits on immediate success
-            charge_credits(db, session['user_id'], ALPHAFOLD2_RE_CREDIT_COST)
             db.commit()
 
             logger.info(
@@ -531,7 +516,6 @@ def alphafold2_re_predict():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'credit_cost': ALPHAFOLD2_RE_CREDIT_COST,
                     'model': 'alphafold2-re',
                     'started_at': time.time()
                 })
@@ -610,9 +594,7 @@ def alphafold2_re_status(task_id):
                     "format": "pdb"
                 }
 
-            # Deduct credits
             db = get_db()
-            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis
@@ -714,21 +696,15 @@ def alphafold2_re_multimer_predict():
 
             sequences_clean.append(cleaned)
 
-        # Check credits
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s',
+            'SELECT id FROM users WHERE id = %s',
             (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], ALPHAFOLD2_RE_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {ALPHAFOLD2_RE_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # Extract and validate MSA parameters
         msa_params = _validate_msa_params(data)
@@ -811,8 +787,6 @@ def alphafold2_re_multimer_predict():
                     "sequence_lengths": [len(s) for s in sequences_clean]
                 }
 
-            # Deduct credits
-            charge_credits(db, session['user_id'], ALPHAFOLD2_RE_CREDIT_COST)
             db.commit()
 
             logger.info(
@@ -835,7 +809,6 @@ def alphafold2_re_multimer_predict():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'credit_cost': ALPHAFOLD2_RE_CREDIT_COST,
                     'model': 'alphafold2-re-multimer',
                     'num_sequences': len(sequences_clean),
                     'started_at': time.time()
@@ -916,9 +889,7 @@ def alphafold2_re_multimer_status(task_id):
                     "num_sequences": task_meta.get('num_sequences')
                 }
 
-            # Deduct credits
             db = get_db()
-            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis
@@ -957,14 +928,8 @@ def alphafold2_re_multimer_status(task_id):
 @app.route('/api/alphafold2-re/info', methods=['GET'])
 @login_required
 def alphafold2_re_info():
-    """Get AlphaFold2-RE model information and user's available credits."""
+    """Get AlphaFold2-RE model information."""
     try:
-        db = get_db()
-        user = db.execute(
-            'SELECT credits FROM users WHERE id = %s',
-            (session['user_id'],)
-        ).fetchone()
-
         return jsonify({
             'models': {
                 'alphafold2-re': {
@@ -972,7 +937,6 @@ def alphafold2_re_info():
                     'provider': 'DeepMind',
                     'description': 'Single protein (monomer) structure prediction using AlphaFold2',
                     'max_sequence_length': 4096,
-                    'credit_cost': ALPHAFOLD2_RE_CREDIT_COST,
                     'input': {
                         'sequence': {'type': 'string', 'required': True, 'max_length': 4096},
                         'relax_prediction': {'type': 'boolean', 'default': True},
@@ -995,7 +959,6 @@ def alphafold2_re_info():
                     'description': 'Protein complex (multimer) structure prediction using AlphaFold2-Multimer',
                     'max_sequences': 6,
                     'max_sequence_length': 4096,
-                    'credit_cost': ALPHAFOLD2_RE_CREDIT_COST,
                     'input': {
                         'sequences': {
                             'type': 'array',
@@ -1024,8 +987,6 @@ def alphafold2_re_info():
                     'output': 'PDB structure',
                 },
             },
-            'credit_cost': ALPHAFOLD2_RE_CREDIT_COST,
-            'user_credits': user['credits'] if user else 0,
             'capabilities': [
                 'Single protein (monomer) structure prediction',
                 'Multi-protein complex (multimer) structure prediction (up to 6 chains)',

@@ -11,7 +11,6 @@ Available Endpoints:
     # User & Account
     GET  /api/external/v1/me                    - Get current user info
     GET  /api/external/v1/usage                 - Get API usage statistics
-    GET  /api/external/v1/credits               - Get credit balance
 
     # Models
     GET  /api/external/v1/models                - List available models
@@ -214,7 +213,7 @@ def require_external_api_key(f):
     return decorated_function
 
 
-def log_api_request(endpoint, status_code, model_type=None, credits_used=0):
+def log_api_request(endpoint, status_code, model_type=None):
     """Helper to log API request after completion."""
     if hasattr(request, 'api_start_time'):
         response_time = int((time.time() - request.api_start_time) * 1000)
@@ -228,7 +227,6 @@ def log_api_request(endpoint, status_code, model_type=None, credits_used=0):
         model_type=model_type or 'general',
         status_code=status_code,
         response_time_ms=response_time,
-        credits_used=credits_used,
         ip_address=request.remote_addr,
         user_agent=request.headers.get('User-Agent')
     )
@@ -264,7 +262,7 @@ def external_api_info():
             'base_url': API_PREFIX,
             'authentication': 'Bearer token (API key)',
             'endpoints': {
-                'user': ['/me', '/usage', '/credits'],
+                'user': ['/me', '/usage'],
                 'models': ['/models'],
                 'jobs': ['/jobs', '/jobs/<job_id>', '/jobs/<job_id>/status', '/jobs/<job_id>/result'],
                 'projects': ['/projects', '/projects/<id>', '/projects/<id>/jobs', '/projects/<id>/files'],
@@ -295,8 +293,7 @@ def external_api_me():
                 "username": "johndoe",
                 "email": "john@example.com",
                 "plan": "professional",
-                "created_at": "2024-01-01T00:00:00Z",
-                "credits_remaining": 1000
+                "created_at": "2024-01-01T00:00:00Z"
             }
         }
     """
@@ -304,7 +301,7 @@ def external_api_me():
         db = get_db()
 
         user = db.execute("""
-            SELECT id, username, email, plan, credits, created_at,
+            SELECT id, username, email, plan, created_at,
                    bio, institution, profile_picture
             FROM users
             WHERE id = %s
@@ -326,7 +323,6 @@ def external_api_me():
                 'username': user['username'],
                 'email': user['email'],
                 'plan': user['plan'] or 'free',
-                'credits_remaining': user['credits'] or 0,
                 'bio': user['bio'],
                 'institution': user['institution'],
                 'profile_picture': user['profile_picture'],
@@ -358,7 +354,6 @@ def external_api_usage():
             "status": "success",
             "usage": {
                 "total_requests": 1500,
-                "total_credits_used": 500,
                 "period": "month",
                 "by_endpoint": {...},
                 "by_model": {...}
@@ -391,7 +386,6 @@ def external_api_usage():
         totals = db.execute(f"""
             SELECT
                 COUNT(*) as total_requests,
-                COALESCE(SUM(credits_used), 0) as total_credits_used,
                 COALESCE(AVG(response_time_ms), 0) as avg_response_time
             FROM api_usage
             WHERE {base_where}
@@ -414,7 +408,7 @@ def external_api_usage():
         # Get by model
         by_model = {}
         models = db.execute(f"""
-            SELECT model_type, COUNT(*) as count, COALESCE(SUM(credits_used), 0) as credits
+            SELECT model_type, COUNT(*) as count
             FROM api_usage
             WHERE {base_where} AND model_type != 'general'
             GROUP BY model_type
@@ -431,13 +425,9 @@ def external_api_usage():
                 _canonical, model_name = resolve_model_identity(raw_mt, user_model_map=user_model_map, short=True)
             bucket = by_model.get(model_name)
             if bucket is None:
-                by_model[model_name] = {
-                    'requests': row['count'],
-                    'credits_used': row['credits']
-                }
+                by_model[model_name] = {'requests': row['count']}
             else:
                 bucket['requests'] += row['count']
-                bucket['credits_used'] += row['credits']
 
         log_api_request(f'{API_PREFIX}/usage', 200)
 
@@ -445,7 +435,6 @@ def external_api_usage():
             'status': 'success',
             'usage': {
                 'total_requests': totals['total_requests'] or 0,
-                'total_credits_used': int(totals['total_credits_used'] or 0),
                 'avg_response_time_ms': int(totals['avg_response_time'] or 0),
                 'period': period,
                 'by_endpoint': by_endpoint,
@@ -459,70 +448,6 @@ def external_api_usage():
             'status': 'error',
             'error': 'internal_error',
             'message': 'Failed to retrieve usage statistics'
-        }), 500
-
-
-@app.route(f'{API_PREFIX}/credits', methods=['GET'])
-@require_external_api_key
-def external_api_credits():
-    """
-    Get credit balance and usage summary.
-
-    Response:
-        {
-            "status": "success",
-            "credits": {
-                "balance": 1000,
-                "used_this_month": 250,
-                "plan_limit": 5000,
-                "reset_date": "2024-02-01"
-            }
-        }
-    """
-    try:
-        db = get_db()
-
-        user = db.execute("""
-            SELECT credits, plan, monthly_credits_used, credits_reset_at
-            FROM users
-            WHERE id = %s
-        """, (request.api_user_id,)).fetchone()
-
-        if not user:
-            return jsonify({
-                'status': 'error',
-                'error': 'user_not_found'
-            }), 404
-
-        # Get plan limits
-        plan_limits = {
-            'free': 100,
-            'starter': 1000,
-            'professional': 5000,
-            'enterprise': 50000
-        }
-
-        plan = user['plan'] or 'free'
-        plan_limit = plan_limits.get(plan, 100)
-
-        log_api_request(f'{API_PREFIX}/credits', 200)
-
-        return jsonify({
-            'status': 'success',
-            'credits': {
-                'balance': user['credits'] or 0,
-                'used_this_month': user['monthly_credits_used'] or 0,
-                'plan': plan,
-                'plan_limit': plan_limit,
-                'reset_date': user['credits_reset_at'].isoformat() if user['credits_reset_at'] else None
-            }
-        })
-
-    except Exception as e:
-        logger.error(f"Error in /credits endpoint: {e}", exc_info=True)
-        return jsonify({
-            'status': 'error',
-            'error': 'internal_error'
         }), 500
 
 

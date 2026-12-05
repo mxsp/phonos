@@ -30,8 +30,7 @@ class _FakeResp:
         return self._body
 
 
-def _stub_submit(project_id, payload, *, user_id=None, skip_credit=False,
-                 cost_override=None, pipeline_id=None, pipeline_stage=None,
+def _stub_submit(project_id, payload, *, user_id=None, pipeline_id=None, pipeline_stage=None,
                  skip_role_check=False, skip_rate_limit=False):
     """Record an internal job without touching Redis/workers."""
     if _submit_should_fail["v"]:

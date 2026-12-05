@@ -188,7 +188,7 @@ class PhonosClient:
 
         Example:
             >>> user = client.get_user_info()
-            >>> print(f"Credits: {user['credits_balance']}")
+            >>> print(f"User: {user['username']}")
         """
         return self._request('GET', '/api/user_info')
 

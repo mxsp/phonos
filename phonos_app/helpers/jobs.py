@@ -8,7 +8,6 @@ from phonos_app.helpers.database import get_db
 from phonos_app.helpers.paths import get_job_branch_path
 from production.config import Config
 from production.mrs_service.runtime import get_redis_connection, NEW_JOBS_QUEUE
-from .usage_limits import charge_credits, has_enough_credits
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +25,7 @@ def submit_job_helper(user_id: int, project_id: int, model_type: str, sequence: 
         custom_params: Optional custom parameters
 
     Returns:
-        dict with status, job_id, credits_used, and message
+        dict with status, job_id and message
     """
     db = get_db()
 
@@ -48,22 +47,9 @@ def submit_job_helper(user_id: int, project_id: int, model_type: str, sequence: 
     else:
         job_name = name
 
-    # Calculate credits
-    credits_cost = model_info.get('cost', 10)  # Default to 10 if not specified
-
-    # Check user has enough credits
-    user = db.execute('SELECT credits FROM users WHERE id = %s', (user_id,)).fetchone()
+    user = db.execute('SELECT id FROM users WHERE id = %s', (user_id,)).fetchone()
     if not user:
         return {'status': 'error', 'message': 'User not found'}
-
-    if not has_enough_credits(db, user['credits'], credits_cost):
-        return {
-            'status': 'error',
-            'message': f'Insufficient credits. Required: {credits_cost}, Available: {user["credits"]}'
-        }
-
-    # Deduct credits
-    charge_credits(db, user_id, credits_cost)
 
     # Create job record
     try:
@@ -124,7 +110,6 @@ def submit_job_helper(user_id: int, project_id: int, model_type: str, sequence: 
         return {
             'status': 'success',
             'job_id': job_id,
-            'credits_used': credits_cost,
             'message': 'Job submitted successfully'
         }
 

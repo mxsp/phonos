@@ -521,32 +521,8 @@ class StripeService:
             customer_id = invoice.get('customer')
             subscription_id = invoice.get('subscription')
 
-            # Reset monthly credits when invoice is paid
-            conn = get_db_connection()
-            try:
-                cursor = conn.cursor()
-
-                # Get user's plan
-                user = cursor.execute(
-                    "SELECT plan FROM users WHERE stripe_customer_id = %s",
-                    (customer_id,)
-                ).fetchone()
-
-                if user:
-                    from plan_service import get_plan_credit_quota
-                    monthly_credits = get_plan_credit_quota(user['plan'])
-
-                    cursor.execute(
-                        """UPDATE users
-                           SET credits = %s,
-                               credits_last_reset = CURRENT_TIMESTAMP
-                           WHERE stripe_customer_id = %s""",
-                        (monthly_credits, customer_id)
-                    )
-                    conn.commit()
-                    logger.info(f"Reset credits for customer {customer_id} to {monthly_credits}")
-            finally:
-                conn.close()
+            # A paid invoice keeps the subscription active; there is nothing to top up.
+            logger.info(f"Invoice paid for customer {customer_id} (subscription {subscription_id})")
 
         except Exception as e:
             logger.error(f"Error handling invoice.paid: {e}", exc_info=True)
@@ -563,11 +539,10 @@ class StripeService:
             days: Number of days for the trial (default 30)
         """
         try:
-            from plan_service import get_plan_storage_quota, get_plan_credit_quota
+            from plan_service import get_plan_storage_quota
 
             trial_end = datetime.now() + timedelta(days=days)
             storage_quota = get_plan_storage_quota(plan_name)
-            monthly_credits = get_plan_credit_quota(plan_name)
 
             conn = get_db_connection()
             try:
@@ -577,10 +552,9 @@ class StripeService:
                        SET plan = %s,
                            trial_end_date = %s,
                            subscription_status = 'trialing',
-                           storage_quota = %s,
-                           credits = %s
+                           storage_quota = %s
                        WHERE id = %s""",
-                    (plan_name, trial_end, storage_quota, monthly_credits, user_id)
+                    (plan_name, trial_end, storage_quota, user_id)
                 )
                 conn.commit()
                 logger.info(f"Granted {days}-day free trial of {plan_name} to user {user_id}")

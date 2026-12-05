@@ -15,7 +15,6 @@ from ..helpers.security import csrf_protect
 
 # ProteinMPNN-RE API configuration
 from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
-from ..helpers.usage_limits import charge_credits, has_enough_credits
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -60,8 +59,6 @@ class _DynamicNvidiaKey:
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
 
-# Cost per prediction (credits)
-PROTEINMPNN_CREDIT_COST = 20
 
 # NVCF polling settings
 NVCF_POLL_SECONDS = 300
@@ -140,13 +137,8 @@ def proteinmpnn_re_page():
     db = get_db()
     user_id = session.get('user_id')
 
-    # Get user credits
-    user = db.execute(
-        'SELECT credits FROM users WHERE id = %s', (user_id,)
-    ).fetchone()
-    user_credits = user['credits'] if user else 0
 
-    return render_template('proteinmpnn_re.html', user_credits=user_credits)
+    return render_template('proteinmpnn_re.html')
 
 
 # ============================================================================
@@ -210,21 +202,15 @@ def proteinmpnn_re_predict():
             elif isinstance(pdb_path_chains_raw, str):
                 pdb_path_chains = [c.strip() for c in pdb_path_chains_raw.split(',') if c.strip()]
 
-        # Get user and check credits
         db = get_db()
         user = db.execute(
-            'SELECT id, credits FROM users WHERE id = %s',
+            'SELECT id FROM users WHERE id = %s',
             (session['user_id'],)
         ).fetchone()
 
         if not user:
             return jsonify({'error': True, 'message': 'User not found'}), 404
 
-        if not has_enough_credits(db, user['credits'], PROTEINMPNN_CREDIT_COST):
-            return jsonify({
-                'error': True,
-                'message': f'Insufficient credits. Need {PROTEINMPNN_CREDIT_COST}, have {user["credits"]}'
-            }), 402
 
         # Extract optional parameters with defaults and clamping
         ca_only = bool(data.get('ca_only', False))
@@ -294,8 +280,6 @@ def proteinmpnn_re_predict():
                 logger.error(f"ProteinMPNN-RE unexpected content type: {content_type}")
                 return _cloudflare_error(520)
 
-            # Immediate result - deduct credits and return
-            charge_credits(db, session['user_id'], PROTEINMPNN_CREDIT_COST)
             db.commit()
             logger.info(f"ProteinMPNN-RE prediction completed (sync): user={session['user_id']}")
             return jsonify(result)
@@ -314,7 +298,6 @@ def proteinmpnn_re_predict():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'credit_cost': PROTEINMPNN_CREDIT_COST,
                     'started_at': time.time(),
                     'pdb_path_chains': pdb_path_chains or [],
                     'num_seq_per_target': num_seq_per_target
@@ -405,9 +388,7 @@ def proteinmpnn_re_status(task_id):
             else:
                 result = {"raw_content": status_response.text[:5000]}
 
-            # Deduct credits
             db = get_db()
-            charge_credits(db, session['user_id'], task_meta['credit_cost'])
             db.commit()
 
             # Remove task from Redis
@@ -441,20 +422,12 @@ def proteinmpnn_re_status(task_id):
 @app.route('/api/proteinmpnn-re/info', methods=['GET'])
 @login_required
 def proteinmpnn_re_info():
-    """Get ProteinMPNN-RE model information and user's available credits."""
+    """Get ProteinMPNN-RE model information."""
     try:
-        db = get_db()
-        user = db.execute(
-            'SELECT credits FROM users WHERE id = %s',
-            (session['user_id'],)
-        ).fetchone()
-
         return jsonify({
             'model': 'ProteinMPNN-RE',
             'provider': 'IPD',
             'description': 'Inverse folding model for protein sequence design from PDB structure',
-            'credit_cost': PROTEINMPNN_CREDIT_COST,
-            'user_credits': user['credits'] if user else 0,
             'parameters': {
                 'input_pdb': {'type': 'string', 'required': True, 'description': 'Input PDB structure content'},
                 'pdb_path_chains': {'type': 'array', 'required': False, 'description': 'Chain IDs to design (defaults to all chains)'},

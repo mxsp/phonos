@@ -288,7 +288,6 @@
             ['Model', job.model || ''],
             ['Project', job.project_id != null ? '#' + job.project_id : ''],
             ['Job', job.job_id || ''],
-            ['Cost', job.cost != null ? job.cost + ' credits' : ''],
         ];
         const grid = h('div', { class: 'pa-job-output-rows' });
         rows.forEach(function (pair) {
@@ -399,7 +398,6 @@
             ['Model', modelName],
             ['Name', draft.name || ''],
             ['Input', action.input_summary || (draft.sequence ? draft.sequence.length + ' residues' : 'file #' + draft.file_id)],
-            ['Cost', (action.cost != null ? action.cost + ' credits' : '') + (action.credits != null ? ' · ' + action.credits + ' available' : '')],
         ];
         rows.forEach(function (pair) {
             body.appendChild(h('div', { class: 'pa-context-row' }, [
@@ -428,9 +426,6 @@
             });
             body.appendChild(files);
         }
-        if (action.cost != null && action.credits != null && action.credits < action.cost) {
-            body.appendChild(h('div', { class: 'pa-error', text: 'Not enough credits for this run.' }));
-        }
         if (draft.sequence) {
             body.appendChild(h('details', { class: 'pa-tool-args' }, [
                 h('summary', { text: 'Input preview' }),
@@ -440,7 +435,6 @@
         const status = h('div', { class: 'pa-settings-status' });
         let outputHost = null;
         const run = button(auto ? 'Run automatically' : 'Run job', 'pa-btn pa-btn-primary', async function () {
-            if (action.cost != null && action.credits != null && action.credits < action.cost) return;
             run.disabled = true;
             run.textContent = 'Submitting…';
             status.textContent = 'Queueing the job…';
@@ -1132,7 +1126,7 @@
         const box = h('div', { class: 'pa-empty' }, [
             h('div', { class: 'pa-empty-icon' }, [icon('spark', 26)]),
             h('h2', { text: 'What are we working on?' }),
-            h('p', { text: 'It reads your projects, jobs, files, models, pipelines and credits through tools — and keeps every change behind your confirmation.' }),
+            h('p', { text: 'It reads your projects, jobs, files, models and pipelines through tools — and keeps every change behind your confirmation.' }),
         ]);
         const suggestions = (state.context && state.context.suggestions) || [];
         if (suggestions.length) {
@@ -1587,7 +1581,7 @@
             if (!state.autoSpeak && window.speechSynthesis) window.speechSynthesis.cancel();
         }, 'speaker');
         const autoBtn = button('Auto-run', 'pa-mini-btn' + (state.chat && state.chat.write_mode ? ' is-active' : ''), function () { toggleAutoRun(); }, 'bolt');
-        autoBtn.title = 'Let Copilot submit bio-model jobs without a second confirmation. Jobs still cost credits.';
+        autoBtn.title = 'Let Copilot submit bio-model jobs without a second confirmation.';
         voiceBar.appendChild(liveBtn);
         voiceBar.appendChild(speakBtn);
         voiceBar.appendChild(autoBtn);
@@ -2126,7 +2120,6 @@
                                 h('span', { text: String(job.status || '') }),
                             ]),
                             h('strong', { text: job.name || job.job_id }),
-                            h('span', { class: 'pa-run-cost', text: job.cost != null ? job.cost + ' cr' : '' }),
                         ]),
                         h('p', { class: 'pa-run-meta', text: [job.model, job.project_name, job.created_at].filter(Boolean).join(' · ') }),
                         h('div', { class: 'pa-run-actions' }, [
@@ -2181,7 +2174,6 @@
                     h('div', { class: 'pa-model-head' }, [
                         h('strong', { text: model.short_name || model.name }),
                         h('span', { class: 'pa-badge ' + (ready ? '' : 'is-off'), text: ready ? 'active' : 'retired' }),
-                        h('span', { class: 'pa-model-cost', text: (model.credit_cost || 20) + ' cr' }),
                     ]),
                     h('p', { class: 'pa-model-task', text: (model.task || '').replace(/_/g, ' ') + (model.output_extension ? ' → ' + model.output_extension : '') }),
                     h('p', { class: 'pa-tool-desc', text: model.description || '' }),

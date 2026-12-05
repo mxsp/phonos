@@ -1,4 +1,4 @@
-"""API key management endpoints - available for all users with credit-based usage."""
+"""API key management endpoints - available for all users."""
 
 import logging
 from flask import Flask, jsonify, request, session
@@ -156,7 +156,6 @@ def register_api_keys_routes(app: Flask):
             result = db.execute("""
                 SELECT
                     COUNT(*) as total_requests,
-                    SUM(credits_used) as total_credits,
                     AVG(response_time_ms) as avg_response_time
                 FROM api_usage
                 WHERE user_id = %s
@@ -182,7 +181,6 @@ def register_api_keys_routes(app: Flask):
                 'status': 'success',
                 'stats': {
                     'total_requests': stats['total_requests'] or 0,
-                    'total_credits': stats['total_credits'] or 0,
                     'avg_response_time': float(stats['avg_response_time']) if stats['avg_response_time'] else 0,
                     'by_endpoint': by_endpoint
                 }

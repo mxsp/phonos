@@ -1,6 +1,6 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
-> **Beta Release (`v1.6.0`):** Phonos is currently in active Beta (indicated by the top `Beta Release` banner across web views). Core workflows are functional and tested, while self-hosted GPU model containers and new discovery integrations continue to evolve rapidly.  
+> **Beta Release (`v1.7.1`):** Phonos is currently in active Beta (indicated by the top `Beta Release` banner across web views). Core workflows are functional and tested, while self-hosted GPU model containers and new discovery integrations continue to evolve rapidly.  
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
 
@@ -142,7 +142,7 @@ Then start Phonos:
 
 Starting Phonos when it is already running opens the running instance in your browser instead of failing. If another program holds the default port, Phonos picks the next free one and prints the URL; a port you choose with `--port` is never changed silently.
 
-**Self-hosted defaults:** a self-hosted lab (`LOCAL_LAB_MODE=true`, no Stripe key) has no plan caps, no credits, no per-user storage quotas and no email verification. Accounts need only a username and password, and project invitations go by username (the invite box suggests matching users). The real limit is the server's disk; admins can switch storage quotas or credits on in **Server Settings → Updates & Instance → Usage & limits**.
+**Self-hosted defaults:** a self-hosted lab (`LOCAL_LAB_MODE=true`, no Stripe key) has no plan caps, no per-user storage quotas and no email verification. Accounts need only a username and password, and project invitations go by username (the invite box suggests matching users). The real limit is the server's disk; admins can switch storage quotas on in **Server Settings → Updates & Instance → Usage & limits**.
 
 ### Option 3: Docker Compose (Playground + Production + PostgreSQL + Redis + MRS)
 
@@ -336,7 +336,7 @@ phonos update --apply [--tag vX.Y.Z] [--allow-downgrade]
 Key environment variables (`.env.example`):
 - `SECRET_KEY`, `ENCRYPTION_KEY`: Session signing and AES/Fernet vault keys (auto-generated in `.data/` if blank in standalone mode).
 - `PHONOS_MODE`, `PHONOS_BIND_HOST`, `PHONOS_LOCALNET_ONLY` (`1` blocks non-private IPs by default), `PHONOS_TRUST_PROXY`, `PHONOS_HTTPS`, `LOCAL_LAB_MODE`, `ENABLE_2FA` (email verification + login codes; off by default), `ALLOW_PUBLIC_SIGNUP`.
-- `PHONOS_PLAN_LIMITS_ENABLED`, `PHONOS_STORAGE_LIMITS_ENABLED`, `PHONOS_CREDITS_ENABLED`: force plan caps, per-user storage quotas or credits on (`1`) or off (`0`); by default they are off on a self-hosted lab and on for hosted instances.
+- `PHONOS_PLAN_LIMITS_ENABLED`, `PHONOS_STORAGE_LIMITS_ENABLED`: force plan caps or per-user storage quotas on (`1`) or off (`0`); by default they are off on a self-hosted lab and on for hosted instances. Phonos has no credits: jobs, pipelines and batches are never charged.
 - `DATABASE_URL` (PostgreSQL 16 in Docker Compose; SQLite default standalone), `REDIS_HOST`, `REDIS_PORT`.
 - `NOTEBOOK_BACKEND` (`auto` prefers Docker container isolation when available and falls back to the local Python kernel).
 - `PHONOS_UPDATE_REPO` (default `mxsp/phonos`).

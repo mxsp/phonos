@@ -78,6 +78,7 @@ window.HubModels = function (util) {
         esm2: ['ESM-2', 'indigo', 'align'],
         prott5: ['PROTT5', 'blue', 'align'],
         foldseek: ['FSEEK', 'teal', 'align'],
+        cellgemma: ['CGEMMA', 'teal', 'dna'],
     };
     const CAT_THEME = {
         structure: ['blue', 'fold'],
@@ -87,6 +88,7 @@ window.HubModels = function (util) {
         molecules: ['pink', 'molecule'],
         genomics: ['orange', 'dna'],
         embeddings: ['indigo', 'align'],
+        cells: ['teal', 'dna'],
     };
 
     function cardTheme(m) {

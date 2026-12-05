@@ -592,3 +592,45 @@ def test_protgpt2_cleans_generations_and_validates_settings():
                 {"temperature": "hot"}, {"seed": -1}):
         with pytest.raises(ValueError):
             server.parse(bad)
+
+
+def test_cellgemma_prompt_follows_the_model_card(monkeypatch):
+    server = load_server("cellgemma")
+    monkeypatch.setitem(server.CACHE, "kg", {"MYC": "MYC encodes a transcription factor."})
+    spec = server.parse({"dataset": "tahoe", "drug_name": "Panobinostat", "smiles": "C C", "concentration": "0.5",
+                         "control_expression": "GAPDH 5\nMYC 3\nACTB 0\nTP53 1"})
+    assert spec["perturbations"][0]["concentration"] == "0.5 uM" and spec["perturbations"][0]["smiles"] == "CC"
+    genes, ctrl = server.baseline_cell(spec)
+    prompt, baseline = server.build_prompt(spec, genes, ctrl, {"ACTB": 2.0, "MYC": -3.5})
+    assert prompt.startswith(server.PREAMBLE + "\n\nDrug name: Panobinostat\nDrug SMILES: CC\nConcentration: 0.5 uM\n\n")
+    assert "Source: GAPDH MYC TP53\n\n" in prompt  # ranked, positive values only
+    assert prompt.endswith("Mean Global prediction: GAPDH ACTB TP53\nTarget: ")  # max(0, ctrl + mean)
+    assert baseline == [5.0, 0.0, 2.0, 1.0]
+    assert server.wrap("x") == "<bos><|turn>user\nx<turn|>\n<|turn>model\n"
+    knock = server.parse({"perturbation_type": "crispr", "gene": "myc"})
+    assert server.perturbation_text(knock["perturbations"][0]) == "Gene knockdown: MYC encodes a transcription factor."
+    with pytest.raises(ValueError):
+        server.parse({"dataset": "mars"})
+    with pytest.raises(ValueError):
+        server.parse({"perturbation_type": "crispr", "gene": "not a gene!"}) and server.perturbation_text(
+            server.parse({"perturbation_type": "crispr", "gene": "not a gene!"})["perturbations"][0])
+
+
+def test_cellgemma_parses_genes_and_runs_the_decoder():
+    torch = pytest.importorskip("torch")
+    server = load_server("cellgemma")
+    up, down = server.parse_genes("+CDKN1A -MYC +cdkn1a -FOO +GADD45A", known={"CDKN1A", "MYC", "GADD45A"})
+    assert up == ["CDKN1A", "GADD45A"] and down == ["MYC"]
+    rows = server.decoder_features(up, down)
+    assert [g for g, _ in rows] == ["CDKN1A", "GADD45A", "MYC"]
+    assert rows[2][1][:4] == [0.0, 0.0, 2.0, 1.0] and len(rows[0][1]) == 12 and rows[0][1][-1] == 1.0
+    # A decoder that outputs +1 for the first gene and -100 for the second: positive residuals pass through,
+    # negative ones are bounded so expression never drops below zero.
+    decoder = {"bn": None, "layers": [(torch.tensor([[0.0] * 12 + [1.0]]), torch.tensor([0.0]))]}
+    residual = server.run_decoder(decoder, [r[1] for r in rows[:1]], [1.0])
+    assert residual[0] == pytest.approx(1.0, abs=1e-4)
+    decoder = {"bn": None, "layers": [(torch.tensor([[0.0] * 13]), torch.tensor([-100.0]))]}
+    residual = server.run_decoder(decoder, [rows[0][1]], [2.0])
+    assert -2.0 <= residual[0] < 0
+    out = server.changes(["CDKN1A"], ["MYC"], ["CDKN1A", "MYC"], [1.0, 3.0], [1.5, 3.0], {"CDKN1A": 0.2, "MYC": -1.0}, 10)
+    assert out[0]["gene"] == "MYC" and out[0]["lfc"] == -1.0 and out[1]["predicted"] == 1.7

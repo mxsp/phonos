@@ -314,6 +314,9 @@ RESPONSES = {
                     "model_type": "ligand_mpnn"}, "fasta"),
     "prostt5": ({"mode": "aa2fold", "three_di": "dvvlq", "length": 5}, "json"),
     "protgpt2": ({"sequences": ["MGEAAKL"], "mfasta": ">protgpt2_1\nMGEAAKL\n", "model": "nferruz/ProtGPT2"}, "fasta"),
+    "cellgemma": ({"up_genes": ["CDKN1A"], "down_genes": ["MYC"], "raw_output": "+CDKN1A -MYC", "dataset": "tahoe",
+                   "changes": [{"gene": "MYC", "baseline": 3.2, "predicted": 1.9, "lfc": -1.3, "direction": "down"}],
+                   "model": "google/cellgemma-e4b", "decoded": True}, "json"),
 }
 
 

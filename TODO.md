@@ -26,6 +26,11 @@ Docker/GPU host, a second computer, or a product decision. Items already finishe
       AlphaFold2/ColabFold and GenMol.
 - [ ] Optional access token for model containers (they have no authentication today).
 
+- [ ] CellGemma: build `deploy/models/cellgemma` and run one prediction on a GPU host (20 GB+ VRAM; ~16 GB download).
+      Prompt, gene parsing and decoder math are unit-tested; still to confirm on real weights: the shape of
+      `controls_sample.json` / `mean_delta_global.json`, the decoder's `rank` feature convention, and the cytokine
+      prompt line (the card shows drug and knockdown examples only).
+
 ## Job execution
 
 - [ ] Built-in jobs now run on the server itself when no worker sends heartbeats for the model

@@ -20,6 +20,7 @@ CATEGORIES = {
     "molecules": "Small molecules",
     "genomics": "DNA / RNA",
     "embeddings": "Embeddings & search",
+    "cells": "Single-cell & perturbation",
 }
 
 CATEGORY_OF = {
@@ -30,6 +31,7 @@ CATEGORY_OF = {
     "genmol": "molecules", "molmim": "molecules", "chemberta": "molecules",
     "evo2": "genomics", "dnabert2": "genomics", "nucleotide-transformer": "genomics",
     "esm2": "embeddings", "prott5": "embeddings", "prostt5": "embeddings", "foldseek": "embeddings",
+    "cellgemma": "cells",
 }
 
 # Models whose weights are hosted on Hugging Face: the Model Library links to the repo so the license,
@@ -40,7 +42,7 @@ HF_REPOS = {
     "prott5": "Rostlab/prot_t5_xl_half_uniref50-enc", "chemberta": "DeepChem/ChemBERTa-77M-MTR",
     "dnabert2": "zhihan1996/DNABERT-2-117M",
     "nucleotide-transformer": "InstaDeepAI/nucleotide-transformer-v2-100m-multi-species",
-    "prostt5": "Rostlab/ProstT5", "protgpt2": "nferruz/ProtGPT2",
+    "prostt5": "Rostlab/ProstT5", "protgpt2": "nferruz/ProtGPT2", "cellgemma": "google/cellgemma-e4b",
 }
 
 _URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/\-]*)?$")
@@ -124,6 +126,12 @@ NEW_MODELS: List[Dict[str, Any]] = [
            "MIT / Apache-2.0 (upstream is inconsistent)", "huggingface.co/nferruz/ProtGPT2 (~3.1 GB)", "huggingface.co/nferruz/ProtGPT2",
            ram=12, disk=10, cpu="Runs on CPU, a few seconds per sequence.",
            deployable=True, api_path="/biology/nferruz/protgpt2/generate"),
+    _entry("cellgemma", "CellGemma", "Predict single-cell transcriptional responses to drugs, knockdowns and cytokines",
+           8119, "Apache-2.0", "huggingface.co/google/cellgemma-e4b (Gemma 4 E4B, ~16 GB, plus 13 dataset decoders)",
+           "huggingface.co/spaces/google/cellgemma", gpu="recommended", vram=20, ram=40, disk=40,
+           cpu="Runs on CPU in float32 (about 32 GB RAM), slowly: minutes per prediction.",
+           deployable=True, api_path="/biology/google/cellgemma/predict",
+           note="Research use only. Predictions are model outputs for hypothesis generation, not measurements."),
 ]
 
 _DEMO = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ"
@@ -288,6 +296,34 @@ INPUTS: Dict[str, List[Dict[str, Any]]] = {
         _in("num_sequences", "Sequences to generate", "number", False, "3", min=1, max=8, step=1,
             help="Only used by Inverse folding."),
     ],
+    "cellgemma": [
+        _in("dataset", "Dataset / cell context", "select", False, "tahoe",
+            options=[{"value": v, "label": l} for v, l in (
+                ("tahoe", "Tahoe-100M (drugs, cancer cell lines)"), ("k562", "K562 CRISPRi (Replogle)"),
+                ("hepg2", "HepG2 CRISPRi (Nadig)"), ("jurkat", "Jurkat CRISPRi (Nadig)"), ("rpe1", "RPE1 CRISPRi (Replogle)"),
+                ("l1000", "L1000 (drugs)"), ("sciplex", "sci-Plex (drugs)"), ("emeraldbay", "Emerald Bay (drugs)"),
+                ("norman", "Norman (combinatorial CRISPRa)"), ("vcc", "Virtual Cell Challenge"),
+                ("parse", "Parse (cytokines, PBMC)"), ("dong", "Dong (cytokines)"), ("tisch", "TISCH (clinical)"))],
+            help="Selects the expression decoder and the dataset-wide mean prediction the model was trained with."),
+        _in("perturbation_type", "Perturbation", "select", False, "drug",
+            options=[{"value": "drug", "label": "Drug (name, SMILES, concentration)"},
+                     {"value": "crispr", "label": "CRISPR knockdown (gene)"},
+                     {"value": "cytokine", "label": "Cytokine (gene)"},
+                     {"value": "other", "label": "Other (free text, e.g. a clinical treatment)"}]),
+        _in("drug_name", "Drug name", "text", False, "Panobinostat"),
+        _in("smiles", "Drug SMILES", "smiles", False, "Cc1[nH]c2ccccc2c1CCNCc1ccc(/C=C/C(=O)NO)cc1"),
+        _in("concentration", "Concentration", "text", False, "0.5 uM", help="With units, e.g. 0.5 uM."),
+        _in("gene", "Gene (knockdown or cytokine)", "text", False, placeholder="e.g. MYC"),
+        _in("description", "Description (Other)", "textarea", False),
+        _in("cell_index", "Sample control cell", "number", False, "0", min=0, max=100000, step=1,
+            help="A control cell from the model repository's sample (Tahoe and K562 only)."),
+        _in("control_expression", "Your control cell (optional)", "textarea", False,
+            help="One 'GENE value' per line: log1p-normalised pseudobulk expression, HGNC symbols. "
+                 "Overrides the sample cell.", placeholder="GAPDH 5.12\nACTB 4.87"),
+        _in("temperature", "Temperature", "number", False, "0", min=0, max=1.5, step=0.05,
+            help="0 = greedy (the Space's default); the model card recommends 0.7."),
+        _in("max_new_tokens", "Maximum output tokens", "number", False, "1024", min=32, max=8192, step=32),
+    ],
     "protgpt2": [
         _in("num_sequences", "Sequences", "number", False, "3", min=1, max=10, step=1,
             help="How many new protein sequences to generate."),
@@ -375,6 +411,11 @@ NEW_RUN_SPECS: Dict[str, Dict[str, Any]] = {
     "prostt5": {
         "output": "json", "result_path": "", "runtime_s": 300,
         "schema": [_field("sequence", "Sequence", "textarea", default=_DEMO)],
+    },
+    "cellgemma": {
+        "output": "json", "result_path": "", "runtime_s": 900,
+        "schema": [_field("dataset", "Dataset", "text", False, "tahoe"),
+                   _field("drug_name", "Drug name", "text", False, "Panobinostat")],
     },
     "protgpt2": {
         "output": "fasta", "result_path": "mfasta", "runtime_s": 300,

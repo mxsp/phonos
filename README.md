@@ -60,6 +60,7 @@
 | **Protein Design** | **RFdiffusion** | `8106` | BSD-3-Clause | Required (12 GB+ VRAM) | Yes (`rfdiffusion`) | De novo backbone design via contig maps |
 | **Protein Design** | **LigandMPNN** | `8114` | MIT | Optional (fast on CPU) | Yes (`ligandmpnn`) | ProteinMPNN that sees ligands, metals and nucleic acids; fix or redesign chains and residues |
 | **Protein Design** | **ProtGPT2** | `8118` | MIT / Apache-2.0 (upstream inconsistent, verify) | Optional (CPU friendly) | Yes (`protgpt2`) | Generates novel protein sequences (unconditional) |
+| **Single-cell** | **CellGemma** | `8119` | Apache-2.0 | Recommended (20 GB+ VRAM; CPU possible with ~32 GB RAM) | Yes (`cellgemma`) | Predicts transcriptional responses of single cells to drugs, CRISPR knockdowns and cytokines (Google DeepMind, Gemma 4 E4B) |
 | **Docking** | **DiffDock-L** | `8104` | MIT | Recommended (12 GB+ VRAM) | Yes (`diffdock`) | Ligand pose prediction from SMILES, SDF, or MOL2 |
 | **Docking** | **GNINA** | `8122` | Apache-2.0 OR GPL-2.0 (image bundles GPL OpenBabel; CNN weights unstated, verify) | Recommended (4 GB+ VRAM) | Yes (`gnina`) | CNN-scored docking requiring 3D `.sdf`/`.mol` ligand input |
 | **Docking** | **P2Rank** | `8129` | MIT | None (CPU Java) | Yes (`p2rank`) | Binding-pocket detection in seconds |

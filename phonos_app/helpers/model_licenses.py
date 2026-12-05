@@ -299,6 +299,17 @@ INFO: Dict[str, Dict[str, Any]] = {
         "license (Copyright 2022 Noelia Ferruz / ProtGPT2). Both are permissive and allow commercial use, but confirm which one applies "
         "before you redistribute. Unconditional generator: it proposes sequences, it does not predict that they fold or work. "
         + DUAL_USE + " " + HF_NOTE, verify=True),
+    "cellgemma": _i(
+        "Apache-2.0", "Apache-2.0", "yes",
+        {"code": _HF + "spaces/google/cellgemma", "code_license": _HF + "spaces/google/cellgemma/blob/main/README.md",
+         "weights": _HF + "google/cellgemma-e4b", "weights_license": "https://ai.google.dev/gemma/apache_2",
+         "terms": "https://ai.google.dev/gemma/apache_2", "paper": _HF + "google/cellgemma-e4b"},
+        "Google DeepMind. CellGemma (google/cellgemma-e4b), a Gemma 4 E4B model for single-cell perturbation response "
+        "prediction. Hugging Face model card (2026).",
+        "Model card and Space declare Apache-2.0 (license link: ai.google.dev/gemma/apache_2); not gated. Built on "
+        "google/gemma-4-E4B-it. Two stages: the language model ranks differentially expressed genes, a small per-dataset "
+        "decoder from the same repository maps them to expression and log-fold changes. Predictions are for research "
+        "hypotheses, not a substitute for experiments. " + HF_NOTE),
 }
 
 # Services a model option can send data to; surfaced next to the option and on the Licenses page.

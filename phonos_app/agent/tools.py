@@ -1635,8 +1635,12 @@ from .science_tools import SCIENCE_SPECS  # noqa: E402
 from .cowork_tools import COWORK_SPECS  # noqa: E402
 
 from .platform_tools import PLATFORM_SPECS  # noqa: E402
+from .artifact_tools import ARTIFACT_TOOL_SPECS  # noqa: E402
+from .lab_tools import LAB_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
 TOOL_SPECS.extend(PLATFORM_SPECS)
+TOOL_SPECS.extend(ARTIFACT_TOOL_SPECS)
+TOOL_SPECS.extend(LAB_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}

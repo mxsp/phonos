@@ -44,6 +44,7 @@ CODE_EXT = {
     "python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts", "bash": "sh",
     "shell": "sh", "sh": "sh", "r": "R", "sql": "sql", "yaml": "yaml", "toml": "toml", "julia": "jl",
     "rust": "rs", "go": "go", "c": "c", "cpp": "cpp", "java": "java", "cypher": "cypher",
+    "diff": "diff", "patch": "patch",
 }
 
 

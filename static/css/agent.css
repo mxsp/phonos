@@ -1959,3 +1959,62 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
     .pa-panel-actions { justify-content: flex-start; }
     .pa-graph-search { min-width: 0; flex: 1 1 100%; }
 }
+
+/* ---------------------------------------------------------------------------
+   Layout fixes (2026-12): the page fits the window, every tab scrolls, visible focus
+   --------------------------------------------------------------------------- */
+.agent-page-body:not(.is-embedded) {
+    height: 100dvh;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.agent-page-body:not(.is-embedded) > .phonos-beta-banner,
+.agent-page-body:not(.is-embedded) > .agent-page-header { flex: none; }
+.agent-page-body:not(.is-embedded) > .agent-page-root { flex: 1 1 auto; height: auto; min-height: 0; }
+.agent-page-body.is-embedded .agent-page-root { height: 100dvh; }
+/* An open Phonos Shell drawer takes the bottom of the window: leave room for it. */
+.pshell-open .agent-page-body:not(.is-embedded) { height: calc(100dvh - var(--pshell-h, 25vh)); }
+.pshell-open .agent-page-body.is-embedded .agent-page-root { height: calc(100dvh - var(--pshell-h, 25vh)); }
+.pa-shell { height: 100%; min-height: 0; }
+.pa-main { min-height: 0; overflow: hidden; }
+.pa-main-body, .pa-panel-body { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.pa-main-body > .pa-tab-panel, .pa-panel-body > .pa-tab-panel {
+    flex: 1 1 auto; height: auto; min-height: 0;
+    overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+}
+/* Chat scrolls its message list, the composer stays put. */
+.pa-main-body > .pa-tab-panel[data-tab="chat"], .pa-panel-body > .pa-tab-panel[data-tab="chat"] { overflow: hidden; }
+.pa-tab-panel[data-tab="chat"] > .pa-chat { height: 100%; min-height: 0; }
+.pa-messages { min-height: 120px; overscroll-behavior: contain; }
+.pa-side, .pa-rail { min-height: 0; overflow-y: auto; }
+/* Workspace and graph manage their own inner scrollers. */
+.pa-art-list, .pa-art-viewer, .pa-graph-side { max-height: none; }
+
+/* Tabs: scroll sideways without a heavy scrollbar. */
+.pa-tabs { overflow-x: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+.pa-tabs::-webkit-scrollbar { height: 4px; }
+.pa-tabs::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 4px; }
+
+/* Compact admin notice. */
+.pa-disabled-banner { display: flex; align-items: center; gap: 8px; }
+.pa-disabled-banner[hidden] { display: none; }
+.pa-disabled-banner > span { flex: 1; min-width: 0; }
+
+/* Offered (not forced) navigation from a tool. */
+.pa-action-offer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0; padding: 8px 10px;
+    border: 1px dashed var(--pa-accent-line, rgba(34, 211, 238, 0.45)); border-radius: var(--radius-sm, 6px); font-size: 0.8rem; }
+.pa-action-offer > span { flex: 1; min-width: 0; color: var(--text-secondary, #C7D0DB); }
+
+/* Visible keyboard focus everywhere in Copilot. */
+.agent-page-body :focus-visible, #pa-panel :focus-visible {
+    outline: 2px solid var(--pa-accent, #22d3ee);
+    outline-offset: 2px;
+}
+.agent-page-body textarea:focus-visible, .agent-page-body input:focus-visible { outline-offset: 0; }
+
+@media (max-width: 720px) {
+    .pa-composer { width: calc(100% - 16px); margin-bottom: 8px; }
+    .pa-messages { padding: 14px 10px 8px; }
+}

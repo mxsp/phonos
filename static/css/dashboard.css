@@ -2311,7 +2311,9 @@ tr:hover td {
   min-height: 0;
   padding: 14px 18px 34px;
   gap: 12px;
-  overflow: hidden;
+  /* The file grid scrolls itself; if the wrapped command bar leaves it no room (phones), scroll the frame. */
+  overflow-x: hidden;
+  overflow-y: auto;
   box-sizing: border-box;
 }
 .fm-fullframe .dash-v4-command-bar {

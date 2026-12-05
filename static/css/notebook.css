@@ -6682,8 +6682,12 @@ body.nb-app {
     .nb-title-input { min-width: 0; width: 100%; }
     .nb-kernel-name { display: none; }
 
-    .nb-toolbar { padding: 0 8px; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .nb-toolbar { padding: 0 8px; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
+                  min-width: 0; max-width: 100%; box-sizing: border-box; }
     .nb-toolbar > * { flex: none; }
+    /* Collapsed side panels are parked off-screen; they must not widen the page. */
+    .nb-layout { overflow-x: clip; }
+    html, body { overflow-x: hidden; }
 
     .nb-statusbar { overflow: hidden; padding: 0 8px; gap: 8px; white-space: nowrap; }
     .nb-statusbar > * { min-width: 0; }

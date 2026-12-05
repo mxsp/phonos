@@ -218,8 +218,22 @@
             return;
         }
         if (MODE === 'page') {
-            try { sessionStorage.setItem('phonos-agent-action', JSON.stringify(action)); } catch (err) { /* ignore */ }
-            window.location.href = '/dashboard';
+            // On the full page an action would leave the conversation: offer it instead of forcing it.
+            const extras = streamExtras() || state.stageEls.messages;
+            if (extras) {
+                const labels = { open_project: 'Open the project in Phonos', open_job: 'Open job ' + (action.job_id || ''),
+                    open_file: 'Open ' + (action.filename || 'the file') + ' in Phonos', open_view: 'Open ' + (action.view || 'the view') + ' in Phonos',
+                    prepare_job: 'Open the job wizard in Phonos' };
+                const go = function () {
+                    try { sessionStorage.setItem('phonos-agent-action', JSON.stringify(action)); } catch (err) { /* ignore */ }
+                    window.location.href = '/dashboard';
+                };
+                extras.appendChild(h('div', { class: 'pa-action-offer' }, [
+                    h('span', { text: action.summary || 'Copilot suggests opening this in Phonos.' }),
+                    button(labels[action.type] || 'Open in Phonos', 'pa-btn pa-btn-sm', go, 'external'),
+                ]));
+                scrollMessages();
+            }
             return;
         }
         try {
@@ -358,8 +372,12 @@
         const draft = action.draft || {};
         const auto = !!action.auto && !!action.auto_token;
         const overlay = h('div', { class: 'pa-modal-overlay' });
+        const opener = document.activeElement;
+        let onKey = null;
         const close = function () {
             if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+            if (onKey) document.removeEventListener('keydown', onKey);
+            if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus();
         };
         const modelName = action.model_name || draft.model;
         const body = h('div', { class: 'pa-modal-body' });
@@ -470,10 +488,23 @@
         ]);
         overlay.appendChild(modal);
         overlay.addEventListener('click', function (event) { if (event.target === overlay) close(); });
-        document.addEventListener('keydown', function onKey(event) {
-            if (event.key === 'Escape') { close(); document.removeEventListener('keydown', onKey); }
-        });
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        onKey = function (event) {
+            if (event.key === 'Escape') { close(); return; }
+            if (event.key !== 'Tab') return;
+            // Keep keyboard focus inside the dialog while it is open.
+            const items = Array.prototype.filter.call(modal.querySelectorAll('button, select, input, textarea, a[href]'),
+                function (node) { return !node.disabled && node.offsetParent !== null; });
+            if (!items.length) return;
+            const first = items[0];
+            const last = items[items.length - 1];
+            if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+            else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+        };
+        document.addEventListener('keydown', onKey);
         document.body.appendChild(overlay);
+        setTimeout(function () { if (overlay.parentNode) run.focus(); }, 30);
 
         // Populate the project picker without blocking the modal.
         api('POST', '/tools/list_projects/run', { arguments: { limit: 100 }, context: currentContext() })
@@ -725,9 +756,18 @@
         return input ? input.value.trim() : '';
     }
 
-    function focusComposer() {
+    function focusComposer(force) {
         const input = state.stageEls.input;
-        if (input) setTimeout(function () { input.focus(); }, 30);
+        if (!input) return;
+        // On phones and tablets focusing opens the keyboard over the conversation: only on request.
+        const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+        if (touch && !force) return;
+        setTimeout(function () {
+            const active = document.activeElement;
+            const busyElsewhere = active && active !== input && active !== document.body
+                && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+            if (!busyElsewhere && !document.querySelector('.pa-modal-overlay')) input.focus({ preventScroll: true });
+        }, 30);
     }
 
     function toolResultFor(callId) {
@@ -2995,11 +3035,19 @@
         clear(host);
         const config = state.config || {};
         const settings = config.settings || {};
-        host.hidden = !!settings.enabled || !(config.user && config.user.is_admin);
+        let dismissed = false;
+        try { dismissed = sessionStorage.getItem('phonos-agent-banner-off') === '1'; } catch (err) { /* ignore */ }
+        host.hidden = dismissed || !!settings.enabled || !(config.user && config.user.is_admin);
         if (host.hidden) return;
         host.appendChild(icon('warn', 16));
-        host.appendChild(h('span', { text: 'Copilot is off for users — only administrators can open this tab. Configure an endpoint, try it, then switch it on.' }));
+        host.appendChild(h('span', { text: 'Copilot is off for users; only administrators see it. Configure and test an endpoint, then switch it on.' }));
         host.appendChild(button('Open settings', 'pa-btn pa-btn-sm', function () { setTab('settings'); }));
+        const dismiss = button('', 'pa-icon-btn', function () {
+            try { sessionStorage.setItem('phonos-agent-banner-off', '1'); } catch (err) { /* ignore */ }
+            host.hidden = true;
+        }, 'close');
+        dismiss.setAttribute('aria-label', 'Hide this notice');
+        host.appendChild(dismiss);
     }
 
     // ---------------------------------------------------------------------
@@ -4003,7 +4051,7 @@
 
     function tabPanel(key, content) {
         if (!state.stageEls.panels) state.stageEls.panels = {};
-        const panel = h('div', { class: 'pa-tab-panel' }, [content]);
+        const panel = h('div', { class: 'pa-tab-panel', 'data-tab': key, role: 'tabpanel' }, [content]);
         panel.hidden = state.tab !== key;
         state.stageEls.panels[key] = panel;
         return panel;
@@ -4042,7 +4090,7 @@
             params.set('id', String(ctx.entity.id != null ? ctx.entity.id : ''));
         }
         if (ctx.settings && ctx.settings.project_id) params.set('project', ctx.settings.project_id);
-        window.open('/agent?' + params.toString(), '_blank', 'noopener');
+        window.location.href = '/agent?' + params.toString();
     }
 
     // ---------------------------------------------------------------------

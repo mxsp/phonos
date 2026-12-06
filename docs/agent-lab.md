@@ -546,9 +546,15 @@ Routes: `GET /api/agent/graph[?project=&label=&limit=&hide_labels=&hide_sources=
   `GET /api/agent/graph`; the `hide_*` query parameters override it for one request. It only hides things in
   the view and `stats` still describes the whole graph, so hidden types can be switched back on.
 
-The Graph tab's **Selective** button opens both: *Show in this view* (instant, with "Save as default view") and
-*Store in this graph* (grouped by layer: Phonos project data, Proteins & genomics, Small molecules,
-Literature, plus any other type found in the graph). Changing storage rules needs write access to the project.
+The Graph toolbar has two dropdowns of checkboxes (tick = shown / stored; a badge counts what is hidden or off):
+
+* **Show** (instant, reversible): node types grouped by layer (Phonos project data, Proteins & genomics, Small
+  molecules, Literature, plus any other type found in the graph), relationship types and *Added by*; *All* / *None*
+  per long list, *Save as default* and *Show all* in the footer.
+* **Store**: every node type by layer and the sources; *Also delete stored data of turned-off types* is a separate
+  box (with a confirmation); *Save storage rules* applies it. Changing storage rules needs write access to the project.
+
+Menus close on an outside click or Escape, and opening one closes the other.
 
 ### Workflows and platform access
 

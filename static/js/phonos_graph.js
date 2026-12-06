@@ -43,7 +43,6 @@
         refresh: ['M23 4v6h-6', 'M1 20v-6h6', 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10', 'M1 14l4.64 4.36A9 9 0 0 0 20.49 15'],
         external: ['M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14L21 3'],
         check: ['M20 6L9 17l-5-5'],
-        list: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01'],
         download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'],
         save: ['M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z', 'M17 21v-8H7v8', 'M7 3v5h8'],
     };
@@ -246,8 +245,43 @@
         host._select = function (key) { const el = nodeEls[key]; if (el) el.dispatchEvent(new Event('click')); };
     }
 
+    // A button that opens a menu of checkboxes. `group` holds every dropdown of one view so that
+    // opening one closes the others.
+    function dropdown(title, group, onOpen) {
+        const badge = h('span', { class: 'pg-dd-badge', hidden: 'hidden' });
+        const trigger = h('button', { type: 'button', class: 'pg-btn pg-btn-sm pg-dd-trigger', 'aria-haspopup': 'true', 'aria-expanded': 'false' },
+            [h('span', { text: title }), badge, h('span', { class: 'pg-dd-caret', 'aria-hidden': 'true' })]);
+        const menu = h('div', { class: 'pg-dd-menu', role: 'group', 'aria-label': title, hidden: 'hidden' });
+        const self = {
+            root: h('div', { class: 'pg-dd' }, [trigger, menu]),
+            menu: menu,
+            trigger: trigger,
+            isOpen: function () { return !menu.hasAttribute('hidden'); },
+            close: function () { menu.setAttribute('hidden', ''); trigger.setAttribute('aria-expanded', 'false'); },
+            place: function () {   // keep the menu inside the window
+                menu.classList.remove('is-right');
+                if (menu.getBoundingClientRect().right > window.innerWidth - 8) menu.classList.add('is-right');
+            },
+            open: function () {
+                group.forEach(function (d) { if (d !== self) d.close(); });
+                menu.removeAttribute('hidden');
+                trigger.setAttribute('aria-expanded', 'true');
+                self.place();
+                if (onOpen) onOpen();
+            },
+            badge: function (text) {
+                if (text) { badge.textContent = text; badge.removeAttribute('hidden'); } else badge.setAttribute('hidden', '');
+            },
+        };
+        trigger.addEventListener('click', function (event) { event.stopPropagation(); if (self.isOpen()) self.close(); else self.open(); });
+        menu.addEventListener('click', function (event) { event.stopPropagation(); });
+        group.push(self);
+        return self;
+    }
+
     function mount(host, opts) {
         opts = opts || {};
+        if (host._pgCleanup) host._pgCleanup();
         const api = function (method, path, payload) { return request(opts, method, path, payload); };
         const projectQuery = function (prefix) { return opts.projectId ? (prefix || '&') + 'project=' + opts.projectId : ''; };
         const projectPayload = function (payload) { return opts.projectId ? Object.assign({ project_id: opts.projectId }, payload || {}) : (payload || {}); };
@@ -274,22 +308,29 @@
         ]));
         const status = h('span', { class: 'pg-muted pg-graph-status', 'aria-live': 'polite' });
         const search = h('input', { type: 'search', class: 'pg-input pg-graph-search', placeholder: 'Find node…', 'aria-label': 'Find node' });
-        const labelSel = h('select', { class: 'pg-select pg-select-sm', 'aria-label': 'Filter by label' }, [h('option', { value: '', text: 'All labels' })]);
-        const filterBtn = button('Selective', 'pg-btn pg-btn-sm', function () {
-            const open = controls.hasAttribute('hidden');
-            if (open) { controls.removeAttribute('hidden'); drawControls(); } else controls.setAttribute('hidden', '');
-            filterBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-        }, 'list');
-        filterBtn.setAttribute('aria-expanded', 'false');
-        const tools = h('div', { class: 'pg-graph-tools' }, [search, labelSel, filterBtn, status]);
-        const controls = h('div', { class: 'pg-graph-controls', hidden: 'hidden' });
+        const dropdowns = [];
+        const showDd = dropdown('Show', dropdowns, function () { renderShow(); });
+        const storeDd = dropdown('Store', dropdowns, function () { renderStore(); });
+        const tools = h('div', { class: 'pg-graph-tools' }, [search, showDd.root, storeDd.root, status]);
         const errorLine = h('p', { class: 'pg-error', role: 'alert', hidden: 'hidden' });
         const canvas = h('div', { class: 'pg-graph-canvas' });
         const side = h('aside', { class: 'pg-graph-side' }, [h('p', { class: 'pg-muted', text: 'Click a node for details.' })]);
         host.appendChild(tools);
-        host.appendChild(controls);
         host.appendChild(errorLine);
         host.appendChild(h('div', { class: 'pg-graph-layout' }, [canvas, side]));
+        const closeAll = function () { dropdowns.forEach(function (d) { d.close(); }); };
+        const onDocClick = function () { if (!host.isConnected) { host._pgCleanup(); return; } closeAll(); };
+        const onKey = function (event) {
+            if (event.key !== 'Escape') return;
+            dropdowns.forEach(function (d) { if (d.isOpen()) { d.close(); d.trigger.focus(); } });
+        };
+        document.addEventListener('click', onDocClick);
+        document.addEventListener('keydown', onKey);
+        host._pgCleanup = function () {
+            document.removeEventListener('click', onDocClick);
+            document.removeEventListener('keydown', onKey);
+            host._pgCleanup = null;
+        };
         let current = null;
         // Selective display: what the view hides (null until the first load reports the saved defaults).
         let display = null;
@@ -307,87 +348,104 @@
             if (on && at >= 0) list.splice(at, 1);
             if (!on && at < 0) list.push(value);
         };
-        const checkbox = function (text, on, onChange, title) {
-            const input = h('input', { type: 'checkbox' });
-            input.checked = !!on;
-            input.addEventListener('change', function () { onChange(input.checked); });
-            return h('label', { class: 'pg-check pg-check-sm pg-graph-check', title: title || null }, [input, h('span', { text: text })]);
+        let info = null;   // policy, catalog and whole-graph stats; fetched when a menu opens
+        const count = function (list) { return list.length; };
+        const updateBadges = function () {
+            const hidden = display ? count(display.labels_off) + count(display.sources_off) + count(display.rels_off) : 0;
+            showDd.badge(hidden ? hidden + ' hidden' : '');
+            const off = info ? count(info.policy.ingest.labels_off) + count(info.policy.ingest.sources_off) : 0;
+            storeDd.badge(off ? off + ' off' : '');
         };
-        const drawControls = async function () {
-            clear(controls);
-            controls.appendChild(h('p', { class: 'pg-muted', text: 'Loading…' }));
-            let info;
-            try { info = await api('GET', '/graph/policy' + projectQuery('?')); } catch (err) {
-                clear(controls); controls.appendChild(h('p', { class: 'pg-error', text: err.message })); return;
-            }
-            clear(controls);
-            const counts = (info.stats && info.stats.labels) || {};
-            const relCounts = (info.stats && info.stats.relationships) || {};
-            const ingest = { labels_off: info.policy.ingest.labels_off.slice(), sources_off: info.policy.ingest.sources_off.slice() };
+        const refreshInfo = async function () {
+            info = await api('GET', '/graph/policy' + projectQuery('?'));
             if (!display) display = JSON.parse(JSON.stringify(info.policy.display));
-            const reloadView = function () { load(); };
+            updateBadges();
+            return info;
+        };
+        // One titled list of checkboxes. A box is ticked while its id is NOT in offList.
+        const checkSection = function (title, items, offList, onChange) {
+            const head = h('div', { class: 'pg-dd-head' }, [h('strong', { text: title })]);
+            const boxes = items.map(function (item) {
+                const input = h('input', { type: 'checkbox' });
+                input.checked = offList.indexOf(item.id) < 0;
+                input.addEventListener('change', function () { flip(offList, item.id, input.checked); onChange(); });
+                return { id: item.id, input: input, row: h('label', { class: 'pg-dd-row' }, [input, h('span', { text: item.text })]) };
+            });
+            if (boxes.length > 3) {
+                const setAll = function (on) { boxes.forEach(function (b) { b.input.checked = on; flip(offList, b.id, on); }); onChange(); };
+                head.appendChild(h('span', { class: 'pg-dd-bulk' }, [
+                    button('All', 'pg-link-btn', function () { setAll(true); }),
+                    button('None', 'pg-link-btn', function () { setAll(false); }),
+                ]));
+            }
+            return h('div', { class: 'pg-dd-section' }, [head].concat(boxes.map(function (b) { return b.row; })));
+        };
+        const menuLoading = function (dd) { clear(dd.menu); dd.menu.appendChild(h('p', { class: 'pg-muted pg-dd-hint', text: 'Loading…' })); };
+        const menuFailed = function (dd, err) { clear(dd.menu); dd.menu.appendChild(h('p', { class: 'pg-error pg-dd-error', text: err.message })); };
 
-            // Show: instant, reversible, nothing is deleted.
-            const show = h('section', { class: 'pg-graph-ctl' }, [
-                h('h3', { text: 'Show in this view' }),
-                h('p', { class: 'pg-muted', text: 'Hides node types, relationships and sources from the drawing. Nothing is deleted.' }),
-            ]);
+        // Show: instant and reversible; nothing is deleted.
+        const renderShow = async function () {
+            menuLoading(showDd);
+            try { await refreshInfo(); } catch (err) { menuFailed(showDd, err); return; }
+            const menu = showDd.menu;
+            clear(menu);
+            const counts = info.stats.labels || {};
+            const relCounts = info.stats.relationships || {};
+            const apply = function () { updateBadges(); load(); };
+            menu.appendChild(h('p', { class: 'pg-muted pg-dd-hint', text: 'Untick to hide from this view. Nothing is deleted.' }));
             info.catalog.layers.forEach(function (layer) {
                 const present = layer.labels.filter(function (label) { return counts[label]; });
-                if (!present.length) return;
-                show.appendChild(h('div', { class: 'pg-graph-group' }, [h('strong', { text: layer.title })].concat(present.map(function (label) {
-                    return checkbox(label + ' (' + counts[label] + ')', display.labels_off.indexOf(label) < 0, function (on) { flip(display.labels_off, label, on); reloadView(); });
-                }))));
+                if (present.length) menu.appendChild(checkSection(layer.title, present.map(function (label) { return { id: label, text: label + ' (' + counts[label] + ')' }; }), display.labels_off, apply));
             });
-            const relNames = Object.keys(relCounts).sort();
-            if (relNames.length) {
-                show.appendChild(h('div', { class: 'pg-graph-group' }, [h('strong', { text: 'Relationships' })].concat(relNames.map(function (rel) {
-                    return checkbox(rel + ' (' + relCounts[rel] + ')', display.rels_off.indexOf(rel) < 0, function (on) { flip(display.rels_off, rel, on); reloadView(); });
-                }))));
-            }
-            show.appendChild(h('div', { class: 'pg-graph-group' }, [h('strong', { text: 'Added by' })].concat(info.catalog.sources.map(function (src) {
-                return checkbox(src.title, display.sources_off.indexOf(src.id) < 0, function (on) { flip(display.sources_off, src.id, on); reloadView(); });
-            }))));
-            show.appendChild(h('div', { class: 'pg-settings-actions' }, [
-                button('Save as default view', 'pg-btn pg-btn-sm', async function () {
+            const rels = Object.keys(relCounts).sort();
+            if (rels.length) menu.appendChild(checkSection('Relationships', rels.map(function (rel) { return { id: rel, text: rel + ' (' + relCounts[rel] + ')' }; }), display.rels_off, apply));
+            menu.appendChild(checkSection('Added by', info.catalog.sources.map(function (src) { return { id: src.id, text: src.title }; }), display.sources_off, apply));
+            menu.appendChild(h('div', { class: 'pg-dd-foot' }, [
+                button('Save as default', 'pg-btn pg-btn-sm', async function () {
                     try {
                         await api('PUT', '/graph/policy' + projectQuery('?'), projectPayload({ display: display }));
                         status.textContent = 'Default view saved.';
+                        showDd.close();
                     } catch (err) { showError(err.message); }
                 }, 'save'),
-                button('Show everything', 'pg-btn pg-btn-sm', function () {
+                button('Show all', 'pg-btn pg-btn-sm', function () {
                     display = { labels_off: [], sources_off: [], rels_off: [] };
-                    drawControls(); reloadView();
+                    updateBadges(); load(); renderShow();
                 }),
             ]));
+            showDd.place();
+        };
 
-            // Store: decides what is written to this graph at all.
-            const store = h('section', { class: 'pg-graph-ctl' }, [
-                h('h3', { text: 'Store in this graph' }),
-                h('p', { class: 'pg-muted', text: 'Turned-off types are never written: not by the project import, public-database enrichment or Copilot.' }),
-            ]);
-            info.catalog.layers.forEach(function (layer) {
-                store.appendChild(h('div', { class: 'pg-graph-group' }, [h('strong', { text: layer.title })].concat(layer.labels.map(function (label) {
-                    return checkbox(label, ingest.labels_off.indexOf(label) < 0, function (on) { flip(ingest.labels_off, label, on); });
-                }))));
-            });
-            store.appendChild(h('div', { class: 'pg-graph-group' }, [h('strong', { text: 'Sources' })].concat(info.catalog.sources.map(function (src) {
-                return checkbox(src.title, ingest.sources_off.indexOf(src.id) < 0, function (on) { flip(ingest.sources_off, src.id, on); });
-            }))));
+        // Store: what is written to this graph at all.
+        const renderStore = async function () {
+            menuLoading(storeDd);
+            try { await refreshInfo(); } catch (err) { menuFailed(storeDd, err); return; }
+            const menu = storeDd.menu;
+            clear(menu);
+            const ingest = { labels_off: info.policy.ingest.labels_off.slice(), sources_off: info.policy.ingest.sources_off.slice() };
             let prune = false;
-            store.appendChild(checkbox('Also remove data of turned-off types that is already stored', false, function (on) { prune = on; }));
-            store.appendChild(h('div', { class: 'pg-settings-actions' }, [
+            const noop = function () {};
+            menu.appendChild(h('p', { class: 'pg-muted pg-dd-hint', text: 'Untick to stop storing. Turned-off types are never written by the project import, public-database lookups or Copilot.' }));
+            info.catalog.layers.forEach(function (layer) {
+                menu.appendChild(checkSection(layer.title, layer.labels.map(function (label) { return { id: label, text: label }; }), ingest.labels_off, noop));
+            });
+            menu.appendChild(checkSection('Sources', info.catalog.sources.map(function (src) { return { id: src.id, text: src.title }; }), ingest.sources_off, noop));
+            const pruneBox = h('input', { type: 'checkbox' });
+            pruneBox.addEventListener('change', function () { prune = pruneBox.checked; });
+            menu.appendChild(h('label', { class: 'pg-dd-row pg-dd-prune' }, [pruneBox, h('span', { text: 'Also delete stored data of turned-off types' })]));
+            menu.appendChild(h('div', { class: 'pg-dd-foot' }, [
                 button('Save storage rules', 'pg-btn pg-btn-sm pg-btn-primary', async function () {
                     if (prune && !window.confirm('Delete the stored nodes and relationships of every turned-off type and source from this graph? This cannot be undone.')) return;
                     try {
                         const out = await api('PUT', '/graph/policy' + projectQuery('?'), projectPayload({ ingest: ingest, prune: prune }));
-                        await load();  // refreshes the status line, so set the message afterwards
+                        await refreshInfo();
+                        await load();   // refreshes the status line, so set the message afterwards
                         status.textContent = out.pruned ? ('Saved. Removed ' + out.pruned.removed_nodes + ' nodes and ' + out.pruned.removed_edges + ' relationships.') : 'Storage rules saved.';
+                        storeDd.close();
                     } catch (err) { showError(err.message); }
                 }, 'check'),
             ]));
-            controls.appendChild(show);
-            controls.appendChild(store);
+            storeDd.place();
         };
 
         const showNode = async function (node) {
@@ -429,13 +487,7 @@
 
         const draw = function () {
             const q = search.value.trim().toLowerCase();
-            let data = current;
-            if (labelSel.value) {
-                const keep = {};
-                data.nodes.forEach(function (n) { if (n.label === labelSel.value) keep[n.key] = true; });
-                data.edges.forEach(function (e) { if (keep[e.src] || keep[e.dst]) { keep[e.src] = true; keep[e.dst] = true; } });
-                data = Object.assign({}, data, { nodes: data.nodes.filter(function (n) { return keep[n.key]; }), edges: data.edges.filter(function (e) { return keep[e.src] && keep[e.dst]; }) });
-            }
+            const data = current;
             renderGraphCanvas(canvas, data, showNode);
             if (q) {
                 const hit = data.nodes.find(function (n) { return (n.name || '').toLowerCase().indexOf(q) >= 0 || n.key.toLowerCase().indexOf(q) >= 0; });
@@ -452,10 +504,7 @@
                 const stats = current.stats || {};
                 status.textContent = (current.filtered ? (current.nodes.length + ' of ') : '') + (stats.nodes || 0) + ' nodes · ' + (stats.edges || 0) + ' edges'
                     + (current.filtered ? ' (view filtered)' : '') + (current.truncated ? ' (showing the most recent)' : '');
-                const prev = labelSel.value;
-                while (labelSel.options.length > 1) labelSel.remove(1);
-                Object.keys(stats.labels || {}).sort().forEach(function (label) { labelSel.appendChild(h('option', { value: label, text: label })); });
-                labelSel.value = prev;
+                updateBadges();
                 draw();
             } catch (err) {
                 status.textContent = '';
@@ -465,7 +514,6 @@
         };
         let timer = null;
         search.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(function () { if (current) draw(); }, 250); });
-        labelSel.addEventListener('change', function () { if (current) draw(); });
         load();
         return { refresh: load };
     }

@@ -14,6 +14,10 @@ Node keys are ``<type>:<id>`` strings, e.g. ``project:12``, ``job:ab12``,
 ``model:esmfold``, ``protein:P69905``, ``compound:CID2244``.  The project
 importer creates the Phonos part of the graph (project, jobs, models, files,
 pipelines, flows) so the assistant can add science facts on top of it.
+
+Each scope also has a *graph policy* (``graph_policy.py``): node types and sources that
+are not stored (selective ingest, enforced in ``upsert``) and defaults for what the Graph
+view hides (selective display, applied by ``snapshot``).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import urllib.request
 from collections import deque
 
 from ..helpers import data_crypto
+from . import graph_policy
 from .db import as_dict, as_dicts, ensure_schema, jsonable, load_json
 
 MAX_NODES_PER_SCOPE = 20000
@@ -151,6 +156,30 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
             "rel": _clean_rel(raw.get("rel") or "RELATED_TO"),
             "props": _props(raw.get("props")),
         })
+    # Selective ingest: drop what this graph's policy does not store.
+    policy = graph_policy.load(db, scope)
+    skipped_nodes = skipped_edges = 0
+    if not graph_policy.ingest_allows(policy, "", source):
+        skipped_nodes, skipped_edges = len(clean_nodes), len(clean_edges)
+        clean_nodes, clean_edges = [], []
+    else:
+        labels_off = set(policy["ingest"]["labels_off"])
+        if labels_off:
+            known = {n["key"]: n["label"] for n in clean_nodes}
+
+            def _label_of(key: str) -> str:
+                if key not in known:
+                    row = db.execute("SELECT label FROM phonos_agent_graph_nodes WHERE scope_key = %s "
+                                     "AND node_key = %s", (scope, key)).fetchone()
+                    known[key] = (as_dict(row) or {}).get("label") or _clean_label("", key)
+                return known[key]
+
+            kept_nodes = [n for n in clean_nodes if n["label"] not in labels_off]
+            kept_edges = [e for e in clean_edges
+                          if _label_of(e["src"]) not in labels_off and _label_of(e["dst"]) not in labels_off]
+            skipped_nodes = len(clean_nodes) - len(kept_nodes)
+            skipped_edges = len(clean_edges) - len(kept_edges)
+            clean_nodes, clean_edges = kept_nodes, kept_edges
     if _count(db, "phonos_agent_graph_nodes", scope) + len(clean_nodes) > MAX_NODES_PER_SCOPE:
         raise GraphError("This graph reached its node limit.")
     if _count(db, "phonos_agent_graph_edges", scope) + len(clean_edges) > MAX_EDGES_PER_SCOPE:
@@ -210,6 +239,7 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
     return {
         "nodes_created": created, "nodes_updated": updated,
         "edges_created": edges_created, "edges_updated": edges_updated,
+        "skipped_nodes": skipped_nodes, "skipped_edges": skipped_edges,
         "mirrored": mirrored,
     }
 
@@ -239,6 +269,37 @@ def clear(db, scope: str) -> None:
     db.execute("DELETE FROM phonos_agent_graph_edges WHERE scope_key = %s", (scope,))
     db.execute("DELETE FROM phonos_agent_graph_nodes WHERE scope_key = %s", (scope,))
     db.commit()
+
+
+def prune(db, scope: str, policy: dict | None = None) -> dict:
+    """Delete what the ingest policy no longer allows: nodes of disabled types or sources, and
+    relationships written by a disabled source.  Only runs when asked; changing the policy alone
+    never deletes anything."""
+    ensure_schema(db)
+    ingest = (policy or graph_policy.load(db, scope))["ingest"]
+    labels_off, sources_off = ingest["labels_off"], ingest["sources_off"]
+    if not labels_off and not sources_off:
+        return {"removed_nodes": 0, "removed_edges": 0}
+    edges_before = _count(db, "phonos_agent_graph_edges", scope)
+    conds, params = [], []
+    if labels_off:
+        conds.append("label IN (" + ", ".join(["%s"] * len(labels_off)) + ")")
+        params += labels_off
+    if sources_off:
+        conds.append("COALESCE(source, '') IN (" + ", ".join(["%s"] * len(sources_off)) + ")")
+        params += sources_off
+    keys = [as_dict(r)["node_key"] for r in db.execute(
+        "SELECT node_key FROM phonos_agent_graph_nodes WHERE scope_key = %s AND (" + " OR ".join(conds) + ")",
+        (scope, *params)).fetchall()]
+    removed_nodes = 0
+    for start in range(0, len(keys), MAX_UPSERT):
+        removed_nodes += delete_nodes(db, scope, keys[start:start + MAX_UPSERT])["removed"]
+    if sources_off:
+        db.execute("DELETE FROM phonos_agent_graph_edges WHERE scope_key = %s AND COALESCE(source, '') IN ("
+                   + ", ".join(["%s"] * len(sources_off)) + ")", (scope, *sources_off))
+        db.commit()
+    return {"removed_nodes": removed_nodes,
+            "removed_edges": max(0, edges_before - _count(db, "phonos_agent_graph_edges", scope))}
 
 
 # ---------------------------------------------------------------------------
@@ -379,22 +440,43 @@ def shortest_path(db, scope: str, src: str, dst: str, *, max_depth: int = 6) -> 
     return {"found": True, "length": len(chain), "nodes": [nodes[k] for k in keys if k in nodes], "edges": chain}
 
 
-def snapshot(db, scope: str, *, limit: int = 600, label: str = "") -> dict:
-    """Nodes and edges for the Graph view (most recently updated first)."""
+def snapshot(db, scope: str, *, limit: int = 600, label: str = "", filters: dict | None = None) -> dict:
+    """Nodes and edges for the Graph view (most recently updated first).
+
+    ``filters`` is the selective-display filter: ``labels_off``, ``sources_off`` and ``rels_off``
+    hide those node types, writers and relationship types.  Nothing is deleted; ``stats`` always
+    describes the whole graph so the view can still offer the hidden types.
+    """
     ensure_schema(db)
+    filters = filters or {}
+    labels_off = [str(x) for x in filters.get("labels_off") or []]
+    sources_off = [str(x) for x in filters.get("sources_off") or []]
+    rels_off = {str(x) for x in filters.get("rels_off") or []}
     where, params = ["scope_key = %s"], [scope]
     if label:
         where.append("label = %s")
         params.append(label)
+    if labels_off:
+        where.append("label NOT IN (" + ", ".join(["%s"] * len(labels_off)) + ")")
+        params += labels_off
+    if sources_off:
+        where.append("COALESCE(source, '') NOT IN (" + ", ".join(["%s"] * len(sources_off)) + ")")
+        params += sources_off
+    limit = max(1, min(int(limit), 3000))
     rows = db.execute(
         "SELECT * FROM phonos_agent_graph_nodes WHERE " + " AND ".join(where) +
         " ORDER BY updated_at DESC LIMIT %s",
-        (*params, max(1, min(int(limit), 3000))),
+        (*params, limit),
     ).fetchall()
     nodes = [_node_out(r) for r in rows]
     keys = {n["key"] for n in nodes}
     edges = [e for e in _adjacent(db, scope, list(keys)[:900]) if e["src"] in keys and e["dst"] in keys] if keys else []
-    return {"nodes": nodes, "edges": edges, "stats": stats(db, scope), "truncated": len(nodes) >= limit}
+    if rels_off:
+        edges = [e for e in edges if e["rel"] not in rels_off]
+    if sources_off:
+        edges = [e for e in edges if (e.get("source") or "") not in sources_off]
+    return {"nodes": nodes, "edges": edges, "stats": stats(db, scope), "truncated": len(nodes) >= limit,
+            "filtered": bool(labels_off or sources_off or rels_off)}
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +544,8 @@ def build_from_project(db, project_id: int, *, limit: int = 500) -> dict:
         jkey = f"job:{step['job_id']}"
         if jkey in job_keys:
             edges.append({"src": f"pipeline:{step['pipeline_id']}", "dst": jkey, "rel": "HAS_STEP"})
-    totals = {"nodes_created": 0, "nodes_updated": 0, "edges_created": 0, "edges_updated": 0}
+    totals = {"nodes_created": 0, "nodes_updated": 0, "edges_created": 0, "edges_updated": 0,
+              "skipped_nodes": 0, "skipped_edges": 0}
     batch_nodes, batch_edges = nodes, edges
     for start in range(0, max(len(batch_nodes), len(batch_edges)), MAX_UPSERT // 2):
         result = upsert(db, scope, batch_nodes[start:start + MAX_UPSERT // 2],

@@ -17,7 +17,7 @@ absent with its source, never the value.  Setting keys stays a UI action.
 
 from __future__ import annotations
 
-from . import artifacts, graph
+from . import artifacts, graph, graph_policy
 from .tools import (
     ToolContext,
     ToolError,
@@ -141,12 +141,23 @@ def graph_upsert(ctx: ToolContext, args: dict) -> dict:
     if not nodes and not edges:
         raise ToolError("Pass nodes and/or edges.")
     result = _g(graph.upsert, ctx.db, scope, nodes, edges)
-    return {
-        "ok": True,
-        "summary": (f"Graph updated: {result['nodes_created']} new / {result['nodes_updated']} updated nodes, "
-                    f"{result['edges_created']} new / {result['edges_updated']} updated edges."),
-        "scope": scope, **result, "graph_changed": True,
-    }
+    summary = (f"Graph updated: {result['nodes_created']} new / {result['nodes_updated']} updated nodes, "
+               f"{result['edges_created']} new / {result['edges_updated']} updated edges.")
+    summary += _skipped_note(ctx, scope, result)
+    return {"ok": True, "summary": summary, "scope": scope, **result,
+            "graph_changed": bool(result["nodes_created"] or result["nodes_updated"] or result["edges_created"]
+                                  or result["edges_updated"])}
+
+
+def _skipped_note(ctx: ToolContext, scope: str, result: dict) -> str:
+    """Tell the model (and user) when the graph policy dropped part of a write."""
+    skipped = int(result.get("skipped_nodes") or 0) + int(result.get("skipped_edges") or 0)
+    if not skipped:
+        return ""
+    off = graph_policy.ingest_off_summary(graph_policy.load(ctx.db, scope))
+    return (f" {result.get('skipped_nodes') or 0} node(s) and {result.get('skipped_edges') or 0} relationship(s) "
+            f"were not stored because this graph's policy turns off: {off}. Do not retry; the user can change it "
+            "in the Graph tab.")
 
 
 def graph_query(ctx: ToolContext, args: dict) -> dict:
@@ -156,6 +167,11 @@ def graph_query(ctx: ToolContext, args: dict) -> dict:
     if mode == "stats":
         data = graph.stats(ctx.db, scope)
         return {"ok": True, "summary": f"{data['nodes']} nodes, {data['edges']} edges.", "scope": scope, **data}
+    if mode == "policy":
+        policy = graph_policy.load(ctx.db, scope)
+        off = graph_policy.ingest_off_summary(policy)
+        return {"ok": True, "scope": scope, "policy": policy,
+                "summary": ("Not stored in this graph: " + off + ".") if off else "Everything is stored in this graph."}
     if mode == "node":
         node = _g(graph.get_node, ctx.db, scope, args.get("key"))
         if not node:
@@ -182,12 +198,10 @@ def graph_import_project(ctx: ToolContext, args: dict) -> dict:
     if scope is not None and not getattr(scope, "writable", False):
         raise ToolError("This project is read-only for you; the graph cannot be changed.")
     result = _g(graph.build_from_project, ctx.db, int(pid))
-    return {
-        "ok": True,
-        "summary": (f"Imported project {pid}: {result['jobs']} jobs, {result['files']} files, {result['models']} models "
-                    f"({result['nodes_created']} new nodes, {result['edges_created']} new edges)."),
-        **result, "graph_changed": True,
-    }
+    summary = (f"Imported project {pid}: {result['jobs']} jobs, {result['files']} files, {result['models']} models "
+               f"({result['nodes_created']} new nodes, {result['edges_created']} new edges).")
+    summary += _skipped_note(ctx, result["scope"], result)
+    return {"ok": True, "summary": summary, **result, "graph_changed": True}
 
 
 def graph_delete(ctx: ToolContext, args: dict) -> dict:
@@ -433,8 +447,8 @@ PLATFORM_SPECS: list[ToolSpec] = [
              graph_upsert, "Graph", mutates=True),
     ToolSpec("graph_query",
              "Query the knowledge graph. mode: search (text/label), node (key), neighbors (key, depth 1-3, rel), "
-             "path (key → target), stats.",
-             _schema({"mode": {"type": "string", "enum": ["search", "node", "neighbors", "path", "stats"]},
+             "path (key → target), stats, policy (which node types and sources this graph does not store).",
+             _schema({"mode": {"type": "string", "enum": ["search", "node", "neighbors", "path", "stats", "policy"]},
                       "key": {"type": "string"}, "target": {"type": "string"}, "text": {"type": "string"},
                       "label": {"type": "string"}, "rel": {"type": "string"}, "depth": {"type": "integer"},
                       "limit": {"type": "integer"}}),

@@ -12,7 +12,8 @@ from flask import Response, request, send_file, session
 
 from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
-from . import artifacts, graph, project_scope, workspace
+from . import artifacts, graph, graph_policy, project_scope, workspace
+from .db import as_dict
 from .platform_tools import connections, workflow_status
 from .router import _error, _json, _require_admin, _user, agent_bp
 from .tools import ToolContext, ToolError
@@ -142,10 +143,58 @@ def graph_snapshot():
     try:
         key, _scope = _scope_for(db, user)
         limit = int(request.args.get("limit") or 600)
-        data = graph.snapshot(db, key, limit=limit, label=(request.args.get("label") or "").strip())
-    except (project_scope.ScopeError, graph.GraphError, ValueError) as exc:
+        explicit = any(name in request.args for name in ("hide_labels", "hide_sources", "hide_rels"))
+        if explicit:  # ?hide_labels=File,Job overrides the saved display defaults for this request
+            filters = {
+                "labels_off": graph_policy.clean({"display": {"labels_off": _csv("hide_labels")}})["display"]["labels_off"],
+                "sources_off": graph_policy.clean({"display": {"sources_off": _csv("hide_sources")}})["display"]["sources_off"],
+                "rels_off": graph_policy.clean({"display": {"rels_off": _csv("hide_rels")}})["display"]["rels_off"],
+            }
+        else:
+            filters = graph_policy.load(db, key)["display"]
+        data = graph.snapshot(db, key, limit=limit, label=(request.args.get("label") or "").strip(), filters=filters)
+    except (project_scope.ScopeError, graph.GraphError, graph_policy.PolicyError, ValueError) as exc:
         return _error(str(exc), 400)
-    return _json({"status": "success", "scope": key, **data})
+    return _json({"status": "success", "scope": key, "display": filters, **data})
+
+
+def _csv(name: str) -> list[str]:
+    return [part.strip() for part in (request.args.get(name) or "").split(",") if part.strip()]
+
+
+@agent_bp.route("/api/agent/graph/policy", methods=["GET"])
+@login_required
+def graph_policy_get():
+    db = get_db()
+    user = _user(db)
+    try:
+        key, _scope = _scope_for(db, user)
+        stats = graph.stats(db, key)
+        sources = [as_dict(r)["source"] for r in db.execute(
+            "SELECT DISTINCT COALESCE(source, '') AS source FROM phonos_agent_graph_nodes WHERE scope_key = %s",
+            (key,)).fetchall()]
+    except (project_scope.ScopeError, graph.GraphError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "scope": key, "policy": graph_policy.load(db, key),
+                  "catalog": graph_policy.catalog(stats["labels"], sources), "stats": stats})
+
+
+@agent_bp.route("/api/agent/graph/policy", methods=["PUT"])
+@login_required
+@csrf_protect
+def graph_policy_put():
+    """Save the policy. ``{"prune": true}`` also deletes stored data the new ingest policy no longer allows."""
+    db = get_db()
+    user = _user(db)
+    payload = request.get_json(silent=True) or {}
+    try:
+        key, _scope = _scope_for(db, user, write=True)
+        policy = graph_policy.save(db, key, int(user["id"]), payload)
+        pruned = graph.prune(db, key, policy) if payload.get("prune") is True else None
+    except (project_scope.ScopeError, graph.GraphError, graph_policy.PolicyError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "scope": key, "policy": policy, "pruned": pruned,
+                  "graph_changed": bool(pruned and (pruned["removed_nodes"] or pruned["removed_edges"]))})
 
 
 @agent_bp.route("/api/agent/graph/node", methods=["GET"])

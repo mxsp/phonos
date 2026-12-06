@@ -512,7 +512,14 @@ A property graph per project (`project:<id>`) or personal scope (`user:<id>`), s
 Tools: `graph_upsert` (missing edge endpoints become stubs, props merge), `graph_query`
 (search / node / neighbors depth 1-3 / shortest path / stats), `graph_import_project` (project,
 jobs, models, files, pipelines, flows; idempotent), `graph_delete` (approval), `graph_cypher`.
-The **Graph** tab draws it (force layout, pan/zoom, label filter, search, node details).
+The graph lives in the **Project page** (Graph tab, after Jobs) and in Copilot's own Graph tab. Both mount the same
+view, `static/js/phonos_graph.js` (`PhonosGraph.mount(host, {projectId, onOpenJob, onOpenFile, onAsk})`, styles in
+`static/css/phonos_graph.css`): force layout, pan/zoom, label filter, search, node details. On the Project page,
+*Open job* / *Open file* use the normal job panel and file preview, and *Ask Copilot* switches to the project's
+Copilot tab and fills its composer (a `phonos-agent-ask` message to the embedded page). A button only appears when
+its callback is given, so users without Copilot see the graph without the Copilot buttons. The graph routes
+(`/api/agent/graph...`) are exempt from the Copilot on/off gate because they serve project data; everything else
+under `/api/agent`, including the graph *tools*, stays behind it.
 
 **Neo4j (optional)**: Settings → Connections (admin) or `PHONOS_NEO4J_URL`, `PHONOS_NEO4J_USER`,
 `PHONOS_NEO4J_PASSWORD`, `PHONOS_NEO4J_DATABASE`. Writes are mirrored as
@@ -520,8 +527,34 @@ The **Graph** tab draws it (force layout, pan/zoom, label filter, search, node d
 only, because Neo4j holds every project's mirror) runs read-only Cypher (write clauses and admin procedures are refused, `access-mode: READ` is sent, a
 `LIMIT` is added). The password is sealed with `data_crypto` and never returned.
 
-Routes: `GET /api/agent/graph[?project=&label=&limit=]`, `GET /api/agent/graph/node?key=&depth=`,
-`POST /api/agent/graph/import`, `DELETE /api/agent/graph` (body `{"confirm": true}`).
+Routes: `GET /api/agent/graph[?project=&label=&limit=&hide_labels=&hide_sources=&hide_rels=]`,
+`GET /api/agent/graph/node?key=&depth=`, `POST /api/agent/graph/import`,
+`DELETE /api/agent/graph` (body `{"confirm": true}`), `GET|PUT /api/agent/graph/policy`.
+
+**Selective graph (`agent/graph_policy.py`)**: every graph scope has a small policy that decides what is
+*stored* and what is *shown*. Everything is on by default, so existing graphs behave as before.
+
+* **Selective ingest** (`ingest.labels_off`, `ingest.sources_off`): enforced in `graph.upsert`, so the project
+  importer, `graph_upsert` and `graph_enrich` all honor it. Nodes of a turned-off type are not written, and
+  relationships that would touch one (including stubs it would create) are skipped. Turning a *source* off
+  (`phonos` = project import, `enrich` = public databases, `copilot` = assistant) blocks that writer entirely;
+  `graph_enrich` then refuses before making any network request. Results report `skipped_nodes` /
+  `skipped_edges`, and tool summaries tell Copilot not to retry. `graph_query` with `mode: "policy"` shows the rules.
+  Saving a policy never deletes data; `PUT .../policy` with `{"prune": true}` also removes stored nodes and
+  relationships of turned-off types and sources (the UI asks for confirmation).
+* **Selective display** (`display.labels_off`, `.sources_off`, `.rels_off`): the default filter of
+  `GET /api/agent/graph`; the `hide_*` query parameters override it for one request. It only hides things in
+  the view and `stats` still describes the whole graph, so hidden types can be switched back on.
+
+The Graph toolbar has two dropdowns of checkboxes (tick = shown / stored; a badge counts what is hidden or off):
+
+* **Show** (instant, reversible): node types grouped by layer (Phonos project data, Proteins & genomics, Small
+  molecules, Literature, plus any other type found in the graph), relationship types and *Added by*; *All* / *None*
+  per long list, *Save as default* and *Show all* in the footer.
+* **Store**: every node type by layer and the sources; *Also delete stored data of turned-off types* is a separate
+  box (with a confirmation); *Save storage rules* applies it. Changing storage rules needs write access to the project.
+
+Menus close on an outside click or Escape, and opening one closes the other.
 
 ### Workflows and platform access
 

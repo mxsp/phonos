@@ -1890,37 +1890,6 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
 .pa-turn-stats { margin-top: 8px; font-size: 0.72rem; color: var(--text-muted, #8f887d); font-variant-numeric: tabular-nums; }
 .pa-tool-ms { margin-left: 6px; color: var(--text-muted, #8f887d); font-variant-numeric: tabular-nums; font-weight: 400; }
 
-/* Graph tab */
-.pa-graph-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 14px 8px; }
-.pa-graph-search { min-width: 200px; flex: 0 1 280px; }
-.pa-graph-status { font-size: 0.78rem; }
-.pa-graph-layout { display: grid; grid-template-columns: 1fr minmax(220px, 300px); gap: 12px; padding: 0 14px 14px; }
-.pa-graph-canvas { position: relative; min-width: 0; border: 1px solid var(--border-color, rgba(245, 242, 234, 0.10));
-    border-radius: var(--radius-md, 12px); background: var(--bg-surface, #262521); overflow: hidden; }
-.pa-graph-svg { display: block; width: 100%; height: auto; max-height: calc(100vh - 260px); cursor: grab; touch-action: none; }
-.pa-graph-svg:active { cursor: grabbing; }
-.pa-graph-edge { stroke: rgba(245, 242, 234, 0.32); stroke-width: var(--pa-graph-stroke, 1.3px); }
-.pa-graph-edge.is-hot { stroke: var(--pa-accent, #22d3ee); stroke-width: calc(var(--pa-graph-stroke, 1.3px) * 2); }
-.pa-graph-node { cursor: pointer; }
-.pa-graph-node circle { stroke: rgba(0, 0, 0, 0.45); stroke-width: var(--pa-graph-stroke, 1.3px); }
-.pa-graph-node text { font-size: var(--pa-graph-font, 12px); fill: var(--text-secondary, #c9c3b7); pointer-events: none; paint-order: stroke;
-    stroke: var(--bg-surface, #262521); stroke-width: calc(var(--pa-graph-stroke, 1.3px) * 2.4); }
-.pa-graph-node:focus { outline: none; }
-.pa-graph-node:focus circle, .pa-graph-node.is-selected circle { stroke: #fff; stroke-width: calc(var(--pa-graph-stroke, 1.3px) * 2); }
-.pa-graph-node.is-selected text { fill: var(--text-primary, #f4f1e8); font-weight: 600; }
-.pa-graph-legend { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 10px; border-top: 1px solid var(--border-color, rgba(245, 242, 234, 0.10)); font-size: 0.74rem; }
-.pa-graph-legend-item { display: inline-flex; align-items: center; gap: 5px; }
-.pa-graph-swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-.pa-graph-empty { padding: 40px 20px; text-align: center; }
-.pa-graph-side { border: 1px solid var(--border-color, rgba(245, 242, 234, 0.10)); border-radius: var(--radius-md, 12px);
-    background: var(--bg-surface, #262521); padding: 12px; overflow: auto; max-height: calc(100vh - 260px); font-size: 0.82rem; }
-.pa-graph-node-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-.pa-graph-key { display: block; font-size: 0.72rem; color: var(--text-muted, #8f887d); margin-bottom: 10px; word-break: break-all; }
-.pa-graph-props { display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; margin: 0 0 10px; }
-.pa-graph-props dt { color: var(--text-muted, #8f887d); }
-.pa-graph-props dd { margin: 0; word-break: break-word; }
-.pa-graph-rels { list-style: none; padding: 0; margin: 4px 0 10px; display: flex; flex-direction: column; gap: 2px; }
-
 /* Workflows tab */
 .pa-wf-body { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 14px; }
 .pa-wf-section h3 { margin: 0 0 8px; font-size: 0.86rem; }
@@ -1947,9 +1916,9 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
 .pa-conn-details summary { cursor: pointer; font-weight: 600; font-size: 0.84rem; }
 
 @media (max-width: 900px) {
-    .pa-art-layout, .pa-graph-layout { grid-template-columns: 1fr; }
+    .pa-art-layout { grid-template-columns: 1fr; }
     .pa-art-list { max-height: 220px; }
-    .pa-art-viewer, .pa-graph-side { max-height: none; }
+    .pa-art-viewer { max-height: none; }
 }
 @media (prefers-reduced-motion: reduce) {
     .pa-progress-fill { transition: none; }
@@ -1957,7 +1926,6 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
 @media (max-width: 600px) {
     .pa-panel-head { flex-direction: column; align-items: stretch; }
     .pa-panel-actions { justify-content: flex-start; }
-    .pa-graph-search { min-width: 0; flex: 1 1 100%; }
 }
 
 /* ---------------------------------------------------------------------------
@@ -1990,7 +1958,7 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
 .pa-messages { min-height: 120px; overscroll-behavior: contain; }
 .pa-side, .pa-rail { min-height: 0; overflow-y: auto; }
 /* Workspace and graph manage their own inner scrollers. */
-.pa-art-list, .pa-art-viewer, .pa-graph-side { max-height: none; }
+.pa-art-list, .pa-art-viewer { max-height: none; }
 
 /* Tabs: scroll sideways without a heavy scrollbar. */
 .pa-tabs { overflow-x: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }

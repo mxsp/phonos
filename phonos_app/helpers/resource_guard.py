@@ -244,7 +244,6 @@ def harden_existing() -> List[Dict[str, Any]]:
     cap = safe_cap(host["total"])
     changed = []
     for c in guarded_containers(running_only=False):
-        labels = c.get("Labels") or {}
         name = ((c.get("Names") or ["?"])[0]).lstrip("/")
         try:
             info = _api().json("GET", f"/containers/{c['Id']}/json", timeout=10) or {}

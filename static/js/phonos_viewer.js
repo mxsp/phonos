@@ -4669,9 +4669,16 @@
 
     /* ---- Static ------------------------------------------------------ */
 
+    // Live viewers on the page (Copilot's see_page can capture the one on screen).
+    PhonosViewer.instances = [];
+
     PhonosViewer.create = function (container, options) {
         var viewer = new PhonosViewer(container, options);
         viewer.init();
+        PhonosViewer.instances = PhonosViewer.instances.filter(function (v) {
+            return v && v.container && document.body.contains(v.container);
+        });
+        PhonosViewer.instances.push(viewer);
         return viewer;
     };
 

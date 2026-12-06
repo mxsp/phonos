@@ -599,3 +599,162 @@ Tests: `tests/test_agent_artifact_tools.py` (CSV engine, SVG escaping and validi
 types, job/workspace → artifact with provenance and access checks, project file registration and the
 viewer role, diffs, table queries, charts from tables, job comparison, CellGemma with and without a
 server, graph enrichment with mocked UniProt/PubChem, delegation → artifacts).
+
+## 16. Harness v3: model calling, long-horizon work, sandbox, browser (Dec 2026)
+
+Four outside-view reviews (model calling, long-horizon reliability, code execution and browser,
+system prompt and tools) shaped this round. What changed:
+
+### Model calling (`agent/llm.py`, `providers.py`)
+
+- OpenAI-compatible requests send `max_tokens` (or `max_completion_tokens` for reasoning models,
+  with automatic retry without either when an endpoint rejects them). Usage is normalised to
+  `input/output/cache_read/reasoning_tokens` for both APIs.
+- Anthropic prompt caching: `cache_control` breakpoints on the system prompt, the last tool and the
+  last message (max 4). The system prompt puts the stable parts first and the per-turn session block
+  last so the prefix stays cacheable. A `cache_control` 400 is retried without markers.
+- Retries honour `Retry-After` / `retry-after-ms`, use jittered backoff with a total-wait cap, never
+  retry auth / context / tools-unsupported / not-found errors, and retry a mid-stream drop once when
+  no text had streamed yet.
+- The wrap-up step at the step limit keeps the tool definitions and sends `tool_choice: none`
+  (Anthropic rejects tool_use history without tools).
+- Tool calls cut off by the output limit (`finish_reason=length` / `stop_reason=max_tokens` with
+  unparseable arguments) are flagged `truncated` and never executed; the model is told to retry
+  with smaller arguments.
+- **Fallback endpoint** (`fallback_profile`, `fallback_model`): on overload, rate limit, timeout or
+  5xx the turn switches once to the fallback; provider-specific `_raw` thinking blocks are dropped.
+- A context-length error halves the in-turn budget, compacts history and retries.
+
+### Long-horizon work (`agent/feedback.py`, `context_budget.py`, `runner.py`, `store.py`)
+
+- History is loaded by **user turns** (`history_turns`, default 8), so a long tool loop never cuts a
+  turn in half. Inside a turn, `compact_turn` elides old tool results (keeping a head excerpt and a
+  note) once the turn exceeds its budget; the newest six messages stay intact.
+- **System feedback**: `TurnMonitor` watches every step and, when something goes wrong, appends a
+  `[harness] System feedback (from Phonos, not from the user)` message and streams a
+  `harness_feedback` event. Signals: identical results repeated, a job polled without progress,
+  several different failing calls, an error streak, steps without new information, two steps left,
+  context above 75 %, and a plan not updated for six steps. Notes are throttled.
+- Every tool error carries an `error_kind` (`invalid_args`, `truncated`, `unknown_tool`,
+  `blocked_repeat`, `denied`, `timeout`, `not_found`, `permission`, `unavailable`, `tool_crash` …)
+  and a recovery hint; truncated tool output says how much was shown and how to narrow it.
+- **Auto-continue** (`auto_continue`): an answer cut off by the output limit continues up to twice.
+- An open plan gets one reminder before the turn ends. At the step limit the wrap-up answer follows
+  Done / Findings / Remaining / Next, is stored as a **checkpoint** and shown in the next turn's
+  system prompt ("Unfinished work from the last turn"); `done` carries `can_continue`.
+- `max_steps` may go up to 60; subagents get 8 steps and a forced tool-free last step.
+
+### Deferred tool loading (`agent/tools.py`)
+
+With `tool_loading = deferred` (default) each request carries the core tools plus the **packs**
+(research, bio, 3d, graph, collab, browser, admin) that the prompt or page suggests or that earlier
+turns loaded (`tools_loaded` pref). `tool_search` finds and loads more packs; calling a deferred tool
+by name loads its pack automatically. `all` restores the old behaviour.
+
+### Sandboxed code execution (`helpers/sandbox_container.py`, `deploy/sandbox/`)
+
+`exec_backend = sandbox` (default) runs `run_command`, `run_python` and the new **`python_session`**
+in a per-user container `phonos-sbx-u<id>` built from `deploy/sandbox` (Python 3.12 with numpy,
+pandas, scipy, matplotlib, seaborn, Biopython, RDKit, scikit-learn, statsmodels …):
+
+- no network (`NetworkMode: none`) unless `sandbox_network` is on (bridge, never host — note that a
+  bridge can still reach the Docker host, so keep it off unless needed);
+- no Phonos token or URL in the environment; read-only root filesystem, `/tmp` tmpfs, the workspace on
+  a volume at `/home/phonos`; all capabilities dropped, `no-new-privileges`, uid 1000, memory, CPU and
+  PID limits; idle sandboxes are removed after 30 minutes.
+- The image builds in the background on first use (the tool answers "being prepared").
+- `python_session` keeps variables between calls (a REPL server over a Unix socket,
+  `deploy/sandbox/repl.py`), echoes the last expression and saves matplotlib figures automatically.
+- New PNG/JPEG/SVG/CSV files from a run become artifacts (new artifact kind `image`, strict
+  `data:image/(png|jpeg|webp);base64` only).
+- `phonos_cli` always uses the Phonos Shell; `exec_backend = shell` restores the old behaviour.
+
+### Integrated browser (`agent/browser.py`, `helpers/browser_container.py`, `deploy/browser/`)
+
+`browser_enabled` (off by default, needs web tools) adds `browser_open`, `browser_snapshot`,
+`browser_click` (approval), `browser_type` (approval), `browser_scroll`, `browser_back`,
+`browser_screenshot` (image artifact) and `browser_close`. A Playwright sidecar keeps one browser
+context per chat and checks **every** request the page makes: public addresses on ports 80/443 only
+(blocked requests are reported). Snapshots list numbered interactive elements that click/type address.
+Run it managed (Phonos builds and starts `phonos-browser` on its own bridge network, control port on
+127.0.0.1 with a random token) or point `PHONOS_BROWSER_URL` / `PHONOS_BROWSER_TOKEN` at a
+docker-compose service built from `deploy/browser`.
+
+`fetch_url` was hardened too: every resolved address must be public (IPv4-mapped, 6to4 and Teredo
+included), the connection is pinned to the checked IP when no proxy is used, redirects are checked
+again, the main content is extracted, PDFs are read with pypdf, and `offset` pages through long text.
+
+### New analysis tools (`agent/analysis_tools.py`, bio pack)
+
+| Tool | What it does |
+|---|---|
+| `align_sequences` | Global/local pairwise alignment (BLOSUM62 for protein): identity, similarity, gaps, coverage, alignment text. |
+| `structure_compare` | Superimpose two structures on paired CA atoms: RMSD, TM-score and GDT_TS approximations, largest deviations, sequence identity. |
+| `structure_contacts` | Ligand pocket residues, H-bond candidates and clashes, or the residue interface between chains. |
+| `molecule_similarity` | RDKit Morgan fingerprints: ranking against a query, similarity matrix, diversity, SMARTS matches. |
+
+`ws_search` gained `regex`, `glob`, `context_lines`, `case_sensitive` and `limit`.
+
+### System prompt (`agent/harness.py`)
+
+The default harness was rewritten around how to work: plan and verify, long multi-step work with
+checkpoints, how to treat `[harness]` feedback and error kinds, running bio models, and answer style.
+Part order: harness, rules, tools (loaded packs), operator, protocol, session (last, for caching).
+
+### Settings
+
+Copilot → Settings → Harness & tool calling has the new controls: history turns, fallback profile and
+model, code execution backend, tool loading, integrated browser, sandbox network and auto-continue.
+
+### Tests
+
+`tests/test_agent_longhorizon.py` (payloads, usage, caching, retries, compaction, feedback,
+continuation, truncated calls, fallback, context retry, deferred packs, settings),
+`tests/test_agent_sandbox.py` (container lock-down, background build, reaping, no token, REPL state,
+figure artifacts), `tests/test_agent_browser.py` (sidecar guard, container isolation, tool shaping
+and approvals, IP rules, pinned fetch, redirects, PDFs), `tests/test_agent_analysis.py`.
+
+## 17. Notebook connection, live platform vision and explicit start (Dec 2026)
+
+### Copilot in the Notebook IDE (`agent/notebook_tools.py`, `socket_handlers_notebook.py`)
+
+Copilot is now on the notebook page too (launcher bottom right). It sees the open notebook, the selected
+cell (id, index, first 300 characters), the kernel state and which cells show errors (`agent-context.js`
+→ `page_context`). Error outputs have an **Ask Copilot to fix** button.
+
+| Tool | What it does | Flags |
+|---|---|---|
+| `notebook_read` | Cells with their **live** outputs (the kernel session's replay buffer, i.e. what the user sees after their last runs) or the saved ones; stdout, results, errors (ANSI removed), plots attached as images. | read |
+| `notebook_edit` | insert / replace / delete / move cells. A history commit (`copilot_edit`) is made first, so Notebook → History restores the previous version; every open tab reloads the cells at once (`notebook:copilot_edit`), so no stale autosave undoes the edit. | approval, mutates |
+| `notebook_run` | Runs one cell in the notebook's **running** kernel through the same dispatch as the Run button (`_dispatch_kernel_cell`): the output appears live in the user's notebook, and the tool returns it (waits up to `timeout_s`). Copilot never starts a kernel. | approval, mutates |
+
+Write access follows the IDE (owner, Project Manager, Project Contributor). The output listeners start
+on the first Copilot run even when no tab is open (`_ensure_kernel_listeners`).
+
+### Live platform vision (`agent/live_view.py`, `agent-context.js`)
+
+- The page posts its (sanitised, 4 KB) context to `PUT /api/agent/page-context` whenever it changes.
+  **`see_page`** reads it: Copilot can look again mid-task and notice what changed.
+- `see_page(capture=true, what=viewer|plot|chart|auto)`: the page sees the `tool_call` in the chat stream,
+  renders a picture (Mol*'s screenshot renderer for the 3D viewer, the selected cell's figure, the largest
+  canvas/SVG chart), downsizes it (≤ 1280 px) and posts it to `POST /api/agent/page-capture`; the tool
+  waits up to 8 s. Captures must be real PNG/JPEG/WebP (magic bytes), expire after 5 minutes.
+- **Images in tool results.** Tools may return `_images`; the runner attaches them to the model's view of
+  the tool result (never stored in the chat history): Anthropic gets image blocks inside `tool_result`,
+  OpenAI-compatible endpoints a user message with `image_url` parts after the tool batch. At most the 4
+  newest images per request. Sources: `notebook_read` / `notebook_run` plots, `browser_screenshot`,
+  sandbox figures (`run_python`, `python_session`), `see_page` captures.
+- Setting **Vision** (`vision`: auto/off). An endpoint that rejects images is detected from the error,
+  remembered for the process, and the step is retried without them.
+
+### Explicit start (`helpers/autostart.py`)
+
+Nothing of Phonos runs unless someone started it or put it in autostart: every Phonos container uses
+Docker restart policy `no`; Phonos starts the containers in its autostart list (and Model Library
+deployments marked autostart) when Phonos starts; the launcher never re-deploys missing models; the
+Copilot sandbox and browser images are built only when an admin presses *Prepare*; the sandbox and
+browser containers stop with Phonos. Details: `deploy/models/README.md` → *Explicit Start*.
+
+### Tests
+
+`tests/test_agent_notebook.py`, `tests/test_agent_vision.py`, `tests/test_autostart.py`.

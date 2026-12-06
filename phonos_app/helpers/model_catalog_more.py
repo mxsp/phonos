@@ -53,7 +53,7 @@ HF_GATED = {"openfold3": "OpenFold/OpenFold3"}
 
 def _entry(id: str, name: str, task: str, port: int, license: str, weights: str, code: str, *, gpu: str = "optional",
            vram: int = 0, ram: int = 8, disk: int = 8, cpu: str = "", deployable: bool = False, open_: bool = True,
-           note: str = "", api_path: str = "") -> Dict[str, Any]:
+           note: str = "", api_path: str = "", cpu_ram: int = 0, gpu_host_ram: int = 0) -> Dict[str, Any]:
     d: Dict[str, Any] = {
         "id": id, "name": name, "task": task, "builtin_ids": [], "api_path": api_path, "default_port": port,
         "license": license, "weights": weights, "code": code, "gpu": gpu, "min_vram_gb": vram, "min_ram_gb": ram,
@@ -61,6 +61,10 @@ def _entry(id: str, name: str, task: str, port: int, license: str, weights: str,
     }
     if not open_:
         d["open"] = False
+    if cpu_ram:  # host RAM on CPU when it differs from min_ram_gb (resource_guard plans container limits from it)
+        d["cpu_ram_gb"] = cpu_ram
+    if gpu_host_ram:
+        d["gpu_host_ram_gb"] = gpu_host_ram
     if note:
         d["status_note"] = note
     return d
@@ -128,9 +132,9 @@ NEW_MODELS: List[Dict[str, Any]] = [
            deployable=True, api_path="/biology/nferruz/protgpt2/generate"),
     _entry("cellgemma", "CellGemma", "Predict single-cell transcriptional responses to drugs, knockdowns and cytokines",
            8119, "Apache-2.0", "huggingface.co/google/cellgemma-e4b (Gemma 4 E4B, ~16 GB, plus 13 dataset decoders)",
-           "huggingface.co/spaces/google/cellgemma", gpu="recommended", vram=20, ram=40, disk=40,
-           cpu="Runs on CPU in float32 (about 32 GB RAM), slowly: minutes per prediction.",
-           deployable=True, api_path="/biology/google/cellgemma/predict",
+           "huggingface.co/spaces/google/cellgemma", gpu="recommended", vram=20, ram=24, disk=40,
+           cpu="Runs on CPU in bfloat16 (about 18 GB RAM, 20 GB container limit), slowly: minutes per prediction.",
+           deployable=True, api_path="/biology/google/cellgemma/predict", cpu_ram=20, gpu_host_ram=8,
            note="Research use only. Predictions are model outputs for hypothesis generation, not measurements."),
 ]
 

@@ -169,10 +169,23 @@ def api_model_deploy(model_id: str):
             port=int(data["port"]) if data.get("port") else None,
             actor_id=session.get("user_id"),
             options=data.get("options"),
+            autostart=data.get("autostart") is True,
+            memory_gb=data.get("memory_gb"),
         )
     except (ValueError, KeyError) as exc:
         return _err(str(exc))
     return jsonify({"status": "success", "job_id": job_id})
+
+
+@app.route("/api/admin/models/<model_id>/autostart", methods=["PUT"])
+@admin_required
+@csrf_protect
+def api_model_autostart(model_id: str):
+    on = (request.get_json(silent=True) or {}).get("autostart")
+    try:
+        return jsonify({"status": "success", **dep.set_autostart(get_db(), model_id, on)})
+    except ValueError as exc:
+        return _err(str(exc))
 
 
 @app.route("/api/admin/models/jobs/<job_id>", methods=["GET"])

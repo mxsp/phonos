@@ -31,3 +31,14 @@ def start_job_update_listener() -> None:
 
     # Start housekeeping (timeouts)
     start_timeout_monitor()
+
+    # Containers: Docker starts none of Phonos' containers by itself. Now that Phonos is starting, start the
+    # ones in autostart (and nothing else), fix unsafe old containers, then watch host memory.
+    try:
+        from .app import app
+        from .helpers import autostart
+
+        if autostart.start_in_background(app):
+            logger.info("Container autostart and memory guard started.")
+    except Exception:  # pragma: no cover - never block startup
+        logger.exception("Container autostart / memory guard could not start.")

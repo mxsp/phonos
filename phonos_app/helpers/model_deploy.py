@@ -651,6 +651,53 @@ def _delete_cache_volume(target: Dict[str, Any], model_id: str) -> str:
     return f"The weights cache {vol} could not be deleted: {err[:160]}"
 
 
+def set_autostart(db, model_id: str, on: bool) -> Dict[str, Any]:
+    """Put a deployed model server in (or out of) autostart: Phonos starts it when Phonos starts."""
+    if not isinstance(on, bool):
+        raise ValueError("autostart must be true or false.")
+    dep = list_deployments(db).get(model_id)
+    if not dep:
+        raise ValueError("This model is not deployed.")
+    target = get_target(db, dep["target"])
+    name = dep.get("container") or f"phonos-model-{model_id}"
+    if target and shutil.which("docker"):
+        # Docker itself must never restart it (older deployments used --restart unless-stopped).
+        subprocess.run(_docker(target, "update", "--restart", "no", name), capture_output=True, timeout=30,
+                       check=False)
+    _save_deployment(db, model_id, {"autostart": on})
+    return {"model_id": model_id, "autostart": on}
+
+
+def _check_start_budget(target: Dict[str, Any], name: str, model_id: str) -> None:
+    """Starting a stopped model must fit the memory budget next to the models already running."""
+    from . import resource_guard
+
+    if not shutil.which("docker"):
+        return
+    try:
+        res = subprocess.run(_docker(target, "inspect", "--format", "{{.HostConfig.Memory}}", name),
+                             capture_output=True, text=True, timeout=10, check=False)
+        limit = int((res.stdout or "0").strip() or 0)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return
+    info = docker_info(target.get("docker_host", ""))
+    total = int(info.get("mem_total") or 0)
+    cap = resource_guard.safe_cap(total)
+    if not cap:
+        return
+    model = CATALOG_BY_ID.get(model_id) or {"name": model_id}
+    if limit == 0:
+        raise resource_guard.ResourceError(
+            f"{model.get('name', model_id)} was deployed by an older Phonos version without a memory limit. "
+            "Redeploy it so it gets a safe limit.")
+    used = committed_memory(target, exclude=name)
+    if used + limit > cap:
+        raise resource_guard.ResourceError(
+            f"Running model containers already reserve {used / resource_guard.GIB:.1f} GB of the "
+            f"{cap / resource_guard.GIB:.1f} GB Phonos allows on {target['name']}; this one needs "
+            f"{limit / resource_guard.GIB:.1f} GB more. Stop another model first.")
+
+
 def container_action(db, model_id: str, action: str, keep_cache: bool = False) -> str:
     dep = list_deployments(db).get(model_id)
     if not dep:
@@ -667,6 +714,8 @@ def container_action(db, model_id: str, action: str, keep_cache: bool = False) -
         return (out.stdout + out.stderr)[-20000:]
     if action not in ("start", "stop", "restart", "remove"):
         raise ValueError("Unknown action.")
+    if action == "start":
+        _check_start_budget(target, name, model_id)
     cmd = _docker(target, "rm", "-f", name) if action == "remove" else _docker(target, action, name)
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
     if action == "remove" and out.returncode != 0:
@@ -831,11 +880,48 @@ def active_job_for(model_id: str) -> Optional[str]:
     return None
 
 
+def _parse_memory_gb(value: Any) -> Optional[float]:
+    if value in (None, "", 0, "0", "auto"):
+        return None
+    try:
+        gb = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("Memory limit must be a number of GB.") from None
+    if not 1 <= gb <= 2048:
+        raise ValueError("Memory limit must be between 1 and 2048 GB.")
+    return gb
+
+
+def committed_memory(target: Dict[str, Any], exclude: str = "") -> int:
+    """Memory limits (bytes) of running guarded containers on a target, without ``exclude``."""
+    if not shutil.which("docker"):
+        return 0
+    total = 0
+    for label in ("phonos.model", "phonos.sandbox"):
+        try:
+            out = subprocess.run(_docker(target, "ps", "--filter", f"label={label}", "--format", "{{.Names}}"),
+                                 capture_output=True, text=True, timeout=15, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for name in (out.stdout or "").split():
+            if name == exclude:
+                continue
+            try:
+                res = subprocess.run(_docker(target, "inspect", "--format", "{{.HostConfig.Memory}}", name),
+                                     capture_output=True, text=True, timeout=10, check=False)
+                total += int((res.stdout or "0").strip() or 0)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                continue
+    return total
+
+
 def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, use_gpu: Optional[bool],
-                 port: Optional[int], actor_id: Optional[int], options: Optional[Dict[str, Any]] = None) -> str:
+                 port: Optional[int], actor_id: Optional[int], options: Optional[Dict[str, Any]] = None,
+                 autostart: bool = False, memory_gb: Any = None) -> str:
     model = CATALOG_BY_ID.get(model_id)
     if not model or not model.get("deployable"):
         raise ValueError("This model cannot be deployed automatically yet.")
+    memory_gb = _parse_memory_gb(memory_gb)
     from .model_catalog import validate_options
 
     env_options = validate_options(model_id, options)
@@ -890,6 +976,7 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
     th = threading.Thread(
         target=_run_deploy, name=f"deploy-{model_id}",
         args=(app, job_id, model, target, expose_lan, use_gpu, port, actor_id, env_options, hf_token, options or {}),
+        kwargs={"autostart": bool(autostart), "memory_gb": memory_gb},
         daemon=True,
     )
     th.start()
@@ -951,7 +1038,9 @@ def _tail_container_logs(target: Dict[str, Any], name: str, tail: int = 30) -> s
 
 
 def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
-                env_options=None, hf_token="", options=None) -> None:  # pragma: no cover - needs Docker
+                env_options=None, hf_token="", options=None, *, autostart=False,
+                memory_gb=None) -> None:  # pragma: no cover - needs Docker
+    from . import resource_guard
     from .database import get_db
     from .model_catalog import detect_gpus
 
@@ -975,6 +1064,16 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             raise RuntimeError(f"{model['name']} needs an NVIDIA GPU, but none is available on {target['name']}.")
         device = "cuda" if gpu else "cpu"
         _log(job_id, f"Docker {info.get('server_version')} · {info.get('cpus')} CPUs · {info.get('ram_gb')} GB RAM · device={device}")
+        # Memory plan before anything is downloaded: a model that does not fit is refused here.
+        plan = resource_guard.plan_memory(model, int(info.get("mem_total") or 0), gpu=bool(gpu),
+                                          requested_gb=memory_gb, committed=committed_memory(target, exclude=name),
+                                          ncpu=int(info.get("cpus") or 0))
+        _log(job_id, f"Memory limit {plan['limit'] / resource_guard.GIB:.1f} GB (no extra swap)"
+                     + (f", {plan['cpus']:g} CPUs" if plan.get("cpus") else "")
+                     + ("; Phonos starts it when Phonos starts (autostart)" if autostart
+                        else "; it only runs when started (not in autostart)"))
+        if plan.get("warning"):
+            _log(job_id, f"Warning: {plan['warning']}")
 
         _log(job_id, "", step="Building container (downloads code and libraries)")
         rc = _stream(job_id, _docker(target, "build", "--pull", "-t", image, "--build-arg", f"DEVICE={device}",
@@ -985,7 +1084,8 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         _log(job_id, "", step="Starting container")
         subprocess.run(_docker(target, "rm", "-f", name), capture_output=True, timeout=60, check=False)
         bind = "0.0.0.0" if expose_lan else "127.0.0.1"
-        run = ["run", "-d", "--name", name, "--restart", "unless-stopped", "-p", f"{bind}:{port}:{CONTAINER_PORT}",
+        run = ["run", "-d", "--name", name, *resource_guard.docker_run_args(plan, autostart=autostart),
+               "-p", f"{bind}:{port}:{CONTAINER_PORT}",
                "-v", f"phonos-model-{mid}-cache:/cache", "--label", f"phonos.model={mid}", "-e", f"PHONOS_DEVICE={device}",
                "--add-host", "host.docker.internal:host-gateway"]
         for k, v in sorted((env_options or {}).items()):
@@ -1024,7 +1124,10 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                     tail = _tail_container_logs(target, name, tail=30)
                     for ln in tail.splitlines():
                         _log(job_id, ln)
-                    raise RuntimeError("Container was killed out of memory (OOM) during model loading.")
+                    raise RuntimeError(
+                        f"Container was stopped out of memory (OOM) at its {plan['limit'] / resource_guard.GIB:.1f} GB "
+                        "limit during model loading; the rest of the machine was protected. Use a GPU, a larger "
+                        "machine or a higher memory limit.")
                 if inspected["state"] in ("exited", "dead"):
                     tail = _tail_container_logs(target, name, tail=40)
                     for ln in tail.splitlines():
@@ -1057,7 +1160,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             _set_override(db, model, url, actor_id)
             runnable = _register_custom_model(db, model, url, actor_id)
             _save_deployment(db, mid, {"target": target["id"], "port": port, "expose_lan": expose_lan, "device": device, "options": options or {},
-                                       "status": "running", "live_state": "running", "container": name, "image": image,
+                                       "autostart": bool(autostart), "status": "running", "live_state": "running", "container": name, "image": image,
                                        "url": url, "error": ""})
         with _JOBS_LOCK:
             _JOBS[job_id]["url"] = url

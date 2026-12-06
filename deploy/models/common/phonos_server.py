@@ -36,6 +36,53 @@ def set_progress(*, phase="", downloaded_bytes=0, total_bytes=0, percent=None, d
     })
 
 
+GIB = 1024 ** 3
+
+
+def memory_limit_bytes():
+    """The memory this container may use: its cgroup limit, else the machine's RAM (None if unknown)."""
+    limits = []
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                raw = fh.read().strip()
+        except OSError:
+            continue
+        if raw.isdigit() and int(raw) < (1 << 60):
+            limits.append(int(raw))
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    limits.append(int(line.split()[1]) * 1024)
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    return min(limits) if limits else None
+
+
+def require_memory(need_bytes, what):
+    """Refuse to load ``what`` when it would not fit: a clear error instead of an out-of-memory crash."""
+    limit = memory_limit_bytes()
+    if limit is not None and limit < need_bytes:
+        raise MemoryError(
+            f"{what} needs about {need_bytes / GIB:.0f} GB of RAM, but this container may use only "
+            f"{limit / GIB:.1f} GB. Use a GPU, a larger machine or a higher memory limit.")
+
+
+def require_disk(path, need_bytes, what):
+    """Refuse to download ``what`` when the cache disk is too full (a full Docker disk can hang the host)."""
+    import shutil
+
+    try:
+        free = shutil.disk_usage(path).free
+    except OSError:
+        return
+    if free < need_bytes:
+        raise OSError(f"{what} needs about {need_bytes / GIB:.0f} GB of free disk in {path}, but only "
+                      f"{free / GIB:.1f} GB are free. Free space (docker system prune) or move the cache.")
+
+
 def create_app(name, path, load, infer):
     app = FastAPI(title=f"Phonos {name}")
     state = {"ready": False, "error": None}

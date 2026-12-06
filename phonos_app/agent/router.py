@@ -908,6 +908,33 @@ def write_viewer_context():
     return _json({"status": "success", "viewer": summary})
 
 
+@agent_bp.route("/api/agent/page-context", methods=["PUT"])
+@login_required
+@csrf_protect
+def write_page_context():
+    """The page reports what it shows whenever that changes, so Copilot's see_page is live."""
+    from . import live_view
+
+    user = _user(get_db())
+    clean = live_view.put_page(user["id"], request.get_json(silent=True) or {})
+    return _json({"status": "success", "stored": clean is not None})
+
+
+@agent_bp.route("/api/agent/page-capture", methods=["POST"])
+@login_required
+@csrf_protect
+def write_page_capture():
+    """A picture of the page (3D view, plot, chart) that see_page asked for."""
+    from . import live_view
+
+    user = _user(get_db())
+    try:
+        meta = live_view.put_capture(user["id"], request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "capture": meta})
+
+
 @agent_bp.route("/api/agent/viewer-context", methods=["DELETE"])
 @login_required
 @csrf_protect
@@ -977,6 +1004,7 @@ def update_chat_prefs(chat_id: int):
         store.update_chat(db, user["id"], chat_id, provider=profile or "")
     if payload.get("clear_plan"):
         updates["plan"] = None
+        updates["checkpoint"] = None
     prefs = store.set_prefs(db, user["id"], chat_id, updates)
     return _json({"status": "success", "prefs": _public_prefs(prefs), "chat": store.get_chat(db, user["id"], chat_id)})
 
@@ -1272,6 +1300,59 @@ def shell_status():
             info["container"] = {"error": str(exc)}
     return _json({"status": "success", **info})
 
+
+
+# ---------------------------------------------------------------------------
+# code sandbox and browser images: built only when an admin asks (no automatic builds)
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/runtime/status", methods=["GET"])
+@login_required
+def runtime_status():
+    db = get_db()
+    user = _user(db)
+    out = {}
+    try:
+        from ..helpers import sandbox_container as sbx
+
+        out["sandbox"] = sbx.status(int(user["id"]))
+    except Exception as exc:  # noqa: BLE001
+        out["sandbox"] = {"error": str(exc)}
+    try:
+        from ..helpers import browser_container as bc
+
+        ext = bc.external()
+        out["browser"] = {"external": bool(ext), "image": bc.image_ref(),
+                          "image_present": bool(ext) or bc.cm._image_present(bc.image_ref()),
+                          "building": bool(bc._building.get("thread") and bc._building["thread"].is_alive()),
+                          "error": bc._building.get("error") or ""}
+    except Exception as exc:  # noqa: BLE001
+        out["browser"] = {"error": str(exc)}
+    return _json({"status": "success", **out})
+
+
+@agent_bp.route("/api/agent/runtime/<kind>/prepare", methods=["POST"])
+@login_required
+@csrf_protect
+def runtime_prepare(kind):
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    try:
+        if kind == "sandbox":
+            from ..helpers import sandbox_container as sbx
+
+            result = sbx.prepare()
+        elif kind == "browser":
+            from ..helpers import browser_container as bc
+
+            result = bc.prepare()
+        else:
+            return _error("Unknown runtime.", 404)
+    except Exception as exc:  # noqa: BLE001 - Docker missing etc.
+        return _error(f"Could not prepare the {kind}: {exc}", 502)
+    return _json({"status": "success", **result})
 
 
 # ---------------------------------------------------------------------------

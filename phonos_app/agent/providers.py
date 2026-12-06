@@ -28,11 +28,13 @@ USER_AGENT = "phonos-copilot/2.0"
 class ProviderHTTPError(Exception):
     """A readable provider failure with the HTTP status (0 = not reached)."""
 
-    def __init__(self, detail: str, status: int = 0, body: str = ""):
+    def __init__(self, detail: str, status: int = 0, body: str = "", headers: dict | None = None):
         super().__init__(detail)
         self.detail = detail
         self.status = status
         self.body = body
+        # Lower-cased response headers (Retry-After …); empty when the server was not reached.
+        self.headers = headers or {}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -160,11 +162,16 @@ def open_request(request: urllib.request.Request, *, timeout: float, what: str =
             body = exc.read(8000).decode("utf-8", "replace")
         except Exception:  # noqa: BLE001
             pass
+        headers = {}
+        try:
+            headers = {str(k).lower(): str(v) for k, v in (exc.headers or {}).items()}
+        except Exception:  # noqa: BLE001
+            pass
         if 300 <= exc.code < 400:
             raise ProviderHTTPError(
-                f"{what} redirected (HTTP {exc.code}). Use the final URL as the base URL.", exc.code, body
+                f"{what} redirected (HTTP {exc.code}). Use the final URL as the base URL.", exc.code, body, headers
             ) from exc
-        raise ProviderHTTPError(explain_http(exc.code, body, what=what), exc.code, body) from exc
+        raise ProviderHTTPError(explain_http(exc.code, body, what=what), exc.code, body, headers) from exc
     except Exception as exc:  # noqa: BLE001
         reason = getattr(exc, "reason", exc)
         raise ProviderHTTPError(f"{what} is not reachable: {reason}", 0) from exc

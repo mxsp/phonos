@@ -78,20 +78,50 @@ def kg_sentences():
     return CACHE["kg"]
 
 
+GIB = 1024 ** 3
+WEIGHTS_BYTES = 16 * GIB  # bfloat16 checkpoint
+# Host RAM needed to load: bfloat16 weights plus runtime overhead; float32 doubles the weights.
+RAM_NEED = {"bfloat16": 18 * GIB, "float32": 34 * GIB, "cuda": 6 * GIB}
+
+
+def _cached():
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        return isinstance(try_to_load_from_cache(NAME, "config.json"), str)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def cpu_dtype_name():
+    name = (os.environ.get("CELLGEMMA_CPU_DTYPE") or "bfloat16").strip().lower()
+    return name if name in ("bfloat16", "float32") else "bfloat16"
+
+
 def load():
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
+    from phonos_server import require_disk, require_memory
+
+    gpu = DEVICE == "cuda" and torch.cuda.is_available()
+    if gpu:
+        dtype, device_map, need = torch.bfloat16, "auto", RAM_NEED["cuda"]
+    else:
+        # bfloat16 on CPU halves the memory of float32 (about 18 instead of 34 GB) at a small speed cost.
+        name = cpu_dtype_name()
+        dtype, device_map, need = getattr(torch, name), None, RAM_NEED[name]
+        torch.set_num_threads(int(os.environ.get("CELLGEMMA_CPU_THREADS") or max(1, (os.cpu_count() or 2) - 1)))
+    # Checks first, so a machine that is too small gets an error message instead of freezing.
+    require_memory(need, f"CellGemma ({'GPU' if gpu else cpu_dtype_name() + ' on CPU'})")
+    if not _cached():
+        require_disk(os.environ.get("HF_HOME") or "/cache", WEIGHTS_BYTES + 2 * GIB, "Downloading CellGemma")
     set_progress(phase="downloading", detail=f"{NAME} (~16 GB)")
     MODEL["tok"] = AutoTokenizer.from_pretrained(NAME, token=os.environ.get("HF_TOKEN") or None)
-    if DEVICE == "cuda" and torch.cuda.is_available():
-        dtype, device_map = torch.bfloat16, "auto"
-    else:
-        dtype, device_map = torch.float32, None
-        torch.set_num_threads(int(os.environ.get("CELLGEMMA_CPU_THREADS") or os.cpu_count() or 1))
     set_progress(phase="loading", detail="Loading weights")
     MODEL["model"] = AutoModelForCausalLM.from_pretrained(
-        NAME, dtype=dtype, device_map=device_map, token=os.environ.get("HF_TOKEN") or None).eval()
+        NAME, dtype=dtype, device_map=device_map, low_cpu_mem_usage=True,
+        token=os.environ.get("HF_TOKEN") or None).eval()
     set_progress(phase="ready")
 
 

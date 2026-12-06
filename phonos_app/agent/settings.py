@@ -29,6 +29,9 @@ VAULT_LABEL = "phonos_agent.vault_key"
 VAULT_PREFIX = "key:"
 MODEL_CACHE_SECONDS = 600
 TOOL_MODES = ("auto", "native", "text")
+EXEC_BACKENDS = ("sandbox", "shell")
+TOOL_LOADING = ("deferred", "all")
+MAX_STEPS_LIMIT = 60
 
 DEFAULTS = {
     "provider_label": "Google Gemini",
@@ -53,6 +56,18 @@ DEFAULTS = {
     "harness_prompt": "",
     "tool_mode": "auto",
     "max_tokens": "8192",
+    # Model calling: optional fallback when the main model is overloaded / rate limited.
+    "fallback_profile": "",
+    "fallback_model": "",
+    # Long-horizon work
+    "history_turns": "8",
+    "auto_continue": "1",
+    # Execution and browsing
+    "exec_backend": "sandbox",
+    "sandbox_network": "0",
+    "browser_enabled": "0",
+    "tool_loading": "deferred",
+    "vision": "auto",
 }
 
 DEFAULT_PROFILE = "default"
@@ -468,6 +483,17 @@ def read_settings(db) -> dict:
         "harness_prompt": rows.get("harness_prompt") or "",
         "tool_mode": tool_mode if tool_mode in TOOL_MODES else "auto",
         "max_tokens": rows.get("max_tokens") or DEFAULTS["max_tokens"],
+        "fallback_profile": rows.get("fallback_profile") or "",
+        "fallback_model": rows.get("fallback_model") or "",
+        "history_turns": rows.get("history_turns") or DEFAULTS["history_turns"],
+        "auto_continue": rows.get("auto_continue", DEFAULTS["auto_continue"]) == "1",
+        "exec_backend": rows.get("exec_backend") if rows.get("exec_backend") in EXEC_BACKENDS
+        else DEFAULTS["exec_backend"],
+        "sandbox_network": rows.get("sandbox_network", DEFAULTS["sandbox_network"]) == "1",
+        "browser_enabled": rows.get("browser_enabled", DEFAULTS["browser_enabled"]) == "1",
+        "tool_loading": rows.get("tool_loading") if rows.get("tool_loading") in TOOL_LOADING
+        else DEFAULTS["tool_loading"],
+        "vision": "off" if rows.get("vision") == "off" else "auto",
         "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
         "subagent_profile": rows.get("subagent_profile") or "",
         "subagent_model": rows.get("subagent_model") or "",
@@ -508,6 +534,15 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "harness_prompt",
         "tool_mode",
         "max_tokens",
+        "fallback_profile",
+        "fallback_model",
+        "history_turns",
+        "auto_continue",
+        "exec_backend",
+        "sandbox_network",
+        "browser_enabled",
+        "tool_loading",
+        "vision",
     }
     updates: dict[str, str] = {}
     if "harness_prompt" in payload:
@@ -529,6 +564,31 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         updates["subagent_profile"] = profile_id
     if "subagent_model" in payload:
         updates["subagent_model"] = _strip(payload.get("subagent_model"))[:160]
+    if "fallback_profile" in payload:
+        profile_id = _strip(payload.get("fallback_profile"))
+        if profile_id and profile_id != DEFAULT_PROFILE and not get_profile(db, profile_id):
+            raise SettingsError("The fallback endpoint profile does not exist.")
+        updates["fallback_profile"] = profile_id
+    if "fallback_model" in payload:
+        updates["fallback_model"] = _strip(payload.get("fallback_model"))[:160]
+    for flag in ("auto_continue", "sandbox_network", "browser_enabled"):
+        if flag in payload:
+            updates[flag] = "1" if payload.get(flag) else "0"
+    if "exec_backend" in payload:
+        backend = _strip(payload.get("exec_backend")).lower() or "sandbox"
+        if backend not in EXEC_BACKENDS:
+            raise SettingsError("Code execution must use the sandbox or the shell.")
+        updates["exec_backend"] = backend
+    if "tool_loading" in payload:
+        loading = _strip(payload.get("tool_loading")).lower() or "deferred"
+        if loading not in TOOL_LOADING:
+            raise SettingsError("Tool loading must be deferred or all.")
+        updates["tool_loading"] = loading
+    if "vision" in payload:
+        vision = _strip(payload.get("vision")).lower() or "auto"
+        if vision not in ("auto", "off"):
+            raise SettingsError("Vision must be auto or off.")
+        updates["vision"] = vision
     if "shell_enabled" in payload:
         updates["shell_enabled"] = "1" if payload.get("shell_enabled") else "0"
     if "permission_default" in payload:
@@ -557,7 +617,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if not 0 <= temperature <= 2:
             raise SettingsError("Temperature must be between 0 and 2.")
         updates["temperature"] = str(temperature)
-    for name, low, high in (("max_steps", 1, 30), ("timeout_s", 15, 900), ("history_messages", 4, 100),
+    for name, low, high in (("max_steps", 1, MAX_STEPS_LIMIT), ("history_turns", 1, 50), ("timeout_s", 15, 900), ("history_messages", 4, 100),
                             ("context_chars", 8000, 2_000_000),
                             ("max_tokens", 256, 128000)):
         if name in payload:

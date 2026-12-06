@@ -21,7 +21,7 @@ from typing import Callable
 from .concurrency import pause
 
 MAX_PARALLEL = 4
-SUB_MAX_STEPS = 6
+SUB_MAX_STEPS = 8
 SUB_TIMEOUT_S = 600
 
 ROLES = {
@@ -38,7 +38,9 @@ ROLES = {
 }
 
 EXCLUDED_TOOLS = {
-    "delegate_task", "delegate_parallel", "update_plan",
+    "delegate_task", "delegate_parallel", "update_plan", "tool_search", "python_session",
+    "see_page", "notebook_edit", "notebook_run",
+    "browser_open", "browser_click", "browser_type", "browser_snapshot", "browser_screenshot", "browser_close",
     "run_command", "run_python", "phonos_cli",
     "ws_write", "ws_edit", "ws_delete", "ws_import_project_file", "ws_import_job_output",
     "save_note", "delete_note", "propose_job", "database_import",
@@ -85,7 +87,8 @@ def _system(role: str, user: dict) -> str:
 
 def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile_id: str | None,
             model: str, web_enabled: bool, reasoning_effort: str | None, emit: Callable[[dict], None],
-            should_stop: Callable[[], bool], sub_id: str, page_context: dict | None = None) -> dict:
+            should_stop: Callable[[], bool], sub_id: str, page_context: dict | None = None,
+            max_tokens: int | None = None) -> dict:
     """Run one subagent to completion (blocking).  Safe to call in a thread."""
     from .db import independent_db
     from .llm import ProviderError, stream_completion
@@ -107,7 +110,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     text_tools = False
     answer = ""
     used: list[str] = []
-    usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
+    usage_total: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
     error = ""
     steps = 0
     with app.app_context():
@@ -123,13 +126,20 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                 raw_blocks = None
                 pending = ""
                 last_flush = time.monotonic()
+                final = steps == SUB_MAX_STEPS
+                if final:
+                    # Last step: no more tools, write the answer from what was gathered.
+                    messages.append({"role": "user", "content": (
+                        "[harness] This is your last step. Do not call tools. Write your answer for the main "
+                        "assistant from what you found, and say clearly what is missing.")})
                 send = toolcalls.to_text_protocol(messages) if text_tools else messages
                 try:
                     for event in stream_completion(
                         db=db, model=model, messages=send, tools=None if text_tools else (tools or None),
                         temperature=0.2,
                         timeout_s=180, session_id=f"phonos-sub-{sub_id}", profile_id=profile_id,
-                        reasoning_effort=reasoning_effort,
+                        reasoning_effort=reasoning_effort, max_tokens=max_tokens,
+                        tool_choice="none" if final else None,
                     ):
                         if should_stop():
                             break
@@ -144,8 +154,12 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                         elif kind == "done":
                             calls = event.get("tool_calls") or []
                             raw_blocks = event.get("raw_blocks")
-                            for key in usage_total:
-                                usage_total[key] += int((event.get("usage") or {}).get(key) or 0)
+                            for key, value in (event.get("usage") or {}).items():
+                                if key.endswith("_tokens") and key != "total_tokens":
+                                    try:
+                                        usage_total[key] = usage_total.get(key, 0) + int(value or 0)
+                                    except (TypeError, ValueError):
+                                        pass
                 except ProviderError as exc:
                     if exc.code == "tools_unsupported" and not text_tools and not text_parts and tools:
                         text_tools = True
@@ -161,6 +175,8 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                 if not calls and "<tool_call" in content:
                     content, calls = toolcalls.extract_text_calls(content, known)
                     raw_blocks = None
+                if final:
+                    calls = []
                 if not calls:
                     answer = content
                     break
@@ -187,6 +203,10 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                             result = execute_tool(ctx, name, args, web_enabled=web_enabled)
                         except ToolError as exc:
                             result = {"ok": False, "error": str(exc)}
+                        except Exception as exc:  # noqa: BLE001 - a broken tool must not end the helper
+                            db.rollback()
+                            result = {"ok": False, "error": f"The tool crashed: {type(exc).__name__}: {exc}",
+                                      "error_kind": "tool_crash"}
                     used.append(name)
                     emit({"type": "subagent_tool", "sub_id": sub_id, "name": name,
                           "ok": bool(result.get("ok", True)),
@@ -210,7 +230,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
 
 def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, model: str, web_enabled: bool,
              reasoning_effort: str | None, should_stop: Callable[[], bool], page_context: dict | None = None,
-             id_prefix: str = "sub"):
+             id_prefix: str = "sub", max_tokens: int | None = None):
     """Run subagents in threads; yield progress events, finally ``{"type": "_results", ...}``."""
     events: "queue.Queue[dict]" = queue.Queue()
     results: dict[str, dict] = {}
@@ -223,7 +243,7 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
                 app=app, user=user, task=str(spec.get("task") or ""), role=spec.get("role"),
                 context_text=str(spec.get("context") or ""), profile_id=profile_id, model=model,
                 web_enabled=web_enabled, reasoning_effort=reasoning_effort, emit=events.put,
-                should_stop=should_stop, sub_id=sub_id, page_context=page_context,
+                should_stop=should_stop, sub_id=sub_id, page_context=page_context, max_tokens=max_tokens,
             )
         except Exception as exc:  # noqa: BLE001 - one failed helper must not break the turn
             results[sub_id] = {"sub_id": sub_id, "ok": False, "error": f"Subagent failed: {exc}",

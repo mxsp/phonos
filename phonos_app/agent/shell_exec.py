@@ -15,6 +15,12 @@ A command run:
 
 Every run is approved by the user in the chat unless the chat's permission mode
 is *auto*, and each run is written to the audit log.
+
+Backends: ``backend="sandbox"`` (the default for model-written code) runs in the
+user's Phonos Sandbox (``helpers/sandbox_container.py``: scientific Python, no
+network by default, no Phonos token, read-only root filesystem);
+``backend="shell"`` runs in the Phonos Shell as before (needed for the
+``phonos`` CLI, which calls the Phonos API with the user's token).
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ import time
 from typing import Callable
 
 from ..helpers import container_manager as cm
+from ..helpers import sandbox_container as sbx
 from ..helpers import shell_container as sc
 from . import workspace
 
@@ -95,16 +102,24 @@ def _demux(buffer: bytearray, out: list[bytes]) -> bytearray:
     return buffer
 
 
-def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, timeout_s: int,
-          should_stop: Callable[[], bool] | None = None) -> dict:
+def _shell_env(cid: str, user_id: int, username: str, phonos_url: str) -> list[str]:
     info = cm.client().json("GET", f"/containers/{cid}/json")
     nonce = ((info.get("Config") or {}).get("Labels") or {}).get(sc.NONCE_LABEL, "")
+    return [f"PHONOS_URL={phonos_url}", f"PHONOS_SHELL_TOKEN={sc.make_token(user_id, nonce)}",
+            f"PHONOS_USER={username}", "TERM=dumb", "NO_COLOR=1", "PHONOS_COPILOT=1"]
+
+
+SANDBOX_ENV = ["HOME=/home/phonos", "TERM=dumb", "NO_COLOR=1", "PHONOS_COPILOT=1", "MPLBACKEND=Agg",
+               "MPLCONFIGDIR=/tmp/matplotlib", "PYTHONUNBUFFERED=1"]
+
+
+def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, timeout_s: int,
+          should_stop: Callable[[], bool] | None = None, env: list[str] | None = None) -> dict:
     body = {
         "AttachStdin": False, "AttachStdout": True, "AttachStderr": True, "Tty": False,
         "Cmd": ["timeout", "-s", "KILL", str(int(timeout_s)), "/bin/bash", "-lc", command],
         "WorkingDir": WORKDIR,
-        "Env": [f"PHONOS_URL={phonos_url}", f"PHONOS_SHELL_TOKEN={sc.make_token(user_id, nonce)}",
-                f"PHONOS_USER={username}", "TERM=dumb", "NO_COLOR=1", "PHONOS_COPILOT=1"],
+        "Env": env if env is not None else _shell_env(cid, user_id, username, phonos_url),
     }
     exec_id = cm.client().json("POST", f"/containers/{cid}/exec", body=body, ok=(201,))["Id"]
     sock = sc._raw_socket()
@@ -178,8 +193,12 @@ def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, 
 
 def run(db, *, user_id: int, username: str, phonos_url: str, command: str, timeout_s: int = DEFAULT_TIMEOUT,
         sync: bool = True, chat_id: int | None = None, should_stop: Callable[[], bool] | None = None,
-        owner=None) -> dict:
-    """``owner`` is the workspace owner (a project scope or the user id)."""
+        owner=None, backend: str = "shell", network: bool = False) -> dict:
+    """``owner`` is the workspace owner (a project scope or the user id).
+
+    ``backend`` is ``"sandbox"`` or ``"shell"``; ``network`` only applies to the sandbox.
+    May raise ``sandbox_container.SandboxPreparing`` while the sandbox image is built.
+    """
     owner = owner if owner is not None else user_id
     command = str(command or "").strip()
     if not command:
@@ -188,7 +207,13 @@ def run(db, *, user_id: int, username: str, phonos_url: str, command: str, timeo
         raise ValueError("The command is longer than 16,000 characters; write a script to the workspace instead.")
     timeout_s = max(5, min(int(timeout_s or DEFAULT_TIMEOUT), MAX_TIMEOUT))
     started = time.monotonic()
-    cid = sc.ensure(user_id, username, phonos_url)
+    sandbox = backend == "sandbox"
+    if sandbox:
+        cid = sbx.ensure(user_id, network=network)
+        env = list(SANDBOX_ENV)
+    else:
+        cid = sc.ensure(user_id, username, phonos_url)
+        env = None
     pushed: set[str] = set()
     if sync:
         pushed = workspace.snapshot(owner)
@@ -196,7 +221,9 @@ def run(db, *, user_id: int, username: str, phonos_url: str, command: str, timeo
     else:
         # Make sure the working directory exists even without a sync.
         _put_archive(cid, _empty_dir_tar())
-    result = _exec(cid, user_id, username, phonos_url, command, timeout_s, should_stop)
+    result = _exec(cid, user_id, username, phonos_url, command, timeout_s, should_stop, env=env)
+    if sandbox:
+        sbx.touch(user_id)
     synced = {"changed": [], "deleted": [], "skipped": []}
     if sync:
         data = _get_archive(cid)
@@ -206,11 +233,13 @@ def run(db, *, user_id: int, username: str, phonos_url: str, command: str, timeo
         "command": command,
         "duration_s": round(time.monotonic() - started, 2),
         "workdir": "~/copilot",
+        "backend": "sandbox" if sandbox else "shell",
+        "network": bool(network) if sandbox else True,
         "files_changed": synced.get("changed", []),
         "files_deleted": synced.get("deleted", []),
         "files_skipped": synced.get("skipped", []),
     })
-    _audit(user_id, command, result)
+    _audit(user_id, command, result, container=sbx.container_name(user_id) if sandbox else sc.container_name(user_id))
     return result
 
 
@@ -228,15 +257,16 @@ def _empty_dir_tar() -> bytes:
     return buffer.getvalue()
 
 
-def _audit(user_id: int, command: str, result: dict) -> None:
+def _audit(user_id: int, command: str, result: dict, container: str = "") -> None:
     try:
         from ..helpers.audit_log import log_audit_event
 
         log_audit_event(
             "agent.shell", "run_command",
             result="success" if result.get("exit_code") == 0 else "failure",
-            resource_type="container", resource_id=sc.container_name(user_id),
+            resource_type="container", resource_id=container or sc.container_name(user_id),
             details={"command": command[:500], "exit_code": result.get("exit_code"),
+                     "backend": result.get("backend"),
                      "duration_s": result.get("duration_s"),
                      "files_changed": len(result.get("files_changed") or [])},
         )

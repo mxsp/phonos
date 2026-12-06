@@ -197,19 +197,45 @@ def add_message(db, chat_id: int, role: str, content: str = "", **extra) -> dict
     return message_out(row)
 
 
-def history(db, chat_id: int, limit: int = 24) -> list[dict]:
+HISTORY_ROW_CAP = 400
+
+
+def history(db, chat_id: int, limit: int = 24, *, turns: int | None = None) -> list[dict]:
     """Build the provider message list, starting on a user turn and keeping tool pairs intact.
+
+    With ``turns`` the window is the last N *user turns* (all their assistant and
+    tool rows, up to ``HISTORY_ROW_CAP`` rows); without it, the last ``limit`` rows.
+    Counting turns matters for long tool loops: one turn with 15 tool steps used to
+    push every earlier message (including its own summary) out of a 24-row window.
+    The size is trimmed afterwards by ``context_budget.compact_history``.
 
     An assistant message keeps its ``tool_calls`` only when every call has a stored
     result; tool results whose call is not in the preceding assistant message are
     dropped.  Either leftover would make OpenAI-compatible and Anthropic APIs
     reject the whole request.
     """
-    rows = db.execute(
-        "SELECT id, role, content, tool_calls, tool_call_id, name FROM phonos_agent_messages "
-        "WHERE chat_id = %s AND hidden_at IS NULL ORDER BY id DESC LIMIT %s",
-        (chat_id, max(4, min(int(limit or 24), 200))),
-    ).fetchall()
+    row_limit = max(4, min(int(limit or 24), 200))
+    first_id = None
+    if turns:
+        marker = db.execute(
+            "SELECT id FROM phonos_agent_messages WHERE chat_id = %s AND hidden_at IS NULL AND role = 'user' "
+            "ORDER BY id DESC LIMIT 1 OFFSET %s",
+            (chat_id, max(0, int(turns) - 1)),
+        ).fetchone()
+        first_id = (as_dict(marker) or {}).get("id") if marker else None
+        row_limit = HISTORY_ROW_CAP
+    if first_id is not None:
+        rows = db.execute(
+            "SELECT id, role, content, tool_calls, tool_call_id, name FROM phonos_agent_messages "
+            "WHERE chat_id = %s AND hidden_at IS NULL AND id >= %s ORDER BY id DESC LIMIT %s",
+            (chat_id, first_id, row_limit),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            "SELECT id, role, content, tool_calls, tool_call_id, name FROM phonos_agent_messages "
+            "WHERE chat_id = %s AND hidden_at IS NULL ORDER BY id DESC LIMIT %s",
+            (chat_id, row_limit),
+        ).fetchall()
     items = [as_dict(row) or {} for row in reversed(rows)]
     start = next((index for index, item in enumerate(items) if item.get("role") == "user"), len(items))
     items = items[start:]
@@ -262,7 +288,9 @@ def trim_result(result: dict) -> str:
     except Exception:  # noqa: BLE001
         text = json.dumps({"ok": False, "error": "The tool result could not be serialised."})
     if len(text) > MAX_TOOL_CHARS:
-        text = text[:MAX_TOOL_CHARS] + "\n… (truncated)"
+        text = (text[:MAX_TOOL_CHARS] + f"\n… [harness] truncated: showed {MAX_TOOL_CHARS:,} of {len(text):,} "
+                "characters. Narrow the request (limit/offset, a line range, specific fields) instead of guessing "
+                "what was cut.")
     return text
 
 
@@ -394,7 +422,7 @@ def auto_title(chat: dict, prompt: str) -> str:
 # profile, the latest plan.  Kept in their own table so the chat table stays
 # as it was.
 # ---------------------------------------------------------------------------
-PREF_KEYS = ("permission", "effort", "profile", "plan", "transcript")
+PREF_KEYS = ("permission", "effort", "profile", "plan", "transcript", "checkpoint", "tools_loaded")
 
 
 def get_prefs(db, chat_id: int) -> dict:

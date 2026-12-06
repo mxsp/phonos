@@ -357,6 +357,9 @@ window.HubModels = function (util) {
                     buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="${verb}" data-m-id="${esc(m.id)}">${esc(verb === 'start' ? T('hub.models.start', 'Start') : T('hub.models.stop', 'Stop'))}</button>`);
                     if (verb === 'stop') buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="restart" data-m-id="${esc(m.id)}">${esc(T('hub.models.restart', 'Restart'))}</button>`);
                 }
+                if (d.status !== 'missing') {
+                    buttons.push(`<button class="btn btn-secondary btn-sm" data-m-autostart="${d.autostart ? '0' : '1'}" data-m-id="${esc(m.id)}" aria-pressed="${d.autostart ? 'true' : 'false'}" title="${esc(T('hub.models.autostartHelp', 'Off by default: a heavy model then only runs when you start it.'))}">${esc(d.autostart ? T('hub.containers.autostartOn', 'Autostart: on') : T('hub.containers.autostartOff', 'Autostart: off'))}</button>`);
+                }
                 buttons.push(`<button class="btn btn-danger btn-sm" data-m-action="remove" data-m-id="${esc(m.id)}">${esc(T('hub.models.remove', 'Remove'))}</button>`);
             }
             if (m.connectable) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-connect="${esc(m.id)}">${esc(T('hub.models.connect', 'Use existing server…'))}</button>`);
@@ -517,11 +520,20 @@ window.HubModels = function (util) {
         $('md-device').value = 'auto';
         $('md-lan').checked = !!(m.deployment && m.deployment.expose_lan);
         renderOptions(m);
-        $('md-options').insertAdjacentHTML('beforeend', licenseBlock(m));
+        $('md-options').insertAdjacentHTML('beforeend', licenseBlock(m) + resourceBlock(m));
         $('md-info').textContent = T('hub.models.deployInfo', 'Downloads about {gb} GB (code, libraries, weights) onto the target machine. First start can take a long time.', { gb: m.disk_gb });
         $('mdeploy-err').classList.remove('show');
         syncDeployForm();
         $('m-deploy').hidden = false;
+    }
+
+    function resourceBlock(m) {
+        const need = m.cpu_ram_gb || m.min_ram_gb || 4;
+        return `<fieldset class="ml-options"><legend>${esc(T('hub.models.resources', 'Resources and safety'))}</legend>
+            <div class="aa-field hub-field"><label class="form-label" for="md-memory">${esc(T('hub.models.memLimit', 'Memory limit (GB)'))}</label>
+            <input type="number" class="form-input" id="md-memory" min="1" max="2048" step="1" placeholder="${esc(T('hub.models.memAuto', 'Automatic (about {gb} GB on CPU)', { gb: need }))}">
+            <small class="ml-muted">${esc(T('hub.models.memHelp', 'The container can never use more than this, and never swap. Phonos keeps part of the machine’s RAM free for the system and refuses a model that does not fit, instead of letting it freeze the computer.'))}</small></div>
+            <label class="hub-switch"><input type="checkbox" id="md-autostart"><span><strong>${esc(T('hub.models.autostart', 'Start with Phonos (autostart)'))}</strong><small class="ml-muted">${esc(T('hub.models.autostartHelp', 'Off by default: a heavy model then only runs when you start it.'))}</small></span></label></fieldset>`;
     }
 
     function renderOptions(m) {
@@ -574,6 +586,8 @@ window.HubModels = function (util) {
                 gpu: device === 'auto' ? 'auto' : device === 'gpu',
                 options: readOptions(),
                 accept_license: accept,
+                memory_gb: $('md-memory') && $('md-memory').value ? Number($('md-memory').value) : null,
+                autostart: !!($('md-autostart') && $('md-autostart').checked),
             });
             $('m-deploy').hidden = true;
             await refresh();
@@ -619,6 +633,14 @@ window.HubModels = function (util) {
         } catch (e) { toast(e.message, true); }
     }
 
+    async function setModelAutostart(id, on) {
+        try {
+            await api('/api/admin/models/' + encodeURIComponent(id) + '/autostart', { method: 'PUT', body: JSON.stringify({ autostart: on }) });
+            toast(on ? T('hub.containers.autostartSet', 'Phonos starts it when Phonos starts.') : T('hub.containers.autostartCleared', 'It only runs when you start it.'));
+            await refresh();
+        } catch (e) { toast(e.message, true); }
+    }
+
     async function checkTarget(id) {
         const state = $('ml-tstate-' + id);
         state.textContent = T('hub.keys.testing', 'Testing…');
@@ -655,6 +677,7 @@ window.HubModels = function (util) {
             else if (d.mDeploy) openDeploy(d.mDeploy);
             else if (d.mJob) watchJob(d.mJob);
             else if (d.mAction) containerAction(d.mId, d.mAction);
+            else if (d.mAutostart) setModelAutostart(d.mId, d.mAutostart === '1');
             else if (d.mCheck) checkTarget(d.mCheck);
             else if (d.mDeltarget) {
                 hubConfirm(T('hub.models.confirmDelTarget', 'Remove this machine from the list?'), { danger: true, ok: T('hub.models.remove', 'Remove') }).then((ok) => {

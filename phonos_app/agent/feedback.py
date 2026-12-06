@@ -1,0 +1,221 @@
+"""System feedback for long agent turns: notice when work goes wrong and say so.
+
+The runner feeds every tool call of a turn into a :class:`TurnMonitor`.  After
+each step the monitor returns short :class:`Note` objects that the runner sends
+to the model as one ``[harness]`` message (and to the browser as a
+``harness_feedback`` event).  Notes are advice; the only hard block stays in the
+runner (an identical call that already failed twice).
+
+Detectors:
+
+* ``error_streak``   – three or more failed calls in a row, whatever the tool,
+* ``tool_failing``   – one tool failed three times with different arguments,
+* ``repeat``         – the same call returned the very same result again,
+* ``no_progress``    – the last three steps produced nothing new,
+* ``budget``         – two tool steps are left before the step limit,
+* ``context``        – the turn uses three quarters of the context budget,
+* ``plan_stale``     – a plan has open steps but was not updated for six steps,
+* ``job_wait``       – the same job was waited on twice and is still running.
+
+Each kind is reported at most once every ``COOLDOWN`` steps so the notes stay
+rare enough to be read.  Everything is plain state: no threads, no I/O, so the
+monitor is easy to test with tables of calls.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+
+COOLDOWN = 3
+STREAK = 3
+NO_PROGRESS_STEPS = 3
+PLAN_STALE_STEPS = 6
+CONTEXT_WARN = 0.75
+
+# Error categories the runner attaches to failed tool results, with the hint
+# the model gets alongside the error.
+ERROR_HINTS = {
+    "invalid_args": "Fix the arguments (see the error) and call again.",
+    "truncated": "Your call was cut off at the output token limit. Send smaller arguments: split large "
+                 "content into several calls (e.g. ws_write a first part, then ws_edit/append the rest).",
+    "unknown_tool": "Use one of the offered tools; tool_search can find and load more.",
+    "blocked_repeat": "Change the approach or explain the problem to the user; do not repeat this call.",
+    "denied": "The user said no. Do not retry and do not work around it with another tool; ask what to do.",
+    "approval_timeout": "Nobody approved the action in time. Ask the user before trying again.",
+    "tool_crash": "This is a Phonos fault, not your input. Retry at most once, then report it to the user.",
+    "not_found": "Check the id or name (list or search first) instead of guessing another one.",
+    "permission": "The user lacks access for this. Do not try other ways around the check; tell the user.",
+    "timeout": "It took too long. Narrow the request, or tell the user it is still running.",
+    "unavailable": "This feature is not available here. Tell the user what is missing and offer an alternative.",
+    "tool_error": "Read the error, adjust once, or explain the problem to the user.",
+}
+
+# Tools whose repeated identical results are expected (polling, live status).
+POLLING_TOOLS = {
+    "wait_for_job", "get_job", "get_job_logs", "get_job_queue", "get_job_timeline", "get_model_runtime",
+    "platform_status", "get_page_context", "get_viewer_context", "browser_snapshot", "browser_screenshot",
+}
+
+
+def classify_error(message: str) -> str:
+    """A coarse category for a tool error message (used when the tool did not set one)."""
+    text = (message or "").lower()
+    if "not found" in text or "no such" in text or "does not exist" in text or "unknown " in text:
+        return "not_found"
+    if "permission" in text or "access" in text or "not allowed" in text or "forbidden" in text \
+            or "read-only" in text or "administrators only" in text:
+        return "permission"
+    if "timed out" in text or "timeout" in text or "took too long" in text:
+        return "timeout"
+    if "not available" in text or "switched off" in text or "disabled" in text or "not configured" in text:
+        return "unavailable"
+    return "tool_error"
+
+
+def annotate_error(result: dict, kind: str = "") -> dict:
+    """Add ``error_kind`` and ``hint`` to a failed tool result (in place) and return it."""
+    if not isinstance(result, dict) or result.get("ok", True):
+        return result
+    kind = kind or str(result.get("error_kind") or "") or classify_error(str(result.get("error") or ""))
+    if result.get("denied"):
+        kind = "denied"
+    result["error_kind"] = kind
+    result.setdefault("hint", ERROR_HINTS.get(kind, ERROR_HINTS["tool_error"]))
+    return result
+
+
+def result_hash(result) -> str:
+    try:
+        text = json.dumps(result, sort_keys=True, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = str(result)
+    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+@dataclass
+class Note:
+    kind: str
+    severity: str  # info | warn
+    text: str
+
+    def as_dict(self) -> dict:
+        return {"kind": self.kind, "severity": self.severity, "text": self.text}
+
+
+@dataclass
+class TurnMonitor:
+    max_steps: int
+    streak: int = 0
+    failures_by_tool: dict = field(default_factory=dict)       # name -> set(signatures)
+    last_error_by_tool: dict = field(default_factory=dict)     # name -> message
+    seen_results: dict = field(default_factory=dict)           # (signature, hash) -> step
+    step_new: dict = field(default_factory=dict)               # step -> produced something new
+    last_reported: dict = field(default_factory=dict)          # kind -> step
+    plan_updated_step: int = 0
+    plan_set_this_turn: bool = False
+    job_waits: dict = field(default_factory=dict)              # job id -> unfinished waits
+    _pending: list = field(default_factory=list)               # notes found while recording
+
+    # -- recording ---------------------------------------------------------
+    def record(self, step: int, name: str, signature: str, ok: bool, result: dict | None) -> None:
+        result = result if isinstance(result, dict) else {}
+        self.step_new.setdefault(step, False)
+        if name == "update_plan" and ok:
+            self.plan_updated_step = step
+            self.plan_set_this_turn = True
+        if ok:
+            self.streak = 0
+            digest = result_hash({k: v for k, v in result.items() if k not in ("duration_ms",)})
+            key = (signature, digest)
+            first = self.seen_results.get(key)
+            if first is None:
+                self.seen_results[key] = step
+                self.step_new[step] = True
+            elif name not in POLLING_TOOLS:
+                self._pending.append(Note("repeat", "info", (
+                    f"{name} returned exactly the same result as in step {first}. You already have it; "
+                    "use that result instead of calling again.")))
+            if name == "wait_for_job":
+                job = str(result.get("job_id") or "")
+                if job and not result.get("finished") and not result.get("failed"):
+                    self.job_waits[job] = self.job_waits.get(job, 0) + 1
+                    if self.job_waits[job] >= 2:
+                        self._pending.append(Note("job_wait", "warn", (
+                            f"Job {job} is still running after {self.job_waits[job]} waits. It continues in the "
+                            "background: tell the user, and end the turn instead of waiting again.")))
+            return
+        # failure
+        self.streak += 1
+        error = str(result.get("error") or "")[:240]
+        self.last_error_by_tool[name] = error
+        self.failures_by_tool.setdefault(name, set()).add(signature)
+        if result.get("error_kind") in ("denied", "approval_timeout", "blocked_repeat"):
+            # Already handled by the result itself; a denial is not a reason to nag.
+            return
+        if len(self.failures_by_tool[name]) >= STREAK:
+            self._pending.append(Note("tool_failing", "warn", (
+                f"{name} has failed {len(self.failures_by_tool[name])} times with different arguments "
+                f"(last error: {error or 'unknown'}). Stop trying variations: check its inputs with a "
+                "read/list tool, use another tool, or explain the problem to the user.")))
+
+    # -- per step ----------------------------------------------------------
+    def end_step(self, step: int, *, plan: list | None = None, context_ratio: float | None = None) -> list[Note]:
+        notes = list(self._pending)
+        self._pending.clear()
+        if self.streak >= STREAK:
+            notes.append(Note("error_streak", "warn", (
+                f"The last {self.streak} tool calls failed. Pause and rethink: re-read the errors and hints, "
+                "check your assumptions (ids, file names, inputs), change the approach, or tell the user "
+                "what is blocking you.")))
+        recent = [self.step_new.get(s) for s in range(step - NO_PROGRESS_STEPS + 1, step + 1)]
+        if step >= NO_PROGRESS_STEPS and all(flag is False for flag in recent):
+            notes.append(Note("no_progress", "warn", (
+                f"The last {NO_PROGRESS_STEPS} steps produced no new information. Either try a clearly "
+                "different approach or stop and report what you have.")))
+        left = self.max_steps - step
+        if self.max_steps >= 5 and left == 2:
+            notes.append(Note("budget", "info", (
+                "Two tool steps are left in this turn. Prioritise what matters most, save intermediate results "
+                "(workspace, artifact or update_plan) and prepare a summary of what is done and what is left.")))
+        if context_ratio is not None and context_ratio >= CONTEXT_WARN:
+            notes.append(Note("context", "info", (
+                f"This turn uses {int(context_ratio * 100)}% of the context budget; older tool results are "
+                "being shortened. Keep key facts (ids, numbers) in update_plan, a workspace file or an "
+                "artifact, and request narrower results.")))
+        if isinstance(plan, list) and plan:
+            open_steps = [p for p in plan if isinstance(p, dict) and p.get("status") in ("pending", "in_progress")]
+            since = step - (self.plan_updated_step or 0)
+            if open_steps and self.plan_set_this_turn and since >= PLAN_STALE_STEPS:
+                notes.append(Note("plan_stale", "info", (
+                    f"The plan was last updated {since} steps ago and has {len(open_steps)} open step(s). "
+                    "Update it with update_plan so progress is visible and survives into the next turn.")))
+        return self._throttle(step, notes)
+
+    def _throttle(self, step: int, notes: list[Note]) -> list[Note]:
+        out: list[Note] = []
+        kinds: set[str] = set()
+        for note in notes:
+            if note.kind in kinds:
+                continue
+            last = self.last_reported.get(note.kind)
+            if last is not None and step - last < COOLDOWN:
+                continue
+            kinds.add(note.kind)
+            self.last_reported[note.kind] = step
+            out.append(note)
+        return out
+
+
+def render(notes: list[Note]) -> str:
+    """The text of the ``[harness]`` message for a list of notes."""
+    lines = ["[harness] System feedback (from Phonos, not from the user):"]
+    lines += [f"- {note.text}" for note in notes]
+    return "\n".join(lines)
+
+
+def open_plan_steps(plan) -> list[dict]:
+    if not isinstance(plan, list):
+        return []
+    return [p for p in plan if isinstance(p, dict) and p.get("status") in ("pending", "in_progress")]

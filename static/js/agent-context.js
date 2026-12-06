@@ -345,6 +345,10 @@
         }).catch(function () { /* the assistant still has the summary */ });
     }
 
+    function safeCall(fn) {
+        try { return fn(); } catch (err) { return null; }
+    }
+
     function collect() {
         const mode = document.body && document.body.dataset ? document.body.dataset.agentMode : '';
         const base = mode === 'page'
@@ -361,8 +365,20 @@
             route: base.route,
             title: base.title,
         };
+        const notebook = typeof window.PhonosNotebookContext === 'function' ? safeCall(window.PhonosNotebookContext) : null;
+        if (notebook) {
+            context.route = context.route || 'notebook';
+            context.notebook = {
+                id: notebook.id, name: clip(notebook.name, 100), cells: notebook.cells, kernel: clip(notebook.kernel, 30),
+                selected_cell: notebook.selected_cell, selected_index: notebook.selected_index,
+                selected_source: clip(notebook.selected_source, 300),
+                cells_with_errors: (notebook.cells_with_errors || []).slice(0, 10),
+            };
+        }
         const viewer = viewerAttach ? extractViewer() : null;
-        if (viewer) {
+        if (notebook && !viewer) {
+            context.entity = { type: 'notebook', id: notebook.id, label: clip(notebook.name, 100) || undefined };
+        } else if (viewer) {
             context.viewer = viewerSummary(viewer);
             context.entity = {
                 type: 'structure',
@@ -439,8 +455,144 @@
         document.addEventListener('click', notify, true);
     }
 
+    /* ---- captures for Copilot's see_page (capture=true) ------------------------------------------ */
+    const MAX_CAPTURE_WIDTH = 1280;
+
+    function area(el) {
+        const r = el.getBoundingClientRect();
+        return r.width * r.height;
+    }
+
+    function biggest(list) {
+        return Array.from(list || []).filter(isVisible).sort(function (a, b) { return area(b) - area(a); })[0] || null;
+    }
+
+    // Downscale to at most MAX_CAPTURE_WIDTH and re-encode (JPEG unless small), so captures stay light.
+    function shrink(url) {
+        return new Promise(function (resolve) {
+            if (!url || url.indexOf('data:image/') !== 0) { resolve(null); return; }
+            const img = new Image();
+            img.onload = function () {
+                const scale = Math.min(1, MAX_CAPTURE_WIDTH / (img.naturalWidth || 1));
+                const w = Math.max(1, Math.round(img.naturalWidth * scale));
+                const hgt = Math.max(1, Math.round(img.naturalHeight * scale));
+                const canvas = document.createElement('canvas');
+                canvas.width = w; canvas.height = hgt;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, w, hgt);
+                ctx.drawImage(img, 0, 0, w, hgt);
+                let out = canvas.toDataURL('image/png');
+                if (out.length > 900000) out = canvas.toDataURL('image/jpeg', 0.85);
+                resolve({ image: out, width: w, height: hgt });
+            };
+            img.onerror = function () { resolve(null); };
+            img.src = url;
+        });
+    }
+
+    function captureViewer() {
+        const Viewer = window.PhonosViewer;
+        const live = Viewer && Array.isArray(Viewer.instances) ? Viewer.instances.filter(function (v) {
+            return v && v.container && isVisible(v.container) && typeof v._renderImageDataUri === 'function';
+        }) : [];
+        live.sort(function (a, b) { return area(b.container) - area(a.container); });
+        if (live.length) {
+            return live[0]._renderImageDataUri({ scale: 1 }).then(function (url) {
+                return url ? { url: url, kind: 'viewer', label: '3D viewer' } : null;
+            });
+        }
+        const canvas = biggest(document.querySelectorAll('.msp-viewport canvas, [class*="molstar"] canvas, #mol-vis canvas'));
+        if (!canvas) return Promise.resolve(null);
+        try { return Promise.resolve({ url: canvas.toDataURL('image/png'), kind: 'viewer', label: '3D viewer (canvas)' }); }
+        catch (err) { return Promise.resolve(null); }
+    }
+
+    function capturePlot() {
+        const nb = window.NotebookModule;
+        let img = null;
+        if (nb && nb.activeCellId) {
+            const cell = document.querySelector('.cell[data-cell-id="' + String(nb.activeCellId).replace(/"/g, '') + '"]');
+            if (cell) img = biggest(cell.querySelectorAll('img[src^="data:image"]'));
+        }
+        if (!img) img = biggest(document.querySelectorAll('.cell img[src^="data:image"], .cell-output img[src^="data:image"]'));
+        return Promise.resolve(img ? { url: img.src, kind: 'plot', label: 'Notebook plot' + (nb && nb.activeCellId ? ' (cell ' + nb.activeCellId + ')' : '') } : null);
+    }
+
+    function captureChart() {
+        const svg = biggest(document.querySelectorAll('#content-area svg, main svg, .chart svg, svg.chart'));
+        const canvas = biggest(Array.from(document.querySelectorAll('canvas')).filter(function (c) {
+            return !c.closest('.msp-viewport') && area(c) > 20000;
+        }));
+        if (canvas && (!svg || area(canvas) >= area(svg))) {
+            try { return Promise.resolve({ url: canvas.toDataURL('image/png'), kind: 'chart', label: 'Chart' }); }
+            catch (err) { /* tainted canvas: try the SVG */ }
+        }
+        if (svg && area(svg) > 20000) {
+            const clone = svg.cloneNode(true);
+            if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+            const rect = svg.getBoundingClientRect();
+            clone.setAttribute('width', String(Math.round(rect.width)));
+            clone.setAttribute('height', String(Math.round(rect.height)));
+            const text = new XMLSerializer().serializeToString(clone);
+            return Promise.resolve({ url: 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(text))), kind: 'chart', label: 'Chart (SVG)' });
+        }
+        return Promise.resolve(null);
+    }
+
+    function capture(what) {
+        const order = what === 'viewer' ? [captureViewer] : what === 'plot' ? [capturePlot]
+            : what === 'chart' ? [captureChart]
+                : (window.PhonosNotebookContext ? [capturePlot, captureViewer, captureChart] : [captureViewer, capturePlot, captureChart]);
+        let chain = Promise.resolve(null);
+        order.forEach(function (fn) {
+            chain = chain.then(function (found) { return found || fn().catch(function () { return null; }); });
+        });
+        return chain.then(function (found) {
+            if (!found) return null;
+            return shrink(found.url).then(function (small) {
+                return small ? Object.assign(small, { kind: found.kind, label: found.label }) : null;
+            });
+        });
+    }
+
+    function sendCapture(what) {
+        return capture(what).then(function (shot) {
+            if (!shot) return null;
+            return fetch('/api/agent/page-capture', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+                body: JSON.stringify(shot),
+            }).then(function () { return shot; });
+        }).catch(function () { return null; });
+    }
+
+    // Live page context: posted when it changes, so Copilot's see_page reads what is on screen now.
+    let lastPublished = '';
+    let publishTimer = null;
+    function publishPage() {
+        if (publishTimer) return;
+        publishTimer = window.setTimeout(function () {
+            publishTimer = null;
+            let payload = '';
+            try { payload = JSON.stringify(collect()); } catch (err) { return; }
+            if (!payload || payload === lastPublished) return;
+            lastPublished = payload;
+            fetch('/api/agent/page-context', {
+                method: 'PUT',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+                body: payload,
+            }).catch(function () { lastPublished = ''; });
+        }, 1500);
+    }
+
     window.PhonosAgentContext = {
         version: LIMIT_VERSION,
+        capture: capture,
+        sendCapture: sendCapture,
+        publishPage: publishPage,
         collect: collect,
         viewer: function () { return viewerAttach ? extractViewer() : null; },
         viewerAttached: function () { return viewerAttach; },

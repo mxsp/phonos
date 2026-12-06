@@ -1448,6 +1448,21 @@ window.NotebookModule = {
             contentDiv.appendChild(tbToggle);
         }
 
+        // One click hands the error to Copilot, which can read the cell, fix it and re-run it.
+        if (typeof window.PhonosCopilotAsk === 'function') {
+            var askBtn = document.createElement('button');
+            askBtn.className = 'output-collapse-toggle nb-ask-copilot';
+            askBtn.type = 'button';
+            askBtn.textContent = 'Ask Copilot to fix';
+            var failedCell = o.cell_id || (window.NotebookModule && window.NotebookModule.activeCellId) || '';
+            askBtn.addEventListener('click', function() {
+                window.PhonosCopilotAsk('Cell ' + failedCell + ' in this notebook failed with ' + (o.ename || 'an error')
+                    + ': ' + String(o.evalue || '').slice(0, 300) + '\nRead it with notebook_read, explain the cause, '
+                    + 'fix the cell with notebook_edit and re-run it with notebook_run.');
+            });
+            contentDiv.appendChild(askBtn);
+        }
+
         wrapper.appendChild(contentDiv);
         return wrapper;
     },
@@ -11406,6 +11421,7 @@ class KernelManager {
     }
 
     updateUI(status) {
+        window.__phonosKernelStatus = status;
         const text = document.getElementById('kernel-text');
         const dot = document.getElementById('kernel-indicator');
         const statusWidget = document.getElementById('kernel-status-widget');
@@ -12111,6 +12127,17 @@ const CollaborationManager = {
             // stale in-memory cells and its next 30s autosave would silently
             // overwrite the restore. Reload the restored cells locally and
             // clear the dirty flag so autosave has nothing stale to save.
+            // Copilot changed cells (notebook_edit): show them now, so this tab's autosave cannot undo the
+            // edit. The previous version is a restore point in History.
+            this.socket.on('notebook:copilot_edit', (data) => {
+                if (!data || String(data.notebook_id) !== String(this.notebookId)) return;
+                if (window.NotebookModule && typeof NotebookModule.loadCells === 'function' && data.cells) {
+                    NotebookModule.loadCells(data.cells);
+                }
+                var msg = 'Copilot changed this notebook' + (data.summary ? ': ' + data.summary : '') + ' (undo in History).';
+                if (window.Toast) { Toast.info ? Toast.info(msg) : Toast.success(msg); } else { console.info('[Collab]', msg); }
+            });
+
             this.socket.on('notebook:history_restored', (data) => {
                 if (!data || String(data.notebook_id) !== String(this.notebookId)) return;
                 if (window.NotebookModule && typeof NotebookModule.loadCells === 'function' && data.cells) {
@@ -13197,3 +13224,28 @@ window.CollaborationManager = CollaborationManager;
 window.HistoryManager = HistoryManager;
 
 })();
+
+
+// What Copilot sees on this page (agent-context.js): the open notebook, the selected cell and the kernel state.
+// No cell outputs or file contents: Copilot reads those with notebook_read when it needs them.
+window.PhonosNotebookContext = function () {
+    var nb = window.NotebookModule;
+    if (!nb || !nb.notebook || !nb.notebookId) return null;
+    var cells = (nb.notebook && Array.isArray(nb.notebook.cells)) ? nb.notebook.cells : [];
+    var active = nb.activeCellId || null;
+    var activeCell = active ? cells.find(function (c) { return c && c.id === active; }) : null;
+    var errors = cells.filter(function (c) {
+        return c && Array.isArray(c.outputs) && c.outputs.some(function (o) { return o && o.output_type === 'error'; });
+    }).map(function (c) { return c.id; });
+    return {
+        id: nb.notebookId,
+        name: (nb.notebook && nb.notebook.name) || '',
+        project_id: nb.notebook && nb.notebook.project_id,
+        cells: cells.length,
+        selected_cell: active,
+        selected_index: activeCell ? cells.indexOf(activeCell) : null,
+        selected_source: activeCell ? String(activeCell.source || '').slice(0, 300) : '',
+        kernel: window.__phonosKernelStatus || 'not started',
+        cells_with_errors: errors.slice(0, 10),
+    };
+};

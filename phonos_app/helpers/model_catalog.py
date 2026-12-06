@@ -352,6 +352,7 @@ def docker_info(docker_host: str = "") -> Dict[str, Any]:
         "server_version": info.get("ServerVersion"),
         "cpus": info.get("NCPU"),
         "ram_gb": round((info.get("MemTotal") or 0) / 1024 ** 3, 1),
+        "mem_total": int(info.get("MemTotal") or 0),
         "gpu_runtime": gpu_runtime,
         "os": info.get("OperatingSystem"),
         "detail": "OK",
@@ -415,7 +416,17 @@ def fit_for(model: Dict[str, Any], hw: Dict[str, Any]) -> Dict[str, str]:
     ram = hw.get("ram_gb") or 0
     if model.get("min_ram_gb") and ram and ram < model["min_ram_gb"] * 0.75:
         return {"level": "no", "reason": f"Needs about {model['min_ram_gb']} GB RAM (has {ram} GB)."}
-    if vram >= (model.get("min_vram_gb") or 0) and vram > 0:
+    gpu_ok = vram >= (model.get("min_vram_gb") or 0) and vram > 0
+    if ram:
+        from .resource_guard import GIB, model_need_bytes, safe_cap
+
+        cap = safe_cap(int(ram * GIB))
+        need = model_need_bytes(model, gpu=gpu_ok)
+        if need > cap:
+            return {"level": "no", "reason": f"Needs about {need / GIB:.0f} GB RAM {'with a GPU' if gpu_ok else 'on CPU'}; "
+                                             f"Phonos allows models at most {cap / GIB:.0f} GB of this machine's {ram} GB "
+                                             "so the system stays responsive."}
+    if gpu_ok:
         return {"level": "good", "reason": f"GPU with {vram} GB VRAM."}
     if model["gpu"] == "required":
         return {"level": "no", "reason": f"Needs an NVIDIA GPU with {model['min_vram_gb']}+ GB VRAM."}

@@ -3,10 +3,14 @@
 * Workspace tools change only the user's private Copilot workspace; every write
   is logged and undoable (``workspace.py``).
 * Memory tools keep notes across chats (``notes.py``).
-* ``run_command`` / ``run_python`` / ``phonos_cli`` run in the administrator's
-  Phonos Shell container (``shell_exec.py``) and always pause for approval
+* ``run_command`` / ``run_python`` / ``python_session`` run in the user's
+  Phonos Sandbox (scientific Python, no network by default, no Phonos token;
+  ``helpers/sandbox_container.py``) or, with the *shell* execution backend, in
+  the Phonos Shell.  ``phonos_cli`` always uses the Phonos Shell, because the CLI
+  calls the Phonos API with the user's token.  All of them pause for approval
   unless the chat's permission mode is *auto*.  The runner does the pausing;
-  these handlers assume the call is approved.
+  these handlers assume the call is approved.  New figures and tables a run
+  writes become artifacts (``_figure_artifacts``).
 * ``update_plan`` keeps a visible step list for multi-step work.
 * ``delegate_task`` / ``delegate_parallel`` are executed by the runner so their
   progress streams live; the handlers below are the synchronous fallback used
@@ -15,6 +19,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -99,7 +104,10 @@ def ws_edit(ctx: ToolContext, args: dict) -> dict:
 
 def ws_search(ctx: ToolContext, args: dict) -> dict:
     data = _ws(workspace.search, _owner(ctx), str(args.get("query") or ""), args.get("path") or "",
-               content=args.get("content", True) is not False)
+               content=args.get("content", True) is not False, regex=bool(args.get("regex")),
+               glob=_text(args.get("glob"), 200), context=_int(args.get("context_lines"), default=0) or 0,
+               case_sensitive=bool(args.get("case_sensitive")),
+               limit=_int(args.get("limit"), default=50) or 50)
     data.update({"ok": True, "summary": f"{len(data['hits'])} match(es) for {data['query']!r}."})
     return data
 
@@ -313,24 +321,85 @@ def _shell_context(ctx: ToolContext) -> dict:
     return {"phonos_url": phonos_url, "username": extras.get("username") or (ctx.user or {}).get("username") or f"user{ctx.user_id}"}
 
 
-def _run(ctx: ToolContext, command: str, timeout_s, sync: bool = True) -> dict:
+FIGURE_EXTENSIONS = {".png": "image", ".jpg": "image", ".jpeg": "image", ".svg": "svg", ".csv": "csv"}
+MAX_FIGURE_ARTIFACTS = 6
+MAX_FIGURE_BYTES = 360 * 1024
+
+
+def _backend(ctx: ToolContext) -> str:
+    backend = str((ctx.extras or {}).get("exec_backend") or "sandbox")
+    return backend if backend in ("sandbox", "shell") else "sandbox"
+
+
+def _figure_artifacts(ctx: ToolContext, changed: list[str]) -> tuple[list[dict], list[dict]]:
+    """Turn new figures/tables a run wrote into artifacts: ``(briefs, events)``."""
+    if (ctx.extras or {}).get("subagent") or not ctx.chat_id:
+        return [], []
+    from . import artifact_tools, artifacts
+
+    briefs, events = [], []
+    for path in changed:
+        if len(briefs) >= MAX_FIGURE_ARTIFACTS:
+            break
+        clean = str(path or "")
+        if clean.startswith(".copilot/"):
+            continue
+        kind = FIGURE_EXTENSIONS.get(os.path.splitext(clean)[1].lower())
+        if not kind:
+            continue
+        try:
+            data, clean = workspace.read_bytes(_owner(ctx), clean)
+            if len(data) > MAX_FIGURE_BYTES:
+                continue
+            content = artifacts.image_data_url(data) if kind == "image" else data.decode("utf-8", "replace")
+            if kind == "csv" and len(content) > 200_000:
+                continue
+            item, event = artifact_tools.new_artifact(ctx, kind=kind, title=os.path.basename(clean), content=content,
+                                                      note=f"Written by code at {clean}")
+        except Exception:  # noqa: BLE001 - a figure that cannot become an artifact stays a workspace file
+            continue
+        briefs.append({"uid": item.get("uid"), "kind": kind, "path": clean})
+        events.append(event)
+        if kind == "image" and sum(1 for b in briefs if b.get("_image")) < 2:
+            # The model may look at the figure itself (vision), not only at its file name.
+            briefs[-1]["_image"] = {"media_type": content[5:].split(";", 1)[0], "data": content.split(",", 1)[1]}
+    return briefs, events
+
+
+def _run(ctx: ToolContext, command: str, timeout_s, sync: bool = True, backend: str | None = None) -> dict:
     info = _shell_context(ctx)
-    stop = (ctx.extras or {}).get("should_stop")
+    extras = ctx.extras or {}
+    stop = extras.get("should_stop")
+    backend = backend or _backend(ctx)
     try:
         result = shell_exec.run(ctx.db, user_id=ctx.user_id, owner=_owner(ctx), username=info["username"],
                                 phonos_url=info["phonos_url"], command=command,
                                 timeout_s=_int(timeout_s, default=shell_exec.DEFAULT_TIMEOUT) or shell_exec.DEFAULT_TIMEOUT,
-                                sync=sync, chat_id=ctx.chat_id, should_stop=stop)
+                                sync=sync, chat_id=ctx.chat_id, should_stop=stop, backend=backend,
+                                network=bool(extras.get("sandbox_network")))
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
+    except shell_exec.sbx.SandboxPreparing as exc:
+        raise ToolError(str(exc), kind="unavailable") from exc
     except Exception as exc:  # noqa: BLE001 - Docker errors become readable tool errors
-        raise ToolError(f"The shell command could not run: {exc}") from exc
+        raise ToolError(f"The command could not run ({backend}): {exc}") from exc
     code = result.get("exit_code")
     state = "timed out" if result.get("timed_out") else ("stopped" if result.get("stopped") else f"exit {code}")
     changed = result.get("files_changed") or []
     result["ok"] = code == 0
     result["summary"] = (f"`{command[:80]}` → {state} in {result.get('duration_s')}s"
                          + (f"; {len(changed)} workspace file(s) changed" if changed else ""))
+    if result.get("timed_out"):
+        result["hint"] = "The run hit its time limit. Make it faster, work on a subset, or raise timeout_s (max 900)."
+    if changed:
+        briefs, events = _figure_artifacts(ctx, changed)
+        if briefs:
+            images = [b.pop("_image") for b in briefs if b.get("_image")]
+            result["artifacts"] = briefs
+            result["_artifact_events"] = events
+            if images:
+                result["_images"] = images
+            result["summary"] += f"; {len(briefs)} figure/table artifact(s)"
     return result
 
 
@@ -352,6 +421,50 @@ def run_python(ctx: ToolContext, args: dict) -> dict:
     return result
 
 
+SESSION_CELL = ".copilot/session_cell.py"
+
+
+def python_session(ctx: ToolContext, args: dict) -> dict:
+    """Run a cell in the persistent Python session of the sandbox (variables survive between calls)."""
+    code = str(args.get("code") or "")
+    reset = bool(args.get("reset"))
+    if not code.strip() and not reset:
+        raise ToolError('Parameter "code" is required (or reset=true).')
+    if _backend(ctx) != "sandbox":
+        raise ToolError("python_session needs the sandbox execution backend; use run_python instead.",
+                        kind="unavailable")
+    timeout = max(5, min(_int(args.get("timeout_s"), default=120) or 120, shell_exec.MAX_TIMEOUT))
+    if not code.strip():
+        return _run(ctx, "python3 /opt/phonos/repl.py reset", 30, sync=False)
+    _ws(workspace.write_text, ctx.db, _owner(ctx), SESSION_CELL, code, chat_id=ctx.chat_id, tool="python_session")
+    command = f"python3 /opt/phonos/repl.py run {SESSION_CELL} --timeout {timeout}" + (" --reset" if reset else "")
+    # The outer kill timer gets a margin so the session can report its own timeout first.
+    result = _run(ctx, command, timeout + 15)
+    output = str(result.get("output") or "")
+    meta: dict = {}
+    marker = ""
+    for line in reversed(output.splitlines()):
+        if line.startswith("[session] {"):
+            try:
+                meta = json.loads(line[len("[session] "):])
+                marker = line
+            except ValueError:
+                meta = {}
+            break
+    if meta:
+        result["output"] = output.replace(marker, "").rstrip()
+        result["session"] = meta
+        if meta.get("fresh_session") and not reset:
+            result["note"] = ("A new session was started: variables from earlier cells are not defined (the "
+                              "sandbox was restarted or idle). Re-run setup code if needed.")
+    if result.get("exit_code") == 124:
+        result["hint"] = "The cell timed out and the session was reset; all variables are lost."
+    result["summary"] = (f"cell {meta.get('cell', '?')} → " + ("ok" if result.get("ok") else "error")
+                         + f" in {result.get('duration_s')}s"
+                         + (f"; {len(meta.get('figures') or [])} figure(s)" if meta.get("figures") else ""))
+    return result
+
+
 def phonos_cli(ctx: ToolContext, args: dict) -> dict:
     raw = args.get("args")
     if isinstance(raw, list):
@@ -366,7 +479,8 @@ def phonos_cli(ctx: ToolContext, args: dict) -> dict:
         line = line[len("phonos "):]
     if re.search(r"[;&|`$<>\n]", line):
         raise ToolError("phonos_cli takes CLI arguments only; use run_command for shell syntax.")
-    return _run(ctx, "phonos " + line, args.get("timeout_s"))
+    # The CLI needs the user's Phonos token, which only the Phonos Shell has.
+    return _run(ctx, "phonos " + line, args.get("timeout_s"), backend="shell")
 
 
 # ---------------------------------------------------------------------------
@@ -499,8 +613,11 @@ COWORK_SPECS = [
              _schema({**_PATH, "find": {"type": "string"}, "replace": {"type": "string"}, "all": {"type": "boolean"}},
                      ["path", "find", "replace"]),
              ws_edit, "Workspace", mutates=True),
-    ToolSpec("ws_search", "Search workspace file names and text content.",
-             _schema({"query": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "boolean"}}, ["query"]),
+    ToolSpec("ws_search", "Search workspace file names and text content (grep). regex=true for regular expressions, glob to limit files (e.g. '*.py'), context_lines for surrounding lines.",
+             _schema({"query": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "boolean"},
+                      "regex": {"type": "boolean"}, "glob": {"type": "string"},
+                      "context_lines": {"type": "integer"}, "case_sensitive": {"type": "boolean"},
+                      "limit": {"type": "integer"}}, ["query"]),
              ws_search, "Workspace"),
     ToolSpec("ws_delete", "Delete a workspace file (or an empty folder). Undoable for text files.",
              _schema(_PATH, ["path"]), ws_delete, "Workspace", mutates=True),
@@ -538,13 +655,16 @@ COWORK_SPECS = [
              _schema({"title": {"type": "string"}}, ["title"]), delete_note, "Memory", mutates=True),
 
     # terminal
-    ToolSpec("run_command", "Run a bash command in the user's Phonos Shell container (Alpine, python3, curl, jq, the `phonos` CLI) with the workspace as working directory (~/copilot). Files written there sync back to the workspace. The user approves each run. Use for data processing, quick scripts and the phonos CLI.",
+    ToolSpec("run_command", "Run a bash command in the code sandbox (Debian, Python 3.12 with numpy/pandas/scipy/matplotlib/biopython/rdkit/scikit-learn; no network unless enabled) with the workspace as working directory (~/copilot). Files written there sync back to the workspace; new PNG/SVG/CSV files become artifacts. The user approves each run. For the phonos CLI use phonos_cli.",
              _schema({"command": {"type": "string"}, "timeout_s": {"type": "integer", "description": "5-900, default 120"},
                       "sync_workspace": {"type": "boolean"}}, ["command"]),
              run_command, "Terminal", approval=True, admin_only=True, mutates=True),
-    ToolSpec("run_python", "Run a Python 3 script (stdlib) in the Phonos Shell container, working directory = workspace. The script is saved under .copilot/. Print results; write output files to the working directory. The user approves each run.",
+    ToolSpec("run_python", "Run a self-contained Python 3 script in the code sandbox (numpy, pandas, scipy, matplotlib, seaborn, biopython, rdkit, scikit-learn, statsmodels), working directory = workspace. The script is saved under .copilot/. Print results; save figures (plt.savefig) and tables to the working directory — they become artifacts. The user approves each run. For step-by-step exploration use python_session.",
              _schema({"code": {"type": "string"}, "timeout_s": {"type": "integer"}}, ["code"]),
              run_python, "Terminal", approval=True, admin_only=True, mutates=True),
+    ToolSpec("python_session", "Run a cell in a persistent Python session in the code sandbox: variables, imports and loaded data survive between calls (like a notebook). The value of a trailing expression is shown; open matplotlib figures are saved to figures/ and become artifacts. reset=true starts a fresh session. The user approves each run.",
+             _schema({"code": {"type": "string"}, "reset": {"type": "boolean"}, "timeout_s": {"type": "integer"}}),
+             python_session, "Terminal", approval=True, admin_only=True, mutates=True),
     ToolSpec("phonos_cli", "Run the `phonos` CLI in the Phonos Shell as the user (e.g. 'models', 'routes jobs', 'describe <route>', 'call GET /api/...', 'deploy <model>'). Arguments only, no shell syntax. The user approves each run.",
              _schema({"args": {"type": "string"}, "timeout_s": {"type": "integer"}}, ["args"]),
              phonos_cli, "Terminal", approval=True, admin_only=True, mutates=True),

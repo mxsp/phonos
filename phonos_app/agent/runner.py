@@ -18,11 +18,32 @@ Harness (v2):
 * endpoints without native function calling fall back to the text tool protocol
   (``tool_mode`` auto) and are remembered for the rest of the process,
 * at the step limit the model gets one tool-free step to summarise.
+
+Long-horizon (v3):
+
+* history is loaded by user turns (``history_turns``), not raw rows, so a long
+  tool loop no longer pushes the previous turns out of the window,
+* inside a turn, older tool results are elided deterministically when the turn
+  outgrows the context budget (``context_budget.compact_turn``),
+* a ``feedback.TurnMonitor`` watches the loop (error streaks, a tool failing
+  repeatedly, repeated identical results, no progress, budget, stale plan,
+  stuck jobs) and sends rare ``[harness]`` notes to the model plus a
+  ``harness_feedback`` event to the browser,
+* failed tool results carry ``error_kind`` and a recovery ``hint``,
+* answers cut off at the output limit are continued automatically (twice),
+* a turn that ends with open plan steps gets one reminder before it stops,
+* at the step limit the work is checkpointed (``prefs.checkpoint``) and the next
+  turn's system prompt shows what was left, so "continue" picks it up,
+* provider errors: ``context`` → compact harder and retry once; ``overloaded`` /
+  ``rate_limit`` / 5xx → switch to the fallback model if configured,
+* tools are offered in packs (``tools.PACKS``); ``tool_search`` or a direct call
+  to a deferred tool loads its pack.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -30,15 +51,20 @@ from datetime import datetime, timezone
 # ``tools`` must be imported before ``cowork_tools``: tools.py registers the
 # cowork and science catalogs at its end.
 from .tools import TOOLS, ToolContext, ToolError, execute_tool, schemas_for  # isort: skip
-from . import approvals, harness, settings as agent_settings, store, subagents, toolcalls
+from . import approvals, feedback, harness, settings as agent_settings, store, subagents, toolcalls
+from . import tools as tool_registry
 from .concurrency import pause
-from .context_budget import compact_history
+from .context_budget import compact_history, compact_turn, total_size
 from .cowork_tools import delegate_result, parse_delegate_args
+from . import llm
 from .llm import ProviderError, stream_completion
 from .toolcalls import StreamFilter
 
-MAX_STEPS_CAP = 30
+MAX_STEPS_CAP = agent_settings.MAX_STEPS_LIMIT
 APPROVAL_TIMEOUT_S = 600
+MAX_CONTINUATIONS = 2
+# Model calls a turn may make beyond its tool steps (wrap-up, continuations, reminders).
+EXTRA_MODEL_CALLS = 6
 
 
 def _now() -> datetime:
@@ -64,7 +90,8 @@ def project_block(db, scope) -> str:
 
 def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: dict | None = None,
                   shell_ready: bool = False, scope=None, tools: list[dict] | None = None,
-                  text_tools: bool = False, settings: dict | None = None, model: str = "") -> str:
+                  text_tools: bool = False, settings: dict | None = None, model: str = "",
+                  packs_loaded: set[str] | None = None, browser_ready: bool = False) -> str:
     """The assembled system prompt (harness + session + rules + operator instruction)."""
     current = settings if settings is not None else agent_settings.read_settings(db)
     prefs = prefs or {}
@@ -72,12 +99,15 @@ def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: di
     return harness.build(
         db, user, chat, context, settings=current, prefs=prefs, shell_ready=shell_ready, scope=scope,
         mode=permission_mode(current, prefs), max_steps=max_steps, tools=tools, text_tools=text_tools,
-        model=model,
+        model=model, packs_loaded=packs_loaded, browser_ready=browser_ready,
     )
 
 
 # Endpoints/models that rejected native tools in this process: start them in text mode.
 _TEXT_MODE: set[str] = set()
+# Endpoints/models that rejected image input in this process: tool images are not attached for them.
+_NO_VISION: set[str] = set()
+_IMAGE_ERROR = re.compile(r"image|vision|multimodal|multi-modal|image_url|media type|content.?type", re.I)
 
 
 def _text_mode_key(profile_id: str, model: str) -> str:
@@ -98,12 +128,27 @@ def _unique_call_id(value: str, used: set[str]) -> str:
 def _approval_summary(name: str, args: dict) -> str:
     if name == "run_command":
         return str(args.get("command") or "")
-    if name == "run_python":
-        return str(args.get("code") or "")
+    if name in ("run_python", "python_session"):
+        return str(args.get("code") or ("(reset the Python session)" if args.get("reset") else ""))
     if name == "phonos_cli":
         raw = args.get("args")
         return "phonos " + (" ".join(map(str, raw)) if isinstance(raw, list) else str(raw or ""))
     return json.dumps(args, ensure_ascii=False)[:4000]
+
+
+def _strip_raw(messages: list[dict]) -> list[dict]:
+    """Drop provider-specific replay blocks (thinking signatures) before switching models."""
+    return [{k: v for k, v in m.items() if k != "_raw"} if "_raw" in m else m for m in messages]
+
+
+def _checkpoint(steps: int, plan, last_calls: list[dict], reason: str) -> dict:
+    return {
+        "reason": reason,
+        "steps": steps,
+        "open_steps": [str(p.get("step"))[:200] for p in feedback.open_plan_steps(plan)][:12],
+        "last_calls": last_calls[-8:],
+        "ts": _now().isoformat(timespec="seconds"),
+    }
 
 
 def run_stream(
@@ -185,18 +230,41 @@ def run_stream(
         from .shell_exec import availability
 
         shell_ready = bool(availability(True).get("available"))
-    tools = schemas_for(web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready)
+    browser_ready = False
+    if settings.get("browser_enabled") and web_enabled:
+        from . import browser as browser_mod
+
+        browser_ready = bool(browser_mod.availability(is_admin).get("available"))
+    tool_loading = str(settings.get("tool_loading") or "deferred")
+    packs_loaded: set[str] = set(prefs.get("tools_loaded") or []) | tool_registry.packs_for_turn(prompt, context)
+    packs_loaded &= set(tool_registry.PACKS)
+    available_specs = tool_registry.available_specs(
+        web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready,
+        browser_enabled=browser_ready)
+    available = {spec.name for spec in available_specs}
+
+    def offered_tools() -> list[dict]:
+        return schemas_for(web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready,
+                           packs=None if tool_loading == "all" else packs_loaded, browser_enabled=browser_ready)
+
+    tools = offered_tools()
     known = {tool["function"]["name"] for tool in tools}
     tool_mode = str(settings.get("tool_mode") or "auto")
     text_key = _text_mode_key(profile_id + "@" + info.get("base_url", ""), model)
     text_tools = bool(tools) and (tool_mode == "text" or (tool_mode == "auto" and text_key in _TEXT_MODE))
+    # Tool results may carry images (notebook plots, screenshots, captures of the page); send them to the
+    # model unless vision is off or this model already refused them.
+    vision = str(settings.get("vision") or "auto") != "off" and text_key not in _NO_VISION
 
     def build_system() -> str:
         return system_prompt(db, user, chat, context, prefs=prefs, shell_ready=shell_ready, scope=scope,
-                             tools=tools, text_tools=text_tools, settings=settings, model=model)
+                             tools=tools, text_tools=text_tools, settings=settings, model=model,
+                             packs_loaded=None if tool_loading == "all" else packs_loaded,
+                             browser_ready=browser_ready)
 
     messages = [{"role": "system", "content": build_system()}]
-    history = store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int))
+    history = store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int),
+                            turns=agent_settings.numeric(settings, "history_turns", 8, int))
     budget = agent_settings.numeric(settings, "context_chars", 160_000, int)
     history, dropped = compact_history(history, max(0, budget - len(messages[0]["content"])))
     messages.extend(history)
@@ -204,13 +272,15 @@ def run_stream(
     if dropped:
         yield {"type": "context", "dropped_messages": dropped,
                "detail": f"{dropped} older message(s) were left out to fit the context budget."}
-    totals = {"prompt_tokens": 0, "completion_tokens": 0, "tool_calls": 0, "tool_errors": 0}
+    totals = {"prompt_tokens": 0, "completion_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+              "reasoning_tokens": 0, "tool_calls": 0, "tool_errors": 0}
     turn_started = time.monotonic()
 
     max_steps = max(1, min(agent_settings.numeric(settings, "max_steps", 10, int), MAX_STEPS_CAP))
     temperature = agent_settings.numeric(settings, "temperature", 0.2, float)
     timeout_s = agent_settings.numeric(settings, "timeout_s", 180, int)
     max_tokens = agent_settings.numeric(settings, "max_tokens", 8192, int)
+    auto_continue = bool(settings.get("auto_continue", True))
     sub_profile = str(settings.get("subagent_profile") or "") or profile_id
     sub_model = str(settings.get("subagent_model") or "")
     if not sub_model and sub_profile != profile_id and sub_profile != agent_settings.DEFAULT_PROFILE:
@@ -218,9 +288,23 @@ def run_stream(
             (agent_settings.get_profile(db, sub_profile) or {}).get("model") or ""
     sub_model = sub_model or model
     sub_profile_arg = None if sub_profile == agent_settings.DEFAULT_PROFILE else sub_profile
+
+    # Optional fallback endpoint/model for overload, rate limits and server errors.
+    fb_profile = str(settings.get("fallback_profile") or "") or profile_id
+    fb_model = str(settings.get("fallback_model") or "")
+    if not fb_model and fb_profile != profile_id and fb_profile != agent_settings.DEFAULT_PROFILE:
+        fb_model = (agent_settings.get_profile(db, fb_profile) or {}).get("model") or ""
+    has_fallback = bool(fb_model) and (fb_model != model or fb_profile != profile_id)
+    using_fallback = False
+
     extras.update({
         "web_enabled": web_enabled,
         "shell_enabled": shell_enabled,
+        "shell_ready": shell_ready,
+        "browser_enabled": browser_ready,
+        "exec_backend": str(settings.get("exec_backend") or "sandbox"),
+        "sandbox_network": bool(settings.get("sandbox_network")),
+        "packs_loaded": sorted(packs_loaded),
         "username": user.get("username"),
         "sub_profile": sub_profile_arg,
         "sub_model": sub_model,
@@ -239,98 +323,182 @@ def run_stream(
     )
     full_text = ""
     last_assistant = None
-    step = 0
+    step = 0             # tool steps executed
+    model_calls = 0
+    continuations = 0
+    plan_reminded = False
     stopped = False
     wrap_up = False
     failures: dict[str, int] = {}
+    monitor = feedback.TurnMonitor(max_steps=max_steps)
+    notes_sent = 0
+    last_calls: list[dict] = []
+    had_checkpoint = bool(prefs.get("checkpoint"))
+
+    def load_packs(new_packs) -> list[str]:
+        """Load tool packs for this chat; returns the packs that were new."""
+        nonlocal tools, known
+        added = [p for p in new_packs if p in tool_registry.PACKS and p not in packs_loaded]
+        if not added or tool_loading == "all":
+            return []
+        packs_loaded.update(added)
+        extras["packs_loaded"] = sorted(packs_loaded)
+        tools = offered_tools()
+        known = {tool["function"]["name"] for tool in tools}
+        store.set_prefs(db, user["id"], chat["id"], {"tools_loaded": sorted(packs_loaded)})
+        messages[0] = {"role": "system", "content": build_system()}
+        return added
 
     try:
-        for step in range(1, max_steps + 2):
+        while True:
             if cancel_event.is_set():
                 stopped = True
                 break
-            if step > max_steps:
+            if model_calls >= max_steps + EXTRA_MODEL_CALLS and not wrap_up:
+                step = max(step, max_steps)
+            if step >= max_steps and not wrap_up:
                 # Step limit reached while the model still wanted tools: ask for a summary, no tools.
                 wrap_up = True
                 messages.append({"role": "user", "content": (
                     f"[harness] The step limit ({max_steps} tool steps) for this turn is reached. Do not call "
-                    "tools. Summarize what you found and did so far, and say what is left to do."
+                    "tools. Reply with: **Done** (what you did), **Findings** (with exact ids and numbers), "
+                    "**Remaining** (what is left) and **Next** (the first call you would make). The user can "
+                    "say 'continue' to resume from there."
                 )})
+            elif model_calls >= max_steps + EXTRA_MODEL_CALLS + 1:
+                break
+            # Keep the growing tool loop inside the context budget (older results are elided).
+            if budget > 0:
+                messages, elided = compact_turn(messages, budget)
+                if elided:
+                    yield {"type": "context", "elided_results": elided,
+                           "detail": f"{elided} older tool result(s) were shortened to fit the context budget."}
             content_parts: list[str] = []
             calls: list[dict] = []
             usage: dict = {}
             raw_blocks = None
             finish_reason = ""
             hold = StreamFilter()
-            send_tools = None if (wrap_up or text_tools or not tools) else tools
-            send_messages = toolcalls.to_text_protocol(messages) if text_tools else messages
-            switched = False
-            try:
-                for event in stream_completion(
-                    db=db,
-                    model=model,
-                    messages=send_messages,
-                    tools=send_tools,
-                    temperature=temperature,
-                    timeout_s=timeout_s,
-                    session_id=f"phonos-agent-{chat['id']}",
-                    profile_id=profile_arg,
-                    reasoning_effort=effort or None,
-                    max_tokens=max_tokens,
-                    info=info,
-                ):
-                    if cancel_event.is_set():
-                        stopped = True
-                        break
-                    kind = event.get("type")
-                    if kind == "text":
-                        content_parts.append(event["text"])
-                        visible = hold.feed(event["text"])
-                        if visible:
-                            full_text += visible
-                            yield {"type": "delta", "text": visible}
-                    elif kind == "reasoning":
-                        yield {"type": "reasoning", "text": event["text"]}
-                    elif kind == "done":
-                        calls = event.get("tool_calls") or []
-                        usage = event.get("usage") or {}
-                        for key in ("prompt_tokens", "completion_tokens"):
-                            try:
-                                totals[key] += int((usage or {}).get(key) or 0)
-                            except (TypeError, ValueError):
-                                pass
-                        raw_blocks = event.get("raw_blocks")
-                        finish_reason = event.get("finish_reason") or ""
-                if stopped:
-                    break
-            except ProviderError as exc:
-                if (exc.code == "tools_unsupported" and send_tools and tool_mode == "auto"
-                        and not content_parts):
-                    # The endpoint/model has no native function calling: describe the tools in
-                    # the prompt instead and repeat this step.
-                    _TEXT_MODE.add(text_key)
-                    text_tools = True
-                    switched = True
-                else:
-                    text = "".join(content_parts)
-                    detail = str(exc.detail if hasattr(exc, "detail") else exc)
-                    stored = (text + "\n\nError: " + detail).strip() if text else detail
-                    message = store.add_message(
-                        db, chat["id"], "assistant", stored,
-                        model=model, usage=usage, interrupted=True,
-                    )
-                    yield {"type": "error", "detail": detail, "code": getattr(exc, "code", ""),
-                           "message_id": message["id"]}
-                    return
-            if switched:
-                messages[0] = {"role": "system", "content": build_system()}
-                yield {"type": "notice", "text": f"{model} has no native tool calling here; "
-                                                 "Copilot switched to the text tool protocol."}
-                continue
+            context_retried = False
+            model_calls += 1
+            # -- one model call, with in-place recovery for a few provider errors --------------
+            while True:
+                content_parts, calls, usage, raw_blocks, finish_reason = [], [], {}, None, ""
+                hold = StreamFilter()
+                native_tools = None if (text_tools or not tools) else tools
+                # The wrap-up step keeps the tool definitions (Anthropic requires them while the
+                # history holds tool calls) but forbids new calls.
+                send_tools = native_tools
+                choice = "none" if (wrap_up and native_tools) else None
+                send_messages = toolcalls.to_text_protocol(messages) if text_tools else messages
+                retry_reason = ""
+                try:
+                    for event in stream_completion(
+                        db=db,
+                        model=model,
+                        messages=send_messages,
+                        tools=send_tools,
+                        temperature=temperature,
+                        timeout_s=timeout_s,
+                        session_id=f"phonos-agent-{chat['id']}",
+                        profile_id=profile_arg,
+                        reasoning_effort=effort or None,
+                        max_tokens=max_tokens,
+                        info=info,
+                        tool_choice=choice,
+                    ):
+                        if cancel_event.is_set():
+                            stopped = True
+                            break
+                        kind = event.get("type")
+                        if kind == "text":
+                            content_parts.append(event["text"])
+                            visible = hold.feed(event["text"])
+                            if visible:
+                                full_text += visible
+                                yield {"type": "delta", "text": visible}
+                        elif kind == "reasoning":
+                            yield {"type": "reasoning", "text": event["text"]}
+                        elif kind == "done":
+                            calls = event.get("tool_calls") or []
+                            usage = event.get("usage") or {}
+                            for key in ("prompt_tokens", "completion_tokens", "cache_read_tokens",
+                                        "cache_write_tokens", "reasoning_tokens"):
+                                try:
+                                    totals[key] += int((usage or {}).get(key) or 0)
+                                except (TypeError, ValueError):
+                                    pass
+                            raw_blocks = event.get("raw_blocks")
+                            finish_reason = event.get("finish_reason") or ""
+                except ProviderError as exc:
+                    code = getattr(exc, "code", "")
+                    nothing_yet = not content_parts
+                    if (vision and nothing_yet and llm.has_images(messages) and code not in ("auth", "context")
+                            and _IMAGE_ERROR.search(str(getattr(exc, "detail", exc)))):
+                        # The endpoint does not take images: drop them, remember it, repeat the step.
+                        vision = False
+                        _NO_VISION.add(text_key)
+                        messages = llm.strip_images(messages)
+                        yield {"type": "notice", "text": f"{model} does not accept images here; Copilot continues "
+                                                         "with the text descriptions of tool images."}
+                        retry_reason = "no_vision"
+                    elif code == "tools_unsupported" and send_tools and tool_mode == "auto" and nothing_yet:
+                        # The endpoint/model has no native function calling: describe the tools in
+                        # the prompt instead and repeat this step.
+                        _TEXT_MODE.add(text_key)
+                        text_tools = True
+                        messages[0] = {"role": "system", "content": build_system()}
+                        yield {"type": "notice", "text": f"{model} has no native tool calling here; "
+                                                         "Copilot switched to the text tool protocol."}
+                        retry_reason = "text_tools"
+                    elif code == "context" and nothing_yet and not context_retried:
+                        # Too long for the model: drop older turns and elide more tool results, once.
+                        context_retried = True
+                        half = max(8000, (budget or 160_000) // 2)
+                        rest, more_dropped = compact_history(messages[1:], half)
+                        messages = [messages[0], *rest]
+                        messages, elided = compact_turn(messages, half, keep_recent=2)
+                        yield {"type": "context", "dropped_messages": more_dropped, "elided_results": elided,
+                               "detail": "The model's context window was exceeded; older messages and tool "
+                                         "results were shortened and the step was retried."}
+                        retry_reason = "context"
+                    elif (has_fallback and not using_fallback and nothing_yet and code not in
+                          ("auth", "context", "tools_unsupported", "not_found")
+                          and (code in ("overloaded", "rate_limit", "timeout") or exc.status >= 500)):
+                        fb_arg = None if fb_profile == agent_settings.DEFAULT_PROFILE else fb_profile
+                        try:
+                            fb_info = agent_settings.provider(db, fb_arg)
+                        except agent_settings.SettingsError:
+                            fb_info = None
+                        if fb_info is not None:
+                            using_fallback = True
+                            previous = model
+                            model, info, profile_arg = fb_model, fb_info, fb_arg
+                            # Thinking signatures belong to one model: never replay them to another.
+                            messages = _strip_raw(messages)
+                            yield {"type": "notice", "text": f"{previous} is unavailable ({exc.detail[:160]}); "
+                                                             f"this turn continues with the fallback model {model}."}
+                            retry_reason = "fallback"
+                    if not retry_reason:
+                        text = "".join(content_parts)
+                        detail = str(exc.detail if hasattr(exc, "detail") else exc)
+                        stored = (text + "\n\nError: " + detail).strip() if text else detail
+                        message = store.add_message(
+                            db, chat["id"], "assistant", stored,
+                            model=model, usage=usage, interrupted=True,
+                        )
+                        yield {"type": "error", "detail": detail, "code": code,
+                               "message_id": message["id"]}
+                        return
+                if retry_reason and not stopped:
+                    continue
+                break
+            if stopped:
+                break
 
             content = "".join(content_parts)
             if not calls and not wrap_up and known and "<tool_call" in content:
-                content, calls = toolcalls.extract_text_calls(content, known)
+                content, calls = toolcalls.extract_text_calls(content, available or known)
                 raw_blocks = None
             tail = hold.flush() if calls else (hold.flush() + hold.release())
             if tail:
@@ -338,21 +506,27 @@ def run_stream(
                 yield {"type": "delta", "text": tail}
             if wrap_up:
                 calls = []
-            if finish_reason == "length" and not calls:
+            continue_cut = (finish_reason == "length" and not calls and not wrap_up and auto_continue
+                            and continuations < MAX_CONTINUATIONS)
+            if finish_reason == "length" and not calls and not continue_cut:
                 note = "\n\n_(The answer was cut off at the output token limit.)_"
                 content += note
                 full_text += note
                 yield {"type": "delta", "text": note}
 
             used_ids: set[str] = set()
+            truncated_ids: set[str] = set()
             for call in calls:
                 if isinstance(call, dict):
                     new_id = _unique_call_id(str(call.get("id") or ""), used_ids)
                     if new_id != call.get("id"):
                         raw_blocks = None  # ids changed: replaying raw blocks would mismatch
                     call["id"] = new_id
+                    if call.pop("truncated", False):
+                        truncated_ids.add(new_id)
                     fn = call.setdefault("function", {})
-                    fn["name"] = toolcalls.normalize_name(fn.get("name") or "", known) if known else fn.get("name")
+                    names = available or known
+                    fn["name"] = toolcalls.normalize_name(fn.get("name") or "", names) if names else fn.get("name")
             assistant = store.add_message(
                 db, chat["id"], "assistant", content,
                 tool_calls=calls, model=model, usage=usage,
@@ -366,8 +540,32 @@ def run_stream(
                 "usage": usage,
             }
             if not calls:
+                if continue_cut:
+                    # Cut off mid-answer: let the model continue where it stopped.
+                    continuations += 1
+                    messages.append({"role": "assistant", "content": content})
+                    messages.append({"role": "user", "content": (
+                        "[harness] Your reply was cut off at the output token limit. Continue exactly where you "
+                        "stopped, without repeating anything.")})
+                    yield {"type": "notice", "text": "The answer reached the output limit; continuing."}
+                    continue
+                open_steps = feedback.open_plan_steps(prefs.get("plan"))
+                if (open_steps and monitor.plan_set_this_turn and not plan_reminded and not wrap_up
+                        and step < max_steps):
+                    # About to stop with an unfinished plan: one reminder, then the model decides.
+                    plan_reminded = True
+                    messages.append({"role": "assistant", "content": content})
+                    reminder = feedback.Note("plan_open", "info", (
+                        f"You are ending the turn while the plan has {len(open_steps)} open step(s): "
+                        + "; ".join(str(p.get("step"))[:80] for p in open_steps[:4])
+                        + ". Continue with them, or mark them done/skipped with update_plan and say why."))
+                    messages.append({"role": "user", "content": feedback.render([reminder])})
+                    notes_sent += 1
+                    yield {"type": "harness_feedback", "notes": [reminder.as_dict()]}
+                    continue
                 break
 
+            step += 1
             entry = {"role": "assistant", "content": content or "", "tool_calls": calls}
             if raw_blocks:
                 entry["_raw"] = raw_blocks
@@ -379,23 +577,38 @@ def run_stream(
                 spec = TOOLS.get(name)
                 parsed: dict = {}
                 problem = ""
-                try:
-                    parsed = toolcalls.parse_arguments(function.get("arguments"))
-                except toolcalls.ArgumentError as exc:
-                    problem = f"Your arguments for {name} could not be read ({exc}). Send a valid JSON object."
-                if not problem and (spec is None or name not in known):
+                error_kind = ""
+                if call_id in truncated_ids:
+                    problem = (f"Your call to {name} was cut off at the output token limit (max_tokens="
+                               f"{max_tokens}), so its arguments are incomplete and it did not run.")
+                    error_kind = "truncated"
+                if not problem:
+                    try:
+                        parsed = toolcalls.parse_arguments(function.get("arguments"))
+                    except toolcalls.ArgumentError as exc:
+                        problem = f"Your arguments for {name} could not be read ({exc}). Send a valid JSON object."
+                        error_kind = "invalid_args"
+                if not problem and (spec is None or name not in available):
                     hints = toolcalls.suggest(name, known)
                     problem = f"There is no tool named '{name}' available here." + (
-                        f" Did you mean: {', '.join(hints)}?" if hints else "")
+                        f" Did you mean: {', '.join(hints)}?" if hints else " tool_search can find more tools.")
+                    error_kind = "unknown_tool"
+                if not problem and name not in known:
+                    # A deferred tool called by name: load its pack and run it.
+                    added = load_packs([tool_registry.pack_of(spec)])
+                    if added:
+                        yield {"type": "tools_loaded", "packs": added, "tool_count": len(tools)}
                 if not problem:
                     parsed, issues = toolcalls.validate(parsed, spec.parameters)
                     if issues:
                         problem = f"Invalid arguments for {name}: " + "; ".join(issues) + "."
+                        error_kind = "invalid_args"
                 signature = toolcalls.call_signature(name, parsed)
                 started = time.monotonic()
                 if not problem and failures.get(signature, 0) >= 2:
                     problem = ("This exact call already failed twice in this turn. Do not repeat it; "
                                "change the approach or explain the problem to the user.")
+                    error_kind = "blocked_repeat"
                 if cancel_event.is_set():
                     # Every announced call still needs a result so the history stays valid.
                     stopped = True
@@ -447,6 +660,7 @@ def run_stream(
                                 "deny": "The user denied this action. Do not retry it; ask what to do instead.",
                                 None: "No decision was made in time; the action did not run.",
                             }.get(decision, "The action did not run.")
+                            error_kind = "denied" if decision == "deny" else "approval_timeout"
                             if cancel_event.is_set():
                                 stopped = True
                                 reason = "Stopped by the user before this tool ran."
@@ -457,13 +671,14 @@ def run_stream(
                             tasks = parse_delegate_args(name, parsed)
                         except ToolError as exc:
                             result, ok = {"ok": False, "error": str(exc)}, False
+                            error_kind = "invalid_args"
                         else:
                             results: list[dict] = []
                             for event in subagents.run_many(
                                 app=app, user=user, tasks=tasks, profile_id=sub_profile_arg, model=sub_model,
                                 web_enabled=web_enabled, reasoning_effort=None,
                                 should_stop=cancel_event.is_set, page_context=context,
-                                id_prefix=f"{call_id}",
+                                id_prefix=f"{call_id}", max_tokens=max_tokens,
                             ):
                                 if event.get("type") == "_results":
                                     results = event["results"]
@@ -487,6 +702,11 @@ def run_stream(
                             result, ok = {"ok": False, "error": str(exc)}, False
                         if result is None:
                             result, ok = {"ok": False, "error": "The job could not be read."}, False
+                        elif ok and not result.get("finished"):
+                            result["still_running"] = True
+                            result.setdefault("hint", "The job is still running. Wait once more if the user "
+                                                      "expects the result now; otherwise tell them it continues "
+                                                      "in the background.")
                     # -- normal tools -----------------------------------------------
                     if result is None:
                         try:
@@ -494,32 +714,48 @@ def run_stream(
                             ok = bool(result.get("ok", True))
                         except ToolError as exc:
                             result = {"ok": False, "error": str(exc)}
+                            error_kind = getattr(exc, "kind", "") or ""
                             ok = False
                         except Exception as exc:  # noqa: BLE001 - a broken tool must not end the turn
                             db.rollback()
                             result = {"ok": False, "error": f"The tool crashed: {type(exc).__name__}: {exc}"}
+                            error_kind = "tool_crash"
                             ok = False
+                if not isinstance(result, dict):
+                    result = {"ok": ok, "result": result}
                 if not ok:
                     failures[signature] = failures.get(signature, 0) + 1
+                    result["ok"] = False
+                    feedback.annotate_error(result, error_kind)
                 artifact_events = []
-                if isinstance(result, dict):
-                    single = result.pop("_artifact_event", None)
-                    artifact_events = [e for e in [single, *(result.pop("_artifact_events", None) or [])]
-                                       if isinstance(e, dict)]
+                images = result.pop("_images", None)
+                if images:
+                    result.setdefault("images", f"{len(images)} image(s) attached" if vision else
+                                      f"{len(images)} image(s) not shown: this model does not take images")
+                single = result.pop("_artifact_event", None)
+                artifact_events = [e for e in [single, *(result.pop("_artifact_events", None) or [])]
+                                   if isinstance(e, dict)]
+                new_packs = result.pop("load_packs", None) if ok else None
                 totals["tool_calls"] += 1
                 if not ok:
                     totals["tool_errors"] += 1
+                monitor.record(step, name, signature, ok, result)
                 content_for_model = store.trim_result(result)
                 tool_message = store.add_message(
                     db, chat["id"], "tool", content_for_model,
                     tool_call_id=call_id, name=name,
                 )
-                messages.append({
+                tool_entry = {
                     "role": "tool",
                     "tool_call_id": call_id,
                     "_name": name,
                     "content": content_for_model,
-                })
+                }
+                if images and vision:
+                    tool_entry["_images"] = [img for img in images if isinstance(img, dict)][:4]
+                messages.append(tool_entry)
+                summary = result.get("summary") or result.get("error") or ""
+                last_calls.append({"tool": name, "ok": ok, "summary": str(summary)[:160]})
                 action = result.get("client_action")
                 if isinstance(action, dict) and action.get("type") == "plan":
                     prefs = store.set_prefs(db, user["id"], chat["id"], {"plan": action.get("steps")})
@@ -536,14 +772,30 @@ def run_stream(
                     "id": call_id,
                     "name": name,
                     "ok": ok,
-                    "summary": result.get("summary") or result.get("error") or "",
+                    "summary": summary,
                     "preview": store.preview(result),
                     "client_action": action,
                     "message_id": tool_message["id"],
                     "duration_ms": int((time.monotonic() - started) * 1000),
                 }
+                if new_packs:
+                    added = load_packs(new_packs)
+                    if added:
+                        yield {"type": "tools_loaded", "packs": added, "tool_count": len(tools)}
             if stopped:
                 break
+            # -- system feedback for the next step ------------------------------------------
+            ratio = (total_size(messages) / budget) if budget > 0 else None
+            notes = monitor.end_step(step, plan=prefs.get("plan"), context_ratio=ratio)
+            if notes and step < max_steps:
+                messages.append({"role": "user", "content": feedback.render(notes)})
+                notes_sent += len(notes)
+                yield {"type": "harness_feedback", "notes": [note.as_dict() for note in notes]}
+        if wrap_up:
+            prefs = store.set_prefs(db, user["id"], chat["id"], {
+                "checkpoint": _checkpoint(step, prefs.get("plan"), last_calls, "step_limit")})
+        elif had_checkpoint and not stopped:
+            prefs = store.set_prefs(db, user["id"], chat["id"], {"checkpoint": None})
         yield {
             "type": "done",
             "chat_id": chat["id"],
@@ -551,7 +803,12 @@ def run_stream(
             "stopped": stopped,
             "model": model,
             "step_limit": wrap_up,
+            "can_continue": wrap_up,
             "text_tools": text_tools,
+            "fallback": using_fallback,
+            "continuations": continuations,
+            "feedback_notes": notes_sent,
+            "packs": sorted(packs_loaded) if tool_loading != "all" else [],
             "stats": {**totals, "duration_s": round(time.monotonic() - turn_started, 1)},
         }
     finally:

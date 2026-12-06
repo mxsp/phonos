@@ -5406,6 +5406,13 @@ const Views = {
                         Jobs
                         <span class="tab-v2-count">${jobs.length}</span>
                     </div>
+                    <div class="tab-v2" data-tab="graph" style="--tab-accent: #22d3ee;">
+                        <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #22d3ee;">
+                            <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+                            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+                        </svg>
+                        Graph
+                    </div>
                     <!-- <div class="tab-v2" data-tab="models" style="--tab-accent: #8b5cf6;">
                         <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #8b5cf6;">
                             <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
@@ -5836,6 +5843,11 @@ const Views = {
                                 ${customModels.map(model => this._renderUserModelCard(model)).join('')}
                             </div>
                         `}
+                    </div>
+
+                    <!-- Graph Tab: jobs, files, models and the science around them (js/phonos_graph.js) -->
+                    <div class="tab-pane" data-pane="graph" style="display: none;">
+                        <div id="project-graph-${projectId}" class="project-graph-host"></div>
                     </div>
 
                     <!-- Team Tab -->
@@ -6270,6 +6282,11 @@ const Views = {
                 // Load chat messages if switching to chat tab
                 if (tabName === 'chat') {
                     App.loadProjectChatMessages(projectId);
+                }
+
+                // Mount (or refresh) the knowledge graph
+                if (tabName === 'graph') {
+                    App._mountProjectGraph(projectId, project);
                 }
 
                 // Load history if switching to history tab
@@ -48089,6 +48106,51 @@ const App = {
                 }
             });
         });
+    },
+
+    // ==========================================
+    // PROJECT KNOWLEDGE GRAPH TAB
+    // ==========================================
+    _projectGraphs: {},
+
+    _mountProjectGraph(projectId, project) {
+        const host = document.getElementById('project-graph-' + projectId);
+        if (!host) return;
+        if (!window.PhonosGraph) {
+            host.textContent = 'The graph view did not load. Reload the page.';
+            return;
+        }
+        const known = this._projectGraphs[projectId];
+        if (known && known.host === host) {      // coming back to the tab: refresh, keep the filters
+            known.view.refresh();
+            return;
+        }
+        const copilotOn = !!(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot);
+        const view = window.PhonosGraph.mount(host, {
+            projectId: Number(projectId),
+            projectName: project && project.name,
+            csrf: window.PHONOS_CONFIG && window.PHONOS_CONFIG.csrfToken,
+            onOpenJob: (jobId) => App.showJobDetails(jobId),
+            onOpenFile: (fileId, name) => App.previewFile(fileId, name),
+            onAsk: copilotOn ? (text) => App._askProjectCopilot(projectId, text) : null,
+        });
+        this._projectGraphs[projectId] = { host, view };
+    },
+
+    // Switch to the project's Copilot tab and put the prompt in its composer.
+    _askProjectCopilot(projectId, text) {
+        const tab = document.querySelector('.tabs-v2 .tab-v2[data-tab="copilot"]');
+        const frame = document.getElementById('project-copilot-frame-' + projectId);
+        if (!tab || !frame) return;
+        tab.click();                              // shows the pane and, on first use, sets the iframe's src
+        const send = () => {
+            if (frame.contentWindow) frame.contentWindow.postMessage({ type: 'phonos-agent-ask', text: text }, window.location.origin);
+        };
+        let loaded = false;
+        try {   // a new iframe reports about:blank as "complete", so look at the URL too
+            loaded = frame.contentWindow.location.href.indexOf('/agent') >= 0 && frame.contentDocument.readyState === 'complete';
+        } catch (err) { loaded = false; }
+        if (loaded) send(); else frame.addEventListener('load', send, { once: true });
     },
 
     // ==========================================

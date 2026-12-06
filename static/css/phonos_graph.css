@@ -1,0 +1,83 @@
+/* Phonos knowledge graph view (js/phonos_graph.js). Self-contained: it is used on the Project page,
+   which does not load Copilot's stylesheet. Colours come from css/variables.css with fallbacks. */
+.pg-btn { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 11px;
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.24)); border-radius: var(--radius-sm, 4px);
+    background: var(--bg-card, #30404D); color: var(--text-primary, #F5F8FA); font: inherit; font-size: 0.76rem; cursor: pointer; text-decoration: none; }
+.pg-btn:hover { background: var(--bg-hover, #3D4F5D); border-color: var(--border-color-light, rgba(255, 255, 255, 0.4)); }
+.pg-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.pg-btn-primary { background: var(--accent-primary, #0F9960); border-color: var(--accent-primary, #0F9960); color: #fff; }
+.pg-btn-primary:hover { background: var(--accent-primary-light, #34d399); border-color: var(--accent-primary-light, #34d399); color: #082a1d; }
+.pg-btn-sm { padding: 5px 9px; font-size: 0.7rem; }
+.pg-icon-btn { appearance: none; width: 28px; height: 28px; display: inline-grid; place-items: center; border: 1px solid transparent;
+    border-radius: var(--radius-sm, 4px); background: transparent; color: var(--text-tertiary, #AFBDCC); cursor: pointer; }
+.pg-icon-btn:hover { background: var(--bg-hover, #3D4F5D); color: var(--text-primary, #F5F8FA); }
+.pg-link-btn { appearance: none; border: 0; background: none; padding: 0; font: inherit; font-size: 0.7rem; color: var(--accent-primary-light, #34d399); cursor: pointer; }
+.pg-link-btn:hover { text-decoration: underline; }
+.pg-input, .pg-select { box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--border-color, rgba(255, 255, 255, 0.24));
+    border-radius: var(--radius-sm, 4px); background: var(--bg-body, #293742); color: var(--text-primary, #F5F8FA); font: inherit; font-size: 0.78rem; }
+.pg-input:focus, .pg-select:focus { outline: none; border-color: var(--accent-primary, #0F9960); }
+.pg-input::placeholder { color: var(--text-muted, #A3B3C5); }
+.pg-select-sm { padding: 5px 8px; font-size: 0.72rem; }
+.pg-muted { color: var(--text-tertiary, #AFBDCC); font-size: 0.76rem; line-height: 1.5; }
+.pg-error { margin: 0 14px 8px; padding: 7px 10px; border-radius: var(--radius-sm, 4px); font-size: 0.78rem; color: #ffd7d7;
+    background: rgba(219, 55, 55, 0.15); border: 1px solid rgba(219, 55, 55, 0.5); }
+.pg-error[hidden], .pg-graph-controls[hidden] { display: none; }
+.pg-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 12px 14px 8px; }
+.pg-panel-head h2 { margin: 0; font-size: 0.98rem; }
+.pg-panel-head p { margin: 2px 0 0; }
+.pg-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pg-settings-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pg-check { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--text-secondary, #C7D0DB); margin: 4px 0 12px; }
+.pg-check-sm { margin: 0; font-size: 0.7rem; }
+.pg-art-badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.7rem; font-weight: 600;
+    background: var(--accent-cyan-10, rgba(6, 182, 212, 0.10)); color: var(--pg-accent, var(--accent-cyan-light, #22d3ee));
+    border: 1px solid var(--accent-cyan-glow, rgba(34, 211, 238, 0.45)); }
+.pg-tool-detail-label { font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted, #A3B3C5); margin-bottom: 4px; }
+
+/* Graph */
+.pg-graph-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 14px 8px; }
+.pg-graph-search { min-width: 200px; flex: 0 1 280px; }
+.pg-graph-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 0 14px 10px; }
+.pg-graph-controls[hidden] { display: none; }
+.pg-graph-ctl { border: 1px solid var(--border-color, rgba(245, 242, 234, 0.10)); border-radius: var(--radius-md, 12px);
+    background: var(--bg-surface, #262521); padding: 10px 12px; font-size: 0.8rem; max-height: 46vh; overflow: auto; }
+.pg-graph-ctl h3 { margin: 0 0 2px; font-size: 0.9rem; }
+.pg-graph-ctl > .pg-muted { margin: 0 0 8px; font-size: 0.74rem; }
+.pg-graph-group { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 0 0 8px; }
+.pg-graph-group > strong { flex: 0 0 100%; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted, #8f887d); }
+.pg-graph-check { margin: 0; }
+.pg-graph-status { font-size: 0.78rem; }
+.pg-graph-layout { display: grid; grid-template-columns: 1fr minmax(220px, 300px); gap: 12px; padding: 0 14px 14px; }
+.pg-graph-canvas { position: relative; min-width: 0; border: 1px solid var(--border-color, rgba(245, 242, 234, 0.10));
+    border-radius: var(--radius-md, 12px); background: var(--bg-surface, #262521); overflow: hidden; }
+.pg-graph-svg { display: block; width: 100%; height: auto; max-height: calc(100vh - 260px); cursor: grab; touch-action: none; }
+.pg-graph-svg:active { cursor: grabbing; }
+.pg-graph-edge { stroke: rgba(245, 242, 234, 0.32); stroke-width: var(--pg-graph-stroke, 1.3px); }
+.pg-graph-edge.is-hot { stroke: var(--pg-accent, var(--accent-cyan-light, #22d3ee)); stroke-width: calc(var(--pg-graph-stroke, 1.3px) * 2); }
+.pg-graph-node { cursor: pointer; }
+.pg-graph-node circle { stroke: rgba(0, 0, 0, 0.45); stroke-width: var(--pg-graph-stroke, 1.3px); }
+.pg-graph-node text { font-size: var(--pg-graph-font, 12px); fill: var(--text-secondary, #c9c3b7); pointer-events: none; paint-order: stroke;
+    stroke: var(--bg-surface, #262521); stroke-width: calc(var(--pg-graph-stroke, 1.3px) * 2.4); }
+.pg-graph-node:focus { outline: none; }
+.pg-graph-node:focus circle, .pg-graph-node.is-selected circle { stroke: #fff; stroke-width: calc(var(--pg-graph-stroke, 1.3px) * 2); }
+.pg-graph-node.is-selected text { fill: var(--text-primary, #f4f1e8); font-weight: 600; }
+.pg-graph-legend { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 10px; border-top: 1px solid var(--border-color, rgba(245, 242, 234, 0.10)); font-size: 0.74rem; }
+.pg-graph-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.pg-graph-swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.pg-graph-empty { padding: 40px 20px; text-align: center; }
+.pg-graph-side { border: 1px solid var(--border-color, rgba(245, 242, 234, 0.10)); border-radius: var(--radius-md, 12px);
+    background: var(--bg-surface, #262521); padding: 12px; overflow: auto; max-height: calc(100vh - 260px); font-size: 0.82rem; }
+.pg-graph-node-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.pg-graph-key { display: block; font-size: 0.72rem; color: var(--text-muted, #8f887d); margin-bottom: 10px; word-break: break-all; }
+.pg-graph-props { display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; margin: 0 0 10px; }
+.pg-graph-props dt { color: var(--text-muted, #8f887d); }
+.pg-graph-props dd { margin: 0; word-break: break-word; }
+.pg-graph-rels { list-style: none; padding: 0; margin: 4px 0 10px; display: flex; flex-direction: column; gap: 2px; }
+
+@media (max-width: 900px) {
+    .pg-graph-layout { grid-template-columns: 1fr; }
+    .pg-graph-side { max-height: none; }
+}
+@media (max-width: 600px) {
+    .pg-graph-search { min-width: 0; flex: 1 1 100%; }
+}

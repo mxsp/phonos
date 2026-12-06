@@ -512,7 +512,14 @@ A property graph per project (`project:<id>`) or personal scope (`user:<id>`), s
 Tools: `graph_upsert` (missing edge endpoints become stubs, props merge), `graph_query`
 (search / node / neighbors depth 1-3 / shortest path / stats), `graph_import_project` (project,
 jobs, models, files, pipelines, flows; idempotent), `graph_delete` (approval), `graph_cypher`.
-The **Graph** tab draws it (force layout, pan/zoom, label filter, search, node details).
+The graph lives in the **Project page** (Graph tab, after Jobs) and in Copilot's own Graph tab. Both mount the same
+view, `static/js/phonos_graph.js` (`PhonosGraph.mount(host, {projectId, onOpenJob, onOpenFile, onAsk})`, styles in
+`static/css/phonos_graph.css`): force layout, pan/zoom, label filter, search, node details. On the Project page,
+*Open job* / *Open file* use the normal job panel and file preview, and *Ask Copilot* switches to the project's
+Copilot tab and fills its composer (a `phonos-agent-ask` message to the embedded page). A button only appears when
+its callback is given, so users without Copilot see the graph without the Copilot buttons. The graph routes
+(`/api/agent/graph...`) are exempt from the Copilot on/off gate because they serve project data; everything else
+under `/api/agent`, including the graph *tools*, stays behind it.
 
 **Neo4j (optional)**: Settings → Connections (admin) or `PHONOS_NEO4J_URL`, `PHONOS_NEO4J_USER`,
 `PHONOS_NEO4J_PASSWORD`, `PHONOS_NEO4J_DATABASE`. Writes are mirrored as

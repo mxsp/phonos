@@ -46,8 +46,14 @@ _ACTIVE_LOCK = threading.Lock()
 
 @agent_bp.before_request
 def _copilot_gate():
-    """Copilot is opt-in: users see it once it is enabled; admins can always open it to set it up."""
+    """Copilot is opt-in: users see it once it is enabled; admins can always open it to set it up.
+
+    The knowledge graph (``/api/agent/graph...``) stays available either way: the Project page's
+    Graph tab shows jobs, files and models and needs no model. Copilot's own graph tools still do.
+    """
     if not request.path.startswith(("/agent", "/api/agent")):
+        return None
+    if request.path == "/api/agent/graph" or request.path.startswith("/api/agent/graph/"):
         return None
     if session.get("user_id") is None:
         return None  # login_required answers

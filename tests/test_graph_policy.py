@@ -161,3 +161,24 @@ def test_policy_routes_defaults_prune_and_permissions(env):
     assert client.get(f"/api/agent/graph/policy?project={pid}").status_code == 400
     assert client.put(f"/api/agent/graph/policy?project={pid}", json={}).status_code == 400
     login("padmin")
+
+
+def test_graph_routes_stay_available_when_copilot_is_off(env, monkeypatch):
+    """The Project page's Graph tab must not depend on Copilot being switched on."""
+    from production.main import app
+
+    client, ids, login, pid = env
+    monkeypatch.setitem(app.config, "ENABLE_COPILOT_ENV", False)
+    login("psci")                                           # not an admin: the gate applies to them
+    assert client.get("/api/agent/health").status_code == 404           # Copilot itself is hidden ...
+    assert client.get("/api/agent/connections").status_code == 404
+    snap = client.get("/api/agent/graph")                               # ... the graph is not
+    assert snap.status_code == 200 and snap.get_json()["stats"]["nodes"] == 0
+    assert client.get("/api/agent/graph/policy").status_code == 200
+    saved = client.put("/api/agent/graph/policy", json={"display": {"labels_off": ["File"]}})
+    assert saved.status_code == 200 and saved.get_json()["policy"]["display"]["labels_off"] == ["File"]
+    # Project access rules still apply: this user cannot read the admin's project.
+    assert client.get(f"/api/agent/graph?project={pid}").status_code == 400
+    # Tools are Copilot's, so they stay behind the gate.
+    assert client.post("/api/agent/tools/graph_query/run", json={"arguments": {"mode": "stats"}}).status_code == 404
+    login("padmin")

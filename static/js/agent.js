@@ -3756,12 +3756,118 @@
         const status = h('span', { class: 'pa-muted pa-graph-status', 'aria-live': 'polite' });
         const search = h('input', { type: 'search', class: 'pa-input pa-graph-search', placeholder: 'Find node…', 'aria-label': 'Find node' });
         const labelSel = h('select', { class: 'pa-select pa-select-sm', 'aria-label': 'Filter by label' }, [h('option', { value: '', text: 'All labels' })]);
-        const tools = h('div', { class: 'pa-graph-tools' }, [search, labelSel, status]);
+        const filterBtn = button('Selective', 'pa-btn pa-btn-sm', function () {
+            const open = controls.hasAttribute('hidden');
+            if (open) { controls.removeAttribute('hidden'); drawControls(); } else controls.setAttribute('hidden', '');
+            filterBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }, 'list');
+        filterBtn.setAttribute('aria-expanded', 'false');
+        const tools = h('div', { class: 'pa-graph-tools' }, [search, labelSel, filterBtn, status]);
+        const controls = h('div', { class: 'pa-graph-controls', hidden: 'hidden' });
         const canvas = h('div', { class: 'pa-graph-canvas' });
         const side = h('aside', { class: 'pa-graph-side' }, [h('p', { class: 'pa-muted', text: 'Click a node for details.' })]);
         host.appendChild(tools);
+        host.appendChild(controls);
         host.appendChild(h('div', { class: 'pa-graph-layout' }, [canvas, side]));
         let current = null;
+        // Selective display: what the view hides (null until the first load reports the saved defaults).
+        let display = null;
+        const graphUrl = function () {
+            let url = '/graph' + projectQuery('?');
+            if (display) {
+                url += (url.indexOf('?') >= 0 ? '&' : '?') + 'hide_labels=' + encodeURIComponent(display.labels_off.join(','))
+                    + '&hide_sources=' + encodeURIComponent(display.sources_off.join(','))
+                    + '&hide_rels=' + encodeURIComponent(display.rels_off.join(','));
+            }
+            return url;
+        };
+        const flip = function (list, value, on) {
+            const at = list.indexOf(value);
+            if (on && at >= 0) list.splice(at, 1);
+            if (!on && at < 0) list.push(value);
+        };
+        const checkbox = function (text, on, onChange, title) {
+            const input = h('input', { type: 'checkbox' });
+            input.checked = !!on;
+            input.addEventListener('change', function () { onChange(input.checked); });
+            return h('label', { class: 'pa-check pa-check-sm pa-graph-check', title: title || null }, [input, h('span', { text: text })]);
+        };
+        const drawControls = async function () {
+            clear(controls);
+            controls.appendChild(h('p', { class: 'pa-muted', text: 'Loading…' }));
+            let info;
+            try { info = await api('GET', '/graph/policy' + projectQuery('?')); } catch (err) {
+                clear(controls); controls.appendChild(h('p', { class: 'pa-error', text: err.message })); return;
+            }
+            clear(controls);
+            const counts = (info.stats && info.stats.labels) || {};
+            const relCounts = (info.stats && info.stats.relationships) || {};
+            const ingest = { labels_off: info.policy.ingest.labels_off.slice(), sources_off: info.policy.ingest.sources_off.slice() };
+            if (!display) display = JSON.parse(JSON.stringify(info.policy.display));
+            const reloadView = function () { load(); };
+
+            // Show: instant, reversible, nothing is deleted.
+            const show = h('section', { class: 'pa-graph-ctl' }, [
+                h('h3', { text: 'Show in this view' }),
+                h('p', { class: 'pa-muted', text: 'Hides node types, relationships and sources from the drawing. Nothing is deleted.' }),
+            ]);
+            info.catalog.layers.forEach(function (layer) {
+                const present = layer.labels.filter(function (label) { return counts[label]; });
+                if (!present.length) return;
+                show.appendChild(h('div', { class: 'pa-graph-group' }, [h('strong', { text: layer.title })].concat(present.map(function (label) {
+                    return checkbox(label + ' (' + counts[label] + ')', display.labels_off.indexOf(label) < 0, function (on) { flip(display.labels_off, label, on); reloadView(); });
+                }))));
+            });
+            const relNames = Object.keys(relCounts).sort();
+            if (relNames.length) {
+                show.appendChild(h('div', { class: 'pa-graph-group' }, [h('strong', { text: 'Relationships' })].concat(relNames.map(function (rel) {
+                    return checkbox(rel + ' (' + relCounts[rel] + ')', display.rels_off.indexOf(rel) < 0, function (on) { flip(display.rels_off, rel, on); reloadView(); });
+                }))));
+            }
+            show.appendChild(h('div', { class: 'pa-graph-group' }, [h('strong', { text: 'Added by' })].concat(info.catalog.sources.map(function (src) {
+                return checkbox(src.title, display.sources_off.indexOf(src.id) < 0, function (on) { flip(display.sources_off, src.id, on); reloadView(); });
+            }))));
+            show.appendChild(h('div', { class: 'pa-settings-actions' }, [
+                button('Save as default view', 'pa-btn pa-btn-sm', async function () {
+                    try {
+                        await api('PUT', '/graph/policy' + projectQuery('?'), projectPayload({ display: display }));
+                        status.textContent = 'Default view saved.';
+                    } catch (err) { showError(err.message); }
+                }, 'save'),
+                button('Show everything', 'pa-btn pa-btn-sm', function () {
+                    display = { labels_off: [], sources_off: [], rels_off: [] };
+                    drawControls(); reloadView();
+                }),
+            ]));
+
+            // Store: decides what is written to this graph at all.
+            const store = h('section', { class: 'pa-graph-ctl' }, [
+                h('h3', { text: 'Store in this graph' }),
+                h('p', { class: 'pa-muted', text: 'Turned-off types are never written: not by the project import, public-database enrichment or Copilot.' }),
+            ]);
+            info.catalog.layers.forEach(function (layer) {
+                store.appendChild(h('div', { class: 'pa-graph-group' }, [h('strong', { text: layer.title })].concat(layer.labels.map(function (label) {
+                    return checkbox(label, ingest.labels_off.indexOf(label) < 0, function (on) { flip(ingest.labels_off, label, on); });
+                }))));
+            });
+            store.appendChild(h('div', { class: 'pa-graph-group' }, [h('strong', { text: 'Sources' })].concat(info.catalog.sources.map(function (src) {
+                return checkbox(src.title, ingest.sources_off.indexOf(src.id) < 0, function (on) { flip(ingest.sources_off, src.id, on); });
+            }))));
+            let prune = false;
+            store.appendChild(checkbox('Also remove data of turned-off types that is already stored', false, function (on) { prune = on; }));
+            store.appendChild(h('div', { class: 'pa-settings-actions' }, [
+                button('Save storage rules', 'pa-btn pa-btn-sm pa-btn-primary', async function () {
+                    if (prune && !window.confirm('Delete the stored nodes and relationships of every turned-off type and source from this graph? This cannot be undone.')) return;
+                    try {
+                        const out = await api('PUT', '/graph/policy' + projectQuery('?'), projectPayload({ ingest: ingest, prune: prune }));
+                        await load();  // refreshes the status line, so set the message afterwards
+                        status.textContent = out.pruned ? ('Saved. Removed ' + out.pruned.removed_nodes + ' nodes and ' + out.pruned.removed_edges + ' relationships.') : 'Storage rules saved.';
+                    } catch (err) { showError(err.message); }
+                }, 'check'),
+            ]));
+            controls.appendChild(show);
+            controls.appendChild(store);
+        };
 
         const showNode = async function (node) {
             clear(side);
@@ -3818,9 +3924,11 @@
         const load = async function () {
             status.textContent = 'Loading…';
             try {
-                current = await api('GET', '/graph' + projectQuery('?'));
+                current = await api('GET', graphUrl());
+                if (!display) display = JSON.parse(JSON.stringify(current.display || { labels_off: [], sources_off: [], rels_off: [] }));
                 const stats = current.stats || {};
-                status.textContent = (stats.nodes || 0) + ' nodes · ' + (stats.edges || 0) + ' edges' + (current.truncated ? ' (showing the most recent)' : '');
+                status.textContent = (current.filtered ? (current.nodes.length + ' of ') : '') + (stats.nodes || 0) + ' nodes · ' + (stats.edges || 0) + ' edges'
+                    + (current.filtered ? ' (view filtered)' : '') + (current.truncated ? ' (showing the most recent)' : '');
                 const prev = labelSel.value;
                 while (labelSel.options.length > 1) labelSel.remove(1);
                 Object.keys(stats.labels || {}).sort().forEach(function (label) { labelSel.appendChild(h('option', { value: label, text: label })); });

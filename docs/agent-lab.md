@@ -520,8 +520,28 @@ The **Graph** tab draws it (force layout, pan/zoom, label filter, search, node d
 only, because Neo4j holds every project's mirror) runs read-only Cypher (write clauses and admin procedures are refused, `access-mode: READ` is sent, a
 `LIMIT` is added). The password is sealed with `data_crypto` and never returned.
 
-Routes: `GET /api/agent/graph[?project=&label=&limit=]`, `GET /api/agent/graph/node?key=&depth=`,
-`POST /api/agent/graph/import`, `DELETE /api/agent/graph` (body `{"confirm": true}`).
+Routes: `GET /api/agent/graph[?project=&label=&limit=&hide_labels=&hide_sources=&hide_rels=]`,
+`GET /api/agent/graph/node?key=&depth=`, `POST /api/agent/graph/import`,
+`DELETE /api/agent/graph` (body `{"confirm": true}`), `GET|PUT /api/agent/graph/policy`.
+
+**Selective graph (`agent/graph_policy.py`)**: every graph scope has a small policy that decides what is
+*stored* and what is *shown*. Everything is on by default, so existing graphs behave as before.
+
+* **Selective ingest** (`ingest.labels_off`, `ingest.sources_off`): enforced in `graph.upsert`, so the project
+  importer, `graph_upsert` and `graph_enrich` all honor it. Nodes of a turned-off type are not written, and
+  relationships that would touch one (including stubs it would create) are skipped. Turning a *source* off
+  (`phonos` = project import, `enrich` = public databases, `copilot` = assistant) blocks that writer entirely;
+  `graph_enrich` then refuses before making any network request. Results report `skipped_nodes` /
+  `skipped_edges`, and tool summaries tell Copilot not to retry. `graph_query` with `mode: "policy"` shows the rules.
+  Saving a policy never deletes data; `PUT .../policy` with `{"prune": true}` also removes stored nodes and
+  relationships of turned-off types and sources (the UI asks for confirmation).
+* **Selective display** (`display.labels_off`, `.sources_off`, `.rels_off`): the default filter of
+  `GET /api/agent/graph`; the `hide_*` query parameters override it for one request. It only hides things in
+  the view and `stats` still describes the whole graph, so hidden types can be switched back on.
+
+The Graph tab's **Selective** button opens both: *Show in this view* (instant, with "Save as default view") and
+*Store in this graph* (grouped by layer: Phonos project data, Proteins & genomics, Small molecules,
+Literature, plus any other type found in the graph). Changing storage rules needs write access to the project.
 
 ### Workflows and platform access
 

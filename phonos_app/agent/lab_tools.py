@@ -19,7 +19,7 @@ import os
 import re
 from datetime import datetime, timezone
 
-from . import graph, tabular
+from . import graph, graph_policy, tabular
 from .artifact_tools import brief, new_artifact
 from .tools import (
     ToolContext,
@@ -193,6 +193,10 @@ ENRICHERS = {"protein": _enrich_protein, "compound": _enrich_compound}
 
 def graph_enrich(ctx: ToolContext, args: dict) -> dict:
     scope = _graph_scope(ctx, args)
+    policy = graph_policy.load(ctx.db, scope)
+    if not graph_policy.ingest_allows(policy, "", "enrich"):
+        raise ToolError("Public-database enrichment is turned off for this graph (policy: source 'enrich'). "
+                        "The user can turn it on in the Graph tab under Selective ingest.")
     keys = [str(k).strip() for k in (args.get("keys") or []) if str(k).strip()]
     if not keys:
         for label in ("Protein", "Compound"):
@@ -209,6 +213,9 @@ def graph_enrich(ctx: ToolContext, args: dict) -> dict:
         enricher = ENRICHERS.get(prefix.lower())
         if not enricher or not ident:
             skipped.append({"key": key, "reason": "only protein:<UniProt> and compound:CID<n> keys are enriched"})
+            continue
+        if not graph_policy.ingest_allows(policy, graph_policy.normalize_label(prefix), "enrich"):
+            skipped.append({"key": key, "reason": f"{prefix.capitalize()} nodes are turned off in this graph's policy"})
             continue
         try:
             existing = graph.get_node(ctx.db, scope, key)

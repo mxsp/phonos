@@ -45,7 +45,11 @@ _building: Dict[str, Any] = {"thread": None, "error": "", "image": ""}
 
 
 class BrowserPreparing(Exception):
-    """The browser image is still being built (first use)."""
+    """The browser image is still being built."""
+
+
+class BrowserNotPrepared(BrowserPreparing):
+    """The browser image does not exist and nobody asked to build it (no automatic builds)."""
 
 
 def host_port() -> int:
@@ -94,11 +98,27 @@ def _build(image: str) -> None:
         _building["error"] = f"Building the browser image failed: {exc}"[:600]
 
 
-def ensure_image() -> str:
+def prepare() -> Dict[str, Any]:
+    """Explicitly build the browser image (admin action) in the background."""
+    if external():
+        return {"state": "external"}
+    _building["error"] = ""  # an explicit retry
+    try:
+        return {"image": ensure_image(build=True), "state": "ready"}
+    except BrowserPreparing:
+        return {"image": image_ref(), "state": "building"}
+
+
+def ensure_image(*, build: bool = False) -> str:
     image = image_ref()
     if cm._image_present(image):
         return image
     thread = _building.get("thread")
+    if not build and not (thread is not None and thread.is_alive()) and not _building.get("error"):
+        raise BrowserNotPrepared(
+            "The integrated browser is not set up on this server yet. An admin sets it up once in Copilot → "
+            "Settings → Harness & tool calling → Prepare browser (builds a Chromium image of about 2 GB). "
+            "Use fetch_url meanwhile.")
     if thread is not None and not thread.is_alive() and _building.get("image") == image and _building.get("error"):
         error, _building["error"], _building["thread"] = _building["error"], "", None
         raise cm.DockerError(500, error)
@@ -126,7 +146,7 @@ def create_body(image: str, token: str) -> Dict[str, Any]:
             "ShmSize": SHM,
             "PidsLimit": PIDS,
             "Privileged": False,
-            "RestartPolicy": {"Name": "unless-stopped"},
+            "RestartPolicy": {"Name": "no"},  # started on demand; Docker never starts it by itself
             "LogConfig": {"Type": "json-file", "Config": {"max-size": "1m", "max-file": "1"}},
         },
     }

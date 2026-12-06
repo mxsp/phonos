@@ -184,7 +184,7 @@ def create_body(user_id: int, username: str, image: str, nonce: str, phonos_url:
             "NanoCpus": NANO_CPUS,
             "PidsLimit": PIDS,
             "CapDrop": ["NET_RAW", "MKNOD", "AUDIT_WRITE", "SYS_CHROOT"],
-            "RestartPolicy": {"Name": "unless-stopped"},
+            "RestartPolicy": {"Name": "no"},  # started on demand; Docker never starts it by itself
             "Mounts": [{"Type": "volume", "Source": volume_name(user_id), "Target": "/home/phonos"}],
             "LogConfig": {"Type": "json-file", "Config": {"max-size": "1m", "max-file": "1"}},
         },

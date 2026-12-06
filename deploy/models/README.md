@@ -40,8 +40,8 @@ reboot. Phonos now protects the host in four layers:
    (still capped by the host).
 2. **Safe run flags.** Every model container gets `--memory` = `--memory-swap` (a hard limit and no swap
    thrashing), `--oom-score-adj 500` (the kernel stops the model first), a PID limit, one CPU core left free and
-   `--restart no`. A model starts by itself after a reboot only when **Start automatically after a reboot** is
-   ticked. If a model runs out of memory, only its container stops.
+   `--restart no`. Docker never starts it by itself; Phonos starts it when Phonos starts only if it is in
+   **autostart** (see *Explicit start* below). If a model runs out of memory, only its container stops.
 3. **Startup hardening.** When Phonos starts, containers created by older versions are fixed in place: no automatic
    restart, a memory limit within the budget, no extra swap.
 4. **Watchdog** (every 15 s). When the machine gets low on memory, the model or Copilot sandbox container using the
@@ -62,6 +62,24 @@ docker stop phonos-model-cellgemma
 
 Then start Phonos once (it hardens the rest), and redeploy the model so it gets the new limits. On Windows with
 Docker Desktop, the WSL 2 VM's size can also be capped in `%UserProfile%\.wslconfig` (`[wsl2]` `memory=12GB`).
+
+---
+
+## Explicit Start (`phonos_app/helpers/autostart.py`)
+
+Nothing of Phonos runs unless someone started it or put it in autostart:
+
+- Every container Phonos creates (databases, model servers, Phonos Shell, the Copilot sandbox and browser) has
+  Docker restart policy `no`. After a reboot nothing of Phonos runs until Phonos itself is started.
+- **Autostart** is a per-container switch: *Start with Phonos* when creating a container or deploying a model, and
+  an *Autostart: on/off* button on the Containers and Model Library pages. When Phonos starts, it starts exactly
+  those containers (memory guard permitting). Phonos' own Redis is part of Phonos and starts with it.
+- Nothing is deployed, built or downloaded automatically. The launcher's dependency auto-fix starts only autostart
+  containers and never re-deploys a missing model. The Copilot sandbox and browser images are built only when an
+  admin presses **Prepare** in Copilot → Settings.
+- The Copilot sandbox and browser containers are stopped when Phonos exits (and leftovers when it starts).
+- On the first start after updating, older containers are migrated: Docker's restart policy is turned off;
+  databases that had one stay in autostart, model servers do not.
 
 ---
 

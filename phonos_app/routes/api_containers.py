@@ -73,7 +73,24 @@ def api_containers_list():
 @admin_required
 def api_containers_guard():
     """Memory guard: host memory, the budget for model containers, what is reserved and recent actions."""
-    return _guarded(lambda: jsonify({"status": "success", "guard": resource_guard.status()}))
+    from ..helpers import autostart
+
+    return _guarded(lambda: jsonify({"status": "success", "guard": resource_guard.status(),
+                                     "autostart": autostart.status()}))
+
+
+@app.route("/api/admin/containers/<ref>/autostart", methods=["PUT"])
+@admin_required
+@csrf_protect
+def api_containers_autostart(ref: str):
+    on = (request.get_json(silent=True) or {}).get("autostart")
+
+    def run():
+        result = cm.set_autostart(ref, on, _actor())
+        _audit("autostart", ref, enabled=bool(on))
+        return jsonify({"status": "success", **result})
+
+    return _guarded(run)
 
 
 @app.route("/api/admin/containers", methods=["POST"])

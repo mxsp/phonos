@@ -12,10 +12,11 @@ freezes it again.  This module is the defence, in four layers:
 2. **Run flags** (``docker_run_args`` / ``host_config``): the limit with no extra swap
    (``--memory-swap`` = ``--memory``: swapping 20 GB is what makes a PC unresponsive), a raised OOM
    score so the kernel kills the model before anything else, a process limit, one CPU core left free,
-   and restart policy ``no``: a model never starts by itself after a reboot unless the admin asked for
-   that (``autostart``).
+   and restart policy ``no``: Docker never starts it by itself; Phonos starts it when Phonos starts only
+   if the admin put it in autostart (``helpers/autostart.py``).
 3. **Startup hardening** (``harden_existing``): when Phonos starts it fixes containers made by older
-   versions: restart policy ``no``, a memory limit within the budget, no extra swap.
+   versions: a memory limit within the budget, no extra swap (``autostart`` turns their Docker restart
+   policies off).
 4. **Watchdog** (``watchdog_tick``, every 15 s): when the host runs low on memory, the model or sandbox
    container using the most memory is stopped and the event is recorded; a model container that keeps
    crashing is stopped and taken off automatic restart.
@@ -28,7 +29,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -46,7 +46,6 @@ LOW_MEMORY_MIN = 768 * MIB          # ... or less than 768 MB is available
 CRASH_LOOP_RESTARTS = 3
 GUARDED_LABELS = ("phonos.model", "phonos.sandbox")
 EVENTS: "deque[Dict[str, Any]]" = deque(maxlen=50)
-_watchdog: Dict[str, Any] = {"thread": None}
 
 
 class ResourceError(ValueError):
@@ -141,22 +140,21 @@ def _cpus(ncpu: int) -> float:
 
 
 def docker_run_args(plan: Dict[str, Any], *, autostart: bool = False) -> List[str]:
-    """``docker run`` flags for a guarded model container."""
+    """``docker run`` flags for a guarded model container (Docker never restarts it; see ``autostart``)."""
     mb = max(256, int(plan["limit"] // MIB))
     args = ["--memory", f"{mb}m", "--memory-swap", f"{mb}m", "--oom-score-adj", str(OOM_SCORE_ADJ),
-            "--pids-limit", str(MODEL_PIDS_LIMIT), "--restart", "unless-stopped" if autostart else "no",
+            "--pids-limit", str(MODEL_PIDS_LIMIT), "--restart", "no",
             "--label", "phonos.memory_guard=1", "--label", f"phonos.autostart={'true' if autostart else 'false'}"]
     if plan.get("cpus"):
         args += ["--cpus", f"{plan['cpus']:g}"]
     return args
 
 
-def host_config(memory: int, *, model: bool, autostart: bool = False) -> Dict[str, Any]:
-    """Docker API ``HostConfig`` fields with the same protection."""
-    cfg: Dict[str, Any] = {"Memory": int(memory), "MemorySwap": int(memory)}
+def host_config(memory: int, *, model: bool) -> Dict[str, Any]:
+    """Docker API ``HostConfig`` fields with the same protection (restart policy ``no`` for every container)."""
+    cfg: Dict[str, Any] = {"Memory": int(memory), "MemorySwap": int(memory), "RestartPolicy": {"Name": "no"}}
     if model:
-        cfg.update({"OomScoreAdj": OOM_SCORE_ADJ, "PidsLimit": MODEL_PIDS_LIMIT,
-                    "RestartPolicy": {"Name": "unless-stopped" if autostart else "no"}})
+        cfg.update({"OomScoreAdj": OOM_SCORE_ADJ, "PidsLimit": MODEL_PIDS_LIMIT})
     return cfg
 
 
@@ -255,10 +253,6 @@ def harden_existing() -> List[Dict[str, Any]]:
         hc = info.get("HostConfig") or {}
         update: Dict[str, Any] = {}
         notes = []
-        policy = (hc.get("RestartPolicy") or {}).get("Name") or "no"
-        if _is_model(labels) and policy in ("always", "unless-stopped") and labels.get("phonos.autostart") != "true":
-            update["RestartPolicy"] = {"Name": "no"}
-            notes.append("no automatic restart after reboot")
         memory = int(hc.get("Memory") or 0)
         if cap and (memory == 0 or memory > cap):
             memory = cap
@@ -332,7 +326,8 @@ def watchdog_tick(meminfo: Optional[Callable[[], Dict[str, int]]] = None) -> Lis
         except Exception:  # noqa: BLE001
             continue
         restarts = int(info.get("RestartCount") or 0)
-        if restarts >= CRASH_LOOP_RESTARTS and labels.get("phonos.autostart") != "true":
+        policy = ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "no"
+        if restarts >= CRASH_LOOP_RESTARTS and policy != "no":
             name = ((c.get("Names") or ["?"])[0]).lstrip("/")
             stop(c["Id"], name, f"restarted {restarts} times (crash loop); stopped and set to not restart")
             events.append(EVENTS[0])
@@ -354,30 +349,14 @@ def watchdog_tick(meminfo: Optional[Callable[[], Dict[str, int]]] = None) -> Lis
     return events
 
 
-def _loop() -> None:
-    try:
-        harden_existing()
-    except Exception:  # noqa: BLE001
-        logger.exception("Resource guard: hardening failed")
+def watch_forever() -> None:
+    """The watchdog loop (``autostart.start_in_background`` runs it after the startup pass)."""
     while True:
         time.sleep(WATCHDOG_INTERVAL_S)
         try:
             watchdog_tick()
         except Exception:  # noqa: BLE001
             logger.exception("Resource guard: watchdog pass failed")
-
-
-def start_watchdog() -> bool:
-    """Start hardening + the watchdog once per process (no-op when disabled or Docker is absent)."""
-    if not enabled():
-        return False
-    thread = _watchdog.get("thread")
-    if thread is not None and thread.is_alive():
-        return False
-    thread = threading.Thread(target=_loop, daemon=True, name="PhonosResourceGuard")
-    _watchdog["thread"] = thread
-    thread.start()
-    return True
 
 
 def status() -> Dict[str, Any]:

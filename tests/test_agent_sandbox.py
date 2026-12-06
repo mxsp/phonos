@@ -54,9 +54,11 @@ def test_create_body_is_locked_down():
     assert networked == "bridge"  # never "host"
 
 
-def test_first_use_builds_in_the_background_then_starts(docker):
-    with pytest.raises(sbx.SandboxPreparing):
+def test_nothing_is_built_until_an_admin_prepares_it(docker):
+    with pytest.raises(sbx.SandboxNotPrepared, match="Prepare sandbox"):
         sbx.ensure(3)
+    assert docker.builds == []  # explicit start: no automatic image build
+    assert sbx.prepare()["state"] == "building"
     sbx._building["thread"].join(5)
     assert docker.builds == [sbx.image_ref()]
     cid = sbx.ensure(3)

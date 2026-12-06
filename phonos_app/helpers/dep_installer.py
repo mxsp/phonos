@@ -227,6 +227,7 @@ def start_fix(base_dir: Path, items: Optional[List[str]] = None, *, password: Op
 def _run(job_id: str, base_dir: Path, items: List[str], password: Optional[str], mode: Optional[str],
          app, restart_after: bool) -> None:
     say = lambda line="", **kw: _log(job_id, line, **kw)  # noqa: E731
+    actor = str((get_job(job_id) or {}).get("actor") or "")
     priv = privilege()
     say(f"Platform {priv['platform']}, package manager {priv['package_manager'] or 'none'}, "
         f"init {priv['init']}, {'root' if priv['root'] else ('sudo' if priv['sudo'] else 'no root access')}",
@@ -238,7 +239,7 @@ def _run(job_id: str, base_dir: Path, items: List[str], password: Optional[str],
         "docker": lambda: fix_docker(runner, say),
         "redis": lambda: fix_redis(runner, base_dir, mode, say),
         "gpu": lambda: fix_gpu(runner, say),
-        "relaunch": lambda: relaunch(runner, base_dir, mode, say, app),
+        "relaunch": lambda: relaunch(runner, base_dir, mode, say, app, explicit=actor != "launcher"),
     }
     failed = False
     for item in items:
@@ -545,8 +546,13 @@ def _tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
         return False
 
 
-def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=None) -> str:
-    """Start everything that should be running: Docker, Redis, stopped Phonos containers, missing models."""
+def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=None, *, explicit: bool = True) -> str:
+    """Start what should be running: Docker, Phonos' Redis, and Phonos containers.
+
+    ``explicit`` (an admin pressed the button): stopped Phonos containers are started. At launch
+    (``explicit=False``) only the containers in autostart start. Missing model servers are never re-deployed
+    here (that would build and download gigabytes without anyone asking); the Model Library offers it.
+    """
     say(step="Relaunching services")
     done: List[str] = []
     if shutil.which("docker") and not _docker_ok():
@@ -578,6 +584,8 @@ def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=
     for c in own:
         state = str(c.get("state") or "").lower()
         ref = c.get("name") or c.get("id")
+        if state in ("exited", "created", "stopped", "dead") and not (explicit or c.get("autostart") or c.get("core")):
+            continue  # not in autostart: it only runs when someone starts it
         if state in ("exited", "created", "stopped", "dead"):
             try:
                 cm.action(ref, "start")
@@ -594,12 +602,13 @@ def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=
                     done.append(str(ref))
                 except Exception as exc:  # noqa: BLE001
                     say(f"Could not restart {ref}: {exc}")
-    done += _relaunch_models(say, app)
+    done += _relaunch_models(say, app, explicit=explicit)
     return ", ".join(done) or "everything was already running"
 
 
-def _relaunch_models(say, app=None) -> List[str]:
-    """Start stopped model servers and re-deploy (pull/build) the ones whose container is gone."""
+def _relaunch_models(say, app=None, *, explicit: bool = True) -> List[str]:
+    """Start stopped model servers (at launch: only those in autostart). Missing ones are reported, never
+    re-deployed automatically."""
     if app is None:
         if "phonos_app.app" not in sys.modules:
             # Launcher stage: don't import the whole app early just for this.
@@ -621,6 +630,8 @@ def _relaunch_models(say, app=None) -> List[str]:
             deployments = dep.reconcile_deployments(db)
             for model_id, d in deployments.items():
                 status = str(d.get("status") or "").lower()
+                if status == "stopped" and not (explicit or d.get("autostart")):
+                    continue
                 if status == "stopped":
                     try:
                         dep.container_action(db, model_id, "start")
@@ -629,16 +640,8 @@ def _relaunch_models(say, app=None) -> List[str]:
                     except Exception as exc:  # noqa: BLE001
                         say(f"Could not start model server {model_id}: {exc}")
                 elif status == "missing":
-                    try:
-                        jid = dep.start_deploy(app, db, model_id, str(d.get("target") or "local"),
-                                               expose_lan=bool(d.get("expose_lan")), use_gpu=None,
-                                               port=int(d["port"]) if d.get("port") else None,
-                                               actor_id=None, options=d.get("options"))
-                        say(f"Re-deploying model server {model_id} (pull/build) as job {jid}; "
-                            "follow it in Model Library or with: phonos deploy-log " + jid + " -f")
-                        out.append(model_id + " (re-deploying)")
-                    except Exception as exc:  # noqa: BLE001
-                        say(f"Could not re-deploy {model_id}: {exc}")
+                    say(f"Model server {model_id}: its container is gone. Re-deploy it from Model Library "
+                        "when you need it (Phonos never builds or downloads a model by itself).")
     except Exception as exc:  # noqa: BLE001
         say(f"Model servers skipped: {exc}")
     return out

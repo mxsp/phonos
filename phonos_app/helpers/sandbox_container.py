@@ -78,7 +78,16 @@ def image_ref() -> str:
 
 # --------------------------------------------------------------------------- image
 class SandboxPreparing(Exception):
-    """The sandbox image is still being built (first use)."""
+    """The sandbox image is still being built."""
+
+
+class SandboxNotPrepared(SandboxPreparing):
+    """The sandbox image does not exist and nobody asked to build it (explicit start: no automatic builds)."""
+
+
+NOT_PREPARED = ("The code sandbox is not set up on this server yet. An admin sets it up once in Copilot → Settings → "
+                "Harness & tool calling → Prepare sandbox (builds a scientific Python image of about 1.5 GB). "
+                "Until then, say so to the user instead of running code.")
 
 
 def _build(image: str) -> None:
@@ -96,11 +105,32 @@ def _build(image: str) -> None:
         _building["error"] = f"Building the sandbox image failed: {exc}"[:600]
 
 
-def ensure_image(*, wait: bool = False) -> str:
-    """The image ref once it exists; otherwise start a background build and raise ``SandboxPreparing``."""
+def prepare() -> Dict[str, Any]:
+    """Explicitly build the sandbox image (admin action) in the background."""
+    image = image_ref()
+    if cm._image_present(image):
+        return {"image": image, "state": "ready"}
+    _building["error"] = ""  # an explicit retry
+    try:
+        ensure_image(build=True)
+    except SandboxPreparing:
+        pass
+    return {"image": image, "state": "building"}
+
+
+def ensure_image(*, wait: bool = False, build: bool = False) -> str:
+    """The image ref once it exists. A missing image is built only when ``build`` / ``wait`` asks for it
+    (``prepare``); otherwise ``SandboxNotPrepared`` (or ``SandboxPreparing`` while a build runs)."""
     image = image_ref()
     if cm._image_present(image):
         return image
+    thread = _building.get("thread")
+    if not (wait or build):
+        if thread is not None and thread.is_alive() and _building.get("image") == image:
+            raise SandboxPreparing("The code sandbox is being prepared (the image is building). Try again shortly.")
+        if _building.get("error") and _building.get("image") == image:
+            raise cm.DockerError(500, _building["error"] + " An admin can retry with Prepare sandbox.")
+        raise SandboxNotPrepared(NOT_PREPARED)
     if wait:
         _build(image)
         if cm._image_present(image):

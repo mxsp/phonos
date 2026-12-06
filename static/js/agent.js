@@ -2807,6 +2807,27 @@
         execBackend.value = settings.exec_backend || 'sandbox';
         const sandboxNet = h('input', { type: 'checkbox', checked: !!settings.sandbox_network, disabled: !isAdmin });
         const browserOn = h('input', { type: 'checkbox', checked: !!settings.browser_enabled, disabled: !isAdmin });
+        const runtimeNote = h('p', { class: 'pa-muted', text: 'Checking the code sandbox and browser…' });
+        function describeRuntime(data) {
+            const sb = data.sandbox || {}, br = data.browser || {};
+            const sbText = sb.image_present ? 'Code sandbox: ready.' : sb.building ? 'Code sandbox: building…' : sb.error ? 'Code sandbox: ' + sb.error : 'Code sandbox: not set up (nothing is built until you press Prepare).';
+            const brText = br.external ? 'Browser: external service.' : br.image_present ? 'Browser: ready.' : br.building ? 'Browser: building…' : br.error ? 'Browser: ' + br.error : 'Browser: not set up.';
+            runtimeNote.textContent = sbText + ' ' + brText;
+        }
+        function loadRuntime() { api('GET', '/runtime/status').then(describeRuntime).catch(function (err) { runtimeNote.textContent = err.message; }); }
+        loadRuntime();
+        function prepareButton(kind, label) {
+            const btn = button(label, 'pa-btn', async function () {
+                btn.disabled = true;
+                try { await api('POST', '/runtime/' + kind + '/prepare', {}); runtimeNote.textContent = 'Building… this takes a few minutes; you can leave this page.'; setTimeout(loadRuntime, 4000); }
+                catch (err) { runtimeNote.textContent = err.message; }
+                btn.disabled = !isAdmin;
+            }, 'download');
+            btn.disabled = !isAdmin;
+            return btn;
+        }
+        const prepareSandbox = prepareButton('sandbox', 'Prepare sandbox (~1.5 GB)');
+        const prepareBrowser = prepareButton('browser', 'Prepare browser (~2 GB)');
         const toolLoading = h('select', { class: 'pa-select', disabled: !isAdmin });
         [['deferred', 'Deferred – core tools plus packs loaded on demand (tool_search)'], ['all', 'All tools in every request']]
             .forEach(function (pair) { toolLoading.appendChild(h('option', { value: pair[0], text: pair[1] })); });
@@ -2870,6 +2891,7 @@
             h('div', { class: 'pa-field-row' }, [field('History messages', history), field('History turns', historyTurns)]),
             h('div', { class: 'pa-field-row' }, [field('Fallback profile', fallbackProfile), field('Fallback model', fallbackModel)]),
             field('Code execution', execBackend, 'Where run_command, run_python and python_session run.'),
+            h('div', { class: 'pa-field' }, [h('div', { class: 'pa-settings-actions' }, [prepareSandbox, prepareBrowser]), runtimeNote]),
             field('Tool loading', toolLoading, 'Deferred keeps requests small; Copilot loads tool packs when it needs them.'),
             h('label', { class: 'pa-check' }, [web, h('span', { text: 'Allow public web search and page fetch tools' })]),
             h('label', { class: 'pa-check' }, [browserOn, h('span', { text: 'Integrated browser (headless Chromium sidecar; needs Docker or PHONOS_BROWSER_URL, and web tools)' })]),

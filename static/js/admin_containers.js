@@ -94,6 +94,9 @@ window.HubContainers = function (util) {
             b.push(`<button class="btn btn-primary btn-sm" data-ct-act="start" data-ct-id="${id}">${esc(T('hub.containers.start', 'Start'))}</button>`);
         }
         b.push(`<button class="btn btn-secondary btn-sm" data-ct-logs="${id}" data-ct-name="${esc(c.name)}">${esc(T('hub.models.logs', 'Logs'))}</button>`);
+        if (c.autostart !== null && c.autostart !== undefined && !c.core) {
+            b.push(`<button class="btn btn-secondary btn-sm${c.autostart ? ' active' : ''}" data-ct-autostart="${c.autostart ? '0' : '1'}" data-ct-id="${id}" aria-pressed="${c.autostart ? 'true' : 'false'}" title="${esc(T('hub.containers.autostartHelp', 'Off: it only runs when you start it. On: Phonos starts it whenever Phonos starts. Docker never starts it by itself.'))}">${esc(c.autostart ? T('hub.containers.autostartOn', 'Autostart: on') : T('hub.containers.autostartOff', 'Autostart: off'))}</button>`);
+        }
         if (c.kind === 'model' && c.state === 'running') {
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-register="${id}" title="${esc(T('hub.containers.registerHelp', 'Register as a runnable Custom Model'))}">${esc(T('hub.containers.register', 'Use in Phonos'))}</button>`);
         }
@@ -186,6 +189,15 @@ window.HubContainers = function (util) {
         refresh(true);
     }
 
+    async function setAutostart(id, on, btn) {
+        if (btn) btn.disabled = true;
+        try {
+            await api('/api/admin/containers/' + encodeURIComponent(id) + '/autostart', { method: 'PUT', body: JSON.stringify({ autostart: on }) });
+            toast(on ? T('hub.containers.autostartSet', 'Phonos starts it when Phonos starts.') : T('hub.containers.autostartCleared', 'It only runs when you start it.'));
+        } catch (e) { toast(e.message, true); }
+        refresh(true);
+    }
+
     /* ---------- create ---------- */
     function fillTemplate() {
         const t = st.data.templates.find((x) => x.id === $('mc-template').value);
@@ -239,6 +251,7 @@ window.HubContainers = function (util) {
             cpus: Number($('mc-cpus').value),
             gpu: !$('mc-gpu-row').hidden && $('mc-gpu').checked,
             expose_lan: $('mc-lan').checked,
+            autostart: !!($('mc-autostart') && $('mc-autostart').checked),
             settings: readSettings((tplById($('mc-template').value) || {}).settings, 'mc'),
         };
         const tpl = tplById(body.template) || {};
@@ -476,6 +489,7 @@ window.HubContainers = function (util) {
             if (!t) return;
             const d = t.dataset;
             if (d.ctAct) act(d.ctId, d.ctAct, t);
+            else if (d.ctAutostart) setAutostart(d.ctId, d.ctAutostart === '1', t);
             else if (d.ctLogs) openLog(d.ctLogs, d.ctName);
             else if (d.ctRemove) openRemove(d.ctRemove, d.ctName, d.ctBy);
             else if (d.ctNew) openCreate(d.ctNew);

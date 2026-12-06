@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
-from . import resource_guard
+from . import autostart, resource_guard
 
 logger = logging.getLogger(__name__)
 
@@ -539,6 +539,7 @@ def _summary(c: Dict[str, Any], other: bool = False) -> Optional[Dict[str, Any]]
         "ports": uniq,
         "created": c.get("Created"),
         "expose_lan": labels.get("phonos.expose_lan") == "true" or any(p["ip"] in ("0.0.0.0", "::") for p in uniq),
+        "autostart": autostart.enabled((names[0] if names else "").lstrip("/")) if autostart.is_own(labels) else None,
     }
 
 
@@ -676,6 +677,24 @@ def action(ref: str, verb: str) -> Dict[str, Any]:
     return {"id": _short(cid), "action": verb}
 
 
+def set_autostart(ref: str, on: bool, actor: str = "") -> Dict[str, Any]:
+    """Put a Phonos container in (or take it out of) autostart: started when Phonos starts."""
+    if not isinstance(on, bool):
+        raise ValueError("autostart must be true or false.")
+    info = _inspect_managed(ref, allow_other=True)
+    labels = (info.get("Config") or {}).get("Labels") or {}
+    if not autostart.is_own(labels):
+        raise ValueError("Only containers created by Phonos can be put in autostart.")
+    name = (info.get("Name") or "").lstrip("/")
+    if on and resource_guard._is_guarded(labels):
+        memory = int((info.get("HostConfig") or {}).get("Memory") or 0)
+        if not memory:
+            raise ValueError("This model container has no memory limit (older Phonos version); redeploy it first.")
+    # Docker must not restart it by itself either way (older containers may still carry a policy).
+    client().json("POST", f"/containers/{quote(info['Id'])}/update", body={"RestartPolicy": {"Name": "no"}})
+    return dict(autostart.set_enabled(name, on, actor), id=_short(info["Id"]))
+
+
 def remove(ref: str, delete_data: bool = False, confirm_core: bool = False) -> Dict[str, Any]:
     """Stop and delete a container listed in the panel.
 
@@ -693,6 +712,7 @@ def remove(ref: str, delete_data: bool = False, confirm_core: bool = False) -> D
     cid = info["Id"]
     volumes = [m.get("Name") for m in info.get("Mounts") or [] if m.get("Type") == "volume" and m.get("Name")]
     client().json("DELETE", f"/containers/{quote(cid)}", params={"force": "1", "v": "1"}, timeout=40)
+    autostart.forget((info.get("Name") or "").lstrip("/"))
     removed = []
     if delete_data and labels.get(MANAGED_LABEL) == "true":
         for v in volumes:
@@ -840,7 +860,7 @@ def validate_create(data: Dict[str, Any]) -> Dict[str, Any]:
     """Validate a create request against its template. Returns a normalized spec or raises ValueError."""
     if not isinstance(data, dict):
         raise ValueError("Invalid request.")
-    allowed = {"template", "name", "host_port", "expose_lan", "memory_mb", "cpus", "gpu", "settings"}
+    allowed = {"template", "name", "host_port", "expose_lan", "memory_mb", "cpus", "gpu", "settings", "autostart"}
     extra = set(data) - allowed
     if extra:
         raise ValueError(f"Unknown field(s): {', '.join(sorted(extra))}.")
@@ -877,9 +897,12 @@ def validate_create(data: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(expose, bool):
         raise ValueError("expose_lan must be true or false.")
     settings = validate_settings(tpl, data.get("settings"))
+    autostart_on = data.get("autostart", False)
+    if not isinstance(autostart_on, bool):
+        raise ValueError("autostart must be true or false.")
     return {"template": tpl, "name": name, "container_name": f"phonos-{KIND_PREFIX[tpl['kind']]}-{name}",
             "host_port": port, "memory_mb": mem, "cpus": cpus, "gpu": gpu, "expose_lan": expose,
-            "settings": settings}
+            "settings": settings, "autostart": autostart_on}
 
 
 def _image_ref(tpl: Dict[str, Any], gpu: bool = False) -> str:
@@ -994,13 +1017,13 @@ def build_create_body(spec: Dict[str, Any], actor: str = "", keep_secrets: Optio
     host_config: Dict[str, Any] = {
         "PortBindings": bindings,
         "Mounts": mounts,
-        "RestartPolicy": {"Name": "unless-stopped"},
         "NanoCpus": int(spec["cpus"] * 1e9),
         "SecurityOpt": ["no-new-privileges:true"],
         "LogConfig": {"Type": "json-file", "Config": {"max-size": "10m", "max-file": "3"}},
     }
-    # Hard limit without extra swap; model servers also never restart by themselves after a reboot and are
-    # the first the kernel kills when memory runs out (helpers/resource_guard.py).
+    # Hard limit without extra swap and restart policy "no": Docker never starts a Phonos container by
+    # itself; Phonos starts the ones in autostart when Phonos starts (helpers/autostart.py). Model servers are
+    # also the first the kernel kills when memory runs out (helpers/resource_guard.py).
     host_config.update(resource_guard.host_config(spec["memory_mb"] * 1024 * 1024, model=tpl["kind"] == "model"))
     if spec["gpu"]:
         host_config["DeviceRequests"] = [{"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}]
@@ -1091,6 +1114,7 @@ def create(spec: Dict[str, Any], actor: str = "", progress=None) -> Dict[str, An
                                model=tpl["kind"] == "model")
     _ensure_image(spec, say)
     cid, generated = _create_and_start(spec, actor, say)
+    autostart.set_enabled(spec["container_name"], bool(spec.get("autostart")), actor=actor)
     return {"id": _short(cid), "name": spec["container_name"], "connection": _connection_info(spec, generated)}
 
 

@@ -104,10 +104,11 @@ def test_run_flags_limit_memory_without_swap_and_disable_autostart():
     joined = " ".join(args)
     assert "--memory 20480m --memory-swap 20480m" in joined
     assert "--restart no" in joined and "--oom-score-adj 500" in joined and "--cpus 7" in joined
-    assert "--restart unless-stopped" in " ".join(rg.docker_run_args({"limit": GIB}, autostart=True))
+    # autostart is Phonos' job, never Docker's
+    assert "--restart no" in " ".join(rg.docker_run_args({"limit": GIB}, autostart=True))
     cfg = rg.host_config(4 * GIB, model=True)
     assert cfg["MemorySwap"] == cfg["Memory"] and cfg["RestartPolicy"] == {"Name": "no"}
-    assert "RestartPolicy" not in rg.host_config(GIB, model=False)
+    assert rg.host_config(GIB, model=False)["RestartPolicy"] == {"Name": "no"}
 
 
 def test_model_containers_from_the_containers_page_are_guarded():
@@ -118,7 +119,7 @@ def test_model_containers_from_the_containers_page_are_guarded():
     assert hc["RestartPolicy"] == {"Name": "no"} and hc["OomScoreAdj"] == 500
     db = cm.validate_create({"template": "postgres-16", "name": "pg"})
     hc = cm.build_create_body(db)[0]["HostConfig"]
-    assert hc["RestartPolicy"] == {"Name": "unless-stopped"} and hc["MemorySwap"] == hc["Memory"]
+    assert hc["RestartPolicy"] == {"Name": "no"} and hc["MemorySwap"] == hc["Memory"]
 
 
 def test_check_local_refuses_limits_beyond_the_host(docker):
@@ -138,9 +139,9 @@ def test_startup_hardening_fixes_old_unsafe_model_containers(docker):
     other = docker.add("phonos-postgres", {"phonos.managed": "true", "phonos.kind": "database"}, memory=0)
     changed = rg.harden_existing()
     hc = docker.containers[old]["HostConfig"]
-    assert hc["RestartPolicy"] == {"Name": "no"} and hc["Memory"] == hc["MemorySwap"] == 24 * GIB
+    assert hc["Memory"] == hc["MemorySwap"] == 24 * GIB
     auto_hc = docker.containers[auto]["HostConfig"]
-    assert auto_hc["RestartPolicy"]["Name"] == "unless-stopped" and auto_hc["MemorySwap"] == 4 * GIB
+    assert auto_hc["MemorySwap"] == 4 * GIB
     assert docker.containers[other]["HostConfig"]["Memory"] == 0  # not a guarded container
     assert {e["container"] for e in changed} == {"phonos-model-cellgemma", "phonos-model-esm2"}
 

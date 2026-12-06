@@ -651,6 +651,23 @@ def _delete_cache_volume(target: Dict[str, Any], model_id: str) -> str:
     return f"The weights cache {vol} could not be deleted: {err[:160]}"
 
 
+def set_autostart(db, model_id: str, on: bool) -> Dict[str, Any]:
+    """Put a deployed model server in (or out of) autostart: Phonos starts it when Phonos starts."""
+    if not isinstance(on, bool):
+        raise ValueError("autostart must be true or false.")
+    dep = list_deployments(db).get(model_id)
+    if not dep:
+        raise ValueError("This model is not deployed.")
+    target = get_target(db, dep["target"])
+    name = dep.get("container") or f"phonos-model-{model_id}"
+    if target and shutil.which("docker"):
+        # Docker itself must never restart it (older deployments used --restart unless-stopped).
+        subprocess.run(_docker(target, "update", "--restart", "no", name), capture_output=True, timeout=30,
+                       check=False)
+    _save_deployment(db, model_id, {"autostart": on})
+    return {"model_id": model_id, "autostart": on}
+
+
 def _check_start_budget(target: Dict[str, Any], name: str, model_id: str) -> None:
     """Starting a stopped model must fit the memory budget next to the models already running."""
     from . import resource_guard
@@ -1053,7 +1070,8 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                                           ncpu=int(info.get("cpus") or 0))
         _log(job_id, f"Memory limit {plan['limit'] / resource_guard.GIB:.1f} GB (no extra swap)"
                      + (f", {plan['cpus']:g} CPUs" if plan.get("cpus") else "")
-                     + ("; starts automatically after a reboot" if autostart else "; does not start by itself after a reboot"))
+                     + ("; Phonos starts it when Phonos starts (autostart)" if autostart
+                        else "; it only runs when started (not in autostart)"))
         if plan.get("warning"):
             _log(job_id, f"Warning: {plan['warning']}")
 
@@ -1142,7 +1160,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             _set_override(db, model, url, actor_id)
             runnable = _register_custom_model(db, model, url, actor_id)
             _save_deployment(db, mid, {"target": target["id"], "port": port, "expose_lan": expose_lan, "device": device, "options": options or {},
-                                       "status": "running", "live_state": "running", "container": name, "image": image,
+                                       "autostart": bool(autostart), "status": "running", "live_state": "running", "container": name, "image": image,
                                        "url": url, "error": ""})
         with _JOBS_LOCK:
             _JOBS[job_id]["url"] = url

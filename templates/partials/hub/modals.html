@@ -164,6 +164,11 @@
                 <small data-i18n="hub.containers.gpuHelp">Needs an NVIDIA GPU and the NVIDIA container runtime on this server.</small></span>
             </label>
             <label class="hub-switch">
+                <input type="checkbox" id="mc-autostart">
+                <span><strong data-i18n="hub.containers.autostart">Start with Phonos (autostart)</strong>
+                <small data-i18n="hub.containers.autostartHelp">Off: it only runs when you start it. On: Phonos starts it whenever Phonos starts. Docker never starts it by itself.</small></span>
+            </label>
+            <label class="hub-switch">
                 <input type="checkbox" id="mc-lan">
                 <span><strong data-i18n="hub.models.exposeLan">Expose to LAN</strong>
                 <small data-i18n="hub.containers.lanHelp">Off: only this server can connect (127.0.0.1). On: every machine in the network can reach the port.</small></span>

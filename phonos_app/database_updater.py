@@ -31,3 +31,12 @@ def start_job_update_listener() -> None:
 
     # Start housekeeping (timeouts)
     start_timeout_monitor()
+
+    # Memory guard for model / sandbox containers: fix unsafe containers, then watch host memory.
+    try:
+        from .helpers import resource_guard
+
+        if resource_guard.start_watchdog():
+            logger.info("Container memory guard started.")
+    except Exception:  # pragma: no cover - never block startup
+        logger.exception("Container memory guard could not start.")

@@ -38,6 +38,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
+from . import resource_guard
+
 logger = logging.getLogger(__name__)
 
 KINDS = ("database", "refdb", "notebook", "model")
@@ -116,7 +118,9 @@ def _model_templates() -> List[Dict[str, Any]]:
             "gpu": "required" if gpu == "required" else "optional",
             "volumes": {f"phonos-model-{m['id']}-cache": "/cache"},
             "memory_mb": [4096, 8192, 16384, 32768],
-            "default_memory_mb": max(4096, min(32768, int(m.get("min_ram_gb") or 4) * 1024)),
+            # smallest preset that covers the model's CPU RAM need (presets are the only valid values)
+            "default_memory_mb": next((mb for mb in (4096, 8192, 16384, 32768)
+                                       if mb >= float(m.get("cpu_ram_gb") or m.get("min_ram_gb") or 4) * 1024), 32768),
             "healthcheck": None,  # readiness is the recipe server's HEALTH_PATH (see connect)
             "connect": "http://{host}:{port}" + HEALTH_PATH,
             "settings": settings,
@@ -661,6 +665,11 @@ def action(ref: str, verb: str) -> Dict[str, Any]:
         raise ValueError("Unknown action.")
     info = _inspect_managed(ref, allow_other=True)
     cid = info["Id"]
+    labels = (info.get("Config") or {}).get("Labels") or {}
+    if verb == "start" and not (info.get("State") or {}).get("Running") and resource_guard._is_guarded(labels):
+        memory = int((info.get("HostConfig") or {}).get("Memory") or 0)
+        if memory:
+            resource_guard.check_local(memory, name=(info.get("Name") or "").lstrip("/"))
     params = {"t": "10"} if verb in ("stop", "restart") else None
     # 304 = already started/stopped: report success, nothing to do.
     client().json("POST", f"/containers/{quote(cid)}/{verb}", params=params, timeout=40)
@@ -920,6 +929,8 @@ def _build(tpl: Dict[str, Any], image: str, gpu: bool, progress=None) -> None:
         raise ValueError(f"Recipe {recipe['context']}/{recipe['dockerfile']} is missing.")
     params = {"t": image, "dockerfile": recipe["dockerfile"], "pull": "1", "rm": "1", "forcerm": "1",
               "buildargs": json.dumps({"DEVICE": "cuda" if gpu else "cpu"})}
+    build_cap = min(8 * 1024 ** 3, resource_guard.safe_cap(resource_guard.host_memory()["total"]) or 8 * 1024 ** 3)
+    params.update(memory=str(build_cap), memswap=str(build_cap))  # build steps (pip, compilers) stay bounded too
 
     def line(msg):
         text = (msg.get("stream") or msg.get("status") or "").strip()
@@ -984,11 +995,13 @@ def build_create_body(spec: Dict[str, Any], actor: str = "", keep_secrets: Optio
         "PortBindings": bindings,
         "Mounts": mounts,
         "RestartPolicy": {"Name": "unless-stopped"},
-        "Memory": spec["memory_mb"] * 1024 * 1024,
         "NanoCpus": int(spec["cpus"] * 1e9),
         "SecurityOpt": ["no-new-privileges:true"],
         "LogConfig": {"Type": "json-file", "Config": {"max-size": "10m", "max-file": "3"}},
     }
+    # Hard limit without extra swap; model servers also never restart by themselves after a reboot and are
+    # the first the kernel kills when memory runs out (helpers/resource_guard.py).
+    host_config.update(resource_guard.host_config(spec["memory_mb"] * 1024 * 1024, model=tpl["kind"] == "model"))
     if spec["gpu"]:
         host_config["DeviceRequests"] = [{"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}]
         labels["phonos.gpu"] = "true"
@@ -1074,6 +1087,8 @@ def create(spec: Dict[str, Any], actor: str = "", progress=None) -> Dict[str, An
     clash = sorted(wanted & _published_host_ports())
     if clash:
         raise ValueError(f"Host port {clash[0]} is already used by another container.")
+    resource_guard.check_local(spec["memory_mb"] * 1024 * 1024, name=spec["container_name"],
+                               model=tpl["kind"] == "model")
     _ensure_image(spec, say)
     cid, generated = _create_and_start(spec, actor, say)
     return {"id": _short(cid), "name": spec["container_name"], "connection": _connection_info(spec, generated)}
@@ -1151,8 +1166,10 @@ def plan_reconfigure(ref: str, data: Dict[str, Any]) -> Tuple[Dict[str, Any], Di
 def apply_live(ref: str, spec: Dict[str, Any]) -> Dict[str, Any]:
     info = _inspect_managed(ref)
     mem = spec["memory_mb"] * 1024 * 1024
+    name = (info.get("Name") or "").lstrip("/")
+    resource_guard.check_local(mem, name=name, model=spec["template"]["kind"] == "model")
     client().json("POST", f"/containers/{quote(info['Id'])}/update",
-                  body={"Memory": mem, "MemorySwap": mem * 2, "NanoCpus": int(spec["cpus"] * 1e9)})
+                  body={"Memory": mem, "MemorySwap": mem, "NanoCpus": int(spec["cpus"] * 1e9)})
     return {"id": _short(info["Id"]), "mode": "live"}
 
 
@@ -1170,6 +1187,7 @@ def recreate(ref: str, spec: Dict[str, Any], actor: str = "", progress=None) -> 
     clash = sorted({spec["host_port"] + i for i in range(len(tpl["ports"]))} & _published_host_ports(exclude_id=old_id))
     if clash:
         raise ValueError(f"Host port {clash[0]} is already used by another container.")
+    resource_guard.check_local(spec["memory_mb"] * 1024 * 1024, name=name, model=tpl["kind"] == "model")
     keep = {}
     for item in (info.get("Config") or {}).get("Env") or []:
         k, _, v = item.partition("=")

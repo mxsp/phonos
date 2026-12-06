@@ -517,11 +517,20 @@ window.HubModels = function (util) {
         $('md-device').value = 'auto';
         $('md-lan').checked = !!(m.deployment && m.deployment.expose_lan);
         renderOptions(m);
-        $('md-options').insertAdjacentHTML('beforeend', licenseBlock(m));
+        $('md-options').insertAdjacentHTML('beforeend', licenseBlock(m) + resourceBlock(m));
         $('md-info').textContent = T('hub.models.deployInfo', 'Downloads about {gb} GB (code, libraries, weights) onto the target machine. First start can take a long time.', { gb: m.disk_gb });
         $('mdeploy-err').classList.remove('show');
         syncDeployForm();
         $('m-deploy').hidden = false;
+    }
+
+    function resourceBlock(m) {
+        const need = m.cpu_ram_gb || m.min_ram_gb || 4;
+        return `<fieldset class="ml-options"><legend>${esc(T('hub.models.resources', 'Resources and safety'))}</legend>
+            <div class="aa-field hub-field"><label class="form-label" for="md-memory">${esc(T('hub.models.memLimit', 'Memory limit (GB)'))}</label>
+            <input type="number" class="form-input" id="md-memory" min="1" max="2048" step="1" placeholder="${esc(T('hub.models.memAuto', 'Automatic (about {gb} GB on CPU)', { gb: need }))}">
+            <small class="ml-muted">${esc(T('hub.models.memHelp', 'The container can never use more than this, and never swap. Phonos keeps part of the machine’s RAM free for the system and refuses a model that does not fit, instead of letting it freeze the computer.'))}</small></div>
+            <label class="hub-switch"><input type="checkbox" id="md-autostart"><span><strong>${esc(T('hub.models.autostart', 'Start automatically after a reboot'))}</strong><small class="ml-muted">${esc(T('hub.models.autostartHelp', 'Off by default: a heavy model then only runs when you start it.'))}</small></span></label></fieldset>`;
     }
 
     function renderOptions(m) {
@@ -574,6 +583,8 @@ window.HubModels = function (util) {
                 gpu: device === 'auto' ? 'auto' : device === 'gpu',
                 options: readOptions(),
                 accept_license: accept,
+                memory_gb: $('md-memory') && $('md-memory').value ? Number($('md-memory').value) : null,
+                autostart: !!($('md-autostart') && $('md-autostart').checked),
             });
             $('m-deploy').hidden = true;
             await refresh();

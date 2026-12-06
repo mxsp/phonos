@@ -12,6 +12,7 @@ from flask import jsonify, request, session
 from ..app import app
 from ..helpers import admin_required
 from ..helpers import container_manager as cm
+from ..helpers import resource_guard
 from ..helpers.security import csrf_protect
 
 logger = logging.getLogger(__name__)
@@ -55,7 +56,8 @@ def _guarded(fn):
 def api_containers_list():
     docker = cm.status()
     out = {"status": "success", "docker": docker, "templates": cm.public_templates(),
-           "jobs": cm.active_jobs(), "containers": {k: [] for k in cm.KINDS}}
+           "jobs": cm.active_jobs(), "containers": {k: [] for k in cm.KINDS},
+           "guard": {"enabled": resource_guard.enabled(), "events": list(resource_guard.EVENTS)[:10]}}
     if not docker["available"]:
         return jsonify(out)
     try:
@@ -65,6 +67,13 @@ def api_containers_list():
     except cm.DockerError as exc:
         out["error"] = f"Docker error: {exc}"
     return jsonify(out)
+
+
+@app.route("/api/admin/containers/guard", methods=["GET"])
+@admin_required
+def api_containers_guard():
+    """Memory guard: host memory, the budget for model containers, what is reserved and recent actions."""
+    return _guarded(lambda: jsonify({"status": "success", "guard": resource_guard.status()}))
 
 
 @app.route("/api/admin/containers", methods=["POST"])

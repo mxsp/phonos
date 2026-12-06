@@ -12,6 +12,7 @@ Each deployable model lives in its own folder (`Dockerfile` + `server.py`) shari
 cd deploy/models
 docker build -f esmfold/Dockerfile --build-arg DEVICE=cpu -t phonos/model-esmfold .
 docker run -d \
+  --memory 6g --memory-swap 6g --oom-score-adj 500 --restart no \
   -p 8101:8000 \
   -v phonos-model-esmfold-cache:/cache \
   --label phonos.model=esmfold \
@@ -21,7 +22,46 @@ curl http://localhost:8101/v1/health/ready
 
 - Pass `--build-arg DEVICE=cuda` and `docker run --gpus all` for GPU acceleration (requires NVIDIA Container Toolkit).
 - Weights are stored in persistent `/cache` Docker volumes (`phonos-model-<id>-cache`), downloaded once on first startup.
+- **Always give a manual container a memory limit** (`--memory` with the same `--memory-swap`). Without one a large
+  model can use all of the machine's RAM and freeze it. See *Memory safety* below.
 - **Security:** Model containers have **no authentication**. Phonos binds local deployments to `127.0.0.1` unless **Expose to LAN** is enabled. Only expose containers on trusted private laboratory networks.
+
+---
+
+## Memory Safety (`phonos_app/helpers/resource_guard.py`)
+
+Large models (CellGemma loads about 16 GB of weights) used to start without any memory limit and with
+`--restart unless-stopped`: on a desktop PC that could use all RAM, freeze the machine, and do it again after every
+reboot. Phonos now protects the host in four layers:
+
+1. **Plan before download.** Phonos keeps a reserve for the system (25 % of RAM, at least 2 GB, at most 8 GB;
+   `PHONOS_RESERVED_MEMORY_GB` overrides it) and refuses a model whose RAM need does not fit in the rest, or in what
+   running model containers leave of it, with a message that says why. The deploy dialog can set an explicit limit
+   (still capped by the host).
+2. **Safe run flags.** Every model container gets `--memory` = `--memory-swap` (a hard limit and no swap
+   thrashing), `--oom-score-adj 500` (the kernel stops the model first), a PID limit, one CPU core left free and
+   `--restart no`. A model starts by itself after a reboot only when **Start automatically after a reboot** is
+   ticked. If a model runs out of memory, only its container stops.
+3. **Startup hardening.** When Phonos starts, containers created by older versions are fixed in place: no automatic
+   restart, a memory limit within the budget, no extra swap.
+4. **Watchdog** (every 15 s). When the machine gets low on memory, the model or Copilot sandbox container using the
+   most memory is stopped. Model containers that keep crashing are stopped and taken off automatic restart. Recent
+   actions are listed at `GET /api/admin/containers/guard` and in the containers list.
+
+`PHONOS_MEMORY_GUARD=0` turns layers 3 and 4 off. Model servers also check their own limit (`require_memory` and
+`require_disk` in `common/phonos_server.py`): CellGemma reports "needs about 18 GB, this container may use only
+…" instead of being killed. On CPU it now loads in **bfloat16** (about 18 GB instead of 34 GB in float32;
+`CELLGEMMA_CPU_DTYPE=float32` restores the old behaviour).
+
+**A PC that already crashes at boot** (a model container from an older Phonos version starting automatically):
+
+```bash
+docker update --restart no phonos-model-cellgemma
+docker stop phonos-model-cellgemma
+```
+
+Then start Phonos once (it hardens the rest), and redeploy the model so it gets the new limits. On Windows with
+Docker Desktop, the WSL 2 VM's size can also be capped in `%UserProfile%\.wslconfig` (`[wsl2]` `memory=12GB`).
 
 ---
 

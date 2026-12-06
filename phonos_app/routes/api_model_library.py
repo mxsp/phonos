@@ -169,6 +169,8 @@ def api_model_deploy(model_id: str):
             port=int(data["port"]) if data.get("port") else None,
             actor_id=session.get("user_id"),
             options=data.get("options"),
+            autostart=data.get("autostart") is True,
+            memory_gb=data.get("memory_gb"),
         )
     except (ValueError, KeyError) as exc:
         return _err(str(exc))

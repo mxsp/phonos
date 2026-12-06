@@ -2786,12 +2786,31 @@
         [['auto', 'Auto – native tool calls, text protocol if the model has none'], ['native', 'Native function calling only'], ['text', 'Text protocol (for models without tool support)']]
             .forEach(function (pair) { toolMode.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         toolMode.value = settings.tool_mode || 'auto';
-        const maxSteps = h('input', { type: 'number', min: '1', max: '30', value: settings.max_steps || '10', disabled: !isAdmin });
+        const maxSteps = h('input', { type: 'number', min: '1', max: '60', value: settings.max_steps || '10', disabled: !isAdmin });
         const maxTokens = h('input', { type: 'number', min: '256', max: '128000', step: '256', value: settings.max_tokens || '8192', disabled: !isAdmin });
         const temperature = h('input', { type: 'number', min: '0', max: '2', step: '0.1', value: settings.temperature || '0.2', disabled: !isAdmin });
         const timeout = h('input', { type: 'number', min: '15', max: '900', value: settings.timeout_s || '90', disabled: !isAdmin });
         const history = h('input', { type: 'number', min: '4', max: '100', value: settings.history_messages || '24', disabled: !isAdmin });
         const web = h('input', { type: 'checkbox', checked: !!settings.web_enabled, disabled: !isAdmin });
+        const historyTurns = h('input', { type: 'number', min: '1', max: '50', value: settings.history_turns || '8', disabled: !isAdmin });
+        const autoContinue = h('input', { type: 'checkbox', checked: settings.auto_continue !== false, disabled: !isAdmin });
+        const fallbackProfile = h('select', { class: 'pa-select', disabled: !isAdmin });
+        fallbackProfile.appendChild(h('option', { value: '', text: 'No fallback' }));
+        (config.profiles || []).forEach(function (profile) {
+            fallbackProfile.appendChild(h('option', { value: profile.id, text: profile.label || profile.id }));
+        });
+        fallbackProfile.value = settings.fallback_profile || '';
+        const fallbackModel = h('input', { type: 'text', value: settings.fallback_model || '', placeholder: 'Model id (empty: the profile default)', disabled: !isAdmin });
+        const execBackend = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['sandbox', 'Sandbox – scientific Python container, no network, no Phonos token'], ['shell', 'Phonos Shell – your shell container (phonos CLI available)']]
+            .forEach(function (pair) { execBackend.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        execBackend.value = settings.exec_backend || 'sandbox';
+        const sandboxNet = h('input', { type: 'checkbox', checked: !!settings.sandbox_network, disabled: !isAdmin });
+        const browserOn = h('input', { type: 'checkbox', checked: !!settings.browser_enabled, disabled: !isAdmin });
+        const toolLoading = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['deferred', 'Deferred – core tools plus packs loaded on demand (tool_search)'], ['all', 'All tools in every request']]
+            .forEach(function (pair) { toolLoading.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        toolLoading.value = settings.tool_loading || 'deferred';
         const harness = h('textarea', { rows: '16', class: 'pa-harness-text', disabled: !isAdmin, spellcheck: 'false' });
         const operator = h('textarea', { rows: '4', disabled: !isAdmin, placeholder: 'Optional extra instruction for your team (house style, preferred tools, project conventions …).' });
         operator.value = settings.system_prompt || '';
@@ -2819,6 +2838,10 @@
                     tool_mode: toolMode.value, max_steps: maxSteps.value, max_tokens: maxTokens.value,
                     temperature: temperature.value, timeout_s: timeout.value, history_messages: history.value,
                     web_enabled: web.checked, system_prompt: operator.value,
+                    history_turns: historyTurns.value, auto_continue: autoContinue.checked,
+                    fallback_profile: fallbackProfile.value, fallback_model: fallbackModel.value.trim(),
+                    exec_backend: execBackend.value, sandbox_network: sandboxNet.checked,
+                    browser_enabled: browserOn.checked, tool_loading: toolLoading.value,
                     harness_prompt: text === defaultHarness.trim() ? '' : text,
                 });
                 state.config.settings = data.settings;
@@ -2844,8 +2867,14 @@
             field('Tool calling', toolMode, 'Auto detects endpoints that reject native tools (many local models) and describes the tools in the prompt instead.'),
             h('div', { class: 'pa-field-row' }, [field('Max tool steps per turn', maxSteps), field('Max output tokens', maxTokens)]),
             h('div', { class: 'pa-field-row' }, [field('Temperature', temperature), field('Timeout (s)', timeout)]),
-            h('div', { class: 'pa-field-row' }, [field('History messages', history), h('div')]),
+            h('div', { class: 'pa-field-row' }, [field('History messages', history), field('History turns', historyTurns)]),
+            h('div', { class: 'pa-field-row' }, [field('Fallback profile', fallbackProfile), field('Fallback model', fallbackModel)]),
+            field('Code execution', execBackend, 'Where run_command, run_python and python_session run.'),
+            field('Tool loading', toolLoading, 'Deferred keeps requests small; Copilot loads tool packs when it needs them.'),
             h('label', { class: 'pa-check' }, [web, h('span', { text: 'Allow public web search and page fetch tools' })]),
+            h('label', { class: 'pa-check' }, [browserOn, h('span', { text: 'Integrated browser (headless Chromium sidecar; needs Docker or PHONOS_BROWSER_URL, and web tools)' })]),
+            h('label', { class: 'pa-check' }, [sandboxNet, h('span', { text: 'Give the code sandbox network access (bridge network – it can reach the host; off is safer)' })]),
+            h('label', { class: 'pa-check' }, [autoContinue, h('span', { text: 'Continue automatically when an answer hits the output-token limit' })]),
             h('div', { class: 'pa-field' }, [h('span', { class: 'pa-field-label', text: 'Harness instruction (system prompt)' }), harness, harnessNote]),
             field('Operator instruction', operator, 'Appended after the rules; it cannot override them.'),
             h('div', { class: 'pa-settings-actions' }, [save, reset, previewBtn]),
@@ -3414,6 +3443,13 @@
         if (kind === 'svg') {
             // An <img> never runs scripts inside the SVG.
             return h('div', { class: 'pa-art-figure' }, [h('img', { alt: item.title || 'SVG figure', src: 'data:image/svg+xml;base64,' + utf8Base64(content) })]);
+        }
+        if (kind === 'image') {
+            // Only base64 PNG/JPEG/WebP data URLs are rendered (the server checks the format).
+            if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=\s]+$/.test(content)) {
+                return h('div', { class: 'pa-art-figure' }, [h('img', { alt: item.title || 'Image', src: content })]);
+            }
+            return h('p', { class: 'pa-muted', text: 'This image cannot be displayed.' });
         }
         if (kind === 'html') {
             const frame = h('iframe', { class: 'pa-art-frame', title: item.title || 'HTML artifact', sandbox: '', referrerpolicy: 'no-referrer' });

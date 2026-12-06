@@ -192,7 +192,8 @@ def test_anthropic_stream_parses_text_thinking_and_tool_use(monkeypatch):
                                      messages=[{"role": "system", "content": "S"}, {"role": "user", "content": "q"}],
                                      tools=[{"type": "function", "function": {"name": "calculate", "parameters": {
                                          "type": "object", "properties": {}}}}]))
-    assert sent["system"] == "S" and sent["output_config"] == {"effort": "high"} and "temperature" not in sent
+    assert sent["system"] == [{"type": "text", "text": "S", "cache_control": {"type": "ephemeral"}}]
+    assert sent["output_config"] == {"effort": "high"} and "temperature" not in sent
     assert sent["tools"][0]["input_schema"]["type"] == "object"
     assert [e["text"] for e in out if e["type"] == "reasoning"] == ["hmm"]
     done = out[-1]
@@ -387,7 +388,9 @@ def test_runner_wraps_up_at_step_limit(client, monkeypatch):
 
     def fake_stream(**kwargs):
         calls["n"] += 1
-        if not kwargs.get("tools"):
+        if kwargs.get("tool_choice") == "none":
+            # The wrap-up step keeps the tool definitions but forbids calls.
+            assert kwargs.get("tools")
             assert "step limit" in kwargs["messages"][-1]["content"]
             yield {"type": "text", "text": "Summary so far."}
             yield {"type": "done", "tool_calls": [], "usage": {}}
@@ -400,8 +403,19 @@ def test_runner_wraps_up_at_step_limit(client, monkeypatch):
     chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
     events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "loop"}).get_data(as_text=True))
     assert calls["n"] == 3
-    assert events[-1]["step_limit"] is True
+    assert events[-1]["step_limit"] is True and events[-1]["can_continue"] is True
     assert "Summary so far." in "".join(e["text"] for e in events if e["type"] == "delta")
+    # The unfinished work is checkpointed and shown in the next system prompt.
+    seen = {}
+
+    def next_stream(**kwargs):
+        seen["system"] = kwargs["messages"][0]["content"]
+        yield {"type": "text", "text": "ok"}
+        yield {"type": "done", "tool_calls": [], "usage": {}}
+
+    monkeypatch.setattr(runner, "stream_completion", next_stream)
+    _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "continue"}).get_data(as_text=True))
+    assert "Unfinished work from the last turn" in seen["system"]
 
 
 # ---------------------------------------------------------------------------

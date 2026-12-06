@@ -354,14 +354,31 @@ def store_bytes(db, user_id: int, rel: str, data: bytes, *, chat_id: int | None 
     return {"path": clean, "bytes": len(data), "change_id": change_id}
 
 
-def search(user_id: int, query: str, rel: str | None = "", *, content: bool = True, limit: int = 50) -> dict:
+def search(user_id: int, query: str, rel: str | None = "", *, content: bool = True, limit: int = 50,
+           regex: bool = False, glob: str = "", context: int = 0, case_sensitive: bool = False) -> dict:
+    """Search file names and text content.
+
+    ``regex`` treats the query as a regular expression, ``glob`` limits the files
+    (e.g. ``*.py`` or ``data/*.csv``), ``context`` adds that many lines around
+    each content hit (max 5).
+    """
+    import fnmatch
+    import re as _re
+
     query = str(query or "").strip()
     if not query:
         raise WorkspaceError("A search query is required.")
+    flags = 0 if case_sensitive else _re.IGNORECASE
+    try:
+        pattern = _re.compile(query if regex else _re.escape(query), flags)
+    except _re.error as exc:
+        raise WorkspaceError(f"The regular expression is invalid: {exc}") from exc
+    context = max(0, min(int(context or 0), 5))
+    limit = max(1, min(int(limit or 50), 200))
     full, clean = resolve(user_id, rel)
     base = root(user_id)
-    needle = query.lower()
     hits: list[dict] = []
+    files_scanned = 0
     for dirpath, dirnames, filenames in os.walk(full):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for name in sorted(filenames):
@@ -369,7 +386,10 @@ def search(user_id: int, query: str, rel: str | None = "", *, content: bool = Tr
                 break
             path = os.path.join(dirpath, name)
             rel_path = os.path.relpath(path, base).replace(os.sep, "/")
-            if needle in name.lower():
+            if glob and not (fnmatch.fnmatch(rel_path, glob) or fnmatch.fnmatch(name, glob)):
+                continue
+            files_scanned += 1
+            if pattern.search(name):
                 hits.append({"path": rel_path, "match": "name"})
                 continue
             if not content:
@@ -383,13 +403,18 @@ def search(user_id: int, query: str, rel: str | None = "", *, content: bool = Tr
                 continue
             if not _is_text(data):
                 continue
-            for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-                if needle in line.lower():
-                    hits.append({"path": rel_path, "match": "content", "line": number,
-                                 "text": line.strip()[:240]})
+            lines = data.decode("utf-8", "replace").splitlines()
+            for number, line in enumerate(lines, 1):
+                if pattern.search(line):
+                    hit = {"path": rel_path, "match": "content", "line": number, "text": line.strip()[:240]}
+                    if context:
+                        lo, hi = max(0, number - 1 - context), min(len(lines), number + context)
+                        hit["context"] = [f"{i + 1}: {lines[i][:200]}" for i in range(lo, hi)]
+                    hits.append(hit)
                     if len(hits) >= limit:
                         break
-    return {"query": query, "path": clean, "hits": hits, "truncated": len(hits) >= limit}
+    return {"query": query, "path": clean, "hits": hits, "truncated": len(hits) >= limit,
+            "files_scanned": files_scanned}
 
 
 # ---------------------------------------------------------------------------

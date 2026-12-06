@@ -971,6 +971,7 @@ def update_chat_prefs(chat_id: int):
         store.update_chat(db, user["id"], chat_id, provider=profile or "")
     if payload.get("clear_plan"):
         updates["plan"] = None
+        updates["checkpoint"] = None
     prefs = store.set_prefs(db, user["id"], chat_id, updates)
     return _json({"status": "success", "prefs": _public_prefs(prefs), "chat": store.get_chat(db, user["id"], chat_id)})
 

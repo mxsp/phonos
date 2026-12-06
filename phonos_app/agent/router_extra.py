@@ -73,9 +73,16 @@ def artifact_detail(uid: str):
     if not item:
         return _error("Artifact not found.", 404)
     if request.args.get("download") in ("1", "true"):
-        data = io.BytesIO(str(item.get("content") or "").encode("utf-8"))
-        response = send_file(data, as_attachment=True, download_name=item["filename"],
-                             mimetype=item.get("mime") or "text/plain")
+        mime = item.get("mime") or "text/plain"
+        if item.get("kind") == "image":
+            try:
+                raw, mime = artifacts.image_bytes(str(item.get("content") or ""))
+            except artifacts.ArtifactError as exc:
+                return _error(str(exc), 422)
+            data = io.BytesIO(raw)
+        else:
+            data = io.BytesIO(str(item.get("content") or "").encode("utf-8"))
+        response = send_file(data, as_attachment=True, download_name=item["filename"], mimetype=mime)
         response.headers["Content-Security-Policy"] = SANDBOX_CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response

@@ -38,7 +38,33 @@ KINDS: dict[str, dict] = {
     "smiles": {"mime": "text/plain", "ext": "smi", "label": "Molecules (SMILES)"},
     "sdf": {"mime": "chemical/x-mdl-sdfile", "ext": "sdf", "label": "Molecules (SDF)"},
     "text": {"mime": "text/plain", "ext": "txt", "label": "Text"},
+    # Raster figures (sandbox plots, browser screenshots): content is a base64 data URL.
+    "image": {"mime": "image/png", "ext": "png", "label": "Image"},
 }
+
+IMAGE_DATA_URL = re.compile(r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$")
+IMAGE_MAGIC = {"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff", "webp": b"RIFF"}
+
+
+def image_data_url(data: bytes) -> str:
+    """A data URL for PNG/JPEG/WebP bytes (checked by magic number), else ArtifactError."""
+    import base64
+
+    for kind, magic in IMAGE_MAGIC.items():
+        if data.startswith(magic):
+            return f"data:image/{kind};base64," + base64.b64encode(data).decode("ascii")
+    raise ArtifactError("Only PNG, JPEG and WebP images can be image artifacts.")
+
+
+def image_bytes(content: str) -> tuple[bytes, str]:
+    """Decode an image artifact's data URL into ``(bytes, mime)``."""
+    import base64
+
+    match = IMAGE_DATA_URL.match(content or "")
+    if not match:
+        raise ArtifactError("The image artifact is not a valid data URL.")
+    head, payload = content.split(",", 1)
+    return base64.b64decode(payload), head[5:].split(";", 1)[0]
 
 CODE_EXT = {
     "python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts", "bash": "sh",
@@ -106,7 +132,16 @@ def validate(kind: str, content: str) -> list[str]:
     elif kind == "fasta":
         if not content.lstrip().startswith(">"):
             warnings.append("FASTA should start with a '>' header line.")
+    elif kind == "image":
+        if not IMAGE_DATA_URL.match(content):
+            warnings.append("An image artifact must be a data:image/png|jpeg|webp;base64 URL.")
     return warnings
+
+
+def _check_kind_content(kind: str, content: str) -> None:
+    if kind == "image" and not IMAGE_DATA_URL.match(content):
+        raise ArtifactError("An image artifact must be a data:image/png|jpeg|webp;base64 URL (use the figures a "
+                            "sandbox run saved, or an svg artifact for vector graphics).")
 
 
 def filename(item: dict) -> str:
@@ -135,6 +170,7 @@ def create(db, *, user_id: int, chat_id: int | None, project_id: int | None, kin
     kind = _kind(kind)
     title = _title(title)
     content = _content(content)
+    _check_kind_content(kind, content)
     if chat_id is not None:
         row = db.execute(
             "SELECT COUNT(DISTINCT uid) AS n FROM phonos_agent_artifacts WHERE chat_id = %s AND deleted_at IS NULL",
@@ -173,6 +209,7 @@ def update(db, *, user_id: int, uid: str, content: str | None = None, title: str
     if content is None and title is None:
         raise ArtifactError("Pass new content, a find/replace edit or a new title.")
     content = _content(content if content is not None else current.get("content"))
+    _check_kind_content(current.get("kind") or "", content)
     version = int(current.get("version") or 1) + 1
     db.execute(
         "INSERT INTO phonos_agent_artifacts (uid, version, user_id, chat_id, project_id, kind, title, language, "

@@ -71,6 +71,63 @@ _MAX_BUFFERED_OUTPUTS = 500  # Max output messages to buffer per session
 # when the msg_id is not in its pendingExecutions map (e.g. after page refresh).
 _msg_to_cell: dict[str, str] = {}
 
+# Copilot runs cells through the same path as the browser (register_notebook_socket_handlers fills this).
+_AGENT: dict = {}
+
+
+def agent_execute(user: dict, session_id: str, cell_id: str, code: str, cell_type: str = 'code') -> str:
+    """Run a cell for Copilot in the user's live kernel; returns the msg_id (outputs go to the session buffer
+    and to every open notebook tab, as for a browser run). Raises RuntimeError with a readable reason."""
+    fn = _AGENT.get('execute')
+    if fn is None:
+        raise RuntimeError('The notebook runtime is not available in this process.')
+    return fn(user, session_id, cell_id, code, cell_type)
+
+
+def collect_cell_run(session_id: str, msg_id: str) -> dict:
+    """Outputs and the reply of one run, read from the session's replay buffer (``done`` once replied)."""
+    outputs, reply = [], None
+    for entry in list(_output_buffers.get(session_id) or []):
+        data = entry.get('data') or {}
+        if data.get('msg_id') != msg_id:
+            continue
+        if entry.get('event') == 'notebook:execute_reply':
+            reply = data
+        elif entry.get('event') == 'notebook:output':
+            outputs.append(data)
+    return {'done': reply is not None, 'reply': reply, 'outputs': outputs}
+
+
+def session_outputs(session_id: str) -> dict:
+    """Latest outputs per cell id from the session buffer (what the user sees after their last runs)."""
+    per_cell: dict = {}
+    for entry in list(_output_buffers.get(session_id) or []):
+        data = entry.get('data') or {}
+        cell_id = data.get('cell_id') or _msg_to_cell.get(data.get('msg_id') or '')
+        if not cell_id:
+            continue
+        if entry.get('event') == 'notebook:output':
+            per_cell.setdefault(cell_id, {'outputs': [], 'status': None})['outputs'].append(data)
+        elif entry.get('event') == 'notebook:execute_reply':
+            per_cell.setdefault(cell_id, {'outputs': [], 'status': None})['status'] = data.get('status')
+    return per_cell
+
+
+def _ensure_kernel_listeners(socketio, session_id: str, room: str, session) -> None:
+    """Start the reply reader, reply drainer and IOPub listener for a session once (shared by
+    ``notebook:join`` and Copilot runs, so outputs are captured even when no tab is open)."""
+    if session is not None and getattr(session, 'is_virtual', False):
+        return
+    if not session or not session._reply_reader_started:
+        kernel_manager.start_reply_reader(session_id)
+        socketio.start_background_task(kernel_manager._read_shell_replies, session_id)
+    if session_id not in _reply_task_sessions:
+        _reply_task_sessions[session_id] = True
+        socketio.start_background_task(_drain_reply_queue, session_id, room, socketio)
+    if session and session_id not in _output_task_sessions:
+        _output_task_sessions[session_id] = True
+        socketio.start_background_task(_listen_and_broadcast_sync, session_id, room, socketio)
+
 # Chimera lang cells: compiled and run INSIDE the kernel container by the
 # bind-mounted phonos.lang SDK module, reached through the ordinary Jupyter
 # execute path (so they inherit timeouts, interrupt, stdin and streaming).
@@ -359,35 +416,10 @@ def register_notebook_socket_handlers(socketio):
             _output_tasks[request.sid] = session_id
             return
 
-        # Start the ZMQ reply reader as a SocketIO background task (green
-        # thread under eventlet).  Replies are pushed into session.reply_queue
-        # and drained by another green thread below so SocketIO emits happen
-        # from green threads, not from the reader loop.
-        if not session or not session._reply_reader_started:
-            kernel_manager.start_reply_reader(session_id)
-            socketio.start_background_task(
-                kernel_manager._read_shell_replies, session_id
-            )
-
-        # Start a green-thread drainer for replies if not already running.
-        if session_id not in _reply_task_sessions:
-            _reply_task_sessions[session_id] = True
-            socketio.start_background_task(
-                _drain_reply_queue, session_id, room, socketio
-            )
-
-        # Start output listener if not already running for this SESSION
-        # Track by session_id to avoid duplicate listeners on reconnect
-        if session and session_id not in _output_task_sessions:
-            # Use socketio.start_background_task for eventlet compatibility
-            _output_task_sessions[session_id] = True  # Mark as started
-            _output_tasks[request.sid] = session_id  # Track which session this socket joined
-            socketio.start_background_task(
-                _listen_and_broadcast_sync, session_id, room, socketio
-            )
-        else:
-            # Just track the socket -> session mapping
-            _output_tasks[request.sid] = session_id
+        # Reply reader, reply drainer and IOPub listener (green threads under eventlet), once per session;
+        # replies and outputs are emitted from green threads, not from the reader loop.
+        _ensure_kernel_listeners(socketio, session_id, room, session)
+        _output_tasks[request.sid] = session_id  # Track which session this socket joined
 
     @socketio.on('notebook:leave', namespace='/notebook')
     @notebook_auth_required
@@ -465,98 +497,125 @@ def register_notebook_socket_handlers(socketio):
         # Execute synchronously. The per-session lock serializes dispatch so
         # overlapping runs cannot create execution records out of order.
         def do_execute():
-            lock = _get_session_exec_lock(session_id)
-            acquired = False
-            try:
-                acquired = lock.acquire(timeout=30)
-                if not acquired:
-                    raise RuntimeError("Could not acquire execution lock for session")
-
-                session = kernel_manager.get_session(session_id)
-                if not session:
-                    # Wolfram sessions may not be in the in-memory kernel manager
-                    # (e.g. after server restart). Route to _handle_wolfram_cell
-                    # which handles missing sessions gracefully.
-                    if session_record['runtime_level'] == 'wolfram':
-                        if cell_type in LANG_CELL_TYPES:
-                            return _emit_lang_needs_container(session_id, cell_id, cell_type)
-                        return _handle_wolfram_cell(user, session_id, cell_id, code)
-                    socketio.emit('notebook:error', {
-                        'message': 'Kernel session not found',
-                        'cell_id': cell_id
-                    }, room=f'notebook:{session_id}', namespace='/notebook')
-                    return
-
-                # Zero-Docker Local Python Kernel sessions execute via HTTP subprocess worker
-                if (getattr(session, 'connection_info', None) or {}).get('local_python'):
-                    return _handle_local_python_cell(user, session, session_record, cell_id, code, raw_code)
-
-                # Wolfram sessions don't have a Docker kernel — route to
-                # _handle_wolfram_cell even when cell_type is 'code' (legacy
-                # notebooks or new notebooks with kernel_type=wolfram).
-                if getattr(session, 'runtime_level', None) == 'wolfram':
+            session = kernel_manager.get_session(session_id)
+            if not session:
+                # Wolfram sessions may not be in the in-memory kernel manager
+                # (e.g. after server restart). Route to _handle_wolfram_cell
+                # which handles missing sessions gracefully.
+                if session_record['runtime_level'] == 'wolfram':
                     if cell_type in LANG_CELL_TYPES:
                         return _emit_lang_needs_container(session_id, cell_id, cell_type)
                     return _handle_wolfram_cell(user, session_id, cell_id, code)
-
-                # Purge any buffered outputs from a PREVIOUS run of this cell so
-                # a later reconnect replay cannot resurrect stale outputs/errors
-                # onto a cell that is now being re-run.
-                _clear_cell_buffer(session_id, cell_id)
-
-                msg_id = kernel_manager.execute_code_sync(session_id, code, cell_id)
-
-                # Track msg_id -> cell_id mapping for output buffer replay so
-                # replayed outputs can be routed to the correct cell even when
-                # the client's pendingExecutions Map was lost (page refresh).
-                _msg_to_cell[msg_id] = cell_id
-
-                # Track execution start time for duration calculation
-                _exec_start_times[msg_id] = int(time.time() * 1000)
-                _exec_session_ids[msg_id] = session_record['id']
-
-                # Track cell timeout (session-scoped so one session's watchdog
-                # can never time out / interrupt another session's cells).
-                timeout_secs = getattr(session, 'execution_timeout', 300)
-                _cell_timeouts[cell_id] = (time.time(), timeout_secs, session_id)
-
-                # Log execution and store msg_id for exact completion matching.
-                db = get_db()
-                db.execute('''
-                    INSERT INTO notebook_executions
-                    (session_id, cell_id, msg_id, execution_count, source, status)
-                    VALUES (%s, %s, %s, %s, %s, 'running')
-                ''', (session_record['id'], cell_id, msg_id, session.execution_count, raw_code))
-                db.commit()
-                row = db.execute(
-                    'SELECT id FROM notebook_executions WHERE msg_id = %s',
-                    (msg_id,)
-                ).fetchone()
-                if row:
-                    _exec_row_ids[msg_id] = row['id']
-
-                socketio.emit('notebook:execute_started', {
-                    'cell_id': cell_id,
-                    'msg_id': msg_id,
-                    'execution_count': session.execution_count
+                socketio.emit('notebook:error', {
+                    'message': 'Kernel session not found',
+                    'cell_id': cell_id
                 }, room=f'notebook:{session_id}', namespace='/notebook')
-
-                logger.info(f"Execution started: session={session_id}, cell={cell_id}, msg={msg_id}")
-
+                return
+            # Wolfram sessions don't have a Docker kernel — route to
+            # _handle_wolfram_cell even when cell_type is 'code' (legacy
+            # notebooks or new notebooks with kernel_type=wolfram).
+            if getattr(session, 'runtime_level', None) == 'wolfram':
+                if cell_type in LANG_CELL_TYPES:
+                    return _emit_lang_needs_container(session_id, cell_id, cell_type)
+                return _handle_wolfram_cell(user, session_id, cell_id, code)
+            try:
+                _dispatch_kernel_cell(user, session, session_record, session_id, cell_id, code, raw_code)
             except Exception as e:
                 logger.error(f"Execute error: {e}")
                 socketio.emit('notebook:error', {
                     'message': str(e),
                     'cell_id': cell_id
                 }, room=f'notebook:{session_id}', namespace='/notebook')
-            finally:
-                if acquired:
-                    try:
-                        lock.release()
-                    except RuntimeError:
-                        pass
 
         do_execute()
+
+    def _dispatch_kernel_cell(user, session, session_record, session_id, cell_id, code, raw_code):
+        """Send one cell to a (local-Python or Jupyter) kernel and record it; returns the msg_id.
+        Shared by the browser (notebook:execute) and Copilot (agent_execute)."""
+        # Zero-Docker Local Python Kernel sessions execute via HTTP subprocess worker
+        if (getattr(session, 'connection_info', None) or {}).get('local_python'):
+            return _handle_local_python_cell(user, session, session_record, cell_id, code, raw_code)
+        lock = _get_session_exec_lock(session_id)
+        acquired = False
+        try:
+            acquired = lock.acquire(timeout=30)
+            if not acquired:
+                raise RuntimeError("Could not acquire execution lock for session")
+            # Purge any buffered outputs from a PREVIOUS run of this cell so
+            # a later reconnect replay cannot resurrect stale outputs/errors
+            # onto a cell that is now being re-run.
+            _clear_cell_buffer(session_id, cell_id)
+
+            msg_id = kernel_manager.execute_code_sync(session_id, code, cell_id)
+
+            # Track msg_id -> cell_id mapping for output buffer replay so
+            # replayed outputs can be routed to the correct cell even when
+            # the client's pendingExecutions Map was lost (page refresh).
+            _msg_to_cell[msg_id] = cell_id
+
+            # Track execution start time for duration calculation
+            _exec_start_times[msg_id] = int(time.time() * 1000)
+            _exec_session_ids[msg_id] = session_record['id']
+
+            # Track cell timeout (session-scoped so one session's watchdog
+            # can never time out / interrupt another session's cells).
+            timeout_secs = getattr(session, 'execution_timeout', 300)
+            _cell_timeouts[cell_id] = (time.time(), timeout_secs, session_id)
+
+            # Log execution and store msg_id for exact completion matching.
+            db = get_db()
+            db.execute('''
+                INSERT INTO notebook_executions
+                (session_id, cell_id, msg_id, execution_count, source, status)
+                VALUES (%s, %s, %s, %s, %s, 'running')
+            ''', (session_record['id'], cell_id, msg_id, session.execution_count, raw_code))
+            db.commit()
+            row = db.execute(
+                'SELECT id FROM notebook_executions WHERE msg_id = %s',
+                (msg_id,)
+            ).fetchone()
+            if row:
+                _exec_row_ids[msg_id] = row['id']
+
+            socketio.emit('notebook:execute_started', {
+                'cell_id': cell_id,
+                'msg_id': msg_id,
+                'execution_count': session.execution_count
+            }, room=f'notebook:{session_id}', namespace='/notebook')
+
+            logger.info(f"Execution started: session={session_id}, cell={cell_id}, msg={msg_id}")
+            return msg_id
+        finally:
+            if acquired:
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+
+    def _agent_execute(user, session_id, cell_id, code, cell_type='code'):
+        if cell_type == 'wolfram':
+            raise RuntimeError('Copilot cannot run Wolfram cells; run them in the notebook.')
+        raw_code = code
+        if cell_type in LANG_CELL_TYPES:
+            code = _make_lang_shim(cell_type, raw_code)
+        db = get_db()
+        session_record = db.execute('''
+            SELECT id, runtime_level FROM notebook_sessions
+            WHERE session_token = %s AND user_id = %s
+            AND kernel_status IN ('idle', 'busy')
+        ''', (session_id, user['id'])).fetchone()
+        if not session_record:
+            raise RuntimeError('The notebook has no running kernel. Ask the user to start it (Run in the notebook).')
+        session = kernel_manager.get_session(session_id)
+        if not session or session.status == 'dead':
+            raise RuntimeError('The kernel session is gone. Ask the user to restart the kernel in the notebook.')
+        if getattr(session, 'runtime_level', None) == 'wolfram' or getattr(session, 'is_virtual', False):
+            raise RuntimeError('Copilot cannot run cells in a Wolfram session.')
+        _ensure_kernel_listeners(socketio, session_id, f'notebook:{session_id}', session)
+        return _dispatch_kernel_cell(user, session, session_record, session_id, cell_id, code, raw_code)
+
+    _AGENT['execute'] = _agent_execute
+    _AGENT['socketio'] = socketio
 
     def _emit_lang_needs_container(session_id, cell_id, cell_type):
         """Friendly error for lang cells on the (container-less) Wolfram
@@ -652,6 +711,7 @@ def register_notebook_socket_handlers(socketio):
                 session.last_activity = datetime.utcnow()
 
         socketio.start_background_task(_bg_run)
+        return msg_id
 
     def _handle_wolfram_cell(user, session_id, cell_id, code):
         """Handle Wolfram Language cell execution via the Wolfram service container."""

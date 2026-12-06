@@ -39,6 +39,7 @@ ROLES = {
 
 EXCLUDED_TOOLS = {
     "delegate_task", "delegate_parallel", "update_plan", "tool_search", "python_session",
+    "see_page", "notebook_edit", "notebook_run",
     "browser_open", "browser_click", "browser_type", "browser_snapshot", "browser_screenshot", "browser_close",
     "run_command", "run_python", "phonos_cli",
     "ws_write", "ws_edit", "ws_delete", "ws_import_project_file", "ws_import_job_output",

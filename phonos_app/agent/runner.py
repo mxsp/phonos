@@ -43,6 +43,7 @@ Long-horizon (v3):
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -55,6 +56,7 @@ from . import tools as tool_registry
 from .concurrency import pause
 from .context_budget import compact_history, compact_turn, total_size
 from .cowork_tools import delegate_result, parse_delegate_args
+from . import llm
 from .llm import ProviderError, stream_completion
 from .toolcalls import StreamFilter
 
@@ -103,6 +105,9 @@ def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: di
 
 # Endpoints/models that rejected native tools in this process: start them in text mode.
 _TEXT_MODE: set[str] = set()
+# Endpoints/models that rejected image input in this process: tool images are not attached for them.
+_NO_VISION: set[str] = set()
+_IMAGE_ERROR = re.compile(r"image|vision|multimodal|multi-modal|image_url|media type|content.?type", re.I)
 
 
 def _text_mode_key(profile_id: str, model: str) -> str:
@@ -247,6 +252,9 @@ def run_stream(
     tool_mode = str(settings.get("tool_mode") or "auto")
     text_key = _text_mode_key(profile_id + "@" + info.get("base_url", ""), model)
     text_tools = bool(tools) and (tool_mode == "text" or (tool_mode == "auto" and text_key in _TEXT_MODE))
+    # Tool results may carry images (notebook plots, screenshots, captures of the page); send them to the
+    # model unless vision is off or this model already refused them.
+    vision = str(settings.get("vision") or "auto") != "off" and text_key not in _NO_VISION
 
     def build_system() -> str:
         return system_prompt(db, user, chat, context, prefs=prefs, shell_ready=shell_ready, scope=scope,
@@ -425,7 +433,16 @@ def run_stream(
                 except ProviderError as exc:
                     code = getattr(exc, "code", "")
                     nothing_yet = not content_parts
-                    if code == "tools_unsupported" and send_tools and tool_mode == "auto" and nothing_yet:
+                    if (vision and nothing_yet and llm.has_images(messages) and code not in ("auth", "context")
+                            and _IMAGE_ERROR.search(str(getattr(exc, "detail", exc)))):
+                        # The endpoint does not take images: drop them, remember it, repeat the step.
+                        vision = False
+                        _NO_VISION.add(text_key)
+                        messages = llm.strip_images(messages)
+                        yield {"type": "notice", "text": f"{model} does not accept images here; Copilot continues "
+                                                         "with the text descriptions of tool images."}
+                        retry_reason = "no_vision"
+                    elif code == "tools_unsupported" and send_tools and tool_mode == "auto" and nothing_yet:
                         # The endpoint/model has no native function calling: describe the tools in
                         # the prompt instead and repeat this step.
                         _TEXT_MODE.add(text_key)
@@ -711,6 +728,10 @@ def run_stream(
                     result["ok"] = False
                     feedback.annotate_error(result, error_kind)
                 artifact_events = []
+                images = result.pop("_images", None)
+                if images:
+                    result.setdefault("images", f"{len(images)} image(s) attached" if vision else
+                                      f"{len(images)} image(s) not shown: this model does not take images")
                 single = result.pop("_artifact_event", None)
                 artifact_events = [e for e in [single, *(result.pop("_artifact_events", None) or [])]
                                    if isinstance(e, dict)]
@@ -724,12 +745,15 @@ def run_stream(
                     db, chat["id"], "tool", content_for_model,
                     tool_call_id=call_id, name=name,
                 )
-                messages.append({
+                tool_entry = {
                     "role": "tool",
                     "tool_call_id": call_id,
                     "_name": name,
                     "content": content_for_model,
-                })
+                }
+                if images and vision:
+                    tool_entry["_images"] = [img for img in images if isinstance(img, dict)][:4]
+                messages.append(tool_entry)
                 summary = result.get("summary") or result.get("error") or ""
                 last_calls.append({"tool": name, "ok": ok, "summary": str(summary)[:160]})
                 action = result.get("client_action")

@@ -680,3 +680,48 @@ continuation, truncated calls, fallback, context retry, deferred packs, settings
 `tests/test_agent_sandbox.py` (container lock-down, background build, reaping, no token, REPL state,
 figure artifacts), `tests/test_agent_browser.py` (sidecar guard, container isolation, tool shaping
 and approvals, IP rules, pinned fetch, redirects, PDFs), `tests/test_agent_analysis.py`.
+
+## 17. Notebook connection, live platform vision and explicit start (Dec 2026)
+
+### Copilot in the Notebook IDE (`agent/notebook_tools.py`, `socket_handlers_notebook.py`)
+
+Copilot is now on the notebook page too (launcher bottom right). It sees the open notebook, the selected
+cell (id, index, first 300 characters), the kernel state and which cells show errors (`agent-context.js`
+→ `page_context`). Error outputs have an **Ask Copilot to fix** button.
+
+| Tool | What it does | Flags |
+|---|---|---|
+| `notebook_read` | Cells with their **live** outputs (the kernel session's replay buffer, i.e. what the user sees after their last runs) or the saved ones; stdout, results, errors (ANSI removed), plots attached as images. | read |
+| `notebook_edit` | insert / replace / delete / move cells. A history commit (`copilot_edit`) is made first, so Notebook → History restores the previous version; every open tab reloads the cells at once (`notebook:copilot_edit`), so no stale autosave undoes the edit. | approval, mutates |
+| `notebook_run` | Runs one cell in the notebook's **running** kernel through the same dispatch as the Run button (`_dispatch_kernel_cell`): the output appears live in the user's notebook, and the tool returns it (waits up to `timeout_s`). Copilot never starts a kernel. | approval, mutates |
+
+Write access follows the IDE (owner, Project Manager, Project Contributor). The output listeners start
+on the first Copilot run even when no tab is open (`_ensure_kernel_listeners`).
+
+### Live platform vision (`agent/live_view.py`, `agent-context.js`)
+
+- The page posts its (sanitised, 4 KB) context to `PUT /api/agent/page-context` whenever it changes.
+  **`see_page`** reads it: Copilot can look again mid-task and notice what changed.
+- `see_page(capture=true, what=viewer|plot|chart|auto)`: the page sees the `tool_call` in the chat stream,
+  renders a picture (Mol*'s screenshot renderer for the 3D viewer, the selected cell's figure, the largest
+  canvas/SVG chart), downsizes it (≤ 1280 px) and posts it to `POST /api/agent/page-capture`; the tool
+  waits up to 8 s. Captures must be real PNG/JPEG/WebP (magic bytes), expire after 5 minutes.
+- **Images in tool results.** Tools may return `_images`; the runner attaches them to the model's view of
+  the tool result (never stored in the chat history): Anthropic gets image blocks inside `tool_result`,
+  OpenAI-compatible endpoints a user message with `image_url` parts after the tool batch. At most the 4
+  newest images per request. Sources: `notebook_read` / `notebook_run` plots, `browser_screenshot`,
+  sandbox figures (`run_python`, `python_session`), `see_page` captures.
+- Setting **Vision** (`vision`: auto/off). An endpoint that rejects images is detected from the error,
+  remembered for the process, and the step is retried without them.
+
+### Explicit start (`helpers/autostart.py`)
+
+Nothing of Phonos runs unless someone started it or put it in autostart: every Phonos container uses
+Docker restart policy `no`; Phonos starts the containers in its autostart list (and Model Library
+deployments marked autostart) when Phonos starts; the launcher never re-deploys missing models; the
+Copilot sandbox and browser images are built only when an admin presses *Prepare*; the sandbox and
+browser containers stop with Phonos. Details: `deploy/models/README.md` → *Explicit Start*.
+
+### Tests
+
+`tests/test_agent_notebook.py`, `tests/test_agent_vision.py`, `tests/test_autostart.py`.

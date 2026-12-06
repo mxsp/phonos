@@ -27,6 +27,14 @@ Main sections:
 - Docs panel: SDK quick references and model catalog
 - Runtime panel: active sessions and controls
 
+## Phonos Copilot in the notebook
+
+When Copilot is enabled, the notebook page has a Copilot launcher. Copilot sees the open notebook, the
+selected cell and the kernel state, and can read cells with their live outputs (`notebook_read`), change
+cells (`notebook_edit`, with a History restore point; open tabs reload) and run a cell in the running
+kernel (`notebook_run`, output shown live here). Edits and runs need approval; Copilot never starts a
+kernel. Error outputs have an **Ask Copilot to fix** button. See `docs/agent-lab.md` §17.
+
 ## Runtime / Kernel Behavior
 
 ### Session lifecycle

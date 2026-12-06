@@ -1568,7 +1568,8 @@ PACKS = {
     "3d": "The open 3D viewer: get_viewer_context, read_viewer_structure, viewer_selection, pLDDT confidence.",
     "graph": "The project knowledge graph: graph_upsert, graph_query, graph_import_project, graph_enrich, "
              "graph_cypher.",
-    "collab": "Notebooks, pipelines, flows, teams, activity, notifications and support tickets.",
+    "collab": "Notebooks (notebook_read / notebook_edit / notebook_run: cells, live outputs, running cells in "
+              "the user's kernel), pipelines, flows, teams, activity, notifications and support tickets.",
     "browser": "A real headless browser for pages that need JavaScript, clicking or forms: browser_open, "
                "browser_snapshot, browser_click, browser_type, browser_screenshot.",
     "admin": "Server containers and their logs (administrators).",
@@ -1592,7 +1593,7 @@ PACK_HINTS = {
            r"\bstat|mean|median",
     "3d": r"viewer|\b3d\b|selection|plddt",
     "graph": r"knowledge graph|\bgraph\b|relationship",
-    "collab": r"notebook|pipeline|workflow|\bflow|team|ticket|notification|activity",
+    "collab": r"notebook|\bcells?\b|kernel|jupyter|pipeline|workflow|\bflow|team|ticket|notification|activity",
     "browser": r"browser|browse|click|log ?in to|javascript|screenshot of (the |a )?(site|page|website)",
     "admin": r"container|docker|logs? of",
 }
@@ -1617,7 +1618,7 @@ def packs_for_turn(prompt: str, context: dict | None = None) -> set[str]:
     if "viewer" in route or (context or {}).get("viewer"):
         found.update({"3d", "bio"})
     entity = ((context or {}).get("entity") or {}).get("type") if isinstance((context or {}).get("entity"), dict) else ""
-    if entity in ("notebook", "pipeline", "flow"):
+    if entity in ("notebook", "pipeline", "flow") or "notebook" in route or (context or {}).get("notebook"):
         found.add("collab")
     return found
 
@@ -1744,6 +1745,8 @@ from .artifact_tools import ARTIFACT_TOOL_SPECS  # noqa: E402
 from .lab_tools import LAB_SPECS  # noqa: E402
 from .browser import BROWSER_SPECS  # noqa: E402
 from .analysis_tools import ANALYSIS_SPECS  # noqa: E402
+from .notebook_tools import NOTEBOOK_SPECS  # noqa: E402
+from .live_view import LIVE_VIEW_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -1752,6 +1755,8 @@ TOOL_SPECS.extend(ARTIFACT_TOOL_SPECS)
 TOOL_SPECS.extend(LAB_SPECS)
 TOOL_SPECS.extend(BROWSER_SPECS)
 TOOL_SPECS.extend(ANALYSIS_SPECS)
+TOOL_SPECS.extend(NOTEBOOK_SPECS)
+TOOL_SPECS.extend(LIVE_VIEW_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 

@@ -360,6 +360,9 @@ def _figure_artifacts(ctx: ToolContext, changed: list[str]) -> tuple[list[dict],
             continue
         briefs.append({"uid": item.get("uid"), "kind": kind, "path": clean})
         events.append(event)
+        if kind == "image" and sum(1 for b in briefs if b.get("_image")) < 2:
+            # The model may look at the figure itself (vision), not only at its file name.
+            briefs[-1]["_image"] = {"media_type": content[5:].split(";", 1)[0], "data": content.split(",", 1)[1]}
     return briefs, events
 
 
@@ -391,8 +394,11 @@ def _run(ctx: ToolContext, command: str, timeout_s, sync: bool = True, backend: 
     if changed:
         briefs, events = _figure_artifacts(ctx, changed)
         if briefs:
+            images = [b.pop("_image") for b in briefs if b.get("_image")]
             result["artifacts"] = briefs
             result["_artifact_events"] = events
+            if images:
+                result["_images"] = images
             result["summary"] += f"; {len(briefs)} figure/table artifact(s)"
     return result
 

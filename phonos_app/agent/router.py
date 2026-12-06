@@ -902,6 +902,33 @@ def write_viewer_context():
     return _json({"status": "success", "viewer": summary})
 
 
+@agent_bp.route("/api/agent/page-context", methods=["PUT"])
+@login_required
+@csrf_protect
+def write_page_context():
+    """The page reports what it shows whenever that changes, so Copilot's see_page is live."""
+    from . import live_view
+
+    user = _user(get_db())
+    clean = live_view.put_page(user["id"], request.get_json(silent=True) or {})
+    return _json({"status": "success", "stored": clean is not None})
+
+
+@agent_bp.route("/api/agent/page-capture", methods=["POST"])
+@login_required
+@csrf_protect
+def write_page_capture():
+    """A picture of the page (3D view, plot, chart) that see_page asked for."""
+    from . import live_view
+
+    user = _user(get_db())
+    try:
+        meta = live_view.put_capture(user["id"], request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "capture": meta})
+
+
 @agent_bp.route("/api/agent/viewer-context", methods=["DELETE"])
 @login_required
 @csrf_protect

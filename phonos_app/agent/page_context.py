@@ -134,6 +134,24 @@ def sanitize(raw: Any) -> dict | None:
                 clean_viewer["selection"] = clean_selection
         if clean_viewer:
             out["viewer"] = clean_viewer
+    notebook = raw.get("notebook")
+    if isinstance(notebook, dict):
+        clean_nb: dict = {}
+        for key in ("id", "cells", "selected_index", "project_id"):
+            value = notebook.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                clean_nb[key] = int(value)
+        for key, limit in (("name", 100), ("kernel", 30), ("selected_cell", 80), ("selected_source", 300)):
+            text = _text(notebook.get(key), limit)
+            if text:
+                clean_nb[key] = text
+        errors = notebook.get("cells_with_errors")
+        if isinstance(errors, list):
+            ids = [t for t in (_text(x, 80) for x in errors[:10]) if t]
+            if ids:
+                clean_nb["cells_with_errors"] = ids
+        if clean_nb.get("id"):
+            out["notebook"] = clean_nb
     suggestions = raw.get("suggestions")
     if isinstance(suggestions, list):
         clean_suggestions = []
@@ -163,6 +181,8 @@ def sanitize(raw: Any) -> dict | None:
                 out.pop("selection", None)
         elif out.get("suggestions"):
             out.pop("suggestions", None)
+        elif (out.get("notebook") or {}).get("selected_source"):
+            out["notebook"].pop("selected_source", None)
         else:
             out.pop("settings", None)
             if len(json.dumps(out, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
@@ -224,6 +244,23 @@ def render(context: dict | None) -> str:
                 "- The viewer snapshot is attached: use get_viewer_context, read_viewer_structure, "
                 "viewer_sequence, viewer_selection or find_in_viewer_structure for the full data."
             )
+    notebook = context.get("notebook")
+    if isinstance(notebook, dict):
+        bits = [f"#{notebook.get('id')}"]
+        if notebook.get("name"):
+            bits.append(f'"{notebook["name"]}"')
+        if notebook.get("cells") is not None:
+            bits.append(f"{notebook['cells']} cells")
+        bits.append(f"kernel {notebook.get('kernel') or 'not started'}")
+        lines.append("- Notebook: " + ", ".join(bits))
+        if notebook.get("selected_cell"):
+            where = f" (index {notebook['selected_index']})" if notebook.get("selected_index") is not None else ""
+            lines.append(f"- Selected cell: {notebook['selected_cell']}{where}"
+                         + (f": {notebook['selected_source']}" if notebook.get("selected_source") else ""))
+        if notebook.get("cells_with_errors"):
+            lines.append("- Cells showing errors: " + ", ".join(notebook["cells_with_errors"]))
+        lines.append("- notebook_read gives the cells with live outputs; notebook_edit / notebook_run change "
+                     "and run cells (the user approves).")
     lines.append(
         'Resolve "this", "this project", "this job" and "this file" against this view. '
         "Check numbers with tools anyway; the view can be stale."

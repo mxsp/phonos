@@ -1298,6 +1298,11 @@
         } else if (event.type === 'notice') {
             if (state.streamExtras) state.streamExtras.appendChild(h('div', { class: 'pa-notice pa-notice-sm', text: event.text || '' }));
         } else if (event.type === 'tool_call') {
+            // see_page(capture=true): this page renders the picture and posts it; the tool is waiting for it.
+            if (event.name === 'see_page' && event.arguments && event.arguments.capture && window.PhonosAgentContext
+                && typeof window.PhonosAgentContext.sendCapture === 'function') {
+                window.PhonosAgentContext.sendCapture(String(event.arguments.what || 'auto'));
+            }
             state.streamToolCalls.push({
                 id: event.id,
                 function: { name: event.name, arguments: event.arguments },
@@ -2832,6 +2837,10 @@
         [['deferred', 'Deferred – core tools plus packs loaded on demand (tool_search)'], ['all', 'All tools in every request']]
             .forEach(function (pair) { toolLoading.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         toolLoading.value = settings.tool_loading || 'deferred';
+        const visionMode = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['auto', 'Auto – show plots, screenshots and page captures to models that take images'], ['off', 'Off – text only']]
+            .forEach(function (pair) { visionMode.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        visionMode.value = settings.vision || 'auto';
         const harness = h('textarea', { rows: '16', class: 'pa-harness-text', disabled: !isAdmin, spellcheck: 'false' });
         const operator = h('textarea', { rows: '4', disabled: !isAdmin, placeholder: 'Optional extra instruction for your team (house style, preferred tools, project conventions …).' });
         operator.value = settings.system_prompt || '';
@@ -2862,7 +2871,7 @@
                     history_turns: historyTurns.value, auto_continue: autoContinue.checked,
                     fallback_profile: fallbackProfile.value, fallback_model: fallbackModel.value.trim(),
                     exec_backend: execBackend.value, sandbox_network: sandboxNet.checked,
-                    browser_enabled: browserOn.checked, tool_loading: toolLoading.value,
+                    browser_enabled: browserOn.checked, tool_loading: toolLoading.value, vision: visionMode.value,
                     harness_prompt: text === defaultHarness.trim() ? '' : text,
                 });
                 state.config.settings = data.settings;
@@ -2893,6 +2902,7 @@
             field('Code execution', execBackend, 'Where run_command, run_python and python_session run.'),
             h('div', { class: 'pa-field' }, [h('div', { class: 'pa-settings-actions' }, [prepareSandbox, prepareBrowser]), runtimeNote]),
             field('Tool loading', toolLoading, 'Deferred keeps requests small; Copilot loads tool packs when it needs them.'),
+            field('Vision', visionMode, 'Models that refuse images are detected automatically and get text only.'),
             h('label', { class: 'pa-check' }, [web, h('span', { text: 'Allow public web search and page fetch tools' })]),
             h('label', { class: 'pa-check' }, [browserOn, h('span', { text: 'Integrated browser (headless Chromium sidecar; needs Docker or PHONOS_BROWSER_URL, and web tools)' })]),
             h('label', { class: 'pa-check' }, [sandboxNet, h('span', { text: 'Give the code sandbox network access (bridge network – it can reach the host; off is safer)' })]),
@@ -4461,6 +4471,7 @@
         if (window.PhonosAgentContext) {
             window.PhonosAgentContext.subscribe(function (context) {
                 state.context = context;
+                if (typeof window.PhonosAgentContext.publishPage === 'function') window.PhonosAgentContext.publishPage();
                 renderContextBar();
                 if (!state.chat && !state.messages.length) renderMessages();
                 if (state.tab === 'context' && state.stageEls.panels && state.stageEls.panels.context) {

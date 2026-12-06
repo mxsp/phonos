@@ -67,6 +67,7 @@ DEFAULTS = {
     "sandbox_network": "0",
     "browser_enabled": "0",
     "tool_loading": "deferred",
+    "vision": "auto",
 }
 
 DEFAULT_PROFILE = "default"
@@ -492,6 +493,7 @@ def read_settings(db) -> dict:
         "browser_enabled": rows.get("browser_enabled", DEFAULTS["browser_enabled"]) == "1",
         "tool_loading": rows.get("tool_loading") if rows.get("tool_loading") in TOOL_LOADING
         else DEFAULTS["tool_loading"],
+        "vision": "off" if rows.get("vision") == "off" else "auto",
         "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
         "subagent_profile": rows.get("subagent_profile") or "",
         "subagent_model": rows.get("subagent_model") or "",
@@ -540,6 +542,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "sandbox_network",
         "browser_enabled",
         "tool_loading",
+        "vision",
     }
     updates: dict[str, str] = {}
     if "harness_prompt" in payload:
@@ -581,6 +584,11 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if loading not in TOOL_LOADING:
             raise SettingsError("Tool loading must be deferred or all.")
         updates["tool_loading"] = loading
+    if "vision" in payload:
+        vision = _strip(payload.get("vision")).lower() or "auto"
+        if vision not in ("auto", "off"):
+            raise SettingsError("Vision must be auto or off.")
+        updates["vision"] = vision
     if "shell_enabled" in payload:
         updates["shell_enabled"] = "1" if payload.get("shell_enabled") else "0"
     if "permission_default" in payload:

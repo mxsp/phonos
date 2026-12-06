@@ -175,6 +175,10 @@ def browser_screenshot(ctx: ToolContext, args: dict) -> dict:
     raw = base64.b64decode(data.get("image_base64") or "")
     result = {"ok": True, "url": data.get("url"), "title": data.get("title"), "bytes": len(raw),
               "summary": f"Screenshot of {data.get('title') or data.get('url')}"}
+    if raw[:8] == b"\x89PNG\r\n\x1a\n" or raw[:3] == b"\xff\xd8\xff":
+        # The model looks at the page itself (vision) instead of guessing from the text snapshot.
+        result["_images"] = [{"media_type": "image/png" if raw[:4] == b"\x89PNG" else "image/jpeg",
+                              "data": base64.b64encode(raw).decode("ascii")}]
     if ctx.chat_id and not (ctx.extras or {}).get("subagent"):
         from . import artifact_tools, artifacts
 

@@ -168,7 +168,11 @@ def tools_block(packs_loaded: set[str] | None, *, browser_ready: bool = False) -
     loaded = [p for p in PACKS if p in packs_loaded and (browser_ready or p != "browser")]
     deferred = [p for p in PACKS if p not in packs_loaded and (browser_ready or p != "browser")]
     lines = ["## Tools", "Core tools are always offered. More tools come in packs; load one with tool_search "
-             "(pack= or query=), or simply call a tool of a pack by its name and it is loaded."]
+             "(pack= or query=), or simply call a tool of a pack by its name and it is loaded.",
+             "see_page shows you the user's page as it is now (live, also mid-task); with capture=true you get a "
+             "picture of the 3D view, a notebook plot or a chart. Images from tools (plots, screenshots, captures) "
+             "are attached when the model takes images: look at them before describing them, and say so when you "
+             "could not see an image."]
     if loaded:
         lines.append("Loaded packs: " + ", ".join(loaded) + ".")
     for pack in deferred:

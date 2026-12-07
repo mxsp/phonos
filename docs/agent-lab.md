@@ -292,33 +292,51 @@ and never returned. Model lists are cached for ten minutes per endpoint and key.
 
 The system prompt is assembled per turn from: the **harness instruction**
 (`DEFAULT_HARNESS`, or the admin's override; placeholders `{max_steps}`,
-`{permission}`, `{tool_count}`, `{model}`, `{date}`), the **session** block
-(user, date, project, current page, memory, plan), the fixed **rules** block
-(data integrity, prompt-injection, permissions, terminal and web access) and
-the optional **operator instruction**. `GET /api/agent/harness` returns the
-default, the override and a preview.
+`{permission}`, `{tool_count}`, `{model}`, `{date}`, `{project}`), the **session**
+block (user, date, project, DB-only model fleet snapshot of NVIDIA key / running
+Model Library containers / active custom models, current page, memory, plan), the
+fixed **rules** block (data integrity, prompt-injection, permissions, terminal and
+web access) and the optional **operator instruction**. `GET /api/agent/harness`
+returns the default, the override and a preview.
+
+Default harness parameters (`phonos_app/agent/settings.py`): `max_steps=16` (cap
+40), `max_tokens=16384`, `timeout_s=180`, `history_messages=40` (cap 120),
+`temperature=0.2`, subagents `SUB_MAX_STEPS=10` with tool-free wrap-up.
 
 ### Tool calling (`phonos_app/agent/toolcalls.py`, `runner.py`)
 
 - Arguments are parsed leniently (code fences, trailing commas, double-encoded
-  JSON, dicts); hopeless JSON, unknown tools (with "did you mean"), missing
-  required parameters and wrong types become an error *result* the model can
-  correct; nothing runs with silently defaulted `{}` arguments.
+  JSON, stringified objects, dicts); hopeless JSON, unknown tools (with "did you
+  mean"), missing required parameters (with close-key hints), enum mismatches and
+  wrong types become an error *result* the model can correct; nothing runs with
+  silently defaulted `{}` arguments.
 - Names such as `functions.calculate` / `default_api:calculate` are normalised.
 - A call that failed twice with the same arguments is blocked for the turn.
 - **Tool mode** `auto` (default) starts with native function calling; when the
   endpoint answers that the model has no tool support (Ollama, OpenRouter …)
-  the turn switches to the **text protocol** (`<tool_call>{…}</tool_call>`
-  described in the system prompt) and the model is remembered for the process.
-  `native` and `text` force one mode. `<tool_call>` blocks that some local
-  models emit in native mode are executed too and never shown to the user.
-- At the step limit the model gets one tool-free step to summarise instead of
-  ending with an error.
-- **Bio-model runs (NVIDIA NIM, self-hosted or worker):** `propose_job` drafts the
-  run, the user confirms it in the dialog, the chat then sends a follow-up with the
-  job id and Copilot calls `wait_for_job` (polls up to 15 min, keeps the stream
-  alive) before `summarize_job_result`. Model ids are matched loosely (`boltz-2` →
-  `type-9`); unknown ids return the closest real ids.
+  the turn switches to the **text protocol** (`<tool_call>{…}</tool_call>`,
+  `<function_call>`, Mistral `[TOOL_CALLS]`, or fenced JSON in text mode) and
+  the model is remembered for the process. `native` and `text` force one mode.
+- **Context compaction & recovery:** bulky older tool outputs are compacted
+  proactively on long turns and reactively on context-window errors; empty
+  post-tool replies receive one harness nudge; at the step limit the model gets
+  one tool-free step to summarise.
+- **OpenAI-compatible `max_tokens` & inline `<think>` blocks:** `max_tokens`
+  (or `max_completion_tokens` for reasoning models) is sent and dropped on 400
+  for strict servers; inline `<think>…</think>` blocks from local reasoning
+  models (DeepSeek-R1, Qwen3, QwQ) stream into the collapsible reasoning block.
+- **Bio models, Custom Models (BYOM) & Model Library:** `list_models`,
+  `get_model`, `model_input_schema`, `recommend_model`, `check_model_ready`,
+  `estimate_job_cost`, `match_models_to_input`, `propose_job` and
+  `summarize_job_result` all work across built-in models, custom BYOM models
+  (`user-model-<id>`, slug, library key or name), and Model Library entries.
+  Dedicated tools (`phonos_app/agent/model_tools.py`): `list_custom_models`,
+  `get_custom_model`, `test_custom_model_endpoint`, `get_custom_model_job_result`,
+  `propose_custom_model_job`, `list_model_library`, `get_library_model`,
+  `check_model_providers`, `get_model_deploy_status`, and admin tools
+  `get_library_model_logs`, `deploy_library_model`, `manage_library_model`.
+  Deep 3D & workflow tools: `analyze_structure_deep`,
+  `analyze_protein_ligand_interactions`, `compare_structures_rmsd`, `compare_jobs`.
 - Gemini 3 thought signatures (`tool_calls[].extra_content`) are kept and sent
   back, and index-less parallel tool calls are separated by their id.
 - Anthropic thinking blocks are replayed unchanged within a tool loop; effort is

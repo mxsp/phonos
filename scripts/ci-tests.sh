@@ -51,6 +51,7 @@ TESTS=(
   tests/test_agent_browser.py
   tests/test_agent_sandbox.py
   tests/test_agent_vision.py
+  tests/test_agent_models_and_tools.py
   tests/test_graph_policy.py
   tests/test_cellgemma_studio.py
   tests/test_bunches.py

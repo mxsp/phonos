@@ -306,13 +306,35 @@ def _job_dirs(project: dict, job: dict) -> list[str]:
         return []
 
 
+def _resolve_job_output_file(output_file: str | None) -> str | None:
+    """Resolve ``jobs.output_file`` whether stored as an absolute path or a filename inside JOB_OUTPUT_DIR."""
+    if not output_file:
+        return None
+    raw = str(output_file).strip()
+    if not raw:
+        return None
+    if os.path.isabs(raw) and os.path.isfile(raw):
+        return os.path.abspath(raw)
+    try:
+        from ..helpers.paths import get_all_job_output_roots, is_path_within
+
+        base_name = os.path.basename(raw)
+        for root in get_all_job_output_roots():
+            for candidate in (os.path.join(root, raw), os.path.join(root, base_name)):
+                if os.path.isfile(candidate) and is_path_within(candidate, root):
+                    return os.path.abspath(candidate)
+    except Exception:  # noqa: BLE001
+        pass
+    resolved = resolve_file_path(raw)
+    if resolved and os.path.isfile(resolved):
+        return os.path.abspath(resolved)
+    return None
+
+
 def _job_artifacts(project: dict, job: dict) -> list[dict]:
     artifacts: list[dict] = []
     seen: set[str] = set()
     directories = _job_dirs(project, job)
-    output_file = job.get("output_file")
-    if output_file and os.path.isfile(output_file):
-        directories.append(os.path.dirname(os.path.abspath(output_file)))
     for directory in directories:
         try:
             names = sorted(os.listdir(directory))
@@ -330,6 +352,19 @@ def _job_artifacts(project: dict, job: dict) -> list[dict]:
             except OSError:
                 size = 0
             artifacts.append({"name": name, "size": size, "path": path})
+
+    # Direct single output_file (e.g. custom BYOM / self-hosted Model Library jobs stored in JOB_OUTPUT_DIR).
+    # Never os.listdir() a shared JOB_OUTPUT_DIR root, which holds other users' jobs.
+    resolved_output = _resolve_job_output_file(job.get("output_file"))
+    if resolved_output:
+        out_name = os.path.basename(resolved_output)
+        if out_name not in seen:
+            seen.add(out_name)
+            try:
+                size = os.path.getsize(resolved_output)
+            except OSError:
+                size = 0
+            artifacts.append({"name": out_name, "size": size, "path": resolved_output})
     return artifacts
 
 
@@ -561,6 +596,14 @@ def list_jobs(ctx: ToolContext, args: dict) -> dict:
         " ORDER BY j.created_at DESC LIMIT %s",
         (*values, limit),
     )
+    try:
+        from ..helpers.models import build_user_model_alias_map, get_supported_model_name
+
+        umap = build_user_model_alias_map(ctx.db)
+        for r in rows:
+            r["model_name"] = get_supported_model_name(r.get("model"), db=ctx.db, user_model_map=umap)
+    except Exception:  # noqa: BLE001
+        pass
     return _ok(f"{len(rows)} job(s).", jobs=rows)
 
 
@@ -568,10 +611,17 @@ def get_job(ctx: ToolContext, args: dict) -> dict:
     job = _require_job(ctx, _job_ref(ctx, args))
     project = _require_project(ctx, job.get("project_id"))
     artifacts = _job_artifacts(project, job)
+    out_job = jsonable({key: value for key, value in job.items() if key not in ("policy", "job_data")})
+    try:
+        from ..helpers.models import get_supported_model_name
+
+        out_job["model_name"] = get_supported_model_name(job.get("model"), db=ctx.db)
+    except Exception:  # noqa: BLE001
+        pass
     return _ok(
         f"Job {job['job_id']} is {job['status']}.",
-        job=jsonable({key: value for key, value in job.items() if key != "policy"}),
-        artifacts=jsonable(artifacts),
+        job=out_job,
+        artifacts=jsonable([{"name": a["name"], "size": a["size"]} for a in artifacts]),
     )
 
 
@@ -717,10 +767,11 @@ def difflib_ratio(a: str, b: str) -> float:
 
 
 def _model_brief(item: dict) -> dict:
-    return {
+    out = {
         "id": item.get("id"),
         "name": item.get("name"),
         "short_name": item.get("short_name"),
+        "source": "builtin",
         "task": item.get("task"),
         "description": item.get("description"),
         "is_active": item.get("is_active"),
@@ -730,33 +781,110 @@ def _model_brief(item: dict) -> dict:
         "replacement": item.get("replacement"),
         "offline_reason": item.get("offline_reason"),
     }
+    if item.get("runs_on") is not None:
+        out["runs_on"] = item.get("runs_on")
+    return out
+
+
+def _custom_model_brief(item: dict) -> dict:
+    return {
+        "id": item["agent_model_id"],
+        "custom_id": item["id"],
+        "name": item["model_name"],
+        "short_name": item["model_name"],
+        "source": "custom",
+        "library_id": item.get("library_id"),
+        "task": "custom_model" if not item.get("library_id") else f"library:{item['library_id']}",
+        "description": item.get("model_description") or "",
+        "is_active": bool(item.get("is_active")),
+        "retired": False,
+        "credit_cost": item.get("effective_credit_cost", 0),
+        "endpoint_mode": item.get("endpoint_mode"),
+        "runs_on": item.get("runs_on"),
+        "output_extension": item.get("output_format"),
+    }
 
 
 def list_models(ctx: ToolContext, args: dict) -> dict:
+    from . import model_tools
+
     include_retired = bool(args.get("include_retired"))
+    include_custom = args.get("include_custom", True) is not False
+    source = _text(args.get("source"), 20).lower() or "all"
     task = _text(args.get("task") or args.get("query"), 80).lower()
     words = _task_words(task)
-    rows = []
-    active = []
-    for item in _model_defs():
-        if not include_retired and (item.get("retired") or item.get("is_active") is False):
-            continue
-        active.append(item)
-        if words and not _task_matches(item, words):
-            continue
-        rows.append(_model_brief(item))
+
+    rows: list[dict] = []
+    active_all: list[dict] = []
+
+    if source in ("all", "builtin"):
+        defs = _model_defs()
+        try:
+            from ..helpers.model_location import annotate_models
+
+            annotate_models(defs)
+        except Exception:  # noqa: BLE001
+            pass
+        for item in defs:
+            if not include_retired and (item.get("retired") or item.get("is_active") is False):
+                continue
+            brief = _model_brief(item)
+            active_all.append(brief)
+            if words and not _task_matches(item, words):
+                continue
+            rows.append(brief)
+
+    if include_custom and source in ("all", "custom"):
+        customs = model_tools.accessible_custom_models(ctx, include_inactive=include_retired)
+        for cm in customs:
+            brief = _custom_model_brief(cm)
+            active_all.append(brief)
+            if words and not _task_matches(brief, words):
+                continue
+            rows.append(brief)
+
     if task and not rows:
-        # A filter that matches nothing is almost always a wording mismatch: show everything instead.
-        rows = [_model_brief(item) for item in active]
-        return _ok(f"No model matched '{task}'; listing all {len(rows)} active model(s).", models=rows)
-    return _ok(f"{len(rows)} model(s).", models=rows)
+        # Also hint if the user asked for a Model Library model that is not deployed yet
+        lib_matches = []
+        try:
+            from ..helpers import model_catalog as cat
+
+            for entry in cat.CATALOG:
+                hay = " ".join(str(entry.get(k) or "") for k in ("id", "name", "task", "category")).lower()
+                if any(w in hay for w in words):
+                    lib_matches.append({"id": entry["id"], "name": entry["name"], "task": entry.get("task"),
+                                        "deployable": bool(entry.get("deployable"))})
+        except Exception:  # noqa: BLE001
+            pass
+        note = f"No active model matched '{task}'; listing all {len(active_all)} active model(s)."
+        if lib_matches:
+            note += f" Found {len(lib_matches)} matching entry/entries in the Model Library (not yet deployed)."
+        return _ok(note, models=active_all, library_suggestions=lib_matches[:8])
+
+    custom_cnt = sum(1 for r in rows if r.get("source") == "custom")
+    return _ok(
+        f"{len(rows)} model(s) ({len(rows) - custom_cnt} built-in, {custom_cnt} custom/self-hosted).",
+        models=rows,
+    )
 
 
 _TASK_SYNONYMS = {
     "fold": ("fold", "structure"), "folding": ("fold", "structure"), "structure": ("structure", "fold"),
-    "dock": ("dock",), "docking": ("dock",), "ligand": ("dock", "ligand", "complex"),
-    "design": ("design",), "generate": ("generation", "generat"), "generation": ("generation", "generat"),
-    "molecule": ("molecule",), "dna": ("dna",), "msa": ("alignment",), "alignment": ("alignment",),
+    "complex": ("complex", "boltz", "openfold", "chai", "alphafold"),
+    "dock": ("dock", "gnina", "vina"), "docking": ("dock", "gnina", "vina"),
+    "pocket": ("pocket", "p2rank", "binding"), "pockets": ("pocket", "p2rank", "binding"),
+    "ligand": ("dock", "ligand", "complex", "boltz"),
+    "design": ("design", "mpnn", "rfdiffusion", "protgpt"),
+    "generate": ("generation", "generat", "protgpt", "genmol", "molmim", "evo2"),
+    "generation": ("generation", "generat", "protgpt", "genmol", "molmim", "evo2"),
+    "embed": ("embed", "esm2", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide"),
+    "embedding": ("embed", "esm2", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide"),
+    "embeddings": ("embed", "esm2", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide"),
+    "search": ("search", "foldseek", "msa"), "similarity": ("similarity", "foldseek"),
+    "molecule": ("molecule", "chemberta", "genmol", "molmim"),
+    "dna": ("dna", "genom", "evo2", "dnabert", "nucleotide"),
+    "rna": ("rna", "dna", "evo2"),
+    "msa": ("alignment", "msa"), "alignment": ("alignment", "msa"),
 }
 
 
@@ -768,28 +896,49 @@ def _task_words(task: str) -> list[str]:
 
 
 def _task_matches(item: dict, words: list[str]) -> bool:
-    text = " ".join(str(item.get(key) or "") for key in ("task", "name", "short_name", "description", "id")).lower()
+    text = " ".join(
+        str(item.get(key) or "")
+        for key in ("task", "name", "short_name", "description", "id", "library_id", "endpoint_mode")
+    ).lower()
     return any(word in text for word in words)
 
 
 def get_model(ctx: ToolContext, args: dict) -> dict:
+    from . import model_tools
+
     model_id = _need(args, "model_id")
     item = _model_def(str(model_id))
-    if not item:
-        raise ToolError(unknown_model(model_id))
-    fields = [
-        {
-            "name": field.get("name"),
-            "label": field.get("label"),
-            "type": field.get("type"),
-            "required": field.get("required"),
-            "default": field.get("default"),
-            "help": field.get("help"),
-        }
-        for field in item.get("custom_fields") or []
-        if isinstance(field, dict)
-    ]
-    return _ok(f"Model {item.get('short_name') or item.get('name')}.", model=_model_brief(item), fields=fields)
+    if item:
+        try:
+            from ..helpers.model_location import resolve_run_location
+
+            item = dict(item)
+            item["runs_on"] = resolve_run_location(item)
+        except Exception:  # noqa: BLE001
+            pass
+        fields = [
+            {
+                "name": field.get("name"),
+                "label": field.get("label"),
+                "type": field.get("type"),
+                "required": field.get("required"),
+                "default": field.get("default"),
+                "help": field.get("help"),
+            }
+            for field in item.get("custom_fields") or []
+            if isinstance(field, dict)
+        ]
+        return _ok(f"Model {item.get('short_name') or item.get('name')}.", model=_model_brief(item), fields=fields)
+
+    custom = model_tools.resolve_custom_model(ctx, model_id, include_inactive=True)
+    if custom:
+        return model_tools.get_custom_model(ctx, {"model_id": custom["agent_model_id"]})
+
+    lib = model_tools.resolve_library_model(model_id)
+    if lib:
+        return model_tools.get_library_model(ctx, {"model_id": lib["id"]})
+
+    raise ToolError(unknown_model(model_id))
 
 
 def get_model_runtime(ctx: ToolContext, args: dict) -> dict:
@@ -799,6 +948,12 @@ def get_model_runtime(ctx: ToolContext, args: dict) -> dict:
     wanted = {str(item).lower() for item in ids} if ids else set()
     models = [item for item in _model_defs() if not wanted or str(item.get("id")).lower() in wanted]
     enriched = apply_runtime_status_to_models(models)
+    try:
+        from ..helpers.model_location import annotate_models
+
+        annotate_models(enriched)
+    except Exception:  # noqa: BLE001
+        pass
     from .model_runs import execution_info
 
     rows = []
@@ -818,6 +973,7 @@ def get_model_runtime(ctx: ToolContext, args: dict) -> dict:
             "available": item.get("available"),
             "is_active": item.get("is_active"),
             "runtime_status": item.get("runtime_status"),
+            "runs_on": item.get("runs_on"),
             "worker_count": item.get("worker_count"),
             "active_jobs": item.get("active_jobs"),
             "queue_depth": item.get("queue_depth"),
@@ -830,40 +986,76 @@ def get_model_runtime(ctx: ToolContext, args: dict) -> dict:
 
 
 def recommend_model(ctx: ToolContext, args: dict) -> dict:
+    from . import model_tools
+    from ..helpers import model_catalog as cat
+    from ..helpers.model_location import annotate_models, locality_rank
+
     task = _text(args.get("task"), 120).lower()
     if not task:
-        raise ToolError("Describe the task, for example protein folding, docking or molecule generation.")
-    synonyms = {
-        "folding": "structure",
-        "structure": "structure",
-        "pdb": "structure",
-        "docking": "docking",
-        "ligand": "docking",
-        "sequence design": "sequence",
-        "proteinmpnn": "sequence",
-        "molecule": "molecule",
-        "small molecule": "molecule",
-        "dna": "dna",
-        "genome": "dna",
-    }
-    needle = task
-    for key, value in synonyms.items():
-        if key in task:
-            needle = value
-            break
-    candidates = [
-        _model_brief(item)
-        for item in _model_defs()
-        if not item.get("retired")
-        and item.get("is_active") is not False
-        and (needle in str(item.get("task") or "").lower()
-             or needle in str(item.get("name") or "").lower()
-             or needle in str(item.get("description") or "").lower())
+        raise ToolError("Describe the task, for example protein folding, docking, pocket finding, embeddings or molecule generation.")
+    words = _task_words(task)
+
+    defs = [
+        dict(item) for item in _model_defs()
+        if not item.get("retired") and item.get("is_active") is not False
     ]
+    try:
+        annotate_models(defs)
+    except Exception:  # noqa: BLE001
+        pass
+
+    scored_ready: list[tuple[int, int, dict]] = []
+    for item in defs:
+        if _task_matches(item, words):
+            brief = _model_brief(item)
+            brief["ready_now"] = True
+            scored_ready.append((locality_rank(item), 0, brief))
+
+    customs = model_tools.accessible_custom_models(ctx, include_inactive=False)
+    for cm in customs:
+        brief = _custom_model_brief(cm)
+        if _task_matches(brief, words):
+            brief["ready_now"] = True
+            scored_ready.append((locality_rank(cm), 1, brief))
+
+    scored_ready.sort(key=lambda t: (t[0], t[1]))
+    ready_models = [entry for _, _, entry in scored_ready[:10]]
+
+    # Also surface deployable Model Library entries matching the task that aren't already in ready_models
+    seen_lib = {m.get("library_id") for m in ready_models if m.get("library_id")}
+    seen_ids = {str(m.get("id") or "") for m in ready_models}
+    library_candidates = []
+    for entry in cat.public_catalog():
+        if entry["id"] in seen_lib:
+            continue
+        if any(bid in seen_ids for bid in (entry.get("builtin_ids") or [])):
+            continue
+        hay = " ".join(str(entry.get(k) or "") for k in ("id", "name", "task", "category")).lower()
+        if any(w in hay for w in words):
+            library_candidates.append({
+                "id": entry["id"],
+                "name": entry["name"],
+                "source": "library",
+                "ready_now": False,
+                "deployable": bool(entry.get("deployable")),
+                "task": entry.get("task"),
+                "category": entry.get("category"),
+                "gpu": entry.get("gpu"),
+                "min_vram_gb": entry.get("min_vram_gb"),
+                "license": entry.get("license"),
+            })
+
+    summary = (
+        f"{len(ready_models)} ready model(s) (local/self-hosted first)"
+        + (f" and {len(library_candidates)} Model Library option(s)." if library_candidates else ".")
+        if (ready_models or library_candidates)
+        else "No active or library model matched that task."
+    )
     return _ok(
-        "Candidate models, best first." if candidates else "No active model matched that task.",
+        summary,
         task=task,
-        models=candidates[:8],
+        models=ready_models,
+        library_candidates=library_candidates[:8],
     )
 
 
@@ -1459,15 +1651,17 @@ TOOL_SPECS: list[ToolSpec] = [
              _schema({"job_id": {"type": "string"}}), get_job_timeline, "Jobs"),
 
     # models
-    ToolSpec("list_models", "List the models available on this Phonos instance, with their task.",
-             _schema({"include_retired": {"type": "boolean"}, "task": {"type": "string"}}),
+    ToolSpec("list_models", "List all active bio models available to run (built-in, self-hosted Model Library and custom BYOM models), with task and run location (runs_on).",
+             _schema({"include_retired": {"type": "boolean"}, "include_custom": {"type": "boolean"},
+                      "source": {"type": "string", "enum": ["all", "builtin", "custom"]},
+                      "task": {"type": "string"}, "query": {"type": "string"}}),
              list_models, "Models"),
-    ToolSpec("get_model", "Read one model definition, including its input fields and limits.",
+    ToolSpec("get_model", "Read one model definition (built-in, custom BYOM user-model-<id>, or Model Library entry), including its input fields and run location.",
              _schema({"model_id": {"type": "string"}}, ["model_id"]), get_model, "Models"),
-    ToolSpec("get_model_runtime", "Read live worker availability, active jobs and queue depth per model.",
+    ToolSpec("get_model_runtime", "Read live worker availability, run location, active jobs and queue depth per built-in model.",
              _schema({"model_ids": {"type": "array", "items": {"type": "string"}}}),
              get_model_runtime, "Models"),
-    ToolSpec("recommend_model", "Suggest active models for a task such as protein folding, docking or molecule generation.",
+    ToolSpec("recommend_model", "Suggest active built-in, custom/self-hosted, and deployable Model Library models for a task (folding, complex, docking, pockets, design, embeddings, DNA, molecules).",
              _schema({"task": {"type": "string"}}, ["task"]), recommend_model, "Models"),
 
     # files
@@ -1777,8 +1971,10 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
 # Bio-model tools import this module for its context and helpers. Adding them
 # here keeps the catalog in one list while the implementations stay separate.
 from .bio_tools import BIO_SPECS  # noqa: E402
+from .model_tools import MODEL_LIBRARY_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(BIO_SPECS)
+TOOL_SPECS.extend(MODEL_LIBRARY_SPECS)
 
 # Cowork (mxgpt parity) and science tools live in their own modules too.
 from .science_tools import SCIENCE_SPECS  # noqa: E402

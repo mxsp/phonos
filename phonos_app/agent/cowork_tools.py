@@ -87,7 +87,8 @@ def ws_write(ctx: ToolContext, args: dict) -> dict:
     if "content" not in args:
         raise ToolError('Parameter "content" is required.')
     data = _ws(workspace.write_text, ctx.db, _owner(ctx), path, str(args.get("content") or ""), chat_id=ctx.chat_id)
-    data.update({"ok": True, "summary": f"{'Created' if data['created'] else 'Updated'} {data['path']} ({data['bytes']} bytes). Undo is available in Changes."})
+    fid_note = f" (project file_id={data['file_id']})" if data.get("file_id") else ""
+    data.update({"ok": True, "summary": f"{'Created' if data['created'] else 'Updated'} {data['path']} ({data['bytes']} bytes){fid_note}. Undo is available in Changes."})
     return data
 
 
@@ -172,8 +173,9 @@ def ws_import_job_output(ctx: ToolContext, args: dict) -> dict:
         result = _ws(workspace.store_stream, ctx.db, _owner(ctx),
                      _dest(args, f"jobs/{job_id}/{chosen['name']}"), handle, chat_id=ctx.chat_id,
                      tool="ws_import_job_output", size_hint=size)
+    fid_note = f" (project file_id={result['file_id']})" if result.get("file_id") else ""
     result.update({"ok": True, "job_id": job_id, "artifact": chosen["name"],
-                   "summary": f"Copied {chosen['name']} of job {job_id} into the workspace as {result['path']}."})
+                   "summary": f"Copied {chosen['name']} of job {job_id} into the workspace as {result['path']}{fid_note}."})
     return result
 
 

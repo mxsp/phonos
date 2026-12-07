@@ -282,16 +282,45 @@ def _public_result(result):
 
 
 def trim_result(result: dict) -> str:
+    """Serialize a tool result bounded to ``MAX_TOOL_CHARS`` while keeping valid JSON."""
     result = _public_result(result)
     try:
         text = json.dumps(result, ensure_ascii=False, default=str)
     except Exception:  # noqa: BLE001
-        text = json.dumps({"ok": False, "error": "The tool result could not be serialised."})
-    if len(text) > MAX_TOOL_CHARS:
-        text = (text[:MAX_TOOL_CHARS] + f"\n… [harness] truncated: showed {MAX_TOOL_CHARS:,} of {len(text):,} "
-                "characters. Narrow the request (limit/offset, a line range, specific fields) instead of guessing "
-                "what was cut.")
-    return text
+        return json.dumps({"ok": False, "error": "The tool result could not be serialised."})
+    if len(text) <= MAX_TOOL_CHARS:
+        return text
+    # Try shrinking large string/list fields first so key metadata (ok, summary, error, ids) stays intact.
+    if isinstance(result, dict):
+        shrunk = {}
+        for key, value in result.items():
+            if key in ("ok", "summary", "error", "job_id", "file_id", "path", "model", "status", "count"):
+                shrunk[key] = value
+            elif isinstance(value, str) and len(value) > 4000:
+                shrunk[key] = value[:4000] + f"\n… (truncated {len(value) - 4000} chars)"
+            elif isinstance(value, list) and len(value) > 40:
+                shrunk[key] = value[:40]
+                shrunk[f"_{key}_truncated_from"] = len(value)
+            else:
+                shrunk[key] = value
+        shrunk["_truncated"] = True
+        try:
+            candidate = json.dumps(shrunk, ensure_ascii=False, default=str)
+            if len(candidate) <= MAX_TOOL_CHARS:
+                return candidate
+        except Exception:  # noqa: BLE001
+            pass
+        fallback = {
+            "ok": bool(result.get("ok", True)),
+            "summary": str(result.get("summary") or "")[:1000],
+            "_truncated": True,
+            "preview": text[: max(1000, MAX_TOOL_CHARS - 1600)],
+        }
+        if result.get("error"):
+            fallback["error"] = str(result.get("error"))[:1000]
+        return json.dumps(fallback, ensure_ascii=False, default=str)
+    return json.dumps({"ok": True, "_truncated": True, "preview": text[: max(1000, MAX_TOOL_CHARS - 200)]},
+                      ensure_ascii=False)
 
 
 def preview(result: dict, limit: int = 6000) -> str:

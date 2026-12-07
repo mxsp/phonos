@@ -297,17 +297,22 @@ def _job_metrics(outputs: list[dict]) -> dict:
 
 
 def compare_jobs(ctx: ToolContext, args: dict) -> dict:
+    from ..helpers.models import build_user_model_alias_map, get_supported_model_name
+
     refs = [str(r).strip() for r in (args.get("job_ids") or []) if str(r).strip()]
     refs = list(dict.fromkeys(refs))
     if not 2 <= len(refs) <= 5:
         raise ToolError('Pass 2 to 5 distinct "job_ids".')
+    umap = build_user_model_alias_map(ctx.db)
     jobs = []
     for ref in refs:
         job = _require_job(ctx, ref)
         project = _require_project(ctx, job.get("project_id"))
         outputs = _job_artifacts(project, job)
+        model_name = get_supported_model_name(job.get("model"), user_model_map=umap)
         jobs.append({
             "job_id": str(job.get("job_id")), "name": job.get("name"), "model": job.get("model"),
+            "model_name": model_name,
             "status": job.get("status"), "project": job.get("project_name"),
             "execution_time_s": job.get("execution_time"),
             "created_at": str(job.get("created_at") or "")[:19], "updated_at": str(job.get("updated_at") or "")[:19],

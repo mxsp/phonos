@@ -77,12 +77,12 @@ def _require_writable(owner) -> None:
         raise WorkspaceError("Your role in this project is read-only (viewer); Copilot cannot write files here.")
 
 
-def _registered(db, owner, full: str) -> None:
+def _registered(db, owner, full: str) -> int | None:
     if db is None or not _is_scope(owner):
-        return
+        return None
     from . import project_scope
 
-    project_scope.register_file(db, owner, full)
+    return project_scope.register_file(db, owner, full)
 
 
 def _unregistered(db, owner, full: str) -> None:
@@ -285,9 +285,12 @@ def write_text(db, user_id: int, rel: str, content: str, *, chat_id: int | None 
     with open(tmp, "wb") as handle:
         handle.write(data)
     os.replace(tmp, full)
-    _registered(db, user_id, full)
+    file_id = _registered(db, user_id, full)
     change_id = _log(db, user_id, chat_id, tool, clean, before, (True, data.decode("utf-8")))
-    return {"path": clean, "bytes": len(data), "created": not before[0], "change_id": change_id}
+    out = {"path": clean, "bytes": len(data), "created": not before[0], "change_id": change_id}
+    if file_id is not None:
+        out["file_id"] = file_id
+    return out
 
 
 def edit_text(db, user_id: int, rel: str, find: str, replace: str, *, replace_all: bool = False,
@@ -348,10 +351,13 @@ def store_bytes(db, user_id: int, rel: str, data: bytes, *, chat_id: int | None 
     os.makedirs(os.path.dirname(full), exist_ok=True)
     with open(full, "wb") as handle:
         handle.write(data)
-    _registered(db, user_id, full)
+    file_id = _registered(db, user_id, full)
     after_text = data.decode("utf-8") if len(data) <= MAX_LOG_TEXT and _is_text(data) else None
     change_id = _log(db, user_id, chat_id, tool, clean, before, (True, after_text))
-    return {"path": clean, "bytes": len(data), "change_id": change_id}
+    out = {"path": clean, "bytes": len(data), "change_id": change_id}
+    if file_id is not None:
+        out["file_id"] = file_id
+    return out
 
 
 def search(user_id: int, query: str, rel: str | None = "", *, content: bool = True, limit: int = 50) -> dict:

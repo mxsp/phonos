@@ -168,8 +168,8 @@ def config():
         "keys": agent_settings.key_status(db) if user.get("is_admin") else [],
         "tools": tool_summary(),
         "limits": {
-            "max_steps": 30,
-            "max_history": 100,
+            "max_steps": 40,
+            "max_history": 120,
             "max_text_chars": 24000,
         },
     })
@@ -673,32 +673,83 @@ def submit_agent_job():
         if not jobtokens.verify(auto_token, user["id"], chat_id, draft):
             return _error("The auto-run permission expired or does not match this job.", 403)
     # Support BYOM custom model jobs (user-model-<id>, user_model_<id>, custom-<id>,
-    # 16-char model_id slug, or Model Library catalog key) directly from Copilot
-    from ..helpers.models import canonical_model_id, resolve_user_model_id
+    # 16-char model_id slug, Model Library catalog key, or name) directly from Copilot.
+    from ..helpers.models import canonical_model_id
     from config import Config as _Cfg
-    custom_db_id = None
-    if not _Cfg.get_model_definition(canonical_model_id(model)):
-        custom_db_id = resolve_user_model_id(db, model)
-    if custom_db_id is not None or model.startswith("user-model-"):
-        if custom_db_id is None:
-            return _error("Invalid custom model identifier.", 400)
+    from . import model_tools
+
+    is_builtin = bool(_Cfg.get_model_definition(canonical_model_id(model)))
+    custom_item = None if is_builtin else model_tools.resolve_custom_model(ctx, model, include_inactive=True)
+    if custom_item is not None or model.startswith(("user-model-", "user_model_", "custom-", "custom_")):
+        if custom_item is None:
+            return _error("Custom model not found or access denied.", 404)
+        if not custom_item.get("is_active"):
+            return _error(f"Custom model '{custom_item['model_name']}' is currently inactive.", 400)
+
+        custom_db_id = int(custom_item["id"])
         canonical_model = f"user-model-{custom_db_id}"
         import uuid as _uuid
+        from datetime import datetime as _dt, timezone as _tz
         from ..helpers.custom_endpoint_runner import ensure_byom_schema, execute_custom_model_job_async
+        from ..helpers.usage_limits import charge_credits, has_enough_credits
+
         ensure_byom_schema(db)
-        mrow = db.execute("SELECT * FROM user_models WHERE id = %s", (custom_db_id,)).fetchone()
-        if not mrow:
-            return _error("Custom model not found.", 404)
-        mdict = dict(mrow)
+        mdict = model_tools._runner_row(custom_item)
+        inputs = dict(draft.get("custom_params")) if isinstance(draft.get("custom_params"), dict) else {}
+        if draft.get("sequence") and "sequence" not in inputs:
+            seq_field = next(
+                (f.get("name") for f in (custom_item.get("input_schema") or [])
+                 if isinstance(f, dict) and (f.get("type") == "sequence" or f.get("name") in ("sequence", "prompt"))),
+                "sequence",
+            )
+            inputs[seq_field] = draft["sequence"]
+        if draft.get("file_id") not in (None, ""):
+            file_fields = [
+                f.get("name") for f in (custom_item.get("input_schema") or [])
+                if isinstance(f, dict) and f.get("type") == "file" and f.get("name")
+            ]
+            if file_fields and file_fields[0] not in inputs:
+                inputs[file_fields[0]] = draft["file_id"]
+
+        # Validate required input_schema fields
+        for field in (custom_item.get("input_schema") or []):
+            if not isinstance(field, dict) or not field.get("name"):
+                continue
+            fname = field["name"]
+            if field.get("required") and inputs.get(fname) in (None, ""):
+                if field.get("default") is not None:
+                    inputs[fname] = field["default"]
+                else:
+                    return _error(f"Missing required field: {field.get('label') or fname}", 400)
+
+        # Credit check & debit (0 for local/self-hosted or disabled credits)
+        req_credits = model_tools.effective_custom_cost(db, mdict)
+        avail_credits = int(user.get("credits") or 0)
+        if req_credits > 0 and not has_enough_credits(db, avail_credits, req_credits):
+            return _error(f"Insufficient credits. Required: {req_credits}, Available: {avail_credits}", 402)
+        if req_credits > 0:
+            charge_credits(db, user["id"], req_credits)
+
         job_id = str(_uuid.uuid4())
         jname = str(draft.get("name") or f"{mdict.get('model_name')} Run")[:120]
-        inputs = draft.get("custom_params") if isinstance(draft.get("custom_params"), dict) else {}
-        if draft.get("sequence") and "sequence" not in inputs:
-            inputs["sequence"] = draft["sequence"]
+        job_payload = {
+            "job_id": job_id,
+            "model_id": custom_db_id,
+            "model_name": mdict.get("model_name"),
+            "input_data": inputs,
+            "created_at": _dt.now(_tz.utc).isoformat(),
+        }
+        try:
+            from encryption_util import encrypt as _enc
+
+            job_data_blob = _enc(json.dumps(job_payload).encode("utf-8"))
+        except Exception:  # noqa: BLE001
+            job_data_blob = json.dumps(job_payload).encode("utf-8")
+
         cur = db.execute(
-            "INSERT INTO jobs (job_id, project_id, creator_id, name, model, status, created_at) "
-            "VALUES (%s, %s, %s, %s, %s, 'queued', CURRENT_TIMESTAMP) RETURNING id",
-            (job_id, project_id, user["id"], jname, canonical_model),
+            "INSERT INTO jobs (job_id, project_id, creator_id, name, model, status, cost, job_data, created_at) "
+            "VALUES (%s, %s, %s, %s, %s, 'queued', %s, %s, CURRENT_TIMESTAMP) RETURNING id",
+            (job_id, project_id, user["id"], jname, canonical_model, req_credits, job_data_blob),
         )
         jf = cur.fetchone()
         job_db_id = int((jf["id"] if isinstance(jf, dict) or hasattr(jf, "keys") else jf[0]) if jf else cur.lastrowid)
@@ -707,8 +758,13 @@ def submit_agent_job():
             (job_db_id, custom_db_id),
         )
         db.commit()
-        if mdict.get("worker_endpoint_url"):
+
+        endpoint_url = str(mdict.get("worker_endpoint_url") or "").strip()
+        endpoint_mode = str(mdict.get("endpoint_mode") or ("direct_http" if endpoint_url else "webhook_bridge")).strip().lower()
+        dispatched_direct = bool(endpoint_url and endpoint_mode in ("direct_http", "nvidia_nim", "openai_compat", "huggingface"))
+        if dispatched_direct:
             from ..app import app as _flask_app, socketio as _sio
+
             execute_custom_model_job_async(
                 app=_flask_app,
                 socketio=_sio,
@@ -726,8 +782,9 @@ def submit_agent_job():
                 "name": jname,
                 "model": canonical_model,
                 "model_name": mdict.get("model_name") or canonical_model,
-                "status": "running" if mdict.get("worker_endpoint_url") else "queued",
-                "cost": 0,
+                "endpoint_mode": endpoint_mode,
+                "status": "running" if dispatched_direct else "queued",
+                "cost": req_credits,
                 "project_id": project_id,
             },
         }, 202)
@@ -815,12 +872,23 @@ def agent_job_status(job_id: str):
 @agent_bp.route("/api/agent/model-catalog", methods=["GET"])
 @login_required
 def model_catalog():
-    """The bio-model catalog for the UI, with the payload kinds each model takes."""
+    """The bio-model catalog for the UI: built-in models, custom BYOM models, and Model Library deployments."""
+    from ..helpers import model_deploy as dep
     from ..helpers import model_io
+    from ..helpers.model_location import annotate_models
+    from . import bio_tools, model_tools
     from .tools import _model_brief, _model_defs
 
+    db = get_db()
+    user = _user(db)
+    defs = _model_defs()
+    try:
+        annotate_models(defs)
+    except Exception:  # noqa: BLE001
+        pass
+
     models = []
-    for item in _model_defs():
+    for item in defs:
         brief = _model_brief(item)
         brief["accepts"] = list(model_io.MODEL_INPUT_KINDS.get(item.get("id"), ()))
         brief["accepts_labels"] = [
@@ -828,9 +896,45 @@ def model_catalog():
         ]
         brief["active"] = bool(item.get("is_active")) and not bool(item.get("retired"))
         models.append(brief)
+
+    ctx = ToolContext(db=db, user_id=user["id"], is_admin=bool(user.get("is_admin")))
+    custom_models = []
+    for cm in model_tools.accessible_custom_models(ctx, include_inactive=True):
+        accepts = bio_tools._custom_accepts_kinds(cm.get("input_schema") or [])
+        custom_models.append({
+            "id": cm["agent_model_id"],
+            "custom_id": cm["id"],
+            "name": cm["model_name"],
+            "short_name": cm["model_name"],
+            "description": cm["model_description"],
+            "source": "custom",
+            "library_id": cm.get("library_id"),
+            "endpoint_mode": cm["endpoint_mode"],
+            "runs_on": cm["runs_on"],
+            "output_extension": cm["output_format"],
+            "credit_cost": cm["effective_credit_cost"],
+            "active": bool(cm["is_active"]),
+            "accepts": accepts,
+            "accepts_labels": [model_io.KIND_LABELS.get(k, k) for k in accepts],
+            "total_jobs_run": cm["total_jobs_run"],
+        })
+
+    deployed_library = []
+    try:
+        for mid, rec in sorted(dep.list_deployments(db).items()):
+            deployed_library.append({
+                "id": mid,
+                "status": rec.get("status"),
+                "device": rec.get("device"),
+            })
+    except Exception:  # noqa: BLE001
+        pass
+
     return _json({
         "status": "success",
         "models": models,
+        "custom_models": custom_models,
+        "deployed_library": deployed_library,
         "kinds": [
             {"id": kind, "label": model_io.KIND_LABELS.get(kind, kind)}
             for kind in model_io.ALL_KINDS
@@ -848,37 +952,37 @@ def discovery_routines():
             "id": "target-triage",
             "title": "Target-to-Structure Rapid Triage",
             "category": "Structure",
-            "prompt": "Inspect my current project, analyse the target sequence composition/MW/pI, check active structure models (Boltz-2, OpenFold3, and any custom BYOM endpoints), and propose the optimal structure prediction run.",
+            "prompt": "Inspect my current project, analyse the target sequence composition/MW/pI, check active structure models (Boltz-2, OpenFold3, deployed Model Library and custom BYOM endpoints via list_models and check_model_providers), and propose the optimal structure prediction run.",
         },
         {
             "id": "plddt-loop-redesign",
             "title": "3D Confidence Audit & Loop Redesign",
             "category": "Design",
-            "prompt": "Run structure_confidence_plddt on the live 3D viewer structure (or latest completed structure job), identify all low-confidence segments (<70 pLDDT), and propose a stabilizing mutation scan or ProteinMPNN redesign.",
+            "prompt": "Run structure_confidence_plddt and analyze_structure_deep on the live 3D viewer structure (or latest completed structure job), identify low-confidence segments (<70 pLDDT) and pockets, and propose a stabilizing mutation scan or ProteinMPNN/LigandMPNN redesign.",
+        },
+        {
+            "id": "complex-interaction-audit",
+            "title": "Protein-Ligand Interaction & Pocket Audit",
+            "category": "3D",
+            "prompt": "Run analyze_protein_ligand_interactions and analyze_structure_deep on the open complex (or latest Boltz-2/OpenFold3/DiffDock job), summarise H-bonds, hydrophobic contacts, salt bridges and pi-stacking by residue, and suggest medicinal chemistry optimizations.",
         },
         {
             "id": "lead-admet-screen",
             "title": "Lead Optimization & Lipinski/QED Screen",
             "category": "Chemistry",
-            "prompt": "Profile our candidate SMILES ligands with admet_lipinski_profile, rank them by QED and Lipinski/Veber compliance, and recommend the top lead for DiffDock molecular docking.",
-        },
-        {
-            "id": "docking-workflow",
-            "title": "Receptor + Ligand Blind Docking Plan",
-            "category": "Docking",
-            "prompt": "Check our receptor PDB/mmCIF structure for embedded co-factors/ligands, validate the candidate ligand SMILES, and draft a DiffDock docking job.",
+            "prompt": "Profile our candidate SMILES ligands with admet_lipinski_profile, rank them by QED and Lipinski/Veber compliance, and recommend the top lead for DiffDock or GNINA molecular docking.",
         },
         {
             "id": "denovo-binder",
             "title": "De Novo Protein Binder Pipeline",
             "category": "Pipeline",
-            "prompt": "Plan an end-to-end binder discovery pipeline: RFdiffusion backbone generation -> ProteinMPNN sequence design -> Boltz-2 complex validation, including input/output handoffs.",
+            "prompt": "Plan an end-to-end binder discovery pipeline: RFdiffusion backbone generation -> ProteinMPNN/LigandMPNN sequence design -> Boltz-2/Chai-1 complex validation, including input/output handoffs via ws_import_job_output.",
         },
         {
             "id": "custom-endpoint-bench",
-            "title": "Custom BYOM Endpoint Discovery",
+            "title": "Custom BYOM & Model Library Fleet Check",
             "category": "Models",
-            "prompt": "Call list_custom_models to inspect our lab's registered custom endpoints, summarise their input schemas and protocols, and help me prepare a test run.",
+            "prompt": "Call check_model_providers, list_custom_models, and list_model_library to audit our server's bio-model readiness (local containers, NVIDIA NIM key, custom BYOM endpoints), test custom endpoint reachability if needed, and help me prepare a run.",
         },
     ]
     return _json({"status": "success", "routines": routines})

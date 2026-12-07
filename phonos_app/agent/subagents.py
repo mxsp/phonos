@@ -21,7 +21,7 @@ from typing import Callable
 from .concurrency import pause
 
 MAX_PARALLEL = 4
-SUB_MAX_STEPS = 6
+SUB_MAX_STEPS = 10
 SUB_TIMEOUT_S = 600
 
 ROLES = {
@@ -41,7 +41,8 @@ EXCLUDED_TOOLS = {
     "delegate_task", "delegate_parallel", "update_plan",
     "run_command", "run_python", "phonos_cli",
     "ws_write", "ws_edit", "ws_delete", "ws_import_project_file", "ws_import_job_output",
-    "save_note", "delete_note", "propose_job", "database_import",
+    "save_note", "delete_note", "propose_job", "propose_custom_model_job", "wait_for_job",
+    "database_import", "deploy_library_model", "manage_library_model",
 }
 
 
@@ -50,7 +51,8 @@ def sub_tool_names() -> list[str]:
 
     return [spec.name for spec in TOOL_SPECS
             if spec.name not in EXCLUDED_TOOLS and not spec.action and not spec.write
-            and not getattr(spec, "approval", False) and not getattr(spec, "mutates", False)]
+            and not getattr(spec, "approval", False) and not getattr(spec, "mutates", False)
+            and not getattr(spec, "admin_only", False)]
 
 
 def _schemas(web_enabled: bool) -> list[dict]:
@@ -85,13 +87,14 @@ def _system(role: str, user: dict) -> str:
 
 def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile_id: str | None,
             model: str, web_enabled: bool, reasoning_effort: str | None, emit: Callable[[dict], None],
-            should_stop: Callable[[], bool], sub_id: str, page_context: dict | None = None) -> dict:
+            should_stop: Callable[[], bool], sub_id: str, page_context: dict | None = None,
+            scope=None, max_tokens: int | None = None) -> dict:
     """Run one subagent to completion (blocking).  Safe to call in a thread."""
     from .db import independent_db
     from .llm import ProviderError, stream_completion
     from . import toolcalls
     from .store import trim_result
-    from .tools import ToolContext, ToolError, execute_tool
+    from .tools import TOOLS, ToolContext, ToolError, execute_tool
 
     role = normalise_role(role)
     started = time.monotonic()
@@ -103,6 +106,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
         prompt += "\n\nContext from the main assistant (data):\n" + context_text.strip()[:12000]
     messages.append({"role": "user", "content": prompt})
     tools = _schemas(web_enabled)
+    allowed_names = set(sub_tool_names())
     known = {tool["function"]["name"] for tool in tools}
     text_tools = False
     answer = ""
@@ -110,26 +114,33 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
     error = ""
     steps = 0
+    failures: dict[str, int] = {}
     with app.app_context():
         with independent_db() as db:
             ctx = ToolContext(db=db, user_id=user["id"], is_admin=bool(user.get("is_admin")),
-                              context=page_context, user=user)
-            for steps in range(1, SUB_MAX_STEPS + 1):
+                              context=page_context, user=user, extras={"scope": scope} if scope else {})
+            for steps in range(1, SUB_MAX_STEPS + 2):
                 if should_stop() or time.monotonic() - started > SUB_TIMEOUT_S:
                     error = "stopped"
                     break
+                wrap_up = steps > SUB_MAX_STEPS
+                if wrap_up:
+                    messages.append({"role": "user", "content": (
+                        "[harness] Subagent step limit reached. Do not call tools; summarize your findings concisely."
+                    )})
                 text_parts: list[str] = []
                 calls: list[dict] = []
                 raw_blocks = None
                 pending = ""
                 last_flush = time.monotonic()
                 send = toolcalls.to_text_protocol(messages) if text_tools else messages
+                send_tools = None if (wrap_up or text_tools) else (tools or None)
                 try:
                     for event in stream_completion(
-                        db=db, model=model, messages=send, tools=None if text_tools else (tools or None),
+                        db=db, model=model, messages=send, tools=send_tools,
                         temperature=0.2,
                         timeout_s=180, session_id=f"phonos-sub-{sub_id}", profile_id=profile_id,
-                        reasoning_effort=reasoning_effort,
+                        reasoning_effort=reasoning_effort, max_tokens=max_tokens,
                     ):
                         if should_stop():
                             break
@@ -158,9 +169,13 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                 if pending:
                     emit({"type": "subagent_delta", "sub_id": sub_id, "text": pending})
                 content = "".join(text_parts)
-                if not calls and "<tool_call" in content:
-                    content, calls = toolcalls.extract_text_calls(content, known)
+                if (not calls and not wrap_up
+                        and (text_tools or "<tool_call" in content or "<function_call" in content
+                             or "[TOOL_CALLS]" in content)):
+                    content, calls = toolcalls.extract_text_calls(content, known, allow_fenced=text_tools)
                     raw_blocks = None
+                if wrap_up:
+                    calls = []
                 if not calls:
                     answer = content
                     break
@@ -174,43 +189,51 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                     call_id = str(call.get("id") or f"sub_{steps}_{index}")
                     call["id"] = call_id
                     args = None
+                    problem = ""
                     try:
                         args = toolcalls.parse_arguments(fn.get("arguments"))
                     except toolcalls.ArgumentError as exc:
-                        result = {"ok": False, "error": f"Arguments could not be read: {exc}"}
-                    if args is None:
-                        pass
-                    elif name not in sub_tool_names():
-                        result = {"ok": False, "error": f"{name} is not available to subagents."}
+                        problem = f"Arguments could not be read: {exc}"
+                    if not problem and name not in allowed_names:
+                        problem = f"{name} is not available to subagents."
+                    spec = TOOLS.get(name) if not problem else None
+                    if not problem and spec is not None:
+                        args, issues = toolcalls.validate(args, spec.parameters)
+                        if issues:
+                            problem = f"Invalid arguments for {name}: " + "; ".join(issues) + "."
+                    sig = toolcalls.call_signature(name, args or {})
+                    if not problem and failures.get(sig, 0) >= 2:
+                        problem = "This exact call already failed twice. Change approach or report the issue."
+                    if problem:
+                        result = {"ok": False, "error": problem}
                     else:
                         try:
                             result = execute_tool(ctx, name, args, web_enabled=web_enabled)
                         except ToolError as exc:
                             result = {"ok": False, "error": str(exc)}
+                    if not bool(result.get("ok", True)):
+                        failures[sig] = failures.get(sig, 0) + 1
                     used.append(name)
                     emit({"type": "subagent_tool", "sub_id": sub_id, "name": name,
                           "ok": bool(result.get("ok", True)),
                           "summary": str(result.get("summary") or result.get("error") or "")[:240]})
                     messages.append({"role": "tool", "tool_call_id": call_id, "_name": name,
                                      "content": trim_result(result)})
-            else:
-                error = error or "The subagent reached its step limit."
-                answer = answer or "".join(text_parts) if steps else ""
     duration = round(time.monotonic() - started, 1)
     result = {
         "sub_id": sub_id, "role": role, "task": task[:400], "ok": bool(answer) and not (error and not answer),
-        "answer": answer.strip()[:16000], "error": error, "tools_used": used, "steps": steps,
+        "answer": answer.strip()[:16000], "error": error, "tools_used": used, "steps": min(steps, SUB_MAX_STEPS),
         "duration_s": duration, "model": model, "usage": usage_total,
     }
     emit({"type": "subagent_done", "sub_id": sub_id, "ok": result["ok"], "error": error,
           "answer": result["answer"][:4000], "duration_s": duration, "tools_used": len(used),
-          "steps": steps})
+          "steps": min(steps, SUB_MAX_STEPS)})
     return result
 
 
 def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, model: str, web_enabled: bool,
              reasoning_effort: str | None, should_stop: Callable[[], bool], page_context: dict | None = None,
-             id_prefix: str = "sub"):
+             id_prefix: str = "sub", scope=None, max_tokens: int | None = None):
     """Run subagents in threads; yield progress events, finally ``{"type": "_results", ...}``."""
     events: "queue.Queue[dict]" = queue.Queue()
     results: dict[str, dict] = {}
@@ -224,6 +247,7 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
                 context_text=str(spec.get("context") or ""), profile_id=profile_id, model=model,
                 web_enabled=web_enabled, reasoning_effort=reasoning_effort, emit=events.put,
                 should_stop=should_stop, sub_id=sub_id, page_context=page_context,
+                scope=scope, max_tokens=max_tokens,
             )
         except Exception as exc:  # noqa: BLE001 - one failed helper must not break the turn
             results[sub_id] = {"sub_id": sub_id, "ok": False, "error": f"Subagent failed: {exc}",

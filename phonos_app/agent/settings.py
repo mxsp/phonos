@@ -36,9 +36,9 @@ DEFAULTS = {
     "models_url": GEMINI_MODELS,
     "model": "gemini-3.5-flash",
     "temperature": "0.2",
-    "max_steps": "10",
-    "timeout_s": "90",
-    "history_messages": "24",
+    "max_steps": "16",
+    "timeout_s": "180",
+    "history_messages": "40",
     "web_enabled": "1",
     "system_prompt": "",
     # Cowork defaults
@@ -51,7 +51,7 @@ DEFAULTS = {
     # Harness
     "harness_prompt": "",
     "tool_mode": "auto",
-    "max_tokens": "8192",
+    "max_tokens": "16384",
 }
 
 DEFAULT_PROFILE = "default"
@@ -90,7 +90,7 @@ PRESETS = [
         "label": "OpenRouter",
         "base_url": "https://openrouter.ai/api/v1",
         "models_url": "https://openrouter.ai/api/v1/models",
-        "model": "google/gemini-2.5-flash",
+        "model": "google/gemini-3.5-flash",
         "key_env": "OPENROUTER_API_KEY",
     },
     {
@@ -554,7 +554,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if not 0 <= temperature <= 2:
             raise SettingsError("Temperature must be between 0 and 2.")
         updates["temperature"] = str(temperature)
-    for name, low, high in (("max_steps", 1, 30), ("timeout_s", 15, 900), ("history_messages", 4, 100),
+    for name, low, high in (("max_steps", 1, 40), ("timeout_s", 15, 900), ("history_messages", 4, 120),
                             ("max_tokens", 256, 128000)):
         if name in payload:
             try:

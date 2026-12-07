@@ -379,11 +379,13 @@
         body.appendChild(projectRow);
         const rows = [
             ['Model', modelName],
+            ['Runs on', action.runs_on && action.runs_on.label ? action.runs_on.label : ''],
             ['Name', draft.name || ''],
             ['Input', action.input_summary || (draft.sequence ? draft.sequence.length + ' residues' : 'file #' + draft.file_id)],
             ['Cost', (action.cost != null ? action.cost + ' credits' : '') + (action.credits != null ? ' · ' + action.credits + ' available' : '')],
         ];
         rows.forEach(function (pair) {
+            if (!pair[1]) return;
             body.appendChild(h('div', { class: 'pa-context-row' }, [
                 h('span', { class: 'pa-context-key', text: pair[0] }),
                 h('span', { class: 'pa-context-value', text: String(pair[1] == null ? '' : pair[1]) }),
@@ -417,6 +419,12 @@
             body.appendChild(h('details', { class: 'pa-tool-args' }, [
                 h('summary', { text: 'Input preview' }),
                 h('pre', { text: String(draft.sequence).slice(0, 2000) }),
+            ]));
+        }
+        if (draft.custom_params && Object.keys(draft.custom_params).length) {
+            body.appendChild(h('details', { class: 'pa-tool-args' }, [
+                h('summary', { text: 'Parameters' }),
+                h('pre', { text: JSON.stringify(draft.custom_params, null, 2).slice(0, 3000) }),
             ]));
         }
         const status = h('div', { class: 'pa-settings-status' });
@@ -2079,65 +2087,81 @@
         const list = h('div', { class: 'pa-model-list' });
         host.appendChild(list);
         let models = [];
+        let customModels = [];
+        const renderCard = function (model, isCustom) {
+            const ready = model.active;
+            const detail = h('div', { class: 'pa-model-detail', hidden: true });
+            const costVal = model.credit_cost != null ? model.credit_cost : (isCustom ? 0 : 20);
+            const locLabel = model.runs_on && model.runs_on.label ? model.runs_on.label : '';
+            const card = h('article', { class: 'pa-model-card' + (ready ? '' : ' is-retired') }, [
+                h('div', { class: 'pa-model-head' }, [
+                    h('strong', { text: model.short_name || model.name }),
+                    h('span', { class: 'pa-badge ' + (ready ? '' : 'is-off'), text: ready ? (isCustom ? 'custom' : 'active') : (isCustom ? 'inactive' : 'retired') }),
+                    locLabel ? h('span', { class: 'pa-badge', text: locLabel }) : null,
+                    h('span', { class: 'pa-model-cost', text: costVal + ' cr' }),
+                ]),
+                h('p', { class: 'pa-model-task', text: (isCustom ? (model.endpoint_mode || 'custom') : (model.task || '').replace(/_/g, ' ')) + (model.output_extension ? ' → ' + model.output_extension : '') }),
+                h('p', { class: 'pa-tool-desc', text: model.description || '' }),
+                h('div', { class: 'pa-model-kinds' }, (model.accepts_labels || []).map(function (label) {
+                    return h('span', { class: 'pa-kind', text: label });
+                })),
+                h('div', { class: 'pa-model-actions' }, [
+                    button('Ask Copilot', 'pa-btn pa-btn-sm', function () {
+                        state.stageEls.input.value = isCustom
+                            ? 'Inspect custom model ' + model.id + ' (' + (model.short_name || model.name) +
+                                ') with get_custom_model, ask me for its required inputs, and propose a run.'
+                            : 'I want to use ' + (model.short_name || model.name) +
+                                '. Ask me for the project and the ' + ((model.accepts_labels || ['input'])[0] || 'input') +
+                                ', validate it, and then call propose_job so I can confirm the run.';
+                        setTab('chat');
+                        focusComposer();
+                    }, 'spark'),
+                    button('Schema', 'pa-btn pa-btn-sm', async function () {
+                        detail.hidden = !detail.hidden;
+                        if (!detail.hidden) {
+                            detail.textContent = 'Loading…';
+                            try {
+                                const response = await api('POST', '/tools/model_input_schema/run', {
+                                    arguments: { model_id: model.id }, context: currentContext(),
+                                });
+                                detail.textContent = JSON.stringify(response.result, null, 2);
+                            } catch (err) { detail.textContent = err.message; }
+                        }
+                    }),
+                    button(isCustom ? 'Custom Models' : 'Wizard', 'pa-btn pa-btn-sm', function () {
+                        handleAction({ type: 'open_view', view: isCustom ? 'user-models' : 'submit-job' });
+                    }),
+                ]),
+                detail,
+            ]);
+            if (!ready && model.replacement) {
+                card.appendChild(h('p', { class: 'pa-muted', text: 'Replacement: ' + model.replacement }));
+            }
+            return card;
+        };
         const render = function () {
             clear(list);
-            const visible = models.filter(function (model) {
-                return filter.querySelector('input').checked || model.active;
-            });
-            if (!visible.length) {
+            const showInactive = filter.querySelector('input').checked;
+            const visibleCustom = customModels.filter(function (m) { return showInactive || m.active; });
+            const visible = models.filter(function (m) { return showInactive || m.active; });
+            if (!visible.length && !visibleCustom.length) {
                 list.appendChild(h('p', { class: 'pa-muted', text: 'No model matches.' }));
                 return;
             }
-            visible.forEach(function (model) {
-                const ready = model.active;
-                const detail = h('div', { class: 'pa-model-detail', hidden: true });
-                const card = h('article', { class: 'pa-model-card' + (ready ? '' : ' is-retired') }, [
-                    h('div', { class: 'pa-model-head' }, [
-                        h('strong', { text: model.short_name || model.name }),
-                        h('span', { class: 'pa-badge ' + (ready ? '' : 'is-off'), text: ready ? 'active' : 'retired' }),
-                        h('span', { class: 'pa-model-cost', text: (model.credit_cost || 20) + ' cr' }),
-                    ]),
-                    h('p', { class: 'pa-model-task', text: (model.task || '').replace(/_/g, ' ') + (model.output_extension ? ' → ' + model.output_extension : '') }),
-                    h('p', { class: 'pa-tool-desc', text: model.description || '' }),
-                    h('div', { class: 'pa-model-kinds' }, (model.accepts_labels || []).map(function (label) {
-                        return h('span', { class: 'pa-kind', text: label });
-                    })),
-                    h('div', { class: 'pa-model-actions' }, [
-                        button('Ask Copilot', 'pa-btn pa-btn-sm', function () {
-                            state.stageEls.input.value = 'I want to use ' + (model.short_name || model.name) +
-                                '. Ask me for the project and the ' + ((model.accepts_labels || ['input'])[0] || 'input') +
-                                ', validate it, and then call propose_job so I can confirm the run.';
-                            setTab('chat');
-                            focusComposer();
-                        }, 'spark'),
-                        button('Schema', 'pa-btn pa-btn-sm', async function () {
-                            detail.hidden = !detail.hidden;
-                            if (!detail.hidden) {
-                                detail.textContent = 'Loading…';
-                                try {
-                                    const response = await api('POST', '/tools/model_input_schema/run', {
-                                        arguments: { model_id: model.id }, context: currentContext(),
-                                    });
-                                    detail.textContent = JSON.stringify(response.result, null, 2);
-                                } catch (err) { detail.textContent = err.message; }
-                            }
-                        }),
-                        button('Wizard', 'pa-btn pa-btn-sm', function () {
-                            handleAction({ type: 'open_view', view: 'submit-job' });
-                        }),
-                    ]),
-                    detail,
-                ]);
-                if (!ready && model.replacement) {
-                    card.appendChild(h('p', { class: 'pa-muted', text: 'Replacement: ' + model.replacement }));
-                }
-                list.appendChild(card);
-            });
+            if (visibleCustom.length) {
+                list.appendChild(h('h3', { class: 'pa-section-label', text: 'Custom & Self-Hosted Models · ' + visibleCustom.length }));
+                visibleCustom.forEach(function (m) { list.appendChild(renderCard(m, true)); });
+            }
+            if (visible.length) {
+                if (visibleCustom.length) list.appendChild(h('h3', { class: 'pa-section-label', text: 'Built-in Models · ' + visible.length }));
+                visible.forEach(function (m) { list.appendChild(renderCard(m, false)); });
+            }
         };
         filter.querySelector('input').addEventListener('change', render);
         list.appendChild(h('p', { class: 'pa-muted', text: 'Loading models…' }));
         api('GET', '/model-catalog').then(function (data) {
             models = data.models || [];
+            customModels = data.custom_models || [];
             render();
         }).catch(function (err) { clear(list); list.appendChild(h('p', { class: 'pa-error', text: err.message })); });
     }
@@ -2707,11 +2731,11 @@
         [['auto', 'Auto – native tool calls, text protocol if the model has none'], ['native', 'Native function calling only'], ['text', 'Text protocol (for models without tool support)']]
             .forEach(function (pair) { toolMode.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         toolMode.value = settings.tool_mode || 'auto';
-        const maxSteps = h('input', { type: 'number', min: '1', max: '30', value: settings.max_steps || '10', disabled: !isAdmin });
-        const maxTokens = h('input', { type: 'number', min: '256', max: '128000', step: '256', value: settings.max_tokens || '8192', disabled: !isAdmin });
+        const maxSteps = h('input', { type: 'number', min: '1', max: '40', value: settings.max_steps || '16', disabled: !isAdmin });
+        const maxTokens = h('input', { type: 'number', min: '256', max: '128000', step: '256', value: settings.max_tokens || '16384', disabled: !isAdmin });
         const temperature = h('input', { type: 'number', min: '0', max: '2', step: '0.1', value: settings.temperature || '0.2', disabled: !isAdmin });
-        const timeout = h('input', { type: 'number', min: '15', max: '900', value: settings.timeout_s || '90', disabled: !isAdmin });
-        const history = h('input', { type: 'number', min: '4', max: '100', value: settings.history_messages || '24', disabled: !isAdmin });
+        const timeout = h('input', { type: 'number', min: '15', max: '900', value: settings.timeout_s || '180', disabled: !isAdmin });
+        const history = h('input', { type: 'number', min: '4', max: '120', value: settings.history_messages || '40', disabled: !isAdmin });
         const web = h('input', { type: 'checkbox', checked: !!settings.web_enabled, disabled: !isAdmin });
         const harness = h('textarea', { rows: '16', class: 'pa-harness-text', disabled: !isAdmin, spellcheck: 'false' });
         const operator = h('textarea', { rows: '4', disabled: !isAdmin, placeholder: 'Optional extra instruction for your team (house style, preferred tools, project conventions …).' });

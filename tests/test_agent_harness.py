@@ -492,3 +492,151 @@ def test_openai_stream_separates_parallel_calls_without_index(monkeypatch):
     assert [c["function"]["name"] for c in calls] == ["sequence_analysis", "propose_job"]
     assert json.loads(calls[1]["function"]["arguments"]) == {"model_id": "type-9"}
     assert calls[1]["extra_content"]["google"]["thought_signature"] == "S-b"
+
+
+# ---------------------------------------------------------------------------
+# harness v3: defaults, validation, <think>, compaction, empty-reply recovery
+# ---------------------------------------------------------------------------
+def test_defaults_and_limits_updated(client):
+    cfg = client.get("/api/agent/config").get_json()
+    s = cfg["settings"]
+    assert s["max_steps"] == "16"
+    assert s["timeout_s"] == "180"
+    assert s["history_messages"] == "40"
+    assert s["max_tokens"] == "16384"
+    assert cfg["limits"]["max_steps"] == 40
+    assert cfg["limits"]["max_history"] == 120
+    assert client.put("/api/agent/settings", json={"max_steps": 40, "history_messages": 120}).status_code == 200
+    assert client.put("/api/agent/settings", json={"max_steps": 41}).status_code == 400
+    assert client.put("/api/agent/settings", json={"history_messages": 121}).status_code == 400
+
+
+def test_toolcalls_enhanced_validation_and_formats():
+    schema = {
+        "type": "object",
+        "properties": {
+            "model_id": {"type": "string"},
+            "sort": {"type": "string", "enum": ["relevance", "date"]},
+            "custom_params": {"type": "object"},
+            "flag": {"type": "boolean"},
+        },
+        "required": ["model_id"],
+    }
+    fixed, issues = toolcalls.validate(
+        {"model_id": "type-9", "sort": "Date", "custom_params": '{"num_poses": 5}', "flag": "yes"},
+        schema,
+    )
+    assert issues == []
+    assert fixed["sort"] == "date"
+    assert fixed["custom_params"] == {"num_poses": 5}
+    assert fixed["flag"] is True
+
+    _, issues2 = toolcalls.validate({"model": "type-9", "sort": "bogus"}, schema)
+    assert any("did you mean 'model_id' instead of 'model'" in m for m in issues2)
+    assert any("must be one of ['relevance', 'date']" in m for m in issues2)
+
+    known = {"calculate", "list_models"}
+    # <function_call>
+    cleaned, calls = toolcalls.extract_text_calls(
+        'Checking. <function_call>{"name": "calculate", "arguments": {"expression": "3*3"}}</function_call>',
+        known,
+    )
+    assert cleaned == "Checking." and calls[0]["function"]["name"] == "calculate"
+    # Mistral [TOOL_CALLS]
+    cleaned, calls = toolcalls.extract_text_calls(
+        'Sure [TOOL_CALLS] [{"name": "list_models", "arguments": {}}]',
+        known,
+    )
+    assert cleaned == "Sure" and calls[0]["function"]["name"] == "list_models"
+    # StreamFilter holds back <function_call>
+    sf = toolcalls.StreamFilter()
+    out = "".join(sf.feed(p) for p in ["Hi <func", "tion_call>{\"name\":\"calculate\"}</function_call>"])
+    assert out == "Hi " and sf.flush() == ""
+
+
+def test_openai_max_tokens_and_inline_think_splitter(monkeypatch):
+    sent_payloads = []
+
+    def fake_post(info, payload, *, timeout):
+        sent_payloads.append(dict(payload))
+        lines = [
+            "data: " + json.dumps({"choices": [{"delta": {"content": "<thi"}}]}) + "\n",
+            "data: " + json.dumps({"choices": [{"delta": {"content": "nk>plan A</thi"}}]}) + "\n",
+            "data: " + json.dumps({"choices": [{"delta": {"content": "nk>Final answer."}}]}) + "\n",
+            "data: [DONE]\n",
+        ]
+        return _FakeResponse(lines)
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    info = {"base_url": "http://127.0.0.1:11434/v1", "keyless": True}
+    events = list(llm.stream_completion(
+        db=None, model="qwen3:14b", info=info, messages=[{"role": "user", "content": "hi"}], max_tokens=4096,
+    ))
+    assert sent_payloads[0]["max_tokens"] == 4096
+    assert "".join(e["text"] for e in events if e["type"] == "reasoning") == "plan A"
+    assert events[-1]["content"] == "Final answer."
+
+    # OpenAI reasoning model sends max_completion_tokens and omits temperature
+    sent_payloads.clear()
+    list(llm.stream_completion(
+        db=None, model="o3-mini", info=info, messages=[{"role": "user", "content": "hi"}], max_tokens=4096,
+    ))
+    assert sent_payloads[0]["max_completion_tokens"] == 4096
+    assert "max_tokens" not in sent_payloads[0]
+    assert "temperature" not in sent_payloads[0]
+
+
+def test_store_trim_result_stays_valid_json():
+    from phonos_app.agent import store
+
+    big = {"ok": False, "summary": "Failed run", "error": "Boom", "content": "X" * 40000}
+    trimmed = store.trim_result(big)
+    assert len(trimmed) <= store.MAX_TOOL_CHARS
+    parsed = json.loads(trimmed)
+    assert parsed["ok"] is False
+    assert parsed["summary"] == "Failed run"
+    assert parsed["error"] == "Boom"
+    assert parsed["_truncated"] is True
+
+
+def test_runner_compacts_on_context_overflow_and_recovers_empty_reply(client, monkeypatch):
+    from phonos_app.agent import runner
+
+    client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local"})
+    step_count = {"n": 0}
+
+    def fake_stream(**kwargs):
+        step_count["n"] += 1
+        if step_count["n"] == 1:
+            yield {"type": "done", "usage": {}, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "calculate", "arguments": '{"expression": "1+1"}'}},
+            ]}
+            return
+        if step_count["n"] == 2:
+            # First turn after tool: emit empty response to verify single harness nudge
+            yield {"type": "done", "usage": {}, "tool_calls": [], "finish_reason": "stop"}
+            return
+        assert "[harness]" in kwargs["messages"][-1]["content"]
+        yield {"type": "text", "text": "The sum is 2."}
+        yield {"type": "done", "usage": {}, "tool_calls": [], "finish_reason": "stop"}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
+    events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "1+1"}).get_data(as_text=True))
+    assert "The sum is 2." in "".join(e["text"] for e in events if e["type"] == "delta")
+
+    # Now simulate context overflow on a multi-turn chat -> automatic compaction & retry
+    overflow_calls = {"n": 0}
+
+    def fake_overflow(**kwargs):
+        overflow_calls["n"] += 1
+        if overflow_calls["n"] == 1:
+            raise llm.ProviderError("maximum context length exceeded", 400, "context")
+        yield {"type": "text", "text": "Recovered after compaction."}
+        yield {"type": "done", "usage": {}, "tool_calls": [], "finish_reason": "stop"}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_overflow)
+    events2 = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "continue"}).get_data(as_text=True))
+    assert any(e["type"] == "notice" and "Compacted" in e["text"] for e in events2)
+    assert "Recovered after compaction." in "".join(e["text"] for e in events2 if e["type"] == "delta")
+

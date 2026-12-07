@@ -35,12 +35,13 @@ from .settings import provider as provider_config
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
 RETRY_DELAYS = (1.5, 4.0)
-DEFAULT_MAX_TOKENS = 8192
+DEFAULT_MAX_TOKENS = 16384
 
 _TOOLS_UNSUPPORTED = re.compile(
     r"(does not support tools|doesn't support tools|not support(ed)? (for )?(tool|function)|"
     r"tool use is not supported|tools? (are|is) not supported|no endpoints found that support tool|"
-    r"function calling is not (enabled|supported)|tool_choice.*not supported|unsupported.*tools)",
+    r"function calling is not (enabled|supported)|tool_choice.*not supported|unsupported.*tools|"
+    r"tool calling is not (enabled|supported)|does not support function)",
     re.IGNORECASE,
 )
 
@@ -145,19 +146,82 @@ def _is_reasoning_model(model: str) -> bool:
     return bool(re.match(r"^(o\d|gpt-5)", name))
 
 
+class _ThinkSplitter:
+    """Split inline ``<think>...</think>`` blocks (Qwen3/DeepSeek-R1/QwQ on Ollama/vLLM) into reasoning events."""
+
+    OPEN = "<think>"
+    CLOSE = "</think>"
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+
+    def feed(self, text: str) -> list[tuple[str, str]]:
+        self._buf += text
+        out: list[tuple[str, str]] = []
+        while self._buf:
+            if not self._in_think:
+                idx = self._buf.find(self.OPEN)
+                if idx >= 0:
+                    if idx > 0:
+                        out.append(("text", self._buf[:idx]))
+                    self._buf = self._buf[idx + len(self.OPEN):]
+                    self._in_think = True
+                    continue
+                keep = self._partial_suffix(self._buf, self.OPEN)
+                emit = self._buf[:len(self._buf) - keep]
+                if emit:
+                    out.append(("text", emit))
+                self._buf = self._buf[len(self._buf) - keep:]
+                break
+            else:
+                idx = self._buf.find(self.CLOSE)
+                if idx >= 0:
+                    if idx > 0:
+                        out.append(("reasoning", self._buf[:idx]))
+                    self._buf = self._buf[idx + len(self.CLOSE):]
+                    self._in_think = False
+                    continue
+                keep = self._partial_suffix(self._buf, self.CLOSE)
+                emit = self._buf[:len(self._buf) - keep]
+                if emit:
+                    out.append(("reasoning", emit))
+                self._buf = self._buf[len(self._buf) - keep:]
+                break
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        if not self._buf:
+            return []
+        kind = "reasoning" if self._in_think else "text"
+        rest, self._buf = self._buf, ""
+        return [(kind, rest)]
+
+    @staticmethod
+    def _partial_suffix(buf: str, tag: str) -> int:
+        for size in range(min(len(tag) - 1, len(buf)), 0, -1):
+            if tag.startswith(buf[-size:]):
+                return size
+        return 0
+
+
 # ---------------------------------------------------------------------------
 # OpenAI-compatible
 # ---------------------------------------------------------------------------
 def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, reasoning_effort,
                    max_tokens) -> Iterator[dict]:
+    reasoning_model = _is_reasoning_model(model)
     payload: dict[str, Any] = {
         "model": model,
         "messages": _strip_private(messages),
         "stream": True,
         "stream_options": {"include_usage": True},
     }
-    if not _is_reasoning_model(model):
+    if not reasoning_model:
         payload["temperature"] = max(0.0, min(float(temperature if temperature is not None else 0.2), 2.0))
+    if max_tokens is not None:
+        limit = max(256, min(int(max_tokens), 128000))
+        payload["max_completion_tokens" if reasoning_model else "max_tokens"] = limit
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
@@ -165,7 +229,7 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
         payload["reasoning_effort"] = reasoning_effort
 
     # Some compatible servers reject optional fields; drop the one they name and retry.
-    optional = ("stream_options", "reasoning_effort", "temperature", "tool_choice")
+    optional = ("stream_options", "reasoning_effort", "max_completion_tokens", "max_tokens", "temperature", "tool_choice")
     response = None
     for _ in range(len(optional) + 1):
         try:
@@ -196,6 +260,7 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
     calls: dict[int, dict] = {}
     usage: dict = {}
     finish_reason = ""
+    splitter = _ThinkSplitter()
     try:
         with response:
             for line in _sse_lines(response):
@@ -228,14 +293,19 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
                 delta = choice.get("delta") or {}
                 if not delta and choice.get("message"):
                     delta = choice["message"]
-                text = _content_text(delta.get("content"))
-                if text:
-                    content.append(text)
-                    yield {"type": "text", "text": text}
-                think = _content_text(delta.get("reasoning_content") or delta.get("reasoning"))
+                think = _content_text(delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking"))
                 if think:
                     reasoning.append(think)
                     yield {"type": "reasoning", "text": think}
+                text = _content_text(delta.get("content"))
+                if text:
+                    for part_kind, part_text in splitter.feed(text):
+                        if part_kind == "reasoning":
+                            reasoning.append(part_text)
+                            yield {"type": "reasoning", "text": part_text}
+                        else:
+                            content.append(part_text)
+                            yield {"type": "text", "text": part_text}
                 for position, call in enumerate(delta.get("tool_calls") or []):
                     if not isinstance(call, dict):
                         continue
@@ -259,6 +329,13 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
                     elif args:
                         slot["arguments"] += str(args)
                 finish_reason = choice.get("finish_reason") or finish_reason
+            for part_kind, part_text in splitter.flush():
+                if part_kind == "reasoning":
+                    reasoning.append(part_text)
+                    yield {"type": "reasoning", "text": part_text}
+                else:
+                    content.append(part_text)
+                    yield {"type": "text", "text": part_text}
     except ProviderError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -431,14 +508,20 @@ def _stream_anthropic(info: dict, *, model, messages, tools, timeout, reasoning_
         payload["tools"] = anthropic_tools
     if reasoning_effort in ("low", "medium", "high"):
         payload["output_config"] = {"effort": reasoning_effort}
-    try:
-        response = _post(info, payload, timeout=timeout)
-    except ProviderError as exc:
-        if exc.status == 400 and "output_config" in payload and re.search(r"effort|output_config", exc.detail, re.I):
-            payload.pop("output_config", None)
+    response = None
+    for _ in range(3):
+        try:
             response = _post(info, payload, timeout=timeout)
-        else:
+            break
+        except ProviderError as exc:
+            if exc.status == 400 and "output_config" in payload and re.search(r"effort|output_config", exc.detail, re.I):
+                payload.pop("output_config", None)
+                continue
+            if exc.status == 400 and payload.get("max_tokens", 0) > 8192 and "max_tokens" in exc.detail.lower():
+                payload["max_tokens"] = 8192
+                continue
             raise
+    assert response is not None
 
     blocks: dict[int, dict] = {}
     partial: dict[int, list[str]] = {}

@@ -36,8 +36,9 @@ from .cowork_tools import delegate_result, parse_delegate_args
 from .llm import ProviderError, stream_completion
 from .toolcalls import StreamFilter
 
-MAX_STEPS_CAP = 30
+MAX_STEPS_CAP = 40
 APPROVAL_TIMEOUT_S = 600
+COMPACT_THRESHOLD_CHARS = 180_000
 
 
 def _now() -> datetime:
@@ -67,7 +68,7 @@ def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: di
     """The assembled system prompt (harness + session + rules + operator instruction)."""
     current = settings if settings is not None else agent_settings.read_settings(db)
     prefs = prefs or {}
-    max_steps = max(1, min(agent_settings.numeric(current, "max_steps", 10, int), MAX_STEPS_CAP))
+    max_steps = max(1, min(agent_settings.numeric(current, "max_steps", 16, int), MAX_STEPS_CAP))
     return harness.build(
         db, user, chat, context, settings=current, prefs=prefs, shell_ready=shell_ready, scope=scope,
         mode=permission_mode(current, prefs), max_steps=max_steps, tools=tools, text_tools=text_tools,
@@ -102,7 +103,76 @@ def _approval_summary(name: str, args: dict) -> str:
     if name == "phonos_cli":
         raw = args.get("args")
         return "phonos " + (" ".join(map(str, raw)) if isinstance(raw, list) else str(raw or ""))
+    if name == "deploy_library_model":
+        bits = [f"Deploy Model Library '{args.get('model_id')}'"]
+        if args.get("target"):
+            bits.append(f"on target={args.get('target')}")
+        if args.get("port"):
+            bits.append(f"port={args.get('port')}")
+        if args.get("use_gpu") is not None:
+            bits.append(f"gpu={args.get('use_gpu')}")
+        if args.get("expose_lan"):
+            bits.append("expose_lan=true")
+        if args.get("accept_license"):
+            bits.append("accept_license=true")
+        return " ".join(bits)
+    if name == "manage_library_model":
+        return f"Container action '{args.get('action')}' on Model Library '{args.get('model_id')}'"
     return json.dumps(args, ensure_ascii=False)[:4000]
+
+
+def _messages_chars(messages: list[dict]) -> int:
+    total = 0
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, str):
+            total += len(content)
+        elif content:
+            total += len(json.dumps(content, default=str))
+        if msg.get("tool_calls"):
+            total += len(json.dumps(msg["tool_calls"], default=str))
+    return total
+
+
+def _compact_tool_payload(raw: str) -> str:
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw[:600] + "\n… (earlier tool output compacted)"
+    if not isinstance(data, dict):
+        return raw[:600] + "\n… (earlier tool output compacted)"
+    slim = {
+        "ok": bool(data.get("ok", True)),
+        "summary": str(data.get("summary") or "")[:500],
+        "_compacted": True,
+    }
+    if data.get("error"):
+        slim["error"] = str(data.get("error"))[:500]
+    for key in ("job_id", "file_id", "path", "model_id", "status", "count"):
+        if key in data and data[key] is not None:
+            slim[key] = data[key]
+    return json.dumps(slim, ensure_ascii=False, default=str)
+
+
+def _compact_messages(messages: list[dict], *, keep_recent_tools: int = 6, aggressive: bool = False) -> bool:
+    """Shrink bulky older tool messages (and, if aggressive, drop oldest history turns) in place."""
+    changed = False
+    tool_indices = [idx for idx, m in enumerate(messages) if m.get("role") == "tool"]
+    cutoff = max(0, len(tool_indices) - keep_recent_tools)
+    min_size = 600 if aggressive else 2500
+    for idx in tool_indices[:cutoff]:
+        content = str(messages[idx].get("content") or "")
+        if len(content) > min_size and '"_compacted": true' not in content:
+            messages[idx] = {**messages[idx], "content": _compact_tool_payload(content)}
+            changed = True
+    if aggressive:
+        # Drop oldest historical user turn(s) before the current turn while keeping system[0] and valid role order.
+        user_indices = [idx for idx, m in enumerate(messages) if idx > 0 and m.get("role") == "user"]
+        if len(user_indices) >= 2:
+            drop_end = user_indices[1]
+            del messages[1:drop_end]
+            changed = True
+    return changed
 
 
 def run_stream(
@@ -195,13 +265,13 @@ def run_stream(
                              tools=tools, text_tools=text_tools, settings=settings, model=model)
 
     messages = [{"role": "system", "content": build_system()}]
-    messages.extend(store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int)))
+    messages.extend(store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 40, int)))
     db.commit()
 
-    max_steps = max(1, min(agent_settings.numeric(settings, "max_steps", 10, int), MAX_STEPS_CAP))
+    max_steps = max(1, min(agent_settings.numeric(settings, "max_steps", 16, int), MAX_STEPS_CAP))
     temperature = agent_settings.numeric(settings, "temperature", 0.2, float)
     timeout_s = agent_settings.numeric(settings, "timeout_s", 180, int)
-    max_tokens = agent_settings.numeric(settings, "max_tokens", 8192, int)
+    max_tokens = agent_settings.numeric(settings, "max_tokens", 16384, int)
     sub_profile = str(settings.get("subagent_profile") or "") or profile_id
     sub_model = str(settings.get("subagent_model") or "")
     if not sub_model and sub_profile != profile_id and sub_profile != agent_settings.DEFAULT_PROFILE:
@@ -234,12 +304,16 @@ def run_stream(
     stopped = False
     wrap_up = False
     failures: dict[str, int] = {}
+    context_compacted = False
+    empty_nudged = False
 
     try:
         for step in range(1, max_steps + 2):
             if cancel_event.is_set():
                 stopped = True
                 break
+            if step > 2 and _messages_chars(messages) > COMPACT_THRESHOLD_CHARS:
+                _compact_messages(messages, keep_recent_tools=6, aggressive=False)
             if step > max_steps:
                 # Step limit reached while the model still wanted tools: ask for a summary, no tools.
                 wrap_up = True
@@ -256,6 +330,7 @@ def run_stream(
             send_tools = None if (wrap_up or text_tools or not tools) else tools
             send_messages = toolcalls.to_text_protocol(messages) if text_tools else messages
             switched = False
+            compacted_retry = False
             try:
                 for event in stream_completion(
                     db=db,
@@ -297,6 +372,10 @@ def run_stream(
                     _TEXT_MODE.add(text_key)
                     text_tools = True
                     switched = True
+                elif (exc.code == "context" and not content_parts and not context_compacted
+                      and _compact_messages(messages, keep_recent_tools=2, aggressive=True)):
+                    context_compacted = True
+                    compacted_retry = True
                 else:
                     text = "".join(content_parts)
                     detail = str(exc.detail if hasattr(exc, "detail") else exc)
@@ -313,10 +392,15 @@ def run_stream(
                 yield {"type": "notice", "text": f"{model} has no native tool calling here; "
                                                  "Copilot switched to the text tool protocol."}
                 continue
+            if compacted_retry:
+                yield {"type": "notice", "text": "Compacted older context to fit the model's context window."}
+                continue
 
             content = "".join(content_parts)
-            if not calls and not wrap_up and known and "<tool_call" in content:
-                content, calls = toolcalls.extract_text_calls(content, known)
+            if (not calls and not wrap_up and known
+                    and (text_tools or "<tool_call" in content or "<function_call" in content
+                         or "[TOOL_CALLS]" in content)):
+                content, calls = toolcalls.extract_text_calls(content, known, allow_fenced=text_tools)
                 raw_blocks = None
             tail = hold.flush() if calls else (hold.flush() + hold.release())
             if tail:
@@ -324,6 +408,13 @@ def run_stream(
                 yield {"type": "delta", "text": tail}
             if wrap_up:
                 calls = []
+            if not calls and not content.strip() and step > 1 and not wrap_up and not empty_nudged:
+                # Some models emit an empty stop turn immediately after tool outputs: nudge once.
+                empty_nudged = True
+                messages.append({"role": "user", "content": (
+                    "[harness] Provide your clear answer to the user based on the tool results above."
+                )})
+                continue
             if finish_reason == "length" and not calls:
                 note = "\n\n_(The answer was cut off at the output token limit.)_"
                 content += note
@@ -448,7 +539,7 @@ def run_stream(
                                 app=app, user=user, tasks=tasks, profile_id=sub_profile_arg, model=sub_model,
                                 web_enabled=web_enabled, reasoning_effort=None,
                                 should_stop=cancel_event.is_set, page_context=context,
-                                id_prefix=f"{call_id}",
+                                id_prefix=f"{call_id}", scope=scope, max_tokens=max_tokens,
                             ):
                                 if event.get("type") == "_results":
                                     results = event["results"]

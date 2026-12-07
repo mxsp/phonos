@@ -28,7 +28,8 @@ _FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
 _TRAILING_COMMA = re.compile(r",\s*([}\]])")
 _PREFIXES = ("functions.", "function.", "default_api:", "default_api.", "tools.", "tool.")
 
-TEXT_CALL = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.DOTALL | re.IGNORECASE)
+TEXT_CALL = re.compile(r"<(?:tool_call|function_call)>\s*(.*?)\s*(?:</(?:tool_call|function_call)>|$)", re.DOTALL | re.IGNORECASE)
+_MISTRAL_CALLS = re.compile(r"\[TOOL_CALLS\]\s*(\[.*?\])", re.DOTALL)
 _FENCED_JSON = re.compile(r"```(?:json|tool_call)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
@@ -106,9 +107,15 @@ def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
     props = schema.get("properties") or {}
     problems: list[str] = []
     fixed = dict(arguments)
+    unknown_keys = [k for k in fixed if k not in props] if props else []
     for key in schema.get("required") or []:
         if key not in fixed or fixed[key] in (None, ""):
-            problems.append(f"missing required parameter '{key}'")
+            hint = ""
+            if unknown_keys:
+                close = difflib.get_close_matches(key, unknown_keys, n=1, cutoff=0.5)
+                if close:
+                    hint = f" (did you mean '{key}' instead of '{close[0]}'?)"
+            problems.append(f"missing required parameter '{key}'{hint}")
     for key, value in list(fixed.items()):
         spec = props.get(key)
         if not isinstance(spec, dict):
@@ -117,41 +124,69 @@ def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
         if isinstance(expected, list):
             continue
         py = _TYPES.get(expected or "")
-        if py is None or value is None:
-            continue
-        if expected in ("integer", "number") and isinstance(value, bool):
-            problems.append(f"'{key}' must be a {expected}")
-            continue
-        if isinstance(value, py):
-            continue
-        # common slips: numbers / booleans as strings, a single item for an array
-        try:
-            if expected == "integer" and isinstance(value, (str, float)) and float(value) == int(float(value)):
-                fixed[key] = int(float(value))
+        if py is not None and value is not None:
+            if expected in ("integer", "number") and isinstance(value, bool):
+                problems.append(f"'{key}' must be a {expected}")
                 continue
-            if expected == "number" and isinstance(value, str):
-                fixed[key] = float(value)
-                continue
-        except (TypeError, ValueError):
-            pass
-        if expected == "boolean" and isinstance(value, str) and value.lower() in ("true", "false"):
-            fixed[key] = value.lower() == "true"
-            continue
-        if expected == "string" and isinstance(value, (int, float)):
-            fixed[key] = str(value)
-            continue
-        if expected == "array" and isinstance(value, (str, int, float, dict)):
-            if isinstance(value, str) and value.strip().startswith("["):
+            if not isinstance(value, py):
+                coerced = False
+                # common slips: numbers / booleans / objects / arrays encoded as strings
                 try:
-                    parsed = json.loads(value)
-                    if isinstance(parsed, list):
-                        fixed[key] = parsed
-                        continue
-                except ValueError:
+                    if expected == "integer" and isinstance(value, (str, float)) and float(value) == int(float(value)):
+                        fixed[key] = int(float(value))
+                        coerced = True
+                    elif expected == "number" and isinstance(value, str):
+                        fixed[key] = float(value)
+                        coerced = True
+                except (TypeError, ValueError):
                     pass
-            fixed[key] = [value]
-            continue
-        problems.append(f"'{key}' must be of type {expected}")
+                if not coerced and expected == "boolean" and isinstance(value, str):
+                    low = value.strip().lower()
+                    if low in ("true", "yes", "1"):
+                        fixed[key] = True
+                        coerced = True
+                    elif low in ("false", "no", "0"):
+                        fixed[key] = False
+                        coerced = True
+                if not coerced and expected == "string" and isinstance(value, (int, float)):
+                    fixed[key] = str(value)
+                    coerced = True
+                if not coerced and expected == "object" and isinstance(value, str):
+                    try:
+                        parsed_obj = parse_arguments(value)
+                        fixed[key] = parsed_obj
+                        coerced = True
+                    except ArgumentError:
+                        pass
+                if not coerced and expected == "array" and isinstance(value, (str, int, float, dict)):
+                    if isinstance(value, str) and value.strip().startswith("["):
+                        try:
+                            parsed = json.loads(value)
+                            if isinstance(parsed, list):
+                                fixed[key] = parsed
+                                coerced = True
+                        except ValueError:
+                            pass
+                    if not coerced:
+                        fixed[key] = [value]
+                        coerced = True
+                if not coerced:
+                    problems.append(f"'{key}' must be of type {expected}")
+                    continue
+        # Validate enum constraint (with case-insensitive coercion for strings)
+        enum = spec.get("enum")
+        cur_val = fixed.get(key)
+        if isinstance(enum, list) and enum and cur_val is not None:
+            if cur_val not in enum:
+                if isinstance(cur_val, str):
+                    by_lower = {str(item).lower(): item for item in enum}
+                    matched = by_lower.get(cur_val.strip().lower())
+                    if matched is not None:
+                        fixed[key] = matched
+                    else:
+                        problems.append(f"'{key}' must be one of {enum}")
+                else:
+                    problems.append(f"'{key}' must be one of {enum}")
     return fixed, problems
 
 
@@ -236,6 +271,33 @@ def extract_text_calls(content: str, known, *, allow_fenced: bool = False) -> tu
 
     for match in TEXT_CALL.finditer(content):
         take(match, match.group(1))
+    if not calls and "[TOOL_CALLS]" in content:
+        for match in _MISTRAL_CALLS.finditer(content):
+            try:
+                items = json.loads(_TRAILING_COMMA.sub(r"\1", match.group(1)))
+            except ValueError:
+                continue
+            if not isinstance(items, list):
+                continue
+            before = len(calls)
+            for item in items:
+                if isinstance(item, dict):
+                    name = normalize_name(item.get("name") or item.get("tool") or item.get("function") or "", known)
+                    if name not in known:
+                        continue
+                    args = item.get("arguments", item.get("parameters", item.get("args", {})))
+                    if isinstance(args, str):
+                        try:
+                            args = parse_arguments(args)
+                        except ArgumentError:
+                            args = {}
+                    calls.append({
+                        "id": "call_" + uuid.uuid4().hex[:12],
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args if isinstance(args, dict) else {})},
+                    })
+            if len(calls) > before:
+                spans.append(match.span())
     if not calls and allow_fenced:
         for match in _FENCED_JSON.finditer(content):
             take(match, match.group(1))
@@ -276,13 +338,14 @@ def to_text_protocol(messages: list[dict]) -> list[dict]:
 
 
 class StreamFilter:
-    """Holds back streamed text from the start of a ``<tool_call>`` block on.
+    """Holds back streamed text from the start of a ``<tool_call>`` or ``<function_call>`` block on.
 
     ``feed`` returns the text that is safe to show now; ``flush`` returns what is
     left once the stream ended (``""`` when the rest was a tool call).
     """
 
     TAG = "<tool_call>"
+    TAGS = ("<tool_call>", "<function_call>", "[TOOL_CALLS]")
 
     def __init__(self) -> None:
         self._buffer = ""
@@ -293,17 +356,24 @@ class StreamFilter:
             self._buffer += text
             return ""
         self._buffer += text
-        index = self._buffer.find(self.TAG)
-        if index >= 0:
-            visible, self._buffer = self._buffer[:index], self._buffer[index:]
+        low = self._buffer.lower()
+        found = -1
+        for tag in self.TAGS:
+            idx = low.find(tag.lower())
+            if idx >= 0 and (found < 0 or idx < found):
+                found = idx
+        if found >= 0:
+            visible, self._buffer = self._buffer[:found], self._buffer[found:]
             self._hidden = True
             return visible
         # keep a possible partial tag at the end
         keep = 0
-        for size in range(min(len(self.TAG) - 1, len(self._buffer)), 0, -1):
-            if self.TAG.startswith(self._buffer[-size:]):
-                keep = size
-                break
+        for tag in self.TAGS:
+            tag_low = tag.lower()
+            for size in range(min(len(tag) - 1, len(self._buffer)), keep, -1):
+                if tag_low.startswith(low[-size:]):
+                    keep = size
+                    break
         visible = self._buffer[: len(self._buffer) - keep]
         self._buffer = self._buffer[len(self._buffer) - keep:]
         return visible

@@ -262,7 +262,12 @@ Settings has four admin sections:
   clients that send a stable session id, so every request carries
   `x-opencode-session` (`phonos-agent-<chat id>` for chats, `phonos-sub-<id>` for
   subagents, a random id for one-off calls). The plan's 5-hour, weekly and monthly
-  limits show up as HTTP 429.
+  limits show up as HTTP 429. Models whose `api` entry in the model list names only
+  `responses` (for example `subq-savant-1.4-free`) are called through the native
+  `/openai/v1/responses` endpoint, because OpenCode's translation from Chat
+  Completions into the Responses API drops tool results (HTTP 400
+  `input/N/output: must be string`). The model list is cached for ten minutes;
+  if it cannot be read, Chat Completions is used.
 - **Harness & tool calling**: tool-calling mode, max tool steps, max output
   tokens, temperature, timeout, history length, web tools, the editable
   **harness instruction** with *Reset to default*, an operator instruction and

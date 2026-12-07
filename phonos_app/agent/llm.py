@@ -5,9 +5,11 @@
 * OpenAI-compatible ``/chat/completions`` with SSE deltas, tool-call fragments
   accumulated by index;
 * Anthropic's native ``/v1/messages`` stream (text, thinking and ``tool_use``
-  blocks with ``input_json_delta``).
+  blocks with ``input_json_delta``);
+* OpenAI's ``/responses`` stream, used for OpenCode models that speak only the
+  Responses API (OpenCode's translation into it drops tool results).
 
-Both yield the same events:
+All yield the same events:
 
 ``{"type": "text", "text": ...}``, ``{"type": "reasoning", "text": ...}`` and a
 final ``{"type": "done", "content", "reasoning", "tool_calls", "usage",
@@ -116,10 +118,10 @@ def _content_text(value: Any) -> str:
     return ""
 
 
-def _post(info: dict, payload: dict, *, timeout: int):
+def _post(info: dict, payload: dict, *, timeout: int, url: str = ""):
     """POST with retries for transient failures. Returns the open response."""
     data = json.dumps(payload).encode("utf-8")
-    url = providers.chat_url(info["base_url"])
+    url = url or providers.chat_url(info["base_url"])
     headers = providers.auth_headers(info["base_url"], info.get("api_key") or "",
                                      keyless=bool(info.get("keyless")), stream=True,
                                      session=info.get("session_id") or "")
@@ -421,6 +423,210 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
         "reasoning": "".join(reasoning),
         "tool_calls": tool_calls,
         "usage": normalize_openai_usage(usage),
+        "finish_reason": finish_reason,
+        "raw_blocks": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# OpenAI Responses API (OpenCode models that speak only this API)
+# ---------------------------------------------------------------------------
+def _responses_parts(content) -> str | list[dict]:
+    if not isinstance(content, list):
+        return _content_text(content) if not isinstance(content, str) else content
+    parts: list[dict] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "text":
+            parts.append({"type": "input_text", "text": str(part.get("text") or "")})
+        elif part.get("type") == "image_url":
+            url = (part.get("image_url") or {}).get("url") if isinstance(part.get("image_url"), dict) else part.get("image_url")
+            if url:
+                parts.append({"type": "input_image", "image_url": str(url)})
+    return parts
+
+
+def to_responses(messages: list[dict]) -> tuple[str, list[dict]]:
+    """Chat Completions messages → Responses ``(instructions, input)``.
+
+    System messages become ``instructions``; assistant tool calls become ``function_call``
+    items and tool messages ``function_call_output`` items with a string ``output``.
+    """
+    system: list[str] = []
+    items: list[dict] = []
+    for message in _strip_private(messages):
+        role = message.get("role")
+        content = message.get("content")
+        if role == "system":
+            text = _content_text(content) if not isinstance(content, str) else content
+            if text.strip():
+                system.append(text)
+        elif role == "tool":
+            output = content if isinstance(content, str) else (
+                _content_text(content) if isinstance(content, list) else json.dumps(content, default=str))
+            items.append({"type": "function_call_output", "call_id": str(message.get("tool_call_id") or ""),
+                          "output": output or ""})
+        elif role == "assistant":
+            text = _content_text(content) if not isinstance(content, str) else content
+            if text and text.strip():
+                items.append({"role": "assistant", "content": text})
+            for call in message.get("tool_calls") or []:
+                fn = (call or {}).get("function") or {}
+                arguments = fn.get("arguments")
+                items.append({"type": "function_call", "call_id": str(call.get("id") or ""),
+                              "name": str(fn.get("name") or ""),
+                              "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments or {})})
+        else:
+            parts = _responses_parts(content)
+            if parts:
+                items.append({"role": "user", "content": parts})
+    return "\n\n".join(system), items
+
+
+def to_responses_tools(tools: list[dict] | None) -> list[dict]:
+    out = []
+    for tool in tools or []:
+        fn = (tool or {}).get("function") or {}
+        if fn.get("name"):
+            out.append({"type": "function", "name": fn["name"], "description": fn.get("description") or "",
+                        "parameters": fn.get("parameters") or {"type": "object", "properties": {}}})
+    return out
+
+
+def normalize_responses_usage(usage: dict) -> dict:
+    usage = dict(usage or {})
+    out = {"prompt_tokens": int(usage.get("input_tokens") or 0),
+           "completion_tokens": int(usage.get("output_tokens") or 0)}
+    out["total_tokens"] = int(usage.get("total_tokens") or (out["prompt_tokens"] + out["completion_tokens"]))
+    cached = (usage.get("input_tokens_details") or {}).get("cached_tokens")
+    reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
+    if cached:
+        out["cache_read_tokens"] = int(cached)
+    if reasoning:
+        out["reasoning_tokens"] = int(reasoning)
+    return out
+
+
+def _stream_responses(info: dict, *, model, messages, tools, timeout, reasoning_effort, max_tokens,
+                      tool_choice=None) -> Iterator[dict]:
+    instructions, items = to_responses(messages)
+    payload: dict[str, Any] = {"model": model, "input": items, "stream": True, "store": False}
+    if instructions:
+        payload["instructions"] = instructions
+    if tools:
+        payload["tools"] = to_responses_tools(tools)
+        payload["tool_choice"] = tool_choice if tool_choice in ("auto", "none", "required") else "auto"
+    if reasoning_effort in ("low", "medium", "high"):
+        payload["reasoning"] = {"effort": reasoning_effort}
+    if max_tokens:
+        payload["max_output_tokens"] = int(max_tokens)
+
+    url = providers.responses_url(info["base_url"])
+    optional = ("reasoning", "tool_choice", "max_output_tokens", "store")
+    response = None
+    for _ in range(len(optional) + 1):
+        try:
+            response = _post(info, payload, timeout=timeout, url=url)
+            break
+        except ProviderError as exc:
+            if exc.code or exc.status != 400:
+                raise
+            detail = exc.detail.lower()
+            named = next((f for f in optional if f in payload and f in detail), None)
+            if named:
+                payload.pop(named, None)
+                continue
+            if any(f in payload for f in optional):
+                for field in optional:
+                    payload.pop(field, None)
+                continue
+            raise
+    assert response is not None
+
+    content: list[str] = []
+    reasoning: list[str] = []
+    calls: dict[str, dict] = {}  # by output item id, in arrival order
+    usage: dict = {}
+    status = ""
+    incomplete = ""
+    try:
+        with response:
+            for line in _sse_lines(response):
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    event = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = str(event.get("type") or "")
+                if kind == "response.output_text.delta":
+                    text = str(event.get("delta") or "")
+                    if text:
+                        content.append(text)
+                        yield {"type": "text", "text": text}
+                elif kind in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                    text = str(event.get("delta") or "")
+                    if text:
+                        reasoning.append(text)
+                        yield {"type": "reasoning", "text": text}
+                elif kind in ("response.output_item.added", "response.output_item.done"):
+                    item = event.get("item") or {}
+                    if item.get("type") == "function_call":
+                        key = str(item.get("id") or item.get("call_id") or len(calls))
+                        slot = calls.setdefault(key, {"id": "", "name": "", "arguments": ""})
+                        slot["id"] = str(item.get("call_id") or slot["id"])
+                        slot["name"] = str(item.get("name") or slot["name"])
+                        if kind.endswith(".done") and isinstance(item.get("arguments"), str):
+                            slot["arguments"] = item["arguments"]
+                elif kind == "response.function_call_arguments.delta":
+                    key = str(event.get("item_id") or "")
+                    slot = calls.setdefault(key, {"id": "", "name": "", "arguments": ""})
+                    slot["arguments"] += str(event.get("delta") or "")
+                elif kind == "response.function_call_arguments.done":
+                    key = str(event.get("item_id") or "")
+                    if key in calls and isinstance(event.get("arguments"), str):
+                        calls[key]["arguments"] = event["arguments"]
+                elif kind in ("response.completed", "response.incomplete"):
+                    body = event.get("response") or {}
+                    usage = body.get("usage") or usage
+                    status = str(body.get("status") or kind.split(".")[-1])
+                    incomplete = str((body.get("incomplete_details") or {}).get("reason") or "")
+                elif kind in ("response.failed", "error"):
+                    error = (event.get("response") or {}).get("error") or event.get("error") or event
+                    detail = error.get("message") if isinstance(error, dict) else str(error)
+                    raise ProviderError(f"The provider reported: {detail}", 502, _code_for(0, str(detail)))
+    except ProviderError as exc:
+        exc.mid_stream = True
+        raise
+    except Exception as exc:  # noqa: BLE001
+        error = ProviderError(f"The provider stream failed: {exc}", 502)
+        error.mid_stream = True
+        raise error from exc
+
+    finish_reason = "length" if incomplete == "max_output_tokens" else ("stop" if status else "")
+    tool_calls = []
+    for slot in calls.values():
+        if not slot["name"]:
+            continue
+        entry = {"id": slot["id"] or f"call_{len(tool_calls) + 1}", "type": "function",
+                 "function": {"name": slot["name"], "arguments": slot["arguments"] or "{}"}}
+        if finish_reason == "length" and not _arguments_complete(slot["arguments"]):
+            entry["truncated"] = True
+        tool_calls.append(entry)
+    if tool_calls and finish_reason == "stop":
+        finish_reason = "tool_calls"
+    yield {
+        "type": "done",
+        "content": "".join(content),
+        "reasoning": "".join(reasoning),
+        "tool_calls": tool_calls,
+        "usage": normalize_responses_usage(usage),
         "finish_reason": finish_reason,
         "raw_blocks": None,
     }
@@ -801,9 +1007,16 @@ def stream_completion(
     started = time.monotonic()
     limit = float(deadline_s) if deadline_s else None
 
+    responses = (providers.flavor_for(info["base_url"]) == "opencode"
+                 and providers.opencode_native_api(info, model) == "responses")
+
     def attempt() -> Iterator[dict]:
         if providers.kind_for(info["base_url"]) == "anthropic":
             return _stream_anthropic(info, model=model, messages=messages, tools=tools, timeout=timeout,
+                                     reasoning_effort=reasoning_effort, max_tokens=max_tokens,
+                                     tool_choice=tool_choice)
+        if responses:
+            return _stream_responses(info, model=model, messages=messages, tools=tools, timeout=timeout,
                                      reasoning_effort=reasoning_effort, max_tokens=max_tokens,
                                      tool_choice=tool_choice)
         return _stream_openai(info, model=model, messages=messages, tools=tools, temperature=temperature,

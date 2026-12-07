@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -93,6 +94,64 @@ def chat_url(base_url: str) -> str:
     if base.endswith("/chat/completions"):
         return base
     return base + "/chat/completions"
+
+
+def responses_url(base_url: str) -> str:
+    """The OpenAI Responses endpoint next to an OpenAI-compatible ``/v1`` base."""
+    base = (base_url or "").rstrip("/")
+    for suffix in ("/chat/completions", "/responses"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+    return base + "/responses"
+
+
+# ---------------------------------------------------------------------------
+# OpenCode: the API each model speaks natively
+# ---------------------------------------------------------------------------
+# OpenCode serves every model through every API and translates when the model speaks another one.
+# Its translation into the Responses API drops tool results (HTTP 400 "input/N/output: must be
+# string"), so Responses-native models are called through /responses directly.
+OPENCODE_API_TTL = 600.0
+OPENCODE_API_RETRY = 60.0
+_OPENCODE_APIS: dict[str, tuple[float, dict[str, list[str]]]] = {}
+
+
+def opencode_models_url(info: dict) -> str:
+    if info.get("models_url"):
+        return str(info["models_url"])
+    base = (info.get("base_url") or "").rstrip("/")
+    if base.endswith("/openai/v1"):
+        return base[: -len("/openai/v1")] + "/v1/models"
+    return base + "/models"
+
+
+def opencode_native_api(info: dict, model: str, *, timeout: float = 15) -> str:
+    """``responses`` for a model that only speaks the Responses API, else ``chat-completions``.
+
+    Reads the ``api`` map of OpenCode's model list (cached for ten minutes). When the list
+    cannot be read, Chat Completions is used, as before.
+    """
+    url = opencode_models_url(info)
+    now = time.monotonic()
+    cached = _OPENCODE_APIS.get(url)
+    if cached is None or now >= cached[0]:
+        apis: dict[str, list[str]] = {}
+        expires = now + OPENCODE_API_TTL
+        try:
+            data = get_json(url, auth_headers(info.get("base_url") or "", info.get("api_key") or ""),
+                            timeout=timeout)
+            rows = data.get("data") if isinstance(data, dict) else data
+            for row in rows or []:
+                if isinstance(row, dict) and row.get("id") and isinstance(row.get("api"), dict):
+                    apis[str(row["id"])] = [str(name) for name in row["api"]]
+        except ProviderHTTPError:
+            apis = cached[1] if cached else {}
+            expires = now + OPENCODE_API_RETRY
+        _OPENCODE_APIS[url] = (expires, apis)
+    names = _OPENCODE_APIS[url][1].get(model or "", [])
+    if "responses" in names and "chat-completions" not in names:
+        return "responses"
+    return "chat-completions"
 
 
 def opencode_session(session: str = "") -> str:

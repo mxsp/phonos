@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Callable, Iterable
 
+from ..helpers import process_claims
 from .concurrency import _eventlet_mode, pause
 from .db import as_dict, ensure_schema, independent_db
 
@@ -116,6 +117,9 @@ def _record_start(chat_id: int, user_id: int, prompt: str) -> int | None:
             cursor = db.execute("INSERT INTO phonos_agent_runs (chat_id, user_id, status, prompt) "
                                 "VALUES (%s, %s, %s, %s)", (chat_id, user_id, "running", prompt[:500]))
             db.commit()
+            # This process runs it: if the process stops first, the next start marks it interrupted
+            # (helpers/startup_recovery.py) instead of leaving a ghost "running" row.
+            process_claims.claim(db, process_claims.AGENT_RUN, cursor.lastrowid)
             return cursor.lastrowid
     except Exception:  # noqa: BLE001 - status tracking is best effort
         return None
@@ -132,6 +136,8 @@ def _record(run: Run, *, final: bool = False) -> None:
                 (run.status, json.dumps(run.recent, ensure_ascii=False, default=str), len(run.events),
                  run.error or None, run.id))
             db.commit()
+            if final:
+                process_claims.release(db, process_claims.AGENT_RUN, run.id)
     except Exception:  # noqa: BLE001
         pass
 

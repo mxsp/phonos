@@ -1165,6 +1165,17 @@
 .pa-tool-cell-toggle svg { transition: transform 140ms ease; }
 .pa-tool-row.is-open .pa-tool-cell-toggle svg { transform: rotate(180deg); }
 .pa-tool-detail-row td { padding: 0; background: rgba(0, 0, 0, 0.16); }
+/* jobs a model-run tool call started, listed under that call */
+.pa-tool-table tbody tr.pa-tool-job-row { border-top: 1px dashed rgba(255, 255, 255, 0.05); background: rgba(255, 255, 255, 0.012); }
+.pa-tool-table tbody tr.pa-tool-job-row:not([data-pa-job]) { cursor: default; }
+.pa-tool-job-branch { flex: 0 0 auto; width: 10px; height: 12px; margin: -10px 0 0 8px; border-left: 1px solid rgba(255, 255, 255, 0.16); border-bottom: 1px solid rgba(255, 255, 255, 0.16); border-bottom-left-radius: 4px; }
+.pa-tool-job-row.is-running .pa-tool-table-icon { color: var(--accent-primary-light); }
+.pa-tool-job-row.is-running .pa-tool-dot { animation: pa-job-pulse 1.4s ease-in-out infinite; }
+@keyframes pa-job-pulse { 50% { opacity: 0.35; } }
+.pa-job-output.pa-job-output-inline { margin: 0; border: 0; border-radius: 0; background: transparent; }
+.pa-tool-summary-jobs { color: var(--text-muted); white-space: nowrap; }
+.pa-tool-summary-jobs.is-running { color: var(--accent-primary-light); }
+.pa-tool-summary-jobs.has-error { color: #c9645a; }
 .pa-tool-detail-panel { padding: 10px 12px 12px; }
 .pa-tool-detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .pa-tool-detail-label { font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin-bottom: 4px; }

@@ -38,6 +38,7 @@
         streamEl: null,
         context: null,
         localJobCards: [],
+        jobWatch: {}, // job_id -> live status of a job a model-run tool call started (see watchJob)
         live: false,
         autoSpeak: localStorage.getItem('phonos-agent-speak') === '1',
         recognition: null,
@@ -359,8 +360,9 @@
             return;
         }
         if (action.type === 'job_started') {
-            // run_model already submitted the job: show its live run card, nothing to confirm or open.
-            if (action.job_id) showJobOutput(action.job_id);
+            // run_model already submitted the job: it is listed under that tool call in the chat's tool
+            // list with its live status (a click opens the run card there); nothing to confirm or open.
+            if (action.job_id) watchJob(String(action.job_id));
             return;
         }
         if (MODE === 'page') {
@@ -511,6 +513,205 @@
         if (timer) clearTimeout(timer);
         refresh();
         return host;
+    }
+
+    // ---------------------------------------------------------------------
+    // model runs as tool calls
+    // ---------------------------------------------------------------------
+    // run_model / run_models start real jobs. Each job is listed under its tool call in the chat's
+    // tool list with its live status; a click opens the run card (status, output files, Open job)
+    // in place. One poller per job (watchJob) feeds every row and summary that shows it.
+    function isModelRunTool(name) {
+        return name === 'run_model' || name === 'run_models';
+    }
+
+    function modelRunJobs(name, result) {
+        if (!isModelRunTool(name) || !result || result.ok === false) return [];
+        const data = parsePreview(result) || {};
+        const jobs = [];
+        if (data.job && data.job.job_id) jobs.push(data.job);
+        (Array.isArray(data.jobs) ? data.jobs : []).forEach(function (job) {
+            if (job && job.job_id) jobs.push(job);
+        });
+        if (!jobs.length) {
+            // A cut-off preview is not JSON: the job id still comes with the client action.
+            const action = data.client_action || result.client_action;
+            if (action && action.job_id) jobs.push({ job_id: action.job_id, project_id: action.project_id, status: 'submitted' });
+        }
+        (Array.isArray(data.failed) ? data.failed : []).forEach(function (item) {
+            if (item) jobs.push({ job_id: '', name: 'Run ' + (item.run || '?') + ' not submitted', status: 'failed', message: item.error || '' });
+        });
+        return jobs;
+    }
+
+    function jobTone(job) {
+        const tone = jobStatusTone(job && job.status);
+        return tone === 'idle' ? 'running' : tone;
+    }
+
+    function liveJob(job) {
+        const entry = job && job.job_id ? state.jobWatch[String(job.job_id)] : null;
+        return entry && entry.job ? Object.assign({}, job, entry.job) : job;
+    }
+
+    function watchJob(jobId, force) {
+        if (!jobId) return;
+        const key = String(jobId);
+        const entry = state.jobWatch[key] || (state.jobWatch[key] = {
+            job: null, artifacts: [], attempts: 0, timer: null, loading: false, done: false, open: false, error: '' });
+        if (force) {
+            if (entry.timer) clearTimeout(entry.timer);
+            entry.timer = null;
+            entry.done = false;
+            entry.attempts = 0;
+        }
+        if (entry.timer || entry.loading || entry.done) return;
+        const poll = async function () {
+            entry.timer = null;
+            entry.loading = true;
+            entry.attempts += 1;
+            try {
+                const data = await api('GET', '/jobs/' + encodeURIComponent(key));
+                entry.job = data.job || entry.job;
+                entry.artifacts = data.artifacts || [];
+                entry.error = '';
+            } catch (err) {
+                entry.error = err.message;
+            }
+            entry.loading = false;
+            paintJob(key);
+            const tone = jobStatusTone(entry.job && entry.job.status);
+            const pending = entry.job ? (tone === 'running' || tone === 'idle') : entry.attempts < 3;
+            if (pending && entry.attempts < 240) {
+                entry.timer = setTimeout(poll, entry.attempts < 15 ? 4000 : 15000);
+            } else {
+                entry.done = true;
+            }
+        };
+        poll();
+    }
+
+    function jobRowSummary(job, entry) {
+        if (entry && entry.error && !entry.job) return 'Could not read the job: ' + entry.error;
+        if (job.message) return String(job.message);
+        const tone = jobTone(job);
+        const files = entry && entry.artifacts ? entry.artifacts.length : 0;
+        if (tone === 'ok') return 'Finished' + (files ? ' · ' + files + ' output file' + (files === 1 ? '' : 's') : '');
+        if (tone === 'error') return 'Failed';
+        return job.job_id ? 'Job ' + job.job_id : '';
+    }
+
+    function paintJobRow(row) {
+        const key = row.dataset.paJob;
+        const entry = state.jobWatch[key] || {};
+        const job = liveJob(row._paJob || { job_id: key });
+        const tone = jobTone(job);
+        ['is-running', 'is-ok', 'is-error'].forEach(function (name) { row.classList.remove(name); });
+        row.classList.add('is-' + tone);
+        const status = row.querySelector('.pa-tool-status');
+        if (status) {
+            status.className = 'pa-tool-status is-' + tone;
+            clear(status);
+            status.appendChild(h('span', { class: 'pa-tool-dot' }));
+            status.appendChild(h('span', { text: String(job.status || 'submitted') }));
+        }
+        const name = row.querySelector('.pa-tool-table-name');
+        if (name && entry.job && entry.job.name) name.textContent = entry.job.name;
+        const summary = row.querySelector('.pa-tool-cell-summary');
+        if (summary) summary.textContent = jobRowSummary(job, entry);
+        const detail = row.nextElementSibling;
+        const host = detail && !detail.hidden ? detail.querySelector('.pa-job-output') : null;
+        if (host && entry.job) {
+            renderJobOutput(host, entry.job, entry.artifacts || [], { refresh: function () { watchJob(key, true); } });
+        }
+    }
+
+    function paintJobSummary(node) {
+        const ids = (node.dataset.paJobs || '').split(',').filter(Boolean);
+        let running = 0;
+        let failed = 0;
+        ids.forEach(function (id) {
+            const entry = state.jobWatch[id];
+            const tone = jobTone(entry && entry.job ? entry.job : { status: 'submitted' });
+            if (tone === 'running') running += 1;
+            else if (tone === 'error') failed += 1;
+        });
+        const bits = [ids.length + ' model job' + (ids.length === 1 ? '' : 's')];
+        if (running) bits.push(running + ' running');
+        if (failed) bits.push(failed + ' failed');
+        node.textContent = ' · ' + bits.join(', ');
+        node.classList.toggle('is-running', running > 0);
+        node.classList.toggle('has-error', failed > 0);
+    }
+
+    function paintJob(key) {
+        document.querySelectorAll('tr.pa-tool-job-row').forEach(function (row) {
+            if (row.dataset.paJob === key) paintJobRow(row);
+        });
+        document.querySelectorAll('.pa-tool-summary-jobs').forEach(function (node) {
+            if ((node.dataset.paJobs || '').split(',').indexOf(key) >= 0) paintJobSummary(node);
+        });
+    }
+
+    // One row of the tool list per job a model-run call started, right under that call.
+    function appendJobRows(tbody, name, result) {
+        modelRunJobs(name, result).forEach(function (job) {
+            const key = job.job_id ? String(job.job_id) : '';
+            const entry = key ? state.jobWatch[key] : null;
+            const live = liveJob(job);
+            const tone = jobTone(live);
+            const title = live.name || (key ? 'Job ' + key.slice(0, 8) : 'Run');
+            const raw = [live.model, key].filter(Boolean).join(' · ');
+            const row = h('tr', {
+                class: 'pa-tool-row pa-tool-job-row is-' + tone,
+                tabindex: key ? '0' : null,
+                title: key ? 'Show the run card' : null,
+                dataset: key ? { paJob: key } : null,
+            }, [
+                h('td', { class: 'pa-tool-cell-name' }, [
+                    h('span', { class: 'pa-tool-job-branch', 'aria-hidden': 'true' }),
+                    h('span', { class: 'pa-tool-table-icon' }, [icon(tone === 'error' ? 'warn' : 'cube', 13)]),
+                    h('span', { class: 'pa-tool-table-nameblock' }, [
+                        h('span', { class: 'pa-tool-table-name', text: title }),
+                        raw ? h('code', { class: 'pa-tool-table-raw', text: raw }) : null,
+                    ]),
+                ]),
+                h('td', { class: 'pa-tool-cell-status' }, [
+                    h('span', { class: 'pa-tool-status is-' + tone }, [
+                        h('span', { class: 'pa-tool-dot' }),
+                        h('span', { text: String(live.status || 'submitted') }),
+                    ]),
+                ]),
+                h('td', { class: 'pa-tool-cell-summary', text: jobRowSummary(live, entry) }),
+                h('td', { class: 'pa-tool-cell-toggle' }, key ? [icon('chevron', 13)] : []),
+            ]);
+            tbody.appendChild(row);
+            if (!key) return;
+            row._paJob = job;
+            const host = h('div', { class: 'pa-job-output pa-job-output-inline' });
+            const detail = h('tr', { class: 'pa-tool-detail-row pa-tool-job-detail', hidden: true }, [
+                h('td', { colspan: '4' }, [host]),
+            ]);
+            tbody.appendChild(detail);
+            const setOpen = function (open) {
+                detail.hidden = !open;
+                row.classList.toggle('is-open', open);
+                const watched = state.jobWatch[key];
+                if (watched) watched.open = open;
+                if (!open) return;
+                if (watched && watched.job) paintJobRow(row);
+                else { clear(host); host.appendChild(h('div', { class: 'pa-muted', text: 'Loading the job…' })); }
+            };
+            row.addEventListener('click', function () { setOpen(detail.hidden); });
+            row.addEventListener('keydown', function (event) {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    setOpen(detail.hidden);
+                }
+            });
+            watchJob(key);
+            if (state.jobWatch[key] && state.jobWatch[key].open) setOpen(true);
+        });
     }
 
     function showJobConfirmation(action) {
@@ -1501,6 +1702,7 @@
             });
             tbody.appendChild(row);
             tbody.appendChild(detail);
+            appendJobRows(tbody, name, result);
         });
         table.appendChild(tbody);
         wrap.appendChild(table);
@@ -1516,10 +1718,14 @@
         if (mode === 'table') return table;
         let running = 0;
         let failed = 0;
+        const jobIds = [];
         calls.forEach(function (call) {
             const result = resultFor ? resultFor(call.id) : null;
             if (!result) running += 1;
             else if (result.ok === false) failed += 1;
+            modelRunJobs((call.function || {}).name, result).forEach(function (job) {
+                if (job.job_id && jobIds.indexOf(String(job.job_id)) < 0) jobIds.push(String(job.job_id));
+            });
         });
         const n = calls.length;
         const label = running
@@ -1529,6 +1735,12 @@
         if (openState && openState.open) details.open = true;
         details.addEventListener('toggle', function () { if (openState) openState.open = details.open; });
         const summary = h('summary', {}, [h('span', { class: 'pa-tool-summary-dot' }), h('span', { class: 'pa-tool-summary-text', text: label })]);
+        if (jobIds.length) {
+            // Model runs started in this answer: count and live state, kept current by watchJob.
+            const jobsNode = h('span', { class: 'pa-tool-summary-jobs', dataset: { paJobs: jobIds.join(',') } });
+            paintJobSummary(jobsNode);
+            summary.appendChild(jobsNode);
+        }
         if (mode === 'chips') {
             const names = [];
             calls.forEach(function (call) {
@@ -2077,7 +2289,10 @@
                 preview: event.preview,
                 error: event.ok ? '' : event.summary,
                 duration_ms: event.duration_ms,
+                client_action: event.client_action || null,
             };
+            // A model run just started its job(s): open the tool list so they show as rows with live status.
+            if (event.ok && isModelRunTool(event.name) && state.streamToolsOpen) state.streamToolsOpen.open = true;
             if (streamTools) {
                 const table = renderToolBlock(state.streamToolCalls, function (id) { return state.streamToolResults[id]; }, state.streamToolsOpen);
                 clear(streamTools);

@@ -28,6 +28,10 @@ logger = logging.getLogger(__name__)
 
 _PRODUCTION_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "production"))
 
+# The job's "processing" log line. Startup recovery (helpers/startup_recovery.py) also uses it to
+# recognise in-process jobs from before process claims existed: keep the text stable.
+RUNNING_MESSAGE = "Running on this server (no worker for this model)."
+
 # model id (== the worker's WORKER_TYPE and its queue name) -> (worker file, function)
 RUNNERS: Dict[str, tuple] = {
     "type-9": ("boltz2_worker.py", "process_boltz2_job"),
@@ -128,6 +132,8 @@ def _call_worker(model_type: str, job: Dict[str, Any], worker_id: str) -> Dict[s
 
 def run_job(app, job_payload: Dict[str, Any]) -> None:
     """Run one job synchronously and record its result (used by :func:`start`)."""
+    from . import process_claims
+    from .database import get_db
     from .listeners import handle_job_status_update
 
     job_id = job_payload.get("job_id")
@@ -136,27 +142,33 @@ def run_job(app, job_payload: Dict[str, Any]) -> None:
     r = _redis()
 
     with app.app_context():
-        handle_job_status_update(
-            {"job_id": job_id, "status": "processing", "message": "Running on this server (no worker for this model)."}, r)
-    started = time.time()
+        # This process now runs the job: if it stops first, the next start marks the job failed.
+        process_claims.claim(get_db(), process_claims.INPROCESS_JOB, job_id)
     try:
-        result = _call_worker(model_type, job_payload, worker_id) or {}
-    except Exception as exc:  # noqa: BLE001
-        logger.error("In-process job %s (%s) crashed", job_id, model_type, exc_info=True)
-        result = {"job_id": job_id, "status": "error", "message": f"Error: {exc}"}
-    result.setdefault("job_id", job_id)
-    result.setdefault("worker_id", worker_id)
-    result.setdefault("execution_time", round(time.time() - started, 2))
+        with app.app_context():
+            handle_job_status_update({"job_id": job_id, "status": "processing", "message": RUNNING_MESSAGE}, r)
+        started = time.time()
+        try:
+            result = _call_worker(model_type, job_payload, worker_id) or {}
+        except Exception as exc:  # noqa: BLE001
+            logger.error("In-process job %s (%s) crashed", job_id, model_type, exc_info=True)
+            result = {"job_id": job_id, "status": "error", "message": f"Error: {exc}"}
+        result.setdefault("job_id", job_id)
+        result.setdefault("worker_id", worker_id)
+        result.setdefault("execution_time", round(time.time() - started, 2))
 
-    ok = result.get("status") == "success"
-    # Workers disagree on the failure key: most use "message", rfdiffusion uses "error".
-    message = "Job finished successfully." if ok else (
-        result.get("message") or result.get("error") or "Unknown error.")
-    with app.app_context():
-        handle_job_status_update(
-            {"job_id": job_id, "status": "completed" if ok else "failed", "message": message, "data": result}, r)
-    logger.info("In-process job %s (%s) %s in %.1fs", job_id, model_type,
-                "completed" if ok else "failed", time.time() - started)
+        ok = result.get("status") == "success"
+        # Workers disagree on the failure key: most use "message", rfdiffusion uses "error".
+        message = "Job finished successfully." if ok else (
+            result.get("message") or result.get("error") or "Unknown error.")
+        with app.app_context():
+            handle_job_status_update(
+                {"job_id": job_id, "status": "completed" if ok else "failed", "message": message, "data": result}, r)
+        logger.info("In-process job %s (%s) %s in %.1fs", job_id, model_type,
+                    "completed" if ok else "failed", time.time() - started)
+    finally:
+        with app.app_context():
+            process_claims.release(get_db(), process_claims.INPROCESS_JOB, job_id)
 
 
 def start(app, job_payload: Dict[str, Any]) -> None:

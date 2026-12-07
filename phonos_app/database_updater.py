@@ -25,6 +25,16 @@ def start_job_update_listener() -> None:
         # Only start the listener in the primary process.
         return
 
+    # Work the previous server process left half done (in-process model jobs, Copilot background runs)
+    # can never finish now: mark it failed / interrupted before anything new starts.
+    try:
+        from .app import app as _app
+        from .helpers.startup_recovery import recover_interrupted_work
+
+        recover_interrupted_work(_app)
+    except Exception:  # pragma: no cover - never block startup
+        logger.exception("Startup recovery of interrupted work failed.")
+
     thread = threading.Thread(target=_listener_entrypoint, daemon=True, name="JobUpdateListener")
     thread.start()
     logger.info("Job update listener background thread has been started.")

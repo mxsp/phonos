@@ -3,8 +3,8 @@
 Two wire formats are supported:
 
 * ``openai``    – any OpenAI-compatible ``/v1`` endpoint (OpenAI, Gemini's
-  OpenAI layer, OpenRouter, Groq, DeepSeek, Mistral, xAI, Ollama, LM Studio,
-  vLLM, llama.cpp …).
+  OpenAI layer, OpenRouter, OpenCode Go, Groq, DeepSeek, Mistral, xAI, Ollama,
+  LM Studio, vLLM, llama.cpp …).
 * ``anthropic`` – Anthropic's native Messages API (``/v1/messages``), used
   automatically for ``api.anthropic.com`` so tool calls, effort and thinking
   blocks work without the OpenAI compatibility layer.
@@ -20,6 +20,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 ANTHROPIC_VERSION = "2023-06-01"
 USER_AGENT = "phonos-copilot/2.0"
@@ -67,6 +68,8 @@ def flavor_for(base_url: str) -> str:
         return "gemini"
     if host.endswith("openrouter.ai"):
         return "openrouter"
+    if host == "opencode.ai" or host.endswith(".opencode.ai"):
+        return "opencode"
     if port == 11434 or host == "ollama":
         return "ollama"
     return "openai"
@@ -92,7 +95,19 @@ def chat_url(base_url: str) -> str:
     return base + "/chat/completions"
 
 
-def auth_headers(base_url: str, api_key: str, *, keyless: bool = False, stream: bool = False) -> dict[str, str]:
+def opencode_session(session: str = "") -> str:
+    """A header-safe ``x-opencode-session`` value.
+
+    OpenCode Go only serves its models to clients that send one stable session id
+    per conversation; calls without a conversation (model tests, one-shot helpers)
+    get a fresh random id.
+    """
+    clean = re.sub(r"[^A-Za-z0-9._:-]", "", str(session or ""))[:128]
+    return clean or ("phonos-" + uuid.uuid4().hex)
+
+
+def auth_headers(base_url: str, api_key: str, *, keyless: bool = False, stream: bool = False,
+                 session: str = "") -> dict[str, str]:
     headers = {
         "Content-Type": "application/json",
         "Accept": "text/event-stream" if stream else "application/json",
@@ -107,8 +122,11 @@ def auth_headers(base_url: str, api_key: str, *, keyless: bool = False, stream: 
         headers["Authorization"] = "Bearer " + api_key
     elif keyless:
         headers["Authorization"] = "Bearer local"
-    if flavor_for(base_url) == "openrouter":
+    flavor = flavor_for(base_url)
+    if flavor == "openrouter":
         headers["X-Title"] = "Phonos Copilot"
+    elif flavor == "opencode":
+        headers["x-opencode-session"] = opencode_session(session)
     return headers
 
 

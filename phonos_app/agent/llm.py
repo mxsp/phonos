@@ -121,7 +121,8 @@ def _post(info: dict, payload: dict, *, timeout: int):
     data = json.dumps(payload).encode("utf-8")
     url = providers.chat_url(info["base_url"])
     headers = providers.auth_headers(info["base_url"], info.get("api_key") or "",
-                                     keyless=bool(info.get("keyless")), stream=True)
+                                     keyless=bool(info.get("keyless")), stream=True,
+                                     session=info.get("session_id") or "")
     last: providers.ProviderHTTPError | None = None
     waited = 0.0
     for attempt in range(len(RETRY_DELAYS) + 1):
@@ -766,7 +767,7 @@ def stream_completion(
     tools: list[dict] | None = None,
     temperature: float = 0.2,
     timeout_s: int = 180,
-    session_id: str = "",  # noqa: ARG001 - kept for callers
+    session_id: str = "",
     profile_id: str | None = None,
     reasoning_effort: str | None = None,
     max_tokens: int | None = None,
@@ -781,9 +782,12 @@ def stream_completion(
     ``"none"`` keeps the tool definitions but forbids calls.  A stream that fails
     with a transient error *before* anything was yielded is retried once; after the
     first token nothing is retried (it would duplicate text).  ``deadline_s`` caps
-    the wall-clock time of one call.
+    the wall-clock time of one call.  ``session_id`` names the conversation for
+    providers that need a stable per-conversation id (OpenCode Go).
     """
     info = info or provider_config(db, profile_id)
+    if session_id:
+        info = {**info, "session_id": session_id}
     if not info.get("api_key") and not info.get("keyless"):
         raise ProviderError(
             "No API key is configured for this endpoint. Add one in Copilot → Settings → API keys, "

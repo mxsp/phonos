@@ -254,8 +254,15 @@ Settings has four admin sections:
   derived models URL (`<base>/models`). An optional *endpoint key* overrides the
   provider key.
 - **API keys**: one sealed key per cloud provider (Gemini, OpenAI, Anthropic,
-  OpenRouter, DeepSeek, Groq, Mistral, xAI) with Save / Test / Remove. The UI
-  only ever shows the last four characters.
+  OpenRouter, OpenCode Go, DeepSeek, Groq, Mistral, xAI) with Save / Test / Remove.
+  The UI only ever shows the last four characters.
+- **OpenCode Go**: the preset uses `https://opencode.ai/inference/go/openai/v1`
+  (OpenAI Chat Completions, which serves every Go text model) and lists models from
+  `https://opencode.ai/inference/go/v1/models`. Use a Console API key. Go only serves
+  clients that send a stable session id, so every request carries
+  `x-opencode-session` (`phonos-agent-<chat id>` for chats, `phonos-sub-<id>` for
+  subagents, a random id for one-off calls). The plan's 5-hour, weekly and monthly
+  limits show up as HTTP 429.
 - **Harness & tool calling**: tool-calling mode, max tool steps, max output
   tokens, temperature, timeout, history length, web tools, the editable
   **harness instruction** with *Reset to default*, an operator instruction and
@@ -268,7 +275,7 @@ Key resolution for an endpoint (`settings.provider()`):
 2. the key stored on the endpoint (main settings or profile)
 3. the provider key from **API keys** (`key:<provider>` rows)
 4. the provider's environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-   `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`,
+   `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`,
    `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`)
 5. none: local hosts (localhost, private LAN, `.local`) work keyless.
 

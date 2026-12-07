@@ -24,6 +24,9 @@ from .db import as_dict, ensure_schema
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_MODELS = GEMINI_BASE + "/models"
+# OpenCode Go: every Go text model is served through the OpenAI Chat Completions path.
+OPENCODE_GO_BASE = "https://opencode.ai/inference/go/openai/v1"
+OPENCODE_GO_MODELS = "https://opencode.ai/inference/go/v1/models"
 LABEL = "phonos_agent.api_key"
 VAULT_LABEL = "phonos_agent.vault_key"
 VAULT_PREFIX = "key:"
@@ -111,6 +114,15 @@ PRESETS = [
         "models_url": "https://openrouter.ai/api/v1/models",
         "model": "google/gemini-2.5-flash",
         "key_env": "OPENROUTER_API_KEY",
+    },
+    {
+        "id": "opencode-go",
+        "label": "OpenCode Go",
+        "base_url": OPENCODE_GO_BASE,
+        "models_url": OPENCODE_GO_MODELS,
+        "model": "kimi-k3",
+        "key_env": "OPENCODE_API_KEY",
+        "note": "OpenCode Go subscription (opencode.ai). Use a Console API key; usage limits apply per 5 h / week / month.",
     },
     {
         "id": "deepseek",
@@ -264,6 +276,8 @@ def env_key(base_url: str) -> str:
         return _env("ANTHROPIC_API_KEY")
     if "openrouter.ai" in host:
         return _env("OPENROUTER_API_KEY")
+    if host == "opencode.ai" or host.endswith(".opencode.ai"):
+        return _env("OPENCODE_API_KEY")
     if "api.deepseek.com" in host:
         return _env("DEEPSEEK_API_KEY")
     if "api.groq.com" in host:

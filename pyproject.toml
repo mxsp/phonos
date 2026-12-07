@@ -39,6 +39,7 @@ dependencies = [
   "Pillow>=10.4.0",
   "python-dotenv>=1.0.1",
   "requests>=2.32.0",
+  "pypdf>=4.0",
   "pyzmq>=26.0.0",
   "stripe>=10.0.0",
   "biopython>=1.84",

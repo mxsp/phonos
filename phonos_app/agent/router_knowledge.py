@@ -12,7 +12,7 @@ from flask import request, session
 from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
 from . import ui_prefs
-from .router import _error, _json, agent_bp
+from .router import _error, _json, _user, agent_bp
 
 
 # ---------------------------------------------------------------------------
@@ -65,4 +65,179 @@ def depict():
     response = Response(drawer.GetDrawingText(), mimetype="image/svg+xml")
     response.headers["Cache-Control"] = "private, max-age=86400"
     response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+    return response
+
+
+# ---------------------------------------------------------------------------
+# paper library
+# ---------------------------------------------------------------------------
+def _lib_scope(db, *, write: bool = False):
+    from . import project_scope
+    from .router_extra import _scope_for
+
+    try:
+        key, _scope = _scope_for(db, _user(db), write=write)
+    except project_scope.ScopeError as exc:
+        raise _Refused(str(exc), 403 if write else 400) from exc
+    return key
+
+
+class _Refused(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def _web_allowed(db) -> bool:
+    from . import settings as agent_settings
+
+    return bool(agent_settings.read_settings(db).get("web_enabled"))
+
+
+@agent_bp.errorhandler(_Refused)
+def _refused(exc: _Refused):
+    return _error(str(exc), exc.status)
+
+
+@agent_bp.route("/api/agent/library", methods=["GET"])
+@login_required
+def library_index():
+    from . import library
+
+    db = get_db()
+    key = _lib_scope(db)
+    papers = library.list_papers(db, key, text=(request.args.get("q") or "").strip()[:200],
+                                 tag=(request.args.get("tag") or "").strip()[:40],
+                                 limit=int(request.args.get("limit") or 200))
+    tags = sorted({t for p in library.list_papers(db, key, limit=500) for t in p["tags"]})
+    return _json({"status": "success", "scope": key, "papers": papers, "total": library.count(db, key),
+                  "tags": tags, "search_mode": "hybrid" if library.embeddings_enabled() else "keyword",
+                  "web": _web_allowed(db)})
+
+
+@agent_bp.route("/api/agent/library/search", methods=["GET"])
+@login_required
+def library_search_route():
+    from . import library
+
+    db = get_db()
+    key = _lib_scope(db)
+    query = (request.args.get("q") or "").strip()[:400]
+    if not query:
+        return _error("Send ?q=.", 400)
+    return _json({"status": "success", "passages": library.search(db, key, query, limit=int(request.args.get("limit") or 12))})
+
+
+@agent_bp.route("/api/agent/library/find", methods=["GET"])
+@login_required
+def library_find():
+    """Search arXiv / Europe PMC / OpenAlex from the Library view."""
+    from . import library, literature
+
+    db = get_db()
+    if not _web_allowed(db):
+        return _error("Web access is switched off for Copilot.", 403)
+    key = _lib_scope(db)
+    query = (request.args.get("q") or "").strip()[:400]
+    if not query:
+        return _error("Send ?q=.", 400)
+    sources = [s for s in (request.args.get("sources") or "").split(",") if s] or None
+    data = literature.search(query, sources=sources, limit=min(int(request.args.get("limit") or 15), 25),
+                             sort=request.args.get("sort") or "relevance")
+    saved = {p["key"] for p in library.list_papers(db, key, limit=500)}
+    for row in data["results"]:
+        row["in_library"] = literature.paper_key(row) in saved
+        row.pop("referenced_works", None)
+    return _json({"status": "success", **data})
+
+
+@agent_bp.route("/api/agent/library", methods=["POST"])
+@login_required
+@csrf_protect
+def library_add_route():
+    from . import library, literature
+
+    db = get_db()
+    if not _web_allowed(db):
+        return _error("Web access is switched off for Copilot.", 403)
+    key = _lib_scope(db, write=True)
+    payload = request.get_json(silent=True) or {}
+    ids = payload.get("ids") or ([payload["id"]] if payload.get("id") else [])
+    ids = [str(i) for i in ids][:10]
+    if not ids:
+        return _error("Send ids: [arxiv:…, doi:…, pmid:…].", 400)
+    added, failed = [], []
+    for identifier in ids:
+        try:
+            record = literature.get(identifier)
+            sections, how = literature.full_text(record) if payload.get("full_text", True) is not False else ([], "")
+            paper = library.add_paper(db, key, record, sections=sections or None, full_text_how=how if sections else "",
+                                      user_id=int(session["user_id"]), tags=payload.get("tags") or [])
+            added.append(paper)
+        except (literature.LiteratureError, library.LibraryError) as exc:
+            failed.append({"id": identifier, "error": str(exc)[:200]})
+    return _json({"status": "success" if added else "error", "added": added, "failed": failed},
+                 200 if added else 422)
+
+
+@agent_bp.route("/api/agent/library/<int:paper_id>", methods=["GET"])
+@login_required
+def library_paper(paper_id: int):
+    from . import library
+
+    db = get_db()
+    key = _lib_scope(db)
+    try:
+        data = library.read_passages(db, key, paper_id, start=int(request.args.get("start") or 1),
+                                     count_=int(request.args.get("count") or 30))
+    except library.LibraryError as exc:
+        return _error(str(exc), 404)
+    data["bibtex"] = library.bibtex(data["paper"])
+    return _json({"status": "success", **data})
+
+
+@agent_bp.route("/api/agent/library/<int:paper_id>", methods=["PATCH"])
+@login_required
+@csrf_protect
+def library_paper_update(paper_id: int):
+    from . import library
+
+    db = get_db()
+    key = _lib_scope(db, write=True)
+    payload = request.get_json(silent=True) or {}
+    try:
+        paper = library.update_paper(db, key, paper_id, tags=payload.get("tags"), notes=payload.get("notes"))
+    except library.LibraryError as exc:
+        return _error(str(exc), 404)
+    return _json({"status": "success", "paper": paper})
+
+
+@agent_bp.route("/api/agent/library/<int:paper_id>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def library_paper_delete(paper_id: int):
+    from . import library
+
+    db = get_db()
+    key = _lib_scope(db, write=True)
+    try:
+        library.remove_paper(db, key, paper_id)
+    except library.LibraryError as exc:
+        return _error(str(exc), 404)
+    return _json({"status": "success"})
+
+
+@agent_bp.route("/api/agent/library/bibtex", methods=["GET"])
+@login_required
+def library_bibtex():
+    from flask import Response
+
+    from . import library
+
+    db = get_db()
+    key = _lib_scope(db)
+    papers = [library.get_paper(db, key, p["id"]) for p in library.list_papers(db, key, limit=500)]
+    text = "\n\n".join(library.bibtex(p) for p in papers if p)
+    response = Response(text + "\n", mimetype="text/x-bibtex")
+    response.headers["Content-Disposition"] = "attachment; filename=library.bib"
     return response

@@ -1562,6 +1562,9 @@ def tool_available(spec: ToolSpec, *, web_enabled: bool = True, is_admin: bool =
 PACKS = {
     "research": "Literature, protein/compound databases and the web: pubmed_*, uniprot_*, pdb_*, pubchem_*, "
                 "web_search, fetch_url, deep_research, wiki_lookup, database_search/import.",
+    "literature": "Scientific papers: paper_search (arXiv, Europe PMC, bioRxiv/medRxiv, OpenAlex), paper_details, "
+                  "citation_graph, and the project's paper library (library_add with full text, library_search for "
+                  "citable passages, library_read, library_list, library_cite for BibTeX).",
     "bio": "Sequence, structure and chemistry analysis: sequence_analysis, align_sequences, structure_compare, "
            "structure_contacts, structure_ligands, molecule_similarity, admet_lipinski_profile, "
            "design_mutation_scan, lab maths (solution_calc, convert_units, protein_extinction, statistics).",
@@ -1579,6 +1582,7 @@ PACK_OF_CATEGORY = {
     "Bio": "bio", "Lab maths": "bio",
     "3D": "3d",
     "Graph": "graph",
+    "Literature": "literature",
     "Notebooks": "collab", "Pipelines": "collab", "Flows": "collab", "Teams": "collab", "Activity": "collab",
     "Support": "collab",
     "Browser": "browser",
@@ -1588,6 +1592,8 @@ PACK_OF_TOOL = {"list_containers": "admin", "container_logs": "admin"}
 PACK_HINTS = {
     "research": r"paper|pubmed|literature|publication|cite|citation|uniprot|pdb\b|pubchem|chembl|database|"
                 r"web|search online|internet|google|look up|website|url|http",
+    "literature": r"paper|arxiv|preprint|biorxiv|medrxiv|literature|publication|citation|\bcit(e|ing)\b|"
+                  r"references?\b|bibliograph|bibtex|review article|state of the art|prior work|library",
     "bio": r"sequence|align|blast|mutat|residue|structure|rmsd|contact|pocket|ligand|smiles|molecule|compound|"
            r"tanimoto|similarity|substructure|lipinski|admet|molar|dilution|concentration|extinction|"
            r"\bstat|mean|median",
@@ -1747,6 +1753,7 @@ from .browser import BROWSER_SPECS  # noqa: E402
 from .analysis_tools import ANALYSIS_SPECS  # noqa: E402
 from .notebook_tools import NOTEBOOK_SPECS  # noqa: E402
 from .live_view import LIVE_VIEW_SPECS  # noqa: E402
+from .literature_tools import LITERATURE_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -1757,6 +1764,7 @@ TOOL_SPECS.extend(BROWSER_SPECS)
 TOOL_SPECS.extend(ANALYSIS_SPECS)
 TOOL_SPECS.extend(NOTEBOOK_SPECS)
 TOOL_SPECS.extend(LIVE_VIEW_SPECS)
+TOOL_SPECS.extend(LITERATURE_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 

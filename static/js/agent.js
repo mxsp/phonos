@@ -4253,9 +4253,245 @@
     // Old tab names (bookmarks, localStorage) now live inside Knowledge.
     const TAB_ALIASES = { graph: 'graph', memory: 'memory', library: 'library', journal: 'journal' };
 
+    // ---------------------------------------------------------------------
+    // paper library (Knowledge → Library)
+    // ---------------------------------------------------------------------
+    const LIT_SOURCES = [
+        { key: 'arxiv', label: 'arXiv' }, { key: 'europepmc', label: 'Europe PMC' },
+        { key: 'preprints', label: 'bioRxiv / medRxiv' }, { key: 'openalex', label: 'OpenAlex' },
+    ];
+
+    function paperAuthors(list) {
+        list = list || [];
+        if (typeof list === 'string') return list;
+        return list.slice(0, 3).join(', ') + (list.length > 3 ? ' et al.' : '');
+    }
+
+    async function renderLibraryPanel(host) {
+        clear(host);
+        const st = state.library || (state.library = { mode: 'library', sources: ['arxiv', 'europepmc', 'openalex'] });
+        const modeLabel = h('span', { class: 'pa-badge is-off', text: '…' });
+        host.appendChild(h('div', { class: 'pa-panel-head' }, [
+            h('div', {}, [
+                h('h2', { text: 'Library' }),
+                h('p', { class: 'pa-muted', text: 'Papers saved for ' + (currentProject() ? '"' + currentProject().name + '"' : 'your own work') + ' with their full text when it is open access. Copilot searches them before answering and cites passages as [P12:3].' }),
+            ]),
+            h('div', { class: 'pa-panel-actions' }, [
+                modeLabel,
+                button('BibTeX', 'pa-btn pa-btn-sm', function () { window.open('/api/agent/library/bibtex' + projectQuery('?'), '_blank'); }, 'download'),
+            ]),
+        ]));
+        const query = h('input', { type: 'search', class: 'pa-input-line', placeholder: '', 'aria-label': 'Search' });
+        const modeLib = button('In library', 'pa-seg-btn', function () { st.mode = 'library'; syncMode(); run(); });
+        const modeFind = button('Find papers', 'pa-seg-btn', function () { st.mode = 'find'; syncMode(); if (query.value.trim()) run(); else query.focus(); });
+        const sourcesRow = h('div', { class: 'pa-lib-sources' });
+        LIT_SOURCES.forEach(function (src) {
+            const box = h('input', { type: 'checkbox', checked: st.sources.indexOf(src.key) >= 0 });
+            box.addEventListener('change', function () {
+                st.sources = LIT_SOURCES.map(function (s) { return s.key; }).filter(function (k) {
+                    return k === src.key ? box.checked : st.sources.indexOf(k) >= 0;
+                });
+            });
+            sourcesRow.appendChild(h('label', { class: 'pa-check' }, [box, h('span', { text: src.label })]));
+        });
+        const list = h('div', { class: 'pa-notes pa-lib-list' });
+        const detail = h('div', { class: 'pa-note-editor pa-lib-detail' });
+        host.appendChild(h('div', { class: 'pa-notes-toolbar pa-lib-toolbar' }, [
+            h('div', { class: 'pa-seg', role: 'group', 'aria-label': 'Where to search' }, [modeLib, modeFind]),
+            query,
+            button('Search', 'pa-btn pa-btn-primary pa-btn-sm', function () { run(); }, 'search'),
+        ]));
+        host.appendChild(sourcesRow);
+        const body = h('div', { class: 'pa-notes-body pa-lib-body' }, [list, detail]);
+        host.appendChild(body);
+        query.addEventListener('keydown', function (event) { if (event.key === 'Enter') { event.preventDefault(); run(); } });
+        let timer = null;
+        let ticket = 0; // only the newest request may render
+        query.addEventListener('input', function () {
+            if (st.mode !== 'library') return;
+            clearTimeout(timer);
+            timer = setTimeout(run, 280);
+        });
+
+        function syncMode() {
+            modeLib.classList.toggle('is-active', st.mode === 'library');
+            modeFind.classList.toggle('is-active', st.mode === 'find');
+            sourcesRow.hidden = st.mode !== 'find';
+            body.classList.toggle('is-wide', st.mode === 'find');
+            query.placeholder = st.mode === 'find'
+                ? 'Topic, method, author — or paste a DOI / arXiv id / PMID to add it'
+                : 'Search the text of saved papers…';
+        }
+
+        function run() {
+            if (st.mode === 'find') return find();
+            return query.value.trim() ? searchPassages() : load();
+        }
+
+        async function load() {
+            const mine = ++ticket;
+            let data;
+            try { data = await api('GET', '/library' + projectQuery('?')); } catch (err) { if (mine !== ticket) return; clear(list); list.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
+            if (mine !== ticket) return;
+            clear(list);
+            modeLabel.textContent = data.search_mode === 'hybrid' ? 'Semantic + keyword' : 'Keyword search';
+            st.web = data.web;
+            if (!data.papers.length) {
+                list.appendChild(h('div', { class: 'pa-lib-empty' }, [
+                    h('p', { class: 'pa-muted', text: 'No papers yet.' }),
+                    h('p', { class: 'pa-muted', text: data.web ? 'Use “Find papers”, or ask Copilot: “find recent preprints on Trp-cage folding and save the best three”.' : 'Web access is off for Copilot, so papers cannot be fetched. An administrator can switch it on in Settings.' }),
+                ]));
+                return;
+            }
+            data.papers.forEach(function (paper) { list.appendChild(paperItem(paper)); });
+        }
+
+        function paperItem(paper) {
+            const item = button('', 'pa-note-item pa-lib-item', function () { openPaper(paper.id); });
+            item.appendChild(h('strong', { text: paper.title }));
+            item.appendChild(h('span', { class: 'pa-muted', text: [paperAuthors(paper.authors), paper.year, paper.venue].filter(Boolean).join(' · ') }));
+            const meta = h('span', { class: 'pa-lib-meta' }, [
+                h('span', { class: 'pa-lib-cite', text: paper.cite }),
+                h('span', { class: 'pa-badge' + (paper.full_text ? '' : ' is-off'), text: paper.full_text ? 'Full text' : 'Abstract' }),
+            ]);
+            (paper.tags || []).forEach(function (t) { meta.appendChild(h('span', { class: 'pa-note-tags', text: '#' + t })); });
+            item.appendChild(meta);
+            return item;
+        }
+
+        async function searchPassages() {
+            const q = query.value.trim();
+            const mine = ++ticket;
+            let data;
+            try { data = await api('GET', '/library/search?q=' + encodeURIComponent(q) + projectQuery('&')); } catch (err) { if (mine !== ticket) return; clear(list); list.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
+            if (mine !== ticket) return;
+            clear(list);
+            if (!data.passages.length) { list.appendChild(h('p', { class: 'pa-muted', text: 'No passage matches “' + q + '”.' })); return; }
+            data.passages.forEach(function (hit) {
+                const item = button('', 'pa-note-item pa-lib-hit', function () { openPaper(hit.paper_id, hit.seq); });
+                item.appendChild(h('span', { class: 'pa-lib-meta' }, [h('span', { class: 'pa-lib-cite', text: hit.cite }), h('span', { class: 'pa-muted', text: hit.section || '' })]));
+                item.appendChild(h('strong', { text: hit.title }));
+                item.appendChild(h('span', { class: 'pa-lib-snippet', text: hit.text.slice(0, 320) + (hit.text.length > 320 ? '…' : '') }));
+                list.appendChild(item);
+            });
+        }
+
+        async function find() {
+            const q = query.value.trim();
+            if (!q) return;
+            const mine = ++ticket;
+            clear(list);
+            clear(detail);
+            if (/^(10\.\d{4,9}\/\S+|doi:\S+|arxiv:\S+|\d{4}\.\d{4,5}(v\d+)?|pmid:\d+|PMC\d+|W\d+)$/i.test(q)) {
+                return addPapers([q], list);
+            }
+            list.appendChild(h('p', { class: 'pa-muted', text: 'Searching ' + st.sources.map(function (k) { return (LIT_SOURCES.find(function (s) { return s.key === k; }) || {}).label; }).join(', ') + '…' }));
+            let data;
+            try { data = await api('GET', '/library/find?q=' + encodeURIComponent(q) + '&sources=' + st.sources.join(',') + projectQuery('&')); }
+            catch (err) { if (mine !== ticket) return; clear(list); list.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
+            if (mine !== ticket) return;
+            clear(list);
+            Object.keys(data.errors || {}).forEach(function (k) { list.appendChild(h('p', { class: 'pa-muted', text: k + ' unavailable: ' + data.errors[k] })); });
+            if (!data.results.length) list.appendChild(h('p', { class: 'pa-muted', text: 'Nothing found.' }));
+            data.results.forEach(function (rec) {
+                const save = rec.in_library ? h('span', { class: 'pa-badge', text: 'Saved' })
+                    : button('Save', 'pa-btn pa-btn-sm', function (event) { event.stopPropagation(); addPapers([rec.id], save.parentNode, save); }, 'plus');
+                const row = h('article', { class: 'pa-note-item pa-lib-result' }, [
+                    h('strong', { text: rec.title }),
+                    h('span', { class: 'pa-muted', text: [paperAuthors(rec.authors), rec.year, rec.venue, rec.cited_by != null ? rec.cited_by + ' citations' : ''].filter(Boolean).join(' · ') }),
+                    rec.abstract ? h('span', { class: 'pa-lib-snippet', text: rec.abstract.slice(0, 280) + (rec.abstract.length > 280 ? '…' : '') }) : null,
+                    h('span', { class: 'pa-lib-meta' }, [
+                        h('span', { class: 'pa-lib-cite', text: rec.id }),
+                        rec.open_access ? h('span', { class: 'pa-badge is-web', text: 'Open access' }) : null,
+                        rec.url ? h('a', { href: rec.url, target: '_blank', rel: 'noopener', class: 'pa-link', text: 'Source ↗' }) : null,
+                        save,
+                    ]),
+                ]);
+                list.appendChild(row);
+            });
+        }
+
+        async function addPapers(ids, where, trigger) {
+            const note = h('span', { class: 'pa-muted', text: 'Saving with full text…' });
+            if (trigger) trigger.replaceWith(note); else where.appendChild(note);
+            try {
+                const data = await api('POST', '/library' + projectQuery('?'), { ids: ids });
+                const paper = data.added[0];
+                note.replaceWith(h('span', { class: 'pa-badge', text: paper.full_text ? 'Saved · full text' : 'Saved · abstract' }));
+                if (!trigger) { st.mode = 'library'; query.value = ''; syncMode(); load(); openPaper(paper.id); }
+            } catch (err) { note.textContent = err.message; note.className = 'pa-error'; }
+        }
+
+        async function openPaper(paperId, seq) {
+            clear(detail);
+            detail.appendChild(h('p', { class: 'pa-muted', text: 'Loading…' }));
+            let data;
+            try { data = await api('GET', '/library/' + paperId + '?count=60' + projectQuery('&')); } catch (err) { clear(detail); detail.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
+            clear(detail);
+            const p = data.paper;
+            const tags = h('input', { type: 'text', class: 'pa-input-line', value: (p.tags || []).join(', '), placeholder: 'tags, comma separated' });
+            const notes = h('textarea', { class: 'pa-ws-textarea', placeholder: 'Your notes on this paper' });
+            notes.value = p.notes || '';
+            const status = h('span', { class: 'pa-muted' });
+            detail.appendChild(h('div', { class: 'pa-lib-head' }, [
+                h('span', { class: 'pa-lib-cite', text: p.cite }),
+                h('h3', { text: p.title }),
+                h('p', { class: 'pa-muted', text: [paperAuthors(p.authors), p.year, p.venue].filter(Boolean).join(' · ') }),
+                h('p', { class: 'pa-lib-links' }, [
+                    p.doi ? h('a', { href: 'https://doi.org/' + p.doi, target: '_blank', rel: 'noopener', class: 'pa-link', text: 'doi:' + p.doi }) : null,
+                    p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener', class: 'pa-link', text: 'Source ↗' }) : null,
+                    h('span', { class: 'pa-badge' + (p.full_text ? '' : ' is-off'), text: p.full_text ? p.chunks + ' passages' : 'Abstract only' }),
+                ]),
+            ]));
+            detail.appendChild(h('div', { class: 'pa-settings-actions' }, [
+                button('Ask Copilot', 'pa-btn pa-btn-primary pa-btn-sm', function () { askAbout('Summarize ' + p.cite + ' ("' + p.title + '"): question, methods, key results with numbers, limitations. Cite passages.'); }, 'spark'),
+                button('Copy BibTeX', 'pa-btn pa-btn-sm', function () { try { navigator.clipboard.writeText(data.bibtex); status.textContent = 'BibTeX copied.'; } catch (err) { status.textContent = data.bibtex; } }, 'quote'),
+                button('Remove', 'pa-btn pa-btn-danger pa-btn-sm', async function () {
+                    if (!window.confirm('Remove this paper from the library?')) return;
+                    try { await api('DELETE', '/library/' + p.id + projectQuery('?')); clear(detail); load(); } catch (err) { status.textContent = err.message; }
+                }, 'trash'),
+                status,
+            ]));
+            if (p.abstract) detail.appendChild(h('details', { class: 'pa-lib-abstract', open: !p.full_text }, [h('summary', { text: 'Abstract' }), h('p', { text: p.abstract })]));
+            detail.appendChild(field('Tags', tags));
+            detail.appendChild(field('Notes', notes));
+            detail.appendChild(h('div', { class: 'pa-settings-actions' }, [button('Save', 'pa-btn pa-btn-sm', async function () {
+                try { await api('PATCH', '/library/' + p.id + projectQuery('?'), { tags: tags.value.split(','), notes: notes.value }); status.textContent = 'Saved.'; } catch (err) { status.textContent = err.message; }
+            }, 'check')]));
+            if (data.passages.length && p.full_text) {
+                const outline = h('div', { class: 'pa-lib-outline' });
+                const passages = h('div', { class: 'pa-lib-passages' });
+                (data.outline || []).forEach(function (o) {
+                    outline.appendChild(button(o.section || 'Body', 'pa-chip', function () {
+                        const target = passages.querySelector('[data-seq="' + o.first + '"]');
+                        if (target) target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                    }));
+                });
+                data.passages.forEach(function (ps) {
+                    passages.appendChild(h('div', { class: 'pa-lib-passage' + (seq && ps.seq === seq ? ' is-hit' : ''), 'data-seq': String(ps.seq) }, [
+                        h('span', { class: 'pa-lib-cite', text: ps.cite + (ps.section ? ' · ' + ps.section : '') }),
+                        h('p', { text: ps.text }),
+                    ]));
+                });
+                if (p.chunks > data.passages.length) passages.appendChild(h('p', { class: 'pa-muted', text: (p.chunks - data.passages.length) + ' more passages — Copilot reads them with library_read.' }));
+                detail.appendChild(h('h4', { class: 'pa-lib-sub', text: 'Full text' }));
+                detail.appendChild(outline);
+                detail.appendChild(passages);
+                if (seq) {
+                    const hit = passages.querySelector('[data-seq="' + seq + '"]');
+                    if (hit) setTimeout(function () { hit.scrollIntoView({ block: 'center' }); }, 30);
+                }
+            }
+        }
+
+        syncMode();
+        run();
+    }
+
     // Knowledge: what Copilot knows and keeps for this project. Later sections register here.
     const KNOWLEDGE_VIEWS = [
         { key: 'graph', label: 'Graph', render: function (host) { renderGraphPanel(host); } },
+        { key: 'library', label: 'Library', render: function (host) { renderLibraryPanel(host); } },
         { key: 'memory', label: 'Memory', render: function (host) { renderMemoryPanel(host); } },
     ];
     state.knowledgeView = localStorage.getItem('phonos-agent-knowledge') || '';

@@ -91,7 +91,7 @@ def project_block(db, scope) -> str:
 def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: dict | None = None,
                   shell_ready: bool = False, scope=None, tools: list[dict] | None = None,
                   text_tools: bool = False, settings: dict | None = None, model: str = "",
-                  packs_loaded: set[str] | None = None, browser_ready: bool = False) -> str:
+                  packs_loaded: set[str] | None = None, browser_ready: bool = False, knowledge: str = "") -> str:
     """The assembled system prompt (harness + session + rules + operator instruction)."""
     current = settings if settings is not None else agent_settings.read_settings(db)
     prefs = prefs or {}
@@ -99,8 +99,22 @@ def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: di
     return harness.build(
         db, user, chat, context, settings=current, prefs=prefs, shell_ready=shell_ready, scope=scope,
         mode=permission_mode(current, prefs), max_steps=max_steps, tools=tools, text_tools=text_tools,
-        model=model, packs_loaded=packs_loaded, browser_ready=browser_ready,
+        model=model, packs_loaded=packs_loaded, browser_ready=browser_ready, knowledge=knowledge,
     )
+
+
+def library_context(db, user: dict, scope, prompt: str, settings: dict) -> str:
+    """Passages from the paper library that match ``prompt`` (setting ``library_context``: auto | off)."""
+    if str(settings.get("library_context") or "auto") == "off" or not str(prompt or "").strip():
+        return ""
+    try:
+        from . import graph, library
+
+        key = graph.scope_key(project_id=getattr(scope, "project_id", None), user_id=user["id"])
+        return library.context_block(db, key, str(prompt)[:2000])
+    except Exception:  # noqa: BLE001 - never block a turn on the library
+        db.rollback()
+        return ""
 
 
 # Endpoints/models that rejected native tools in this process: start them in text mode.
@@ -256,11 +270,17 @@ def run_stream(
     # model unless vision is off or this model already refused them.
     vision = str(settings.get("vision") or "auto") != "off" and text_key not in _NO_VISION
 
+    knowledge = library_context(db, user, scope, prompt, settings)
+    if knowledge and "literature" in tool_registry.PACKS and tool_loading != "all":
+        packs_loaded.add("literature")
+        tools = offered_tools()
+        known = {tool["function"]["name"] for tool in tools}
+
     def build_system() -> str:
         return system_prompt(db, user, chat, context, prefs=prefs, shell_ready=shell_ready, scope=scope,
                              tools=tools, text_tools=text_tools, settings=settings, model=model,
                              packs_loaded=None if tool_loading == "all" else packs_loaded,
-                             browser_ready=browser_ready)
+                             browser_ready=browser_ready, knowledge=knowledge)
 
     messages = [{"role": "system", "content": build_system()}]
     history = store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int),

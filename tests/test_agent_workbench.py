@@ -2,6 +2,7 @@
 the paper library, the research journal / evidence log and history summaries."""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 
@@ -166,3 +167,227 @@ def test_depict_smiles(env):
     assert b"<svg" in response.data and b"<script" not in response.data
     assert client.get("/api/agent/depict?smiles=not_a_smiles(").status_code == 422
     assert client.get("/api/agent/depict").status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# literature sources (network stubbed)
+# ---------------------------------------------------------------------------
+ARXIV_ATOM = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/2401.01234v2</id>
+    <published>2024-01-03T00:00:00Z</published>
+    <title>Folding  the Trp-cage
+      with diffusion</title>
+    <summary>We fold the Trp-cage miniprotein with a diffusion model.</summary>
+    <author><name>Ada Lovelace</name></author><author><name>Alan Turing</name></author>
+    <arxiv:doi>10.1000/TRP.2024</arxiv:doi>
+    <link title="pdf" href="http://arxiv.org/pdf/2401.01234v2" type="application/pdf"/>
+    <arxiv:primary_category term="q-bio.BM"/>
+    <category term="q-bio.BM"/>
+  </entry>
+</feed>"""
+
+OPENALEX_WORKS = {"results": [{
+    "id": "https://openalex.org/W42", "doi": "https://doi.org/10.1000/trp.2024", "title": "Folding the Trp-cage with diffusion",
+    "publication_year": 2024, "cited_by_count": 7, "authorships": [{"author": {"display_name": "Ada Lovelace"}}],
+    "abstract_inverted_index": {"We": [0], "fold": [1], "it.": [2]}, "open_access": {"is_oa": True},
+    "primary_location": {"source": {"display_name": "J. Folding"}, "landing_page_url": "https://example.org/p"},
+    "ids": {"openalex": "https://openalex.org/W42"}, "referenced_works": ["https://openalex.org/W1"],
+}, {
+    "id": "https://openalex.org/W43", "doi": None, "title": "Another paper", "publication_year": 2020,
+    "authorships": [], "primary_location": {}, "ids": {},
+}]}
+
+JATS = """<article><front><article-meta><abstract><p>Short abstract.</p></abstract></article-meta></front>
+<body><sec><title>Introduction</title><p>Trp-cage is a twenty residue miniprotein.</p></sec>
+<sec><title>Methods</title><sec><title>Simulation</title><p>We ran molecular dynamics for one microsecond.</p></sec>
+<fig><caption><p>RMSD over time.</p></caption></fig></sec></body></article>"""
+
+
+def test_parse_ids():
+    from phonos_app.agent import literature as lit
+
+    assert lit.parse_id("arxiv:2401.01234v2") == ("arxiv", "2401.01234v2")
+    assert lit.parse_id("2401.01234") == ("arxiv", "2401.01234")
+    assert lit.parse_id("https://doi.org/10.1000/ABC.1") == ("doi", "10.1000/ABC.1")
+    assert lit.parse_id("10.1101/2024.01.01.123456") == ("doi", "10.1101/2024.01.01.123456")
+    assert lit.parse_id("PMC123456") == ("pmcid", "PMC123456")
+    assert lit.parse_id("pmid:3456789") == ("pmid", "3456789")
+    assert lit.parse_id("W2741809807") == ("openalex", "W2741809807")
+    assert lit.parse_id("PPR12345") == ("ppr", "PPR12345")
+    with pytest.raises(lit.LiteratureError):
+        lit.parse_id("hello world")
+
+
+def test_source_parsers():
+    from phonos_app.agent import literature as lit
+
+    (paper,) = lit._arxiv_entries(ARXIV_ATOM)
+    assert paper["id"] == "arxiv:2401.01234" and paper["title"] == "Folding the Trp-cage with diffusion"
+    assert paper["doi"] == "10.1000/trp.2024" and paper["authors"] == ["Ada Lovelace", "Alan Turing"]
+    assert paper["pdf_url"].startswith("https://") and paper["year"] == 2024 and paper["ids"]["arxiv"] == "2401.01234"
+    assert lit.paper_key(paper) == "doi:10.1000/trp.2024"
+    work = lit._openalex_record(OPENALEX_WORKS["results"][0])
+    assert work["abstract"] == "We fold it." and work["ids"]["openalex"] == "W42" and work["doi"] == "10.1000/trp.2024"
+    sections = lit._jats_sections(JATS)
+    assert sections[0] == ("Abstract", "Short abstract.")
+    assert ("Methods › Simulation", "We ran molecular dynamics for one microsecond.") in sections
+    assert any(text.startswith("[Figure/Table] RMSD") for _s, text in sections)
+    parser = lit._ArxivHtml()
+    parser.feed("<html><body><h2>1 Introduction</h2><p>" + "Proteins fold quickly. " * 4 + "</p>"
+                "<math>x</math><section class='ltx_bibliography'><p>Ref one which is long enough to count.</p></section>"
+                "</body></html>")
+    assert parser.out and parser.out[0][0] == "1 Introduction" and not any("Ref one" in t for _s, t in parser.out)
+
+
+def test_search_merges_sources(monkeypatch):
+    from phonos_app.agent import literature as lit
+
+    def fake_get(url, accept="application/json"):
+        if "export.arxiv.org" in url:
+            return ARXIV_ATOM
+        if "openalex" in url:
+            return json.dumps(OPENALEX_WORKS)
+        raise lit.LiteratureError("offline")
+
+    monkeypatch.setattr(lit, "_get", fake_get)
+    data = lit.search("trp-cage folding", sources=["arxiv", "openalex", "europepmc"], limit=10)
+    assert data["errors"].get("europepmc") == "offline"
+    keys = [lit.paper_key(r) for r in data["results"]]
+    assert keys.count("doi:10.1000/trp.2024") == 1 and len(data["results"]) == 2
+    merged = data["results"][0]
+    assert merged["ids"]["arxiv"] == "2401.01234" and merged["ids"]["openalex"] == "W42" and merged["cited_by"] == 7
+
+
+def test_chunking_and_bibtex():
+    from phonos_app.agent import library
+
+    chunks = library.chunk_sections([("Intro", "Sentence about proteins. " * 200), ("Page 3", "Tiny"),
+                                     ("Methods", "We used GROMACS with the CHARMM36 force field for all runs.")])
+    assert all(len(c["text"]) <= library.CHUNK_CHARS * 1.6 for c in chunks)
+    assert [c["seq"] for c in chunks] == list(range(1, len(chunks) + 1))
+    assert chunks[-1]["section"] == "Methods" and not any(c["text"] == "Tiny" for c in chunks)
+    bib = library.bibtex({"title": "Folding the Trp-cage", "authors": ["Ada Lovelace"], "year": 2024,
+                          "venue": "", "doi": "", "url": "https://arxiv.org/abs/2401.01234",
+                          "meta": {"ids": {"arxiv": "2401.01234"}}})
+    assert bib.startswith("@misc{lovelace2024folding,") and "eprint = {2401.01234}" in bib
+
+
+def _stub_literature(monkeypatch):
+    from phonos_app.agent import literature as lit
+
+    paper = lit._arxiv_entries(ARXIV_ATOM)[0]
+    other = lit._openalex_record(OPENALEX_WORKS["results"][1])
+
+    def fake_get(identifier):
+        kind, value = lit.parse_id(identifier)
+        if kind == "arxiv":
+            return dict(paper)
+        if kind == "openalex" and value == "W43":
+            return dict(other)
+        raise lit.LiteratureError("not found")
+
+    def fake_full_text(record):
+        if record["ids"].get("arxiv"):
+            return lit._jats_sections(JATS) + [("Results", "The diffusion model reached 1.2 angstrom RMSD to the "
+                                                "NMR structure of Trp-cage after refinement. " * 3)], "arxiv-html"
+        return [], "no open-access full text is known for this paper"
+
+    monkeypatch.setattr(lit, "get", fake_get)
+    monkeypatch.setattr(lit, "full_text", fake_full_text)
+
+
+def _web_on(client):
+    assert client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
+                                                   "web_enabled": True, "max_steps": 10}).status_code == 200
+
+
+def test_library_tools_roundtrip(env, monkeypatch):
+    client, ids, login, pid = env
+    _stub_literature(monkeypatch)
+    _web_on(client)
+    status, data = _tool(client, "library_add", {"ids": ["arxiv:2401.01234", "openalex:W43", "pmid:1"],
+                                                 "tags": ["Folding"]}, pid)
+    assert status == 200, data
+    result = data["result"]
+    assert result["ok"] and len(result["added"]) == 2 and result["failed"][0]["id"] == "pmid:1"
+    first = result["added"][0]
+    assert first["full_text"] and first["passages"] >= 3 and first["cite"].startswith("P")
+    assert result["added"][1]["full_text"] is False and "no_full_text" in result["added"][1]
+    # Adding again updates in place.
+    status, data = _tool(client, "library_add", {"ids": ["arxiv:2401.01234"]}, pid)
+    assert len(data["result"]["added"]) == 1
+    status, data = _tool(client, "library_list", {}, pid)
+    assert "2 of 2" in data["result"]["summary"] and data["result"]["papers"][-1]["tags"] == ["folding"]
+
+    status, data = _tool(client, "library_search", {"query": "RMSD of the diffusion model to NMR"}, pid)
+    passages = data["result"]["passages"]
+    assert passages and passages[0]["cite"].startswith(first["cite"] + ":") and "RMSD" in passages[0]["text"]
+    status, data = _tool(client, "library_read", {"paper": first["cite"], "section": "methods"}, pid)
+    assert data["result"]["passages"][0]["section"].startswith("Methods")
+    assert [o["section"] for o in data["result"]["outline"]][:2] == ["Introduction", "Methods › Simulation"]
+    status, data = _tool(client, "library_cite", {"papers": [first["cite"] + ":2"]}, pid)
+    assert "@article{lovelace2024folding" in data["result"]["text"]
+
+    # The paper is a node in the project graph.
+    graph = client.get(f"/api/agent/graph?project={pid}").get_json()
+    assert any(n["key"] == "paper:doi:10.1000/trp.2024" for n in graph["nodes"])
+
+    # Another user's personal library is separate; the project library needs project access.
+    login("wother")
+    status, data = _tool(client, "library_search", {"query": "RMSD"})
+    assert data["result"]["passages"] == []
+    status, data = _tool(client, "library_list", {}, pid)
+    assert status == 403 or data["result"]["ok"] is False
+
+    login("wadmin")
+    status, data = _tool(client, "library_remove", {"paper": first["cite"]}, pid)
+    assert data["result"]["ok"]
+    status, data = _tool(client, "library_search", {"query": "RMSD diffusion"}, pid)
+    assert not any(p["cite"].startswith(first["cite"] + ":") for p in data["result"]["passages"])
+
+
+def test_library_routes(env, monkeypatch):
+    client, ids, login, pid = env
+    _stub_literature(monkeypatch)
+    assert client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
+                                                   "web_enabled": False, "max_steps": 10}).status_code == 200
+    assert client.post(f"/api/agent/library?project={pid}", json={"ids": ["arxiv:2401.01234"]}).status_code == 403
+    _web_on(client)
+    added = client.post(f"/api/agent/library?project={pid}", json={"ids": ["arxiv:2401.01234"]}).get_json()
+    paper_id = added["added"][0]["id"]
+    index = client.get(f"/api/agent/library?project={pid}").get_json()
+    assert index["total"] == 1 and index["search_mode"] == "keyword" and index["web"] is True
+    hits = client.get(f"/api/agent/library/search?project={pid}&q=molecular+dynamics").get_json()["passages"]
+    assert hits and hits[0]["paper_id"] == paper_id
+    detail = client.get(f"/api/agent/library/{paper_id}?project={pid}").get_json()
+    assert detail["paper"]["title"].startswith("Folding") and detail["bibtex"].startswith("@article")
+    patched = client.patch(f"/api/agent/library/{paper_id}?project={pid}", json={"tags": ["Key"], "notes": "n"})
+    assert patched.get_json()["paper"]["tags"] == ["key"]
+    bib = client.get(f"/api/agent/library/bibtex?project={pid}")
+    assert bib.status_code == 200 and b"@article" in bib.data
+    # The personal library does not see project papers.
+    assert client.get("/api/agent/library").get_json()["total"] == 0
+    login("wother")
+    assert client.get(f"/api/agent/library?project={pid}").status_code in (400, 403)
+    login("wadmin")
+    assert client.delete(f"/api/agent/library/{paper_id}?project={pid}").status_code == 200
+    assert client.get(f"/api/agent/library?project={pid}").get_json()["total"] == 0
+
+
+def test_library_context_in_prompt(env, monkeypatch):
+    client, ids, login, pid = env
+    _stub_literature(monkeypatch)
+    _web_on(client)
+    _tool(client, "library_add", {"ids": ["arxiv:2401.01234"]})
+    from phonos_app.agent import harness, runner
+
+    with app.app_context():
+        db = get_db()
+        user = {"id": ids["wadmin"], "username": "wadmin"}
+        block = runner.library_context(db, user, None, "What RMSD did the diffusion model reach?", {})
+        assert "[P" in block and "RMSD" in block
+        assert runner.library_context(db, user, None, "RMSD", {"library_context": "off"}) == ""
+        assert runner.library_context(db, {"id": ids["wsci"]}, None, "RMSD", {}) == ""
+        assert "paper library" in harness.library_block(block) and harness.library_block("") == ""

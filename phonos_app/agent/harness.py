@@ -253,6 +253,13 @@ def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str
     )
 
 
+def library_block(knowledge: str) -> str:
+    if not knowledge:
+        return ""
+    return ("### From the project's paper library (matches the user's message; use only if relevant, cite as "
+            "[P<paper>:<passage>], read more with library_read)\n" + knowledge.strip() + "\n")
+
+
 def build(
     db,
     user: dict,
@@ -270,8 +277,13 @@ def build(
     model: str = "",
     packs_loaded: set[str] | None = None,
     browser_ready: bool = False,
+    knowledge: str = "",
 ) -> str:
-    """Assemble the full system prompt for one turn."""
+    """Assemble the full system prompt for one turn.
+
+    ``knowledge`` holds passages from the project's paper library that match the
+    user's message (see ``library.context_block``); they are offered, not imposed.
+    """
     settings = settings if settings is not None else agent_settings.read_settings(db)
     prefs = prefs or {}
     tools = tools or []
@@ -302,6 +314,7 @@ def build(
         f"{memory}"
         f"{plan_block}"
         f"{checkpoint_block(prefs)}"
+        f"{library_block(knowledge)}"
     )
     rules = rules_block(web_enabled=bool(settings.get("web_enabled")), shell_ready=shell_ready, mode=mode,
                         backend=str(settings.get("exec_backend") or "sandbox"),

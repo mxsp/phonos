@@ -79,6 +79,9 @@ def test_voice_listing_and_default(tmp_path, monkeypatch):
     found = voice_tts.voices()
     assert set(found) == {"de_DE-thorsten-medium", "en_US-lessac-medium"}
     assert voice_tts.default_voice() == "en_US-lessac-medium"
+    assert voice_tts.default_voice("en-GB") == "en_US-lessac-medium"
+    assert voice_tts.default_voice("de-DE") == "de_DE-thorsten-medium"   # language beats the default
+    assert voice_tts.default_voice("fr-FR") == "en_US-lessac-medium"     # no match -> configured default
     monkeypatch.setattr(voice_tts, "PIPER_DEFAULT", "missing")
     assert voice_tts.default_voice("de-DE") == "de_DE-thorsten-medium"
 

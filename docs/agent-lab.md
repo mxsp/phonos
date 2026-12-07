@@ -374,7 +374,7 @@ Default harness parameters (`phonos_app/agent/settings.py`): `max_steps=16` (cap
   `GET /api/agent/voice` reports what is installed. Without the extra the page falls
   back to the browser SpeechRecognition / speechSynthesis, which may use the browser
   vendor's service. Piper voices live in `PHONOS_VOICE_PIPER_DIR`
-  (default `~/.local/share/phonos/piper-voices`, e.g. `python -m piper.download_voices
+  (default `~/.local/share/phonos/piper-voices`, e.g. `en_US-lessac-medium` and `de_DE-thorsten-medium`; the voice matching the browser language is chosen, `python -m piper.download_voices
   --download-dir <dir> en_US-lessac-medium`); `PHONOS_VOICE_STT_MODEL` (default
   `small`) and `PHONOS_VOICE_STT_THREADS` tune recognition. A per-answer
   "Read aloud" link is always available. Gimel's opt-in Microsoft edge-tts path was

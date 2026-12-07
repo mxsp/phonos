@@ -63,15 +63,18 @@ def voices() -> dict[str, str]:
 
 
 def default_voice(language: str = "") -> str:
-    """Preferred voice: the configured one, else one matching ``language``, else any."""
+    """Voice for ``language`` (e.g. ``de-DE``): the configured one if it matches,
+    else any installed voice of that language, else the configured one, else any."""
     found = voices()
-    if PIPER_DEFAULT in found:
-        return PIPER_DEFAULT
-    prefix = (language or "").split("-")[0].lower()
+    prefix = (language or "").split("-")[0].split("_")[0].lower()
     if prefix:
+        if PIPER_DEFAULT in found and PIPER_DEFAULT.lower().startswith(prefix + "_"):
+            return PIPER_DEFAULT
         for name in found:
             if name.lower().startswith(prefix + "_"):
                 return name
+    if PIPER_DEFAULT in found:
+        return PIPER_DEFAULT
     return next(iter(found), "")
 
 

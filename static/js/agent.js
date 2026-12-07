@@ -2113,6 +2113,7 @@
         if (input) input.value = '';
         clearAttachments();
         if (state.live && state.recognition) { try { state.recognition.stop(); } catch (err) { /* ignore */ } }
+        stopSpeaking();
         state.context = currentContext();
         const shownFiles = files.length ? '\n\n<attachments>\n' + files.map(function (file) {
             return '- ' + file.path + ' (file, ' + fileSizeText(file.size) + ')';
@@ -2364,11 +2365,169 @@
     }
 
 
+    // ------------------------------------------------------------------
+    // Voice. Preferred: this server recognises (faster-whisper) and speaks
+    // (Piper) - audio stays on the machine. Fallback when the server lacks the
+    // [voice] extra: the browser's own SpeechRecognition / speechSynthesis.
+    // ------------------------------------------------------------------
+    const VOICE = {
+        startDb: -42,        // mic level that starts an utterance
+        bargeDb: -28,        // level (with echo cancellation) that interrupts the spoken answer
+        silenceMs: 1100,     // quiet time that ends an utterance
+        minSpeechMs: 350,    // shorter blips are dropped
+        maxMs: 60000,
+    };
+
+    async function loadVoiceInfo() {
+        if (state.voiceInfo) return state.voiceInfo;
+        try {
+            const info = await api('GET', '/voice?lang=' + encodeURIComponent(navigator.language || 'en'));
+            state.voiceInfo = info;
+        } catch (err) {
+            state.voiceInfo = { stt_available: false, tts_available: false };
+        }
+        return state.voiceInfo;
+    }
+
+    function serverStt() { return !!(state.voiceInfo && state.voiceInfo.stt_available && window.MediaRecorder && navigator.mediaDevices); }
+    function serverTts() { return !!(state.voiceInfo && state.voiceInfo.tts_available); }
+
+    function micLevelDb(analyser, buf) {
+        analyser.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
+        const rms = Math.sqrt(sum / buf.length);
+        return rms > 0 ? 20 * Math.log10(rms) : -120;
+    }
+
+    async function startServerListening() {
+        if (state.mic) return true;
+        let stream;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            });
+        } catch (err) {
+            showError('Microphone access was denied. Allow it in the browser, or type instead.');
+            state.live = false;
+            updateVoiceButtons();
+            return false;
+        }
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        const ctx = new Ctx();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const buf = new Float32Array(analyser.fftSize);
+        const mic = { stream: stream, ctx: ctx, rec: null, chunks: [], startedAt: 0, lastLoud: 0, loudSince: 0, timer: null };
+        state.mic = mic;
+        mic.timer = setInterval(function () { micTick(mic, analyser, buf); }, 60);
+        return true;
+    }
+
+    function micTick(mic, analyser, buf) {
+        if (!state.live) return;
+        const now = performance.now();
+        const db = micLevelDb(analyser, buf);
+        if (state.speaking) {
+            // Barge-in: sustained loud speech while the answer plays stops it.
+            if (db > VOICE.bargeDb) {
+                if (!mic.loudSince) mic.loudSince = now;
+                if (now - mic.loudSince > 300) { stopSpeaking(); mic.loudSince = 0; }
+            } else {
+                mic.loudSince = 0;
+            }
+            return;
+        }
+        mic.loudSince = 0;
+        if (state.busy || state.transcribing) return;
+        if (!mic.rec) {
+            if (db > VOICE.startDb) beginUtterance(mic, now);
+            return;
+        }
+        if (db > VOICE.startDb) mic.lastLoud = now;
+        if (now - mic.lastLoud > VOICE.silenceMs || now - mic.startedAt > VOICE.maxMs) endUtterance(mic, now);
+    }
+
+    function beginUtterance(mic, now) {
+        let rec;
+        try { rec = new MediaRecorder(mic.stream); } catch (err) { showError('This browser cannot record audio.'); stopLive(); return; }
+        mic.chunks = [];
+        rec.ondataavailable = function (event) { if (event.data && event.data.size) mic.chunks.push(event.data); };
+        mic.rec = rec;
+        mic.startedAt = now;
+        mic.lastLoud = now;
+        rec.start();
+        if (state.stageEls.input) state.stageEls.input.placeholder = 'Hearing you…';
+    }
+
+    function endUtterance(mic, now) {
+        const rec = mic.rec;
+        mic.rec = null;
+        if (!rec) return;
+        const spoke = mic.lastLoud - mic.startedAt;
+        rec.onstop = function () {
+            const type = rec.mimeType || 'audio/webm';
+            const blob = new Blob(mic.chunks, { type: type });
+            mic.chunks = [];
+            if (spoke < VOICE.minSpeechMs || !state.live) { restorePlaceholder(); return; }
+            uploadUtterance(blob);
+        };
+        try { rec.stop(); } catch (err) { /* already stopped */ }
+    }
+
+    function restorePlaceholder() {
+        const input = state.stageEls.input;
+        if (!input) return;
+        input.placeholder = state.live
+            ? 'Listening… speak your question. Tap Live again to stop.'
+            : 'How can I help with your projects, models or 3D structure?';
+    }
+
+    async function uploadUtterance(blob) {
+        state.transcribing = true;
+        if (state.stageEls.input) state.stageEls.input.placeholder = 'Recognising…';
+        try {
+            const lang = (navigator.language || 'en').slice(0, 2).toLowerCase();
+            const response = await fetch('/api/agent/transcribe?language=' + (lang === 'de' ? 'de' : lang === 'en' ? 'en' : 'auto'), {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': (blob.type || 'audio/webm').split(';')[0], 'X-CSRF-Token': CSRF, 'Accept': 'application/json' },
+                body: blob,
+            });
+            let data = null;
+            try { data = await response.json(); } catch (err) { data = null; }
+            if (response.status === 409) return;                 // busy: drop this one, keep listening
+            if (!response.ok) throw new Error((data && data.message) || ('Recognition failed (' + response.status + ')'));
+            const text = ((data && data.text) || '').trim();
+            if (text && state.live && !state.busy) {
+                if (state.stageEls.input) state.stageEls.input.value = text;
+                sendMessage();
+            }
+        } catch (err) {
+            showError(err.message || 'Recognition failed.');
+        } finally {
+            state.transcribing = false;
+            restorePlaceholder();
+        }
+    }
+
+    function stopServerListening() {
+        const mic = state.mic;
+        state.mic = null;
+        if (!mic) return;
+        clearInterval(mic.timer);
+        try { if (mic.rec) { mic.rec.onstop = null; mic.rec.stop(); } } catch (err) { /* ignore */ }
+        try { mic.stream.getTracks().forEach(function (track) { track.stop(); }); } catch (err) { /* ignore */ }
+        try { mic.ctx.close(); } catch (err) { /* ignore */ }
+    }
+
+    // ---- browser fallback (SpeechRecognition) ---------------------------
     function speechRecognitionClass() {
         return window.SpeechRecognition || window.webkitSpeechRecognition || null;
     }
 
-    function startRecognition() {
+    function startBrowserRecognition() {
         const SR = speechRecognitionClass();
         if (!SR) {
             showError('This browser has no speech recognition. Chrome, Edge or Safari support it; Firefox does not.');
@@ -2411,29 +2570,44 @@
         try { recognition.start(); } catch (err) { /* already running */ }
     }
 
-    function toggleLive() {
+    // Entry point used after a turn ends: resume listening in whichever mode is active.
+    function startRecognition() {
+        if (!state.live) return;
+        if (serverStt()) { startServerListening(); return; }
+        startBrowserRecognition();
+    }
+
+    async function toggleLive() {
         if (state.live) {
             stopLive();
             return;
         }
-        if (!speechRecognitionClass()) {
-            showError('This browser has no speech recognition. Try Chrome, Edge or Safari, or type your question.');
+        await loadVoiceInfo();
+        if (!serverStt() && !speechRecognitionClass()) {
+            showError('No speech recognition available: this server has no [voice] extra and the browser has none. Type your question.');
             return;
         }
         state.live = true;
         updateVoiceButtons();
-        startRecognition();
-        if (state.stageEls.input) state.stageEls.input.placeholder = 'Listening… speak your question. Tap Live again to stop.';
+        if (serverStt()) {
+            const ok = await startServerListening();
+            if (!ok) return;
+        } else {
+            startBrowserRecognition();
+        }
+        restorePlaceholder();
     }
 
     function stopLive() {
         state.live = false;
+        stopServerListening();
+        stopSpeaking();
         if (state.recognition) {
             try { state.recognition.onend = null; state.recognition.stop(); } catch (err) { /* ignore */ }
             state.recognition = null;
         }
         updateVoiceButtons();
-        if (state.stageEls.input) state.stageEls.input.placeholder = 'How can I help with your projects, models or 3D structure?';
+        restorePlaceholder();
     }
 
     function updateVoiceButtons() {
@@ -2443,28 +2617,101 @@
         }
     }
 
-    function speakText(text) {
-        if (!window.speechSynthesis || !text) return;
-        const plain = String(text)
+    // ---- speech output --------------------------------------------------
+    function plainForSpeech(text) {
+        return String(text || '')
             .replace(/```[\s\S]*?```/g, ' code block ')
             .replace(/`[^`]+`/g, ' ')
-            .replace(/[#*_>`]/g, '')
+            .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+            .replace(/[#*_>`|]/g, '')
             .replace(/\s+/g, ' ')
             .trim();
-        if (!plain) return;
+    }
+
+    function sentenceChunks(plain) {
+        const parts = plain.match(/[^.!?\n]+[.!?]+["')\]]*\s*|[^.!?\n]+$/g) || [plain];
+        const chunks = [];
+        let current = '';
+        parts.forEach(function (part) {
+            if ((current + part).length > 380 && current) { chunks.push(current.trim()); current = part; }
+            else current += part;
+        });
+        if (current.trim()) chunks.push(current.trim());
+        return chunks.slice(0, 20);
+    }
+
+    function stopSpeaking() {
+        state.speakToken = (state.speakToken || 0) + 1;     // cancels a running server queue
+        if (state.audio) { try { state.audio.pause(); } catch (err) { /* ignore */ } state.audio = null; }
+        if (window.speechSynthesis) window.speechSynthesis.cancel();
+        state.speaking = false;
+    }
+
+    function finishSpeaking() {
+        state.speaking = false;
+        if (state.live && !state.busy) setTimeout(startRecognition, 300);
+    }
+
+    async function fetchSpeech(chunk) {
+        const response = await fetch('/api/agent/speech', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+            body: JSON.stringify({ text: chunk, lang: navigator.language || '' }),
+        });
+        if (!response.ok) throw new Error('speech ' + response.status);
+        return URL.createObjectURL(await response.blob());
+    }
+
+    async function speakServer(chunks) {
+        const token = (state.speakToken = (state.speakToken || 0) + 1);
+        state.speaking = true;
+        let next = fetchSpeech(chunks[0]);
+        for (let i = 0; i < chunks.length; i += 1) {
+            let url;
+            try { url = await next; } catch (err) { if (token === state.speakToken) { state.voiceInfo.tts_available = false; return false; } return true; }
+            if (token !== state.speakToken) { URL.revokeObjectURL(url); return true; }
+            next = i + 1 < chunks.length ? fetchSpeech(chunks[i + 1]) : null;
+            if (next) next.catch(function () { /* handled on await */ });
+            await new Promise(function (resolve) {
+                const audio = new Audio(url);
+                state.audio = audio;
+                const done = function () { URL.revokeObjectURL(url); resolve(); };
+                audio.onended = done;
+                audio.onerror = done;
+                audio.onpause = function () { if (token !== state.speakToken) done(); };
+                audio.play().catch(done);
+            });
+            if (token !== state.speakToken) return true;
+        }
+        state.audio = null;
+        finishSpeaking();
+        return true;
+    }
+
+    function speakBrowser(plain) {
+        if (!window.speechSynthesis) { finishSpeaking(); return; }
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(plain.slice(0, 6000));
         utterance.lang = navigator.language || 'en-US';
         utterance.rate = 1.0;
         state.speaking = true;
-        utterance.onend = function () {
-            state.speaking = false;
-            if (state.live && !state.busy) setTimeout(startRecognition, 300);
-        };
+        utterance.onend = finishSpeaking;
         utterance.onerror = function () { state.speaking = false; };
         window.speechSynthesis.speak(utterance);
     }
 
+    async function speakText(text) {
+        const plain = plainForSpeech(text);
+        if (!plain) return;
+        stopSpeaking();
+        await loadVoiceInfo();
+        if (serverTts()) {
+            const ok = await speakServer(sentenceChunks(plain));
+            if (ok) return;
+        }
+        speakBrowser(plain);
+    }
 
 
     function renderModelPicker() {
@@ -2574,14 +2821,14 @@
         state.stageEls.effortPicker = effortPicker;
         state.stageEls.permBtn = permBtn;
         const liveBtn = button('Live', 'pa-mini-btn', function () { toggleLive(); }, 'mic');
-        liveBtn.title = 'Talk to Copilot with the browser microphone.';
+        liveBtn.title = 'Talk to Copilot hands-free. With the voice extra installed, recognition runs on this server; otherwise in the browser.';
         const speakBtn = button('Speak', 'pa-mini-btn' + (state.autoSpeak ? ' is-active' : ''), function () {
             state.autoSpeak = !state.autoSpeak;
             try { localStorage.setItem('phonos-agent-speak', state.autoSpeak ? '1' : '0'); } catch (err) { /* ignore */ }
             speakBtn.classList.toggle('is-active', state.autoSpeak);
-            if (!state.autoSpeak && window.speechSynthesis) window.speechSynthesis.cancel();
+            if (!state.autoSpeak) stopSpeaking();
         }, 'speaker');
-        speakBtn.title = 'Read answers aloud (spoken locally by the browser).';
+        speakBtn.title = 'Read answers aloud (local server voice when installed, else the browser voice).';
         const autoBtn = button('Auto-run', 'pa-mini-btn' + (state.chat && state.chat.write_mode ? ' is-active' : ''), function () { toggleAutoRun(); }, 'bolt');
         autoBtn.title = 'Let Copilot submit bio-model jobs without a second confirmation.';
         state.stageEls.liveBtn = liveBtn;

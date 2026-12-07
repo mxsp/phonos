@@ -74,6 +74,12 @@ models = [
 geoip = [
   "geoip2>=4.8",
 ]
+voice = [
+  # Copilot voice: local speech recognition (faster-whisper) and speech output (Piper, GPL-3.0).
+  "faster-whisper>=1.0",
+  "av>=12,<15",
+  "piper-tts>=1.2",
+]
 
 [project.scripts]
 phonos = "phonos_app.cli:main"

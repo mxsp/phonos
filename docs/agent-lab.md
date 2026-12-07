@@ -364,11 +364,21 @@ Default harness parameters (`phonos_app/agent/settings.py`): `max_steps=16` (cap
   Web), schema details and a manual test form.
 - **Job modal**: confirmation before any real submission, with a project
   selector, used files, cost, balance and a live output card after submission.
-- **Live voice**: microphone button uses the browser SpeechRecognition API for
-  hands-free dictation and sends the final transcript; answers can be spoken
-  with the browser SpeechSynthesis voice. A per-answer “Read aloud” link is
-  always available. Browser speech may use the browser vendor’s service, so
-  the UI warns against confidential dictation.
+- **Live voice** (ported from Gimel Voice): the Live button listens hands-free. With
+  the optional `voice` extra (`pip install -e ".[voice]"`: faster-whisper, PyAV,
+  Piper) the server recognises (`POST /api/agent/transcribe`, raw audio body, one
+  recognition at a time, 120 s / 10 MB cap, container sniffed from the first bytes)
+  and speaks (`POST /api/agent/speech`, local Piper WAV, sentence by sentence with
+  prefetch). No audio or text leaves the machine. The page cuts an utterance on
+  silence, and speaking over the answer interrupts it (echo cancellation on).
+  `GET /api/agent/voice` reports what is installed. Without the extra the page falls
+  back to the browser SpeechRecognition / speechSynthesis, which may use the browser
+  vendor's service. Piper voices live in `PHONOS_VOICE_PIPER_DIR`
+  (default `~/.local/share/phonos/piper-voices`, e.g. `python -m piper.download_voices
+  --download-dir <dir> en_US-lessac-medium`); `PHONOS_VOICE_STT_MODEL` (default
+  `small`) and `PHONOS_VOICE_STT_THREADS` tune recognition. A per-answer
+  "Read aloud" link is always available. Gimel's opt-in Microsoft edge-tts path was
+  deliberately not ported (it sends the answer text to a third party).
 
 ## 10. Security boundaries
 

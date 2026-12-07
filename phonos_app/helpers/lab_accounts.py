@@ -144,6 +144,24 @@ def _row_dict(row: Any) -> Dict[str, Any]:
     return {}
 
 
+def _users_columns(db) -> Optional[set]:
+    """Column names of ``users``, or None when they cannot be read without risking the transaction."""
+    import sqlite3
+
+    raw = getattr(db, "_conn", db)
+    try:
+        if isinstance(raw, sqlite3.Connection):
+            rows = db.execute("PRAGMA table_info(users)").fetchall()
+            return {(_row_dict(r).get("name") if hasattr(r, "keys") else r[1]) for r in rows}
+        rows = db.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'users' AND table_schema = current_schema()"
+        ).fetchall()
+        return {(_row_dict(r).get("column_name") if hasattr(r, "keys") else r[0]) for r in rows}
+    except Exception:  # noqa: BLE001 - fall back to trying the ALTERs
+        return None
+
+
 def ensure_lab_accounts_schema(db) -> None:
     """Idempotently ensure ``users`` role/active columns, ``lab_settings``, and ``account_audit_log``."""
     conn_id = id(db)
@@ -159,10 +177,15 @@ def ensure_lab_accounts_schema(db) -> None:
                 pass
             _SCHEMA_READY_CONNS.discard(conn_id)
 
-    for col_sql in (
-        "ALTER TABLE users ADD COLUMN system_role TEXT NOT NULL DEFAULT 'scientist'",
-        "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1",
+    # Only ALTER when a column is missing: a failed ALTER needs a rollback, and a rollback would
+    # discard writes the caller has not committed yet (rows inserted before set_lab_setting, say).
+    existing = _users_columns(db)
+    for column, col_sql in (
+        ("system_role", "ALTER TABLE users ADD COLUMN system_role TEXT NOT NULL DEFAULT 'scientist'"),
+        ("is_active", "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"),
     ):
+        if existing is not None and column in existing:
+            continue
         try:
             db.execute(col_sql)
             db.commit()

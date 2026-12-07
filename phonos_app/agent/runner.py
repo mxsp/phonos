@@ -50,6 +50,7 @@ from datetime import datetime, timezone
 
 # ``tools`` must be imported before ``cowork_tools``: tools.py registers the
 # cowork and science catalogs at its end.
+from . import chat_summary  # noqa: E402
 from .tools import TOOLS, ToolContext, ToolError, execute_tool, schemas_for  # isort: skip
 from . import approvals, feedback, harness, settings as agent_settings, store, subagents, toolcalls
 from . import tools as tool_registry
@@ -91,7 +92,8 @@ def project_block(db, scope) -> str:
 def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: dict | None = None,
                   shell_ready: bool = False, scope=None, tools: list[dict] | None = None,
                   text_tools: bool = False, settings: dict | None = None, model: str = "",
-                  packs_loaded: set[str] | None = None, browser_ready: bool = False) -> str:
+                  packs_loaded: set[str] | None = None, browser_ready: bool = False, knowledge: str = "",
+                  extra_session: str = "") -> str:
     """The assembled system prompt (harness + session + rules + operator instruction)."""
     current = settings if settings is not None else agent_settings.read_settings(db)
     prefs = prefs or {}
@@ -99,8 +101,52 @@ def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: di
     return harness.build(
         db, user, chat, context, settings=current, prefs=prefs, shell_ready=shell_ready, scope=scope,
         mode=permission_mode(current, prefs), max_steps=max_steps, tools=tools, text_tools=text_tools,
-        model=model, packs_loaded=packs_loaded, browser_ready=browser_ready,
+        model=model, packs_loaded=packs_loaded, browser_ready=browser_ready, knowledge=knowledge,
+        extra_session=extra_session,
     )
+
+
+def journal_context(db, user: dict, scope) -> str:
+    """The project's research journal digest for the Session part ("" when empty)."""
+    try:
+        from . import graph, journal
+
+        key = graph.scope_key(project_id=getattr(scope, "project_id", None), user_id=user["id"])
+        return journal.prompt_block(db, key)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        return ""
+
+
+def _summary_writer(db, *, model: str, info: dict, profile_arg):
+    """A ``complete(system, text)`` callable for chat summaries using the chat's own endpoint."""
+    from . import llm
+
+    def complete(system: str, text: str) -> str | None:
+        parts: list[str] = []
+        for event in llm.stream_completion(db=db, model=model, info=info, profile_id=profile_arg,
+                                           messages=[{"role": "system", "content": system},
+                                                     {"role": "user", "content": text}],
+                                           temperature=0.1, timeout_s=60, max_tokens=900, deadline_s=60):
+            if event.get("type") == "text":
+                parts.append(event.get("text") or "")
+        return "".join(parts).strip() or None
+
+    return complete
+
+
+def library_context(db, user: dict, scope, prompt: str, settings: dict) -> str:
+    """Passages from the paper library that match ``prompt`` (setting ``library_context``: auto | off)."""
+    if str(settings.get("library_context") or "auto") == "off" or not str(prompt or "").strip():
+        return ""
+    try:
+        from . import graph, library
+
+        key = graph.scope_key(project_id=getattr(scope, "project_id", None), user_id=user["id"])
+        return library.context_block(db, key, str(prompt)[:2000])
+    except Exception:  # noqa: BLE001 - never block a turn on the library
+        db.rollback()
+        return ""
 
 
 # Endpoints/models that rejected native tools in this process: start them in text mode.
@@ -256,15 +302,39 @@ def run_stream(
     # model unless vision is off or this model already refused them.
     vision = str(settings.get("vision") or "auto") != "off" and text_key not in _NO_VISION
 
+    knowledge = library_context(db, user, scope, prompt, settings)
+    journal_text = journal_context(db, user, scope)
+    extra_packs = ({"literature"} if knowledge else set()) | ({"journal"} if journal_text else set())
+    extra_packs &= set(tool_registry.PACKS)
+    if extra_packs - packs_loaded and tool_loading != "all":
+        packs_loaded.update(extra_packs)
+        tools = offered_tools()
+        known = {tool["function"]["name"] for tool in tools}
+
+    # Turns that left the history window are folded into the chat's running summary.
+    history_turns = agent_settings.numeric(settings, "history_turns", 8, int)
+    chat_digest = None
+    try:
+        before = chat_summary.load(db, chat["id"]).get("upto")
+        chat_digest = chat_summary.update(
+            db, chat["id"], user["id"], history_turns,
+            complete=None if str(settings.get("chat_summary") or "auto") == "off" else
+            _summary_writer(db, model=model, info=info, profile_arg=profile_arg))
+        if chat_digest and chat_digest.get("upto") != before:
+            yield {"type": "context", "summarized": True, "detail": "Earlier turns of this chat were summarized."}
+    except Exception:  # noqa: BLE001 - a summary must never block the turn
+        db.rollback()
+
     def build_system() -> str:
         return system_prompt(db, user, chat, context, prefs=prefs, shell_ready=shell_ready, scope=scope,
                              tools=tools, text_tools=text_tools, settings=settings, model=model,
                              packs_loaded=None if tool_loading == "all" else packs_loaded,
-                             browser_ready=browser_ready)
+                             browser_ready=browser_ready, knowledge=knowledge,
+                             extra_session=journal_text + chat_summary.prompt_block(chat_digest))
 
     messages = [{"role": "system", "content": build_system()}]
     history = store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int),
-                            turns=agent_settings.numeric(settings, "history_turns", 8, int))
+                            turns=history_turns)
     budget = agent_settings.numeric(settings, "context_chars", 160_000, int)
     history, dropped = compact_history(history, max(0, budget - len(messages[0]["content"])))
     messages.extend(history)
@@ -330,6 +400,7 @@ def run_stream(
     stopped = False
     wrap_up = False
     failures: dict[str, int] = {}
+    reuse: dict[str, tuple[int, dict]] = {}  # identical read-only calls in this turn
     monitor = feedback.TurnMonitor(max_steps=max_steps)
     notes_sent = 0
     last_calls: list[dict] = []
@@ -707,6 +778,14 @@ def run_stream(
                             result.setdefault("hint", "The job is still running. Wait once more if the user "
                                                       "expects the result now; otherwise tell them it continues "
                                                       "in the background.")
+                    # -- identical read-only call earlier in this turn: reuse it ---------
+                    if result is None and signature in reuse:
+                        first_step, cached = reuse[signature]
+                        result = dict(cached)
+                        result["reused"] = True
+                        result["note"] = (f"[harness] Same call as in step {first_step} of this turn; the result was "
+                                          "reused, not fetched again. Use it instead of repeating the call.")
+                        ok = True
                     # -- normal tools -----------------------------------------------
                     if result is None:
                         try:
@@ -727,6 +806,10 @@ def run_stream(
                     failures[signature] = failures.get(signature, 0) + 1
                     result["ok"] = False
                     feedback.annotate_error(result, error_kind)
+                elif spec is not None and (spec.mutates or spec.approval):
+                    reuse.clear()  # something changed: earlier reads may be stale
+                elif tool_registry.reusable(spec) and not result.get("reused") and signature not in reuse:
+                    reuse[signature] = (step, {k: v for k, v in result.items() if not str(k).startswith("_")})
                 artifact_events = []
                 images = result.pop("_images", None)
                 if images:
@@ -765,6 +848,10 @@ def run_stream(
                     yield {"type": "workspace_changed", "tool": name}
                 if result.get("graph_changed"):
                     yield {"type": "graph_changed", "tool": name}
+                if ok and result.get("journal_changed"):
+                    yield {"type": "journal_changed", "tool": name}
+                if ok and spec is not None and spec.category == "Literature" and spec.mutates:
+                    yield {"type": "library_changed", "tool": name}
                 for artifact_event in artifact_events:
                     yield {**artifact_event, "call_id": call_id}
                 yield {

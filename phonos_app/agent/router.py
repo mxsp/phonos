@@ -470,35 +470,49 @@ def post_message(chat_id: int):
         _ACTIVE[chat_id] = cancel
     token = locks.CancelToken(chat_id, cancel)
     from ..helpers import shell_container as _sc
+    from . import bgruns
+    from .settings import read_settings
 
     extras = {"phonos_url": _sc.phonos_url(request.environ)}
     flask_app = current_app._get_current_object()
+    background = str(read_settings(db).get("background_runs") or "on") != "off"
+
+    def produce() -> Iterator[dict]:
+        with independent_db() as stream_db:
+            yield from run_stream(db=stream_db, user=user, chat=chat, prompt=prompt, context=context,
+                                  cancel_event=token, extras=extras, app=flask_app)
+
+    def release() -> None:
+        with _ACTIVE_LOCK:
+            _ACTIVE.pop(chat_id, None)
+        locks.release(chat_id)
+        locks.clear_cancel(chat_id)
+
+    # The turn runs in its own thread; this response only follows it. Closing the page does not stop
+    # the turn unless background runs are switched off.
+    run = bgruns.start(flask_app, chat_id=chat_id, user_id=user["id"], prompt=prompt, produce=produce,
+                       on_exit=release)
 
     def events() -> Iterator[str]:
+        index = 0
+        run.readers += 1
         try:
             yield ": ping\n\n"
-            with independent_db() as stream_db:
-                for event in run_stream(
-                    db=stream_db,
-                    user=user,
-                    chat=chat,
-                    prompt=prompt,
-                    context=context,
-                    cancel_event=token,
-                    extras=extras,
-                    app=flask_app,
-                ):
+            while True:
+                batch, done = run.wait(index, timeout=10)
+                for event in batch:
                     yield _sse(event)
+                index += len(batch)
+                if done and index >= len(run.events):
+                    break
+                if not batch:
+                    yield ": ping\n\n"
         except GeneratorExit:  # client disconnected
-            cancel.set()
+            if not background:
+                cancel.set()
             raise
-        except Exception as exc:  # noqa: BLE001
-            yield _sse({"type": "error", "detail": f"The assistant run failed: {exc}"})
         finally:
-            with _ACTIVE_LOCK:
-                _ACTIVE.pop(chat_id, None)
-            locks.release(chat_id)
-            locks.clear_cancel(chat_id)
+            run.readers -= 1
 
     response = Response(
         stream_with_context(events()),

@@ -213,7 +213,233 @@ def ensure_schema(db=None) -> None:
             conn.commit()
         except Exception:  # noqa: BLE001
             conn.rollback()
+        apply_migrations(conn)
         _READY.add(key)
+
+
+# ---------------------------------------------------------------------------
+# Versioned migrations
+# ---------------------------------------------------------------------------
+# The tables above are the original schema (created idempotently).  Everything
+# added later is a numbered migration: applied once, in order, recorded in
+# ``phonos_agent_schema_version``.  Statements stay idempotent (IF NOT EXISTS)
+# so two workers racing on the first request cannot break each other.
+def _migrations() -> list[tuple[int, str, list[str]]]:
+    pk = _id_column()
+    sqlite = _is_sqlite()
+    text_search = (
+        # SQLite: an FTS5 index over paper passages (BM25 ranking built in).
+        ["CREATE VIRTUAL TABLE IF NOT EXISTS phonos_agent_paper_fts USING fts5("
+         "text, section, chunk_id UNINDEXED, paper_id UNINDEXED, scope_key UNINDEXED, "
+         "tokenize = 'porter unicode61')"]
+        if sqlite else
+        # PostgreSQL: a GIN index on the passage text's tsvector.
+        ["CREATE INDEX IF NOT EXISTS idx_phonos_agent_paper_chunks_tsv ON phonos_agent_paper_chunks "
+         "USING GIN (to_tsvector('english', coalesce(section, '') || ' ' || coalesce(text, '')))"]
+    )
+    return [
+        (1, "user interface preferences", [
+            """
+            CREATE TABLE IF NOT EXISTS phonos_agent_user_prefs (
+                user_id INTEGER PRIMARY KEY,
+                prefs TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+        ]),
+        (2, "paper library", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_papers (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                paper_key TEXT NOT NULL,
+                source TEXT,
+                external_id TEXT,
+                doi TEXT,
+                title TEXT NOT NULL,
+                authors TEXT,
+                year INTEGER,
+                venue TEXT,
+                abstract TEXT,
+                url TEXT,
+                pdf_url TEXT,
+                full_text INTEGER NOT NULL DEFAULT 0,
+                chars INTEGER NOT NULL DEFAULT 0,
+                chunks INTEGER NOT NULL DEFAULT 0,
+                tags TEXT,
+                notes TEXT,
+                meta TEXT,
+                added_by INTEGER,
+                chat_id INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_paper_chunks (
+                id {pk},
+                paper_id INTEGER NOT NULL,
+                scope_key TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                section TEXT,
+                page INTEGER,
+                text TEXT NOT NULL,
+                embedding TEXT
+            )
+            """,
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_phonos_agent_papers_key ON phonos_agent_papers(scope_key, paper_key)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_paper_chunks_paper ON phonos_agent_paper_chunks(paper_id, seq)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_paper_chunks_scope ON phonos_agent_paper_chunks(scope_key)",
+        ] + text_search),
+        (3, "research journal and evidence log", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_journal (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                user_id INTEGER,
+                chat_id INTEGER,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT,
+                status TEXT,
+                tags TEXT,
+                refs TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_evidence (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                user_id INTEGER,
+                chat_id INTEGER,
+                claim TEXT NOT NULL,
+                stance TEXT NOT NULL DEFAULT 'supports',
+                source_type TEXT NOT NULL,
+                source_ref TEXT NOT NULL,
+                quote TEXT,
+                confidence REAL,
+                note TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_journal_scope ON phonos_agent_journal(scope_key, id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_evidence_scope ON phonos_agent_evidence(scope_key, id DESC)",
+        ]),
+        (4, "graph provenance and aliases", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_graph_aliases (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                alias TEXT NOT NULL,
+                node_key TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_phonos_agent_graph_aliases_key "
+            "ON phonos_agent_graph_aliases(scope_key, alias)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_graph_nodes_label "
+            "ON phonos_agent_graph_nodes(scope_key, label)",
+        ]),
+        (5, "background runs and history summaries", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_runs (
+                id {pk},
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                prompt TEXT,
+                events TEXT,
+                event_count INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                finished_at TIMESTAMP
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_runs_chat ON phonos_agent_runs(chat_id, id DESC)",
+        ]),
+    ]
+
+
+# Columns added by migrations to the original tables: (version, table, column, type).
+_MIGRATION_COLUMNS = [
+    (4, "phonos_agent_graph_edges", "confidence", "REAL"),
+    (4, "phonos_agent_graph_edges", "evidence", "TEXT"),
+    (4, "phonos_agent_graph_edges", "chat_id", "INTEGER"),
+    (4, "phonos_agent_graph_nodes", "chat_id", "INTEGER"),
+    (5, "phonos_agent_chat_prefs", "summary", "TEXT"),
+]
+
+SCHEMA_VERSION = 5
+
+
+def schema_version(conn) -> int:
+    try:
+        row = conn.execute("SELECT MAX(version) AS v FROM phonos_agent_schema_version").fetchone()
+        return int((as_dict(row) or {}).get("v") or 0)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        return 0
+
+
+def apply_migrations(conn) -> list[int]:
+    """Apply pending migrations in order; returns the versions applied now."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS phonos_agent_schema_version ("
+        "version INTEGER PRIMARY KEY, name TEXT, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+    )
+    conn.commit()
+    current = schema_version(conn)
+    applied: list[int] = []
+    for version, name, statements in _migrations():
+        if version <= current:
+            continue
+        try:
+            for statement in statements:
+                conn.execute(statement)
+            conn.commit()
+        except Exception:  # noqa: BLE001 - e.g. SQLite without FTS5: keep the rest usable
+            conn.rollback()
+            if not _retry_without_fts(conn, statements):
+                raise
+        for v, table, column, kind in _MIGRATION_COLUMNS:
+            if v == version:
+                _add_column(conn, table, column, kind)
+        try:
+            conn.execute("INSERT INTO phonos_agent_schema_version (version, name) VALUES (%s, %s)", (version, name))
+            conn.commit()
+        except Exception:  # noqa: BLE001 - another worker recorded it first
+            conn.rollback()
+        applied.append(version)
+    return applied
+
+
+def _retry_without_fts(conn, statements: list[str]) -> bool:
+    """Run a migration again without its FTS5 statement (SQLite built without FTS5)."""
+    rest = [s for s in statements if "fts5" not in s.lower()]
+    if len(rest) == len(statements):
+        return False
+    for statement in rest:
+        conn.execute(statement)
+    conn.commit()
+    return True
+
+
+def has_fts(conn) -> bool:
+    """Whether the SQLite FTS5 passage index exists (always False on PostgreSQL)."""
+    if not _is_sqlite():
+        return False
+    try:
+        conn.execute("SELECT 1 FROM phonos_agent_paper_fts LIMIT 1").fetchone()
+        return True
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        return False
+
+
+def is_sqlite() -> bool:
+    return _is_sqlite()
 
 
 def _has_column(conn, table: str, column: str) -> bool:

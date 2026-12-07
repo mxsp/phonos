@@ -115,6 +115,8 @@ def _edge_out(row) -> dict:
         "rel": item.get("rel"),
         "props": load_json(item.get("props"), {}) or {},
         "source": item.get("source") or "",
+        **({"confidence": item["confidence"]} if item.get("confidence") is not None else {}),
+        **({"evidence": item["evidence"]} if item.get("evidence") else {}),
     }
 
 
@@ -126,9 +128,42 @@ def _count(db, table: str, scope: str) -> int:
 # ---------------------------------------------------------------------------
 # writes
 # ---------------------------------------------------------------------------
+def _confidence(value) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise GraphError("confidence must be a number between 0 and 1.") from exc
+    if number > 1 and number <= 100:
+        number /= 100.0  # 85 → 0.85
+    if not 0 <= number <= 1:
+        raise GraphError("confidence must be a number between 0 and 1.")
+    return round(number, 3)
+
+
+def _evidence(value) -> str | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, (list, tuple)):
+        value = "; ".join(str(v) for v in value if v)
+    return " ".join(str(value).split())[:300] or None
+
+
+def resolve(db, scope: str, key: str) -> str:
+    """The canonical key for ``key`` (follows merges recorded as aliases)."""
+    row = db.execute("SELECT node_key FROM phonos_agent_graph_aliases WHERE scope_key = %s AND alias = %s",
+                     (scope, key)).fetchone()
+    return (as_dict(row) or {}).get("node_key") or key
+
+
 def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None, *, source: str = "copilot",
-           mirror: bool = True) -> dict:
-    """Insert or update nodes and edges. Edge endpoints that do not exist are created as stubs."""
+           mirror: bool = True, chat_id: int | None = None) -> dict:
+    """Insert or update nodes and edges. Edge endpoints that do not exist are created as stubs.
+
+    Edges may carry ``confidence`` (0–1) and ``evidence`` (a citation: ``P12:3``, ``PMID:…``,
+    ``job:42``); keys merged into another node are redirected to it.
+    """
     ensure_schema(db)
     nodes = list(nodes or [])
     edges = list(edges or [])
@@ -139,7 +174,7 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
     for raw in nodes:
         if not isinstance(raw, dict):
             raise GraphError("Each node must be an object with key, label, name, props.")
-        key = _clean_key(raw.get("key"))
+        key = resolve(db, scope, _clean_key(raw.get("key")))
         clean_nodes.append({
             "key": key,
             "label": _clean_label(raw.get("label"), key),
@@ -151,10 +186,12 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
         if not isinstance(raw, dict):
             raise GraphError("Each edge must be an object with src, dst, rel, props.")
         clean_edges.append({
-            "src": _clean_key(raw.get("src")),
-            "dst": _clean_key(raw.get("dst")),
+            "src": resolve(db, scope, _clean_key(raw.get("src"))),
+            "dst": resolve(db, scope, _clean_key(raw.get("dst"))),
             "rel": _clean_rel(raw.get("rel") or "RELATED_TO"),
             "props": _props(raw.get("props")),
+            "confidence": _confidence(raw.get("confidence")),
+            "evidence": _evidence(raw.get("evidence")),
         })
     # Selective ingest: drop what this graph's policy does not store.
     policy = graph_policy.load(db, scope)
@@ -204,9 +241,9 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
             updated += 1
         else:
             db.execute(
-                "INSERT INTO phonos_agent_graph_nodes (scope_key, node_key, label, name, props, source) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (scope, node["key"], node["label"], node["name"], node["props"], source),
+                "INSERT INTO phonos_agent_graph_nodes (scope_key, node_key, label, name, props, source, chat_id) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (scope, node["key"], node["label"], node["name"], node["props"], source, chat_id),
             )
             created += 1
 
@@ -222,14 +259,17 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
             (scope, edge["src"], edge["dst"], edge["rel"]),
         ).fetchone()
         if row:
-            db.execute("UPDATE phonos_agent_graph_edges SET props = %s, source = %s WHERE id = %s",
-                       (edge["props"], source, (as_dict(row) or {})["id"]))
+            # Keep earlier provenance when an update does not bring its own.
+            db.execute("UPDATE phonos_agent_graph_edges SET props = %s, source = %s, "
+                       "confidence = COALESCE(%s, confidence), evidence = COALESCE(%s, evidence) WHERE id = %s",
+                       (edge["props"], source, edge["confidence"], edge["evidence"], (as_dict(row) or {})["id"]))
             edges_updated += 1
         else:
             db.execute(
-                "INSERT INTO phonos_agent_graph_edges (scope_key, src_key, dst_key, rel, props, source) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (scope, edge["src"], edge["dst"], edge["rel"], edge["props"], source),
+                "INSERT INTO phonos_agent_graph_edges (scope_key, src_key, dst_key, rel, props, source, confidence, "
+                "evidence, chat_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (scope, edge["src"], edge["dst"], edge["rel"], edge["props"], source, edge["confidence"],
+                 edge["evidence"], chat_id),
             )
             edges_created += 1
     db.commit()
@@ -254,6 +294,7 @@ def delete_nodes(db, scope: str, keys: list) -> dict:
         cursor = db.execute("DELETE FROM phonos_agent_graph_nodes WHERE scope_key = %s AND node_key = %s",
                             (scope, key))
         removed += int(getattr(cursor, "rowcount", 0) or 0)
+        db.execute("DELETE FROM phonos_agent_graph_aliases WHERE scope_key = %s AND node_key = %s", (scope, key))
     db.commit()
     if keys and neo4j_config(db).get("enabled"):
         try:
@@ -268,6 +309,7 @@ def clear(db, scope: str) -> None:
     ensure_schema(db)
     db.execute("DELETE FROM phonos_agent_graph_edges WHERE scope_key = %s", (scope,))
     db.execute("DELETE FROM phonos_agent_graph_nodes WHERE scope_key = %s", (scope,))
+    db.execute("DELETE FROM phonos_agent_graph_aliases WHERE scope_key = %s", (scope,))
     db.commit()
 
 
@@ -324,8 +366,80 @@ def stats(db, scope: str) -> dict:
 def get_node(db, scope: str, key: str) -> dict | None:
     ensure_schema(db)
     row = db.execute("SELECT * FROM phonos_agent_graph_nodes WHERE scope_key = %s AND node_key = %s",
-                     (scope, _clean_key(key))).fetchone()
-    return _node_out(row) if row else None
+                     (scope, resolve(db, scope, _clean_key(key)))).fetchone()
+    if not row:
+        return None
+    node = _node_out(row)
+    aliases = [as_dict(r)["alias"] for r in db.execute(
+        "SELECT alias FROM phonos_agent_graph_aliases WHERE scope_key = %s AND node_key = %s ORDER BY alias",
+        (scope, node["key"])).fetchall()]
+    if aliases:
+        node["aliases"] = aliases
+    return node
+
+
+def audit(db, scope: str, *, limit: int = 50) -> dict:
+    """Relationships Copilot recorded without evidence or with low confidence (imports excluded)."""
+    ensure_schema(db)
+    base = "FROM phonos_agent_graph_edges WHERE scope_key = %s AND COALESCE(source, '') <> 'phonos'"
+    total = int((as_dict(db.execute("SELECT COUNT(*) AS n " + base, (scope,)).fetchone()) or {}).get("n") or 0)
+    unsupported = as_dicts(db.execute("SELECT * " + base + " AND (evidence IS NULL OR evidence = '') ORDER BY id DESC "
+                                      "LIMIT %s", (scope, max(1, min(int(limit), 200)))).fetchall())
+    n_unsupported = int((as_dict(db.execute("SELECT COUNT(*) AS n " + base + " AND (evidence IS NULL OR evidence = '')",
+                                            (scope,)).fetchone()) or {}).get("n") or 0)
+    n_low = int((as_dict(db.execute("SELECT COUNT(*) AS n " + base + " AND confidence < 0.5",
+                                    (scope,)).fetchone()) or {}).get("n") or 0)
+    return {"edges": total, "unsupported": n_unsupported, "low_confidence": n_low,
+            "examples": [_edge_out(r) for r in unsupported]}
+
+
+def merge(db, scope: str, keep: str, drop: list[str]) -> dict:
+    """Merge ``drop`` nodes into ``keep``: edges move over, properties fill gaps, and the
+    dropped keys become aliases so later writes and lookups land on ``keep``."""
+    ensure_schema(db)
+    keep = resolve(db, scope, _clean_key(keep))
+    if not get_node(db, scope, keep):
+        raise GraphError(f"No node {keep} in this graph.")
+    target = as_dict(db.execute("SELECT id, props FROM phonos_agent_graph_nodes WHERE scope_key = %s AND node_key = %s",
+                                (scope, keep)).fetchone())
+    props = load_json(target.get("props"), {}) or {}
+    merged, moved = [], 0
+    for raw in drop or []:
+        key = resolve(db, scope, _clean_key(raw))
+        if key == keep:
+            continue
+        row = as_dict(db.execute("SELECT id, props FROM phonos_agent_graph_nodes WHERE scope_key = %s AND node_key = %s",
+                                 (scope, key)).fetchone())
+        if not row:
+            raise GraphError(f"No node {key} in this graph.")
+        for name, value in (load_json(row.get("props"), {}) or {}).items():
+            props.setdefault(name, value)
+        for edge in as_dicts(db.execute(
+                "SELECT * FROM phonos_agent_graph_edges WHERE scope_key = %s AND (src_key = %s OR dst_key = %s)",
+                (scope, key, key)).fetchall()):
+            src = keep if edge["src_key"] == key else edge["src_key"]
+            dst = keep if edge["dst_key"] == key else edge["dst_key"]
+            clash = db.execute("SELECT id FROM phonos_agent_graph_edges WHERE scope_key = %s AND src_key = %s AND "
+                               "dst_key = %s AND rel = %s AND id <> %s",
+                               (scope, src, dst, edge["rel"], edge["id"])).fetchone()
+            if src == dst or clash:
+                db.execute("DELETE FROM phonos_agent_graph_edges WHERE id = %s", (edge["id"],))
+            else:
+                db.execute("UPDATE phonos_agent_graph_edges SET src_key = %s, dst_key = %s WHERE id = %s",
+                           (src, dst, edge["id"]))
+                moved += 1
+        db.execute("DELETE FROM phonos_agent_graph_nodes WHERE id = %s", (row["id"],))
+        db.execute("UPDATE phonos_agent_graph_aliases SET node_key = %s WHERE scope_key = %s AND node_key = %s",
+                   (keep, scope, key))
+        if not db.execute("SELECT 1 FROM phonos_agent_graph_aliases WHERE scope_key = %s AND alias = %s",
+                          (scope, key)).fetchone():
+            db.execute("INSERT INTO phonos_agent_graph_aliases (scope_key, alias, node_key) VALUES (%s, %s, %s)",
+                       (scope, key, keep))
+        merged.append(key)
+    db.execute("UPDATE phonos_agent_graph_nodes SET props = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+               (json.dumps(jsonable(props), ensure_ascii=False)[:MAX_PROPS_CHARS * 2], target["id"]))
+    db.commit()
+    return {"kept": keep, "merged": merged, "edges_moved": moved}
 
 
 def search(db, scope: str, *, text: str = "", label: str = "", limit: int = 50) -> list[dict]:
@@ -336,9 +450,10 @@ def search(db, scope: str, *, text: str = "", label: str = "", limit: int = 50) 
         params.append(str(label)[:40])
     if text:
         where.append("(LOWER(name) LIKE LOWER(%s) OR LOWER(node_key) LIKE LOWER(%s) OR LOWER(COALESCE(props, '')) "
-                     "LIKE LOWER(%s))")
+                     "LIKE LOWER(%s) OR node_key IN (SELECT node_key FROM phonos_agent_graph_aliases "
+                     "WHERE scope_key = %s AND LOWER(alias) LIKE LOWER(%s)))")
         like = f"%{str(text)[:120]}%"
-        params.extend([like, like, like])
+        params.extend([like, like, like, scope, like])
     rows = db.execute(
         "SELECT * FROM phonos_agent_graph_nodes WHERE " + " AND ".join(where) +
         " ORDER BY updated_at DESC LIMIT %s",
@@ -379,7 +494,7 @@ def _nodes_for(db, scope: str, keys) -> list[dict]:
 
 def neighborhood(db, scope: str, key: str, *, depth: int = 1, rel: str = "", limit: int = 200) -> dict:
     ensure_schema(db)
-    key = _clean_key(key)
+    key = resolve(db, scope, _clean_key(key))
     depth = max(1, min(int(depth or 1), 3))
     limit = max(1, min(int(limit or 200), 1000))
     seen = {key}
@@ -408,7 +523,7 @@ def neighborhood(db, scope: str, key: str, *, depth: int = 1, rel: str = "", lim
 
 def shortest_path(db, scope: str, src: str, dst: str, *, max_depth: int = 6) -> dict:
     ensure_schema(db)
-    src, dst = _clean_key(src), _clean_key(dst)
+    src, dst = resolve(db, scope, _clean_key(src)), resolve(db, scope, _clean_key(dst))
     parents: dict[str, tuple[str, dict] | None] = {src: None}
     queue = deque([(src, 0)])
     while queue:
@@ -475,6 +590,13 @@ def snapshot(db, scope: str, *, limit: int = 600, label: str = "", filters: dict
         edges = [e for e in edges if e["rel"] not in rels_off]
     if sources_off:
         edges = [e for e in edges if (e.get("source") or "") not in sources_off]
+    aliases: dict[str, list[str]] = {}
+    for row in as_dicts(db.execute("SELECT alias, node_key FROM phonos_agent_graph_aliases WHERE scope_key = %s "
+                                   "LIMIT 5000", (scope,)).fetchall()):
+        aliases.setdefault(row["node_key"], []).append(row["alias"])
+    for node in nodes:
+        if node["key"] in aliases:
+            node["aliases"] = sorted(aliases[node["key"]])
     return {"nodes": nodes, "edges": edges, "stats": stats(db, scope), "truncated": len(nodes) >= limit,
             "filtered": bool(labels_off or sources_off or rels_off)}
 

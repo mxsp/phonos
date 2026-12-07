@@ -1561,12 +1561,21 @@ def tool_available(spec: ToolSpec, *, web_enabled: bool = True, is_admin: bool =
 # tools by name.  Loaded packs stay loaded for the chat.
 PACKS = {
     "research": "Literature, protein/compound databases and the web: pubmed_*, uniprot_*, pdb_*, pubchem_*, "
+                "chembl_search/chembl_activities (bioactivity), alphafold_entry, ensembl_lookup, "
+                "string_interactions, "
                 "web_search, fetch_url, deep_research, wiki_lookup, database_search/import.",
+    "literature": "Scientific papers: paper_search (arXiv, Europe PMC, bioRxiv/medRxiv, OpenAlex), paper_details, "
+                  "citation_graph, and the project's paper library (library_add with full text, library_search for "
+                  "citable passages, library_read, library_list, library_cite for BibTeX).",
+    "journal": "The project's research journal and evidence log for long work: journal_add / journal_update "
+               "(hypotheses, questions, decisions, results, to-dos with status), journal_list, evidence_add / "
+               "evidence_list (claims with sources and confidence), research_report (report with references and "
+               "BibTeX).",
     "bio": "Sequence, structure and chemistry analysis: sequence_analysis, align_sequences, structure_compare, "
            "structure_contacts, structure_ligands, molecule_similarity, admet_lipinski_profile, "
            "design_mutation_scan, lab maths (solution_calc, convert_units, protein_extinction, statistics).",
     "3d": "The open 3D viewer: get_viewer_context, read_viewer_structure, viewer_selection, pLDDT confidence.",
-    "graph": "The project knowledge graph: graph_upsert, graph_query, graph_import_project, graph_enrich, "
+    "graph": "The project knowledge graph: graph_upsert, graph_query, graph_import_project, graph_enrich, graph_merge, "
              "graph_cypher.",
     "collab": "Notebooks (notebook_read / notebook_edit / notebook_run: cells, live outputs, running cells in "
               "the user's kernel), pipelines, flows, teams, activity, notifications and support tickets.",
@@ -1579,6 +1588,8 @@ PACK_OF_CATEGORY = {
     "Bio": "bio", "Lab maths": "bio",
     "3D": "3d",
     "Graph": "graph",
+    "Literature": "literature",
+    "Journal": "journal",
     "Notebooks": "collab", "Pipelines": "collab", "Flows": "collab", "Teams": "collab", "Activity": "collab",
     "Support": "collab",
     "Browser": "browser",
@@ -1587,7 +1598,13 @@ PACK_OF_TOOL = {"list_containers": "admin", "container_logs": "admin"}
 # Words in the user's message that preload a pack for the turn.
 PACK_HINTS = {
     "research": r"paper|pubmed|literature|publication|cite|citation|uniprot|pdb\b|pubchem|chembl|database|"
+                r"alphafold|ensembl|\bgene\b|string-?db|interact|ic50|\bki\b|bioactivit|potency|"
                 r"web|search online|internet|google|look up|website|url|http",
+    "literature": r"paper|arxiv|preprint|biorxiv|medrxiv|literature|publication|citation|\bcit(e|ing)\b|"
+                  r"references?\b|bibliograph|bibtex|review article|state of the art|prior work|library",
+    "journal": r"hypothes|journal|evidence|decision|decide|\breport\b|write.?up|summar(y|ize) (the|our) "
+               r"(work|progress|findings)|progress|so far|where (were|are) we|next steps?|to-?do|research plan|"
+               r"long.?term|over the (next|coming)",
     "bio": r"sequence|align|blast|mutat|residue|structure|rmsd|contact|pocket|ligand|smiles|molecule|compound|"
            r"tanimoto|similarity|substructure|lipinski|admet|molar|dilution|concentration|extinction|"
            r"\bstat|mean|median",
@@ -1628,6 +1645,22 @@ def available_specs(*, web_enabled: bool = True, is_admin: bool = True, shell_en
     return [spec for spec in TOOL_SPECS
             if tool_available(spec, web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled)
             and (browser_enabled or spec.category != "Browser")]
+
+
+# Read-only tools whose answer does not change within a turn unless something is
+# written: an identical second call in the same turn reuses the first result
+# (saves network calls and steps). Live state (jobs, queues, the page, notebooks,
+# the 3D view) is never reused.
+REUSABLE_CATEGORIES = {"Science", "Web", "Literature", "Bio", "Lab maths", "Databases", "Files", "Workspace",
+                       "Memory", "Artifacts", "Graph", "Models", "Search"}
+NOT_REUSABLE = {"get_datetime", "check_model_ready", "get_model_runtime", "tool_search", "global_search"}
+
+
+def reusable(spec: ToolSpec | None) -> bool:
+    """Whether an identical call to ``spec`` may reuse an earlier result in the same turn."""
+    if spec is None or spec.mutates or spec.approval or spec.special or spec.action:
+        return False
+    return spec.category in REUSABLE_CATEGORIES and spec.name not in NOT_REUSABLE
 
 
 def schemas_for(*, web_enabled: bool = True, write_mode: bool = False, is_admin: bool = True,
@@ -1747,6 +1780,9 @@ from .browser import BROWSER_SPECS  # noqa: E402
 from .analysis_tools import ANALYSIS_SPECS  # noqa: E402
 from .notebook_tools import NOTEBOOK_SPECS  # noqa: E402
 from .live_view import LIVE_VIEW_SPECS  # noqa: E402
+from .literature_tools import LITERATURE_SPECS  # noqa: E402
+from .db_tools import DB_SPECS  # noqa: E402
+from .journal_tools import JOURNAL_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -1757,6 +1793,9 @@ TOOL_SPECS.extend(BROWSER_SPECS)
 TOOL_SPECS.extend(ANALYSIS_SPECS)
 TOOL_SPECS.extend(NOTEBOOK_SPECS)
 TOOL_SPECS.extend(LIVE_VIEW_SPECS)
+TOOL_SPECS.extend(LITERATURE_SPECS)
+TOOL_SPECS.extend(DB_SPECS)
+TOOL_SPECS.extend(JOURNAL_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 

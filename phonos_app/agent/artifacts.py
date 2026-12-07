@@ -292,12 +292,42 @@ def delete(db, user_id: int, uid: str) -> bool:
     return bool(getattr(cursor, "rowcount", 1))
 
 
-def event_payload(item: dict, *, action: str) -> dict:
+# Kinds worth looking at right away: shown in the side frame unless the model says otherwise.
+VISUAL_KINDS = {"svg", "image", "html", "pdb", "cif", "sdf", "smiles", "mermaid"}
+DISPLAYS = ("auto", "panel", "inline")
+
+
+def resolve_display(kind: str, content: str, display: str | None, *, action: str = "created") -> str:
+    """``panel`` (open the side frame) or ``inline`` (a card in the chat only).
+
+    The model decides with ``display``; ``auto`` opens visual results and long documents on
+    creation and keeps updates where they are (an artifact already in the frame refreshes anyway).
+    """
+    value = str(display or "auto").lower()
+    if value in ("panel", "inline"):
+        return value
+    if action != "created":
+        return "inline"
+    if kind in VISUAL_KINDS:
+        return "panel"
+    if kind in ("markdown", "csv") and len(content or "") >= 1500:
+        return "panel"
+    return "inline"
+
+
+def show_payload(item: dict) -> dict:
+    """The ``show_artifact`` SSE event: open an existing artifact in the side frame."""
+    return {"type": "show_artifact", "uid": item.get("uid"), "version": item.get("version"),
+            "kind": item.get("kind"), "title": item.get("title")}
+
+
+def event_payload(item: dict, *, action: str, display: str | None = None) -> dict:
     """The ``artifact`` SSE event: enough to render a card without a second request."""
     content = str(item.get("content") or "")
     return {
         "type": "artifact",
         "action": action,
+        "display": resolve_display(str(item.get("kind") or ""), content, display, action=action),
         "uid": item.get("uid"),
         "version": item.get("version"),
         "kind": item.get("kind"),

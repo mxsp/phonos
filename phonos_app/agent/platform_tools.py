@@ -60,7 +60,7 @@ def create_artifact(ctx: ToolContext, args: dict) -> dict:
         "summary": f"Created artifact \"{item['title']}\" ({item['kind_label']}, v1, {item['size']} bytes).",
         "artifact": {k: item.get(k) for k in ("uid", "version", "kind", "title", "filename", "size")},
         "warnings": warnings,
-        "_artifact_event": artifacts.event_payload(item, action="created"),
+        "_artifact_event": artifacts.event_payload(item, action="created", display=args.get("display")),
     }
 
 
@@ -78,7 +78,23 @@ def update_artifact(ctx: ToolContext, args: dict) -> dict:
         "summary": f"Updated artifact \"{item['title']}\" to v{item['version']}.",
         "artifact": {k: item.get(k) for k in ("uid", "version", "kind", "title", "filename", "size")},
         "warnings": warnings,
-        "_artifact_event": artifacts.event_payload(item, action="updated"),
+        "_artifact_event": artifacts.event_payload(item, action="updated", display=args.get("display")),
+    }
+
+
+def show_artifact(ctx: ToolContext, args: dict) -> dict:
+    """Open an artifact in the side frame next to the chat."""
+    uid = _text(args.get("uid"), 40)
+    if not uid:
+        raise ToolError('Parameter "uid" is required.')
+    item = artifacts.get(ctx.db, ctx.user_id, uid, _int(args.get("version"), default=None))
+    if not item:
+        raise ToolError(f"No artifact with uid {uid}. Use list_artifacts to find it.")
+    return {
+        "ok": True,
+        "summary": f"Showing \"{item['title']}\" (v{item['version']}) in the side frame.",
+        "artifact": {k: item.get(k) for k in ("uid", "version", "kind", "title")},
+        "_artifact_event": artifacts.show_payload(item),
     }
 
 
@@ -140,13 +156,26 @@ def graph_upsert(ctx: ToolContext, args: dict) -> dict:
     edges = args.get("edges") or []
     if not nodes and not edges:
         raise ToolError("Pass nodes and/or edges.")
-    result = _g(graph.upsert, ctx.db, scope, nodes, edges)
+    result = _g(graph.upsert, ctx.db, scope, nodes, edges, chat_id=ctx.chat_id)
     summary = (f"Graph updated: {result['nodes_created']} new / {result['nodes_updated']} updated nodes, "
                f"{result['edges_created']} new / {result['edges_updated']} updated edges.")
     summary += _skipped_note(ctx, scope, result)
     return {"ok": True, "summary": summary, "scope": scope, **result,
             "graph_changed": bool(result["nodes_created"] or result["nodes_updated"] or result["edges_created"]
                                   or result["edges_updated"])}
+
+
+def graph_merge(ctx: ToolContext, args: dict) -> dict:
+    scope = _graph_scope(ctx, args, write=True)
+    drop = args.get("merge") or []
+    if isinstance(drop, str):
+        drop = [d.strip() for d in drop.split(",") if d.strip()]
+    if not args.get("keep") or not drop:
+        raise ToolError("Pass keep (the node to keep) and merge (the duplicate keys).")
+    result = _g(graph.merge, ctx.db, scope, str(args["keep"]), [str(d) for d in drop][:50])
+    return {"ok": True, "summary": f"Merged {len(result['merged'])} node(s) into {result['kept']} "
+                                   f"({result['edges_moved']} relationships moved); the old keys now point to it.",
+            **result, "graph_changed": bool(result["merged"])}
 
 
 def _skipped_note(ctx: ToolContext, scope: str, result: dict) -> str:
@@ -182,6 +211,10 @@ def graph_query(ctx: ToolContext, args: dict) -> dict:
                   rel=_text(args.get("rel"), 60), limit=limit * 4)
         return {"ok": True, "summary": f"{len(data['nodes'])} nodes, {len(data['edges'])} edges around {data['center']}.",
                 **data}
+    if mode == "audit":
+        data = graph.audit(ctx.db, scope, limit=limit)
+        return {"ok": True, "summary": (f"{data['unsupported']} of {data['edges']} relationships have no evidence; "
+                                        f"{data['low_confidence']} have confidence below 0.5."), **data}
     if mode == "path":
         data = _g(graph.shortest_path, ctx.db, scope, args.get("key"), args.get("target"))
         summary = f"Path of length {data['length']}." if data.get("found") else "No path found."
@@ -412,6 +445,9 @@ _EDGE = {"type": "object", "properties": {
     "src": {"type": "string"}, "dst": {"type": "string"},
     "rel": {"type": "string", "description": "UPPER_SNAKE relationship, e.g. BINDS, INHIBITS, PREDICTED_BY, CITES"},
     "props": {"type": "object"},
+    "confidence": {"type": "number", "description": "0-1: how well supported the relationship is"},
+    "evidence": {"type": "string", "description": "Where it comes from: P12:3, PMID:…, doi:…, job:<id>, a database "
+                                                  "accession"},
 }, "required": ["src", "dst", "rel"]}
 
 PLATFORM_SPECS: list[ToolSpec] = [
@@ -424,15 +460,29 @@ PLATFORM_SPECS: list[ToolSpec] = [
                       "title": {"type": "string"},
                       "content": {"type": "string"}, "language": {"type": "string",
                                                                   "description": "For kind=code: python, r, bash …"},
-                      "note": {"type": "string"}}, ["kind", "title", "content"]),
+                      "note": {"type": "string"},
+                      "display": {"type": "string", "enum": list(artifacts.DISPLAYS),
+                                  "description": "panel = open it in the side frame next to the chat now (the user "
+                                                 "should look at it), inline = only a card in the chat, auto "
+                                                 "(default) = panel for figures, structures, molecules, html and "
+                                                 "long documents"}},
+                     ["kind", "title", "content"]),
              create_artifact, "Artifacts", mutates=True),
     ToolSpec("update_artifact",
              "Store a new version of an artifact: either the full new content, or a unique find/replace edit. "
              "Earlier versions stay available.",
              _schema({"uid": {"type": "string"}, "content": {"type": "string"}, "find": {"type": "string"},
-                      "replace": {"type": "string"}, "title": {"type": "string"}, "note": {"type": "string"}},
+                      "replace": {"type": "string"}, "title": {"type": "string"}, "note": {"type": "string"},
+                      "display": {"type": "string", "enum": list(artifacts.DISPLAYS),
+                                  "description": "panel = also open it in the side frame (an artifact already open "
+                                                 "there is refreshed automatically)"}},
                      ["uid"]),
              update_artifact, "Artifacts", mutates=True),
+    ToolSpec("show_artifact",
+             "Open an existing artifact (any version) in the side frame next to the chat, e.g. to put a figure or "
+             "report in front of the user while you explain it. Does not change the artifact.",
+             _schema({"uid": {"type": "string"}, "version": {"type": "integer"}}, ["uid"]),
+             show_artifact, "Artifacts"),
     ToolSpec("list_artifacts", "List the artifacts of this chat (or of all chats with all_chats=true).",
              _schema({"all_chats": {"type": "boolean"}}), list_artifacts_tool, "Artifacts"),
     ToolSpec("read_artifact", "Read an artifact's content (latest or a given version).",
@@ -445,10 +495,18 @@ PLATFORM_SPECS: list[ToolSpec] = [
              "papers, jobs, results and how they relate). Missing edge endpoints are created. Shown in the Graph tab.",
              _schema({"nodes": {"type": "array", "items": _NODE}, "edges": {"type": "array", "items": _EDGE}}),
              graph_upsert, "Graph", mutates=True),
+    ToolSpec("graph_merge",
+             "Merge duplicate nodes (the same protein under a UniProt and a gene key, say) into one: relationships "
+             "move to the kept node, missing properties are copied, and the old keys become aliases.",
+             _schema({"keep": {"type": "string"}, "merge": {"type": "array", "items": {"type": "string"}}},
+                     ["keep", "merge"]),
+             graph_merge, "Graph", mutates=True),
     ToolSpec("graph_query",
-             "Query the knowledge graph. mode: search (text/label), node (key), neighbors (key, depth 1-3, rel), "
-             "path (key → target), stats, policy (which node types and sources this graph does not store).",
-             _schema({"mode": {"type": "string", "enum": ["search", "node", "neighbors", "path", "stats", "policy"]},
+             "Query the knowledge graph. mode: search (text/label, also finds merged aliases), node (key), neighbors "
+             "(key, depth 1-3, rel), path (key → target), stats, audit (relationships without evidence or with low "
+             "confidence), policy (which node types and sources this graph does not store).",
+             _schema({"mode": {"type": "string", "enum": ["search", "node", "neighbors", "path", "stats", "audit",
+                                                          "policy"]},
                       "key": {"type": "string"}, "target": {"type": "string"}, "text": {"type": "string"},
                       "label": {"type": "string"}, "rel": {"type": "string"}, "depth": {"type": "integer"},
                       "limit": {"type": "integer"}}),

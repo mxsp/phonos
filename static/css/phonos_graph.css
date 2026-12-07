@@ -97,3 +97,6 @@
 @media (max-width: 600px) {
     .pg-graph-search { min-width: 0; flex: 1 1 100%; }
 }
+.pg-graph-prov { display: block; margin: 1px 0 0 14px; font-family: var(--font-mono, monospace); font-size: 10px; color: var(--accent-cyan-light, #22d3ee); word-break: break-word; }
+.pg-graph-prov.is-none { color: var(--text-muted, #A3B3C5); }
+.pg-graph-aliases { margin: 4px 0; font-size: 11px; }

@@ -68,6 +68,9 @@ DEFAULTS = {
     "browser_enabled": "0",
     "tool_loading": "deferred",
     "vision": "auto",
+    "library_context": "auto",
+    "chat_summary": "auto",
+    "background_runs": "on",
 }
 
 DEFAULT_PROFILE = "default"
@@ -494,6 +497,9 @@ def read_settings(db) -> dict:
         "tool_loading": rows.get("tool_loading") if rows.get("tool_loading") in TOOL_LOADING
         else DEFAULTS["tool_loading"],
         "vision": "off" if rows.get("vision") == "off" else "auto",
+        "library_context": "off" if rows.get("library_context") == "off" else "auto",
+        "chat_summary": "off" if rows.get("chat_summary") == "off" else "auto",
+        "background_runs": "off" if rows.get("background_runs") == "off" else "on",
         "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
         "subagent_profile": rows.get("subagent_profile") or "",
         "subagent_model": rows.get("subagent_model") or "",
@@ -543,6 +549,9 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "browser_enabled",
         "tool_loading",
         "vision",
+        "library_context",
+        "chat_summary",
+        "background_runs",
     }
     updates: dict[str, str] = {}
     if "harness_prompt" in payload:
@@ -589,6 +598,22 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if vision not in ("auto", "off"):
             raise SettingsError("Vision must be auto or off.")
         updates["vision"] = vision
+    if "library_context" in payload:
+        lib = _strip(payload.get("library_context")).lower() or "auto"
+        if lib not in ("auto", "off"):
+            raise SettingsError("Library context must be auto or off.")
+        updates["library_context"] = lib
+    if "chat_summary" in payload:
+        mode = _strip(payload.get("chat_summary")).lower() or "auto"
+        if mode not in ("auto", "off"):
+            raise SettingsError("Chat summary must be auto or off.")
+        updates["chat_summary"] = mode
+    if "background_runs" in payload:
+        value = payload.get("background_runs")
+        mode = ("on" if value else "off") if isinstance(value, bool) else (_strip(value).lower() or "on")
+        if mode not in ("on", "off"):
+            raise SettingsError("Background runs must be on or off.")
+        updates["background_runs"] = mode
     if "shell_enabled" in payload:
         updates["shell_enabled"] = "1" if payload.get("shell_enabled") else "0"
     if "permission_default" in payload:

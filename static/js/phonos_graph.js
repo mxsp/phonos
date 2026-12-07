@@ -455,6 +455,7 @@
                 h('strong', { text: node.name }),
             ]));
             side.appendChild(h('code', { class: 'pg-graph-key', text: node.key }));
+            if ((node.aliases || []).length) side.appendChild(h('p', { class: 'pg-muted pg-graph-aliases', text: 'Also: ' + node.aliases.join(', ') }));
             const props = node.props || {};
             const keys = Object.keys(props);
             if (keys.length) {
@@ -471,9 +472,14 @@
                 const ul = h('ul', { class: 'pg-graph-rels' });
                 rels.slice(0, 60).forEach(function (e) {
                     const other = e.src === node.key ? e.dst : e.src;
+                    const prov = [];
+                    if (e.confidence != null) prov.push(Math.round(e.confidence * 100) + '%');
+                    if (e.evidence) prov.push(e.evidence);
                     ul.appendChild(h('li', {}, [
                         h('span', { class: 'pg-muted', text: (e.src === node.key ? '→ ' : '← ') + e.rel + ' ' }),
                         button(other, 'pg-link-btn', function () { if (canvas._select) canvas._select(other); }),
+                        prov.length ? h('span', { class: 'pg-graph-prov', title: 'Confidence and evidence', text: prov.join(' · ') })
+                            : (e.source === 'phonos' ? null : h('span', { class: 'pg-graph-prov is-none', text: 'no evidence' })),
                     ]));
                 });
                 side.appendChild(ul);

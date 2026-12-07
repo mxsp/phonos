@@ -1803,8 +1803,9 @@ PACKS = {
            "structure_contacts, structure_ligands, molecule_similarity, admet_lipinski_profile, "
            "design_mutation_scan, lab maths (solution_calc, convert_units, protein_extinction, statistics).",
     "3d": "The open 3D viewer: get_viewer_context, read_viewer_structure, viewer_selection, pLDDT confidence.",
-    "graph": "The project knowledge graph: graph_upsert, graph_query, graph_import_project, graph_enrich, graph_merge, "
-             "graph_cypher.",
+    "graph": "The project knowledge graph (relationships between proteins, compounds, papers, jobs): graph_query "
+             "(stats/search/node/neighbors/path/policy), graph_upsert, graph_merge, graph_import_project, graph_enrich, "
+             "graph_delete, graph_cypher (admins, Neo4j). Loading it adds the graph guidance to this prompt.",
     "collab": "Notebooks (notebook_read / notebook_edit / notebook_run: cells, live outputs, running cells in "
               "the user's kernel), pipelines, flows, teams, activity, notifications and support tickets.",
     "browser": "A real headless browser for pages that need JavaScript, clicking or forms: browser_open, "

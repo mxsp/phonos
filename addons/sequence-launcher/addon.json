@@ -1,0 +1,12 @@
+{
+  "id": "sequence-launcher",
+  "name": "Sequence Launcher",
+  "version": "1.0.0",
+  "description": "Paste a multi-FASTA, check the sequences, and launch one job per sequence on the model you pick.",
+  "author": "Phonos",
+  "entry": "index.html",
+  "icon": "icon.svg",
+  "color": "#a855f7",
+  "permissions": ["models:read", "jobs:read", "jobs:write"],
+  "sdk": 1
+}

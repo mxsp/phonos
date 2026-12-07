@@ -48,6 +48,17 @@ def acquire(chat_id: int) -> bool:
     return True
 
 
+def is_active(chat_id: int) -> bool:
+    """Whether some worker holds the chat (an answer is running); ``False`` without Redis."""
+    client = redis_client()
+    if client is None:
+        return False
+    try:
+        return bool(client.exists(ACTIVE_PREFIX + str(chat_id)))
+    except Exception:
+        return False
+
+
 def release(chat_id: int) -> None:
     client = redis_client()
     if client is None:

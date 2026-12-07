@@ -1066,6 +1066,7 @@ def check_model_run(ctx: ToolContext, args: dict) -> dict:
 # ---------------------------------------------------------------------------
 def _submit(ctx: ToolContext, prepared: dict) -> dict:
     """Send one prepared run through the UI's submission path; returns the job summary."""
+    from flask import has_request_context, session
     from flask import has_app_context
 
     from ..routes.api_jobs import _handle_job_submission
@@ -1075,12 +1076,19 @@ def _submit(ctx: ToolContext, prepared: dict) -> dict:
     def call():
         return _handle_job_submission(project_id, dict(prepared["payload"]), user_id=ctx.user_id)
 
-    if has_app_context():
+    if has_request_context():
         response = call()
-    else:  # a streaming or background thread without a request
+    else:
+        # A Copilot turn runs in a background thread with no request. The submission path (audit log, role
+        # lookup) reads the session and request, so give it a request of its own for this user.
         from ..app import app as flask_app
 
-        with flask_app.app_context():
+        username = str((ctx.user or {}).get("username") or (ctx.extras or {}).get("username") or "")
+        with flask_app.test_request_context("/api/agent/model-run", method="POST",
+                                           environ_base={"REMOTE_ADDR": "127.0.0.1", "HTTP_USER_AGENT": "phonos-copilot"}):
+            session["user_id"] = ctx.user_id
+            if username:
+                session["username"] = username
             response = call()
     flask_response, status = (response if isinstance(response, tuple) else (response, getattr(response, "status_code", 200)))
     data = flask_response.get_json(silent=True) or {}

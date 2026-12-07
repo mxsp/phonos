@@ -343,9 +343,18 @@ def report_download():
 @agent_bp.route("/api/agent/chats/<int:chat_id>/run", methods=["GET"])
 @login_required
 def chat_run(chat_id: int):
-    from . import bgruns, store
+    from flask import current_app
+
+    from . import bgruns, msgqueue, store
+    from .router import _chat_busy, _kick
 
     db = get_db()
-    if not store.get_chat(db, int(session["user_id"]), chat_id):
+    user_id = int(session["user_id"])
+    if not store.get_chat(db, user_id, chat_id):
         return _error("Chat not found.", 404)
-    return _json({"status": "success", "run": bgruns.latest(db, chat_id)})
+    queue = msgqueue.listing(db, chat_id, user_id=user_id)
+    if queue and not _chat_busy(chat_id):
+        # Messages were queued but the run that should have started them is gone (a server restart): start them.
+        _kick(current_app._get_current_object(), chat_id)
+    return _json({"status": "success", "run": bgruns.latest(db, chat_id), "queue": queue,
+                  "queued_count": len(queue)})

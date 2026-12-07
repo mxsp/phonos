@@ -1,0 +1,154 @@
+/* Add Ons: sidebar section, gallery, dialogs and the sandboxed runner (static/js/addons.js). */
+
+/* ---------- sidebar ---------- */
+.addons-nav-section { margin-top: var(--space-2, 8px); }
+.addons-nav-item .addons-nav-icon { display: inline-flex; align-items: center; justify-content: center; }
+.addons-nav-item .addons-nav-icon img,
+.addons-nav-item .addons-nav-icon svg { width: 18px; height: 18px; display: block; }
+.addons-nav-label { display: flex; flex-direction: column; min-width: 0; overflow: hidden; text-align: left; }
+.addons-nav-label,
+.addons-nav-label > * { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.addons-nav-project { font-size: 10px; color: var(--color-text-muted); font-weight: 400; }
+
+/* The "+ Add Ons" entry: a dashed "cut line" outline, like a slot to drop an add-on into. */
+.nav-item.nav-item-addons-add {
+    margin-top: var(--space-1, 4px);
+    border: 1.5px dashed var(--color-border, rgba(255, 255, 255, .18));
+    color: var(--color-text-muted);
+    justify-content: flex-start;
+}
+.nav-item.nav-item-addons-add:hover,
+.nav-item.nav-item-addons-add:focus-visible {
+    border-color: var(--color-accent);
+    color: var(--color-accent);
+    background: var(--color-accent-muted, transparent);
+}
+.nav-item.nav-item-addons-add.active,
+.nav-item.nav-item-addons-add[aria-current="page"] {
+    border-style: solid;
+    border-color: var(--color-accent);
+    color: var(--color-accent);
+}
+.nav-item.nav-item-addons-add .nav-item-icon { color: inherit; }
+
+/* ---------- page ---------- */
+.addons-page { padding: var(--space-6, 24px); max-width: 1280px; margin: 0 auto; }
+.addons-loading { color: var(--color-text-muted); padding: var(--space-8, 32px) 0; }
+.addons-header { display: flex; gap: var(--space-4, 16px); align-items: flex-start; justify-content: space-between; flex-wrap: wrap; margin-bottom: var(--space-5, 20px); }
+.addons-title { font-size: 22px; margin: 0 0 4px; color: var(--color-text-primary); }
+.addons-subtitle { margin: 0; color: var(--color-text-secondary); max-width: 720px; }
+.addons-header-actions { display: flex; gap: var(--space-2, 8px); }
+.addons-muted { color: var(--color-text-muted); font-size: 12px; }
+.addons-footnote { margin-top: var(--space-6, 24px); color: var(--color-text-muted); font-size: 12px; }
+
+.addons-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--color-border); margin-bottom: var(--space-5, 20px); }
+.addons-tab {
+    background: none; border: 0; border-bottom: 2px solid transparent; color: var(--color-text-secondary);
+    padding: 10px 14px; cursor: pointer; font: inherit; font-weight: 600; display: inline-flex; gap: 8px; align-items: center;
+}
+.addons-tab:hover { color: var(--color-text-primary); }
+.addons-tab.active { color: var(--color-text-primary); border-bottom-color: var(--color-accent); }
+.addons-tab-count { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--color-bg-tertiary); color: var(--color-text-muted); }
+
+.addons-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--space-4, 16px); }
+.addon-card {
+    display: flex; flex-direction: column; gap: 10px; padding: 16px;
+    background: var(--color-bg-secondary); border: 1px solid var(--color-border);
+    border-top: 3px solid var(--addon-color, var(--color-accent)); border-radius: var(--r-ui, 0px);
+}
+.addon-card-head { display: flex; gap: 12px; align-items: center; }
+.addon-card-icon {
+    width: 44px; height: 44px; flex: 0 0 44px; display: flex; align-items: center; justify-content: center;
+    background: var(--color-bg-tertiary); border-radius: var(--r-ui, 0px);
+}
+.addon-card-title h3 { margin: 0; font-size: 15px; color: var(--color-text-primary); }
+.addon-card-meta { font-size: 12px; color: var(--color-text-muted); }
+.addon-card-desc { margin: 0; color: var(--color-text-secondary); font-size: 13px; flex: 1; }
+.addon-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.addon-card-installed { font-size: 12px; color: var(--color-text-muted); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.addon-chip {
+    font: inherit; font-size: 11px; padding: 2px 8px; cursor: pointer; color: var(--color-text-primary);
+    background: var(--color-bg-tertiary); border: 1px solid var(--color-border); border-radius: 999px;
+}
+.addon-chip:hover { border-color: var(--addon-color, var(--color-accent)); }
+.addon-badge { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--color-text-secondary); }
+.addon-badge.is-official { color: var(--color-accent); }
+.addon-danger { color: var(--color-error, #ef4444) !important; }
+
+.addon-perms { display: flex; flex-wrap: wrap; gap: 4px; }
+.addon-perm {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10.5px; padding: 1px 6px;
+    background: var(--color-bg-tertiary); color: var(--color-text-secondary); border: 1px solid var(--color-border); border-radius: 3px;
+}
+.addon-perm.is-write { border-color: var(--color-warning, #f59e0b); color: var(--color-warning, #f59e0b); }
+.addon-perm.is-off { opacity: .45; text-decoration: line-through; }
+.addon-perm.is-none { font-family: inherit; }
+
+.addons-empty { text-align: center; padding: 48px 16px; color: var(--color-text-secondary); border: 1.5px dashed var(--color-border); }
+.addons-empty h3 { color: var(--color-text-primary); margin: 10px 0 4px; }
+.addons-empty p { margin: 0 0 14px; }
+.addons-empty-icon { opacity: .7; }
+
+/* ---------- dialogs ---------- */
+.addons-modal-backdrop {
+    position: fixed; inset: 0; z-index: 3000; background: rgba(0, 0, 0, .55);
+    display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.addons-modal {
+    width: min(560px, 100%); max-height: calc(100vh - 40px); display: flex; flex-direction: column;
+    background: var(--color-bg-secondary); color: var(--color-text-primary);
+    border: 1px solid var(--color-border); border-radius: var(--r-ui, 0px); box-shadow: 0 20px 60px rgba(0, 0, 0, .45);
+}
+.addons-modal.is-wide { width: min(1100px, 100%); height: calc(100vh - 40px); }
+.addons-modal-head { display: flex; gap: 12px; align-items: center; padding: 16px 18px; border-bottom: 1px solid var(--color-border); }
+.addons-modal-head h2 { margin: 0; font-size: 16px; }
+.addons-modal-head small { color: var(--color-text-muted); }
+.addons-modal-head > div { flex: 1; min-width: 0; }
+.addons-modal-x { background: none; border: 0; color: var(--color-text-muted); font-size: 22px; cursor: pointer; line-height: 1; }
+.addons-modal-body { padding: 16px 18px; overflow: auto; flex: 1; }
+.addons-modal-foot { display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding: 12px 18px; border-top: 1px solid var(--color-border); }
+.addons-label { display: block; font-size: 12px; font-weight: 600; color: var(--color-text-secondary); margin: 12px 0 6px; }
+.addons-label:first-child { margin-top: 0; }
+.addons-label .form-input { margin-top: 4px; width: 100%; }
+.addon-perm-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--color-border); margin-bottom: 6px; cursor: pointer; }
+.addon-perm-row small { color: var(--color-text-muted); }
+.addon-perm-row input { margin-top: 3px; }
+
+.addons-editor { display: grid; grid-template-columns: 300px 1fr; gap: 16px; overflow: hidden; }
+.addons-editor-meta { overflow: auto; padding-right: 4px; }
+.addons-editor-meta .addons-label { margin: 0 0 10px; }
+.addons-editor-perms { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; font-weight: 400; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.addons-editor-files { display: flex; flex-direction: column; min-height: 0; }
+.addons-editor-filebar { display: flex; flex-wrap: wrap; gap: 2px; margin-bottom: 6px; }
+.addons-file {
+    font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer; color: var(--color-text-secondary);
+    background: var(--color-bg-tertiary); border: 1px solid var(--color-border);
+}
+.addons-file.active { color: var(--color-text-primary); border-color: var(--color-accent); }
+.addons-file-add { border-style: dashed; }
+.addons-file-x { margin-left: 4px; opacity: .6; }
+.addons-file-x:hover { opacity: 1; color: var(--color-error, #ef4444); }
+.addons-code {
+    flex: 1; min-height: 300px; width: 100%; resize: none; tab-size: 2;
+    font: 12.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+    background: var(--color-bg-primary, #0b0d10); color: var(--color-text-primary);
+    border: 1px solid var(--color-border); padding: 10px 12px;
+}
+.addons-errors { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--color-error, #ef4444); color: var(--color-error, #ef4444); font-size: 12px; }
+.addons-errors ul { margin: 4px 0 0; padding-left: 18px; }
+@media (max-width: 860px) { .addons-editor { grid-template-columns: 1fr; overflow: auto; } }
+
+/* ---------- runner ---------- */
+.addons-runner { display: flex; flex-direction: column; height: calc(100vh - 140px); min-height: 420px; }
+.addons-runner-bar {
+    display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 14px;
+    background: var(--color-bg-secondary); border: 1px solid var(--color-border);
+    border-top: 3px solid var(--addon-color, var(--color-accent));
+}
+.addons-runner-icon { display: flex; }
+.addons-runner-title { display: flex; flex-direction: column; line-height: 1.2; }
+.addons-runner-title small { color: var(--color-text-muted); font-size: 11px; }
+.addons-runner-project { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--color-text-muted); }
+.addons-runner-project .form-input { padding: 4px 8px; min-width: 160px; }
+.addons-runner-perms { max-width: 420px; }
+.addons-frame { flex: 1; width: 100%; border: 1px solid var(--color-border); border-top: 0; background: var(--color-bg-primary, #0b0d10); }

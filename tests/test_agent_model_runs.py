@@ -249,6 +249,32 @@ def test_run_model_checks_then_submits_rfdiffusion(env):
         assert row["name"] == "Binder v1" and row["model"] == "type-12" and row["project_id"] == pid
 
 
+def test_submission_from_a_background_thread_gets_its_own_request(env, monkeypatch):
+    """A Copilot turn runs in a thread with no request; the audit log and role lookups need one."""
+    uid, pid, sent = env
+    from flask import has_request_context, jsonify, request, session
+
+    seen: dict = {}
+
+    def fake_submission(project_id, payload, **kwargs):
+        seen.update(request=has_request_context(), user=session.get("user_id"), name=session.get("username"),
+                    ip=request.remote_addr, kwargs=kwargs)
+        return jsonify({"status": "submitted", "job_id": "job-x", "name": payload.get("name"),
+                        "model": payload.get("model"), "project_id": project_id}), 202
+
+    monkeypatch.setattr("phonos_app.routes.api_jobs._handle_job_submission", fake_submission)
+    with app.app_context():
+        _write(uid, "target.pdb", make_pdb())
+        ctx = _ctx(uid)
+        ctx.user = {"id": uid, "username": "padmin"}
+        result = execute_tool(ctx, "run_model", {"model_id": "type-12", "project_id": pid,
+                                                 "workspace_path": "target.pdb",
+                                                 "custom_params": {"contigs": "A1-60/0 70-90"}})
+    assert result["job"]["job_id"] == "job-x"
+    assert seen["request"] is True and seen["user"] == uid and seen["name"] == "padmin"
+    assert seen["kwargs"] == {"user_id": uid} and seen["ip"] == "127.0.0.1"
+
+
 def test_run_model_is_gated_by_approval_and_rejects_bad_input(env):
     uid, pid, sent = env
     assert TOOLS["run_model"].approval and TOOLS["run_models"].approval

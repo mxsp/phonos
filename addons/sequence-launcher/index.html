@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sequence Launcher</title>
+<script src="/addons/sdk/phonos-addon.js"></script>
+<style>
+  :root { color-scheme: dark light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 18px; font: 13px/1.5 system-ui, sans-serif;
+         background: var(--ph-bg, #0f1115); color: var(--ph-text, #e6e8eb); }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  .muted { color: var(--ph-muted, #8b93a1); }
+  .grid { display: grid; grid-template-columns: 1fr 300px; gap: 16px; margin-top: 14px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  textarea, select, input { width: 100%; font: inherit; color: inherit; background: var(--ph-card, #171a21);
+         border: 1px solid var(--ph-border, #2a2f3a); border-radius: 8px; padding: 8px 10px; }
+  textarea { min-height: 220px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; resize: vertical; }
+  label { display: block; font-weight: 600; margin: 10px 0 4px; }
+  .panel { background: var(--ph-card, #171a21); border: 1px solid var(--ph-border, #2a2f3a); border-radius: 10px; padding: 12px 14px; }
+  button { font: inherit; border-radius: 8px; padding: 8px 14px; cursor: pointer; border: 0;
+           background: var(--ph-accent, #a855f7); color: #fff; font-weight: 600; width: 100%; margin-top: 12px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--ph-border, #2a2f3a); }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--ph-muted, #8b93a1); }
+  .bad { color: #f87171; }
+  .ok { color: #34d399; }
+  code { font-size: 11px; }
+</style>
+</head>
+<body>
+<h1>Sequence Launcher</h1>
+<div class="muted" id="sub">Loading…</div>
+
+<div class="grid">
+  <div>
+    <label for="fasta">Sequences (FASTA or one per line)</label>
+    <textarea id="fasta" spellcheck="false" placeholder=">my_protein&#10;MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEK&#10;>second&#10;MVLSPADKTNVKAAWGKVGAHAGEYGAEALERMFLSFPTTKTYFPHF"></textarea>
+    <div class="muted" id="summary"></div>
+  </div>
+  <div class="panel">
+    <label for="model" style="margin-top:0">Model</label>
+    <select id="model"></select>
+    <div class="muted" id="model-desc" style="margin-top:6px"></div>
+    <label for="prefix">Job name prefix</label>
+    <input id="prefix" placeholder="batch" maxlength="60">
+    <button id="launch" disabled>Launch jobs</button>
+    <div class="muted" id="hint" style="margin-top:8px"></div>
+  </div>
+</div>
+
+<table id="results" hidden>
+  <thead><tr><th>Sequence</th><th>Length</th><th>Job</th><th>Status</th></tr></thead>
+  <tbody></tbody>
+</table>
+
+<script>
+const AA = /^[ACDEFGHIKLMNPQRSTVWYBXZJUO*]+$/i;
+const NT = /^[ACGTUN]+$/i;
+let models = [];
+const launched = [];
+
+function parse(text) {
+  const out = [];
+  let cur = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('>')) { cur = { name: line.slice(1).trim() || `seq${out.length + 1}`, seq: '' }; out.push(cur); continue; }
+    if (!cur || !text.includes('>')) { cur = { name: `seq${out.length + 1}`, seq: '' }; out.push(cur); }
+    cur.seq += line.replace(/\s+/g, '');
+  }
+  return out.filter((s) => s.seq).map((s) => ({ ...s, kind: NT.test(s.seq) ? 'nucleotide' : AA.test(s.seq) ? 'protein' : 'invalid' }));
+}
+
+function refreshSummary() {
+  const seqs = parse(document.getElementById('fasta').value);
+  const bad = seqs.filter((s) => s.kind === 'invalid').length;
+  document.getElementById('summary').innerHTML = seqs.length
+    ? `${seqs.length} sequence(s)` + (bad ? ` · <span class="bad">${bad} with unexpected characters</span>` : ' · <span class="ok">all look valid</span>')
+    : '';
+  document.getElementById('launch').disabled = !seqs.length || !!bad || !phonos.can('jobs:write') || !models.length;
+  return seqs;
+}
+
+function row(entry) {
+  const tr = document.createElement('tr');
+  const name = document.createElement('td'); name.textContent = entry.name;
+  const len = document.createElement('td'); len.textContent = entry.seq.length;
+  const job = document.createElement('td');
+  const status = document.createElement('td');
+  tr.append(name, len, job, status);
+  entry.tr = { job, status };
+  document.querySelector('#results tbody').appendChild(tr);
+  document.getElementById('results').hidden = false;
+}
+
+function paint(entry) {
+  entry.tr.job.innerHTML = '';
+  if (entry.job_id) {
+    const a = document.createElement('a');
+    a.href = '#'; a.textContent = entry.job_id.slice(0, 8);
+    a.style.color = 'inherit';
+    a.onclick = (e) => { e.preventDefault(); phonos.ui.open({ job: entry.job_id }); };
+    entry.tr.job.appendChild(a);
+  }
+  entry.tr.status.textContent = entry.status;
+  entry.tr.status.className = /fail|error|cancel/.test(entry.status) ? 'bad' : entry.status === 'completed' ? 'ok' : '';
+}
+
+async function poll() {
+  if (!phonos.can('jobs:read')) return;
+  for (const e of launched) {
+    if (!e.job_id || ['completed', 'failed', 'cancelled'].includes(e.status)) continue;
+    try { e.status = (await phonos.jobs.status(e.job_id)).job_status; paint(e); } catch (err) { /* keep */ }
+  }
+}
+
+(async () => {
+  const ctx = await phonos.ready();
+  document.getElementById('sub').textContent = `Launches jobs in ${ctx.project.name} as ${ctx.user.username}. Jobs use your credits.`;
+  if (!phonos.can('jobs:write')) {
+    document.getElementById('hint').textContent = 'Your role in this project (or the installed permissions) does not allow submitting jobs.';
+  }
+  models = (await phonos.models.list()).filter((m) => !m.input_modes || m.input_modes.some((x) => /seq|fasta|text/i.test(String(x))));
+  const sel = document.getElementById('model');
+  for (const m of models) {
+    const o = document.createElement('option');
+    o.value = m.id; o.textContent = m.name || m.id;
+    sel.appendChild(o);
+  }
+  if (!models.length) document.getElementById('hint').textContent = 'No sequence models are available on this server.';
+  const desc = () => { const m = models.find((x) => x.id === sel.value); document.getElementById('model-desc').textContent = m ? (m.description || m.task || '') : ''; };
+  sel.onchange = desc; desc();
+  document.getElementById('fasta').addEventListener('input', refreshSummary);
+  refreshSummary();
+
+  document.getElementById('launch').onclick = async () => {
+    const seqs = refreshSummary();
+    const btn = document.getElementById('launch');
+    btn.disabled = true;
+    const prefix = document.getElementById('prefix').value.trim();
+    let ok = 0;
+    for (const s of seqs) {
+      const entry = { ...s, status: 'submitting…' };
+      launched.push(entry); row(entry); paint(entry);
+      try {
+        const job = await phonos.jobs.submit({ model: sel.value, sequence: s.seq, name: prefix ? `${prefix}-${s.name}` : s.name });
+        entry.job_id = job.job_id; entry.status = job.status || 'queued'; ok++;
+      } catch (e) {
+        entry.status = 'failed: ' + e.message;
+      }
+      paint(entry);
+    }
+    phonos.ui.toast(`${ok} of ${seqs.length} job(s) launched`, ok === seqs.length ? 'success' : 'warning');
+    btn.disabled = false;
+  };
+  setInterval(() => { if (!document.hidden) poll(); }, 6000);
+})().catch((e) => { document.getElementById('sub').textContent = e.message; });
+</script>
+</body>
+</html>

@@ -198,12 +198,53 @@ def select_images(messages: list[dict]) -> dict[int, list[dict]]:
 
 
 def has_images(messages: list[dict]) -> bool:
-    return any(isinstance(m, dict) and m.get("_images") for m in messages)
+    """Whether any message carries native media: tool images or files attached by the user."""
+    return any(isinstance(m, dict) and (m.get("_images") or m.get("_attachments")) for m in messages)
 
 
 def strip_images(messages: list[dict]) -> list[dict]:
-    return [{k: v for k, v in m.items() if k != "_images"} if isinstance(m, dict) and "_images" in m else m
-            for m in messages]
+    """Drop native media; attached files fall back to their text form (PDF text, image notes)."""
+    out = []
+    for m in messages:
+        if not isinstance(m, dict) or ("_images" not in m and "_attachments" not in m):
+            out.append(m)
+            continue
+        clean = {k: v for k, v in m.items() if k not in ("_images", "_attachments", "_attachment_fallback")}
+        if m.get("_attachments") and m.get("_attachment_fallback"):
+            clean["content"] = (_content_text(clean.get("content")) + "\n\n" + m["_attachment_fallback"]).strip()
+        out.append(clean)
+    return out
+
+
+def _data_url(part: dict) -> str:
+    return f"data:{part['media_type']};base64,{part['data']}"
+
+
+def openai_user_content(message: dict) -> list[dict]:
+    """A user message with attached files as Chat Completions content parts (images, PDF ``file`` parts)."""
+    parts: list[dict] = [{"type": "text", "text": _content_text(message.get("content"))}]
+    for part in message.get("_attachments") or []:
+        if part.get("kind") == "image":
+            parts.append({"type": "image_url", "image_url": {"url": _data_url(part)}})
+        elif part.get("kind") == "pdf":
+            parts.append({"type": "file", "file": {"filename": part.get("name") or "document.pdf",
+                                                   "file_data": _data_url(part)}})
+    return parts
+
+
+def anthropic_user_blocks(message: dict) -> list[dict]:
+    """A user message with attached files as Anthropic blocks (``image`` / ``document``)."""
+    blocks: list[dict] = []
+    for part in message.get("_attachments") or []:
+        source = {"type": "base64", "media_type": part["media_type"], "data": part["data"]}
+        if part.get("kind") == "image":
+            blocks.append({"type": "image", "source": source})
+        elif part.get("kind") == "pdf":
+            blocks.append({"type": "document", "source": source, "title": str(part.get("name") or "")[:200]})
+    text = _content_text(message.get("content"))
+    if text.strip():
+        blocks.append({"type": "text", "text": text})
+    return blocks
 
 
 def _strip_private(messages: list[dict]) -> list[dict]:
@@ -227,6 +268,8 @@ def _strip_private(messages: list[dict]) -> list[dict]:
     for index, message in enumerate(messages):
         if message.get("role") != "tool":
             flush()
+        if message.get("role") == "user" and message.get("_attachments"):
+            message = {**message, "content": openai_user_content(message)}
         if any(key.startswith("_") for key in message):
             message = {k: v for k, v in message.items() if not k.startswith("_")}
         out.append(message)
@@ -456,6 +499,9 @@ def _responses_parts(content) -> str | list[dict]:
             url = (part.get("image_url") or {}).get("url") if isinstance(part.get("image_url"), dict) else part.get("image_url")
             if url:
                 parts.append({"type": "input_image", "image_url": str(url)})
+        elif part.get("type") == "file" and isinstance(part.get("file"), dict):
+            parts.append({"type": "input_file", "filename": str(part["file"].get("filename") or "document.pdf"),
+                          "file_data": str(part["file"].get("file_data") or "")})
     return parts
 
 
@@ -730,6 +776,9 @@ def to_anthropic(messages: list[dict]) -> tuple[str, list[dict]]:
             continue
         # user (and anything unknown)
         content = message.get("content")
+        if message.get("_attachments"):
+            push("user", anthropic_user_blocks(message))
+            continue
         if isinstance(content, list):
             blocks = [b for b in content if isinstance(b, dict)]
         else:

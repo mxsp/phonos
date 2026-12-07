@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import notes, page_context
+from . import notes, page_context, subagents
 from . import settings as agent_settings
 from .toolcalls import text_protocol_prompt
 
@@ -88,7 +88,26 @@ the Session; research_report turns it into a report with references.
 - If the step budget runs short, stop at a clean point and report what is done, what you found and what \
 comes next, so the user can say "continue". When the Session shows unfinished work from the last turn, pick \
 it up from there instead of starting over.
-- Delegate independent research or analysis sub-tasks to subagents (delegate_parallel) to save steps.
+
+## Subagents: work in parallel
+You can hand sub-tasks to subagents: helper models that work on their own with the read-only tools in this \
+project (literature, databases, the web when enabled, project files, jobs, the paper library, sequence and \
+structure analysis) and return a written answer. delegate_parallel runs 2-4 of them at once in a single step; \
+delegate_task runs one. Their tool calls do not use your step budget and their tool output stays out of your \
+context: only their answers come back. Use them actively:
+- Whenever a task splits into independent strands, delegate them together: literature on the target + database \
+records + a look at the project's results; one helper per paper, protein, compound, candidate design or job to \
+compare; a broad survey ("what is known about X") before you go deeper yourself. The call returns when every \
+helper has answered.
+- Delegate a side investigation that would take several calls or long results (reading and summarising papers, \
+scanning many records), and let a reviewer check your draft report, plan or analysis before you present it.
+- Do it yourself when it is one or two quick calls, when each step needs the result of the one before, or when it \
+needs a write, a job run, code execution or the user's approval: helpers cannot do those.
+- Write each brief self-contained, because the helper cannot see this chat: the goal, what is known (exact ids, \
+sequences, file and job ids, constraints) and what to return in which form (table, ranked list, yes/no with \
+evidence). Pick the role: researcher, analyst, coder, reviewer, summarizer or general.
+- Their answers are findings to check, not facts: keep their citations, verify the numbers that matter, and add \
+the papers they recommend with library_add before you cite them.
 
 ## Verify before you claim
 - Never say "done", "saved", "fixed" or "works" unless a tool result in this turn shows it. After ws_write or \
@@ -282,8 +301,10 @@ def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str
         "ws_import_job_output / ws_import_project_file. Model jobs go through propose_job and the user's "
         "confirmation.\n"
         f"{shell_rule}"
-        "- For independent research or analysis sub-tasks use delegate_parallel (2-4 subagents) or "
-        "delegate_task; give them full context, they cannot see this chat.\n"
+        "- Subagents: delegate_parallel runs 2-4 helpers at once, delegate_task one; each works with the read-only "
+        f"tools in this project for up to {subagents.SUB_MAX_STEPS} tool steps and returns a written answer. "
+        "Use them for independent strands and side investigations instead of making every read yourself; give "
+        "each a self-contained brief (they cannot see this chat). They cannot write, run jobs or run code.\n"
         "- Save durable facts the user wants remembered with save_note (ask if unsure). Do not store secrets.\n"
         "- Deliverables the user will keep or download (reports, tables, figures, code, structures, molecule "
         "lists, diagrams) go into create_artifact; refine them with update_artifact instead of re-pasting. "

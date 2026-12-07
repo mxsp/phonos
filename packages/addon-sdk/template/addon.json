@@ -1,0 +1,12 @@
+{
+  "id": "my-addon",
+  "name": "My Add-on",
+  "version": "0.1.0",
+  "description": "What this add-on does, in one sentence.",
+  "author": "",
+  "entry": "index.html",
+  "icon": "icon.svg",
+  "color": "#6366f1",
+  "permissions": ["project:read", "jobs:read", "storage"],
+  "sdk": 1
+}

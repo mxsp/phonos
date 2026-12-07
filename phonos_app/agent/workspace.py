@@ -24,10 +24,29 @@ from datetime import datetime
 
 from .db import as_dict, as_dicts, ensure_schema, jsonable
 
+def _mb_env(name: str, default_mb: int) -> int:
+    try:
+        value = int(float(os.environ.get(name) or default_mb))
+    except ValueError:
+        value = default_mb
+    return max(1, value) * 1024 * 1024
+
+
 MAX_WRITE_BYTES = 1024 * 1024          # one file written by the model
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024    # one file uploaded by the user / imported
-MAX_TOTAL_BYTES = 512 * 1024 * 1024    # whole workspace of one user
+# One file uploaded by the user / attached to a message / imported (PHONOS_COPILOT_MAX_UPLOAD_MB).
+MAX_UPLOAD_BYTES = _mb_env("PHONOS_COPILOT_MAX_UPLOAD_MB", 512)
+# Whole workspace of one user or project folder (PHONOS_COPILOT_WORKSPACE_MB).
+MAX_TOTAL_BYTES = _mb_env("PHONOS_COPILOT_WORKSPACE_MB", 4096)
+# Files the model reads whole (read/search tools); larger ones are read in parts or searched.
+MAX_READ_BYTES = 25 * 1024 * 1024
 MAX_FILES = 5000
+
+
+def size_label(num: int) -> str:
+    """``536870912`` -> ``512 MB`` (used in limit messages)."""
+    if num >= 1024 ** 3 and num % (1024 ** 3) == 0:
+        return f"{num // 1024 ** 3} GB"
+    return f"{num / (1024 * 1024):.0f} MB"
 MAX_READ_CHARS = 24000
 MAX_LOG_TEXT = 1024 * 1024             # larger previous contents are not kept for undo
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
@@ -159,7 +178,7 @@ def _check_quota(user_id, extra: int, db=None) -> None:
             raise WorkspaceError("Not enough storage left in your Phonos quota for this file.")
     info = usage(user_id)
     if info["bytes"] + max(0, extra) > MAX_TOTAL_BYTES:
-        raise WorkspaceError("The workspace is full (512 MB). Delete files first.")
+        raise WorkspaceError(f"The workspace is full ({size_label(MAX_TOTAL_BYTES)}). Delete files first.")
     if info["files"] >= MAX_FILES:
         raise WorkspaceError("The workspace has too many files (5000). Delete files first.")
 
@@ -209,8 +228,9 @@ def read_bytes(user_id: int, rel: str) -> tuple[bytes, str]:
     full, clean = resolve(user_id, rel)
     if not clean or not os.path.isfile(full):
         raise WorkspaceError(f"No such file: {clean or '/'}")
-    if os.path.getsize(full) > MAX_UPLOAD_BYTES:
-        raise WorkspaceError("The file is larger than 25 MB.")
+    if os.path.getsize(full) > MAX_READ_BYTES:
+        raise WorkspaceError(f"The file is larger than {size_label(MAX_READ_BYTES)}, too large to read whole. "
+                             "Search it, or read it in a notebook or the shell.")
     with open(full, "rb") as handle:
         return handle.read(), clean
 
@@ -340,7 +360,7 @@ def store_bytes(db, user_id: int, rel: str, data: bytes, *, chat_id: int | None 
     if not clean:
         raise WorkspaceError("A file path is required.")
     if len(data) > MAX_UPLOAD_BYTES:
-        raise WorkspaceError("The file is larger than 25 MB.")
+        raise WorkspaceError(f"The file is larger than {size_label(MAX_UPLOAD_BYTES)}.")
     if os.path.isdir(full):
         raise WorkspaceError(f"{clean} is a folder.")
     before = _current(full)
@@ -352,6 +372,53 @@ def store_bytes(db, user_id: int, rel: str, data: bytes, *, chat_id: int | None 
     after_text = data.decode("utf-8") if len(data) <= MAX_LOG_TEXT and _is_text(data) else None
     change_id = _log(db, user_id, chat_id, tool, clean, before, (True, after_text))
     return {"path": clean, "bytes": len(data), "change_id": change_id}
+
+
+def store_stream(db, user_id, rel: str, stream, *, chat_id: int | None = None, tool: str = "upload",
+                 size_hint: int | None = None) -> dict:
+    """Store an upload by copying it to disk in chunks (large files never sit in memory whole).
+
+    ``stream`` is a readable binary file object (a werkzeug ``FileStorage.stream``).
+    """
+    _require_writable(user_id)
+    full, clean = resolve(user_id, rel)
+    if not clean:
+        raise WorkspaceError("A file path is required.")
+    if os.path.isdir(full):
+        raise WorkspaceError(f"{clean} is a folder.")
+    if size_hint is not None and size_hint > MAX_UPLOAD_BYTES:
+        raise WorkspaceError(f"The file is larger than {size_label(MAX_UPLOAD_BYTES)}.")
+    before = _current(full)
+    _check_quota(user_id, int(size_hint or 0), db)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    temp = full + ".part"
+    written = 0
+    head = b""
+    try:
+        with open(temp, "wb") as handle:
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > MAX_UPLOAD_BYTES:
+                    raise WorkspaceError(f"The file is larger than {size_label(MAX_UPLOAD_BYTES)}.")
+                if len(head) <= MAX_LOG_TEXT:
+                    head += chunk[: MAX_LOG_TEXT + 1 - len(head)]
+                handle.write(chunk)
+        if size_hint is None:
+            _check_quota(user_id, written, db)
+        os.replace(temp, full)
+    finally:
+        if os.path.exists(temp):
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+    _registered(db, user_id, full)
+    after_text = head.decode("utf-8") if written <= MAX_LOG_TEXT and _is_text(head) else None
+    change_id = _log(db, user_id, chat_id, tool, clean, before, (True, after_text))
+    return {"path": clean, "bytes": written, "change_id": change_id}
 
 
 def search(user_id: int, query: str, rel: str | None = "", *, content: bool = True, limit: int = 50,

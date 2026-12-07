@@ -1,9 +1,11 @@
 /* Server Settings inside the main app.
  *
  * Containers and Model Library get their own sidebar entries; the other Server Settings
- * sections (health, users, API keys, endpoints, network, updates) share one "Server Settings"
- * sidebar entry and switch through a section tab bar (the same .settings-subnav component the
- * personal Settings page uses). Each view fetches one panel from /admin/fragment/<panel>
+ * sections (health, users, API keys, endpoints, network, updates) live under the one "Settings"
+ * sidebar entry: a single tab bar (the .settings-subnav component) with two rows - the account
+ * sections of the personal Settings page, and (admins) the server sections. The personal page
+ * (app.js) adds serverGroupHtml() to its own bar; the server pages build the whole bar in sectionTabs().
+ * Each view fetches one panel from /admin/fragment/<panel>
  * (same markup as /admin/settings) and mounts it with the existing hub scripts, loaded on first use.
  *
  * Adding a section: one VIEWS entry (group 'settings' puts it in the tab bar), one ICONS entry,
@@ -42,7 +44,22 @@
         updates: '<polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"/>',
         dependencies: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
         external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
+        // the personal Settings sections (same icons as the Settings page's own tabs)
+        account: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+        security: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+        preferences: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+        privacy: '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+        support: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
     };
+    // The sections of the personal Settings page (id, i18n key, fallback label).
+    const PERSONAL = [
+        ['account', 'settings.sections.account', 'Account'],
+        ['security', 'settings.sections.security', 'Security'],
+        ['preferences', 'settings.sections.preferences', 'Preferences'],
+        ['privacy', 'settings.sections.privacy', 'Privacy & Data'],
+        ['support', 'settings.sections.support', 'Support & Legal'],
+    ];
+    const ANCHOR_KEY = 'phonos-settings-anchor';
     const SHORT = { overview: 'Overview', users: 'Users', keys: 'API Keys', endpoints: 'Endpoints', network: 'Network', updates: 'Updates', dependencies: 'Dependencies' };
     const icon = (name) => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${ICONS[name] || ''}</svg>`;
     const VIEW_OF_PANEL = Object.fromEntries(Object.entries(VIEWS).map(([v, d]) => [d[0], v]));
@@ -95,22 +112,38 @@
         } catch (e) { return null; }
     }
 
-    /** Section tab bar for the Server Settings group (reuses the Settings page's .settings-subnav). */
-    function sectionTabs(active) {
+    /** The server half of the one Settings tab bar: a labelled group of links to the server sections.
+     *  Admins only; the personal Settings page (app.js) appends it to its own bar. */
+    function serverGroupHtml(active) {
+        if (!isAdmin()) return '';
         const tabs = Object.entries(VIEWS).filter(([, d]) => d[3] === 'settings').map(([v, d]) => {
             const on = v === active;
             // Short tab labels (the panel header carries the full title), so one more section still fits.
             return `<a href="#${v}" class="settings-subnav-link${on ? ' active' : ''}"${on ? ' aria-current="page"' : ''} title="${esc(T(d[1], d[2]))}">${icon(d[0])}<span>${esc(T('sv.tab.' + d[0], SHORT[d[0]] || d[2]))}</span></a>`;
         }).join('');
-        return `<nav class="settings-subnav sv-tabs" aria-label="${esc(T('hub.title', 'Server Settings'))}">${tabs}
+        return `<div class="settings-subnav-group" role="group" aria-label="${esc(T('hub.title', 'Server Settings'))}">
+            <span class="settings-subnav-group-label">${esc(T('settings.group.server', 'Server'))}</span>${tabs}
             <a href="/admin/settings" class="settings-subnav-link sv-tabs-ext" title="${esc(T('sv.fullPage', 'Open as full page'))}">${icon('external')}<span>${esc(T('sv.fullPageShort', 'Full page'))}</span></a>
+        </div>`;
+    }
+
+    /** The one tab bar of the server pages: your account sections (links back to the Settings page, which
+     *  scrolls to the chosen section) followed by the server sections. */
+    function sectionTabs(active) {
+        const personal = PERSONAL.map(([id, key, label]) =>
+            `<a href="#settings" data-settings-anchor="${id}" class="settings-subnav-link">${icon(id)}<span>${esc(T(key, label))}</span></a>`).join('');
+        return `<nav class="settings-subnav sv-tabs is-combined" aria-label="${esc(T('nav.settings', 'Settings'))}">
+            <div class="settings-subnav-group" role="group" aria-label="${esc(T('settings.group.account', 'Account'))}">
+                <span class="settings-subnav-group-label">${esc(T('settings.group.account', 'Account'))}</span>${personal}
+            </div>
+            ${serverGroupHtml(active)}
         </nav>`;
     }
 
     function highlight(view) {
         const group = (VIEWS[view] || [])[3];
-        // Server sections light up the admin group's "Server Settings" item; Account stays on "Settings".
-        const target = group === 'settings' ? 'server-overview' : view;
+        // Server sections and the personal Settings page are one entry in the sidebar: "Settings".
+        const target = group === 'settings' ? 'settings' : view;
         document.querySelectorAll('.nav-item[data-view]').forEach((n) => {
             const on = n.dataset.view === target;
             n.classList.toggle('active', on);
@@ -134,6 +167,10 @@
         const assets = readAssets(html);
         await ensureCss(assets);
         contentArea.innerHTML = `<div class="sv-page">${def[3] === 'settings' ? sectionTabs(view) : ''}${html}</div>`;
+        // An account tab of the shared bar leads to the Settings page: remember which section to scroll to.
+        contentArea.querySelectorAll('a[data-settings-anchor]').forEach((a) => a.addEventListener('click', () => {
+            try { sessionStorage.setItem(ANCHOR_KEY, a.dataset.settingsAnchor); } catch (e) { /* ignore */ }
+        }));
         const embed = contentArea.querySelector('.hub-embed');
         if (embed) {
             window.HUB_CSRF = embed.dataset.csrf;
@@ -145,14 +182,20 @@
         highlight(view);
     }
 
-    /** Called after app.js renders the personal Settings view. Its header already links to
-     *  Server Settings, so it only keeps the sidebar highlight in sync (no second nav). */
-    function decorateSettings() {
+    /** Called after app.js renders the personal Settings view (whose tab bar already carries the server
+     *  group for admins): keeps the sidebar highlight in sync and scrolls to the section picked on a server page. */
+    function decorateSettings(area) {
         highlight('settings');
+        let anchor = '';
+        try { anchor = sessionStorage.getItem(ANCHOR_KEY) || ''; sessionStorage.removeItem(ANCHOR_KEY); } catch (e) { /* ignore */ }
+        if (!anchor || anchor === 'account') return;
+        const target = (area && area.querySelector('#settings-section-' + anchor)) || document.getElementById('settings-section-' + anchor);
+        if (target) setTimeout(() => target.scrollIntoView({ block: 'start' }), 0);
     }
 
     window.ServerViews = {
         VIEWS,
+        serverGroupHtml,
         isView: (v) => Object.prototype.hasOwnProperty.call(VIEWS, v),
         /** True for the views that share the Server Settings tab bar (breadcrumbs treat them as siblings). */
         isSection: (v) => (VIEWS[v] || [])[3] === 'settings',

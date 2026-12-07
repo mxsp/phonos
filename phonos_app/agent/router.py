@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from collections.abc import Iterator
 
 from flask import (
@@ -22,7 +23,7 @@ from flask import (
 
 from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
-from . import approvals, jobtokens, locks, notes, page_context
+from . import approvals, jobtokens, locks, msgqueue, notes, page_context
 from . import settings as agent_settings
 from . import project_scope, shell_exec, store, transcripts, viewer_context, workspace
 from .db import ensure_schema, independent_db
@@ -73,7 +74,10 @@ def _sse(event: dict) -> str:
 
 
 def _user(db) -> dict:
-    uid = session.get("user_id")
+    return _user_by_id(db, session.get("user_id"))
+
+
+def _user_by_id(db, uid) -> dict:
     row = db.execute(
         "SELECT u.id, u.username, u.plan, u.is_admin, u.storage_quota, "
         "u.storage_used, uc.email "
@@ -444,37 +448,56 @@ def delete_chat(chat_id: int):
     return _json({"status": "success", "deleted": True})
 
 
-@agent_bp.route("/api/agent/chats/<int:chat_id>/messages", methods=["POST"])
-@login_required
-@csrf_protect
-def post_message(chat_id: int):
-    db = get_db()
-    user = _user(db)
-    chat = store.get_chat(db, user["id"], chat_id)
-    if not chat:
-        return _error("Chat not found.", 404)
-    payload = request.get_json(silent=True) or {}
-    prompt = str(payload.get("message") or payload.get("content") or "").strip()
-    if not prompt:
-        return _error("The message is empty.", 422)
-    if len(prompt) > 32000:
-        return _error("The message is longer than 32,000 characters.", 413)
-    context = page_context.sanitize(payload.get("context"))
+def _chat_busy(chat_id: int) -> bool:
+    with _ACTIVE_LOCK:
+        if chat_id in _ACTIVE:
+            return True
+    return locks.is_active(chat_id)
+
+
+def _claim(chat_id: int) -> threading.Event | None:
+    """Take the chat for one turn: its cancel event, or ``None`` when an answer is already running."""
     if not locks.acquire(chat_id):
-        return _error("An answer is already running in this chat.", 409)
+        return None
     with _ACTIVE_LOCK:
         if chat_id in _ACTIVE:
             locks.release(chat_id)
-            return _error("An answer is already running in this chat.", 409)
+            return None
         cancel = threading.Event()
         _ACTIVE[chat_id] = cancel
-    token = locks.CancelToken(chat_id, cancel)
-    from ..helpers import shell_container as _sc
+    locks.clear_cancel(chat_id)  # a Stop pressed while nothing ran must not stop this turn
+    return cancel
+
+
+def _unclaim(chat_id: int) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE.pop(chat_id, None)
+    locks.release(chat_id)
+
+
+def _cancel_running(chat_id: int) -> bool:
+    """Ask the running turn of the chat (in any worker) to stop; ``False`` when nothing runs."""
+    with _ACTIVE_LOCK:
+        event = _ACTIVE.get(chat_id)
+    running = event is not None or locks.is_active(chat_id)
+    if event is not None:
+        event.set()
+    if running:
+        locks.cancel(chat_id)
+    return running
+
+
+def _begin_turn(flask_app, user: dict, chat: dict, prompt: str, context: dict | None, extras: dict,
+                cancel: threading.Event, db):
+    """Start the turn of a claimed chat in a background run; returns ``(run, background)``.
+
+    When the run ends and the chat is free again, the next queued message (if any) starts.
+    """
     from . import bgruns
     from .settings import read_settings
 
-    extras = {"phonos_url": _sc.phonos_url(request.environ)}
-    flask_app = current_app._get_current_object()
+    chat_id = chat["id"]
+    token = locks.CancelToken(chat_id, cancel)
     background = str(read_settings(db).get("background_runs") or "on") != "off"
 
     def produce() -> Iterator[dict]:
@@ -488,10 +511,109 @@ def post_message(chat_id: int):
         locks.release(chat_id)
         locks.clear_cancel(chat_id)
 
-    # The turn runs in its own thread; this response only follows it. Closing the page does not stop
+    # The turn runs in its own thread; the chat's SSE response only follows it. Closing the page does not stop
     # the turn unless background runs are switched off.
     run = bgruns.start(flask_app, chat_id=chat_id, user_id=user["id"], prompt=prompt, produce=produce,
-                       on_exit=release)
+                       on_exit=release, after=lambda: _kick(flask_app, chat_id))
+    return run, background
+
+
+def _kick(flask_app, chat_id: int) -> bool:
+    """Start the next queued message of an idle chat. ``True`` when a turn was started.
+
+    A database hiccup (a locked database under load) is retried a few times: a message that is queued but never
+    started would otherwise wait until the page asks for the run again.
+    """
+    for attempt in range(3):
+        result = _kick_once(flask_app, chat_id)
+        if result is not None:
+            return result
+        time.sleep(0.25 * (attempt + 1))
+    return False
+
+
+def _kick_once(flask_app, chat_id: int) -> bool | None:
+    """One try of :func:`_kick`: ``True`` started, ``False`` nothing to do, ``None`` failed (try again)."""
+    try:
+        with flask_app.app_context(), independent_db() as db:
+            if not msgqueue.pending(db, chat_id):
+                return False  # nothing waits: do not touch the chat's lock (a new message may be arriving)
+    except Exception:  # noqa: BLE001
+        return None
+    cancel = _claim(chat_id)
+    if cancel is None:
+        return False  # still running: its own end will call this again
+    started = False
+    try:
+        with flask_app.app_context(), independent_db() as db:
+            item = msgqueue.pop_next(db, chat_id)
+            if item is None:
+                return False
+            user = _user_by_id(db, item["user_id"])
+            chat = store.get_chat(db, item["user_id"], chat_id)
+            if not chat:
+                return False
+            _begin_turn(flask_app, user, chat, item["prompt"], item["context"], item["extras"], cancel, db)
+            started = True
+            return True
+    except Exception:  # noqa: BLE001 - never lose the claim on the chat
+        flask_app.logger.exception("Could not start the queued Copilot message of chat %s", chat_id)
+        return None
+    finally:
+        if not started:
+            _unclaim(chat_id)
+
+
+def _queue_message(db, flask_app, user: dict, chat_id: int, prompt: str, context: dict | None, extras: dict, *,
+                   interrupt: bool = False):
+    item = msgqueue.add(db, chat_id, user["id"], prompt, context, extras, priority=1 if interrupt else 0)
+    if item is None:
+        return _error(f"{msgqueue.MAX_QUEUED} messages are already waiting in this chat. Wait for them or remove "
+                      "some.", 429)
+    if interrupt:
+        _cancel_running(chat_id)
+    # The running turn may have ended between the check and now; then nobody would start this message.
+    _kick(flask_app, chat_id)
+    return _json({"status": "queued", "queued": {"id": item["id"]},
+                  "queue": msgqueue.listing(db, chat_id, user_id=user["id"])}, 202)
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/messages", methods=["POST"])
+@login_required
+@csrf_protect
+def post_message(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    chat = store.get_chat(db, user["id"], chat_id)
+    if not chat:
+        return _error("Chat not found.", 404)
+    payload = request.get_json(silent=True) or {}
+    prompt = str(payload.get("message") or payload.get("content") or "").strip()
+    from . import attachments as attach_mod
+
+    try:
+        attached = attach_mod.clean_paths(payload.get("attachments"))
+    except attach_mod.AttachmentError as exc:
+        return _error(str(exc), 422)
+    if not prompt and attached:
+        prompt = "Please look at the attached file" + ("s." if len(attached) > 1 else ".")
+    if not prompt:
+        return _error("The message is empty.", 422)
+    if len(prompt) > 32000:
+        return _error("The message is longer than 32,000 characters.", 413)
+    context = page_context.sanitize(payload.get("context"))
+    from ..helpers import shell_container as _sc
+
+    extras = {"phonos_url": _sc.phonos_url(request.environ)}
+    if attached:
+        extras["attachments"] = attached
+    flask_app = current_app._get_current_object()
+    cancel = _claim(chat_id)
+    if cancel is None:
+        # An answer is running (maybe one the user left the page during): keep the message for the next turn.
+        return _queue_message(db, flask_app, user, chat_id, prompt, context, extras,
+                              interrupt=bool(payload.get("interrupt")))
+    run, background = _begin_turn(flask_app, user, chat, prompt, context, extras, cancel, db)
 
     def events() -> Iterator[str]:
         index = 0
@@ -532,14 +654,59 @@ def cancel_chat(chat_id: int):
     user = _user(db)
     if not store.get_chat(db, user["id"], chat_id):
         return _error("Chat not found.", 404)
-    with _ACTIVE_LOCK:
-        event = _ACTIVE.get(chat_id)
-    if event is not None:
-        event.set()
-        locks.cancel(chat_id)
-        return _json({"status": "success", "cancelled": True})
-    locks.cancel(chat_id)
-    return _json({"status": "success", "cancelled": True})
+    # Only a running turn is stopped: a stop flag left behind would end the next turn the moment it starts.
+    return _json({"status": "success", "cancelled": _cancel_running(chat_id)})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/queue", methods=["GET"])
+@login_required
+def get_queue(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    return _json({"status": "success", "queue": msgqueue.listing(db, chat_id, user_id=user["id"]),
+                  "running": _chat_busy(chat_id)})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/queue", methods=["DELETE"])
+@login_required
+@csrf_protect
+def clear_queue(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    return _json({"status": "success", "removed": msgqueue.clear(db, chat_id, user["id"]), "queue": []})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/queue/<int:item_id>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def remove_queued(chat_id: int, item_id: int):
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    removed = msgqueue.remove(db, chat_id, user["id"], item_id)
+    return _json({"status": "success", "removed": removed,
+                  "queue": msgqueue.listing(db, chat_id, user_id=user["id"])})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/queue/<int:item_id>/now", methods=["POST"])
+@login_required
+@csrf_protect
+def queued_now(chat_id: int, item_id: int):
+    """Move a queued message to the front and stop the running turn so it starts now."""
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    if not msgqueue.prioritise(db, chat_id, user["id"], item_id):
+        return _error("That message is no longer queued.", 404)
+    _cancel_running(chat_id)
+    _kick(current_app._get_current_object(), chat_id)
+    return _json({"status": "success", "queue": msgqueue.listing(db, chat_id, user_id=user["id"])})
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>/rewind", methods=["POST"])
@@ -1148,10 +1315,24 @@ def workspace_mkdir():
     return _json({"status": "success", "path": clean})
 
 
+@agent_bp.route("/api/agent/attachments/limits", methods=["GET"])
+@login_required
+def attachment_limits():
+    """Limits the composer checks before it uploads attached files."""
+    from . import attachments as attach_mod
+
+    return _json({"status": "success", "max_upload_bytes": workspace.MAX_UPLOAD_BYTES,
+                  "max_upload_label": workspace.size_label(workspace.MAX_UPLOAD_BYTES),
+                  "max_attachments": attach_mod.MAX_ATTACHMENTS, "folder": attach_mod.FOLDER})
+
+
 @agent_bp.route("/api/agent/workspace/upload", methods=["POST"])
 @login_required
 @csrf_protect
 def workspace_upload():
+    # The app-wide request cap (MAX_CONTENT_LENGTH, 100 MB) is lower than the workspace's per-file limit:
+    # lift it for this route only (the page sends one file per request). Must happen before the form is read.
+    request.max_content_length = workspace.MAX_UPLOAD_BYTES + 16 * 1024 * 1024
     db = get_db()
     folder = request.form.get("path") or ""
     stored = []
@@ -1161,14 +1342,15 @@ def workspace_upload():
             name = (upload.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
             if not name:
                 continue
-            data = upload.read(workspace.MAX_UPLOAD_BYTES + 1)
             rel = (folder.rstrip("/") + "/" + name) if folder else name
-            stored.append(workspace.store_bytes(db, user_id, rel, data, tool="upload"))
+            stored.append(workspace.store_stream(db, user_id, rel, upload.stream, tool="upload",
+                                                 size_hint=upload.content_length or None))
     except (workspace.WorkspaceError, project_scope.ScopeError) as exc:
         return _ws_error(exc)
     if not stored:
         return _error("No file was uploaded.", 422)
-    return _json({"status": "success", "files": stored})
+    return _json({"status": "success", "files": stored,
+                  "limit_bytes": workspace.MAX_UPLOAD_BYTES})
 
 
 @agent_bp.route("/api/agent/changes", methods=["GET"])

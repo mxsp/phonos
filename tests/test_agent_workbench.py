@@ -407,6 +407,18 @@ def test_harness_covers_research_method_and_citations():
     assert "library_search" in rules and "DISABLED" in rules
 
 
+def test_harness_encourages_subagents():
+    from phonos_app.agent import harness, subagents
+
+    text = harness.DEFAULT_HARNESS
+    for phrase in ("## Subagents", "delegate_parallel", "delegate_task", "independent strands", "self-contained",
+                   "reviewer", "cannot see this chat"):
+        assert phrase in text
+    # The rule survives an administrator's custom harness and states the helpers' budget.
+    rules = harness.rules_block(web_enabled=True, shell_ready=False, mode="ask")
+    assert "delegate_parallel" in rules and f"up to {subagents.SUB_MAX_STEPS} tool steps" in rules
+
+
 def test_argument_repair():
     from phonos_app.agent import toolcalls
 

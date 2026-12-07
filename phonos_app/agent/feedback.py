@@ -15,7 +15,9 @@ Detectors:
 * ``budget``         – two tool steps are left before the step limit,
 * ``context``        – the turn uses three quarters of the context budget,
 * ``plan_stale``     – a plan has open steps but was not updated for six steps,
-* ``job_wait``       – the same job was waited on twice and is still running.
+* ``job_wait``       – the same job was waited on twice and is still running,
+* ``delegate``       – six or more research reads over three or more steps and
+  no subagent yet: suggest ``delegate_parallel`` (once per turn).
 
 Each kind is reported at most once every ``COOLDOWN`` steps so the notes stay
 rare enough to be read.  Everything is plain state: no threads, no I/O, so the
@@ -33,6 +35,12 @@ STREAK = 3
 NO_PROGRESS_STEPS = 3
 PLAN_STALE_STEPS = 6
 CONTEXT_WARN = 0.75
+# Serial research reads (literature, databases, web, sequence/structure analysis) before the monitor
+# suggests handing the remaining independent strands to subagents.
+DELEGATE_AFTER_CALLS = 6
+DELEGATE_AFTER_STEPS = 3
+DELEGABLE_CATEGORIES = {"Science", "Web", "Databases", "Literature", "Bio"}
+DELEGATE_TOOLS = {"delegate_task", "delegate_parallel"}
 
 # Error categories the runner attaches to failed tool results, with the hint
 # the model gets alongside the error.
@@ -116,12 +124,22 @@ class TurnMonitor:
     plan_updated_step: int = 0
     plan_set_this_turn: bool = False
     job_waits: dict = field(default_factory=dict)              # job id -> unfinished waits
+    research_calls: int = 0                                    # successful research reads this turn
+    research_steps: set = field(default_factory=set)           # steps that made them
+    delegated: bool = False                                    # a subagent ran this turn
+    delegate_suggested: bool = False
     _pending: list = field(default_factory=list)               # notes found while recording
 
     # -- recording ---------------------------------------------------------
-    def record(self, step: int, name: str, signature: str, ok: bool, result: dict | None) -> None:
+    def record(self, step: int, name: str, signature: str, ok: bool, result: dict | None,
+               category: str = "") -> None:
         result = result if isinstance(result, dict) else {}
         self.step_new.setdefault(step, False)
+        if name in DELEGATE_TOOLS:
+            self.delegated = True
+        elif ok and category in DELEGABLE_CATEGORIES and not result.get("reused"):
+            self.research_calls += 1
+            self.research_steps.add(step)
         if name == "update_plan" and ok:
             self.plan_updated_step = step
             self.plan_set_this_turn = True
@@ -193,6 +211,15 @@ class TurnMonitor:
                 notes.append(Note("plan_stale", "info", (
                     f"The plan was last updated {since} steps ago and has {len(open_steps)} open step(s). "
                     "Update it with update_plan so progress is visible and survives into the next turn.")))
+        if (not self.delegated and not self.delegate_suggested and left > 2
+                and self.research_calls >= DELEGATE_AFTER_CALLS
+                and len(self.research_steps) >= DELEGATE_AFTER_STEPS):
+            self.delegate_suggested = True
+            notes.append(Note("delegate", "info", (
+                f"You have made {self.research_calls} research calls one step after another. If what is left "
+                "splits into independent strands (other papers, proteins, compounds, candidates or databases), "
+                "hand them to subagents with delegate_parallel: 2-4 run at once in one step and their tool output "
+                "stays out of your context. Then continue with the part that depends on their answers.")))
         return self._throttle(step, notes)
 
     def _throttle(self, step: int, notes: list[Note]) -> list[Note]:

@@ -359,6 +359,21 @@ def _migrations() -> list[tuple[int, str, list[str]]]:
             """,
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_runs_chat ON phonos_agent_runs(chat_id, id DESC)",
         ]),
+        (6, "messages queued while an answer is running", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_queue (
+                id {pk},
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                prompt TEXT NOT NULL,
+                context TEXT,
+                extras TEXT,
+                priority INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_queue_chat ON phonos_agent_queue(chat_id, id)",
+        ]),
     ]
 
 
@@ -371,7 +386,7 @@ _MIGRATION_COLUMNS = [
     (5, "phonos_agent_chat_prefs", "summary", "TEXT"),
 ]
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def schema_version(conn) -> int:

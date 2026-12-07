@@ -137,13 +137,13 @@ def ws_import_project_file(ctx: ToolContext, args: dict) -> dict:
     path = resolve_file_path(row.get("path") or "")
     if not path or not os.path.isfile(path):
         raise ToolError("The stored file is not available on disk.")
-    if os.path.getsize(path) > workspace.MAX_UPLOAD_BYTES:
-        raise ToolError("The file is larger than 25 MB.")
-    with open(path, "rb") as handle:
-        data = handle.read()
+    size = os.path.getsize(path)
+    if size > workspace.MAX_UPLOAD_BYTES:
+        raise ToolError(f"The file is larger than {workspace.size_label(workspace.MAX_UPLOAD_BYTES)}.")
     name = re.sub(r"[\\/]+", "_", str(row.get("name") or f"file_{file_id}"))
-    result = _ws(workspace.store_bytes, ctx.db, _owner(ctx), _dest(args, f"imports/{name}"), data,
-                 chat_id=ctx.chat_id, tool="ws_import_project_file")
+    with open(path, "rb") as handle:
+        result = _ws(workspace.store_stream, ctx.db, _owner(ctx), _dest(args, f"imports/{name}"), handle,
+                     chat_id=ctx.chat_id, tool="ws_import_project_file", size_hint=size)
     result.update({"ok": True, "source": {"file_id": row.get("id"), "name": row.get("name"),
                                           "project": row.get("project_name")},
                    "summary": f"Copied {row.get('name')} into the workspace as {result['path']}."})
@@ -164,14 +164,14 @@ def ws_import_job_output(ctx: ToolContext, args: dict) -> dict:
     source = chosen.get("path")
     if not source or not os.path.isfile(source):
         raise ToolError("The artifact is not available on disk.")
-    if os.path.getsize(source) > workspace.MAX_UPLOAD_BYTES:
-        raise ToolError("The artifact is larger than 25 MB.")
-    with open(source, "rb") as handle:
-        data = handle.read()
+    size = os.path.getsize(source)
+    if size > workspace.MAX_UPLOAD_BYTES:
+        raise ToolError(f"The artifact is larger than {workspace.size_label(workspace.MAX_UPLOAD_BYTES)}.")
     job_id = str(job.get("job_id") or job.get("id"))
-    result = _ws(workspace.store_bytes, ctx.db, _owner(ctx),
-                 _dest(args, f"jobs/{job_id}/{chosen['name']}"), data, chat_id=ctx.chat_id,
-                 tool="ws_import_job_output")
+    with open(source, "rb") as handle:
+        result = _ws(workspace.store_stream, ctx.db, _owner(ctx),
+                     _dest(args, f"jobs/{job_id}/{chosen['name']}"), handle, chat_id=ctx.chat_id,
+                     tool="ws_import_job_output", size_hint=size)
     result.update({"ok": True, "job_id": job_id, "artifact": chosen["name"],
                    "summary": f"Copied {chosen['name']} of job {job_id} into the workspace as {result['path']}."})
     return result
@@ -232,7 +232,7 @@ def database_import(ctx: ToolContext, args: dict) -> dict:
     from . import project_scope
 
     if len(content) > workspace.MAX_UPLOAD_BYTES:
-        raise ToolError("The entry is larger than 25 MB.")
+        raise ToolError(f"The entry is larger than {workspace.size_label(workspace.MAX_UPLOAD_BYTES)}.")
     available = project_scope.storage_available(ctx.db, ctx.user_id)
     if available is not None and len(content) > available:
         raise ToolError("Not enough storage left in your Phonos quota for this import.")
@@ -522,6 +522,7 @@ def _delegate_sync(ctx: ToolContext, tasks: list[dict], save: bool = False) -> d
         tasks=tasks, profile_id=extras.get("sub_profile"), model=extras.get("sub_model") or "",
         web_enabled=bool(extras.get("web_enabled", True)), reasoning_effort=None,
         should_stop=extras.get("should_stop") or (lambda: False), page_context=ctx.context,
+        scope=extras.get("scope"), chat_id=ctx.chat_id,
     ):
         if event.get("type") == "_results":
             results = event["results"]
@@ -568,7 +569,15 @@ def delegate_result(results: list[dict], *, ctx: ToolContext | None = None, save
             out["artifacts"] = briefs
             out["_artifact_events"] = events
             out["summary"] += f" Saved {len(briefs)} answer(s) as artifacts."
+    out["hint"] = SUBAGENT_RESULT_HINT
     return out
+
+
+SUBAGENT_RESULT_HINT = (
+    "These are helper findings, not verified facts: keep the citations and ids they give, check the numbers "
+    "that matter before relying on them, and add papers they recommend with library_add before citing them. "
+    "If a helper failed or says something is missing, follow that up yourself or with another delegation."
+)
 
 
 def parse_delegate_args(name: str, args: dict) -> list[dict]:
@@ -597,7 +606,13 @@ def delegate_parallel(ctx: ToolContext, args: dict) -> dict:
 
 
 _PATH = {"path": {"type": "string", "description": "Path relative to the workspace root, e.g. analysis/plot.py"}}
-_ROLE = {"type": "string", "enum": list(subagents.ROLES)}
+_ROLE = {"type": "string", "enum": list(subagents.ROLES),
+         "description": "researcher (literature, databases, web), analyst (data, structures, sequences, numbers), "
+                        "coder (writes code), reviewer (checks a draft, plan or claim), summarizer, general"}
+_BRIEF = {"type": "string", "description": "A self-contained brief; the helper cannot see this chat. State the goal, "
+                                           "what is known (exact ids, sequences, file and job ids, constraints) and "
+                                           "what to return in which form (table, ranked list, yes/no with evidence)."}
+_CONTEXT = {"type": "string", "description": "Optional material the helper needs: data, excerpts, earlier findings."}
 
 COWORK_SPECS = [
     # workspace
@@ -675,13 +690,13 @@ COWORK_SPECS = [
                  "step": {"type": "string"}, "status": {"type": "string", "enum": list(PLAN_STATES)}},
                  "required": ["step"]}}}, ["steps"]),
              update_plan, "Planning"),
-    ToolSpec("delegate_task", "Delegate one focused sub-task to a subagent (roles: coder, researcher, analyst, summarizer, general). It has read-only tools and returns a written answer. Give it all context it needs. save_as_artifacts=true keeps the answer as a Markdown artifact.",
-             _schema({"task": {"type": "string"}, "role": _ROLE, "context": {"type": "string"},
+    ToolSpec("delegate_task", "Hand one self-contained sub-task to a subagent: a helper model that works on its own with the read-only tools in this project (literature, databases, web if enabled, project files, jobs, structures, analysis) and returns a written answer. Use it for a side investigation that would take several calls or long results (read and summarise papers, survey records, check a structure) and for a reviewer pass over your draft, plan or analysis. Its tool calls do not use your steps; only its answer comes back. It cannot write, run jobs or code. save_as_artifacts=true keeps the answer as a Markdown artifact.",
+             _schema({"task": _BRIEF, "role": _ROLE, "context": _CONTEXT,
                       "save_as_artifacts": {"type": "boolean"}}, ["task"]),
              delegate_task, "Planning", special="delegate"),
-    ToolSpec("delegate_parallel", "Run 2-4 independent sub-tasks in parallel subagents (e.g. literature + UniProt + structure check at once). Each returns a written answer. save_as_artifacts=true keeps each answer as a Markdown artifact.",
+    ToolSpec("delegate_parallel", "Run 2-4 independent sub-tasks at the same time, one subagent each, in a single step: e.g. literature on the target + UniProt/PDB facts + a look at the project's job results, or one helper per paper, protein, compound or candidate to compare. Much faster than making the same calls one by one, and their tool output stays out of your context; you get one written answer per helper. Helpers have the read-only tools in this project and cannot see this chat: give each a self-contained brief. save_as_artifacts=true keeps each answer as a Markdown artifact.",
              _schema({"tasks": {"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "properties": {
-                 "task": {"type": "string"}, "role": _ROLE, "context": {"type": "string"}}, "required": ["task"]}},
+                 "task": _BRIEF, "role": _ROLE, "context": _CONTEXT}, "required": ["task"]}},
                  "save_as_artifacts": {"type": "boolean"}},
                  ["tasks"]),
              delegate_parallel, "Planning", special="delegate"),

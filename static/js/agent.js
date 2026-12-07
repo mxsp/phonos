@@ -18,6 +18,7 @@
         || (window.PHONOS_CONFIG && window.PHONOS_CONFIG.csrfToken) || '';
     const STORE_CHAT = 'phonos-agent-last-chat';
     const STORE_TAB = 'phonos-agent-tab';
+    const PLAN_W = 280; // px of the plan column (keep in step with --pa-plan-w in agent.css)
 
     const state = {
         config: null,
@@ -28,6 +29,9 @@
         toolSummary: null,
         tab: localStorage.getItem(STORE_TAB) || 'chat',
         busy: false,
+        planOpen: false,
+        planSig: '',
+        queue: [],
         abort: null,
         runTimer: null,
         streamText: '',
@@ -223,7 +227,8 @@
             plus: ['M12 5v14', 'M5 12h14'],
             send: ['M22 2L11 13', 'M22 2l-7 20-4-9-9-4 20-7z'],
             stop: ['M6 6h12v12H6z'],
-            bolt: ['M13 2L3 14h7l-1 8 10-12h-7l1-8z'],
+            clip: ['M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48'],
+            bolt:['M13 2L3 14h7l-1 8 10-12h-7l1-8z'],
             refresh: ['M23 4v6h-6', 'M1 20v-6h6', 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10', 'M1 14l4.64 4.36A9 9 0 0 0 20.49 15'],
             external: ['M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14L21 3'],
             trash: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6', 'M10 11v6', 'M14 11v6'],
@@ -792,6 +797,7 @@
         if (!chatId) return;
         if (state.busy) await stopStream();
         const data = await api('GET', '/chats/' + chatId);
+        if (!state.chat || state.chat.id !== chatId) { state.queue = []; renderQueue(); }   // each chat has its own queue
         state.chat = data.chat;
         state.pendingModel = null;
         state.localJobCards = [];
@@ -856,6 +862,9 @@
             banner.appendChild(state.runFold.canvas);
             banner.appendChild(h('span', { class: 'pa-run-label' }, ['Working in the background']));
             if (detail) banner.appendChild(h('span', { class: 'pa-run-detail' }, [detail]));
+            const stopRun = button('Stop', 'pa-btn pa-btn-sm pa-run-stop', function () { stopBackgroundRun(); }, 'stop');
+            stopRun.title = 'Stop this answer. Messages waiting in the queue still run.';
+            banner.appendChild(stopRun);
         } else {
             if (state.runFold) { state.runFold.stop(); state.runFold = null; }
             banner.classList.add('is-ended');
@@ -866,23 +875,42 @@
         list.scrollTop = list.scrollHeight;
     }
 
+    // Follow a turn that runs in the background (the page was left and opened again, the connection broke, or
+    // queued messages are being worked through): a banner with Stop, the queue, and the messages as they are saved.
+    async function readRun(chatId) {
+        const data = await api('GET', '/chats/' + chatId + '/run');
+        return { run: data.run || null, queue: data.queue || [] };
+    }
+
     async function watchBackgroundRun(chatId) {
         clearRunBanner();
         if (state.busy || !chatId) return;
-        let run = null;
-        try { run = (await api('GET', '/chats/' + chatId + '/run')).run; } catch (err) { return; }
-        if (!run || !state.chat || state.chat.id !== chatId || state.busy) return;
-        if (run.status === 'interrupted') { showRunBanner(run); return; }
-        if (run.status !== 'running') return;
-        showRunBanner(run);
+        let info = null;
+        try { info = await readRun(chatId); } catch (err) { return; }
+        if (!state.chat || state.chat.id !== chatId || state.busy) return;
+        state.queue = info.queue;
+        renderQueue();
+        const run = info.run;
+        const running = !!(run && run.status === 'running') || info.queue.length > 0;
+        if (run && run.status === 'interrupted' && !running) { showRunBanner(run); return; }
+        if (!running) return;
+        showRunBanner(run && run.status === 'running' ? run : { status: 'running', recent: [] });
+        let seen = run ? run.events : -1;
         const poll = async function () {
             state.runTimer = null;
             if (!state.chat || state.chat.id !== chatId || state.busy) { clearRunBanner(); return; }
-            let next = null;
-            try { next = (await api('GET', '/chats/' + chatId + '/run')).run; } catch (err) { next = run; }
+            let next = info;
+            try { next = await readRun(chatId); } catch (err) { /* keep the last state */ }
             if (!state.chat || state.chat.id !== chatId || state.busy) { clearRunBanner(); return; }
-            if (next && next.status === 'running') {
-                showRunBanner(next);
+            state.queue = next.queue;
+            renderQueue();
+            const live = !!(next.run && next.run.status === 'running') || next.queue.length > 0;
+            if (live) {
+                if (next.run && next.run.events !== seen) {   // the turn saved something: show it
+                    seen = next.run.events;
+                    await refreshChatQuiet(chatId);
+                }
+                showRunBanner(next.run && next.run.status === 'running' ? next.run : { status: 'running', recent: [] });
                 state.runTimer = setTimeout(poll, 2500);
                 return;
             }
@@ -890,6 +918,107 @@
             openChat(chatId, { focus: false });
         };
         state.runTimer = setTimeout(poll, 2500);
+    }
+
+    async function refreshChatQuiet(chatId) {
+        try {
+            const data = await api('GET', '/chats/' + chatId);
+            if (!state.chat || state.chat.id !== chatId || state.busy) return;
+            const messages = data.messages || [];
+            if (messages.length !== state.messages.length) {
+                state.messages = messages;
+                if (data.prefs) state.prefs = data.prefs;
+                renderMessages();
+            }
+        } catch (err) { /* the next poll tries again */ }
+    }
+
+    async function stopBackgroundRun() {
+        if (!state.chat) return;
+        try { await api('POST', '/chats/' + state.chat.id + '/cancel', {}); } catch (err) { showError(err.message); }
+    }
+
+    function renderQueue() {
+        const host = state.stageEls.queueHost;
+        if (!host) return;
+        clear(host);
+        const items = state.queue || [];
+        host.hidden = !items.length;
+        if (!items.length) return;
+        host.appendChild(h('div', { class: 'pa-queue-head' }, [
+            h('strong', { text: 'Queued (' + items.length + ')' }),
+            h('span', { class: 'pa-muted', text: 'They run one after the other when the answer is done.' }),
+            button('Clear', 'pa-link-btn', function () { clearQueue(); }),
+        ]));
+        items.forEach(function (item) {
+            const now = button('Now', 'pa-link-btn', function () { queueNow(item.id); });
+            now.title = 'Stop the running answer and send this next';
+            const remove = button('', 'pa-icon-btn pa-queue-remove', function () { removeQueued(item.id); }, 'close');
+            remove.setAttribute('aria-label', 'Remove this message from the queue');
+            remove.title = 'Remove from the queue';
+            host.appendChild(h('div', { class: 'pa-queue-item' }, [
+                h('span', { class: 'pa-queue-pos', text: String(item.position) }),
+                h('span', { class: 'pa-queue-text', text: item.text, title: item.text }),
+                now,
+                remove,
+            ]));
+        });
+    }
+
+    async function queueCall(method, path) {
+        if (!state.chat) return;
+        try {
+            const data = await api(method, '/chats/' + state.chat.id + path, method === 'POST' ? {} : undefined);
+            state.queue = data.queue || [];
+            renderQueue();
+            return data;
+        } catch (err) {
+            showError(err.message);
+            return null;
+        }
+    }
+
+    function removeQueued(id) { return queueCall('DELETE', '/queue/' + id); }
+    function clearQueue() { return queueCall('DELETE', '/queue'); }
+    async function queueNow(id) {
+        const data = await queueCall('POST', '/queue/' + id + '/now');
+        if (data && state.chat && !state.busy) watchBackgroundRun(state.chat.id);
+    }
+
+    // Typed while an answer is still being written: the server keeps it and runs it next.
+    async function queueMessage(prompt, interrupt, files) {
+        if (!state.chat) return;
+        files = files || [];
+        const input = state.stageEls.input;
+        if (input) { input.value = ''; input.dispatchEvent(new Event('input')); }
+        let response;
+        try {
+            response = await fetch('/api/agent/chats/' + state.chat.id + '/messages', {
+                method: 'POST', credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-Token': CSRF },
+                body: JSON.stringify({ message: prompt, context: state.context, interrupt: !!interrupt, attachments: files }),
+            });
+        } catch (err) {
+            if (input) input.value = prompt;
+            showError('The message could not be sent: ' + err.message);
+            return;
+        }
+        const type = response.headers.get('Content-Type') || '';
+        if (type.indexOf('application/json') < 0) {
+            // The answer had just ended, so the server started this message as a normal turn: follow it.
+            try { response.body.cancel(); } catch (err) { /* ignore */ }
+            if (state.chat && !state.busy) watchBackgroundRun(state.chat.id);
+            return;
+        }
+        let data = null;
+        try { data = await response.json(); } catch (err) { data = null; }
+        if (!response.ok) {
+            if (input) input.value = prompt;
+            showError((data && (data.message || data.error)) || ('Request failed (' + response.status + ')'));
+            return;
+        }
+        state.queue = (data && data.queue) || [];
+        renderQueue();
     }
 
     async function newChat() {
@@ -969,6 +1098,147 @@
     function messageText() {
         const input = state.stageEls.input;
         return input ? input.value.trim() : '';
+    }
+
+    // ---- files attached directly to a message ----------------------------------------------------------
+    // Each file is uploaded on its own into the chat's workspace (attachments/chat-<id>/) and the message
+    // carries the paths; the server sends images and PDFs to models that take them, text inline otherwise.
+    state.attachments = [];
+    let attachLimits = null;
+
+    async function loadAttachLimits() {
+        if (attachLimits) return attachLimits;
+        try { attachLimits = await api('GET', '/attachments/limits'); } catch (err) {
+            attachLimits = { max_upload_bytes: 512 * 1024 * 1024, max_upload_label: '512 MB', max_attachments: 10, folder: 'attachments' };
+        }
+        return attachLimits;
+    }
+
+    function fileSizeText(bytes) {
+        const n = Number(bytes) || 0;
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+        if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+        return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+    }
+
+    function renderAttachments() {
+        const host = state.stageEls.attachHost;
+        if (!host) return;
+        clear(host);
+        host.hidden = !state.attachments.length;
+        state.attachments.forEach(function (item) {
+            const label = item.status === 'uploading'
+                ? item.name + ' · ' + Math.round((item.progress || 0) * 100) + '%'
+                : item.name + ' · ' + fileSizeText(item.size);
+            const remove = button('', 'pa-icon-btn pa-attach-remove', function () { removeAttachment(item); }, 'close');
+            remove.setAttribute('aria-label', 'Remove ' + item.name);
+            host.appendChild(h('div', {
+                class: 'pa-attach-chip is-' + item.status, role: 'listitem',
+                title: item.status === 'error' ? (item.error || 'Upload failed') : (item.path || item.name),
+            }, [icon('clip', 12), h('span', { class: 'pa-attach-name', text: label }), remove]));
+        });
+    }
+
+    function removeAttachment(item) {
+        if (item.xhr && item.status === 'uploading') { try { item.xhr.abort(); } catch (err) { /* ignore */ } }
+        state.attachments = state.attachments.filter(function (other) { return other !== item; });
+        renderAttachments();
+    }
+
+    function uploadAttachment(item, file) {
+        return new Promise(function (resolve) {
+            const form = new FormData();
+            form.append('files', file, file.name);
+            form.append('path', (attachLimits.folder || 'attachments') + '/chat-' + state.chat.id);
+            if (state.chat.project_id) form.append('project_id', String(state.chat.project_id));
+            const xhr = new XMLHttpRequest();
+            item.xhr = xhr;
+            xhr.open('POST', '/api/agent/workspace/upload');
+            xhr.setRequestHeader('X-CSRF-Token', CSRF);
+            xhr.upload.onprogress = function (event) {
+                if (event.lengthComputable) { item.progress = event.loaded / event.total; renderAttachments(); }
+            };
+            xhr.onload = function () {
+                let data = null;
+                try { data = JSON.parse(xhr.responseText); } catch (err) { data = null; }
+                if (xhr.status >= 200 && xhr.status < 300 && data && data.files && data.files[0]) {
+                    item.status = 'ready';
+                    item.path = data.files[0].path;
+                    item.size = data.files[0].bytes;
+                } else {
+                    item.status = 'error';
+                    item.error = (data && data.message) || (xhr.status === 413 ? 'The file is too large.' : 'Upload failed (' + xhr.status + ')');
+                    showError(item.name + ': ' + item.error);
+                }
+                renderAttachments();
+                resolve();
+            };
+            xhr.onerror = function () { item.status = 'error'; item.error = 'Upload failed'; renderAttachments(); resolve(); };
+            xhr.onabort = function () { resolve(); };
+            xhr.send(form);
+        });
+    }
+
+    async function addAttachments(fileList) {
+        const files = Array.prototype.slice.call(fileList || []);
+        if (!files.length) return;
+        const limits = await loadAttachLimits();
+        if (!state.chat) {
+            try { await newChat(); } catch (err) { showError(err.message); return; }
+        }
+        const room = (limits.max_attachments || 10) - state.attachments.length;
+        if (files.length > room) showError('At most ' + (limits.max_attachments || 10) + ' files per message.');
+        const jobs = [];
+        files.slice(0, Math.max(0, room)).forEach(function (file) {
+            const item = { name: file.name, size: file.size, status: 'uploading', progress: 0 };
+            if (file.size > limits.max_upload_bytes) {
+                item.status = 'error';
+                item.error = 'Larger than ' + (limits.max_upload_label || fileSizeText(limits.max_upload_bytes));
+                showError(file.name + ': ' + item.error + '.');
+                state.attachments.push(item);
+                return;
+            }
+            state.attachments.push(item);
+            jobs.push(uploadAttachment(item, file));
+        });
+        renderAttachments();
+        await Promise.all(jobs);
+    }
+
+    /** Paths of the uploaded attachments; null (with a message) while one is still uploading. */
+    function takeAttachments() {
+        if (state.attachments.some(function (item) { return item.status === 'uploading'; })) {
+            showError('Wait until the attached files are uploaded.');
+            return null;
+        }
+        const ready = state.attachments.filter(function (item) { return item.status === 'ready' && item.path; });
+        return ready.map(function (item) { return { path: item.path, name: item.name, size: item.size }; });
+    }
+
+    function clearAttachments() {
+        state.attachments = [];
+        renderAttachments();
+    }
+
+    /** A stored user message: its text and the files listed in its <attachments> block. */
+    function splitAttachments(content) {
+        const text = String(content || '');
+        const match = /\n*<attachments>\n([\s\S]*?)\n<\/attachments>\s*$/.exec(text);
+        if (!match) return { text: text, files: [] };
+        const files = match[1].split('\n').map(function (line) {
+            const m = /^- (.+?) \(([^,()]+), ([^()]+)\)$/.exec(line.trim());
+            return m ? { path: m[1], type: m[2], size: m[3] } : null;
+        }).filter(Boolean);
+        return { text: text.slice(0, match.index).replace(/\s+$/, ''), files: files };
+    }
+
+    function attachmentChips(files) {
+        return h('div', { class: 'pa-msg-attachments', role: 'list' }, files.map(function (file) {
+            const name = file.path.split('/').pop();
+            return h('span', { class: 'pa-attach-chip is-ready', role: 'listitem', title: file.path + ' (' + file.type + ')' },
+                [icon('clip', 12), h('span', { class: 'pa-attach-name', text: name + ' · ' + file.size })]);
+        }));
     }
 
     function focusComposer(force) {
@@ -1365,7 +1635,8 @@
         state.messages.forEach(function (message) {
             if (message.role === 'user') {
                 flush();
-                const node = addMessageNode('user', message.content || '');
+                const parts = splitAttachments(message.content || '');
+                const node = addMessageNode('user', parts.text, parts.files.length ? { node: attachmentChips(parts.files) } : null);
                 list.appendChild(node.wrap);
                 return;
             }
@@ -1611,15 +1882,22 @@
 
     async function sendMessage() {
         const prompt = messageText();
-        if (!prompt || state.busy) return;
+        const files = takeAttachments();
+        if (files === null) return;   // still uploading
+        if (!prompt && !files.length) return;
+        if (state.busy) { queueMessage(prompt, false, files); clearAttachments(); return; }   // an answer is being written: queue this one
         if (!state.chat) {
             try { await newChat(); } catch (err) { showError(err.message); return; }
         }
         const input = state.stageEls.input;
         if (input) input.value = '';
+        clearAttachments();
         if (state.live && state.recognition) { try { state.recognition.stop(); } catch (err) { /* ignore */ } }
         state.context = currentContext();
-        const optimistic = { id: 'temp-user', role: 'user', content: prompt, created_at: new Date().toISOString() };
+        const shownFiles = files.length ? '\n\n<attachments>\n' + files.map(function (file) {
+            return '- ' + file.path + ' (file, ' + fileSizeText(file.size) + ')';
+        }).join('\n') + '\n</attachments>' : '';
+        const optimistic = { id: 'temp-user', role: 'user', content: (prompt || 'Please look at the attached file' + (files.length > 1 ? 's.' : '.')) + shownFiles, created_at: new Date().toISOString() };
         state.messages.push(optimistic);
         renderMessages();
 
@@ -1660,6 +1938,9 @@
         state.approvalCards = {};
         const streamTools = assistantWrap.querySelector('.pa-stream-tools');
 
+        const runChatId = state.chat.id;
+        let interrupted = false;
+        let queuedInstead = false;
         state.abort = new AbortController();
         try {
             const response = await fetch('/api/agent/chats/' + state.chat.id + '/messages', {
@@ -1670,7 +1951,7 @@
                     'Accept': 'text/event-stream',
                     'X-CSRF-Token': CSRF,
                 },
-                body: JSON.stringify({ message: prompt, context: state.context }),
+                body: JSON.stringify({ message: prompt, context: state.context, attachments: files }),
                 signal: state.abort.signal,
             });
             if (!response.ok) {
@@ -1678,11 +1959,32 @@
                 try { const data = await response.json(); detail = data.message || detail; } catch (err) { /* ignore */ }
                 throw new Error(detail);
             }
+            if ((response.headers.get('Content-Type') || '').indexOf('application/json') >= 0) {
+                // An answer was still running (the page was left and opened again): the server queued this
+                // message behind it. Take the placeholders away; the queue and the running turn are followed below.
+                let data = null;
+                try { data = await response.json(); } catch (err) { data = null; }
+                state.queue = (data && data.queue) || [];
+                queuedInstead = true;
+                state.messages = state.messages.filter(function (message) { return message.id !== 'temp-user'; });
+                if (assistantWrap.parentNode) assistantWrap.parentNode.removeChild(assistantWrap);
+                return;
+            }
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
             let buffer = '';
             while (true) {
-                const read = await reader.read();
+                let read;
+                try {
+                    read = await reader.read();
+                } catch (readErr) {
+                    // The connection broke while the answer was streaming (the browser's own text is "Error in input
+                    // stream" or "network error"). The turn keeps running on the server, so follow it instead of
+                    // showing that text as an error.
+                    if (readErr && readErr.name === 'AbortError') throw readErr;
+                    interrupted = true;
+                    break;
+                }
                 if (read.done) break;
                 buffer += decoder.decode(read.value, { stream: true });
                 buffer = buffer.replace(/\r\n/g, '\n');
@@ -1711,6 +2013,18 @@
                 renderMessages();
                 loadChats().catch(function () { /* ignore */ });
             } catch (err) { /* keep the streamed text visible */ }
+            if (interrupted && state.chat && state.chat.id === runChatId) {
+                const list = state.stageEls.messages;
+                if (list) {
+                    list.appendChild(h('div', { class: 'pa-harness-note', role: 'status',
+                        text: 'The connection to the server was interrupted. Copilot keeps working in the background; this chat follows it.' }));
+                }
+            }
+            // Follow what keeps running after this stream: a broken connection, a message queued behind a turn
+            // that was already running, or messages queued while this answer was written.
+            if ((interrupted || queuedInstead || (state.queue && state.queue.length)) && state.chat && state.chat.id === runChatId) {
+                watchBackgroundRun(runChatId);
+            }
             if (state.pendingFollowUp) setTimeout(flushFollowUp, 300);
         }
     }
@@ -1813,8 +2127,16 @@
         const input = state.stageEls.input;
         const send = state.stageEls.send;
         const stop = state.stageEls.stop;
-        if (input) input.disabled = false;
-        if (send) send.hidden = busy;
+        if (input) {
+            input.disabled = false;
+            // While an answer is written, a message typed now is queued behind it.
+            input.placeholder = busy ? 'Type to queue a message for after this answer…' : (input.dataset.idlePlaceholder || input.placeholder);
+        }
+        if (send) {
+            send.hidden = false;
+            send.title = busy ? 'Queue this message (Enter)' : 'Send (Enter)';
+            send.setAttribute('aria-label', busy ? 'Queue message' : 'Send');
+        }
         if (stop) stop.hidden = !busy;
     }
 
@@ -2078,15 +2400,52 @@
             box.classList.toggle('is-inline', inline);
             updateOptChip();
         };
+        const queueHost = h('div', { class: 'pa-queue', hidden: true, role: 'list', 'aria-label': 'Messages waiting to be sent' });
+        state.stageEls.queueHost = queueHost;
+        input.dataset.idlePlaceholder = input.getAttribute('placeholder') || '';
+        // Attach files: the paperclip, drag and drop onto the composer, or paste.
+        const attachHost = h('div', { class: 'pa-attachments', hidden: true, role: 'list', 'aria-label': 'Attached files' });
+        state.stageEls.attachHost = attachHost;
+        const fileInput = h('input', { type: 'file', multiple: true, hidden: true });
+        fileInput.addEventListener('change', function () {
+            const picked = fileInput.files;
+            addAttachments(picked).finally(function () { fileInput.value = ''; });
+        });
+        const attachBtn = button('', 'pa-icon-btn pa-attach-btn', function () { fileInput.click(); }, 'clip');
+        attachBtn.setAttribute('aria-label', 'Attach files');
+        attachBtn.title = 'Attach files: images, PDFs, sequences, structures, tables… (or drop them here)';
+        input.addEventListener('paste', function (event) {
+            const items = event.clipboardData && event.clipboardData.files;
+            if (items && items.length) { event.preventDefault(); addAttachments(items); }
+        });
         const box = h('div', { class: 'pa-composer' }, [
+            queueHost,
             inlineBar,
+            attachHost,
             h('div', { class: 'pa-composer-row' }, [input]),
             h('div', { class: 'pa-composer-bar' }, [
-                h('div', { class: 'pa-composer-left' }, [chip, contextChip]),
+                h('div', { class: 'pa-composer-left' }, [attachBtn, chip, contextChip, fileInput]),
                 h('div', { class: 'pa-composer-actions' }, [send, stop]),
             ]),
             pop.el,
         ]);
+        box.addEventListener('dragover', function (event) {
+            if (event.dataTransfer && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') >= 0) {
+                event.preventDefault();
+                box.classList.add('is-dropping');
+            }
+        });
+        box.addEventListener('dragleave', function (event) {
+            if (!box.contains(event.relatedTarget)) box.classList.remove('is-dropping');
+        });
+        box.addEventListener('drop', function (event) {
+            box.classList.remove('is-dropping');
+            if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length) {
+                event.preventDefault();
+                addAttachments(event.dataTransfer.files);
+            }
+        });
+        renderAttachments();
         state.stageEls.input = input;
         state.stageEls.send = send;
         state.stageEls.stop = stop;
@@ -2369,9 +2728,88 @@
         return false;
     }
 
+    // On the full page the plan has its own column between the chat list and the chat; it pops in when
+    // Copilot makes a plan and follows every update. Other surfaces keep the inline card.
+    function planIsNarrow() {
+        return !!(window.matchMedia && window.matchMedia('(max-width: 1100px)').matches);
+    }
+
+    async function clearPlan() {
+        if (!state.chat) return;
+        try {
+            const data = await api('PUT', '/chats/' + state.chat.id + '/prefs', { clear_plan: true });
+            state.prefs = data.prefs || {};
+        } catch (err) { showError(err.message); return; }
+        renderPlanCard();
+    }
+
+    function setPlanOpen(open) {
+        state.planOpen = !!open;
+        renderPlanCard();
+    }
+
+    function renderPlanSide(plan) {
+        const els = state.stageEls;
+        const side = els.planSide;
+        const shell = frameHost();
+        const toggle = els.planToggle;
+        if (els.planHost) { clear(els.planHost); els.planHost.hidden = true; }
+        if (!state.chat || !plan.length) {
+            state.planSig = '';
+            state.planOpen = false;
+            side.hidden = true;
+            if (toggle) toggle.hidden = true;
+            if (shell) shell.classList.remove('has-plan');
+            updateFrameOverlay();
+            return;
+        }
+        // A new or reworked plan opens itself (not on a narrow screen, where it would cover the chat).
+        const signature = plan.map(function (item) { return String(item.step || ''); }).join('\n');
+        if (signature !== state.planSig) {
+            state.planSig = signature;
+            state.planOpen = !planIsNarrow();
+        }
+        const total = plan.length;
+        const done = plan.filter(function (item) { return item.status === 'done' || item.status === 'skipped'; }).length;
+        if (toggle) {
+            toggle.hidden = false;
+            toggle.classList.toggle('is-active', state.planOpen);
+            toggle.setAttribute('aria-pressed', state.planOpen ? 'true' : 'false');
+            const badge = toggle.querySelector('.pa-plan-count');
+            if (badge) badge.textContent = done + '/' + total;
+        }
+        const wasHidden = side.hidden;
+        side.hidden = !state.planOpen;
+        if (shell) shell.classList.toggle('has-plan', state.planOpen);
+        updateFrameOverlay();
+        if (!state.planOpen) return;
+
+        const body = els.planBody;
+        clear(body);
+        els.planCount.textContent = done + '/' + total;
+        els.planBar.style.width = Math.round(done / total * 100) + '%';
+        els.planBarTrack.setAttribute('aria-valuenow', String(done));
+        els.planBarTrack.setAttribute('aria-valuemax', String(total));
+        const list = h('ol', { class: 'pa-plan-list' });
+        plan.forEach(function (item) {
+            list.appendChild(h('li', { class: 'is-' + (item.status || 'pending'), 'aria-current': item.status === 'in_progress' ? 'step' : null }, [
+                h('span', { class: 'pa-plan-dot' }),
+                h('span', { text: item.step || '' }),
+            ]));
+        });
+        body.appendChild(list);
+        if (wasHidden) {
+            side.classList.remove('is-popin');
+            void side.offsetWidth; // restart the animation
+            side.classList.add('is-popin');
+        }
+    }
+
     function renderPlanCard() {
         const host = state.stageEls.planHost;
         if (!host) return;
+        const sidePlan = (state.prefs && state.prefs.plan) || [];
+        if (state.stageEls.planSide) { renderPlanSide(sidePlan); return; }
         clear(host);
         const plan = (state.prefs && state.prefs.plan) || [];
         if (!state.chat || !plan.length) { host.hidden = true; return; }
@@ -2386,12 +2824,9 @@
         });
         const details = h('details', { class: 'pa-plan', open: done < plan.length ? true : null });
         details.appendChild(h('summary', {}, [icon('list', 14), h('strong', { text: 'Plan' }), h('span', { class: 'pa-muted', text: done + '/' + plan.length + ' done' }),
-            button('Clear', 'pa-link-btn', async function (event) {
+            button('Clear', 'pa-link-btn', function (event) {
                 event.preventDefault();
-                if (!state.chat) return;
-                const data = await api('PUT', '/chats/' + state.chat.id + '/prefs', { clear_plan: true });
-                state.prefs = data.prefs || {};
-                renderPlanCard();
+                clearPlan();
             })]));
         details.appendChild(list);
         host.appendChild(details);
@@ -4161,7 +4596,7 @@
         }
         if (kind === 'html') {
             const frame = h('iframe', { class: 'pa-art-frame', title: item.title || 'HTML artifact', sandbox: '', referrerpolicy: 'no-referrer' });
-            frame.srcdoc = content;
+            frame.srcdoc = stripLocalUrls(content);
             return frame;
         }
         const pre = h('pre', { class: 'pa-art-code' + (kind === 'code' ? ' is-code' : '') });
@@ -4171,6 +4606,14 @@
         });
         if (lines.length > 5000) pre.appendChild(document.createTextNode('… ' + (lines.length - 5000) + ' more lines (download for the full file)'));
         return pre;
+    }
+
+    // A web page may not load or link to file:// (Firefox: "Security Error: Content at … may not load or link to
+    // file:///"). A model-written HTML report often points at local paths, so those references are neutralised.
+    function stripLocalUrls(html) {
+        return String(html || '')
+            .replace(/(\s(?:href|src|action|poster|data|formaction|xlink:href)\s*=\s*)(["'])\s*file:[^"']*\2/gi, '$1$2#$2')
+            .replace(/url\(\s*(["']?)\s*file:[^)]*\)/gi, 'url()');
     }
 
     async function fetchArtifact(uid, version) {
@@ -5129,7 +5572,9 @@
 
         const maxWidth = function (rect) {
             const outer = MODE === 'panel' ? window.innerWidth * 0.96 : rect.width;
-            return Math.max(320, outer - 340);
+            const host = frameHost();
+            const plan = MODE !== 'panel' && host && host.classList.contains('has-plan') ? PLAN_W : 0;
+            return Math.max(320, outer - 340 - plan);
         };
         const commit = function () {
             persistUi();
@@ -5178,7 +5623,8 @@
     function updateFrameOverlay() {
         const host = frameHost();
         if (!host) return;
-        const width = MODE === 'panel' ? window.innerWidth : host.clientWidth;
+        const planWidth = host.classList.contains('has-plan') && !planIsNarrow() ? PLAN_W : 0;
+        const width = MODE === 'panel' ? window.innerWidth : host.clientWidth - planWidth;
         host.classList.toggle('is-frame-overlay', width < 880);
     }
 
@@ -5320,16 +5766,13 @@
         if (embed) {
             ROOT.appendChild(shell);
         } else {
-            const launcher = h('button', { type: 'button', class: 'pa-launcher', id: 'pa-launcher',
-                'aria-label': 'Open Phonos Copilot', title: 'Phonos Copilot (Ctrl+Shift+A)' }, [icon('spark', 22)]);
-            ROOT.appendChild(launcher);
+            // No floating button: Copilot opens from the sidebar entry, the header button (any element with
+            // data-agent-open) and Ctrl+Shift+A.
             ROOT.appendChild(shell);
             state.stageEls.panel = shell;
-            state.stageEls.launcher = launcher;
             const toggle = function () {
                 if (shell.hidden) openPanel(); else closePanel();
             };
-            launcher.addEventListener('click', toggle);
             document.querySelectorAll('[data-agent-open]').forEach(function (node) {
                 node.addEventListener('click', function (event) {
                     event.preventDefault();
@@ -5371,7 +5814,7 @@
         const panel = state.stageEls.panel;
         if (!panel) return;
         panel.hidden = false;
-        state.stageEls.launcher.classList.add('is-open');
+        document.querySelectorAll('[data-agent-open]').forEach(function (node) { node.setAttribute('aria-expanded', 'true'); });
         state.context = currentContext();
         renderContextBar();
         updateFrameOverlay();
@@ -5382,7 +5825,7 @@
         const panel = state.stageEls.panel;
         if (!panel) return;
         panel.hidden = true;
-        state.stageEls.launcher.classList.remove('is-open');
+        document.querySelectorAll('[data-agent-open]').forEach(function (node) { node.setAttribute('aria-expanded', 'false'); });
     }
 
     // ---------------------------------------------------------------------
@@ -5394,6 +5837,24 @@
         shell.classList.toggle('is-side-collapsed', !open);
         state.ui.sidebar = !!open;
         persistUi();
+    }
+
+    function buildPlanSide() {
+        const count = h('span', { class: 'pa-plan-side-count' });
+        const bar = h('span');
+        const track = h('div', { class: 'pa-plan-progress', role: 'progressbar', 'aria-label': 'Plan progress', 'aria-valuemin': '0' }, [bar]);
+        const close = button('', 'pa-icon-btn pa-plan-side-close', function () { setPlanOpen(false); }, 'close');
+        close.setAttribute('aria-label', 'Close the plan');
+        close.title = 'Close the plan';
+        const body = h('div', { class: 'pa-plan-side-body', 'aria-live': 'polite' });
+        const aside = h('aside', { class: 'pa-plan-side', hidden: true, 'aria-label': 'Plan of this chat' }, [
+            h('div', { class: 'pa-plan-side-head' }, [icon('list', 16), h('strong', { text: 'Plan' }), count, close]),
+            track,
+            body,
+            h('div', { class: 'pa-plan-side-foot' }, [button('Clear plan', 'pa-btn pa-btn-sm', function () { clearPlan(); })]),
+        ]);
+        Object.assign(state.stageEls, { planSide: aside, planBody: body, planCount: count, planBar: bar, planBarTrack: track });
+        return aside;
     }
 
     function mountPage() {
@@ -5450,17 +5911,23 @@
         const gear = h('button', { type: 'button', class: 'pa-tab pa-gear', title: 'Settings', 'aria-label': 'Settings',
             onclick: function () { setTab('settings'); } }, [icon('gear', 15)]);
         state.stageEls.gear = gear;
+        const planSide = buildPlanSide();
+        const planToggle = headerIconButton('list', 'Show or hide the plan', function () { setPlanOpen(!state.planOpen); });
+        planToggle.classList.add('pa-plan-toggle');
+        planToggle.appendChild(h('span', { class: 'pa-plan-count' }));
+        planToggle.hidden = true;
+        state.stageEls.planToggle = planToggle;
         const topbar = h('header', { class: 'pa-topbar' }, [
             sideToggle,
             h('div', { class: 'pa-topbar-title' }, [h('h1', { text: 'Copilot' })]),
             topNav,
-            h('div', { class: 'pa-topbar-actions' }, [reopen, gear]),
+            h('div', { class: 'pa-topbar-actions' }, [planToggle, reopen, gear]),
         ]);
         state.stageEls.banner = h('div', { class: 'pa-disabled-banner', hidden: true });
         const main = h('main', { class: 'pa-main' }, [topbar, state.stageEls.banner,
             h('div', { class: 'pa-main-body' }, panels)]);
         const frame = buildFrame();
-        const stage = h('div', { class: 'pa-shell' }, [sidebar, main, frame]);
+        const stage = h('div', { class: 'pa-shell' }, [sidebar, planSide, main, frame]);
         state.stageEls.frameHost = stage;
         if (state.ui.sidebar === false) stage.classList.add('is-side-collapsed');
         ROOT.appendChild(stage);
@@ -5530,6 +5997,15 @@
             });
         }
     }
+
+    // A web page cannot open a file on the local disk; the browser answers a click on such a link with a security
+    // error. Say what to do instead.
+    document.addEventListener('click', function (event) {
+        const link = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+        if (!link || !/^\s*file:/i.test(link.getAttribute('href') || '')) return;
+        event.preventDefault();
+        showError('A link to a file on a local disk cannot be opened from the browser. Use Download, or ask Copilot to put the file in the workspace.');
+    }, true);
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
     else boot();

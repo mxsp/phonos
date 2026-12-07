@@ -38,6 +38,21 @@ Long-horizon (v3):
   ``rate_limit`` / 5xx → switch to the fallback model if configured,
 * tools are offered in packs (``tools.PACKS``); ``tool_search`` or a direct call
   to a deferred tool loads its pack.
+
+Resilience (v4):
+
+* at the step limit a turn that is still making progress (no error streak, new
+  information in the last two steps) gets ``max_steps`` more steps, up to
+  ``MAX_EXTENSIONS`` times, before the wrap-up (``auto_continue``),
+* a reply that announces a step ("Let me check the schema:") without calling a
+  tool gets a nudge (``MAX_NUDGES``); an empty reply is asked for once more,
+* provider retries are visible: ``retry`` events while ``llm._send`` waits; when
+  those are used up, transient errors wait longer and repeat the step, and a
+  stream that breaks off mid-reply keeps its text and is continued
+  (``MAX_RECOVERIES``),
+* tool calls written as text in other formats (Llama ``<function=…>``, Qwen
+  parameters, ``<invoke>``, Mistral ``[TOOL_CALLS]``, Kimi/DeepSeek tokens) are
+  executed in native mode too.
 """
 
 from __future__ import annotations
@@ -64,8 +79,33 @@ from .toolcalls import StreamFilter
 MAX_STEPS_CAP = agent_settings.MAX_STEPS_LIMIT
 APPROVAL_TIMEOUT_S = 600
 MAX_CONTINUATIONS = 2
-# Model calls a turn may make beyond its tool steps (wrap-up, continuations, reminders).
-EXTRA_MODEL_CALLS = 6
+# Model calls a turn may make beyond its tool steps (wrap-up, continuations, reminders, nudges).
+EXTRA_MODEL_CALLS = 10
+# Long-horizon: at the step limit a turn that is still making progress gets more steps
+# (``auto_continue``), up to MAX_EXTENSIONS more blocks of ``max_steps``.
+MAX_EXTENSIONS = 2
+# Replies that end by announcing a step ("Let me check:") without calling a tool get a nudge.
+MAX_NUDGES = 2
+# Provider failures after the request-level retries: wait and repeat the step (before any output),
+# or keep the partial reply and ask the model to continue (after output started).
+MAX_RECOVERIES = 3
+RECOVERY_WAITS = (8.0, 20.0, 45.0)
+_PERMANENT_CODES = ("auth", "context", "tools_unsupported", "not_found")
+
+
+def _transient(exc) -> bool:
+    code = getattr(exc, "code", "")
+    if code in _PERMANENT_CODES:
+        return False
+    return code in ("overloaded", "rate_limit", "timeout") or int(getattr(exc, "status", 0) or 0) >= 500
+
+
+def _making_progress(monitor) -> bool:
+    """No error streak, and one of the last two steps produced new information."""
+    if monitor.streak >= feedback.STREAK:
+        return False
+    recent = sorted(monitor.step_new)[-2:]
+    return any(monitor.step_new.get(s) for s in recent)
 
 
 def _now() -> datetime:
@@ -343,7 +383,7 @@ def run_stream(
         yield {"type": "context", "dropped_messages": dropped,
                "detail": f"{dropped} older message(s) were left out to fit the context budget."}
     totals = {"prompt_tokens": 0, "completion_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-              "reasoning_tokens": 0, "tool_calls": 0, "tool_errors": 0}
+              "reasoning_tokens": 0, "tool_calls": 0, "tool_errors": 0, "retries": 0}
     turn_started = time.monotonic()
 
     max_steps = max(1, min(agent_settings.numeric(settings, "max_steps", 10, int), MAX_STEPS_CAP))
@@ -396,6 +436,11 @@ def run_stream(
     step = 0             # tool steps executed
     model_calls = 0
     continuations = 0
+    extensions = 0
+    nudges = 0
+    recoveries = 0
+    empty_retried = False
+    block_steps = max_steps
     plan_reminded = False
     stopped = False
     wrap_up = False
@@ -427,6 +472,15 @@ def run_stream(
                 break
             if model_calls >= max_steps + EXTRA_MODEL_CALLS and not wrap_up:
                 step = max(step, max_steps)
+            if (step >= max_steps and not wrap_up and auto_continue and extensions < MAX_EXTENSIONS
+                    and model_calls < max_steps + EXTRA_MODEL_CALLS and _making_progress(monitor)):
+                # Long-horizon: the work is still moving, so keep going instead of stopping.
+                extensions += 1
+                max_steps += block_steps
+                monitor.max_steps = max_steps
+                yield {"type": "notice", "text": (
+                    f"Step limit reached while the work is still progressing; Copilot continues with "
+                    f"{block_steps} more steps (extension {extensions} of {MAX_EXTENSIONS}).")}
             if step >= max_steps and not wrap_up:
                 # Step limit reached while the model still wanted tools: ask for a summary, no tools.
                 wrap_up = True
@@ -490,6 +544,9 @@ def run_stream(
                                 yield {"type": "delta", "text": visible}
                         elif kind == "reasoning":
                             yield {"type": "reasoning", "text": event["text"]}
+                        elif kind == "retry":
+                            totals["retries"] += 1
+                            yield event
                         elif kind == "done":
                             calls = event.get("tool_calls") or []
                             usage = event.get("usage") or {}
@@ -550,6 +607,28 @@ def run_stream(
                             yield {"type": "notice", "text": f"{previous} is unavailable ({exc.detail[:160]}); "
                                                              f"this turn continues with the fallback model {model}."}
                             retry_reason = "fallback"
+                    if not retry_reason and _transient(exc) and recoveries < MAX_RECOVERIES:
+                        recoveries += 1
+                        if nothing_yet:
+                            # The request-level retries are used up: wait longer and repeat the step.
+                            wait = RECOVERY_WAITS[min(recoveries, len(RECOVERY_WAITS)) - 1]
+                            totals["retries"] += 1
+                            yield {"type": "retry", "attempt": recoveries, "wait_s": wait,
+                                   "http_status": getattr(exc, "http_status", None) or exc.status,
+                                   "detail": str(exc.detail)[:200]}
+                            waited = 0.0
+                            while waited < wait and not cancel_event.is_set():
+                                pause(min(1.0, wait - waited))
+                                waited += 1.0
+                            stopped = cancel_event.is_set()
+                            retry_reason = "transient"
+                        else:
+                            # The stream broke off mid-reply: keep what arrived, let the model continue.
+                            finish_reason = "interrupted"
+                            calls = []
+                            yield {"type": "notice", "text": "The connection to the model dropped mid-reply; "
+                                                             "Copilot asks it to continue where it stopped."}
+                            break
                     if not retry_reason:
                         text = "".join(content_parts)
                         detail = str(exc.detail if hasattr(exc, "detail") else exc)
@@ -568,8 +647,8 @@ def run_stream(
                 break
 
             content = "".join(content_parts)
-            if not calls and not wrap_up and known and "<tool_call" in content:
-                content, calls = toolcalls.extract_text_calls(content, available or known)
+            if not calls and not wrap_up and known and (toolcalls.has_text_call(content) or text_tools):
+                content, calls = toolcalls.extract_text_calls(content, available or known, allow_fenced=text_tools)
                 raw_blocks = None
             tail = hold.flush() if calls else (hold.flush() + hold.release())
             if tail:
@@ -577,8 +656,19 @@ def run_stream(
                 yield {"type": "delta", "text": tail}
             if wrap_up:
                 calls = []
-            continue_cut = (finish_reason == "length" and not calls and not wrap_up and auto_continue
-                            and continuations < MAX_CONTINUATIONS)
+            if (not calls and not content.strip() and not wrap_up and finish_reason != "length"
+                    and not empty_retried):
+                # An empty reply ends nothing: ask once more instead of stopping silently.
+                empty_retried = True
+                messages.append({"role": "user", "content": (
+                    "[harness] Your last reply was empty. Continue the task: make the next tool call, or "
+                    "give your final answer.")})
+                yield {"type": "notice", "text": "The model returned an empty reply; asking it to continue."}
+                continue
+            interrupted = finish_reason == "interrupted"
+            continue_cut = (finish_reason in ("length", "interrupted") and not calls and not wrap_up
+                            and (auto_continue or interrupted) and continuations < MAX_CONTINUATIONS + (
+                                MAX_RECOVERIES if interrupted else 0))
             if finish_reason == "length" and not calls and not continue_cut:
                 note = "\n\n_(The answer was cut off at the output token limit.)_"
                 content += note
@@ -612,13 +702,29 @@ def run_stream(
             }
             if not calls:
                 if continue_cut:
-                    # Cut off mid-answer: let the model continue where it stopped.
+                    # Cut off mid-answer (output limit or a dropped stream): continue where it stopped.
                     continuations += 1
-                    messages.append({"role": "assistant", "content": content})
+                    if content.strip():
+                        messages.append({"role": "assistant", "content": content})
+                    why = ("was interrupted by a connection problem" if interrupted
+                           else "was cut off at the output token limit")
                     messages.append({"role": "user", "content": (
-                        "[harness] Your reply was cut off at the output token limit. Continue exactly where you "
-                        "stopped, without repeating anything.")})
-                    yield {"type": "notice", "text": "The answer reached the output limit; continuing."}
+                        f"[harness] Your reply {why}. Continue exactly where you stopped, without repeating "
+                        "anything; if you were about to call a tool, call it now.")})
+                    if not interrupted:
+                        yield {"type": "notice", "text": "The answer reached the output limit; continuing."}
+                    continue
+                if (not wrap_up and nudges < MAX_NUDGES and step < max_steps and known
+                        and toolcalls.announces_action(content)):
+                    # The reply announces a next step but calls nothing: the model stopped too early.
+                    nudges += 1
+                    messages.append({"role": "assistant", "content": content})
+                    nudge = feedback.Note("announced_no_call", "info", (
+                        "Your reply announces a next step but makes no tool call, so nothing happened. If work "
+                        "remains, make the call now. If you are finished, give the final answer and say so."))
+                    messages.append({"role": "user", "content": feedback.render([nudge])})
+                    notes_sent += 1
+                    yield {"type": "harness_feedback", "notes": [nudge.as_dict()]}
                     continue
                 open_steps = feedback.open_plan_steps(prefs.get("plan"))
                 if (open_steps and monitor.plan_set_this_turn and not plan_reminded and not wrap_up
@@ -894,6 +1000,9 @@ def run_stream(
             "text_tools": text_tools,
             "fallback": using_fallback,
             "continuations": continuations,
+            "extensions": extensions,
+            "nudges": nudges,
+            "recoveries": recoveries,
             "feedback_notes": notes_sent,
             "packs": sorted(packs_loaded) if tool_loading != "all" else [],
             "stats": {**totals, "duration_s": round(time.monotonic() - turn_started, 1)},

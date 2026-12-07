@@ -130,6 +130,8 @@ class TurnMonitor:
             digest = result_hash({k: v for k, v in result.items() if k not in ("duration_ms",)})
             key = (signature, digest)
             first = self.seen_results.get(key)
+            if result.get("reused"):
+                return  # answered from this turn's cache: nothing new
             if first is None:
                 self.seen_results[key] = step
                 self.step_new[step] = True

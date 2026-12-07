@@ -5,9 +5,11 @@
 * OpenAI-compatible ``/chat/completions`` with SSE deltas, tool-call fragments
   accumulated by index;
 * Anthropic's native ``/v1/messages`` stream (text, thinking and ``tool_use``
-  blocks with ``input_json_delta``).
+  blocks with ``input_json_delta``);
+* OpenAI's ``/responses`` stream, used for OpenCode models that speak only the
+  Responses API (OpenCode's translation into it drops tool results).
 
-Both yield the same events:
+All yield the same events:
 
 ``{"type": "text", "text": ...}``, ``{"type": "reasoning", "text": ...}`` and a
 final ``{"type": "done", "content", "reasoning", "tool_calls", "usage",
@@ -68,12 +70,16 @@ _TOOLS_UNSUPPORTED = re.compile(
 class ProviderError(Exception):
     """A readable provider failure."""
 
-    def __init__(self, detail: str, status: int = 502, code: str = ""):
+    def __init__(self, detail: str, status: int = 502, code: str = "", *, http_status: int | None = None,
+                 headers: dict | None = None):
         super().__init__(detail)
         self.detail = detail
         self.status = status
         self.code = code
         self.mid_stream = False  # raised while reading the stream (the request itself was accepted)
+        # The provider's own HTTP status (0 = not reached); None when the error was not an HTTP answer.
+        self.http_status = http_status
+        self.headers = headers or {}
 
 
 def _code_for(status: int, body: str) -> str:
@@ -116,34 +122,43 @@ def _content_text(value: Any) -> str:
     return ""
 
 
-def _post(info: dict, payload: dict, *, timeout: int):
-    """POST with retries for transient failures. Returns the open response."""
+def _post(info: dict, payload: dict, *, timeout: int, url: str = ""):
+    """One POST. Returns the open response or raises ``ProviderError`` (with ``http_status``)."""
     data = json.dumps(payload).encode("utf-8")
-    url = providers.chat_url(info["base_url"])
+    url = url or providers.chat_url(info["base_url"])
     headers = providers.auth_headers(info["base_url"], info.get("api_key") or "",
-                                     keyless=bool(info.get("keyless")), stream=True)
-    last: providers.ProviderHTTPError | None = None
+                                     keyless=bool(info.get("keyless")), stream=True,
+                                     session=info.get("session_id") or "")
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        return providers.open_request(request, timeout=timeout)
+    except providers.ProviderHTTPError as exc:
+        status = 400 if exc.status in (400, 422) else 502
+        raise ProviderError(exc.detail, status, _code_for(exc.status, f"{exc.body} {exc.detail}"),
+                            http_status=exc.status, headers=exc.headers) from exc
+
+
+def _send(info: dict, payload: dict, *, timeout: int, url: str = "") -> Iterator[dict]:
+    """``_post`` with retries for transient failures; a generator that yields ``retry`` events
+    while it waits and returns the open response (``response = yield from _send(...)``)."""
+    kwargs = {"url": url} if url else {}
     waited = 0.0
     for attempt in range(len(RETRY_DELAYS) + 1):
-        request = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
-            return providers.open_request(request, timeout=timeout)
-        except providers.ProviderHTTPError as exc:
-            last = exc
-            retryable = exc.status in RETRY_STATUS or exc.status == 0
-            if retryable and _code_for(exc.status, f"{exc.body} {exc.detail}") in NO_RETRY_CODES:
-                retryable = False
-            if retryable and attempt < len(RETRY_DELAYS):
-                delay = retry_delay(attempt, exc.headers)
-                if waited + delay > MAX_RETRY_WAIT_S * 2:
-                    break  # do not hold the worker for minutes
-                waited += delay
-                pause(delay)
-                continue
-            break
-    assert last is not None
-    status = 400 if last.status in (400, 422) else 502
-    raise ProviderError(last.detail, status, _code_for(last.status, f"{last.body} {last.detail}")) from last
+            return _post(info, payload, timeout=timeout, **kwargs)
+        except ProviderError as exc:
+            http = exc.http_status
+            retryable = http is not None and (http in RETRY_STATUS or http == 0) and exc.code not in NO_RETRY_CODES
+            if not retryable or attempt >= len(RETRY_DELAYS):
+                raise
+            delay = retry_delay(attempt, exc.headers)
+            if waited + delay > MAX_RETRY_WAIT_S * 2:
+                raise  # do not hold the worker for minutes
+            waited += delay
+            yield {"type": "retry", "attempt": attempt + 1, "wait_s": round(delay, 1), "http_status": http,
+                   "detail": exc.detail[:200]}
+            pause(delay)
+    raise AssertionError("unreachable")
 
 
 def _sse_lines(response) -> Iterator[str]:
@@ -300,7 +315,7 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
     response = None
     for _ in range(len(optional) + 1):
         try:
-            response = _post(info, payload, timeout=timeout)
+            response = yield from _send(info, payload, timeout=timeout)
             break
         except ProviderError as exc:
             if exc.code or exc.status != 400:
@@ -420,6 +435,210 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
         "reasoning": "".join(reasoning),
         "tool_calls": tool_calls,
         "usage": normalize_openai_usage(usage),
+        "finish_reason": finish_reason,
+        "raw_blocks": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# OpenAI Responses API (OpenCode models that speak only this API)
+# ---------------------------------------------------------------------------
+def _responses_parts(content) -> str | list[dict]:
+    if not isinstance(content, list):
+        return _content_text(content) if not isinstance(content, str) else content
+    parts: list[dict] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "text":
+            parts.append({"type": "input_text", "text": str(part.get("text") or "")})
+        elif part.get("type") == "image_url":
+            url = (part.get("image_url") or {}).get("url") if isinstance(part.get("image_url"), dict) else part.get("image_url")
+            if url:
+                parts.append({"type": "input_image", "image_url": str(url)})
+    return parts
+
+
+def to_responses(messages: list[dict]) -> tuple[str, list[dict]]:
+    """Chat Completions messages → Responses ``(instructions, input)``.
+
+    System messages become ``instructions``; assistant tool calls become ``function_call``
+    items and tool messages ``function_call_output`` items with a string ``output``.
+    """
+    system: list[str] = []
+    items: list[dict] = []
+    for message in _strip_private(messages):
+        role = message.get("role")
+        content = message.get("content")
+        if role == "system":
+            text = _content_text(content) if not isinstance(content, str) else content
+            if text.strip():
+                system.append(text)
+        elif role == "tool":
+            output = content if isinstance(content, str) else (
+                _content_text(content) if isinstance(content, list) else json.dumps(content, default=str))
+            items.append({"type": "function_call_output", "call_id": str(message.get("tool_call_id") or ""),
+                          "output": output or ""})
+        elif role == "assistant":
+            text = _content_text(content) if not isinstance(content, str) else content
+            if text and text.strip():
+                items.append({"role": "assistant", "content": text})
+            for call in message.get("tool_calls") or []:
+                fn = (call or {}).get("function") or {}
+                arguments = fn.get("arguments")
+                items.append({"type": "function_call", "call_id": str(call.get("id") or ""),
+                              "name": str(fn.get("name") or ""),
+                              "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments or {})})
+        else:
+            parts = _responses_parts(content)
+            if parts:
+                items.append({"role": "user", "content": parts})
+    return "\n\n".join(system), items
+
+
+def to_responses_tools(tools: list[dict] | None) -> list[dict]:
+    out = []
+    for tool in tools or []:
+        fn = (tool or {}).get("function") or {}
+        if fn.get("name"):
+            out.append({"type": "function", "name": fn["name"], "description": fn.get("description") or "",
+                        "parameters": fn.get("parameters") or {"type": "object", "properties": {}}})
+    return out
+
+
+def normalize_responses_usage(usage: dict) -> dict:
+    usage = dict(usage or {})
+    out = {"prompt_tokens": int(usage.get("input_tokens") or 0),
+           "completion_tokens": int(usage.get("output_tokens") or 0)}
+    out["total_tokens"] = int(usage.get("total_tokens") or (out["prompt_tokens"] + out["completion_tokens"]))
+    cached = (usage.get("input_tokens_details") or {}).get("cached_tokens")
+    reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
+    if cached:
+        out["cache_read_tokens"] = int(cached)
+    if reasoning:
+        out["reasoning_tokens"] = int(reasoning)
+    return out
+
+
+def _stream_responses(info: dict, *, model, messages, tools, timeout, reasoning_effort, max_tokens,
+                      tool_choice=None) -> Iterator[dict]:
+    instructions, items = to_responses(messages)
+    payload: dict[str, Any] = {"model": model, "input": items, "stream": True, "store": False}
+    if instructions:
+        payload["instructions"] = instructions
+    if tools:
+        payload["tools"] = to_responses_tools(tools)
+        payload["tool_choice"] = tool_choice if tool_choice in ("auto", "none", "required") else "auto"
+    if reasoning_effort in ("low", "medium", "high"):
+        payload["reasoning"] = {"effort": reasoning_effort}
+    if max_tokens:
+        payload["max_output_tokens"] = int(max_tokens)
+
+    url = providers.responses_url(info["base_url"])
+    optional = ("reasoning", "tool_choice", "max_output_tokens", "store")
+    response = None
+    for _ in range(len(optional) + 1):
+        try:
+            response = yield from _send(info, payload, timeout=timeout, url=url)
+            break
+        except ProviderError as exc:
+            if exc.code or exc.status != 400:
+                raise
+            detail = exc.detail.lower()
+            named = next((f for f in optional if f in payload and f in detail), None)
+            if named:
+                payload.pop(named, None)
+                continue
+            if any(f in payload for f in optional):
+                for field in optional:
+                    payload.pop(field, None)
+                continue
+            raise
+    assert response is not None
+
+    content: list[str] = []
+    reasoning: list[str] = []
+    calls: dict[str, dict] = {}  # by output item id, in arrival order
+    usage: dict = {}
+    status = ""
+    incomplete = ""
+    try:
+        with response:
+            for line in _sse_lines(response):
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    event = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = str(event.get("type") or "")
+                if kind == "response.output_text.delta":
+                    text = str(event.get("delta") or "")
+                    if text:
+                        content.append(text)
+                        yield {"type": "text", "text": text}
+                elif kind in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                    text = str(event.get("delta") or "")
+                    if text:
+                        reasoning.append(text)
+                        yield {"type": "reasoning", "text": text}
+                elif kind in ("response.output_item.added", "response.output_item.done"):
+                    item = event.get("item") or {}
+                    if item.get("type") == "function_call":
+                        key = str(item.get("id") or item.get("call_id") or len(calls))
+                        slot = calls.setdefault(key, {"id": "", "name": "", "arguments": ""})
+                        slot["id"] = str(item.get("call_id") or slot["id"])
+                        slot["name"] = str(item.get("name") or slot["name"])
+                        if kind.endswith(".done") and isinstance(item.get("arguments"), str):
+                            slot["arguments"] = item["arguments"]
+                elif kind == "response.function_call_arguments.delta":
+                    key = str(event.get("item_id") or "")
+                    slot = calls.setdefault(key, {"id": "", "name": "", "arguments": ""})
+                    slot["arguments"] += str(event.get("delta") or "")
+                elif kind == "response.function_call_arguments.done":
+                    key = str(event.get("item_id") or "")
+                    if key in calls and isinstance(event.get("arguments"), str):
+                        calls[key]["arguments"] = event["arguments"]
+                elif kind in ("response.completed", "response.incomplete"):
+                    body = event.get("response") or {}
+                    usage = body.get("usage") or usage
+                    status = str(body.get("status") or kind.split(".")[-1])
+                    incomplete = str((body.get("incomplete_details") or {}).get("reason") or "")
+                elif kind in ("response.failed", "error"):
+                    error = (event.get("response") or {}).get("error") or event.get("error") or event
+                    detail = error.get("message") if isinstance(error, dict) else str(error)
+                    raise ProviderError(f"The provider reported: {detail}", 502, _code_for(0, str(detail)))
+    except ProviderError as exc:
+        exc.mid_stream = True
+        raise
+    except Exception as exc:  # noqa: BLE001
+        error = ProviderError(f"The provider stream failed: {exc}", 502)
+        error.mid_stream = True
+        raise error from exc
+
+    finish_reason = "length" if incomplete == "max_output_tokens" else ("stop" if status else "")
+    tool_calls = []
+    for slot in calls.values():
+        if not slot["name"]:
+            continue
+        entry = {"id": slot["id"] or f"call_{len(tool_calls) + 1}", "type": "function",
+                 "function": {"name": slot["name"], "arguments": slot["arguments"] or "{}"}}
+        if finish_reason == "length" and not _arguments_complete(slot["arguments"]):
+            entry["truncated"] = True
+        tool_calls.append(entry)
+    if tool_calls and finish_reason == "stop":
+        finish_reason = "tool_calls"
+    yield {
+        "type": "done",
+        "content": "".join(content),
+        "reasoning": "".join(reasoning),
+        "tool_calls": tool_calls,
+        "usage": normalize_responses_usage(usage),
         "finish_reason": finish_reason,
         "raw_blocks": None,
     }
@@ -631,11 +850,11 @@ def _stream_anthropic(info: dict, *, model, messages, tools, timeout, reasoning_
     if cache:
         apply_cache_control(payload)
     try:
-        response = _post(info, payload, timeout=timeout)
+        response = yield from _send(info, payload, timeout=timeout)
     except ProviderError as exc:
         if exc.status == 400 and "output_config" in payload and re.search(r"effort|output_config", exc.detail, re.I):
             payload.pop("output_config", None)
-            response = _post(info, payload, timeout=timeout)
+            response = yield from _send(info, payload, timeout=timeout)
         elif exc.status == 400 and not exc.code and re.search(r"cache_control", exc.detail, re.I):
             # An Anthropic-compatible proxy without prompt caching: send the plain request.
             payload["system"] = system or None
@@ -645,7 +864,7 @@ def _stream_anthropic(info: dict, *, model, messages, tools, timeout, reasoning_
             if payload["tools"] is None:
                 payload.pop("tools")
             payload["messages"] = to_anthropic(messages)[1]
-            response = _post(info, payload, timeout=timeout)
+            response = yield from _send(info, payload, timeout=timeout)
         else:
             raise
 
@@ -766,7 +985,7 @@ def stream_completion(
     tools: list[dict] | None = None,
     temperature: float = 0.2,
     timeout_s: int = 180,
-    session_id: str = "",  # noqa: ARG001 - kept for callers
+    session_id: str = "",
     profile_id: str | None = None,
     reasoning_effort: str | None = None,
     max_tokens: int | None = None,
@@ -781,9 +1000,12 @@ def stream_completion(
     ``"none"`` keeps the tool definitions but forbids calls.  A stream that fails
     with a transient error *before* anything was yielded is retried once; after the
     first token nothing is retried (it would duplicate text).  ``deadline_s`` caps
-    the wall-clock time of one call.
+    the wall-clock time of one call.  ``session_id`` names the conversation for
+    providers that need a stable per-conversation id (OpenCode Go).
     """
     info = info or provider_config(db, profile_id)
+    if session_id:
+        info = {**info, "session_id": session_id}
     if not info.get("api_key") and not info.get("keyless"):
         raise ProviderError(
             "No API key is configured for this endpoint. Add one in Copilot → Settings → API keys, "
@@ -797,9 +1019,16 @@ def stream_completion(
     started = time.monotonic()
     limit = float(deadline_s) if deadline_s else None
 
+    responses = (providers.flavor_for(info["base_url"]) == "opencode"
+                 and providers.opencode_native_api(info, model) == "responses")
+
     def attempt() -> Iterator[dict]:
         if providers.kind_for(info["base_url"]) == "anthropic":
             return _stream_anthropic(info, model=model, messages=messages, tools=tools, timeout=timeout,
+                                     reasoning_effort=reasoning_effort, max_tokens=max_tokens,
+                                     tool_choice=tool_choice)
+        if responses:
+            return _stream_responses(info, model=model, messages=messages, tools=tools, timeout=timeout,
                                      reasoning_effort=reasoning_effort, max_tokens=max_tokens,
                                      tool_choice=tool_choice)
         return _stream_openai(info, model=model, messages=messages, tools=tools, temperature=temperature,

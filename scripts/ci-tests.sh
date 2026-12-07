@@ -45,6 +45,13 @@ TESTS=(
   tests/test_agent_harness.py
   tests/test_agent_artifact_tools.py
   tests/test_agent_workbench.py
+  tests/test_agent_longhorizon.py
+  tests/test_agent_notebook.py
+  tests/test_agent_analysis.py
+  tests/test_agent_browser.py
+  tests/test_agent_sandbox.py
+  tests/test_agent_vision.py
+  tests/test_graph_policy.py
   tests/test_cellgemma_studio.py
   tests/test_bunches.py
   tests/test_education.py

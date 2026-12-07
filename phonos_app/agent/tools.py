@@ -1636,6 +1636,22 @@ def available_specs(*, web_enabled: bool = True, is_admin: bool = True, shell_en
             and (browser_enabled or spec.category != "Browser")]
 
 
+# Read-only tools whose answer does not change within a turn unless something is
+# written: an identical second call in the same turn reuses the first result
+# (saves network calls and steps). Live state (jobs, queues, the page, notebooks,
+# the 3D view) is never reused.
+REUSABLE_CATEGORIES = {"Science", "Web", "Literature", "Bio", "Lab maths", "Databases", "Files", "Workspace",
+                       "Memory", "Artifacts", "Graph", "Models", "Search"}
+NOT_REUSABLE = {"get_datetime", "check_model_ready", "get_model_runtime", "tool_search", "global_search"}
+
+
+def reusable(spec: ToolSpec | None) -> bool:
+    """Whether an identical call to ``spec`` may reuse an earlier result in the same turn."""
+    if spec is None or spec.mutates or spec.approval or spec.special or spec.action:
+        return False
+    return spec.category in REUSABLE_CATEGORIES and spec.name not in NOT_REUSABLE
+
+
 def schemas_for(*, web_enabled: bool = True, write_mode: bool = False, is_admin: bool = True,
                 shell_enabled: bool = True, exclude: set[str] | None = None, packs: set[str] | None = None,
                 browser_enabled: bool = False) -> list[dict]:

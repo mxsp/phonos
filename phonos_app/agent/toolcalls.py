@@ -106,6 +106,14 @@ def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
     props = schema.get("properties") or {}
     problems: list[str] = []
     fixed = dict(arguments)
+    # Misspelled or differently cased parameter names ("Query", "smile", "pdbid"):
+    # rename to the schema's name when the match is clear and the name is free.
+    for key in list(fixed):
+        if key in props or not props:
+            continue
+        target = _closest_param(key, props, fixed)
+        if target:
+            fixed[target] = fixed.pop(key)
     for key in schema.get("required") or []:
         if key not in fixed or fixed[key] in (None, ""):
             problems.append(f"missing required parameter '{key}'")
@@ -115,6 +123,13 @@ def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
             continue
         expected = spec.get("type")
         if isinstance(expected, list):
+            continue
+        if isinstance(spec.get("enum"), list) and isinstance(value, str) and value not in spec["enum"]:
+            # Fix clear slips ("Date" → "date", "cited_by_count" → "cited"); anything else is left to the
+            # tool, which may accept aliases or explain the choices itself.
+            choice = _closest_enum(value, spec["enum"])
+            if choice is not None:
+                fixed[key] = choice
             continue
         py = _TYPES.get(expected or "")
         if py is None or value is None:
@@ -153,6 +168,39 @@ def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
             continue
         problems.append(f"'{key}' must be of type {expected}")
     return fixed, problems
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(text).lower())
+
+
+def _closest_param(key: str, props: dict, present: dict) -> str | None:
+    free = [p for p in props if p not in present]
+    if not free:
+        return None
+    norm = _norm(key)
+    exact = [p for p in free if _norm(p) == norm]
+    if len(exact) == 1:
+        return exact[0]
+    # singular/plural and a few letters off ("smile" → "smiles", "accesion" → "accession")
+    close = difflib.get_close_matches(key.lower(), [p.lower() for p in free], n=2, cutoff=0.82)
+    if len(close) == 1:
+        return next(p for p in free if p.lower() == close[0])
+    return None
+
+
+def _closest_enum(value: str, choices: list):
+    norm = _norm(value)
+    if not norm:
+        return None
+    by_norm = {_norm(c): c for c in choices if isinstance(c, str)}
+    if norm in by_norm:
+        return by_norm[norm]
+    starts = [c for n, c in by_norm.items() if n.startswith(norm) or norm.startswith(n)]
+    if len(starts) == 1:
+        return starts[0]
+    close = difflib.get_close_matches(norm, list(by_norm), n=2, cutoff=0.8)
+    return by_norm[close[0]] if len(close) == 1 else None
 
 
 def call_signature(name: str, arguments: dict) -> str:

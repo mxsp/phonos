@@ -350,6 +350,7 @@ def run_stream(
     stopped = False
     wrap_up = False
     failures: dict[str, int] = {}
+    reuse: dict[str, tuple[int, dict]] = {}  # identical read-only calls in this turn
     monitor = feedback.TurnMonitor(max_steps=max_steps)
     notes_sent = 0
     last_calls: list[dict] = []
@@ -727,6 +728,14 @@ def run_stream(
                             result.setdefault("hint", "The job is still running. Wait once more if the user "
                                                       "expects the result now; otherwise tell them it continues "
                                                       "in the background.")
+                    # -- identical read-only call earlier in this turn: reuse it ---------
+                    if result is None and signature in reuse:
+                        first_step, cached = reuse[signature]
+                        result = dict(cached)
+                        result["reused"] = True
+                        result["note"] = (f"[harness] Same call as in step {first_step} of this turn; the result was "
+                                          "reused, not fetched again. Use it instead of repeating the call.")
+                        ok = True
                     # -- normal tools -----------------------------------------------
                     if result is None:
                         try:
@@ -747,6 +756,10 @@ def run_stream(
                     failures[signature] = failures.get(signature, 0) + 1
                     result["ok"] = False
                     feedback.annotate_error(result, error_kind)
+                elif spec is not None and (spec.mutates or spec.approval):
+                    reuse.clear()  # something changed: earlier reads may be stale
+                elif tool_registry.reusable(spec) and not result.get("reused") and signature not in reuse:
+                    reuse[signature] = (step, {k: v for k, v in result.items() if not str(k).startswith("_")})
                 artifact_events = []
                 images = result.pop("_images", None)
                 if images:

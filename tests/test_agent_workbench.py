@@ -391,3 +391,77 @@ def test_library_context_in_prompt(env, monkeypatch):
         assert runner.library_context(db, user, None, "RMSD", {"library_context": "off"}) == ""
         assert runner.library_context(db, {"id": ids["wsci"]}, None, "RMSD", {}) == ""
         assert "paper library" in harness.library_block(block) and harness.library_block("") == ""
+
+
+# ---------------------------------------------------------------------------
+# system prompt and tool calling
+# ---------------------------------------------------------------------------
+def test_harness_covers_research_method_and_citations():
+    from phonos_app.agent import harness
+
+    text = harness.DEFAULT_HARNESS
+    for phrase in ("## Research method", "## Evidence and citations", "[P12:3]", "show_artifact",
+                   "library_add", "model prediction", "{max_steps}", "{permission}"):
+        assert phrase in text
+    rules = harness.rules_block(web_enabled=False, shell_ready=False, mode="ask")
+    assert "library_search" in rules and "DISABLED" in rules
+
+
+def test_argument_repair():
+    from phonos_app.agent import toolcalls
+
+    schema = {"type": "object", "properties": {
+        "query": {"type": "string"}, "smiles": {"type": "string"}, "limit": {"type": "integer"},
+        "sort": {"type": "string", "enum": ["relevance", "date", "cited"]},
+        "direction": {"type": "string", "enum": ["references", "cited_by"]}}, "required": ["query"]}
+    fixed, problems = toolcalls.validate({"Query": "trp", "smile": "CCO", "limit": "5", "sort": "Date",
+                                          "direction": "cited-by"}, schema)
+    assert problems == [] and fixed == {"query": "trp", "smiles": "CCO", "limit": 5, "sort": "date",
+                                        "direction": "cited_by"}
+    # Unclear values are left for the tool; unrelated extra keys are kept.
+    fixed, problems = toolcalls.validate({"query": "x", "sort": "banana", "project_id": 3}, schema)
+    assert fixed["sort"] == "banana" and fixed["project_id"] == 3 and problems == []
+    # A name already present is never overwritten by a near match.
+    fixed, _ = toolcalls.validate({"query": "a", "querys": "b"}, schema)
+    assert fixed["query"] == "a" and fixed["querys"] == "b"
+
+
+def test_reusable_tools():
+    from phonos_app.agent import tools
+
+    assert tools.reusable(tools.TOOLS["paper_search"]) and tools.reusable(tools.TOOLS["uniprot_entry"])
+    assert not tools.reusable(tools.TOOLS["library_add"]) and not tools.reusable(tools.TOOLS["get_job"])
+    assert not tools.reusable(tools.TOOLS["wait_for_job"]) and not tools.reusable(tools.TOOLS["get_datetime"])
+    assert not tools.reusable(None)
+
+
+def test_runner_reuses_identical_reads_in_a_turn(env, monkeypatch):
+    client, ids, login, pid = env
+    from phonos_app.agent import runner, tools
+
+    calls = []
+    monkeypatch.setattr(tools.TOOLS["library_list"], "handler", lambda ctx, args: (calls.append(args), {"ok": True, "summary": "0 papers", "papers": []})[1])
+    steps = [[("library_list", {"text": "x"})], [("library_list", {"text": "x"}), ("save_note", {"title": "t", "content": "c"})],
+             [("library_list", {"text": "x"})], None]
+
+    def fake_stream(info, messages, **kwargs):
+        index = sum(1 for m in messages if m.get("role") == "assistant")
+        step = steps[min(index, len(steps) - 1)]
+        if step is None:
+            yield {"type": "delta", "text": "done"}
+            yield {"type": "done", "tool_calls": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+            return
+        yield {"type": "done", "tool_calls": [
+            {"id": f"c{index}_{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
+            for i, (n, a) in enumerate(step)], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    assert client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
+                                                   "web_enabled": False, "max_steps": 10}).status_code == 200
+    chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
+    body = client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "go", "context": {}}).get_data(as_text=True)
+    results = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
+    lib_results = [r for r in results if r.get("type") == "tool_result" and r["name"] == "library_list"]
+    assert len(lib_results) == 3 and all(r["ok"] for r in lib_results)
+    # Step 1 ran, step 2 reused it, save_note (a write) cleared the cache, step 3 ran again.
+    assert len(calls) == 2

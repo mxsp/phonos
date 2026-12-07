@@ -934,6 +934,9 @@ def run_both(
     # Start (or find) the shared Redis once, before both children look for it.
     _ensure_redis(base_dir, None)
     child_env = dict(os.environ, PHONOS_AUTOFIX_DONE="1")
+    if getattr(sys, "frozen", False):
+        # A server that installs an update on Windows restarts this supervisor, so both servers come back.
+        child_env["PHONOS_SUPERVISOR_ARGV"] = json.dumps([sys.executable, *sys.argv[1:]])
     print(f"Starting Phonos Playground (:{playground_port}) and Production (:{production_port}) side by side…")
     procs = [subprocess.Popen(pg_cmd, env=child_env), subprocess.Popen(prod_cmd, env=child_env)]
 

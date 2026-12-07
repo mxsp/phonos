@@ -61,6 +61,16 @@ Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Phonos Loca
 Filename: "winget.exe"; Parameters: "install --id Docker.DockerDesktop -e --silent --accept-package-agreements --accept-source-agreements"; Flags: runhidden waituntilterminated skipifdoesntexist; Tasks: installdocker
 Filename: "{app}\Phonos.exe"; Parameters: "--mode production"; Description: "Launch Phonos Lab Workbench now"; Flags: nowait postinstall skipifsilent
 
+[InstallDelete]
+; An in-app update may have replaced the library folder; install a clean copy over it.
+Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\.phonos-update"
+
+[UninstallDelete]
+; Files written by in-app updates are not in the installer's log, so remove them explicitly.
+Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\.phonos-update"
+
 [UninstallRun]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Phonos Localnet (5040-5041)"""; Flags: runhidden; RunOnceId: "RemovePhonosFirewallRule"
 

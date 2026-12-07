@@ -264,3 +264,185 @@ def test_progress_updates_during_apply_up_to_date(monkeypatch):
     prog = updater.get_update_progress()
     assert prog["active"] is False
     assert prog["phase"] == "done"
+
+
+# --- Windows folder bundles (PyInstaller --onedir) ---------------------------------
+
+def _bundle_zip(tmp_path, version="new", with_lib=True):
+    import zipfile
+
+    archive = tmp_path / "phonos-windows-x64.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("phonos/Phonos.exe", f"exe-{version}")
+        if with_lib:
+            zf.writestr("phonos/_internal/python312.dll", f"dll-{version}")
+            zf.writestr("phonos/_internal/base_library.zip", f"lib-{version}")
+        zf.writestr("phonos/Start-Phonos-Production.bat", "@echo off\n")
+    return archive
+
+
+def _installed_bundle(tmp_path):
+    install = tmp_path / "Phonos"
+    (install / "_internal").mkdir(parents=True)
+    (install / "Phonos.exe").write_text("exe-old")
+    (install / "_internal" / "python312.dll").write_text("dll-old")
+    (install / "_internal" / "only-in-old.pyd").write_text("stale")
+    (install / "unins000.exe").write_text("uninstaller")  # written by the installer, not in the zip
+    return install
+
+
+def test_windows_asset_is_the_zip_not_the_installer(monkeypatch):
+    assets = [updater.ReleaseAsset(n, f"https://github.com/x/y/releases/download/v9/{n}") for n in (
+        "phonos-linux-x64.tar.gz", "Phonos-Setup-x64.exe", "phonos-windows-x64.zip", "SHA256SUMS.txt")]
+    monkeypatch.setattr(updater.platform, "system", lambda: "Windows")
+    assert updater._match_platform_asset(assets).name == "phonos-windows-x64.zip"
+    monkeypatch.setattr(updater.platform, "system", lambda: "Linux")
+    assert updater._match_platform_asset(assets).name == "phonos-linux-x64.tar.gz"
+
+
+def test_folder_bundle_detection(tmp_path):
+    install = _installed_bundle(tmp_path)
+    assert updater.is_folder_bundle(install / "Phonos.exe")
+    (tmp_path / "single").mkdir()
+    assert not updater.is_folder_bundle(tmp_path / "single" / "phonos")
+
+
+def test_stage_bundle_extracts_exe_and_libraries(tmp_path):
+    install = _installed_bundle(tmp_path)
+    leftover = install / updater.UPDATE_DIR_NAME / "staged" / "junk.txt"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("from an earlier attempt")
+    staged = updater.stage_bundle(install / "Phonos.exe", _bundle_zip(tmp_path))
+    assert staged == install / updater.UPDATE_DIR_NAME / "staged"
+    assert (staged / "Phonos.exe").read_text() == "exe-new"
+    assert (staged / "_internal" / "python312.dll").read_text() == "dll-new"
+    assert not (staged / "junk.txt").exists()
+    assert not (install / updater.UPDATE_DIR_NAME / "incoming").exists()
+    assert (install / "Phonos.exe").read_text() == "exe-old"  # nothing installed yet
+
+
+def test_stage_bundle_rejects_archives_without_the_library_folder(tmp_path):
+    install = _installed_bundle(tmp_path)
+    with pytest.raises(RuntimeError, match="_internal"):
+        updater.stage_bundle(install / "Phonos.exe", _bundle_zip(tmp_path, with_lib=False))
+    assert (install / "Phonos.exe").read_text() == "exe-old"
+
+
+def test_swap_bundle_replaces_exe_and_libraries_and_keeps_the_rest(tmp_path):
+    install = _installed_bundle(tmp_path)
+    staged = updater.stage_bundle(install / "Phonos.exe", _bundle_zip(tmp_path))
+    backup = install / updater.UPDATE_DIR_NAME / "previous"
+    updater.swap_bundle(install, staged, backup)
+    assert (install / "Phonos.exe").read_text() == "exe-new"
+    assert (install / "_internal" / "python312.dll").read_text() == "dll-new"
+    assert not (install / "_internal" / "only-in-old.pyd").exists()  # the whole library folder is replaced
+    assert (install / "unins000.exe").read_text() == "uninstaller"
+    assert (backup / "Phonos.exe").read_text() == "exe-old"
+    assert (backup / "_internal" / "only-in-old.pyd").exists()
+    assert not staged.exists()
+
+
+def test_swap_bundle_restores_the_previous_version_on_failure(tmp_path, monkeypatch):
+    install = _installed_bundle(tmp_path)
+    staged = updater.stage_bundle(install / "Phonos.exe", _bundle_zip(tmp_path))
+    real_replace = updater.os.replace
+
+    def flaky(src, dst):
+        if Path(src).name == "_internal" and Path(src).parent == staged:
+            raise OSError("in use")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(updater.os, "replace", flaky)
+    with pytest.raises(OSError):
+        updater.swap_bundle(install, staged, install / updater.UPDATE_DIR_NAME / "previous")
+    assert (install / "Phonos.exe").read_text() == "exe-old"
+    assert (install / "_internal" / "python312.dll").read_text() == "dll-old"
+    assert (install / "unins000.exe").exists()
+
+
+def test_relaunch_restarts_the_supervisor_without_credentials(monkeypatch):
+    from phonos_app.helpers import restart
+
+    supervisor = ["C:\\Phonos\\Phonos.exe", "both", "--admin-user", "admin", "--admin-password=secret123"]
+    monkeypatch.setattr(restart, "_SPEC", {
+        "argv": ["C:\\Phonos\\Phonos.exe", "--mode", "production", "--port", "5041"],
+        "env": {"PATH": "x", "PHONOS_AUTOFIX_DONE": "1", "PHONOS_SUPERVISOR_ARGV": updater.json.dumps(supervisor)},
+    })
+    argv, env = updater.relaunch_command()
+    assert argv == ["C:\\Phonos\\Phonos.exe", "both"]
+    assert "PHONOS_SUPERVISOR_ARGV" not in env and "PHONOS_AUTOFIX_DONE" not in env
+
+    monkeypatch.setattr(restart, "_SPEC", {"argv": ["C:\\Phonos\\Phonos.exe", "--mode", "production"],
+                                            "env": {"PATH": "x"}})
+    argv, env = updater.relaunch_command()
+    assert argv == ["C:\\Phonos\\Phonos.exe", "--mode", "production"]
+    assert env == {"PATH": "x"}
+
+
+@pytest.mark.parametrize("restart_after", [True, False])
+def test_windows_swap_helper_is_started_detached(tmp_path, monkeypatch, restart_after):
+    from phonos_app.helpers import restart
+
+    install = _installed_bundle(tmp_path)
+    staged = updater.stage_bundle(install / "Phonos.exe", _bundle_zip(tmp_path))
+    data_dir = "C:\\Users\\Jane Doe\\AppData\\Local\\Phonos\\data"
+    monkeypatch.setattr(restart, "_SPEC", {"argv": [str(install / "Phonos.exe"), "--mode", "production",
+                                                    "--data-dir", data_dir], "env": {"PATH": "x"}})
+    started, threads = [], []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda cmd, **kw: started.append((cmd, kw)))
+    monkeypatch.setattr(updater.threading, "Thread", lambda **kw: threads.append(kw) or type(
+        "T", (), {"start": lambda self: None})())
+    result = updater.schedule_windows_swap(install / "Phonos.exe", staged, restart=restart_after)
+
+    assert result is restart_after
+    (cmd, kw), = started
+    script = Path(cmd[cmd.index("-File") + 1])
+    assert script.read_bytes().startswith(b"\xef\xbb\xbf")  # BOM for Windows PowerShell 5.1
+    assert "Move-WithRetry" in script.read_text(encoding="utf-8-sig")
+    assert cmd[cmd.index("-InstallDir") + 1] == str(install)
+    assert cmd[cmd.index("-StagedDir") + 1] == str(staged)
+    assert kw["env"] == {"PATH": "x"}
+    relaunch = install / updater.UPDATE_DIR_NAME / "relaunch.json"
+    if restart_after:
+        assert "-StopLeftovers" in cmd and cmd[cmd.index("-RelaunchFile") + 1] == str(relaunch)
+        spec = updater.json.loads(relaunch.read_text())
+        assert spec["exe"] == str(install / "Phonos.exe")
+        assert f'"{data_dir}"' in spec["args"]  # paths with spaces stay one argument
+        assert len(threads) == 1  # exits so the helper can replace the files
+    else:
+        assert "-StopLeftovers" not in cmd and "-RelaunchFile" not in cmd
+        assert not relaunch.exists()
+        assert threads == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the real PowerShell swap helper")
+def test_windows_swap_script_end_to_end(tmp_path):
+    import time
+
+    install = _installed_bundle(tmp_path)
+    staged = updater.stage_bundle(install / "Phonos.exe", _bundle_zip(tmp_path))
+    files = updater.write_windows_swap_files(install / "Phonos.exe", staged)
+    marker = tmp_path / "relaunched.txt"
+    files["relaunch"].write_text(updater.json.dumps({
+        "exe": "cmd.exe", "args": f'/c echo started> "{marker}"', "cwd": str(tmp_path)}))
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    proc = subprocess.run([
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", str(files["script"]), "-ParentPid", str(gone.pid), "-InstallDir", str(install),
+        "-StagedDir", str(staged), "-BackupDir", str(files["backup"]), "-ExeName", "Phonos.exe",
+        "-RelaunchFile", str(files["relaunch"]), "-LogFile", str(files["log"]), "-StopLeftovers",
+    ], capture_output=True, text=True, timeout=180)
+    log = files["log"].read_text(encoding="utf-8-sig") if files["log"].exists() else ""
+    assert proc.returncode == 0, (proc.stdout, proc.stderr, log)
+    assert (install / "Phonos.exe").read_text() == "exe-new"
+    assert (install / "_internal" / "python312.dll").read_text() == "dll-new"
+    assert not (install / "_internal" / "only-in-old.pyd").exists()
+    assert (install / "unins000.exe").read_text() == "uninstaller"
+    assert (files["backup"] / "Phonos.exe").read_text() == "exe-old"
+    assert not staged.exists() and not files["relaunch"].exists()
+    for _ in range(50):
+        if marker.exists():
+            break
+        time.sleep(0.2)
+    assert marker.exists(), log

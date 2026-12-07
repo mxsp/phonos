@@ -644,6 +644,303 @@ def install_binary(exe_path: Path, archive_path: Path, extract_dir: Path) -> Pat
     return backup
 
 
+# --- folder bundles (Windows --onedir builds) ------------------------------------
+# A Windows build is a folder: Phonos.exe next to an ``_internal`` directory holding Python and every
+# library. Replacing only the .exe would pair it with the old libraries, and Windows will not move
+# files of a running program, so the new folder is staged inside the install folder and a small
+# PowerShell helper swaps it in once this process has exited, then starts Phonos again.
+
+UPDATE_DIR_NAME = ".phonos-update"
+_BUNDLE_LIB_DIR = "_internal"
+_CREDENTIAL_FLAGS = ("--admin-user", "--admin-password", "--admin-name")
+
+WINDOWS_SWAP_SCRIPT = r"""# Written by the Phonos updater. Swaps a staged release into the install folder after Phonos exits.
+param(
+    [Parameter(Mandatory = $true)][int]$ParentPid,
+    [Parameter(Mandatory = $true)][string]$InstallDir,
+    [Parameter(Mandatory = $true)][string]$StagedDir,
+    [Parameter(Mandatory = $true)][string]$BackupDir,
+    [Parameter(Mandatory = $true)][string]$ExeName,
+    [string]$RelaunchFile = "",
+    [string]$LogFile = "",
+    [int]$WaitSeconds = 30,
+    [switch]$StopLeftovers
+)
+$ErrorActionPreference = "Stop"
+
+function Write-Log([string]$Message) {
+    if (-not $LogFile) { return }
+    $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    try { "$ts  $Message" | Out-File -FilePath $LogFile -Append -Encoding utf8 } catch {}
+}
+
+# Antivirus scanners and the indexer hold new files for a moment, so moves are retried.
+function Move-WithRetry([string]$From, [string]$To) {
+    for ($i = 1; $i -le 40; $i++) {
+        try {
+            Move-Item -LiteralPath $From -Destination $To -Force
+            return
+        } catch {
+            if ($i -eq 40) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+
+Write-Log "Waiting for Phonos (PID $ParentPid) to exit"
+try { Wait-Process -Id $ParentPid -Timeout 120 -ErrorAction SilentlyContinue } catch {}
+
+# Anything else still running from this folder (notebook kernels, the second server of
+# "phonos both", a server the command line updated) keeps its files locked.
+$exePath = Join-Path $InstallDir $ExeName
+$deadline = (Get-Date).AddSeconds($WaitSeconds)
+do {
+    $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path -ieq $exePath) })
+    if ($left.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 500
+} while ((Get-Date) -lt $deadline)
+if ($left.Count -gt 0) {
+    if (-not $StopLeftovers) {
+        Write-Log "Phonos is still running; the staged update stays in $StagedDir until the next update attempt."
+        exit 2
+    }
+    foreach ($proc in $left) {
+        Write-Log "Stopping leftover process $($proc.Id)"
+        try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    Start-Sleep -Seconds 1
+}
+
+$moved = New-Object System.Collections.Generic.List[object]
+$ok = $true
+try {
+    if (Test-Path -LiteralPath $BackupDir) { Remove-Item -LiteralPath $BackupDir -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+    foreach ($item in @(Get-ChildItem -LiteralPath $StagedDir -Force)) {
+        $target = Join-Path $InstallDir $item.Name
+        $backup = Join-Path $BackupDir $item.Name
+        $hadOld = Test-Path -LiteralPath $target
+        if ($hadOld) { Move-WithRetry $target $backup }
+        $moved.Add(@{ Target = $target; Backup = $backup; HadOld = $hadOld; New = $false })
+        Move-WithRetry $item.FullName $target
+        $moved[$moved.Count - 1].New = $true
+    }
+    Write-Log "Installed the new release into $InstallDir (previous version kept in $BackupDir)"
+} catch {
+    $ok = $false
+    Write-Log "Update failed, restoring the previous version: $($_.Exception.Message)"
+    for ($i = $moved.Count - 1; $i -ge 0; $i--) {
+        $entry = $moved[$i]
+        try {
+            if ($entry.New -and (Test-Path -LiteralPath $entry.Target)) {
+                Remove-Item -LiteralPath $entry.Target -Recurse -Force
+            }
+            if ($entry.HadOld) { Move-WithRetry $entry.Backup $entry.Target }
+        } catch {
+            Write-Log "Could not restore $($entry.Target): $($_.Exception.Message)"
+        }
+    }
+}
+try { Remove-Item -LiteralPath $StagedDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+
+if ($RelaunchFile -and (Test-Path -LiteralPath $RelaunchFile)) {
+    try {
+        $spec = Get-Content -LiteralPath $RelaunchFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        Remove-Item -LiteralPath $RelaunchFile -Force -ErrorAction SilentlyContinue
+        $startArgs = @{ FilePath = $spec.exe; WorkingDirectory = $spec.cwd }
+        if ($spec.args) { $startArgs.ArgumentList = $spec.args }
+        Start-Process @startArgs
+        Write-Log "Started Phonos again: $($spec.exe)"
+    } catch {
+        Write-Log "Could not start Phonos again: $($_.Exception.Message)"
+    }
+}
+if ($ok) { exit 0 } else { exit 1 }
+"""
+
+
+def is_folder_bundle(exe_path: Path) -> bool:
+    """True for a PyInstaller --onedir build (the executable sits next to ``_internal``)."""
+    return (exe_path.parent / _BUNDLE_LIB_DIR).is_dir()
+
+
+def stage_bundle(exe_path: Path, archive_path: Path) -> Path:
+    """Extract a release archive into ``<install>/.phonos-update/staged`` and return that folder.
+
+    The staged folder holds the new executable and its ``_internal`` directory, ready to be moved
+    over the install folder item by item. Files the release does not ship (the uninstaller, logs)
+    are left alone.
+    """
+    install_dir = exe_path.parent
+    update_dir = install_dir / UPDATE_DIR_NAME
+    incoming = update_dir / "incoming"
+    staged = update_dir / "staged"
+    for stale in (incoming, staged, update_dir / "previous"):
+        shutil.rmtree(stale, ignore_errors=True)
+    incoming.mkdir(parents=True, exist_ok=True)
+    name = archive_path.name.lower()
+    try:
+        if name.endswith(".zip"):
+            with zipfile.ZipFile(archive_path) as zf:
+                zf.extractall(incoming)
+        elif name.endswith((".tar.gz", ".tgz")):
+            with tarfile.open(archive_path, "r:gz") as tf:
+                tf.extractall(incoming, filter="data")
+        else:
+            raise RuntimeError(f"Unsupported release archive: {archive_path.name}")
+        roots = sorted(
+            (c.parent for c in incoming.rglob(exe_path.name)
+             if c.is_file() and (c.parent / _BUNDLE_LIB_DIR).is_dir()),
+            key=lambda p: len(p.parts),
+        )
+        if not roots:
+            raise RuntimeError(f"{exe_path.name} with its {_BUNDLE_LIB_DIR} folder was not found in the archive.")
+        os.replace(roots[0], staged)
+    finally:
+        shutil.rmtree(incoming, ignore_errors=True)
+    return staged
+
+
+def swap_bundle(install_dir: Path, staged: Path, backup_dir: Path) -> None:
+    """Move every item of ``staged`` into ``install_dir``, keeping the replaced ones in ``backup_dir``.
+
+    Used where open files can be renamed (Linux, macOS); Windows does the same in WINDOWS_SWAP_SCRIPT
+    after the process has exited. On failure the previous files are put back.
+    """
+    shutil.rmtree(backup_dir, ignore_errors=True)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    moved: list[dict] = []
+    try:
+        for item in sorted(staged.iterdir()):
+            entry = {"target": install_dir / item.name, "backup": backup_dir / item.name,
+                     "had_old": (install_dir / item.name).exists(), "new_in": False}
+            if entry["had_old"]:
+                os.replace(entry["target"], entry["backup"])
+            moved.append(entry)
+            os.replace(item, entry["target"])
+            entry["new_in"] = True
+    except Exception:
+        for entry in reversed(moved):
+            target = entry["target"]
+            if entry["new_in"] and target.exists():
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    target.unlink(missing_ok=True)
+            if entry["had_old"]:
+                os.replace(entry["backup"], target)
+        raise
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
+def _strip_credentials(argv: list[str]) -> list[str]:
+    out: list[str] = []
+    skip = False
+    for arg in argv:
+        if skip:
+            skip = False
+            continue
+        flag = arg.split("=", 1)[0]
+        if flag in _CREDENTIAL_FLAGS:
+            skip = "=" not in arg
+            continue
+        out.append(arg)
+    return out
+
+
+def relaunch_command() -> tuple[list[str], dict[str, str]]:
+    """The command line and environment Phonos should be started again with after an update.
+
+    A server started by ``phonos both`` restarts the supervisor, so both servers come back.
+    """
+    from . import restart
+
+    spec = restart.restart_spec()
+    env = dict(spec["env"]) if spec else dict(os.environ)
+    argv = list(spec["argv"]) if spec else [sys.executable, *sys.argv[1:]]
+    supervisor = env.pop("PHONOS_SUPERVISOR_ARGV", "")
+    if supervisor:
+        try:
+            parsed = json.loads(supervisor)
+            if isinstance(parsed, list) and parsed and all(isinstance(a, str) for a in parsed):
+                argv = parsed
+                env.pop("PHONOS_AUTOFIX_DONE", None)
+        except ValueError:
+            pass
+    return _strip_credentials(argv), env
+
+
+def write_windows_swap_files(exe_path: Path, staged: Path) -> dict[str, Path]:
+    """Write the swap helper and the relaunch description next to the staged release."""
+    update_dir = staged.parent
+    script = update_dir / "apply-update.ps1"
+    # Windows PowerShell 5.1 reads BOM-less scripts as ANSI; keep the script ASCII and add a BOM anyway.
+    script.write_text(WINDOWS_SWAP_SCRIPT, encoding="utf-8-sig", newline="\r\n")
+    argv, _env = relaunch_command()
+    relaunch = update_dir / "relaunch.json"
+    relaunch.write_text(json.dumps({
+        "exe": argv[0],
+        "args": subprocess.list2cmdline(argv[1:]),
+        "cwd": str(Path.cwd()),
+    }), encoding="utf-8")
+    return {
+        "script": script,
+        "relaunch": relaunch,
+        "backup": update_dir / "previous",
+        "log": update_dir / "update.log",
+    }
+
+
+def schedule_windows_swap(exe_path: Path, staged: Path, *, restart: bool = True,
+                          delay_seconds: float = 1.5) -> bool:
+    """Start the swap helper detached.
+
+    With ``restart`` this process exits so the helper can replace its files, and the helper starts
+    Phonos again. Without it (``phonos update --apply``) the helper waits until every Phonos process
+    of this install has closed, then swaps the files and starts nothing.
+    """
+    files = write_windows_swap_files(exe_path, staged)
+    _argv, env = relaunch_command()
+    powershell = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    cmd = [
+        powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-WindowStyle", "Hidden", "-File", str(files["script"]),
+        "-ParentPid", str(os.getpid()),
+        "-InstallDir", str(exe_path.parent),
+        "-StagedDir", str(staged),
+        "-BackupDir", str(files["backup"]),
+        "-ExeName", exe_path.name,
+        "-LogFile", str(files["log"]),
+    ]
+    if restart:
+        cmd += ["-RelaunchFile", str(files["relaunch"]), "-WaitSeconds", "30", "-StopLeftovers"]
+    else:
+        files["relaunch"].unlink(missing_ok=True)
+        cmd += ["-WaitSeconds", str(24 * 3600)]
+    flags = 0
+    for name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW", "CREATE_BREAKAWAY_FROM_JOB"):
+        flags |= getattr(subprocess, name, 0)
+    try:
+        subprocess.Popen(cmd, env=env, cwd=str(exe_path.parent.parent), creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        # Some job objects refuse breakaway; retry without it.
+        flags &= ~getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+        subprocess.Popen(cmd, env=env, cwd=str(exe_path.parent.parent), creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not restart:
+        return False
+
+    def _exit() -> None:
+        time.sleep(delay_seconds)
+        logger.info("Exiting so the updater can install the new release")
+        os._exit(0)
+
+    threading.Thread(target=_exit, daemon=True, name="phonos-update-exit").start()
+    return True
+
+
 def apply_update(
     *,
     target_tag: str | None = None,
@@ -755,8 +1052,39 @@ def apply_update(
                 digest = _verify_sha256(archive_path, asset.name, status_obj.checksum_url)
                 _set_progress(phase="applying", percent=85, verified=True, sha256=digest,
                               message=f"Installing {exe_path.name}...")
-                install_binary(exe_path, archive_path, Path(tmp) / "extracted")
+                folder_bundle = is_folder_bundle(exe_path)
+                if folder_bundle:
+                    staged = stage_bundle(exe_path, archive_path)
+                else:
+                    install_binary(exe_path, archive_path, Path(tmp) / "extracted")
             clear_cache()
+            if folder_bundle and os.name == "nt":
+                # Windows cannot replace a running program's files: a helper swaps the staged
+                # release in once Phonos has exited.
+                previous = exe_path.parent / UPDATE_DIR_NAME / "previous"
+                restarting = schedule_windows_swap(exe_path, staged, restart=auto_restart)
+                if restarting:
+                    detail = (f"Release {tag} verified via SHA-256 ({digest[:12]}). Phonos restarts to install it; "
+                              f"the previous version is kept in {previous}.")
+                else:
+                    detail = (f"Release {tag} verified via SHA-256 ({digest[:12]}) and staged. It is installed as "
+                              f"soon as every Phonos window is closed; start Phonos again afterwards.")
+                _set_progress(active=False, phase="restarting" if restarting else "done",
+                              percent=95 if restarting else 100, verified=True, sha256=digest, message=detail)
+                return UpdateResult(
+                    ok=True,
+                    install_kind="binary",
+                    from_version=APP_VERSION,
+                    to_version=to_ver,
+                    restart_required=True,
+                    restarting=restarting,
+                    verified=True,
+                    sha256=digest,
+                    phase="restarting" if restarting else "done",
+                    detail=detail,
+                )
+            if folder_bundle:
+                swap_bundle(exe_path.parent, staged, exe_path.parent / UPDATE_DIR_NAME / "previous")
             restarting = schedule_restart() if auto_restart else False
             _set_progress(active=False, phase="done", percent=100, verified=True, sha256=digest,
                           message=f"Installed {tag} (SHA-256 verified).")

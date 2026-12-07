@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Callable, Iterable
 
+from .concurrency import _eventlet_mode, pause
 from .db import as_dict, ensure_schema, independent_db
 
 KEEP_FINISHED_S = 600
@@ -63,7 +64,23 @@ class Run:
             self._cond.notify_all()
 
     def wait(self, index: int, timeout: float) -> tuple[list[dict], bool]:
-        """Events from ``index`` on (waiting up to ``timeout`` for new ones) and whether the run ended."""
+        """Events from ``index`` on (waiting up to ``timeout`` for new ones) and whether the run ended.
+
+        Under eventlet (no monkey-patching) every request shares one OS thread, so blocking on the
+        ``threading.Condition`` here froze the whole server while an answer streamed: the Stop request
+        (and every other page request) waited until the answer was finished. There the wait polls with
+        cooperative sleeps instead; the run's own worker is a real thread and keeps pushing events.
+        """
+        if _eventlet_mode():
+            deadline = time.monotonic() + max(0.0, timeout)
+            while True:
+                with self._cond:
+                    if index < len(self.events) or self.done:
+                        return self.events[index:], self.done
+                if time.monotonic() >= deadline:
+                    with self._cond:
+                        return self.events[index:], self.done
+                pause(0.05)
         with self._cond:
             if index >= len(self.events) and not self.done:
                 self._cond.wait(timeout)
@@ -120,8 +137,11 @@ def _record(run: Run, *, final: bool = False) -> None:
 
 
 def start(app, *, chat_id: int, user_id: int, prompt: str, produce: Callable[[], Iterable[dict]],
-          on_exit: Callable[[], None]) -> Run:
-    """Run ``produce()`` (the turn's event generator) in a worker thread."""
+          on_exit: Callable[[], None], after: Callable[[], None] | None = None) -> Run:
+    """Run ``produce()`` (the turn's event generator) in a worker thread.
+
+    ``after`` runs once the run is finished and the chat is free again: the place to start the next queued message.
+    """
     run = Run(chat_id, user_id, _record_start(chat_id, user_id, prompt))
     with _LOCK:
         _sweep()
@@ -148,6 +168,11 @@ def start(app, *, chat_id: int, user_id: int, prompt: str, produce: Callable[[],
             on_exit()  # free the chat for the next turn before readers see the end
             run.finish(status)
             _record(run, final=True)
+            if after is not None:
+                try:
+                    after()
+                except Exception:  # noqa: BLE001 - a queued message must never break the run that just ended
+                    pass
 
     thread = threading.Thread(target=worker, daemon=True, name=f"copilot-run-{chat_id}")
     thread.start()

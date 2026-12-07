@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Board</title>
+<script src="/addons/sdk/phonos-addon.js"></script>
+<style>
+  :root { color-scheme: dark light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 18px; font: 13px/1.45 system-ui, sans-serif;
+         background: var(--ph-bg, #0f1115); color: var(--ph-text, #e6e8eb); }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
+  h1 { font-size: 17px; margin: 0; }
+  .muted { color: var(--ph-muted, #8b93a1); }
+  .board { display: grid; grid-template-columns: repeat(4, minmax(170px, 1fr)); gap: 12px; }
+  .col { background: var(--ph-card, #171a21); border: 1px solid var(--ph-border, #2a2f3a);
+         border-radius: 10px; padding: 10px; min-height: 120px; }
+  .col h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin: 2px 4px 10px;
+            display: flex; justify-content: space-between; }
+  .job { background: var(--ph-elevated, #1e222b); border: 1px solid var(--ph-border, #2a2f3a);
+         border-left: 3px solid var(--c); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; }
+  .job:hover { border-color: var(--c); }
+  .job .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .meta { font-size: 11px; }
+  .empty { font-size: 12px; padding: 4px; }
+  @media (max-width: 760px) { .board { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Job Board</h1>
+  <span class="muted" id="project"></span>
+  <span class="muted" id="updated" style="margin-left:auto"></span>
+</header>
+<div class="board" id="board"></div>
+
+<script>
+const COLUMNS = [
+  { key: 'queued', title: 'Queued', color: '#a78bfa', match: ['queued', 'pending', 'submitted'] },
+  { key: 'running', title: 'Running', color: '#22d3ee', match: ['running', 'processing', 'started'] },
+  { key: 'completed', title: 'Completed', color: '#34d399', match: ['completed', 'success'] },
+  { key: 'failed', title: 'Failed / cancelled', color: '#f87171', match: ['failed', 'error', 'cancelled', 'canceled'] },
+];
+
+function ago(iso) {
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+  return Math.floor(s / 86400) + ' d ago';
+}
+
+function render(jobs) {
+  const board = document.getElementById('board');
+  board.innerHTML = '';
+  for (const col of COLUMNS) {
+    const items = jobs.filter((j) => col.match.includes(String(j.status).toLowerCase())
+      || (col.key === 'queued' && !COLUMNS.some((c) => c.match.includes(String(j.status).toLowerCase()))));
+    const el = document.createElement('section');
+    el.className = 'col';
+    el.innerHTML = `<h2><span>${col.title}</span><span class="muted">${items.length}</span></h2>`;
+    if (!items.length) el.insertAdjacentHTML('beforeend', '<div class="empty muted">Nothing here.</div>');
+    for (const j of items) {
+      const card = document.createElement('div');
+      card.className = 'job';
+      card.style.setProperty('--c', col.color);
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = j.name || j.job_id;
+      const meta = document.createElement('div');
+      meta.className = 'meta muted';
+      meta.textContent = `${j.model_name || j.model} · ${ago(j.updated_at || j.created_at)}`;
+      card.append(name, meta);
+      card.title = 'Open in Phonos';
+      card.addEventListener('click', () => phonos.ui.open({ job: j.job_id }));
+      el.appendChild(card);
+    }
+    board.appendChild(el);
+  }
+  document.getElementById('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+}
+
+async function refresh() {
+  try {
+    const { jobs } = await phonos.jobs.list({ limit: 200 });
+    render(jobs);
+  } catch (e) {
+    document.getElementById('updated').textContent = e.message;
+  }
+}
+
+(async () => {
+  const ctx = await phonos.ready();
+  document.getElementById('project').textContent = ctx.project.name;
+  if (!phonos.can('jobs:read')) {
+    document.getElementById('board').innerHTML = '<p class="muted">Install this add-on with the jobs:read permission to see the board.</p>';
+    return;
+  }
+  await refresh();
+  setInterval(() => { if (!document.hidden) refresh(); }, 8000);
+})();
+</script>
+</body>
+</html>

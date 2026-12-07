@@ -1,0 +1,12 @@
+{
+  "id": "job-board",
+  "name": "Job Board",
+  "version": "1.0.0",
+  "description": "A live board of the project's jobs, grouped by status, refreshed every few seconds.",
+  "author": "Phonos",
+  "entry": "index.html",
+  "icon": "icon.svg",
+  "color": "#22d3ee",
+  "permissions": ["jobs:read"],
+  "sdk": 1
+}

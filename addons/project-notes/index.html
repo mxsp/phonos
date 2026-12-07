@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Notes</title>
+<script src="/addons/sdk/phonos-addon.js"></script>
+<style>
+  :root { color-scheme: dark light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 18px; font: 13px/1.5 system-ui, sans-serif;
+         background: var(--ph-bg, #0f1115); color: var(--ph-text, #e6e8eb); }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  .muted { color: var(--ph-muted, #8b93a1); }
+  .compose { display: flex; flex-direction: column; gap: 8px; margin: 14px 0 18px; }
+  [hidden] { display: none !important; }
+  input, textarea { width: 100%; font: inherit; color: inherit; background: var(--ph-card, #171a21);
+                    border: 1px solid var(--ph-border, #2a2f3a); border-radius: 8px; padding: 8px 10px; }
+  textarea { min-height: 80px; resize: vertical; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  button { font: inherit; border-radius: 8px; padding: 6px 12px; cursor: pointer;
+           border: 1px solid var(--ph-border, #2a2f3a); background: transparent; color: inherit; }
+  button.primary { background: var(--ph-accent, #f59e0b); border-color: transparent; color: #111; font-weight: 600; }
+  .note { background: var(--ph-card, #171a21); border: 1px solid var(--ph-border, #2a2f3a);
+          border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
+  .note.pinned { border-color: #f59e0b; }
+  .note h3 { margin: 0 0 4px; font-size: 14px; }
+  .note p { margin: 6px 0; white-space: pre-wrap; word-wrap: break-word; }
+  .note .actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .note .actions button { padding: 3px 8px; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Project Notes</h1>
+<div class="muted" id="sub">Loading…</div>
+
+<div class="compose" id="compose" hidden>
+  <input id="title" placeholder="Title" maxlength="120">
+  <textarea id="body" placeholder="Write a note for everyone in this project…"></textarea>
+  <div class="row"><span class="muted" id="status"></span><span style="flex:1"></span>
+    <button class="primary" id="save">Add note</button></div>
+</div>
+
+<div id="notes"></div>
+
+<script>
+const KEY = 'notes';
+let ctx, notes = [], members = {};
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+function render() {
+  const box = document.getElementById('notes');
+  box.innerHTML = '';
+  const sorted = notes.slice().sort((a, b) => (b.pinned - a.pinned) || (b.at - a.at));
+  if (!sorted.length) box.appendChild(el('p', 'muted', 'No notes yet.'));
+  const canEdit = phonos.can('storage');
+  for (const n of sorted) {
+    const card = el('div', 'note' + (n.pinned ? ' pinned' : ''));
+    card.appendChild(el('h3', '', (n.pinned ? '📌 ' : '') + (n.title || 'Untitled')));
+    card.appendChild(el('div', 'muted', `${members[n.by] || 'User ' + n.by} · ${new Date(n.at).toLocaleString()}`));
+    card.appendChild(el('p', '', n.body));
+    if (canEdit) {
+      const actions = el('div', 'actions');
+      const pin = el('button', '', n.pinned ? 'Unpin' : 'Pin');
+      pin.onclick = () => update(() => { n.pinned = !n.pinned; });
+      const del = el('button', '', 'Delete');
+      del.onclick = () => { if (confirm('Delete this note?')) update(() => { notes = notes.filter((x) => x.id !== n.id); }); };
+      actions.append(pin, del);
+      card.appendChild(actions);
+    }
+    box.appendChild(card);
+  }
+}
+
+async function update(mutate) {
+  // Re-read before writing so two people editing don't drop each other's notes.
+  notes = await phonos.storage.get(KEY, []);
+  mutate();
+  await phonos.storage.set(KEY, notes);
+  render();
+}
+
+(async () => {
+  ctx = await phonos.ready();
+  if (phonos.can('project:read')) {
+    try { (await phonos.project.members()).forEach((m) => { members[m.user_id] = m.username; }); } catch (e) { /* optional */ }
+  }
+  members[ctx.user.id] = ctx.user.username;
+  notes = await phonos.storage.get(KEY, []);
+  document.getElementById('sub').textContent = `${ctx.project.name} · shared with every member of the project`
+    + (phonos.can('storage') ? '' : ' · read-only for your role');
+  if (phonos.can('storage')) document.getElementById('compose').hidden = false;
+  render();
+
+  document.getElementById('save').onclick = async () => {
+    const title = document.getElementById('title').value.trim();
+    const body = document.getElementById('body').value.trim();
+    if (!body && !title) return;
+    const status = document.getElementById('status');
+    status.textContent = 'Saving…';
+    try {
+      await update(() => notes.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), title, body, by: ctx.user.id, at: Date.now(), pinned: false }));
+      document.getElementById('title').value = '';
+      document.getElementById('body').value = '';
+      status.textContent = '';
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  };
+  setInterval(async () => {
+    if (document.hidden || document.activeElement?.id === 'body') return;
+    try { notes = await phonos.storage.get(KEY, []); render(); } catch (e) { /* keep last view */ }
+  }, 15000);
+})().catch((e) => { document.getElementById('sub').textContent = e.message; });
+</script>
+</body>
+</html>

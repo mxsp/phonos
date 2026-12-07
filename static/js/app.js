@@ -450,13 +450,16 @@ const BreadcrumbManager = {
         // Server Settings sections mounted by static/js/server_views.js (admins)
         'containers': 'Containers',
         'model-library': 'Model Library',
-        'server-overview': 'Server Settings',
+        'server-overview': 'Overview & Health',
         'server-users': 'Users',
         'server-keys': 'API Keys',
         'server-endpoints': 'Endpoints',
         'server-network': 'Network & Access',
         'server-updates': 'Updates',
-        'server-dependencies': 'Dependencies'
+        'server-dependencies': 'Dependencies',
+        // Add Ons (static/js/addons.js)
+        'addons': 'Add Ons',
+        'addon': 'Add-on'
     },
 
     // Current context (e.g., project name)
@@ -519,7 +522,7 @@ const BreadcrumbManager = {
         const topLevelViews = new Set([
             'dashboard', 'projects', 'jobs', 'submit-job', 'databases', 'files',
             'usage', 'visualizer', 'settings', 'user-models', 'api-docs', 'bunches',
-            'flows', 'teams', 'search', 'api-tokens', 'admin'
+            'flows', 'teams', 'search', 'api-tokens', 'admin', 'addons', 'addon'
         ]);
 
         // Check if navigating back to an existing item
@@ -3420,7 +3423,9 @@ const Views = {
                     await this.renderMyEducation();
                     break;
                 default:
-                    if (window.ServerViews && window.ServerViews.isView(viewName)) {
+                    if (window.AddonsView && window.AddonsView.isView(viewName)) {
+                        await window.AddonsView.render(this.contentArea, viewName, options);
+                    } else if (window.ServerViews && window.ServerViews.isView(viewName)) {
                         await window.ServerViews.render(this.contentArea, viewName);
                     } else {
                         this.renderNotFound();
@@ -3484,7 +3489,9 @@ const Views = {
             'databases': 'Public Databases',
             'notebook': 'Notebook IDE',
             'user-models': 'Custom Models',
-            'my-education': 'My Education'
+            'my-education': 'My Education',
+            'addons': 'Add Ons',
+            'addon': 'Add-on'
         };
         const pageTitle = document.getElementById('page-title');
         // The static data-i18n="dashboard.title" made every later i18n pass reset the header to "Dashboard".
@@ -12298,9 +12305,10 @@ console.log(data);`
             link.addEventListener('click', (e) => {
                 const href = link.getAttribute('href');
                 if (href && href.startsWith('#')) {
-                    e.preventDefault();
+                    // Only in-page sections scroll; the server tabs of the shared bar (#server-users …) are views.
                     const target = document.getElementById(href.slice(1));
                     if (target) {
+                        e.preventDefault();
                         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
                         history.replaceState(null, '', href);
                         setActive(href.slice(1));
@@ -12377,18 +12385,11 @@ console.log(data);`
                         <div class="settings-headbar__chip"><span>Projects</span><strong>${headerProjects}</strong></div>
                         <div class="settings-headbar__chip"><span>Jobs</span><strong>${headerActiveJobs} active</strong>${headerCompletedJobs !== null ? `<small>${headerCompletedJobs} done</small>` : ''}</div>
                     </div>
-                    ${isAdminUser ? `
-                    <div class="settings-headbar__actions">
-                        <a href="#server-overview" class="btn btn-primary btn-sm">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="1"/><rect x="2" y="13" width="20" height="8" rx="1"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
-                            Server Settings
-                        </a>
-                    </div>
-                    ` : ''}
                 </div>
             </div>
 
-            <nav class="settings-subnav" aria-label="Jump to section">
+            <nav class="settings-subnav${isAdminUser ? ' is-combined' : ''}" aria-label="Jump to section">
+                ${isAdminUser ? '<div class="settings-subnav-group" role="group" aria-label="Account"><span class="settings-subnav-group-label">Account</span>' : ''}
                 <a class="settings-subnav-link active" href="#settings-section-account" data-subnav-target="account">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
                     <span data-i18n="settings.sections.account">Account</span>
@@ -12409,6 +12410,7 @@ console.log(data);`
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                     <span data-i18n="settings.sections.support">Support &amp; Legal</span>
                 </a>
+                ${isAdminUser ? '</div>' + (window.ServerViews && window.ServerViews.serverGroupHtml ? window.ServerViews.serverGroupHtml('') : '') : ''}
             </nav>
 
             <section class="settings-section" id="settings-section-account">
@@ -12508,27 +12510,11 @@ console.log(data);`
                             </div>
 
                             <p class="settings-plan-note">
-                                Your storage limit is set by ${isAdminUser ? '<a href="/admin/settings#updates">you in Server Settings</a>' : 'your lab admin'}.
+                                Your storage limit is set by ${isAdminUser ? '<a href="#server-updates">you under Settings → Server</a>' : 'your lab admin'}.
                             </p>
                         </div>
                     </div>
-                    ${isAdminUser ? `
-                    <div class="card" id="admin-server-settings-card">
-                        <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-                            <h3 class="card-title" data-i18n="hub.title">Server Settings</h3>
-                            <a href="/admin/settings" class="btn btn-secondary btn-sm" data-i18n="settings.serverSettingsLink">Open Server Settings</a>
-                        </div>
-                        <div class="card-body">
-                            <p class="text-sm text-muted" style="margin:0 0 var(--space-3);" data-i18n="settings.serverSettingsHint">API keys, users, model containers, endpoints, and LAN access are managed by admins in Server Settings.</p>
-                            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                                <a href="/dashboard#admin" class="btn btn-secondary btn-sm">Worker Oversight</a>
-                                <a href="/admin/accounts" class="btn btn-secondary btn-sm">Lab Accounts</a>
-                                <a href="/admin/settings#models" class="btn btn-secondary btn-sm">Model Library</a>
-                            </div>
-                        </div>
-                    </div>
-                    ` : ''}
-                    <div class="card${isAdminUser ? '' : ' card-span-2'}" id="settings-software-updates-card">
+                    <div class="card card-span-2" id="settings-software-updates-card">
                         <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
                             <h3 class="card-title">Software Updates</h3>
                             <span class="badge badge-secondary" id="settings-upd-badge">Checking...</span>

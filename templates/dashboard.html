@@ -54,6 +54,7 @@
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/sidebar-update.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/addons.css') }}">
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card, .submit-job-card, .inline-job-submission, .inline-job-submission .card, #wizard-container .card, .fm-fullframe .dash-v4-panel, .fm-fullframe .dash-v4-command-bar" defer></script>
 </head>
 <body data-page="dashboard">
@@ -204,15 +205,7 @@
                         </svg>
                         <span data-i18n="hub.tabs.models">Model Library</span>
                     </button>
-                    <button class="nav-item" data-view="server-overview" data-i18n-aria="hub.title" aria-label="Server Settings" style="--nav-accent-color: #10b981;">
-                        <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #10b981;">
-                            <rect x="2" y="3" width="20" height="7" rx="1"/>
-                            <rect x="2" y="14" width="20" height="7" rx="1"/>
-                            <line x1="6" y1="6.5" x2="6.01" y2="6.5"/>
-                            <line x1="6" y1="17.5" x2="6.01" y2="17.5"/>
-                        </svg>
-                        <span data-i18n="hub.title">Server Settings</span>
-                    </button>
+                    {# Server Settings is part of Settings (one tab bar for the account and, for admins, the server). #}
                     <button class="nav-item" data-view="admin" data-i18n-aria="nav.adminPanel" aria-label="Admin Panel">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <circle cx="12" cy="12" r="3"/>
@@ -222,6 +215,18 @@
                     </button>
                 </div>
                 {% endif %}
+                <!-- Add Ons: installed add-ons (filled by static/js/addons.js) and the dashed "+ Add Ons" slot -->
+                <div class="nav-section addons-nav-section" id="addons-nav-section">
+                    <div class="nav-section-title" role="heading" aria-level="3">Add Ons</div>
+                    <div id="addons-nav-installed"></div>
+                    <button class="nav-item nav-item-addons-add" data-view="addons" aria-label="Add Ons" title="Browse, install and build add-ons">
+                        <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <line x1="12" y1="5" x2="12" y2="19"/>
+                            <line x1="5" y1="12" x2="19" y2="12"/>
+                        </svg>
+                        <span>Add Ons</span>
+                    </button>
+                </div>
             </nav>
 
             <div class="sidebar-footer">
@@ -555,6 +560,8 @@
         };
     </script>
     <script defer src="{{ url_for('static', filename='js/sidebar-update.js') }}"></script>
+    <!-- Add Ons: sidebar section, gallery and sandboxed runner (#addons, #addon) -->
+    <script defer src="{{ url_for('static', filename='js/addons.js') }}"></script>
     <!-- Knowledge graph view: the Project page's Graph tab (and Copilot's) mount it. Needs no Copilot. -->
     <script defer src="{{ url_for('static', filename='js/phonos_graph.js') }}"></script>
 {% if _copilot_state %}

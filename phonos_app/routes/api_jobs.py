@@ -3633,6 +3633,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
     else:
         raw_file_id = payload.get('file_id')
         input_type = payload.get('input_type', '')
+        # Only the plain-sequence branch below computes these; file and pdb_content inputs read them later
+        # (UnboundLocalError for every structure-file submission before they were initialised here).
+        primary_input_is_list = False
+        seq_list = None
 
         # Some RFdiffusion submission paths send the selected file as custom_params.input_pdb
         # instead of top-level file_id. Normalize to file_id handling.

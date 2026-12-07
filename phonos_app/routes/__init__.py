@@ -56,6 +56,7 @@ from . import api_bridge  # noqa: F401 - Bridge API for user-hosted workers
 from . import api_external_bridge  # noqa: F401 - External API bridge for worker-based processing
 from . import api_external_v1  # noqa: F401 - External API v1 - Complete REST API for external integration
 from . import api_project_v1  # noqa: F401 - Project API v1 - project-scoped REST API with dual-use key encryption
+from . import api_addons  # noqa: F401 - Add-ons: gallery, project installs, sandboxed files, add-on API v1
 from . import api_iot_bridge  # noqa: F401 - IoT Device Bridge v2 API
 from .promo_routes import register_promo_routes  # noqa: F401
 from . import oauth  # noqa: F401 — Google OAuth login/register routes

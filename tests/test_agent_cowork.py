@@ -339,6 +339,51 @@ def test_parallel_subagents_stream(cowork, monkeypatch):
     assert result["ok"] is True and "42" in result["preview"]
 
 
+def test_subagent_works_in_the_given_project_and_chat(cowork, monkeypatch):
+    _, ids, _ = cowork
+    import phonos_app.agent.llm as llm
+    import phonos_app.agent.tools as tool_registry
+    from phonos_app.agent import subagents
+    from phonos_app.agent.project_scope import ProjectScope
+
+    seen = {}
+
+    def sub_stream(**kwargs):
+        seen.setdefault("system", kwargs["messages"][0]["content"])
+        if not any(m["role"] == "tool" for m in kwargs["messages"]):
+            yield {"type": "done", "tool_calls": [{"id": "t1", "type": "function", "function": {
+                "name": "calculate", "arguments": json.dumps({"expression": "1+1"})}}], "usage": {}}
+            return
+        yield {"type": "text", "text": "Two."}
+        yield {"type": "done", "tool_calls": [], "usage": {}}
+
+    def fake_execute(ctx, name, args, web_enabled=True):
+        seen["ctx"] = ctx
+        return {"ok": True, "value": 2}
+
+    monkeypatch.setattr(llm, "stream_completion", sub_stream)
+    monkeypatch.setattr(tool_registry, "execute_tool", fake_execute)
+    scope = ProjectScope(project_id=5, user_id=ids["coadmin"], path="/p/copilot", project_path="/p",
+                         name="Kinase screen")
+    events: list[dict] = []
+    result = subagents.run_one(
+        app=app, user={"id": ids["coadmin"], "username": "coadmin", "is_admin": True}, task="Check 1+1",
+        role="reviewer", context_text="", profile_id=None, model="m", web_enabled=False, reasoning_effort=None,
+        emit=events.append, should_stop=lambda: False, sub_id="s1", scope=scope, chat_id=42)
+    assert result["ok"] and result["answer"] == "Two." and result["role"] == "reviewer"
+    ctx = seen["ctx"]
+    assert ctx.extras["scope"] is scope and ctx.extras["subagent"] is True and ctx.chat_id == 42
+    assert 'project "Kinase screen"' in seen["system"] and "Reviewer" in seen["system"]
+    assert f"{subagents.SUB_MAX_STEPS} tool steps" in seen["system"]
+    assert events[0]["type"] == "subagent_start" and events[-1]["type"] == "subagent_done"
+    # Helpers stay read-only, and the reviewer role is offered to the model.
+    names = set(subagents.sub_tool_names())
+    assert not names & {"ws_write", "run_python", "run_model", "library_add", "delegate_task", "delegate_parallel"}
+    from phonos_app.agent.tools import TOOLS
+
+    assert "reviewer" in TOOLS["delegate_task"].parameters["properties"]["role"]["enum"]
+
+
 def test_profiles_and_chat_prefs(cowork):
     client, _, login = cowork
     response = client.post("/api/agent/profiles", json={
@@ -444,6 +489,32 @@ def _project_files(pid):
     with app.app_context():
         return {row["name"]: dict(row) for row in get_db().execute(
             "SELECT id, name, path, size, notes FROM files WHERE project_id = %s", (pid,)).fetchall()}
+
+
+def test_runner_gives_subagents_the_chat_and_its_project(project, monkeypatch):
+    client, _, _, pid = project
+    import phonos_app.agent.runner as runner
+    from phonos_app.agent import subagents
+
+    monkeypatch.setattr(runner, "stream_completion", _script([
+        [("delegate_task", {"task": "Review the plan", "role": "reviewer"})],
+        "Reviewed.",
+    ]))
+    captured = {}
+
+    def fake_run_many(**kwargs):
+        captured.update(kwargs)
+        yield {"type": "_results", "results": [
+            {"sub_id": "x-1", "ok": True, "role": "reviewer", "task": "Review the plan", "answer": "Looks fine."}]}
+
+    monkeypatch.setattr(subagents, "run_many", fake_run_many)
+    chat_id = client.post("/api/agent/chats", json={"project_id": pid}).get_json()["chat"]["id"]
+    events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "go"}).data.decode())
+    assert captured["chat_id"] == chat_id
+    assert captured["scope"] is not None and captured["scope"].project_id == pid
+    assert captured["tasks"] == [{"task": "Review the plan", "role": "reviewer", "context": None}]
+    result = [e for e in events if e["type"] == "tool_result"][0]
+    assert result["ok"] is True and "Looks fine." in result["preview"]
 
 
 def test_project_chat_workspace_and_mxt(project, monkeypatch):

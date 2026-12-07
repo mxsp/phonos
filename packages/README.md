@@ -8,6 +8,7 @@ built and published on its own.
 |---|---|---|
 | `phonos_sdk` | [`packages/sdk`](./sdk) | Public Python SDK used inside notebook kernels and by external integrators (quantum/HPC/jobs clients). Formerly `pypi/`. |
 | `phonos_cli` | [`packages/cli`](./cli) | Command-line client (`cli.py`, `client.py`). Formerly `cli_tool/`. |
+| Add-on SDK | [`packages/addon-sdk`](./addon-sdk) | Browser SDK (`phonos-addon.js`, served at `/addons/sdk/phonos-addon.js`), types, starter template and the `phonos_addon.py` new/validate/pack tool for dashboard add-ons. |
 
 ## Why they live here
 

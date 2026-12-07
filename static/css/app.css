@@ -17737,6 +17737,49 @@ textarea:focus-visible {
   display: none;
 }
 
+/* One Settings bar for the account and, for admins, the server: two labelled rows
+   (account sections, server sections), each scrolling sideways on its own. */
+.settings-subnav.is-combined {
+  flex-direction: column;
+  gap: 2px;
+  overflow: visible;
+  -webkit-mask-image: none;
+          mask-image: none;
+  padding-right: 8px;
+}
+
+.settings-subnav-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.settings-subnav-group::-webkit-scrollbar {
+  display: none;
+}
+
+.settings-subnav-group + .settings-subnav-group {
+  border-top: 1px solid var(--color-border, rgba(255, 255, 255, 0.14));
+  padding-top: 2px;
+}
+
+/* The combined bar is two rows tall: sections scroll to just below it. */
+.settings-subnav.is-combined ~ .settings-section {
+  scroll-margin-top: 112px;
+}
+
+.settings-subnav-group-label {
+  flex: 0 0 68px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-tertiary, #AFBDCC);
+}
+
 @media (max-width: 768px) {
   .settings-subnav {
     top: 0;

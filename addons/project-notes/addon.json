@@ -1,0 +1,12 @@
+{
+  "id": "project-notes",
+  "name": "Project Notes",
+  "version": "1.0.0",
+  "description": "Shared notes for the project: every member reads them, editors can write and pin them.",
+  "author": "Phonos",
+  "entry": "index.html",
+  "icon": "icon.svg",
+  "color": "#f59e0b",
+  "permissions": ["project:read", "storage"],
+  "sdk": 1
+}

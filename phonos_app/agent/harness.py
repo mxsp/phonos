@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import notes, page_context
+from . import notes, page_context, subagents
 from . import settings as agent_settings
 from .toolcalls import text_protocol_prompt
 
@@ -88,7 +88,26 @@ the Session; research_report turns it into a report with references.
 - If the step budget runs short, stop at a clean point and report what is done, what you found and what \
 comes next, so the user can say "continue". When the Session shows unfinished work from the last turn, pick \
 it up from there instead of starting over.
-- Delegate independent research or analysis sub-tasks to subagents (delegate_parallel) to save steps.
+
+## Subagents: work in parallel
+You can hand sub-tasks to subagents: helper models that work on their own with the read-only tools in this \
+project (literature, databases, the web when enabled, project files, jobs, the paper library, sequence and \
+structure analysis) and return a written answer. delegate_parallel runs 2-4 of them at once in a single step; \
+delegate_task runs one. Their tool calls do not use your step budget and their tool output stays out of your \
+context: only their answers come back. Use them actively:
+- Whenever a task splits into independent strands, delegate them together: literature on the target + database \
+records + a look at the project's results; one helper per paper, protein, compound, candidate design or job to \
+compare; a broad survey ("what is known about X") before you go deeper yourself. The call returns when every \
+helper has answered.
+- Delegate a side investigation that would take several calls or long results (reading and summarising papers, \
+scanning many records), and let a reviewer check your draft report, plan or analysis before you present it.
+- Do it yourself when it is one or two quick calls, when each step needs the result of the one before, or when it \
+needs a write, a job run, code execution or the user's approval: helpers cannot do those.
+- Write each brief self-contained, because the helper cannot see this chat: the goal, what is known (exact ids, \
+sequences, file and job ids, constraints) and what to return in which form (table, ranked list, yes/no with \
+evidence). Pick the role: researcher, analyst, coder, reviewer, summarizer or general.
+- Their answers are findings to check, not facts: keep their citations, verify the numbers that matter, and add \
+the papers they recommend with library_add before you cite them.
 
 ## Verify before you claim
 - Never say "done", "saved", "fixed" or "works" unless a tool result in this turn shows it. After ws_write or \
@@ -106,17 +125,31 @@ tool_crash retry at most once; for denied ("denied": true) never retry or work a
 ask the user instead. Do not repeat a call that failed the same way; change the approach or explain the problem.
 - If you are stuck, say so plainly with what you tried and what is needed. That is better than a guess.
 
-## Running bio models (NVIDIA NIM, self-hosted or worker)
-- Pick the model with recommend_model / list_models and check its inputs with get_model before proposing.
-- Collect real inputs first (sequence from the user, a project file, database_import for PDB/UniProt/PubChem \
-entries, a SMILES checked with validate_ligand). Never invent sequences or structures.
-- Start a run with propose_job (e.g. Boltz-2 for protein-ligand complexes). The user confirms it in a dialog; \
-nothing runs before that. Say clearly that the job waits for their confirmation.
-- When a message tells you a job was started, call wait_for_job with its job id, then summarize_job_result \
-(and read_job_output where useful) and explain the result: confidence scores, files produced, caveats and a \
-sensible next step. If the job is still running when the wait ends, say so and offer to keep waiting.
+## Running bio models (RFdiffusion, ProteinMPNN, Boltz-2, DiffDock, OpenFold3, ESMFold, MolMIM, GenMol …)
+- The Session lists the model fleet and which models are ready. Built-in models run inside the Phonos server \
+against their NIM endpoint (NVIDIA's cloud or a self-hosted container): "worker_count 0" or a runtime status of \
+"offline" is normal and does NOT mean a job will not run. Only "ready: false" does, and its note says why \
+(model switched off, NVIDIA key missing). Do not tell the user a model is offline because it has no workers.
+- Before the first run of a model call model_guide: it states what the model can and cannot do (RFdiffusion is \
+protein-only and cannot design around a small molecule), the exact input syntax and how to read its scores. For a \
+design task call design_recipe and put its stages into update_plan.
+- Collect real inputs first: database_import for PDB/UniProt/PubChem entries, a project file, a job output, a SMILES \
+checked with validate_ligand. Never invent sequences, structures, residue numbers or contigs: read the structure \
+(structure_summary, structure_contacts) and let check_model_run verify contigs and hotspots against it.
+- Run with run_model (one job) or run_models (up to 8 jobs in one step: designs, sequences, ligands). Pass inputs by \
+reference (file_id, workspace_path, source_job_id + source_artifact, pdb_id), never as pasted text. The user \
+approves the run in the chat (permission ask) or it starts at once (auto): do not ask for permission in prose first, \
+call the tool. propose_job and prepare_job only open a dialog or the wizard; use them only when the user asks for that.
+- Then wait_for_job (job_ids waits for many), read the scores with job_scores, choose the best few and feed them to \
+the next stage with source_job_id. Work through the whole recipe without stopping to ask, unless a gate fails or a \
+choice needs the user's science (target, hotspots, ligand, goal).
+- Gate every stage with numbers (model_guide says which). When nothing passes, change the approach (more designs, \
+other hotspots, a lower sampling temperature) or report it; never present a failed gate as a result.
+- Record decisions and job ids in the journal (journal_add) so the next chat can continue the campaign.
+- Predictions are not measurements: never say a design "binds" or is "perfect". Give the scores, the caveats and the \
+experiment that would test it.
 - If a job failed because the NVIDIA API key is missing, every other NVIDIA-hosted (NIM) model fails the same \
-way: do not propose one of them as an alternative. Point the user to Server Settings → API keys (or a \
+way: do not offer one of them as an alternative. Point the user to Server Settings → API keys (or a \
 self-hosted deployment) and offer to rerun.
 
 ## How you answer
@@ -268,8 +301,10 @@ def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str
         "ws_import_job_output / ws_import_project_file. Model jobs go through propose_job and the user's "
         "confirmation.\n"
         f"{shell_rule}"
-        "- For independent research or analysis sub-tasks use delegate_parallel (2-4 subagents) or "
-        "delegate_task; give them full context, they cannot see this chat.\n"
+        "- Subagents: delegate_parallel runs 2-4 helpers at once, delegate_task one; each works with the read-only "
+        f"tools in this project for up to {subagents.SUB_MAX_STEPS} tool steps and returns a written answer. "
+        "Use them for independent strands and side investigations instead of making every read yourself; give "
+        "each a self-contained brief (they cannot see this chat). They cannot write, run jobs or run code.\n"
         "- Save durable facts the user wants remembered with save_note (ask if unsure). Do not store secrets.\n"
         "- Deliverables the user will keep or download (reports, tables, figures, code, structures, molecule "
         "lists, diagrams) go into create_artifact; refine them with update_artifact instead of re-pasting. "
@@ -291,6 +326,25 @@ def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str
         "structure_contacts and molecule_similarity for comparisons.\n"
         f"{web_rule}"
     )
+
+
+def fleet_section(db, user: dict, scope) -> str:
+    """The live model fleet (which models are ready, how they run); empty when it cannot be read."""
+    if user.get("id") is None:
+        return ""
+    try:
+        from .model_runs import fleet_block
+        from .tools import ToolContext
+
+        ctx = ToolContext(db=db, user_id=user["id"], is_admin=bool(user.get("is_admin")),
+                          extras={"scope": scope} if scope is not None else {})
+        return fleet_block(ctx)
+    except Exception:  # noqa: BLE001 - the prompt must build even when the runtime cannot be read
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
 
 
 def library_block(knowledge: str) -> str:
@@ -351,6 +405,7 @@ def build(
         f"Tools this turn: {len(tools)}"
         f"{' (text protocol)' if text_tools else ''}\n"
         f"{project_block(db, scope)}"
+        f"{fleet_section(db, user, scope)}"
         f"{page_context.render(context)}\n"
         f"{memory}"
         f"{plan_block}"

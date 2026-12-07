@@ -195,6 +195,31 @@ def test_turn_monitor_ignores_denials_and_flags_stuck_jobs():
     assert "job_wait" in {n.kind for n in monitor.end_step(2)}
 
 
+def test_turn_monitor_suggests_subagents_after_serial_research():
+    def run(monitor, steps, *, delegate_at=None):
+        kinds = []
+        for step in range(1, steps + 1):
+            if step == delegate_at:
+                monitor.record(step, "delegate_parallel", f"d:{step}", True, {"ok": True}, category="Planning")
+            for i in range(2):
+                monitor.record(step, "paper_search", f"p:{step}:{i}", True, {"ok": True, "n": f"{step}{i}"},
+                               category="Literature")
+            kinds.append([n.kind for n in monitor.end_step(step)])
+        return kinds
+
+    kinds = run(feedback.TurnMonitor(max_steps=20), 6)
+    assert [k.count("delegate") for k in kinds] == [0, 0, 1, 0, 0, 0]  # 6 reads over 3 steps, then once only
+    assert not any("delegate" in k for k in run(feedback.TurnMonitor(max_steps=20), 6, delegate_at=1))
+    # Reads of other kinds (project files, jobs) and reused results do not count.
+    monitor = feedback.TurnMonitor(max_steps=20)
+    for step in range(1, 6):
+        monitor.record(step, "list_files", f"l:{step}", True, {"ok": True, "n": step}, category="Files")
+        monitor.record(step, "paper_search", "p:same", True, {"ok": True, "reused": True}, category="Literature")
+        assert "delegate" not in {n.kind for n in monitor.end_step(step)}
+    # Not when the turn is about to end anyway.
+    assert not any("delegate" in k for k in run(feedback.TurnMonitor(max_steps=5), 3))
+
+
 def test_error_classification():
     assert feedback.classify_error("Job abc was not found.") == "not_found"
     assert feedback.classify_error("You do not have access to this project.") == "permission"

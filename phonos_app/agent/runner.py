@@ -57,8 +57,11 @@ Resilience (v4):
 
 from __future__ import annotations
 
+import functools
 import json
+import queue
 import re
+import threading
 import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -91,6 +94,56 @@ MAX_NUDGES = 2
 MAX_RECOVERIES = 3
 RECOVERY_WAITS = (8.0, 20.0, 45.0)
 _PERMANENT_CODES = ("auth", "context", "tools_unsupported", "not_found")
+
+
+def _until_stopped(make_events, should_stop, poll_s: float = 0.25) -> Iterator[dict]:
+    """Iterate ``make_events()`` in a pump thread, checking ``should_stop`` while it is silent.
+
+    A provider stream blocks in a socket read until its next event; a slow first token or a long,
+    unstreamed reasoning phase would otherwise keep a stopped turn alive for minutes. On a stop this
+    yields one ``{"type": "stopped"}`` event (so the caller's own stop check runs) and leaves the pump
+    to close the provider stream at its next event. Errors from the stream are re-raised here.
+    """
+    items: queue.Queue = queue.Queue()
+    abandoned = threading.Event()
+
+    def pump() -> None:
+        events = None
+        try:
+            events = make_events()
+            for event in events:
+                if abandoned.is_set():
+                    break
+                items.put(("event", event))
+            items.put(("end", None))
+        except BaseException as exc:  # noqa: BLE001 - handed to the consumer
+            items.put(("error", exc))
+        finally:
+            close = getattr(events, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    threading.Thread(target=pump, daemon=True, name="copilot-model-stream").start()
+    try:
+        while True:
+            try:
+                kind, value = items.get(timeout=poll_s)
+            except queue.Empty:
+                if should_stop():
+                    yield {"type": "stopped"}
+                    return
+                continue
+            if kind == "event":
+                yield value
+            elif kind == "error":
+                raise value
+            else:
+                return
+    finally:
+        abandoned.set()
 
 
 def _transient(exc) -> bool:
@@ -193,7 +246,8 @@ def library_context(db, user: dict, scope, prompt: str, settings: dict) -> str:
 _TEXT_MODE: set[str] = set()
 # Endpoints/models that rejected image input in this process: tool images are not attached for them.
 _NO_VISION: set[str] = set()
-_IMAGE_ERROR = re.compile(r"image|vision|multimodal|multi-modal|image_url|media type|content.?type", re.I)
+_IMAGE_ERROR = re.compile(r"image|vision|multimodal|multi-modal|image_url|media type|content.?type|"
+                          r"pdf|document|file_data|input_file|unsupported.?(?:part|content)", re.I)
 
 
 def _text_mode_key(profile_id: str, model: str) -> str:
@@ -274,13 +328,29 @@ def run_stream(
         context = dict(context or {})
         if not context.get("entity"):
             context["entity"] = {"type": "project", "id": scope.project_id, "label": scope.name}
+    # Files attached to this message (uploaded into the chat's workspace by the composer).
+    attached: list[dict] = []
+    if extras.get("attachments"):
+        from . import attachments as attach_mod
+
+        try:
+            attached = attach_mod.describe(scope if scope is not None else user["id"],
+                                           attach_mod.clean_paths(extras.pop("attachments")))
+        except attach_mod.AttachmentError as exc:
+            yield {"type": "error", "detail": str(exc)}
+            return
     title = store.auto_title(chat, prompt)
     if title != chat.get("title"):
         db.execute(
             "UPDATE phonos_agent_chats SET title = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
             (title, chat["id"]),
         )
-    user_message = store.add_message(db, chat["id"], "user", prompt)
+    stored_prompt = prompt
+    if attached:
+        from .attachments import block as attachment_block
+
+        stored_prompt = prompt + attachment_block(attached)
+    user_message = store.add_message(db, chat["id"], "user", stored_prompt)
     store.touch(db, chat["id"])
     db.commit()
     yield {
@@ -378,6 +448,16 @@ def run_stream(
     budget = agent_settings.numeric(settings, "context_chars", 160_000, int)
     history, dropped = compact_history(history, max(0, budget - len(messages[0]["content"])))
     messages.extend(history)
+    if attached:
+        from .attachments import apply_to_message
+
+        for index in range(len(messages) - 1, 0, -1):
+            if messages[index].get("role") == "user":
+                messages[index] = apply_to_message(messages[index], attached, vision=vision)
+                break
+        else:
+            messages.append(apply_to_message({"role": "user", "content": stored_prompt}, attached,
+                                             vision=vision))
     db.commit()
     if dropped:
         yield {"type": "context", "dropped_messages": dropped,
@@ -518,7 +598,8 @@ def run_stream(
                 send_messages = toolcalls.to_text_protocol(messages) if text_tools else messages
                 retry_reason = ""
                 try:
-                    for event in stream_completion(
+                    model_events = functools.partial(
+                        stream_completion,
                         db=db,
                         model=model,
                         messages=send_messages,
@@ -531,7 +612,12 @@ def run_stream(
                         max_tokens=max_tokens,
                         info=info,
                         tool_choice=choice,
-                    ):
+                    )
+                    # With resolved connection details the call never touches ``db``, so it can run in a
+                    # pump thread: Stop then also ends a model that is silent (first token, unstreamed
+                    # reasoning) instead of waiting for its next event.
+                    for event in (_until_stopped(model_events, cancel_event.is_set) if info
+                                  else model_events()):
                         if cancel_event.is_set():
                             stopped = True
                             break
@@ -855,7 +941,7 @@ def run_stream(
                                 app=app, user=user, tasks=tasks, profile_id=sub_profile_arg, model=sub_model,
                                 web_enabled=web_enabled, reasoning_effort=None,
                                 should_stop=cancel_event.is_set, page_context=context,
-                                id_prefix=f"{call_id}", max_tokens=max_tokens,
+                                id_prefix=f"{call_id}", max_tokens=max_tokens, scope=scope, chat_id=chat["id"],
                             ):
                                 if event.get("type") == "_results":
                                     results = event["results"]
@@ -928,7 +1014,7 @@ def run_stream(
                 totals["tool_calls"] += 1
                 if not ok:
                     totals["tool_errors"] += 1
-                monitor.record(step, name, signature, ok, result)
+                monitor.record(step, name, signature, ok, result, category=spec.category if spec else "")
                 content_for_model = store.trim_result(result)
                 tool_message = store.add_message(
                     db, chat["id"], "tool", content_for_model,

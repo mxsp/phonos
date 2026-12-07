@@ -75,3 +75,16 @@ def test_no_native_dialogs_in_server_settings():
     views = open(os.path.join(ROOT, "static/js/server_views.js")).read()
     page = open(os.path.join(ROOT, "templates/admin_accounts.html")).read()
     assert "'hub_dialog.js'" in views and "js/hub_dialog.js" in page
+
+
+def test_server_settings_live_under_settings_and_copilot_has_no_floating_button():
+    """One "Settings" entry (account + server tabs in one bar) and no round Copilot button bottom right."""
+    read = lambda rel: open(os.path.join(ROOT, rel), encoding="utf-8").read()  # noqa: E731
+    dash, app_js, views = read("templates/dashboard.html"), read("static/js/app.js"), read("static/js/server_views.js")
+    assert 'data-view="server-overview"' not in dash and 'data-view="settings"' in dash
+    assert "serverGroupHtml" in app_js and "serverGroupHtml" in views and "is-combined" in views and "is-combined" in app_js
+    assert "admin-server-settings-card" not in app_js  # the card that only linked to the other page is gone
+    agent_js, agent_css = read("static/js/agent.js"), read("static/css/agent.css")
+    assert "pa-launcher" not in agent_js and "pa-launcher" not in agent_css
+    # Copilot still opens from the sidebar entry and the header button (and Ctrl+Shift+A)
+    assert dash.count("data-agent-open") >= 2 and "event.ctrlKey && event.shiftKey" in agent_js

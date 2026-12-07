@@ -52,6 +52,11 @@ DEFAULTS = {
     "reasoning_effort": "",
     "subagent_profile": "",
     "subagent_model": "",
+    # Model routing: the orchestrator's default endpoint/model for new chats, and per-role agent models
+    # ({"coder": {"profile": "local", "model": "qwen3:8b"}, …}, stored as JSON). See agent/routing.py.
+    "orchestrator_profile": "",
+    "orchestrator_model": "",
+    "subagent_roles": "",
     "shell_enabled": "1",
     "permission_default": "ask",
     "enabled": "0",
@@ -517,6 +522,9 @@ def read_settings(db) -> dict:
         "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
         "subagent_profile": rows.get("subagent_profile") or "",
         "subagent_model": rows.get("subagent_model") or "",
+        "orchestrator_profile": rows.get("orchestrator_profile") or "",
+        "orchestrator_model": rows.get("orchestrator_model") or "",
+        "subagent_roles": load_agent_roles(rows.get("subagent_roles")),
         "shell_enabled": rows.get("shell_enabled", DEFAULTS["shell_enabled"]) == "1",
         "permission_default": rows.get("permission_default") if rows.get("permission_default") in PERMISSION_MODES else "ask",
         "enabled": copilot_enabled(db, rows),
@@ -548,6 +556,9 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "reasoning_effort",
         "subagent_profile",
         "subagent_model",
+        "orchestrator_profile",
+        "orchestrator_model",
+        "subagent_roles",
         "shell_enabled",
         "permission_default",
         "enabled",
@@ -587,6 +598,15 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         updates["subagent_profile"] = profile_id
     if "subagent_model" in payload:
         updates["subagent_model"] = _strip(payload.get("subagent_model"))[:160]
+    if "orchestrator_profile" in payload:
+        profile_id = _strip(payload.get("orchestrator_profile"))
+        if profile_id and profile_id != DEFAULT_PROFILE and not get_profile(db, profile_id):
+            raise SettingsError("The orchestrator endpoint profile does not exist.")
+        updates["orchestrator_profile"] = "" if profile_id == DEFAULT_PROFILE else profile_id
+    if "orchestrator_model" in payload:
+        updates["orchestrator_model"] = _strip(payload.get("orchestrator_model"))[:160]
+    if "subagent_roles" in payload:
+        updates["subagent_roles"] = json.dumps(clean_agent_roles(db, payload.get("subagent_roles")), sort_keys=True)
     if "fallback_profile" in payload:
         profile_id = _strip(payload.get("fallback_profile"))
         if profile_id and profile_id != DEFAULT_PROFILE and not get_profile(db, profile_id):
@@ -921,6 +941,60 @@ def _upsert_setting(db, key: str, value: str, user_id: int | None) -> None:
         )
 
 
+def agent_roles() -> tuple[str, ...]:
+    """The subagent roles a model can be assigned to (``subagents.ROLES``)."""
+    from .subagents import ROLES
+
+    return tuple(ROLES)
+
+
+def load_agent_roles(raw) -> dict[str, dict]:
+    """Stored per-role agent models, tolerant of old or hand-edited rows (never raises)."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            raw = {}
+    out: dict[str, dict] = {}
+    known = agent_roles()
+    for role, entry in (raw.items() if isinstance(raw, dict) else []):
+        if role in known and isinstance(entry, dict):
+            profile, model = _strip(entry.get("profile")), _strip(entry.get("model"))[:160]
+            if profile or model:
+                out[role] = {"profile": profile, "model": model}
+    return out
+
+
+def clean_agent_roles(db, value) -> dict[str, dict]:
+    """Validate a ``{role: {profile, model}}`` payload; an empty entry means "use the default agent"."""
+    if value in (None, ""):
+        return {}
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise SettingsError("Agent models must be a role → {profile, model} map.") from exc
+    if not isinstance(value, dict):
+        raise SettingsError("Agent models must be a role → {profile, model} map.")
+    known = agent_roles()
+    out: dict[str, dict] = {}
+    for key, entry in value.items():
+        role = _strip(key).lower()
+        if role not in known:
+            raise SettingsError(f"Unknown agent role “{role[:40]}”. Use one of: {', '.join(known)}.")
+        if entry in (None, ""):
+            continue
+        if not isinstance(entry, dict):
+            raise SettingsError(f"The {role} agent model must be an object with profile and model.")
+        profile = _strip(entry.get("profile"))
+        if profile and profile != DEFAULT_PROFILE and not get_profile(db, profile):
+            raise SettingsError(f"The endpoint profile of the {role} agent does not exist.")
+        model = _strip(entry.get("model"))[:160]
+        if profile or model:
+            out[role] = {"profile": profile, "model": model}
+    return out
+
+
 def _profile_public(item: dict, rows: dict | None = None) -> dict:
     base_url = item.get("base_url") or ""
     sealed = item.get("api_key") or ""
@@ -1055,8 +1129,18 @@ def delete_profile(db, profile_id: str) -> bool:
         "DELETE FROM phonos_agent_settings WHERE setting_key = %s", (PROFILE_PREFIX + profile_id,)
     )
     rows = _read_rows(db)
-    if rows.get("subagent_profile") == profile_id:
-        _upsert_setting(db, "subagent_profile", "", None)
+    # Every setting that points at the profile lapses with it; a model id belongs to its endpoint,
+    # so it goes too (otherwise it would be sent to a different provider).
+    for key, model_key in (("subagent_profile", "subagent_model"), ("orchestrator_profile", "orchestrator_model"),
+                           ("fallback_profile", "fallback_model")):
+        if rows.get(key) == profile_id:
+            _upsert_setting(db, key, "", None)
+            if rows.get(model_key):
+                _upsert_setting(db, model_key, "", None)
+    roles = load_agent_roles(rows.get("subagent_roles"))
+    kept = {role: entry for role, entry in roles.items() if entry.get("profile") != profile_id}
+    if kept != roles:
+        _upsert_setting(db, "subagent_roles", json.dumps(kept, sort_keys=True), None)
     db.commit()
     model_cache_clear()
     return bool(cursor.rowcount)

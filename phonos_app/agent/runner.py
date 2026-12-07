@@ -70,7 +70,7 @@ from datetime import datetime, timezone
 # cowork and science catalogs at its end.
 from . import chat_summary  # noqa: E402
 from .tools import TOOLS, ToolContext, ToolError, execute_tool, schemas_for  # isort: skip
-from . import approvals, feedback, harness, settings as agent_settings, store, subagents, toolcalls
+from . import approvals, feedback, harness, routing, settings as agent_settings, store, subagents, toolcalls
 from . import tools as tool_registry
 from .concurrency import pause
 from .context_budget import compact_history, compact_turn, total_size
@@ -165,14 +165,6 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def resolve_profile(db, chat: dict, prefs: dict) -> str:
-    """The chat's endpoint profile id (``default`` = main endpoint)."""
-    candidate = str(prefs.get("profile") or chat.get("provider") or "").strip()
-    if candidate and candidate != agent_settings.DEFAULT_PROFILE and agent_settings.get_profile(db, candidate):
-        return candidate
-    return agent_settings.DEFAULT_PROFILE
-
-
 def permission_mode(settings: dict, prefs: dict) -> str:
     mode = str(prefs.get("permission") or settings.get("permission_default") or "ask")
     return mode if mode in agent_settings.PERMISSION_MODES else "ask"
@@ -242,8 +234,9 @@ def library_context(db, user: dict, scope, prompt: str, settings: dict) -> str:
         return ""
 
 
-# Endpoints/models that rejected native tools in this process: start them in text mode.
-_TEXT_MODE: set[str] = set()
+# Endpoints/models that rejected native tools in this process: start them in text mode.  Shared with
+# the subagents (``routing.TEXT_MODE``), keyed by endpoint profile, base URL and model.
+_TEXT_MODE: set[str] = routing.TEXT_MODE
 # Endpoints/models that rejected image input in this process: tool images are not attached for them.
 _NO_VISION: set[str] = set()
 _IMAGE_ERROR = re.compile(r"image|vision|multimodal|multi-modal|image_url|media type|content.?type|"
@@ -306,12 +299,8 @@ def run_stream(
     extras = dict(extras or {})
     settings = agent_settings.read_settings(db)
     prefs = store.get_prefs(db, chat["id"])
-    profile_id = resolve_profile(db, chat, prefs)
-    model = (chat.get("model") or "").strip()
-    if not model:
-        if profile_id != agent_settings.DEFAULT_PROFILE:
-            model = (agent_settings.get_profile(db, profile_id) or {}).get("model") or ""
-        model = model or (settings.get("model") or "").strip()
+    orchestrator = routing.chat_route(db, settings, chat, prefs)  # chat's choice, else the admin default
+    profile_id, model = orchestrator.profile, orchestrator.model
     effort = str(prefs.get("effort") or settings.get("reasoning_effort") or "")
     mode = permission_mode(settings, prefs)
     scope = None
@@ -471,13 +460,10 @@ def run_stream(
     timeout_s = agent_settings.numeric(settings, "timeout_s", 180, int)
     max_tokens = agent_settings.numeric(settings, "max_tokens", 8192, int)
     auto_continue = bool(settings.get("auto_continue", True))
-    sub_profile = str(settings.get("subagent_profile") or "") or profile_id
-    sub_model = str(settings.get("subagent_model") or "")
-    if not sub_model and sub_profile != profile_id and sub_profile != agent_settings.DEFAULT_PROFILE:
-        sub_model = (agent_settings.get_profile(db, sub_profile) or {}).get("fast_model") or \
-            (agent_settings.get_profile(db, sub_profile) or {}).get("model") or ""
-    sub_model = sub_model or model
-    sub_profile_arg = None if sub_profile == agent_settings.DEFAULT_PROFILE else sub_profile
+    # Agents: each role runs on its own endpoint + model (see ``routing``); a failing agent endpoint
+    # retries on the orchestrator's route.
+    sub_extras = routing.tool_extras(db, settings, orchestrator)
+    sub_profile_arg, sub_model = sub_extras["sub_profile"], sub_extras["sub_model"]
 
     # Optional fallback endpoint/model for overload, rate limits and server errors.
     fb_profile = str(settings.get("fallback_profile") or "") or profile_id
@@ -496,8 +482,7 @@ def run_stream(
         "sandbox_network": bool(settings.get("sandbox_network")),
         "packs_loaded": sorted(packs_loaded),
         "username": user.get("username"),
-        "sub_profile": sub_profile_arg,
-        "sub_model": sub_model,
+        **sub_extras,
         "should_stop": cancel_event.is_set,
         "scope": scope,
     })
@@ -688,6 +673,9 @@ def run_stream(
                             using_fallback = True
                             previous = model
                             model, info, profile_arg = fb_model, fb_info, fb_arg
+                            # Agents that fail now retry on the endpoint this turn is actually running on.
+                            extras["sub_fallback"] = routing.route_for(
+                                db, settings, fb_profile, fb_model, "fallback endpoint").call()
                             # Thinking signatures belong to one model: never replay them to another.
                             messages = _strip_raw(messages)
                             yield {"type": "notice", "text": f"{previous} is unavailable ({exc.detail[:160]}); "
@@ -942,6 +930,8 @@ def run_stream(
                                 web_enabled=web_enabled, reasoning_effort=None,
                                 should_stop=cancel_event.is_set, page_context=context,
                                 id_prefix=f"{call_id}", max_tokens=max_tokens, scope=scope, chat_id=chat["id"],
+                                routes=extras.get("sub_routes"), fallback=extras.get("sub_fallback"),
+                                tool_mode=tool_mode,
                             ):
                                 if event.get("type") == "_results":
                                     results = event["results"]

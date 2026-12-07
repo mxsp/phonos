@@ -479,6 +479,9 @@
 .pa-field textarea:focus,
 .pa-filter-input:focus { outline: none; border-color: var(--accent-primary, #0F9960); }
 .pa-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pa-agent-roles { margin: 4px 0 8px; }
+.pa-agent-roles > summary { cursor: pointer; font-size: 0.8rem; color: var(--text-secondary, #C7D0DB); margin-bottom: 6px; }
+.pa-route-note { font-size: 0.74rem; line-height: 1.5; margin: 2px 0 10px; }
 .pa-check { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--text-secondary, #C7D0DB); margin: 4px 0 12px; }
 .pa-select { width: auto; }
 
@@ -1349,6 +1352,7 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
 .pa-sub-head::-webkit-details-marker { display: none; }
 .pa-sub-role { font-weight: 700; text-transform: capitalize; color: var(--role); }
 .pa-sub-meta { font-size: 0.66rem; color: var(--text-tertiary, #AFBDCC); }
+.pa-sub-model { margin-left: auto; margin-right: 8px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pa-sub-card.is-running .pa-sub-meta::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--role); margin-right: 5px; animation: pa-live 1.2s infinite; }
 .pa-sub-task { margin: 4px 0; color: var(--text-secondary, #C7D0DB); font-size: 0.72rem; }
 .pa-sub-chips { display: flex; flex-wrap: wrap; gap: 3px; }

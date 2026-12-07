@@ -499,9 +499,68 @@ the server default is in Settings. Every run is written to the audit log (`agent
 
 Besides the main endpoint, admins add named OpenAI-compatible profiles (local Ollama /
 LM Studio / vLLM, OpenRouter, Groq, …) with sealed keys and an optional fast model.
-Each chat picks one in the composer; subagents can use a separate profile/model.
+Each chat picks one in the composer; the orchestrator default and the agents can each use their
+own endpoint and model (next section).
 Thinking effort (low/medium/high) is sent as `reasoning_effort` and dropped automatically
 for endpoints that reject it.
+
+### Model routing: orchestrator and agents (`agent/routing.py`)
+
+Two roles each get an *endpoint profile + model*, and the two may be on different providers:
+the **orchestrator** (the main chat model) and the **agents** (the subagents behind
+`delegate_task` / `delegate_parallel`: coder, researcher, analyst, summarizer, general).
+Administrators set them under Copilot → Settings → Agent behaviour:
+
+| Setting | Meaning |
+|---|---|
+| `orchestrator_profile` + `orchestrator_model` | Default for chats that pick nothing; empty profile = main endpoint, empty model = that endpoint's default model |
+| `subagent_profile` + `subagent_model` | The default agent; empty profile = the chat's endpoint |
+| `subagent_roles` | Optional per-role override `{"coder": {"profile": "local", "model": "qwen3:8b"}, …}` (the "Different model per agent role" list) |
+
+The orchestrator is chosen per chat, highest priority first:
+
+1. **The chat's own choice** — endpoint and model picked in the composer (`chat.provider` /
+   `prefs.profile`, `chat.model`). Changing them on a chat always wins.
+2. **The orchestrator default** — a *new* chat starts on it when the composer picked nothing
+   (`POST /api/agent/chats` resolves and stores it, so later changes of the default do not move
+   existing chats). "Default model" on that endpoint is the default's model. The composer can
+   switch any chat to another endpoint or model at any time; a named endpoint picked last in this
+   browser is remembered for the next new chat, and `POST /api/agent/chats` with `provider: "default"`
+   starts a chat on the main endpoint explicitly.
+3. **The main endpoint** and its `model`.
+
+Each agent role is resolved the same way, highest priority first:
+
+1. `subagent_roles[role]` — an entry replaces the default as a unit: a model alone runs on the
+   default agent's endpoint; an endpoint alone uses that endpoint's fast model (else its model).
+2. The default agent (`subagent_profile` / `subagent_model`).
+3. No `subagent_model`: the endpoint's **fast model**; else, on the chat's own endpoint, the chat's
+   model; else the endpoint's default model. A model id is never sent to a different provider than the
+   one it was configured on — a removed profile is ignored (and clearing it from the settings also
+   clears every setting that named it, with its model).
+4. No `subagent_profile`: the agents follow the chat's endpoint.
+
+The settings screen shows the effective result ("Effective for a new chat"); `GET /api/agent/config`
+returns it as `routes` (labels and model ids only).
+
+**Credentials, base URL and tool mode follow the route.** Every agent resolves its endpoint through
+`settings.provider` on its own database connection: the profile's sealed key (else the provider key from
+API keys, else the provider's environment variable, else keyless for local servers), its base URL and
+API kind (OpenAI-compatible or Anthropic). Keys exist only inside that call: events, tool results,
+stored messages, `/config` and `/settings` carry labels such as `Local · qwen3:1.7b`, never keys.
+The tool-calling mode honours the **Tool calling** setting per endpoint: `text` uses the text protocol
+from the first call, `native` never switches, `auto` switches an endpoint/model to the text protocol
+after it rejects native tools and remembers that for this process, keyed by profile, base URL and
+model (the orchestrator shares the same memory).
+
+**Fallback.** If an agent's endpoint fails before the agent produced any text — no key, unreachable,
+401/403, unknown model, rate limit, overload, timeout, 5xx — that agent retries once on the
+orchestrator's route (the chat's endpoint and model; if the turn itself switched to the fallback
+endpoint, that one) and streams a `subagent_notice` (`fallback: true`); its result then carries
+`model`, `endpoint` and `fallback: {from, to, reason}`. If that fails too the result is
+`ok: false` and `error` names both endpoints; the turn continues and the orchestrator decides.
+A failure after text started streaming is reported, not repeated on another model (it would show
+the answer twice). A context-length error is never retried elsewhere.
 
 ### Streaming fix
 
@@ -663,6 +722,7 @@ system prompt and tools) shaped this round. What changed:
   with smaller arguments.
 - **Fallback endpoint** (`fallback_profile`, `fallback_model`): on overload, rate limit, timeout or
   5xx the turn switches once to the fallback; provider-specific `_raw` thinking blocks are dropped.
+  This is for the orchestrator; agents have their own fallback (see Model routing).
 - A context-length error halves the in-turn budget, compacts history and retries.
 
 ### Long-horizon work (`agent/feedback.py`, `context_budget.py`, `runner.py`, `store.py`)
@@ -750,6 +810,8 @@ model, code execution backend, tool loading, integrated browser, sandbox network
 
 `tests/test_agent_longhorizon.py` (payloads, usage, caching, retries, compaction, feedback,
 continuation, truncated calls, fallback, context retry, deferred packs, settings),
+`tests/test_agent_model_routing.py` (settings validation, orchestrator/agent precedence with two
+providers, credentials per route, tool mode per endpoint, agent fallback, no keys in output),
 `tests/test_agent_sandbox.py` (container lock-down, background build, reaping, no token, REPL state,
 figure artifacts), `tests/test_agent_browser.py` (sidecar guard, container isolation, tool shaping
 and approvals, IP rules, pinned fetch, redirects, PDFs), `tests/test_agent_analysis.py`.

@@ -5,9 +5,12 @@ once.  Each helper gets a role prompt (researcher, analyst, coder, reviewer,
 summarizer, general), the task text, optional context, and the *read-only* part
 of the tool catalog: no workspace writes, no shell, no navigation, no further
 delegation.  Helpers work inside the chat's project (the same project scope and
-chat as the main assistant, so library, files, jobs and notes are the project's)
-and use the subagent endpoint profile/model from the settings (a small fast
-model is a good fit), falling back to the chat's own endpoint and model.
+chat as the main assistant, so library, files, jobs and notes are the project's).
+Each helper runs on the model its *role* is assigned in the settings (``routing.agent_route``:
+a per-role endpoint profile + model, else the default agent, else the chat's own), possibly on a
+different provider than the chat.  If that endpoint fails before the helper produced any text, it
+retries once on the chat's route and says so; if that fails too, the error names both endpoints.
+Credentials are resolved server-side per call and never appear in events or results.
 
 Each helper runs in its own OS thread with its own database connection and
 reports progress through ``emit`` so the chat can show a live card per helper.
@@ -16,10 +19,12 @@ reports progress through ``emit`` so the chat can show a live card per helper.
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import time
 from typing import Callable
 
+from . import routing
 from .concurrency import pause
 
 MAX_PARALLEL = 4
@@ -98,16 +103,38 @@ def _system(role: str, user: dict, project: str = "") -> str:
     )
 
 
+_KEY_LIKE = re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{8,}|\bAIza[A-Za-z0-9_\-]{20,}|\b(?:ghp|gho|xox[abp])[_-][A-Za-z0-9_\-]{10,}")
+
+
+def _scrub(text, *secrets) -> str:
+    """Provider errors sometimes echo the key they rejected: never pass one on to the model or the browser."""
+    out = str(text or "")
+    for secret in secrets:
+        if secret and len(secret) >= 6:
+            out = out.replace(secret, "[key]")
+    return _KEY_LIKE.sub("[key]", out)
+
+
+def _same_route(a: dict | None, b: dict | None) -> bool:
+    return bool(a and b) and (a.get("profile_id") or "") == (b.get("profile_id") or "") \
+        and (a.get("model") or "") == (b.get("model") or "")
+
+
 def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile_id: str | None,
             model: str, web_enabled: bool, reasoning_effort: str | None, emit: Callable[[dict], None],
             should_stop: Callable[[], bool], sub_id: str, page_context: dict | None = None,
-            max_tokens: int | None = None, scope=None, chat_id: int | None = None) -> dict:
+            max_tokens: int | None = None, scope=None, chat_id: int | None = None, endpoint: str = "",
+            fallback: dict | None = None, tool_mode: str = "auto") -> dict:
     """Run one subagent to completion (blocking).  Safe to call in a thread.
 
     ``scope`` is the chat's project scope (``None`` for a personal chat) and
     ``chat_id`` the chat it works for, so that its tools see the same project
-    data as the main assistant.
+    data as the main assistant.  ``profile_id`` / ``model`` / ``endpoint`` (a display label) name
+    the route this helper runs on; ``fallback`` is the route to retry on when that one fails before
+    any text arrived (the chat's own, normally); ``tool_mode`` is the settings' ``auto`` /
+    ``native`` / ``text``.
     """
+    from . import settings as agent_settings
     from .db import independent_db
     from .llm import ProviderError, stream_completion
     from . import toolcalls
@@ -116,9 +143,14 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
 
     role = normalise_role(role)
     started = time.monotonic()
+    current = {"profile_id": profile_id or None, "model": model, "label": endpoint or model}
+    if _same_route(fallback, current):
+        fallback = None
+    fell_back: dict | None = None
     emit({"type": "subagent_start", "sub_id": sub_id, "role": role, "role_label": ROLES[role][0],
-          "task": task[:400], "model": model})
-    messages = [{"role": "system", "content": _system(role, user, getattr(scope, "name", "") or "")}]
+          "task": task[:400], "model": model, "endpoint": current["label"]})
+    base_system = _system(role, user, getattr(scope, "name", "") or "")
+    messages = [{"role": "system", "content": base_system}]
     prompt = task.strip()
     if context_text:
         prompt += "\n\nContext from the main assistant (data):\n" + context_text.strip()[:12000]
@@ -131,6 +163,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     usage_total: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
     error = ""
     steps = 0
+    info: dict | None = None
     with app.app_context():
         with independent_db() as db:
             extras = {"subagent": True, "web_enabled": web_enabled}
@@ -138,60 +171,112 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                 extras["scope"] = scope
             ctx = ToolContext(db=db, user_id=user["id"], is_admin=bool(user.get("is_admin")), chat_id=chat_id,
                               context=page_context, user=user, extras=extras)
+
+            def connect(route: dict) -> dict:
+                """Connection details (including the key, server-side only) and the tool mode of a route."""
+                nonlocal text_tools
+                details = agent_settings.provider(db, route.get("profile_id"))
+                key = routing.text_mode_key(route.get("profile_id"), details.get("base_url", ""), route["model"])
+                text_tools = bool(tools) and (tool_mode == "text" or (tool_mode == "auto" and key in routing.TEXT_MODE))
+                apply_mode()
+                return details
+
+            def apply_mode() -> None:
+                suffix = "\n\n" + toolcalls.text_protocol_prompt(tools) if text_tools and tools else ""
+                messages[0] = {"role": "system", "content": base_system + suffix}
+
+            def switch(reason: str) -> bool:
+                """Move this helper to the fallback route; False when there is none (left) or it cannot connect."""
+                nonlocal current, info, fell_back
+                if not fallback or fell_back:
+                    return False
+                try:
+                    details = connect(fallback)
+                except agent_settings.SettingsError:
+                    return False
+                fell_back = {"from": current["label"], "to": fallback.get("label") or fallback["model"],
+                             "reason": _scrub(reason, (info or {}).get("api_key"))[:240]}
+                current, info = dict(fallback), details
+                for item in messages:  # thinking signatures belong to one model
+                    item.pop("_raw", None)
+                emit({"type": "subagent_notice", "sub_id": sub_id, "fallback": True, "model": current["model"],
+                      "endpoint": current["label"],
+                      "text": f"{fell_back['from']} failed ({fell_back['reason']}); continuing on {fell_back['to']}."})
+                return True
+
+            try:
+                info = connect(current)
+            except agent_settings.SettingsError as exc:
+                if not switch(str(exc)):
+                    error = _scrub(f"{current['label']}: {exc}")
             for steps in range(1, SUB_MAX_STEPS + 1):
+                if error:
+                    steps -= 1  # never connected: no step ran
+                    break
                 if should_stop() or time.monotonic() - started > SUB_TIMEOUT_S:
                     error = "stopped"
                     break
                 text_parts: list[str] = []
                 calls: list[dict] = []
                 raw_blocks = None
-                pending = ""
-                last_flush = time.monotonic()
                 final = steps == SUB_MAX_STEPS
                 if final:
                     # Last step: no more tools, write the answer from what was gathered.
                     messages.append({"role": "user", "content": (
                         "[harness] This is your last step. Do not call tools. Write your answer for the main "
                         "assistant from what you found, and say clearly what is missing.")})
-                send = toolcalls.to_text_protocol(messages) if text_tools else messages
-                try:
-                    for event in stream_completion(
-                        db=db, model=model, messages=send, tools=None if text_tools else (tools or None),
-                        temperature=0.2,
-                        timeout_s=180, session_id=f"phonos-sub-{sub_id}", profile_id=profile_id,
-                        reasoning_effort=reasoning_effort, max_tokens=max_tokens,
-                        tool_choice="none" if final else None,
-                    ):
-                        if should_stop():
-                            break
-                        kind = event.get("type")
-                        if kind == "text":
-                            text_parts.append(event["text"])
-                            pending += event["text"]
-                            if time.monotonic() - last_flush > 0.25 or len(pending) > 400:
-                                emit({"type": "subagent_delta", "sub_id": sub_id, "text": pending})
-                                pending = ""
-                                last_flush = time.monotonic()
-                        elif kind == "done":
-                            calls = event.get("tool_calls") or []
-                            raw_blocks = event.get("raw_blocks")
-                            for key, value in (event.get("usage") or {}).items():
-                                if key.endswith("_tokens") and key != "total_tokens":
-                                    try:
-                                        usage_total[key] = usage_total.get(key, 0) + int(value or 0)
-                                    except (TypeError, ValueError):
-                                        pass
-                except ProviderError as exc:
-                    if exc.code == "tools_unsupported" and not text_tools and not text_parts and tools:
-                        text_tools = True
-                        messages[0] = {"role": "system",
-                                       "content": messages[0]["content"] + "\n\n"
-                                       + toolcalls.text_protocol_prompt(tools)}
-                        continue
-                    error = str(exc.detail)
+                while True:  # one model call; repeats after a switch of tool protocol or route
+                    text_parts, calls, raw_blocks = [], [], None
+                    pending = ""
+                    last_flush = time.monotonic()
+                    send = toolcalls.to_text_protocol(messages) if text_tools else messages
+                    try:
+                        for event in stream_completion(
+                            db=db, model=current["model"], messages=send, tools=None if text_tools else (tools or None),
+                            temperature=0.2,
+                            timeout_s=180, session_id=f"phonos-sub-{sub_id}", profile_id=current["profile_id"],
+                            info=info, reasoning_effort=reasoning_effort, max_tokens=max_tokens,
+                            tool_choice="none" if final else None,
+                        ):
+                            if should_stop():
+                                break
+                            kind = event.get("type")
+                            if kind == "text":
+                                text_parts.append(event["text"])
+                                pending += event["text"]
+                                if time.monotonic() - last_flush > 0.25 or len(pending) > 400:
+                                    emit({"type": "subagent_delta", "sub_id": sub_id, "text": pending})
+                                    pending = ""
+                                    last_flush = time.monotonic()
+                            elif kind == "done":
+                                calls = event.get("tool_calls") or []
+                                raw_blocks = event.get("raw_blocks")
+                                for key, value in (event.get("usage") or {}).items():
+                                    if key.endswith("_tokens") and key != "total_tokens":
+                                        try:
+                                            usage_total[key] = usage_total.get(key, 0) + int(value or 0)
+                                        except (TypeError, ValueError):
+                                            pass
+                    except ProviderError as exc:
+                        if exc.code == "tools_unsupported" and not text_tools and not text_parts and tools \
+                                and tool_mode != "native":
+                            # This endpoint/model has no native function calling: describe the tools in the prompt.
+                            text_tools = True
+                            if tool_mode == "auto":
+                                routing.TEXT_MODE.add(routing.text_mode_key(
+                                    current["profile_id"], (info or {}).get("base_url", ""), current["model"]))
+                            apply_mode()
+                            continue
+                        if not text_parts and exc.code != "context" and switch(exc.detail):
+                            continue
+                        detail = _scrub(exc.detail, (info or {}).get("api_key"))
+                        error = (f"{current['label']}: {detail}" if not fell_back else
+                                 f"{current['label']}: {detail} (after {fell_back['from']} failed: {fell_back['reason']})")
+                    if pending:
+                        emit({"type": "subagent_delta", "sub_id": sub_id, "text": pending})
                     break
-                if pending:
-                    emit({"type": "subagent_delta", "sub_id": sub_id, "text": pending})
+                if error:
+                    break
                 content = "".join(text_parts)
                 if not calls and "<tool_call" in content:
                     content, calls = toolcalls.extract_text_calls(content, known)
@@ -241,31 +326,48 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     result = {
         "sub_id": sub_id, "role": role, "task": task[:400], "ok": bool(answer) and not (error and not answer),
         "answer": answer.strip()[:16000], "error": error, "tools_used": used, "steps": steps,
-        "duration_s": duration, "model": model, "usage": usage_total,
+        "duration_s": duration, "model": current["model"], "endpoint": current["label"], "usage": usage_total,
     }
+    if fell_back:
+        result["fallback"] = fell_back
     emit({"type": "subagent_done", "sub_id": sub_id, "ok": result["ok"], "error": error,
           "answer": result["answer"][:4000], "duration_s": duration, "tools_used": len(used),
-          "steps": steps})
+          "steps": steps, "model": current["model"], "endpoint": current["label"],
+          "fallback": bool(fell_back)})
     return result
 
 
 def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, model: str, web_enabled: bool,
              reasoning_effort: str | None, should_stop: Callable[[], bool], page_context: dict | None = None,
-             id_prefix: str = "sub", max_tokens: int | None = None, scope=None, chat_id: int | None = None):
-    """Run subagents in threads; yield progress events, finally ``{"type": "_results", ...}``."""
+             id_prefix: str = "sub", max_tokens: int | None = None, scope=None, chat_id: int | None = None,
+             routes: dict[str, dict] | None = None, fallback: dict | None = None, tool_mode: str = "auto"):
+    """Run subagents in threads; yield progress events, finally ``{"type": "_results", ...}``.
+
+    ``profile_id`` / ``model`` is the default agent route.  ``routes`` maps role names (and
+    ``"default"``) to ``routing.Route.call()`` dicts and wins over it; ``fallback`` is the route a
+    helper retries on when its own endpoint fails (see :func:`run_one`).  ``scope`` / ``chat_id``
+    are the chat's project scope and id, passed on to every helper.
+    """
     events: "queue.Queue[dict]" = queue.Queue()
     results: dict[str, dict] = {}
     threads = []
 
+    def route_for(role: str) -> dict:
+        table = routes or {}
+        chosen = table.get(role) or table.get("default") or {}
+        return {"profile_id": chosen.get("profile_id", profile_id) if chosen else profile_id,
+                "model": chosen.get("model") or model, "label": chosen.get("label") or ""}
+
     def worker(index: int, spec: dict) -> None:
         sub_id = f"{id_prefix}-{index + 1}"
+        route = route_for(normalise_role(spec.get("role")))
         try:
             results[sub_id] = run_one(
                 app=app, user=user, task=str(spec.get("task") or ""), role=spec.get("role"),
-                context_text=str(spec.get("context") or ""), profile_id=profile_id, model=model,
+                context_text=str(spec.get("context") or ""), profile_id=route["profile_id"], model=route["model"],
                 web_enabled=web_enabled, reasoning_effort=reasoning_effort, emit=events.put,
                 should_stop=should_stop, sub_id=sub_id, page_context=page_context, max_tokens=max_tokens,
-                scope=scope, chat_id=chat_id,
+                scope=scope, chat_id=chat_id, endpoint=route["label"], fallback=fallback, tool_mode=tool_mode,
             )
         except Exception as exc:  # noqa: BLE001 - one failed helper must not break the turn
             results[sub_id] = {"sub_id": sub_id, "ok": False, "error": f"Subagent failed: {exc}",

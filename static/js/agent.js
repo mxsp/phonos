@@ -975,8 +975,37 @@
         if (state.tab === 'workspace' && state.stageEls.panels) renderWorkspacePanel(state.stageEls.panels.workspace);
     }
 
+    // The administrator's orchestrator default (Settings → Models): what a new chat starts on
+    // when nothing was picked in the composer.
+    function orchestratorDefault() {
+        const settings = (state.config && state.config.settings) || {};
+        return { profile: settings.orchestrator_profile || '', model: settings.orchestrator_model || '' };
+    }
+
+    // What the composer picked for the next new chat: the endpoint chosen in this window ('default' =
+    // main endpoint), else the named endpoint picked last in this browser, else '' (server default).
+    function newChatChoice() {
+        const pending = state.pendingPrefs || {};
+        if (Object.prototype.hasOwnProperty.call(pending, 'profile')) return pending.profile || 'default';
+        let last = '';
+        try { last = localStorage.getItem('phonos-agent-profile') || ''; } catch (err) { /* ignore */ }
+        const known = ((state.config && state.config.profiles) || []).some(function (p) { return p.id === last && p.id !== 'default'; });
+        return known ? last : '';
+    }
+
     function activeProfile() {
-        return (state.prefs && state.prefs.profile) || (state.pendingPrefs && state.pendingPrefs.profile) || 'default';
+        if (state.chat) return (state.prefs && state.prefs.profile) || 'default';
+        return newChatChoice() || orchestratorDefault().profile || 'default';
+    }
+
+    // The model a chat on this endpoint uses when none is picked: the orchestrator default on its own
+    // endpoint, else the endpoint's default model.
+    function defaultModelFor(profileId) {
+        const settings = (state.config && state.config.settings) || {};
+        const orch = orchestratorDefault();
+        if (orch.model && profileId === (orch.profile || 'default')) return orch.model;
+        const profile = ((state.config && state.config.profiles) || []).find(function (p) { return p.id === profileId; });
+        return (profile && profile.model) || settings.model || '';
     }
 
     async function loadModels(refresh) {
@@ -1235,13 +1264,10 @@
         const body = {};
         if (state.projectId) body.project_id = state.projectId;
         if (state.pendingModel) body.model = state.pendingModel;
-        // New chats keep the endpoint the user picked last (mxgpt-style sticky endpoint).
-        let profileForChat = state.pendingPrefs && state.pendingPrefs.profile;
-        if (!profileForChat) {
-            const last = localStorage.getItem('phonos-agent-profile');
-            const known = ((state.config && state.config.profiles) || []).some(function (p) { return p.id === last && p.id !== 'default'; });
-            if (known) profileForChat = last;
-        }
+        // New chats keep the endpoint the user picked last (mxgpt-style sticky endpoint); with no pick the
+        // server starts them on the administrator's orchestrator default.
+        const profileForChat = newChatChoice();
+        const modelsFor = activeProfile();
         if (profileForChat) {
             body.provider = profileForChat;
             if (state.pendingPrefs) delete state.pendingPrefs.profile;
@@ -1250,7 +1276,7 @@
         state.chat = data.chat;
         state.messages = [];
         state.localJobCards = [];
-        state.prefs = body.provider ? { profile: body.provider } : {};
+        state.prefs = data.prefs || {};
         const pending = Object.assign({}, state.pendingPrefs || {});
         state.pendingPrefs = {};
         if (Object.keys(pending).length) {
@@ -1260,7 +1286,7 @@
             } catch (err) { showError(err.message); }
         }
         renderPrefControls();
-        if (body.provider) loadModels();
+        if (activeProfile() !== modelsFor || body.provider) loadModels();
         state.chats.unshift(data.chat);
         try { localStorage.setItem(STORE_CHAT, String(data.chat.id)); } catch (err) { /* ignore */ }
         renderChatLists();
@@ -2717,7 +2743,7 @@
     function renderModelPicker() {
         const picker = state.stageEls.modelPicker;
         if (!picker) return;
-        const current = state.pendingModel || (state.chat && state.chat.model) || (state.config && state.config.settings && state.config.settings.model) || '';
+        const current = state.pendingModel || (state.chat && state.chat.model) || defaultModelFor(activeProfile());
         clear(picker);
         const seen = new Set();
         (state.models || []).forEach(function (model) {
@@ -2962,7 +2988,7 @@
             profiles.forEach(function (profile) {
                 profilePicker.appendChild(h('option', { value: profile.id, text: profile.label || profile.id }));
             });
-            profilePicker.value = effectivePref('profile') || 'default';
+            profilePicker.value = activeProfile();
             profilePicker.hidden = profiles.length < 2;
         }
         const effortPicker = state.stageEls.effortPicker;
@@ -2995,8 +3021,7 @@
             state.pendingPrefs = Object.assign({}, state.pendingPrefs || {}, payload);
             renderPrefControls();
             if (key === 'profile') {
-                const profile = ((state.config && state.config.profiles) || []).find(function (p) { return p.id === (value || 'default'); });
-                state.pendingModel = (profile && profile.model) || null;
+                state.pendingModel = defaultModelFor(value || 'default') || null;
                 loadModels();
             }
             return;
@@ -3007,9 +3032,9 @@
             if (data.chat) state.chat = data.chat;
             if (key === 'profile') {
                 // A new endpoint usually has other models: fall back to its default model.
-                const profile = ((state.config && state.config.profiles) || []).find(function (p) { return p.id === (value || 'default'); });
-                if (profile && profile.model) {
-                    const patched = await api('PATCH', '/chats/' + state.chat.id, { model: profile.model });
+                const wanted = defaultModelFor(value || 'default');
+                if (wanted) {
+                    const patched = await api('PATCH', '/chats/' + state.chat.id, { model: wanted });
                     state.chat = patched.chat;
                 }
                 await loadModels();
@@ -3082,15 +3107,17 @@
         const text = h('div', { class: 'pa-sub-text' });
         const chips = h('div', { class: 'pa-sub-chips' });
         const meta = h('span', { class: 'pa-sub-meta', text: 'working…' });
+        const model = h('span', { class: 'pa-sub-meta pa-sub-model', text: event.model || '', title: event.endpoint || '' });
         card.appendChild(h('div', { class: 'pa-sub-head' }, [
             h('span', { class: 'pa-sub-role', text: event.role_label || event.role || 'Helper' }),
+            model,
             meta,
         ]));
         card.appendChild(h('div', { class: 'pa-sub-task', text: event.task || '' }));
         card.appendChild(chips);
         card.appendChild(text);
         card._text = '';
-        card._els = { text: text, chips: chips, meta: meta };
+        card._els = { text: text, chips: chips, meta: meta, model: model };
         return card;
     }
 
@@ -3116,10 +3143,17 @@
             scrollMessages();
             return true;
         }
-        if (event.type === 'subagent_delta' || event.type === 'subagent_tool' || event.type === 'subagent_done') {
+        if (event.type === 'subagent_delta' || event.type === 'subagent_tool' || event.type === 'subagent_done' || event.type === 'subagent_notice') {
             const card = state.subCards[event.sub_id];
             if (!card) return true;
-            if (event.type === 'subagent_delta') {
+            if (event.model && card._els.model) {
+                card._els.model.textContent = event.model;
+                card._els.model.title = event.endpoint || '';
+            }
+            if (event.type === 'subagent_notice') {
+                // The agent's own endpoint failed; it continues on the chat's endpoint.
+                card._els.chips.appendChild(h('span', { class: 'pa-sub-chip is-error', text: 'fallback → ' + (event.model || 'chat model'), title: event.text || '' }));
+            } else if (event.type === 'subagent_delta') {
                 card._text += event.text || '';
                 card._els.text.textContent = card._text.slice(-1800);
             } else if (event.type === 'subagent_tool') {
@@ -4456,7 +4490,7 @@
         const isAdmin = config.user && config.user.is_admin;
         const section = h('section', { class: 'pa-settings-section' });
         section.appendChild(h('h3', { text: 'Endpoint profiles' }));
-        section.appendChild(h('p', { class: 'pa-muted', text: 'Add more OpenAI-compatible endpoints (local Ollama / LM Studio / vLLM on this machine or the LAN, OpenRouter, Groq, Gemini, OpenAI, Anthropic …). Each chat picks one in the composer; subagents can use a separate, faster one.' }));
+        section.appendChild(h('p', { class: 'pa-muted', text: 'Add more OpenAI-compatible endpoints (local Ollama / LM Studio / vLLM on this machine or the LAN, OpenRouter, Groq, Gemini, OpenAI, Anthropic …). Each chat picks one in the composer; the orchestrator default and the agents can each use their own (Agent behaviour → Models).' }));
         const list = h('div', { class: 'pa-profile-list' });
         (config.profiles || []).forEach(function (profile) {
             const row = h('div', { class: 'pa-profile-row' }, [
@@ -4545,11 +4579,64 @@
         const shell = config.shell || {};
         const section = h('section', { class: 'pa-settings-section' });
         section.appendChild(h('h3', { text: 'Agent behaviour' }));
-        const subProfile = h('select', { class: 'pa-select', disabled: !isAdmin });
-        subProfile.appendChild(h('option', { value: '', text: 'Same endpoint as the chat' }));
-        (config.profiles || []).forEach(function (p) { subProfile.appendChild(h('option', { value: p.id, text: p.label || p.id })); });
-        subProfile.value = settings.subagent_profile || '';
-        const subModel = h('input', { type: 'text', value: settings.subagent_model || '', placeholder: 'empty = the profile\'s fast model, else the chat model', disabled: !isAdmin });
+        // Models: the orchestrator and every agent role are each an endpoint profile + model, possibly on different providers.
+        let listCount = 0;
+        function endpointSelect(blank, current, withMain) {
+            const select = h('select', { class: 'pa-select', disabled: !isAdmin });
+            select.appendChild(h('option', { value: '', text: blank }));
+            (config.profiles || []).forEach(function (p) {
+                if (p.id === 'default' && !withMain) return;
+                select.appendChild(h('option', { value: p.id, text: p.label || p.id }));
+            });
+            select.value = current || '';
+            return select;
+        }
+        function modelInput(select, value, placeholder) {
+            const id = 'pa-route-models-' + (++listCount);
+            const list = h('datalist', { id: id });
+            const input = h('input', { type: 'text', value: value || '', placeholder: placeholder, list: id, autocomplete: 'off', disabled: !isAdmin });
+            let loadedFor = null;
+            input.addEventListener('focus', async function () {
+                const profile = select.value || 'default';
+                if (loadedFor === profile) return;
+                loadedFor = profile;
+                try {
+                    const data = await api('GET', '/models' + (profile !== 'default' ? '?profile=' + encodeURIComponent(profile) : ''));
+                    clear(list);
+                    (data.models || []).forEach(function (m) { if (m.id) list.appendChild(h('option', { value: m.id })); });
+                } catch (err) { loadedFor = null; }
+            });
+            return { input: input, list: list };
+        }
+        const orchProfile = endpointSelect('Main endpoint', settings.orchestrator_profile, false);
+        const orchModel = modelInput(orchProfile, settings.orchestrator_model, 'empty = the endpoint\'s default model');
+        const subProfile = endpointSelect('Same endpoint as the chat', settings.subagent_profile, true);
+        const subModel = modelInput(subProfile, settings.subagent_model, 'empty = the endpoint\'s fast model, else the chat model');
+        const roleList = (config.routes && config.routes.roles) || [];
+        const roleRows = {};
+        const roleBox = h('details', { class: 'pa-agent-roles' }, [h('summary', { text: 'Different model per agent role' })]);
+        roleList.forEach(function (role) {
+            const entry = (settings.subagent_roles || {})[role.id] || {};
+            const select = endpointSelect('Default agent', entry.profile, true);
+            const model = modelInput(select, entry.model, 'empty = default agent\'s model');
+            roleRows[role.id] = { profile: select, model: model.input };
+            roleBox.appendChild(h('div', { class: 'pa-field-row' }, [field(role.label, select), field(role.label + ' model', model.input), model.list]));
+        });
+        if (roleList.length && Object.keys(settings.subagent_roles || {}).length) roleBox.open = true;
+        const routeNote = h('div', { class: 'pa-muted pa-route-note' });
+        function renderRouteNote(routes) {
+            clear(routeNote);
+            if (!routes || !routes.orchestrator) return;
+            routeNote.appendChild(h('div', { text: 'Effective for a new chat — orchestrator: ' + routes.orchestrator.label + ' (' + routes.orchestrator.source + ')' }));
+            const agents = routes.agents || {};
+            routeNote.appendChild(h('div', { text: 'Agents: ' + (agents.default ? agents.default.label + ' (' + agents.default.source + ')' : '–') }));
+            roleList.forEach(function (role) {
+                const route = agents[role.id];
+                if (route && route.source.indexOf('role ') === 0) routeNote.appendChild(h('div', { text: role.label + ': ' + route.label }));
+            });
+            routeNote.appendChild(h('div', { text: 'A chat can still pick its own endpoint and model in the composer. An agent whose endpoint fails retries on the chat\'s model.' }));
+        }
+        renderRouteNote(config.routes);
         const effort = h('select', { class: 'pa-select', disabled: !isAdmin });
         [['', 'Off / provider default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']].forEach(function (pair) { effort.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         effort.value = settings.reasoning_effort || '';
@@ -4563,7 +4650,10 @@
         const libraryOn = h('input', { type: 'checkbox', checked: settings.library_context !== 'off', disabled: !isAdmin });
         const status = h('span', { class: 'pa-muted' });
         section.appendChild(h('div', { class: 'pa-settings-form' }, [
-            h('div', { class: 'pa-field-row' }, [field('Subagent endpoint', subProfile), field('Subagent model', subModel)]),
+            h('div', { class: 'pa-field-row' }, [field('Orchestrator endpoint', orchProfile), field('Orchestrator model', orchModel.input), orchModel.list]),
+            h('div', { class: 'pa-field-row' }, [field('Agent endpoint', subProfile), field('Agent model', subModel.input), subModel.list]),
+            roleBox,
+            routeNote,
             field('Default thinking effort', effort, 'Sent as reasoning_effort; endpoints that do not support it are retried without it.'),
             h('label', { class: 'pa-check' }, [shellOn, h('span', { text: 'Terminal tools: let Copilot run commands in the administrator\'s Phonos Shell container' })]),
             h('p', { class: 'pa-muted', text: shell.available ? 'Phonos Shell: available on this server.' : ('Phonos Shell: ' + (shell.reason || 'not available')) }),
@@ -4577,8 +4667,14 @@
                 button('Save', 'pa-btn pa-btn-primary', async function () {
                     status.textContent = 'Saving…';
                     try {
+                        const roles = {};
+                        Object.keys(roleRows).forEach(function (id) {
+                            const row = roleRows[id];
+                            if (row.profile.value || row.model.value.trim()) roles[id] = { profile: row.profile.value, model: row.model.value.trim() };
+                        });
                         const data = await api('PUT', '/settings', {
-                            subagent_profile: subProfile.value, subagent_model: subModel.value,
+                            orchestrator_profile: orchProfile.value, orchestrator_model: orchModel.input.value.trim(),
+                            subagent_profile: subProfile.value, subagent_model: subModel.input.value.trim(), subagent_roles: roles,
                             reasoning_effort: effort.value, shell_enabled: shellOn.checked, permission_default: permission.value,
                             context_chars: contextChars.value,
                             background_runs: backgroundOn.checked ? 'on' : 'off',
@@ -4586,8 +4682,10 @@
                             library_context: libraryOn.checked ? 'auto' : 'off',
                         });
                         state.config.settings = data.settings;
+                        if (data.routes) { state.config.routes = data.routes; renderRouteNote(data.routes); }
                         status.textContent = 'Saved.';
                         renderPrefControls();
+                        renderModelPicker();
                     } catch (err) { status.textContent = err.message; }
                 }, 'check'),
                 status,

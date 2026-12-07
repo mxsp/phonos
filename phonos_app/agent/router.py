@@ -23,7 +23,7 @@ from flask import (
 
 from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
-from . import approvals, jobtokens, locks, msgqueue, notes, page_context
+from . import approvals, jobtokens, locks, msgqueue, notes, page_context, routing
 from . import settings as agent_settings
 from . import project_scope, shell_exec, store, transcripts, viewer_context, workspace
 from .db import ensure_schema, independent_db
@@ -168,6 +168,7 @@ def config():
             "storage_used": user.get("storage_used"),
         },
         "settings": settings,
+        "routes": routing.describe(db, settings),
         "presets": agent_settings.preset_list(),
         "profiles": agent_settings.list_profiles(db),
         "shell": shell_exec.availability(bool(user.get("is_admin"))),
@@ -207,7 +208,7 @@ def write_settings():
     except agent_settings.SettingsError as exc:
         return _error(str(exc), 400)
     agent_settings.model_cache_clear()
-    return _json({"status": "success", "settings": saved})
+    return _json({"status": "success", "settings": saved, "routes": routing.describe(db, saved)})
 
 
 @agent_bp.route("/api/agent/models", methods=["GET"])
@@ -378,9 +379,9 @@ def create_chat():
     user = _user(db)
     payload = request.get_json(silent=True) or {}
     settings = agent_settings.read_settings(db)
-    provider = str(payload.get("provider") or "")
-    profile = agent_settings.get_profile(db, provider) if provider else None
-    default_model = (profile or {}).get("model") or settings.get("model") or ""
+    # What the composer picked (endpoint profile / model) wins; the rest is the admin's orchestrator default.
+    start = routing.new_chat_route(db, settings, payload.get("provider"), payload.get("model"))
+    profile = start.profile if start.profile != agent_settings.DEFAULT_PROFILE else ""
     project_id = payload.get("project_id")
     if project_id not in (None, ""):
         try:
@@ -393,13 +394,13 @@ def create_chat():
         db,
         user["id"],
         title=payload.get("title") or "",
-        model=payload.get("model") or default_model,
-        provider=provider if profile else (settings.get("provider_label") or ""),
+        model=start.model,
+        provider=profile or (settings.get("provider_label") or ""),
         project_id=project_id,
     )
     if profile:
-        store.set_prefs(db, user["id"], chat["id"], {"profile": provider})
-    return _json({"status": "success", "chat": chat}, 201)
+        store.set_prefs(db, user["id"], chat["id"], {"profile": profile})
+    return _json({"status": "success", "chat": chat, "prefs": _public_prefs(store.get_prefs(db, chat["id"]))}, 201)
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>", methods=["GET"])
@@ -767,8 +768,7 @@ def run_tool(name: str):
             "username": user.get("username"),
             "shell_enabled": bool(settings.get("shell_enabled", True)),
             "web_enabled": bool(settings.get("web_enabled")),
-            "sub_profile": settings.get("subagent_profile") or None,
-            "sub_model": settings.get("subagent_model") or settings.get("model"),
+            **routing.tool_extras(db, settings, routing.orchestrator_default(db, settings)),
         },
     )
     if payload.get("project_id") not in (None, ""):

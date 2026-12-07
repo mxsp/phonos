@@ -1561,6 +1561,8 @@ def tool_available(spec: ToolSpec, *, web_enabled: bool = True, is_admin: bool =
 # tools by name.  Loaded packs stay loaded for the chat.
 PACKS = {
     "research": "Literature, protein/compound databases and the web: pubmed_*, uniprot_*, pdb_*, pubchem_*, "
+                "chembl_search/chembl_activities (bioactivity), alphafold_entry, ensembl_lookup, "
+                "string_interactions, "
                 "web_search, fetch_url, deep_research, wiki_lookup, database_search/import.",
     "literature": "Scientific papers: paper_search (arXiv, Europe PMC, bioRxiv/medRxiv, OpenAlex), paper_details, "
                   "citation_graph, and the project's paper library (library_add with full text, library_search for "
@@ -1569,7 +1571,7 @@ PACKS = {
            "structure_contacts, structure_ligands, molecule_similarity, admet_lipinski_profile, "
            "design_mutation_scan, lab maths (solution_calc, convert_units, protein_extinction, statistics).",
     "3d": "The open 3D viewer: get_viewer_context, read_viewer_structure, viewer_selection, pLDDT confidence.",
-    "graph": "The project knowledge graph: graph_upsert, graph_query, graph_import_project, graph_enrich, "
+    "graph": "The project knowledge graph: graph_upsert, graph_query, graph_import_project, graph_enrich, graph_merge, "
              "graph_cypher.",
     "collab": "Notebooks (notebook_read / notebook_edit / notebook_run: cells, live outputs, running cells in "
               "the user's kernel), pipelines, flows, teams, activity, notifications and support tickets.",
@@ -1591,6 +1593,7 @@ PACK_OF_TOOL = {"list_containers": "admin", "container_logs": "admin"}
 # Words in the user's message that preload a pack for the turn.
 PACK_HINTS = {
     "research": r"paper|pubmed|literature|publication|cite|citation|uniprot|pdb\b|pubchem|chembl|database|"
+                r"alphafold|ensembl|\bgene\b|string-?db|interact|ic50|\bki\b|bioactivit|potency|"
                 r"web|search online|internet|google|look up|website|url|http",
     "literature": r"paper|arxiv|preprint|biorxiv|medrxiv|literature|publication|citation|\bcit(e|ing)\b|"
                   r"references?\b|bibliograph|bibtex|review article|state of the art|prior work|library",
@@ -1770,6 +1773,7 @@ from .analysis_tools import ANALYSIS_SPECS  # noqa: E402
 from .notebook_tools import NOTEBOOK_SPECS  # noqa: E402
 from .live_view import LIVE_VIEW_SPECS  # noqa: E402
 from .literature_tools import LITERATURE_SPECS  # noqa: E402
+from .db_tools import DB_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -1781,6 +1785,7 @@ TOOL_SPECS.extend(ANALYSIS_SPECS)
 TOOL_SPECS.extend(NOTEBOOK_SPECS)
 TOOL_SPECS.extend(LIVE_VIEW_SPECS)
 TOOL_SPECS.extend(LITERATURE_SPECS)
+TOOL_SPECS.extend(DB_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 

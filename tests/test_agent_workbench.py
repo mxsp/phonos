@@ -465,3 +465,81 @@ def test_runner_reuses_identical_reads_in_a_turn(env, monkeypatch):
     assert len(lib_results) == 3 and all(r["ok"] for r in lib_results)
     # Step 1 ran, step 2 reused it, save_note (a write) cleared the cache, step 3 ran again.
     assert len(calls) == 2
+
+
+# ---------------------------------------------------------------------------
+# knowledge graph provenance, aliases, external databases
+# ---------------------------------------------------------------------------
+def test_graph_provenance_merge_and_audit(env):
+    client, ids, login, pid = env
+    status, data = _tool(client, "graph_upsert", {
+        "nodes": [{"key": "protein:P69905", "label": "Protein", "name": "HBA1", "props": {"length": 142}},
+                  {"key": "gene:HBA1", "label": "Gene", "name": "HBA1 gene", "props": {"chromosome": "16"}}],
+        "edges": [{"src": "compound:CID2244", "dst": "protein:P69905", "rel": "BINDS", "confidence": 85,
+                   "evidence": "P3:12"},
+                  {"src": "gene:HBA1", "dst": "protein:P10000", "rel": "ENCODES"}]}, pid)
+    assert status == 200 and data["result"]["ok"], data
+    status, data = _tool(client, "graph_query", {"mode": "neighbors", "key": "protein:P69905"}, pid)
+    edge = next(e for e in data["result"]["edges"] if e["rel"] == "BINDS")
+    assert edge["confidence"] == 0.85 and edge["evidence"] == "P3:12"
+    # An update without provenance keeps the earlier provenance.
+    _tool(client, "graph_upsert", {"edges": [{"src": "compound:CID2244", "dst": "protein:P69905", "rel": "BINDS"}]}, pid)
+    status, data = _tool(client, "graph_query", {"mode": "audit"}, pid)
+    assert data["result"]["unsupported"] == 1 and data["result"]["examples"][0]["rel"] == "ENCODES"
+    status, data = _tool(client, "graph_upsert", {"edges": [{"src": "a:b", "dst": "c:d", "rel": "X", "confidence": 3.5e3}]}, pid)
+    assert data["result"]["ok"] is False or status >= 400
+
+    status, data = _tool(client, "graph_merge", {"keep": "protein:P69905", "merge": ["gene:HBA1"]}, pid)
+    assert data["result"]["ok"] and data["result"]["merged"] == ["gene:HBA1"] and data["result"]["edges_moved"] == 1
+    status, data = _tool(client, "graph_query", {"mode": "node", "key": "gene:HBA1"}, pid)
+    node = data["result"]["node"]
+    assert node["key"] == "protein:P69905" and node["aliases"] == ["gene:HBA1"]
+    assert node["props"]["length"] == 142 and node["props"]["chromosome"] == "16"
+    # Writes to the old key land on the kept node; search finds it by alias.
+    _tool(client, "graph_upsert", {"edges": [{"src": "gene:HBA1", "dst": "disease:thalassemia", "rel": "ASSOCIATED_WITH",
+                                              "evidence": "PMID:1"}]}, pid)
+    status, data = _tool(client, "graph_query", {"mode": "neighbors", "key": "protein:P69905"}, pid)
+    assert any(e["rel"] == "ASSOCIATED_WITH" and e["src"] == "protein:P69905" for e in data["result"]["edges"])
+    status, data = _tool(client, "graph_query", {"mode": "search", "text": "gene:hba"}, pid)
+    assert [n["key"] for n in data["result"]["nodes"]] == ["protein:P69905"]
+    snap = client.get(f"/api/agent/graph?project={pid}").get_json()
+    assert next(n for n in snap["nodes"] if n["key"] == "protein:P69905")["aliases"] == ["gene:HBA1"]
+
+
+def test_external_database_tools(env, monkeypatch):
+    client, ids, login, pid = env
+    from phonos_app.agent import db_tools
+
+    responses = {
+        "chembl/api/data/activity.json": {"activities": [
+            {"activity_id": 7, "molecule_chembl_id": "CHEMBL941", "molecule_pref_name": "IMATINIB",
+             "target_chembl_id": "CHEMBL1862", "target_pref_name": "ABL1", "standard_type": "IC50",
+             "standard_relation": "=", "standard_value": "25", "standard_units": "nM", "pchembl_value": "7.60",
+             "document_chembl_id": "CHEMBL1137930", "canonical_smiles": "Cc1ccc"}]},
+        "string-db.org": [{"preferredName_A": "TP53", "preferredName_B": "MDM2", "score": 0.999, "escore": 0.99}],
+        "alphafold.ebi.ac.uk/api/prediction": [{"entryId": "AF-P69905-F1", "uniprotAccession": "P69905",
+                                                "globalMetricValue": 98.1, "pdbUrl": "https://alphafold.ebi.ac.uk/files/x.pdb",
+                                                "latestVersion": 4, "uniprotDescription": "Hemoglobin alpha"}],
+    }
+
+    def fake_json(url):
+        for needle, value in responses.items():
+            if needle in url:
+                return value
+        raise AssertionError(url)
+
+    monkeypatch.setattr(db_tools, "_get_json", fake_json)
+    monkeypatch.setattr(db_tools, "_get_text", lambda url, accept="": "ATOM      1  N   VAL A   1      0.0 0.0 0.0  1.00 98.0           N\nEND\n")
+    _web_on(client)
+    status, data = _tool(client, "chembl_activities", {"target": "chembl1862", "add_to_graph": True}, pid)
+    result = data["result"]
+    assert result["ok"] and result["activities"][0]["pchembl"] == "7.60" and "Graph: 2 new nodes" in result["summary"]
+    status, data = _tool(client, "string_interactions", {"proteins": "TP53", "add_to_graph": True}, pid)
+    assert data["result"]["interactions"][0]["b"] == "MDM2"
+    status, data = _tool(client, "graph_query", {"mode": "neighbors", "key": "target:CHEMBL1862"}, pid)
+    edge = data["result"]["edges"][0]
+    assert edge["rel"] == "ACTIVE_AGAINST" and edge["confidence"] == 0.76 and edge["evidence"].startswith("ChEMBL activity 7")
+    status, data = _tool(client, "graph_query", {"mode": "neighbors", "key": "gene:TP53"}, pid)
+    assert data["result"]["edges"][0]["confidence"] == 0.999
+    status, data = _tool(client, "alphafold_entry", {"uniprot": "p69905", "show": True}, pid)
+    assert data["result"]["prediction"]["mean_plddt"] == 98.1 and data["result"]["artifact"]["kind"] == "pdb"

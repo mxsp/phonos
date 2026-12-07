@@ -112,11 +112,12 @@ def citation_graph(ctx: ToolContext, args: dict) -> dict:
         center = _graph_node(literature.paper_key(paper), paper)
         nodes = [center] + [_graph_node(literature.paper_key(r), r) for r in related]
         edges = [{"src": center["key"] if direction == "references" else node["key"],
-                  "dst": node["key"] if direction == "references" else center["key"], "rel": "CITES"}
+                  "dst": node["key"] if direction == "references" else center["key"], "rel": "CITES",
+                  "evidence": "OpenAlex"}
                  for node in nodes[1:]]
         try:
-            stats = graph.upsert(ctx.db, scope, nodes, edges, source="literature")
-            summary += f" Added to the graph ({stats.get('created', 0)} new papers)."
+            stats = graph.upsert(ctx.db, scope, nodes, edges, source="literature", chat_id=ctx.chat_id)
+            summary += f" Added to the graph ({stats.get('nodes_created', 0)} new papers)."
             result["graph_changed"] = True
         except graph.GraphError as exc:
             summary += f" Not added to the graph: {exc}"
@@ -165,7 +166,7 @@ def library_add(ctx: ToolContext, args: dict) -> dict:
     result = {"ok": bool(added), "added": added, "failed": failed}
     if nodes:
         try:
-            graph.upsert(ctx.db, scope, nodes, [], source="literature")
+            graph.upsert(ctx.db, scope, nodes, [], source="literature", chat_id=ctx.chat_id)
             result["graph_changed"] = True
         except graph.GraphError:
             pass

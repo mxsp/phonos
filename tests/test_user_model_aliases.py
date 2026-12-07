@@ -277,3 +277,26 @@ def test_submit_user_model_job_accepts_aliases_and_canonicalizes(alias_env, subm
         db = get_db()
         row = db.execute("SELECT model FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
         assert row["model"] == f"user-model-{um_id}"
+
+
+def test_lab_setting_write_keeps_the_callers_uncommitted_rows(alias_env):
+    """ensure_lab_accounts_schema must not roll back writes made before it on the same connection.
+
+    It remembers migrated connections by id(); a connection it has not seen used to re-run
+    ALTER TABLE, fail on the existing column and roll back, discarding the caller's pending rows
+    (which made this file fail at random, depending on whether CPython reused an address).
+    """
+    from phonos_app.helpers import lab_accounts
+
+    with app.app_context():
+        db = get_db()
+        lab_accounts._SCHEMA_READY_CONNS.clear()  # a connection the helper has never seen
+        db.execute(
+            "INSERT INTO projects (name, description, creator_id, project_type, is_private, is_archived, vote_score) "
+            "VALUES ('Pending Project', 'desc', %s, 'public', 0, 0, 0)",
+            (alias_env["alice_id"],),
+        )
+        set_lab_setting(db, "some_setting", "1")
+        db.commit()
+        row = db.execute("SELECT id FROM projects WHERE name = 'Pending Project'").fetchone()
+        assert row is not None

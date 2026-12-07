@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip('torch', reason='the ESMFold worker needs PyTorch')
+pytest.importorskip('transformers', reason='the ESMFold worker needs transformers')
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / 'apps' / 'worker' / 'node1-esm' / 'node1-esm.py'
 ROOT_PATH = MODULE_PATH.parent

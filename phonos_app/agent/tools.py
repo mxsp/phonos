@@ -331,10 +331,34 @@ def _resolve_job_output_file(output_file: str | None) -> str | None:
     return None
 
 
+def _own_output_dir(resolved_output: str) -> str | None:
+    """Folder holding a job's output file, but only when it is that job's own folder.
+
+    A shared JOB_OUTPUT_DIR root (or a parent of one) holds other users' jobs, so it is never
+    listed; neither is any folder when the roots cannot be determined.
+    """
+    directory = os.path.realpath(os.path.dirname(os.path.abspath(resolved_output)))
+    try:
+        from ..helpers.paths import get_all_job_output_roots
+
+        roots = [os.path.realpath(root) for root in get_all_job_output_roots() if root]
+        for root in roots:
+            if directory == root or os.path.commonpath([directory, root]) == directory:
+                return None
+    except Exception:  # noqa: BLE001
+        return None
+    return directory
+
+
 def _job_artifacts(project: dict, job: dict) -> list[dict]:
     artifacts: list[dict] = []
     seen: set[str] = set()
-    directories = _job_dirs(project, job)
+    directories = list(_job_dirs(project, job))
+    resolved_output = _resolve_job_output_file(job.get("output_file"))
+    if resolved_output:
+        own_dir = _own_output_dir(resolved_output)
+        if own_dir and own_dir not in directories:
+            directories.append(own_dir)
     for directory in directories:
         try:
             names = sorted(os.listdir(directory))
@@ -355,7 +379,6 @@ def _job_artifacts(project: dict, job: dict) -> list[dict]:
 
     # Direct single output_file (e.g. custom BYOM / self-hosted Model Library jobs stored in JOB_OUTPUT_DIR).
     # Never os.listdir() a shared JOB_OUTPUT_DIR root, which holds other users' jobs.
-    resolved_output = _resolve_job_output_file(job.get("output_file"))
     if resolved_output:
         out_name = os.path.basename(resolved_output)
         if out_name not in seen:

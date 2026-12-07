@@ -247,6 +247,28 @@ def test_artifact_from_job_kinds_provenance_and_access(env):
     assert status == 400 and "access" in data["message"]
 
 
+def test_job_output_in_shared_root_does_not_expose_other_jobs(env):
+    """A job whose output file sits directly in the shared JOB_OUTPUT_DIR root must not list its neighbours."""
+    client, ids, _login, pid = env
+    root = app.config["JOB_OUTPUT_DIR_FALLBACK"]
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, "mine.txt"), "w") as handle:
+        handle.write("mine")
+    with open(os.path.join(root, "someone-elses.txt"), "w") as handle:
+        handle.write("secret")
+    with app.app_context():
+        db = get_db()
+        db.execute("INSERT INTO jobs (job_id, project_id, name, model, status, creator_id, output_file) "
+                   "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                   ("job-flat", pid, "Flat", "custom", "completed", ids["padmin"], os.path.join(root, "mine.txt")))
+        db.commit()
+    status, data = _tool(client, "artifact_from_job", {"job_id": "job-flat", "name": "mine.txt"})
+    assert status == 200, data
+    status, data = _tool(client, "artifact_from_job", {"job_id": "job-flat", "name": "someone-elses.txt"})
+    available = data["message"].split("Available:", 1)[-1]
+    assert status == 400 and "mine.txt" in available and "someone-elses" not in available
+
+
 def test_artifact_from_workspace(env):
     client, *_ = env
     assert _tool(client, "ws_write", {"path": "seqs/hits.fasta", "content": ">a\nMKV\n"})[0] == 200

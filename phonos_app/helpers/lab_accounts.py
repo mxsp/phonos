@@ -144,56 +144,70 @@ def _row_dict(row: Any) -> Dict[str, Any]:
     return {}
 
 
-def _users_columns(db) -> Optional[set]:
-    """Column names of ``users``, or None when they cannot be read without risking the transaction."""
-    import sqlite3
-
-    raw = getattr(db, "_conn", db)
+def _column_exists(db, table: str, column: str) -> bool:
+    """True when ``table.column`` exists. Never raises and never touches the caller's transaction."""
     try:
-        if isinstance(raw, sqlite3.Connection):
-            rows = db.execute("PRAGMA table_info(users)").fetchall()
-            return {(_row_dict(r).get("name") if hasattr(r, "keys") else r[1]) for r in rows}
-        rows = db.execute(
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_name = 'users' AND table_schema = current_schema()"
-        ).fetchall()
-        return {(_row_dict(r).get("column_name") if hasattr(r, "keys") else r[0]) for r in rows}
-    except Exception:  # noqa: BLE001 - fall back to trying the ALTERs
-        return None
+        from .database import _use_sqlite
+
+        if _use_sqlite():
+            rows = db.execute(f"PRAGMA table_info({table})").fetchall()
+            return any((r["name"] if hasattr(r, "keys") else r[1]) == column for r in rows)
+        row = db.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = %s AND column_name = %s",
+            (table, column),
+        ).fetchone()
+        return row is not None
+    except Exception:  # noqa: BLE001 - treat "cannot tell" as "missing": the ALTER below is then tried
+        return False
+
+
+def _table_exists(db, table: str) -> bool:
+    try:
+        from .database import _use_sqlite
+
+        if _use_sqlite():
+            row = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = %s", (table,)).fetchone()
+        else:
+            row = db.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_name = %s", (table,)
+            ).fetchone()
+        return row is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def ensure_lab_accounts_schema(db) -> None:
-    """Idempotently ensure ``users`` role/active columns, ``lab_settings``, and ``account_audit_log``."""
-    conn_id = id(db)
-    if conn_id in _SCHEMA_READY_CONNS:
-        try:
-            db.execute("SELECT system_role FROM users LIMIT 1")
-            db.execute("SELECT 1 FROM lab_settings LIMIT 1")
-            return
-        except Exception:
-            try:
-                db.rollback()
-            except Exception:
-                pass
-            _SCHEMA_READY_CONNS.discard(conn_id)
+    """Idempotently ensure ``users`` role/active columns, ``lab_settings``, and ``account_audit_log``.
 
-    # Only ALTER when a column is missing: a failed ALTER needs a rollback, and a rollback would
-    # discard writes the caller has not committed yet (rows inserted before set_lab_setting, say).
-    existing = _users_columns(db)
-    for column, col_sql in (
+    This runs on first use of a connection, often in the middle of a caller's unit of work
+    (``set_lab_setting`` after other inserts). It therefore checks what exists instead of
+    provoking an error and rolling back: a rollback here would silently discard the caller's
+    uncommitted writes. The cache is keyed on ``id(db)``, which Python reuses, so a cache hit is
+    only trusted after the real schema has been checked too.
+    """
+    conn_id = id(db)
+    if (conn_id in _SCHEMA_READY_CONNS and _column_exists(db, "users", "system_role")
+            and _table_exists(db, "lab_settings")):
+        return
+    _SCHEMA_READY_CONNS.discard(conn_id)
+
+    altered = False
+    for column, ddl in (
         ("system_role", "ALTER TABLE users ADD COLUMN system_role TEXT NOT NULL DEFAULT 'scientist'"),
         ("is_active", "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"),
     ):
-        if existing is not None and column in existing:
+        if _column_exists(db, "users", column):
             continue
         try:
-            db.execute(col_sql)
+            db.execute(ddl)
+            altered = True
+        except Exception as exc:  # noqa: BLE001 - another worker may have added it first
+            logger.debug("ensure_lab_accounts_schema: %s not added (%s)", column, exc)
+    if altered:
+        try:
             db.commit()
-        except Exception:
-            try:
-                db.rollback()
-            except Exception:
-                pass
+        except Exception:  # noqa: BLE001
+            pass
 
     try:
         db.execute(
@@ -219,12 +233,14 @@ def ensure_lab_accounts_schema(db) -> None:
         )
         # Keep existing admin accounts synced to system_role='admin'
         db.execute("UPDATE users SET system_role = 'admin' WHERE is_admin = 1 AND (system_role IS NULL OR system_role != 'admin')")
+        # Commit as before so the DDL does not hold SQLite's write lock for the rest of the request.
         db.commit()
         _SCHEMA_READY_CONNS.add(conn_id)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
+        # Only reached when the CREATE/UPDATE itself failed; nothing of the caller's was rolled back above.
         try:
             db.rollback()
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
         logger.debug("ensure_lab_accounts_schema note: %s", exc)
 

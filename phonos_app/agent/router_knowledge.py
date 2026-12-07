@@ -241,3 +241,97 @@ def library_bibtex():
     response = Response(text + "\n", mimetype="text/x-bibtex")
     response.headers["Content-Disposition"] = "attachment; filename=library.bib"
     return response
+
+
+# ---------------------------------------------------------------------------
+# research journal, evidence log, report
+# ---------------------------------------------------------------------------
+def _journal_call(fn, *args, **kwargs):
+    from . import journal
+
+    try:
+        return fn(*args, **kwargs)
+    except journal.JournalError as exc:
+        raise _Refused(str(exc), 422) from exc
+
+
+@agent_bp.route("/api/agent/journal", methods=["GET"])
+@login_required
+def journal_index():
+    from . import journal
+
+    db = get_db()
+    key = _lib_scope(db)
+    entries = _journal_call(journal.list_entries, db, key, kind=(request.args.get("kind") or "").strip(),
+                            text=(request.args.get("q") or "").strip()[:120], limit=300)
+    return _json({"status": "success", "scope": key, "entries": entries, "claims": journal.claims(db, key),
+                  "kinds": list(journal.KINDS), "statuses": list(journal.STATUSES), "stances": list(journal.STANCES)})
+
+
+@agent_bp.route("/api/agent/journal", methods=["POST"])
+@login_required
+@csrf_protect
+def journal_create():
+    from . import journal
+
+    db = get_db()
+    key = _lib_scope(db, write=True)
+    payload = request.get_json(silent=True) or {}
+    entry = _journal_call(journal.add_entry, db, key, user_id=int(session["user_id"]), chat_id=None,
+                          kind=payload.get("kind"), title=payload.get("title"), body=payload.get("body") or "",
+                          status=payload.get("status") or "", tags=payload.get("tags"), refs=payload.get("refs"))
+    return _json({"status": "success", "entry": entry})
+
+
+@agent_bp.route("/api/agent/journal/<int:entry_id>", methods=["PATCH"])
+@login_required
+@csrf_protect
+def journal_patch(entry_id: int):
+    from . import journal
+
+    db = get_db()
+    key = _lib_scope(db, write=True)
+    payload = request.get_json(silent=True) or {}
+    entry = _journal_call(journal.update_entry, db, key, entry_id, status=payload.get("status"),
+                          body=payload.get("body"), title=payload.get("title"), tags=payload.get("tags"))
+    return _json({"status": "success", "entry": entry})
+
+
+@agent_bp.route("/api/agent/journal/<int:entry_id>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def journal_delete(entry_id: int):
+    from . import journal
+
+    db = get_db()
+    key = _lib_scope(db, write=True)
+    _journal_call(journal.delete_entry, db, key, entry_id)
+    return _json({"status": "success"})
+
+
+@agent_bp.route("/api/agent/evidence/<int:item_id>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def evidence_delete(item_id: int):
+    from . import journal
+
+    db = get_db()
+    key = _lib_scope(db, write=True)
+    _journal_call(journal.delete_evidence, db, key, item_id)
+    return _json({"status": "success"})
+
+
+@agent_bp.route("/api/agent/report", methods=["GET"])
+@login_required
+def report_download():
+    from flask import Response
+
+    from .journal_tools import build_report
+
+    db = get_db()
+    key = _lib_scope(db)
+    title = (request.args.get("title") or "Research report").strip()[:160]
+    markdown, _papers = build_report(db, key, title=title)
+    response = Response(markdown, mimetype="text/markdown")
+    response.headers["Content-Disposition"] = "attachment; filename=research-report.md"
+    return response

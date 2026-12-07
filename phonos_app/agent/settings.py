@@ -69,6 +69,7 @@ DEFAULTS = {
     "tool_loading": "deferred",
     "vision": "auto",
     "library_context": "auto",
+    "chat_summary": "auto",
 }
 
 DEFAULT_PROFILE = "default"
@@ -496,6 +497,7 @@ def read_settings(db) -> dict:
         else DEFAULTS["tool_loading"],
         "vision": "off" if rows.get("vision") == "off" else "auto",
         "library_context": "off" if rows.get("library_context") == "off" else "auto",
+        "chat_summary": "off" if rows.get("chat_summary") == "off" else "auto",
         "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
         "subagent_profile": rows.get("subagent_profile") or "",
         "subagent_model": rows.get("subagent_model") or "",
@@ -546,6 +548,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "tool_loading",
         "vision",
         "library_context",
+        "chat_summary",
     }
     updates: dict[str, str] = {}
     if "harness_prompt" in payload:
@@ -597,6 +600,11 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if lib not in ("auto", "off"):
             raise SettingsError("Library context must be auto or off.")
         updates["library_context"] = lib
+    if "chat_summary" in payload:
+        mode = _strip(payload.get("chat_summary")).lower() or "auto"
+        if mode not in ("auto", "off"):
+            raise SettingsError("Chat summary must be auto or off.")
+        updates["chat_summary"] = mode
     if "shell_enabled" in payload:
         updates["shell_enabled"] = "1" if payload.get("shell_enabled") else "0"
     if "permission_default" in payload:

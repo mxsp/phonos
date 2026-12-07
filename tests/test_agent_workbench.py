@@ -543,3 +543,122 @@ def test_external_database_tools(env, monkeypatch):
     assert data["result"]["edges"][0]["confidence"] == 0.999
     status, data = _tool(client, "alphafold_entry", {"uniprot": "p69905", "show": True}, pid)
     assert data["result"]["prediction"]["mean_plddt"] == 98.1 and data["result"]["artifact"]["kind"] == "pdb"
+
+
+# ---------------------------------------------------------------------------
+# long-horizon work: journal, evidence, reports, chat summaries
+# ---------------------------------------------------------------------------
+def test_journal_evidence_and_report(env, monkeypatch):
+    client, ids, login, pid = env
+    _stub_literature(monkeypatch)
+    _web_on(client)
+    paper = _tool(client, "library_add", {"ids": ["arxiv:2401.01234"]}, pid)[1]["result"]["added"][0]["cite"]
+    status, data = _tool(client, "journal_add", {"kind": "hypothesis", "title": "Diffusion refinement reaches <1.5 Å RMSD",
+                                                  "refs": paper + ":3"}, pid)
+    entry = data["result"]["entry"]
+    assert entry["status"] == "open" and entry["ref"].startswith("J") and entry["refs"] == [paper + ":3"]
+    _tool(client, "journal_add", {"kind": "decision", "title": "Use CHARMM36 for all runs"}, pid)
+    _tool(client, "journal_add", {"kind": "todo", "title": "Run 3 replicas"}, pid)
+    status, data = _tool(client, "journal_add", {"kind": "planet", "title": "x"}, pid)
+    assert data["result"]["ok"] is False or status >= 400
+    status, data = _tool(client, "evidence_add", {"claim": "Diffusion refinement reaches <1.5 Å RMSD",
+                                                   "source": paper + ":3", "quote": "1.2 angstrom RMSD",
+                                                   "confidence": 0.8}, pid)
+    assert data["result"]["evidence"]["source_type"] == "library"
+    _tool(client, "evidence_add", {"claim": "Diffusion refinement reaches <1.5 Å RMSD", "source": "job:42",
+                                    "stance": "refutes", "confidence": 0.4}, pid)
+    status, data = _tool(client, "evidence_list", {}, pid)
+    claim = data["result"]["claims"][0]
+    assert claim["supports"] == 1 and claim["refutes"] == 1
+    status, data = _tool(client, "journal_update", {"entry": entry["ref"], "status": "supported",
+                                                     "append": "Replicates agree."}, pid)
+    assert data["result"]["entry"]["status"] == "supported" and "Replicates agree." in data["result"]["entry"]["body"]
+    status, data = _tool(client, "journal_list", {"open_only": True}, pid)
+    assert [e["title"] for e in data["result"]["entries"]] == ["Run 3 replicas"]
+
+    status, data = _tool(client, "research_report", {"title": "Trp-cage refinement", "summary": "Mostly supported."}, pid)
+    assert data["result"]["ok"] and data["result"]["artifact"]["kind"] == "markdown"
+    from phonos_app.agent import journal_tools, graph as graph_mod
+
+    with app.app_context():
+        markdown, papers = journal_tools.build_report(get_db(), graph_mod.scope_key(project_id=pid, user_id=ids["wadmin"]),
+                                                      title="R", summary="S")
+    assert "## Hypotheses" in markdown and "## Evidence" in markdown and "## Decisions" in markdown
+    assert "## Next steps" in markdown and "```bibtex" in markdown and len(papers) == 1
+
+    # Routes and the prompt digest.
+    data = client.get(f"/api/agent/journal?project={pid}").get_json()
+    assert len(data["entries"]) == 3 and data["claims"][0]["refutes"] == 1
+    created = client.post(f"/api/agent/journal?project={pid}", json={"kind": "question", "title": "Why?"}).get_json()
+    qid = created["entry"]["id"]
+    assert client.patch(f"/api/agent/journal/{qid}?project={pid}", json={"status": "done"}).get_json()["entry"]["status"] == "done"
+    assert client.delete(f"/api/agent/journal/{qid}?project={pid}").status_code == 200
+    report = client.get(f"/api/agent/report?project={pid}&title=Status")
+    assert report.status_code == 200 and report.data.startswith(b"# Status")
+    from phonos_app.agent import runner
+
+    with app.app_context():
+        block = runner.journal_context(get_db(), {"id": ids["wadmin"]}, type("S", (), {"project_id": pid})())
+    assert "Run 3 replicas" in block and "Evidence log: 2" in block
+    login("wother")
+    assert client.get(f"/api/agent/journal?project={pid}").status_code in (400, 403)
+
+
+def test_chat_summary_folds_old_turns(env):
+    client, ids, login, pid = env
+    from phonos_app.agent import chat_summary, store
+
+    with app.app_context():
+        db = get_db()
+        chat = store.create_chat(db, ids["wadmin"], title="long")
+        for n in range(5):
+            store.add_message(db, chat["id"], "user", f"Question {n} about Trp-cage")
+            store.add_message(db, chat["id"], "tool", json.dumps({"ok": True, "summary": f"looked up {n}"}),
+                              tool_call_id=f"c{n}", name="paper_search")
+            store.add_message(db, chat["id"], "assistant", f"Answer {n}: RMSD {n}.0 Å")
+        # Window of 2 turns: turns 0-2 leave it; without a model the digest is kept.
+        summary = chat_summary.update(db, chat["id"], ids["wadmin"], 2)
+        assert summary["how"] == "digest" and "Question 0" in summary["text"] and "Answer 2" in summary["text"]
+        assert "Question 3" not in summary["text"]
+        first = summary["upto"]
+        # Nothing new left the window: unchanged, no model call.
+        calls = []
+        again = chat_summary.update(db, chat["id"], ids["wadmin"], 2, complete=lambda s, t: calls.append(t) or "x")
+        assert again["upto"] == first and calls == []
+        store.add_message(db, chat["id"], "user", "Question 5")
+        model = chat_summary.update(db, chat["id"], ids["wadmin"], 2,
+                                    complete=lambda system, text: "Goal: fold Trp-cage. " + ("Question 3" in text) * "q3")
+        assert model["how"] == "model" and model["text"] == "Goal: fold Trp-cage. q3" and model["upto"] > first
+        assert "Earlier in this chat" in chat_summary.prompt_block(model) and chat_summary.prompt_block({}) == ""
+        # A short chat has no summary.
+        short = store.create_chat(db, ids["wadmin"], title="short")
+        store.add_message(db, short["id"], "user", "hi")
+        assert chat_summary.update(db, short["id"], ids["wadmin"], 8) is None
+
+
+def test_runner_carries_the_summary_and_journal(env, monkeypatch):
+    client, ids, login, pid = env
+    from phonos_app.agent import runner
+
+    seen = []
+
+    def fake_stream(info=None, messages=None, **kwargs):
+        seen.append(messages[0]["content"])
+        yield {"type": "text", "text": f"answer {len(seen)}"}
+        yield {"type": "done", "tool_calls": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    monkeypatch.setattr(runner, "_summary_writer", lambda db, **kw: (lambda system, text: "SUMMARY: " + text[:24]))
+    assert client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
+                                                   "web_enabled": False, "max_steps": 4,
+                                                   "history_turns": 2}).status_code == 200
+    _tool(client, "journal_add", {"kind": "question", "title": "Which force field?"}, pid)
+    chat_id = client.post("/api/agent/chats", json={"project_id": pid}).get_json()["chat"]["id"]
+    for n in range(4):
+        body = client.post(f"/api/agent/chats/{chat_id}/messages",
+                           json={"message": f"turn {n}", "context": {}}).get_data(as_text=True)
+    assert "Which force field?" in seen[0] and "Earlier in this chat" not in seen[1]
+    # Turn 3 (index 2) is the first whose window no longer holds turn 0.
+    assert "Earlier in this chat" in seen[2] and "SUMMARY: Earlier summary" in seen[2]
+    assert "Earlier in this chat" in seen[-1]
+    assert '"summarized": true' in body

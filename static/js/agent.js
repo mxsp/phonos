@@ -2071,6 +2071,13 @@
             scrollMessages();
             return true;
         }
+        if (event.type === 'journal_changed' || event.type === 'library_changed') {
+            const view = event.type === 'journal_changed' ? 'journal' : 'library';
+            if (knowledgeShowing(view) && state.stageEls.panels && state.stageEls.panels.knowledge) {
+                renderKnowledgePanel(state.stageEls.panels.knowledge);
+            }
+            return true;
+        }
         if (event.type === 'graph_changed') {
             state.graphStale = true;
             if (knowledgeShowing('graph') && state.stageEls.panels && state.stageEls.panels.knowledge) {
@@ -4488,10 +4495,137 @@
         run();
     }
 
+    // ---------------------------------------------------------------------
+    // research journal + evidence log (Knowledge → Journal)
+    // ---------------------------------------------------------------------
+    const JOURNAL_KINDS = [
+        { key: '', label: 'All' }, { key: 'hypothesis', label: 'Hypotheses' }, { key: 'question', label: 'Questions' },
+        { key: 'decision', label: 'Decisions' }, { key: 'result', label: 'Results' }, { key: 'todo', label: 'To-dos' },
+        { key: 'note', label: 'Notes' },
+    ];
+
+    async function renderJournalPanel(host) {
+        clear(host);
+        const st = state.journal || (state.journal = { kind: '' });
+        const scopeName = currentProject() ? '"' + currentProject().name + '"' : 'your own work';
+        host.appendChild(h('div', { class: 'pa-panel-head' }, [
+            h('div', {}, [
+                h('h2', { text: 'Journal' }),
+                h('p', { class: 'pa-muted', text: 'Hypotheses, questions, decisions and results for ' + scopeName + ', and the evidence behind each claim. Every chat in the project sees it, so long work picks up where it stopped.' }),
+            ]),
+            h('div', { class: 'pa-panel-actions' }, [
+                button('Write report', 'pa-btn pa-btn-sm', function () { askAbout('Write a research report of this project so far with research_report: lead with a short summary of what is established, what is open and what to do next.'); }, 'spark'),
+                button('Markdown', 'pa-btn pa-btn-sm', function () { window.open('/api/agent/report' + projectQuery('?'), '_blank'); }, 'download'),
+            ]),
+        ]));
+        const filters = h('div', { class: 'pa-seg pa-journal-kinds', role: 'group', 'aria-label': 'Kind' });
+        JOURNAL_KINDS.forEach(function (k) {
+            const b = button(k.label, 'pa-seg-btn' + (st.kind === k.key ? ' is-active' : ''), function () { st.kind = k.key; renderJournalPanel(host); });
+            filters.appendChild(b);
+        });
+        const formHost = h('div', { class: 'pa-journal-form' });
+        host.appendChild(h('div', { class: 'pa-notes-toolbar pa-journal-toolbar' }, [
+            filters,
+            button('New entry', 'pa-btn pa-btn-primary pa-btn-sm', function () { openForm(); }, 'plus'),
+        ]));
+        host.appendChild(formHost);
+        const list = h('div', { class: 'pa-journal-list' });
+        const evidence = h('div', { class: 'pa-journal-evidence' });
+        host.appendChild(h('div', { class: 'pa-journal-body' }, [
+            h('section', {}, [h('h4', { class: 'pa-lib-sub', text: 'Entries' }), list]),
+            h('section', {}, [h('h4', { class: 'pa-lib-sub', text: 'Evidence by claim' }), evidence]),
+        ]));
+
+        let meta = { kinds: [], statuses: [] };
+
+        function openForm() {
+            clear(formHost);
+            const kind = h('select', { class: 'pa-input-line' });
+            (meta.kinds.length ? meta.kinds : ['hypothesis', 'question', 'decision', 'result', 'todo', 'note']).forEach(function (k) {
+                kind.appendChild(h('option', { value: k, text: k, selected: k === (st.kind || 'hypothesis') }));
+            });
+            const title = h('input', { type: 'text', class: 'pa-input-line', placeholder: 'One line: what is it?' });
+            const body = h('textarea', { class: 'pa-ws-textarea', placeholder: 'Details, reasoning, numbers (optional)' });
+            const refs = h('input', { type: 'text', class: 'pa-input-line', placeholder: 'Sources, comma separated: P12:3, PMID:…, job:…' });
+            const status = h('span', { class: 'pa-muted' });
+            formHost.appendChild(h('div', { class: 'pa-journal-new' }, [
+                h('div', { class: 'pa-journal-new-row' }, [kind, title]), body, refs,
+                h('div', { class: 'pa-settings-actions' }, [
+                    button('Save', 'pa-btn pa-btn-primary pa-btn-sm', async function () {
+                        try {
+                            await api('POST', '/journal' + projectQuery('?'), { kind: kind.value, title: title.value, body: body.value, refs: refs.value });
+                            clear(formHost); load();
+                        } catch (err) { status.textContent = err.message; }
+                    }, 'check'),
+                    button('Cancel', 'pa-btn pa-btn-sm', function () { clear(formHost); }),
+                    status,
+                ]),
+            ]));
+            title.focus();
+        }
+
+        function entryItem(entry) {
+            const statusSel = h('select', { class: 'pa-journal-status', 'aria-label': 'Status' });
+            statusSel.appendChild(h('option', { value: '', text: '—' }));
+            meta.statuses.forEach(function (s) { statusSel.appendChild(h('option', { value: s, text: s, selected: s === entry.status })); });
+            statusSel.addEventListener('change', async function () {
+                try { await api('PATCH', '/journal/' + entry.id + projectQuery('?'), { status: statusSel.value || null }); load(); } catch (err) { showError(err.message); }
+            });
+            const del = button('', 'pa-icon-btn', async function () {
+                if (!window.confirm('Delete ' + entry.ref + '?')) return;
+                try { await api('DELETE', '/journal/' + entry.id + projectQuery('?')); load(); } catch (err) { showError(err.message); }
+            }, 'trash');
+            del.setAttribute('aria-label', 'Delete ' + entry.ref);
+            return h('article', { class: 'pa-journal-item is-' + entry.kind + (entry.status ? ' is-st-' + entry.status : '') }, [
+                h('div', { class: 'pa-lib-meta' }, [
+                    h('span', { class: 'pa-lib-cite', text: entry.ref }),
+                    h('span', { class: 'pa-badge is-off', text: entry.kind }),
+                    entry.status || ['hypothesis', 'question', 'todo'].indexOf(entry.kind) >= 0 ? statusSel : null,
+                    h('span', { class: 'pa-muted pa-journal-date', text: (entry.updated || entry.created || '').slice(0, 10) }),
+                    del,
+                ]),
+                h('strong', { text: entry.title }),
+                entry.body ? h('p', { class: 'pa-lib-snippet', text: entry.body.length > 420 ? entry.body.slice(0, 420) + '…' : entry.body }) : null,
+                (entry.refs || []).length ? h('span', { class: 'pa-journal-refs', text: entry.refs.join(' · ') }) : null,
+            ]);
+        }
+
+        function claimItem(group) {
+            const tally = h('span', { class: 'pa-journal-tally' }, [
+                group.supports ? h('span', { class: 'is-sup', text: group.supports + ' for' }) : null,
+                group.refutes ? h('span', { class: 'is-ref', text: group.refutes + ' against' }) : null,
+                group.mixed ? h('span', { class: 'is-mix', text: group.mixed + ' mixed' }) : null,
+            ]);
+            const ul = h('ul', { class: 'pa-journal-ev' });
+            group.items.forEach(function (item) {
+                ul.appendChild(h('li', { class: 'is-' + item.stance }, [
+                    h('span', { class: 'pa-lib-cite', text: item.source }),
+                    item.confidence != null ? h('span', { class: 'pa-muted', text: ' · ' + Math.round(item.confidence * 100) + '%' }) : null,
+                    item.quote ? h('q', { text: item.quote }) : null,
+                ]));
+            });
+            return h('article', { class: 'pa-journal-claim' }, [h('div', { class: 'pa-journal-claim-head' }, [h('strong', { text: group.claim }), tally]), ul]);
+        }
+
+        async function load() {
+            let data;
+            try { data = await api('GET', '/journal' + (st.kind ? '?kind=' + st.kind + projectQuery('&') : projectQuery('?'))); }
+            catch (err) { clear(list); list.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
+            meta = data;
+            clear(list); clear(evidence);
+            if (!data.entries.length) list.appendChild(h('p', { class: 'pa-muted', text: st.kind ? 'Nothing of this kind yet.' : 'Empty so far. Copilot records hypotheses, decisions and results here as you work, or add one yourself.' }));
+            data.entries.forEach(function (e) { list.appendChild(entryItem(e)); });
+            if (!data.claims.length) evidence.appendChild(h('p', { class: 'pa-muted', text: 'No evidence logged yet. Ask Copilot to check a claim against the literature and log what it finds.' }));
+            data.claims.forEach(function (g) { evidence.appendChild(claimItem(g)); });
+        }
+        load();
+    }
+
     // Knowledge: what Copilot knows and keeps for this project. Later sections register here.
     const KNOWLEDGE_VIEWS = [
         { key: 'graph', label: 'Graph', render: function (host) { renderGraphPanel(host); } },
         { key: 'library', label: 'Library', render: function (host) { renderLibraryPanel(host); } },
+        { key: 'journal', label: 'Journal', render: function (host) { renderJournalPanel(host); } },
         { key: 'memory', label: 'Memory', render: function (host) { renderMemoryPanel(host); } },
     ];
     state.knowledgeView = localStorage.getItem('phonos-agent-knowledge') || '';

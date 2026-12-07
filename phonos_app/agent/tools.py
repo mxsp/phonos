@@ -1567,6 +1567,10 @@ PACKS = {
     "literature": "Scientific papers: paper_search (arXiv, Europe PMC, bioRxiv/medRxiv, OpenAlex), paper_details, "
                   "citation_graph, and the project's paper library (library_add with full text, library_search for "
                   "citable passages, library_read, library_list, library_cite for BibTeX).",
+    "journal": "The project's research journal and evidence log for long work: journal_add / journal_update "
+               "(hypotheses, questions, decisions, results, to-dos with status), journal_list, evidence_add / "
+               "evidence_list (claims with sources and confidence), research_report (report with references and "
+               "BibTeX).",
     "bio": "Sequence, structure and chemistry analysis: sequence_analysis, align_sequences, structure_compare, "
            "structure_contacts, structure_ligands, molecule_similarity, admet_lipinski_profile, "
            "design_mutation_scan, lab maths (solution_calc, convert_units, protein_extinction, statistics).",
@@ -1585,6 +1589,7 @@ PACK_OF_CATEGORY = {
     "3D": "3d",
     "Graph": "graph",
     "Literature": "literature",
+    "Journal": "journal",
     "Notebooks": "collab", "Pipelines": "collab", "Flows": "collab", "Teams": "collab", "Activity": "collab",
     "Support": "collab",
     "Browser": "browser",
@@ -1597,6 +1602,9 @@ PACK_HINTS = {
                 r"web|search online|internet|google|look up|website|url|http",
     "literature": r"paper|arxiv|preprint|biorxiv|medrxiv|literature|publication|citation|\bcit(e|ing)\b|"
                   r"references?\b|bibliograph|bibtex|review article|state of the art|prior work|library",
+    "journal": r"hypothes|journal|evidence|decision|decide|\breport\b|write.?up|summar(y|ize) (the|our) "
+               r"(work|progress|findings)|progress|so far|where (were|are) we|next steps?|to-?do|research plan|"
+               r"long.?term|over the (next|coming)",
     "bio": r"sequence|align|blast|mutat|residue|structure|rmsd|contact|pocket|ligand|smiles|molecule|compound|"
            r"tanimoto|similarity|substructure|lipinski|admet|molar|dilution|concentration|extinction|"
            r"\bstat|mean|median",
@@ -1774,6 +1782,7 @@ from .notebook_tools import NOTEBOOK_SPECS  # noqa: E402
 from .live_view import LIVE_VIEW_SPECS  # noqa: E402
 from .literature_tools import LITERATURE_SPECS  # noqa: E402
 from .db_tools import DB_SPECS  # noqa: E402
+from .journal_tools import JOURNAL_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -1786,6 +1795,7 @@ TOOL_SPECS.extend(NOTEBOOK_SPECS)
 TOOL_SPECS.extend(LIVE_VIEW_SPECS)
 TOOL_SPECS.extend(LITERATURE_SPECS)
 TOOL_SPECS.extend(DB_SPECS)
+TOOL_SPECS.extend(JOURNAL_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 

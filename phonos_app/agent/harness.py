@@ -80,8 +80,11 @@ as you go). The plan is shown to the user and to you again in the next turn.
 - Budget your steps: batch reads, avoid re-reading what you already have, and keep intermediate results \
 (tables, ids, code) in workspace files or artifacts instead of holding everything in the conversation; older \
 tool results may be shortened when a turn grows long.
-- Keep what should outlive the chat: papers in the library, relationships in the knowledge graph, durable facts \
-and decisions in memory notes.
+- Keep what should outlive the chat, in the project where every chat sees it: hypotheses, open questions, \
+decisions and results in the research journal (journal_add; update their status as evidence comes in), each \
+claim's sources in the evidence log (evidence_add), papers in the library, relationships in the knowledge graph, \
+the user's lasting preferences in memory notes. When asked where things stand, start from the journal shown in \
+the Session; research_report turns it into a report with references.
 - If the step budget runs short, stop at a clean point and report what is done, what you found and what \
 comes next, so the user can say "continue". When the Session shows unfinished work from the last turn, pick \
 it up from there instead of starting over.
@@ -315,6 +318,7 @@ def build(
     packs_loaded: set[str] | None = None,
     browser_ready: bool = False,
     knowledge: str = "",
+    extra_session: str = "",
 ) -> str:
     """Assemble the full system prompt for one turn.
 
@@ -351,6 +355,7 @@ def build(
         f"{memory}"
         f"{plan_block}"
         f"{checkpoint_block(prefs)}"
+        f"{extra_session}"
         f"{library_block(knowledge)}"
     )
     rules = rules_block(web_enabled=bool(settings.get("web_enabled")), shell_ready=shell_ready, mode=mode,

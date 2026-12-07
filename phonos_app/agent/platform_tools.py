@@ -60,7 +60,7 @@ def create_artifact(ctx: ToolContext, args: dict) -> dict:
         "summary": f"Created artifact \"{item['title']}\" ({item['kind_label']}, v1, {item['size']} bytes).",
         "artifact": {k: item.get(k) for k in ("uid", "version", "kind", "title", "filename", "size")},
         "warnings": warnings,
-        "_artifact_event": artifacts.event_payload(item, action="created"),
+        "_artifact_event": artifacts.event_payload(item, action="created", display=args.get("display")),
     }
 
 
@@ -78,7 +78,23 @@ def update_artifact(ctx: ToolContext, args: dict) -> dict:
         "summary": f"Updated artifact \"{item['title']}\" to v{item['version']}.",
         "artifact": {k: item.get(k) for k in ("uid", "version", "kind", "title", "filename", "size")},
         "warnings": warnings,
-        "_artifact_event": artifacts.event_payload(item, action="updated"),
+        "_artifact_event": artifacts.event_payload(item, action="updated", display=args.get("display")),
+    }
+
+
+def show_artifact(ctx: ToolContext, args: dict) -> dict:
+    """Open an artifact in the side frame next to the chat."""
+    uid = _text(args.get("uid"), 40)
+    if not uid:
+        raise ToolError('Parameter "uid" is required.')
+    item = artifacts.get(ctx.db, ctx.user_id, uid, _int(args.get("version"), default=None))
+    if not item:
+        raise ToolError(f"No artifact with uid {uid}. Use list_artifacts to find it.")
+    return {
+        "ok": True,
+        "summary": f"Showing \"{item['title']}\" (v{item['version']}) in the side frame.",
+        "artifact": {k: item.get(k) for k in ("uid", "version", "kind", "title")},
+        "_artifact_event": artifacts.show_payload(item),
     }
 
 
@@ -424,15 +440,29 @@ PLATFORM_SPECS: list[ToolSpec] = [
                       "title": {"type": "string"},
                       "content": {"type": "string"}, "language": {"type": "string",
                                                                   "description": "For kind=code: python, r, bash …"},
-                      "note": {"type": "string"}}, ["kind", "title", "content"]),
+                      "note": {"type": "string"},
+                      "display": {"type": "string", "enum": list(artifacts.DISPLAYS),
+                                  "description": "panel = open it in the side frame next to the chat now (the user "
+                                                 "should look at it), inline = only a card in the chat, auto "
+                                                 "(default) = panel for figures, structures, molecules, html and "
+                                                 "long documents"}},
+                     ["kind", "title", "content"]),
              create_artifact, "Artifacts", mutates=True),
     ToolSpec("update_artifact",
              "Store a new version of an artifact: either the full new content, or a unique find/replace edit. "
              "Earlier versions stay available.",
              _schema({"uid": {"type": "string"}, "content": {"type": "string"}, "find": {"type": "string"},
-                      "replace": {"type": "string"}, "title": {"type": "string"}, "note": {"type": "string"}},
+                      "replace": {"type": "string"}, "title": {"type": "string"}, "note": {"type": "string"},
+                      "display": {"type": "string", "enum": list(artifacts.DISPLAYS),
+                                  "description": "panel = also open it in the side frame (an artifact already open "
+                                                 "there is refreshed automatically)"}},
                      ["uid"]),
              update_artifact, "Artifacts", mutates=True),
+    ToolSpec("show_artifact",
+             "Open an existing artifact (any version) in the side frame next to the chat, e.g. to put a figure or "
+             "report in front of the user while you explain it. Does not change the artifact.",
+             _schema({"uid": {"type": "string"}, "version": {"type": "integer"}}, ["uid"]),
+             show_artifact, "Artifacts"),
     ToolSpec("list_artifacts", "List the artifacts of this chat (or of all chats with all_chats=true).",
              _schema({"all_chats": {"type": "boolean"}}), list_artifacts_tool, "Artifacts"),
     ToolSpec("read_artifact", "Read an artifact's content (latest or a given version).",

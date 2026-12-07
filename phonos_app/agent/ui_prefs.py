@@ -1,0 +1,128 @@
+"""Per-user Copilot interface preferences (interface level and display toggles).
+
+Copilot starts simple: only the chat.  Users who want more choose a higher
+*interface level* (``simple`` → ``standard`` → ``expert``) or switch single
+parts on and off.  The browser keeps a copy in localStorage for an instant first
+paint; this table makes the choice follow the user to other computers.
+"""
+
+from __future__ import annotations
+
+import json
+
+from .db import as_dict, ensure_schema, load_json
+
+LEVELS = ("simple", "standard", "expert")
+
+# Display options and the values each level implies.  ``overrides`` may set any of
+# them individually; unknown keys are dropped.
+OPTIONS: dict[str, dict] = {
+    "tool_detail": {"type": "choice", "choices": ("summary", "chips", "table"),
+                    "levels": {"simple": "summary", "standard": "chips", "expert": "table"},
+                    "label": "Tool calls in answers"},
+    "thinking": {"type": "bool", "levels": {"simple": False, "standard": True, "expert": True},
+                 "label": "Show the model's thinking"},
+    "turn_stats": {"type": "bool", "levels": {"simple": False, "standard": False, "expert": True},
+                   "label": "Show tokens, steps and timing after each answer"},
+    "routines": {"type": "bool", "levels": {"simple": False, "standard": True, "expert": True},
+                 "label": "Discovery routines on the start screen"},
+    "context_bar": {"type": "bool", "levels": {"simple": False, "standard": True, "expert": True},
+                    "label": "Project and page context above the chat"},
+    "composer_inline": {"type": "bool", "levels": {"simple": False, "standard": False, "expert": True},
+                        "label": "Model, effort and voice controls always visible (full page)"},
+    "auto_open_artifacts": {"type": "bool", "levels": {"simple": True, "standard": True, "expert": True},
+                            "label": "Open what Copilot shows in the side frame automatically"},
+    "model_label": {"type": "bool", "levels": {"simple": False, "standard": True, "expert": True},
+                    "label": "Show which model wrote each answer"},
+}
+
+DEFAULT = {"level": "simple", "overrides": {}}
+
+
+class UiPrefsError(ValueError):
+    pass
+
+
+def _clean_override(key: str, value):
+    spec = OPTIONS.get(key)
+    if spec is None or value is None:
+        return None
+    if spec["type"] == "bool":
+        return bool(value)
+    value = str(value)
+    return value if value in spec["choices"] else None
+
+
+def normalize(prefs: dict | None) -> dict:
+    prefs = prefs if isinstance(prefs, dict) else {}
+    level = str(prefs.get("level") or DEFAULT["level"])
+    if level not in LEVELS:
+        level = DEFAULT["level"]
+    overrides = {}
+    for key, value in (prefs.get("overrides") or {}).items():
+        cleaned = _clean_override(str(key), value)
+        if cleaned is not None:
+            overrides[str(key)] = cleaned
+    out = {"level": level, "overrides": overrides}
+    side = prefs.get("sidebar")
+    if isinstance(side, bool):
+        out["sidebar"] = side
+    width = prefs.get("frame_width")
+    if isinstance(width, (int, float)) and 280 <= width <= 1600:
+        out["frame_width"] = int(width)
+    return out
+
+
+def effective(prefs: dict) -> dict:
+    """The resolved value of every option for ``prefs``."""
+    prefs = normalize(prefs)
+    return {key: prefs["overrides"].get(key, spec["levels"][prefs["level"]]) for key, spec in OPTIONS.items()}
+
+
+def get(db, user_id: int) -> dict:
+    ensure_schema(db)
+    row = as_dict(db.execute("SELECT prefs FROM phonos_agent_user_prefs WHERE user_id = %s", (user_id,)).fetchone())
+    return normalize(load_json((row or {}).get("prefs"), {}) or DEFAULT)
+
+
+def save(db, user_id: int, payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise UiPrefsError("Send a JSON object.")
+    current = get(db, user_id)
+    merged = dict(current)
+    if "level" in payload:
+        if payload["level"] not in LEVELS:
+            raise UiPrefsError("level must be one of: " + ", ".join(LEVELS))
+        merged["level"] = payload["level"]
+        # Choosing a level resets the single switches unless they are sent too.
+        if "overrides" not in payload:
+            merged["overrides"] = {}
+    if "overrides" in payload:
+        if not isinstance(payload["overrides"], dict):
+            raise UiPrefsError("overrides must be an object.")
+        merged["overrides"] = dict(payload["overrides"]) if payload.get("replace_overrides") else \
+            {**current.get("overrides", {}), **payload["overrides"]}
+        merged["overrides"] = {k: v for k, v in merged["overrides"].items() if v is not None}
+    for key in ("sidebar", "frame_width"):
+        if key in payload:
+            merged[key] = payload[key]
+    prefs = normalize(merged)
+    text = json.dumps(prefs)
+    updated = db.execute(
+        "UPDATE phonos_agent_user_prefs SET prefs = %s, updated_at = CURRENT_TIMESTAMP WHERE user_id = %s",
+        (text, user_id),
+    )
+    if not getattr(updated, "rowcount", 0):
+        db.execute("INSERT INTO phonos_agent_user_prefs (user_id, prefs) VALUES (%s, %s)", (user_id, text))
+    db.commit()
+    return prefs
+
+
+def catalog() -> dict:
+    """What the browser needs to render the Interface settings."""
+    return {
+        "levels": list(LEVELS),
+        "options": {key: {"type": spec["type"], "label": spec["label"], "levels": spec["levels"],
+                          **({"choices": list(spec["choices"])} if spec["type"] == "choice" else {})}
+                    for key, spec in OPTIONS.items()},
+    }

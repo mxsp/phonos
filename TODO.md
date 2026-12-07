@@ -8,8 +8,10 @@ Docker/GPU host, a second computer, or a product decision. Items already finishe
 - [ ] Merge to `main`. The version is already `1.1.0` (`phonos_app/version.py` and
       `pyproject.toml`), so the Release workflow cuts `v1.1.0` on its own.
 - [ ] Check that the first CI and Release runs on GitHub pass. The workflows have not run yet.
-- [ ] Release assets are Linux only (binary, `SHA256SUMS.txt`, ghcr.io image). Add a Windows
-      build job; until then Windows servers cannot self-update their binary.
+- [ ] Windows release assets (`phonos-windows-x64.zip`, `Phonos-Setup-x64.exe`) are built and
+      smoke-tested in CI. Still to try by hand on a real Windows PC: install with the Setup exe,
+      update in place from Server Settings → Updates & Instance (the folder swap after exit), and
+      code-sign the installer and `Phonos.exe` so SmartScreen stops warning.
 - [ ] Automatic updates have no health check after the restart. If the new version fails to
       start, nothing switches back automatically (the previous binary stays as `phonos.old`; a
       git checkout can be moved back with `git checkout <old tag>`).

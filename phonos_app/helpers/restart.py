@@ -21,6 +21,13 @@ def register_restart(argv: List[str], env: Dict[str, str]) -> None:
     _SPEC = {"argv": list(argv), "env": dict(env)}
 
 
+def restart_spec() -> Optional[Dict]:
+    """A copy of the registered command line and environment, or None."""
+    if _SPEC is None:
+        return None
+    return {"argv": list(_SPEC["argv"]), "env": dict(_SPEC["env"])}
+
+
 def can_restart() -> bool:
     return _SPEC is not None
 

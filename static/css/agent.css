@@ -2307,3 +2307,19 @@ details.pa-tool-summary > .pa-tool-table-wrap { margin-top: 6px; }
 .pa-journal-ev q { display: block; margin-top: 2px; color: var(--text-secondary, #CED9E0); font-size: 0.74rem; }
 @media (max-width: 900px) { .pa-journal-body { grid-template-columns: 1fr; } }
 .pa-journal-ev .pa-lib-cite, .pa-journal-refs { text-transform: none; }
+
+/* Background run banner: a turn still working on the server */
+.pa-run-banner {
+    display: flex; align-items: center; gap: 10px; margin: 12px 0 4px; padding: 8px 12px;
+    border: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24)); border-left: 2px solid var(--accent-cyan-light, #22d3ee);
+    font-size: 12px; color: var(--text-secondary, #b8c4cd);
+}
+.pa-run-banner.is-ended { border-left-color: var(--accent-amber, #f59e0b); }
+.pa-run-label {
+    font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.5px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--text-primary, #F5F8FA); white-space: nowrap;
+}
+.pa-run-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-run-dot { width: 7px; height: 7px; flex: none; background: var(--accent-cyan-light, #22d3ee); animation: pa-run-pulse 1.4s ease-in-out infinite; }
+@keyframes pa-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .pa-run-dot { animation: none; } }

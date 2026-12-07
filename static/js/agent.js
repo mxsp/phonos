@@ -29,6 +29,7 @@
         tab: localStorage.getItem(STORE_TAB) || 'chat',
         busy: false,
         abort: null,
+        runTimer: null,
         streamText: '',
         streamEl: null,
         context: null,
@@ -805,6 +806,79 @@
         renderPrefControls();
         if (previousProfile !== activeProfile()) loadModels();
         if (!options || options.focus !== false) focusComposer();
+        watchBackgroundRun(chatId);
+    }
+
+    // A turn keeps running on the server when the page goes away (background runs).
+    // When a chat opens while one is still working, show it and reload when it ends.
+    function describeRunEvent(event) {
+        if (!event) return '';
+        if (event.type === 'tool_call') return 'running ' + (event.name || 'a tool');
+        if (event.type === 'tool_result') return (event.name || 'tool') + (event.summary ? ': ' + event.summary : ' finished');
+        if (event.type === 'approval') return 'waiting for approval: ' + (event.name || 'a tool');
+        if (event.type === 'subagent_start') return 'subagent started' + (event.title ? ': ' + event.title : '');
+        if (event.type === 'subagent_done') return 'subagent finished';
+        if (event.type === 'plan') return 'updated the plan';
+        if (event.type === 'artifact') return 'artifact ' + (event.title || '');
+        return '';
+    }
+
+    function clearRunBanner() {
+        if (state.runTimer) { clearTimeout(state.runTimer); state.runTimer = null; }
+        const old = document.querySelector('.pa-run-banner');
+        if (old) old.remove();
+    }
+
+    function showRunBanner(run) {
+        const list = state.stageEls.messages;
+        if (!list) return;
+        let banner = list.querySelector('.pa-run-banner');
+        if (!banner) {
+            banner = h('div', { class: 'pa-run-banner', role: 'status' });
+            list.appendChild(banner);
+        }
+        clear(banner);
+        const recent = (run.recent || []).slice().reverse();
+        let detail = '';
+        for (let i = 0; i < recent.length && !detail; i += 1) detail = describeRunEvent(recent[i]);
+        if (run.status === 'running') {
+            banner.classList.remove('is-ended');
+            banner.appendChild(h('span', { class: 'pa-run-dot' }));
+            banner.appendChild(h('span', { class: 'pa-run-label' }, ['Working in the background']));
+            if (detail) banner.appendChild(h('span', { class: 'pa-run-detail' }, [detail]));
+        } else {
+            banner.classList.add('is-ended');
+            banner.appendChild(h('span', { class: 'pa-run-label' }, ['Interrupted']));
+            banner.appendChild(h('span', { class: 'pa-run-detail' }, [
+                'The last turn stopped before it finished (the server restarted). Ask again to continue.']));
+        }
+        list.scrollTop = list.scrollHeight;
+    }
+
+    async function watchBackgroundRun(chatId) {
+        clearRunBanner();
+        if (state.busy || !chatId) return;
+        let run = null;
+        try { run = (await api('GET', '/chats/' + chatId + '/run')).run; } catch (err) { return; }
+        if (!run || !state.chat || state.chat.id !== chatId || state.busy) return;
+        if (run.status === 'interrupted') { showRunBanner(run); return; }
+        if (run.status !== 'running') return;
+        showRunBanner(run);
+        const poll = async function () {
+            state.runTimer = null;
+            if (!state.chat || state.chat.id !== chatId || state.busy) { clearRunBanner(); return; }
+            let next = null;
+            try { next = (await api('GET', '/chats/' + chatId + '/run')).run; } catch (err) { next = run; }
+            if (!state.chat || state.chat.id !== chatId || state.busy) { clearRunBanner(); return; }
+            if (next && next.status === 'running') {
+                showRunBanner(next);
+                state.runTimer = setTimeout(poll, 2500);
+                return;
+            }
+            clearRunBanner();
+            openChat(chatId, { focus: false });
+        };
+        state.runTimer = setTimeout(poll, 2500);
     }
 
     async function newChat() {
@@ -1368,6 +1442,7 @@
         renderMessages();
 
         state.busy = true;
+        clearRunBanner();
         state.streamText = '';
         state.streamEl = null;
         state.streamToolCalls = [];
@@ -3376,6 +3451,9 @@
         [['ask', 'Ask before every command (recommended)'], ['auto', 'Run commands without asking']].forEach(function (pair) { permission.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         permission.value = settings.permission_default || 'ask';
         const contextChars = h('input', { type: 'number', min: '8000', max: '2000000', step: '1000', value: settings.context_chars || 160000, disabled: !isAdmin });
+        const backgroundOn = h('input', { type: 'checkbox', checked: settings.background_runs !== 'off', disabled: !isAdmin });
+        const summaryOn = h('input', { type: 'checkbox', checked: settings.chat_summary !== 'off', disabled: !isAdmin });
+        const libraryOn = h('input', { type: 'checkbox', checked: settings.library_context !== 'off', disabled: !isAdmin });
         const status = h('span', { class: 'pa-muted' });
         section.appendChild(h('div', { class: 'pa-settings-form' }, [
             h('div', { class: 'pa-field-row' }, [field('Subagent endpoint', subProfile), field('Subagent model', subModel)]),
@@ -3384,6 +3462,10 @@
             h('p', { class: 'pa-muted', text: shell.available ? 'Phonos Shell: available on this server.' : ('Phonos Shell: ' + (shell.reason || 'not available')) }),
             field('Default permission for commands', permission),
             field('Context budget (characters)', contextChars, 'Older turns are left out (tool calls and results stay paired) when a chat grows beyond this. ~4 characters ≈ 1 token.'),
+            h('p', { class: 'pa-field-label', text: 'Long-horizon work' }),
+            h('label', { class: 'pa-check' }, [backgroundOn, h('span', { text: 'Background runs: a turn keeps working when the page is closed or reloaded (Stop still stops it)' })]),
+            h('label', { class: 'pa-check' }, [summaryOn, h('span', { text: 'Chat summaries: condense turns that leave the history window into a running summary' })]),
+            h('label', { class: 'pa-check' }, [libraryOn, h('span', { text: 'Library context: add matching passages from the paper library to each turn' })]),
             h('div', { class: 'pa-settings-actions' }, [
                 button('Save', 'pa-btn pa-btn-primary', async function () {
                     status.textContent = 'Saving…';
@@ -3392,6 +3474,9 @@
                             subagent_profile: subProfile.value, subagent_model: subModel.value,
                             reasoning_effort: effort.value, shell_enabled: shellOn.checked, permission_default: permission.value,
                             context_chars: contextChars.value,
+                            background_runs: backgroundOn.checked ? 'on' : 'off',
+                            chat_summary: summaryOn.checked ? 'auto' : 'off',
+                            library_context: libraryOn.checked ? 'auto' : 'off',
                         });
                         state.config.settings = data.settings;
                         status.textContent = 'Saved.';

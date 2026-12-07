@@ -335,3 +335,17 @@ def report_download():
     response = Response(markdown, mimetype="text/markdown")
     response.headers["Content-Disposition"] = "attachment; filename=research-report.md"
     return response
+
+
+# ---------------------------------------------------------------------------
+# background runs
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/chats/<int:chat_id>/run", methods=["GET"])
+@login_required
+def chat_run(chat_id: int):
+    from . import bgruns, store
+
+    db = get_db()
+    if not store.get_chat(db, int(session["user_id"]), chat_id):
+        return _error("Chat not found.", 404)
+    return _json({"status": "success", "run": bgruns.latest(db, chat_id)})

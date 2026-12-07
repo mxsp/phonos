@@ -662,3 +662,48 @@ def test_runner_carries_the_summary_and_journal(env, monkeypatch):
     assert "Earlier in this chat" in seen[2] and "SUMMARY: Earlier summary" in seen[2]
     assert "Earlier in this chat" in seen[-1]
     assert '"summarized": true' in body
+
+
+@pytest.mark.parametrize("background", [True, False])
+def test_turn_survives_a_closed_page(env, monkeypatch, background):
+    import threading
+    import time
+
+    client, ids, login, pid = env
+    from phonos_app.agent import runner
+
+    gate = threading.Event()
+
+    def fake_stream(**kwargs):
+        yield {"type": "text", "text": "part one. "}
+        gate.wait(5)
+        yield {"type": "text", "text": "part two."}
+        yield {"type": "done", "tool_calls": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    assert client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
+                                                   "web_enabled": False, "max_steps": 4,
+                                                   "background_runs": background}).status_code == 200
+    chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
+    response = client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "go", "context": {}},
+                           buffered=False)
+    chunks = iter(response.response)
+    next(chunks)  # the first ping: the turn is running
+    response.close()  # the page goes away
+    gate.set()
+    run = None
+    for _ in range(100):
+        run = client.get(f"/api/agent/chats/{chat_id}/run").get_json()["run"]
+        if run and run["status"] != "running":
+            break
+        time.sleep(0.05)
+    messages = client.get(f"/api/agent/chats/{chat_id}").get_json()["messages"]
+    answer = " ".join(m.get("content") or "" for m in messages if m["role"] == "assistant")
+    if background:
+        assert run["status"] == "done" and "part two." in answer
+    else:
+        assert run["status"] in ("stopped", "done") and "part two." not in answer
+    # The chat is free for the next turn.
+    gate.set()
+    again = client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "again"})
+    assert again.status_code == 200 and "part two." in again.get_data(as_text=True)  # read to the end

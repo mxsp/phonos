@@ -1,0 +1,189 @@
+"""Background runs: a Copilot turn that keeps working when the browser goes away.
+
+The turn runs in a worker thread and pushes its events into a :class:`Run`
+buffer; the chat's SSE response only *reads* that buffer.  Closing the tab,
+losing the network or reloading no longer stops a long research turn: it
+finishes, every message is saved as before, and the chat shows it when it is
+opened again (``GET /api/agent/chats/<id>/run`` reports the state, readable from
+any worker process because it lives in ``phonos_agent_runs``).
+
+Stopping a turn is still explicit (the Stop button, or the cancel route).  With
+the setting ``background_runs: off`` a disconnect stops the turn as before.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Callable, Iterable
+
+from .db import as_dict, ensure_schema, independent_db
+
+KEEP_FINISHED_S = 600
+STALE_AFTER_S = 3 * 3600
+STATUS_EVERY_S = 1.5
+_RUNS: dict[int, "Run"] = {}
+_LOCK = threading.Lock()
+
+# Events that describe progress, kept (briefly) in the run's status row.
+_STATUS_TYPES = {"tool_call", "tool_result", "approval", "plan", "artifact", "error", "done", "subagent_start",
+                 "subagent_done"}
+
+
+class Run:
+    def __init__(self, chat_id: int, user_id: int, run_id: int | None):
+        self.chat_id = chat_id
+        self.user_id = user_id
+        self.id = run_id
+        self.events: list[dict] = []
+        self.done = False
+        self.status = "running"
+        self.error = ""
+        self.finished_at: float | None = None
+        self.readers = 0
+        self._cond = threading.Condition()
+        self._last_status = 0.0
+        self.recent: list[dict] = []
+
+    def push(self, event: dict) -> None:
+        with self._cond:
+            self.events.append(event)
+            if event.get("type") in _STATUS_TYPES:
+                self.recent = (self.recent + [_brief(event)])[-12:]
+            if event.get("type") == "error":
+                self.error = str(event.get("detail") or event.get("message") or "")[:500]
+            self._cond.notify_all()
+
+    def finish(self, status: str) -> None:
+        with self._cond:
+            self.done = True
+            self.status = status
+            self.finished_at = time.monotonic()
+            self._cond.notify_all()
+
+    def wait(self, index: int, timeout: float) -> tuple[list[dict], bool]:
+        """Events from ``index`` on (waiting up to ``timeout`` for new ones) and whether the run ended."""
+        with self._cond:
+            if index >= len(self.events) and not self.done:
+                self._cond.wait(timeout)
+            return self.events[index:], self.done
+
+
+def _brief(event: dict) -> dict:
+    kind = event.get("type")
+    out = {"type": kind}
+    for key in ("name", "ok", "summary", "detail", "title"):
+        if event.get(key) not in (None, ""):
+            out[key] = str(event[key])[:200] if isinstance(event[key], str) else event[key]
+    return out
+
+
+def get(chat_id: int) -> Run | None:
+    with _LOCK:
+        _sweep()
+        return _RUNS.get(chat_id)
+
+
+def _sweep() -> None:
+    now = time.monotonic()
+    for chat_id, run in list(_RUNS.items()):
+        if run.done and run.finished_at and now - run.finished_at > KEEP_FINISHED_S and not run.readers:
+            _RUNS.pop(chat_id, None)
+
+
+def _record_start(chat_id: int, user_id: int, prompt: str) -> int | None:
+    try:
+        with independent_db() as db:
+            ensure_schema(db)
+            cursor = db.execute("INSERT INTO phonos_agent_runs (chat_id, user_id, status, prompt) "
+                                "VALUES (%s, %s, %s, %s)", (chat_id, user_id, "running", prompt[:500]))
+            db.commit()
+            return cursor.lastrowid
+    except Exception:  # noqa: BLE001 - status tracking is best effort
+        return None
+
+
+def _record(run: Run, *, final: bool = False) -> None:
+    if run.id is None:
+        return
+    try:
+        with independent_db() as db:
+            db.execute(
+                "UPDATE phonos_agent_runs SET status = %s, events = %s, event_count = %s, error = %s"
+                + (", finished_at = CURRENT_TIMESTAMP" if final else "") + " WHERE id = %s",
+                (run.status, json.dumps(run.recent, ensure_ascii=False, default=str), len(run.events),
+                 run.error or None, run.id))
+            db.commit()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def start(app, *, chat_id: int, user_id: int, prompt: str, produce: Callable[[], Iterable[dict]],
+          on_exit: Callable[[], None]) -> Run:
+    """Run ``produce()`` (the turn's event generator) in a worker thread."""
+    run = Run(chat_id, user_id, _record_start(chat_id, user_id, prompt))
+    with _LOCK:
+        _sweep()
+        _RUNS[chat_id] = run
+
+    def worker() -> None:
+        status = "done"
+        try:
+            with app.app_context():
+                for event in produce():
+                    run.push(event)
+                    if event.get("type") == "error":
+                        status = "error"
+                    elif event.get("type") == "done" and event.get("stopped"):
+                        status = "stopped"
+                    now = time.monotonic()
+                    if now - run._last_status > STATUS_EVERY_S and event.get("type") in _STATUS_TYPES:
+                        run._last_status = now
+                        _record(run)
+        except Exception as exc:  # noqa: BLE001
+            status = "error"
+            run.push({"type": "error", "detail": f"The assistant run failed: {exc}"})
+        finally:
+            on_exit()  # free the chat for the next turn before readers see the end
+            run.finish(status)
+            _record(run, final=True)
+
+    thread = threading.Thread(target=worker, daemon=True, name=f"copilot-run-{chat_id}")
+    thread.start()
+    return run
+
+
+def _age_s(value) -> float:
+    from datetime import datetime, timezone
+
+    try:
+        started = value if isinstance(value, datetime) else datetime.fromisoformat(str(value)[:19])
+    except (TypeError, ValueError):
+        return 0.0
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - started).total_seconds()
+
+
+def latest(db, chat_id: int) -> dict | None:
+    """The chat's most recent run as stored (any worker process)."""
+    ensure_schema(db)
+    row = as_dict(db.execute("SELECT id, status, event_count, events, error, started_at, finished_at "
+                             "FROM phonos_agent_runs WHERE chat_id = %s ORDER BY id DESC LIMIT 1", (chat_id,)).fetchone())
+    if not row:
+        return None
+    try:
+        recent = json.loads(row.get("events") or "[]")
+    except ValueError:
+        recent = []
+    live = get(chat_id)
+    status = row["status"]
+    if live is not None and live.id == row["id"]:
+        status, recent = live.status, live.recent
+    elif status == "running" and _age_s(row.get("started_at")) > STALE_AFTER_S:
+        status = "interrupted"  # the process that ran it went away
+    return {"id": row["id"], "status": status, "events": int(row.get("event_count") or 0), "recent": recent,
+            "error": row.get("error") or "", "started_at": str(row.get("started_at") or "")[:19],
+            "finished_at": str(row.get("finished_at") or "")[:19] or None,
+            "attached": bool(live and not live.done and live.readers)}

@@ -55,7 +55,7 @@ ERROR_HINTS = {
 # Tools whose repeated identical results are expected (polling, live status).
 POLLING_TOOLS = {
     "wait_for_job", "get_job", "get_job_logs", "get_job_queue", "get_job_timeline", "get_model_runtime",
-    "platform_status", "get_page_context", "get_viewer_context", "browser_snapshot", "browser_screenshot",
+    "job_scores", "platform_status", "get_page_context", "get_viewer_context", "browser_snapshot", "browser_screenshot",
 }
 
 

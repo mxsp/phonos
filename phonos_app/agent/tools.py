@@ -799,23 +799,34 @@ def get_model_runtime(ctx: ToolContext, args: dict) -> dict:
     wanted = {str(item).lower() for item in ids} if ids else set()
     models = [item for item in _model_defs() if not wanted or str(item.get("id")).lower() in wanted]
     enriched = apply_runtime_status_to_models(models)
-    rows = [
-        {
+    from .model_runs import execution_info
+
+    rows = []
+    key = None
+    for item in enriched:
+        state = execution_info(ctx, item, key_present=key)
+        key = state.get("has_key", key)
+        rows.append({
             "id": item.get("id"),
             "name": item.get("short_name") or item.get("name"),
+            # "ready" is the answer to "will a job run now"; worker_count 0 is normal for built-in models,
+            # which the server runs itself against their NIM endpoint (see mode / note).
+            "ready": state["ready"],
+            "mode": state["mode"],
+            "endpoint": state["endpoint"],
+            "note": state["note"],
             "available": item.get("available"),
             "is_active": item.get("is_active"),
             "runtime_status": item.get("runtime_status"),
             "worker_count": item.get("worker_count"),
             "active_jobs": item.get("active_jobs"),
             "queue_depth": item.get("queue_depth"),
-            "nim_available": item.get("nim_available"),
             "replacement": item.get("replacement"),
             "offline_reason": item.get("offline_reason"),
-        }
-        for item in enriched
-    ]
-    return _ok("Runtime status of the model fleet.", models=rows)
+        })
+    ready = sum(1 for row in rows if row["ready"])
+    return _ok(f"{ready} of {len(rows)} model(s) ready to run. 'ready' is what counts; worker_count 0 only means "
+               "the server runs the model itself.", models=rows)
 
 
 def recommend_model(ctx: ToolContext, args: dict) -> dict:
@@ -1783,6 +1794,7 @@ from .live_view import LIVE_VIEW_SPECS  # noqa: E402
 from .literature_tools import LITERATURE_SPECS  # noqa: E402
 from .db_tools import DB_SPECS  # noqa: E402
 from .journal_tools import JOURNAL_SPECS  # noqa: E402
+from .model_runs import MODEL_RUN_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -1796,6 +1808,7 @@ TOOL_SPECS.extend(LIVE_VIEW_SPECS)
 TOOL_SPECS.extend(LITERATURE_SPECS)
 TOOL_SPECS.extend(DB_SPECS)
 TOOL_SPECS.extend(JOURNAL_SPECS)
+TOOL_SPECS.extend(MODEL_RUN_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 

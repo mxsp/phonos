@@ -1,6 +1,6 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
-> **Beta Release (`v1.8.0`):** Phonos is currently in active Beta (indicated by the top `Beta Release` banner across web views). Core workflows are functional and tested, while self-hosted GPU model containers and new discovery integrations continue to evolve rapidly.  
+> **Beta Release (`v1.9.0`):** Phonos is currently in active Beta (indicated by the top `Beta Release` banner across web views). Core workflows are functional and tested, while self-hosted GPU model containers and new discovery integrations continue to evolve rapidly.  
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
 
@@ -167,7 +167,20 @@ tar -xzf phonos-linux-x64.tar.gz
 ./phonos --mode production     # Production Lab on http://127.0.0.1:5041
 ```
 
-*(Note: Official pre-built binaries currently target Linux x64; on Windows, use Option 1 `python scripts\install-ui.py` or Option 2 `.\scripts\setup.ps1`.)*
+### Option 5: Windows Installer or Portable Folder (`Phonos-Setup-x64.exe` / `phonos-windows-x64.zip`)
+
+Every release on [GitHub Releases](https://github.com/mxsp/phonos/releases) also ships a Windows x64 build that needs no Python install:
+
+- **`Phonos-Setup-x64.exe`** — Installer with Start Menu/Desktop shortcuts, an optional first Production Admin account, an optional private-LAN firewall rule (ports 5040–5041) and an uninstaller. It installs for the current user by default (`%LOCALAPPDATA%\Programs\Phonos`), so in-app updates work without administrator rights.
+- **`phonos-windows-x64.zip`** — Portable folder: extract it anywhere and run `Phonos.exe --mode production` (or the `Start-Phonos-*.bat` files).
+
+```powershell
+# Check the download against the published checksums
+(Get-FileHash .\phonos-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+Select-String phonos-windows-x64.zip .\SHA256SUMS.txt
+```
+
+Data lives in `%LOCALAPPDATA%\Phonos\data`, outside the program folder, so updates and reinstalls keep it. Build both locally with `.\packaging\build-exe.ps1` (Inno Setup 6 is needed for the installer).
 
 ---
 
@@ -346,8 +359,8 @@ Key environment variables (`.env.example`):
 ## Releases, CI/CD & Pull-Based Auto-Updates
 
 - **CI (`.github/workflows/ci.yml`)**: Runs on every push and pull request — test suites (`pytest`), secret scan, container build, and a real build-and-predict verification of the ProteinMPNN container.
-- **Release (`.github/workflows/release.yml`)**: Bump `APP_VERSION` in `phonos_app/version.py` and `version` in `pyproject.toml`, then push to `main` or push a matching `vX.Y.Z` tag. Publishes `phonos-linux-x64.tar.gz` + `SHA256SUMS.txt` and pushes container images to `ghcr.io`.
-- **Pull-Based Server Updates**: No inbound access or SSH deploy keys required. **Server Settings → Updates & Instance** checks GitHub Releases (`off`, `notify`, or scheduled daily install). Git installs switch cleanly to the release tag (refusing dirty checkouts and rolling back failed installs); binary installs enforce SHA-256 verification. Docker Compose hosts update with `git pull && docker compose up -d --build`.
+- **Release (`.github/workflows/release.yml`)**: Bump `APP_VERSION` in `phonos_app/version.py` and `version` in `pyproject.toml`, then push to `main` or push a matching `vX.Y.Z` tag. Publishes `phonos-linux-x64.tar.gz`, `phonos-windows-x64.zip`, `Phonos-Setup-x64.exe` and `SHA256SUMS.txt` (covering all three) and pushes container images to `ghcr.io`. The Windows assets come from `.github/workflows/windows-build.yml`, which also runs on pull requests touching packaging or the updater and starts the packaged `Phonos.exe` once as a smoke test.
+- **Pull-Based Server Updates**: No inbound access or SSH deploy keys required. **Server Settings → Updates & Instance** checks GitHub Releases (`off`, `notify`, or scheduled daily install). Git installs switch cleanly to the release tag (refusing dirty checkouts and rolling back failed installs); binary installs enforce SHA-256 verification. On Windows the new release is staged inside the install folder and a small PowerShell helper swaps it in once Phonos has exited (Windows cannot replace a running program's files), then starts Phonos again; the previous version stays in `.phonos-update\previous`. `phonos update --apply` on Windows stages the release and installs it as soon as every Phonos window is closed. Docker Compose hosts update with `git pull && docker compose up -d --build`.
 
 ---
 

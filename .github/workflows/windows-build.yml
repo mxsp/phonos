@@ -1,0 +1,91 @@
+name: Windows build
+
+# Builds the Windows release assets: phonos-windows-x64.zip (the folder the updater installs) and
+# Phonos-Setup-x64.exe (Inno Setup installer). The Release workflow calls this; pull requests that
+# touch packaging or the updater run it too, so a broken Windows build shows up before a release.
+on:
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "phonos_app/helpers/updater.py"
+      - "phonos_app/helpers/restart.py"
+      - "phonos_app/launcher.py"
+      - "phonos_app/cli.py"
+      - "pyproject.toml"
+      - ".github/workflows/windows-build.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Phonos and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]" "pyinstaller>=6.10"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Updater tests on Windows (folder swap helper)
+        run: python -m pytest -q tests/test_auto_update.py -k "bundle or windows"
+      - name: Install Inno Setup
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Build Phonos.exe bundle and installer
+        run: .\packaging\build-exe.ps1 -SkipInstall
+      - name: Package release assets
+        run: |
+          if (-not (Test-Path packaging\dist\Phonos-Setup-x64.exe)) { throw "Phonos-Setup-x64.exe was not built" }
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          python -c "import shutil; shutil.make_archive('release-assets/phonos-windows-x64', 'zip', root_dir='packaging/dist', base_dir='phonos')"
+          Copy-Item packaging\dist\Phonos-Setup-x64.exe release-assets\
+          Get-ChildItem release-assets | Format-Table Name, Length
+      - name: Smoke test the packaged bundle
+        env:
+          PHONOS_AUTO_INSTALL: "0"
+          PHONOS_MANAGED_REDIS: "0"
+          PHONOS_NO_BROWSER: "1"
+        run: |
+          $smoke = Join-Path $env:RUNNER_TEMP "phonos-smoke"
+          Expand-Archive release-assets\phonos-windows-x64.zip -DestinationPath $smoke -Force
+          $exe = Join-Path $smoke "phonos\Phonos.exe"
+          $version = & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Phonos.exe --version failed" }
+          Write-Host "Version: $version"
+          $env:PHONOS_BASE_DATA = Join-Path $env:RUNNER_TEMP "phonos-smoke-data"
+          $out = Join-Path $env:RUNNER_TEMP "smoke-out.txt"
+          $err = Join-Path $env:RUNNER_TEMP "smoke-err.txt"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--mode", "playground", "--port", "5040", "--no-browser" `
+            -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          $ok = $false
+          for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 2
+            if ($proc.HasExited) { break }
+            try {
+              $resp = Invoke-WebRequest -Uri "http://127.0.0.1:5040/login" -UseBasicParsing -TimeoutSec 5
+              if ($resp.StatusCode -eq 200) { $ok = $true; break }
+            } catch {}
+          }
+          Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "---- stdout ----"; Get-Content $out -ErrorAction SilentlyContinue | Select-Object -Last 80
+          Write-Host "---- stderr ----"; Get-Content $err -ErrorAction SilentlyContinue | Select-Object -Last 80
+          if (-not $ok) { throw "Phonos Playground did not answer on http://127.0.0.1:5040/login" }
+          Write-Host "Phonos.exe served the Playground login page."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: release-assets/
+          if-no-files-found: error

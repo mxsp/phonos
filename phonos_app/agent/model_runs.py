@@ -1067,6 +1067,7 @@ def check_model_run(ctx: ToolContext, args: dict) -> dict:
 def _submit(ctx: ToolContext, prepared: dict) -> dict:
     """Send one prepared run through the UI's submission path; returns the job summary."""
     from flask import has_request_context, session
+    from flask import has_app_context
 
     from ..routes.api_jobs import _handle_job_submission
 

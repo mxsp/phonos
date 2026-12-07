@@ -353,6 +353,11 @@
             showJobConfirmation(action);
             return;
         }
+        if (action.type === 'job_started') {
+            // run_model already submitted the job: show its live run card, nothing to confirm or open.
+            if (action.job_id) showJobOutput(action.job_id);
+            return;
+        }
         if (MODE === 'page') {
             // On the full page an action would leave the conversation: offer it instead of forcing it.
             const extras = streamExtras() || state.stageEls.messages;
@@ -2712,7 +2717,7 @@
                         button('Ask Copilot', 'pa-btn pa-btn-sm', function () {
                             state.stageEls.input.value = 'I want to use ' + (model.short_name || model.name) +
                                 '. Ask me for the project and the ' + ((model.accepts_labels || ['input'])[0] || 'input') +
-                                ', validate it, and then call propose_job so I can confirm the run.';
+                                ', read model_guide, validate it with check_model_run, and then start it with run_model.';
                             setTab('chat');
                             focusComposer();
                         }, 'spark'),

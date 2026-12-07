@@ -106,17 +106,31 @@ tool_crash retry at most once; for denied ("denied": true) never retry or work a
 ask the user instead. Do not repeat a call that failed the same way; change the approach or explain the problem.
 - If you are stuck, say so plainly with what you tried and what is needed. That is better than a guess.
 
-## Running bio models (NVIDIA NIM, self-hosted or worker)
-- Pick the model with recommend_model / list_models and check its inputs with get_model before proposing.
-- Collect real inputs first (sequence from the user, a project file, database_import for PDB/UniProt/PubChem \
-entries, a SMILES checked with validate_ligand). Never invent sequences or structures.
-- Start a run with propose_job (e.g. Boltz-2 for protein-ligand complexes). The user confirms it in a dialog; \
-nothing runs before that. Say clearly that the job waits for their confirmation.
-- When a message tells you a job was started, call wait_for_job with its job id, then summarize_job_result \
-(and read_job_output where useful) and explain the result: confidence scores, files produced, caveats and a \
-sensible next step. If the job is still running when the wait ends, say so and offer to keep waiting.
+## Running bio models (RFdiffusion, ProteinMPNN, Boltz-2, DiffDock, OpenFold3, ESMFold, MolMIM, GenMol …)
+- The Session lists the model fleet and which models are ready. Built-in models run inside the Phonos server \
+against their NIM endpoint (NVIDIA's cloud or a self-hosted container): "worker_count 0" or a runtime status of \
+"offline" is normal and does NOT mean a job will not run. Only "ready: false" does, and its note says why \
+(model switched off, NVIDIA key missing). Do not tell the user a model is offline because it has no workers.
+- Before the first run of a model call model_guide: it states what the model can and cannot do (RFdiffusion is \
+protein-only and cannot design around a small molecule), the exact input syntax and how to read its scores. For a \
+design task call design_recipe and put its stages into update_plan.
+- Collect real inputs first: database_import for PDB/UniProt/PubChem entries, a project file, a job output, a SMILES \
+checked with validate_ligand. Never invent sequences, structures, residue numbers or contigs: read the structure \
+(structure_summary, structure_contacts) and let check_model_run verify contigs and hotspots against it.
+- Run with run_model (one job) or run_models (up to 8 jobs in one step: designs, sequences, ligands). Pass inputs by \
+reference (file_id, workspace_path, source_job_id + source_artifact, pdb_id), never as pasted text. The user \
+approves the run in the chat (permission ask) or it starts at once (auto): do not ask for permission in prose first, \
+call the tool. propose_job and prepare_job only open a dialog or the wizard; use them only when the user asks for that.
+- Then wait_for_job (job_ids waits for many), read the scores with job_scores, choose the best few and feed them to \
+the next stage with source_job_id. Work through the whole recipe without stopping to ask, unless a gate fails or a \
+choice needs the user's science (target, hotspots, ligand, goal).
+- Gate every stage with numbers (model_guide says which). When nothing passes, change the approach (more designs, \
+other hotspots, a lower sampling temperature) or report it; never present a failed gate as a result.
+- Record decisions and job ids in the journal (journal_add) so the next chat can continue the campaign.
+- Predictions are not measurements: never say a design "binds" or is "perfect". Give the scores, the caveats and the \
+experiment that would test it.
 - If a job failed because the NVIDIA API key is missing, every other NVIDIA-hosted (NIM) model fails the same \
-way: do not propose one of them as an alternative. Point the user to Server Settings → API keys (or a \
+way: do not offer one of them as an alternative. Point the user to Server Settings → API keys (or a \
 self-hosted deployment) and offer to rerun.
 
 ## How you answer
@@ -293,6 +307,25 @@ def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str
     )
 
 
+def fleet_section(db, user: dict, scope) -> str:
+    """The live model fleet (which models are ready, how they run); empty when it cannot be read."""
+    if user.get("id") is None:
+        return ""
+    try:
+        from .model_runs import fleet_block
+        from .tools import ToolContext
+
+        ctx = ToolContext(db=db, user_id=user["id"], is_admin=bool(user.get("is_admin")),
+                          extras={"scope": scope} if scope is not None else {})
+        return fleet_block(ctx)
+    except Exception:  # noqa: BLE001 - the prompt must build even when the runtime cannot be read
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+
 def library_block(knowledge: str) -> str:
     if not knowledge:
         return ""
@@ -351,6 +384,7 @@ def build(
         f"Tools this turn: {len(tools)}"
         f"{' (text protocol)' if text_tools else ''}\n"
         f"{project_block(db, scope)}"
+        f"{fleet_section(db, user, scope)}"
         f"{page_context.render(context)}\n"
         f"{memory}"
         f"{plan_block}"

@@ -211,12 +211,14 @@ def check_model_ready(ctx: ToolContext, args: dict) -> dict:
     from ..helpers.worker_runtime import apply_runtime_status_to_models
 
     enriched = apply_runtime_status_to_models([model])[0]
-    ready = bool(enriched.get("is_active")) and not bool(enriched.get("retired")) and bool(enriched.get("available", True))
-    if enriched.get("runtime_managed"):
-        ready = ready and bool(enriched.get("runtime_available"))
+    from .model_runs import execution_info
+
+    state = execution_info(ctx, enriched)
+    ready = state["ready"]
     return _ok(
         f"{enriched.get('short_name') or enriched.get('name')} is "
-        + ("ready." if ready else "not ready."),
+        + ("ready. " if ready else "not ready. ") + state["note"],
+        execution=state,
         model={
             "id": enriched.get("id"),
             "name": enriched.get("name"),
@@ -423,6 +425,15 @@ def poll_job(ctx: ToolContext, args: dict) -> Iterator[dict | None]:
     """
     from .concurrency import pause
 
+    many = args.get("job_ids")
+    if isinstance(many, str):
+        many = [part for part in many.replace(",", " ").split() if part]
+    many = [str(item).strip() for item in many if str(item).strip()] if isinstance(many, list) else []
+    if len(many) > 1:
+        yield from _poll_many(ctx, args, many)
+        return
+    if len(many) == 1 and not args.get("job_id"):
+        args = {**args, "job_id": many[0]}
     job_ref = str(args.get("job_id") or "").strip() or None
     try:
         timeout = float(args.get("timeout_s") or WAIT_DEFAULT_S)
@@ -486,6 +497,76 @@ def poll_job(ctx: ToolContext, args: dict) -> Iterator[dict | None]:
                    "Tell the user it is running; call wait_for_job again later if they want to wait.")
     return_value = _ok(summary, **result)
     yield return_value
+
+
+def _poll_many(ctx: ToolContext, args: dict, refs: list[str]) -> Iterator[dict | None]:
+    """Wait for several jobs at once (a fan-out of designs); the result lists every job's state.
+
+    ``failed`` stays false when only some jobs failed: the turn continues with the ones that finished.
+    """
+    from .concurrency import pause
+
+    if len(refs) > 60:
+        raise ToolError("Wait for at most 60 jobs at a time.")
+    try:
+        timeout = float(args.get("timeout_s") or WAIT_DEFAULT_S)
+    except (TypeError, ValueError):
+        timeout = WAIT_DEFAULT_S
+    timeout = max(5.0, min(timeout, WAIT_MAX_S))
+    should_stop = (ctx.extras or {}).get("should_stop") or (lambda: False)
+    started = time.monotonic()
+    jobs = [_require_job(ctx, ref) for ref in refs]
+
+    def state(job: dict) -> str:
+        return str(job.get("status") or "").strip().lower()
+
+    while True:
+        pending = [j for j in jobs if state(j) not in JOB_DONE and state(j) not in JOB_FAILED]
+        if not pending or time.monotonic() - started >= timeout or should_stop():
+            break
+        yield None
+        pause(WAIT_INTERVAL_S)
+        try:
+            ctx.db.commit()
+        except Exception:  # noqa: BLE001
+            pass
+        jobs = [_require_job(ctx, ref) for ref in refs]
+
+    rows: list[dict[str, Any]] = []
+    for job in jobs:
+        status = state(job)
+        row: dict[str, Any] = {"job_id": job.get("job_id"), "name": job.get("name"), "model": job.get("model"),
+                               "status": status or "unknown", "finished": status in JOB_DONE,
+                               "failed": status in JOB_FAILED}
+        if status in JOB_DONE:
+            project = _require_project(ctx, job.get("project_id"))
+            row["artifacts"] = [item.get("name") for item in _job_artifacts(project, job)[:12]]
+        elif status in JOB_FAILED:
+            try:
+                logs = ctx.db.execute(
+                    "SELECT message FROM job_logs WHERE job_id = %s ORDER BY timestamp DESC LIMIT 1",
+                    (str(job.get("job_id")),),
+                ).fetchall()
+                row["reason"] = str(dict(logs[0]).get("message") or job.get("message") or "")[:300] if logs \
+                    else str(job.get("message") or "")[:300]
+            except Exception:  # noqa: BLE001
+                ctx.db.rollback()
+        rows.append(row)
+    done = sum(1 for r in rows if r["finished"])
+    bad = sum(1 for r in rows if r["failed"])
+    waiting = len(rows) - done - bad
+    waited = round(time.monotonic() - started, 1)
+    if waiting == 0:
+        summary = (f"All {len(rows)} jobs ended after {waited:.0f}s: {done} finished, {bad} failed. "
+                   "Next: job_scores to rank them" + (", and look at the failed ones' reasons." if bad else "."))
+    elif should_stop():
+        summary = f"Stopped waiting: {done} finished, {bad} failed, {waiting} still running."
+    else:
+        summary = (f"{done} finished, {bad} failed, {waiting} still running after {waited:.0f}s. Tell the user, "
+                   "or call wait_for_job again with the unfinished job_ids.")
+    yield _ok(summary, jobs=rows, finished=waiting == 0, finished_count=done, failed_count=bad,
+              running_count=waiting, failed=False, waited_s=waited,
+              unfinished=[r["job_id"] for r in rows if not r["finished"] and not r["failed"]])
 
 
 def wait_for_job(ctx: ToolContext, args: dict) -> dict:
@@ -1169,7 +1250,8 @@ BIO_SPECS = [
     ),
     ToolSpec(
         "propose_job",
-        "Prepare a real bio-model run and ask the user to confirm it. Nothing is queued until the user clicks Run.",
+        "Draft a bio-model run and ask the user to confirm it in a dialog; nothing is queued until they click Run. "
+        "Prefer run_model (validates the inputs and submits in one approved step) unless the user wants the dialog.",
         _schema({**_MODEL_ID, "project_id": {"type": "integer"},
                  "sequence": {"type": "string"}, "file_id": {"type": "integer"},
                  "ligand_smiles": {"type": "string"}, "name": {"type": "string"},
@@ -1178,11 +1260,14 @@ BIO_SPECS = [
     ),
     ToolSpec(
         "wait_for_job",
-        "Wait for a running job (e.g. one the user just confirmed) to finish, fail or time out, then return its "
-        "status, output files and, on failure, the recent log. Use it after the user confirmed a propose_job run.",
+        "Wait for running jobs to finish, fail or time out (default 4 min, max 15). One job_id returns its status, "
+        "output files and, on failure, the recent log; job_ids (up to 60, e.g. from run_models) waits for all of "
+        "them and lists every job's state. Use it after run_model / run_models or a confirmed propose_job; call it "
+        "again with the unfinished ids if the wait ends first.",
         _schema({"job_id": {"type": "string"},
+                 "job_ids": {"type": "array", "items": {"type": "string"}},
                  "timeout_s": {"type": "integer", "description": f"seconds to wait, default {WAIT_DEFAULT_S}, "
-                                                                 f"max {WAIT_MAX_S}"}}, ["job_id"]),
+                                                                 f"max {WAIT_MAX_S}"}}),
         wait_for_job, "Run", special="wait",
     ),
     ToolSpec(

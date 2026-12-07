@@ -825,6 +825,7 @@
 
     function clearRunBanner() {
         if (state.runTimer) { clearTimeout(state.runTimer); state.runTimer = null; }
+        if (state.runFold) { state.runFold.stop(); state.runFold = null; }
         const old = document.querySelector('.pa-run-banner');
         if (old) old.remove();
     }
@@ -843,10 +844,15 @@
         for (let i = 0; i < recent.length && !detail; i += 1) detail = describeRunEvent(recent[i]);
         if (run.status === 'running') {
             banner.classList.remove('is-ended');
-            banner.appendChild(h('span', { class: 'pa-run-dot' }));
+            if (!state.runFold) {   // one animation for the banner's lifetime; re-renders keep it running
+                const canvas = h('canvas', { class: 'pa-fold pa-fold-sm', 'aria-hidden': 'true', width: 56, height: 24 });
+                state.runFold = { canvas: canvas, stop: foldAnimation(canvas) };
+            }
+            banner.appendChild(state.runFold.canvas);
             banner.appendChild(h('span', { class: 'pa-run-label' }, ['Working in the background']));
             if (detail) banner.appendChild(h('span', { class: 'pa-run-detail' }, [detail]));
         } else {
+            if (state.runFold) { state.runFold.stop(); state.runFold = null; }
             banner.classList.add('is-ended');
             banner.appendChild(h('span', { class: 'pa-run-label' }, ['Interrupted']));
             banner.appendChild(h('span', { class: 'pa-run-detail' }, [
@@ -1427,6 +1433,177 @@
         if (list) list.scrollTop = list.scrollHeight;
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Working indicator: a small protein chain (N→C rainbow) that folds into a helix hairpin
+    // and unfolds again while the model works. Canvas 2D, no dependencies; static when the
+    // user prefers reduced motion.
+    // ---------------------------------------------------------------------------------------
+    const FOLD_N = 30;
+    const FOLD_PERIOD = 9000;
+    let foldShapes = null;
+
+    function foldTargets() {
+        if (foldShapes) return foldShapes;
+        const centre = function (pts) {
+            const c = [0, 0, 0];
+            pts.forEach(function (p) { c[0] += p[0]; c[1] += p[1]; c[2] += p[2]; });
+            return pts.map(function (p) { return [p[0] - c[0] / pts.length, p[1] - c[1] / pts.length, p[2] - c[2] / pts.length]; });
+        };
+        const nat = [];
+        const delay = [];
+        for (let i = 0; i < FOLD_N; i += 1) {
+            let x; let y; let z;
+            if (i < 12) {            // helix 1 nucleates first, from its middle
+                const a = i * 1.75; x = -3.4 + 1.3 * Math.cos(a); z = 1.3 * Math.sin(a); y = -8 + i * 1.45;
+                delay.push(0.12 * Math.abs(i - 6) / 6);
+            } else if (i < 16) {     // turn
+                const u = (i - 11) / 5; x = -3.4 + 6.8 * u; y = 8.4 + 2 * Math.sin(u * Math.PI); z = 0.5 * Math.sin(u * 6);
+                delay.push(0.22 + 0.03 * (i - 12));
+            } else {                 // helix 2 zips back onto helix 1, starting at the turn
+                const k = i - 16; const a = k * 1.75 + 1; x = 3.4 + 1.3 * Math.cos(a); z = 1.3 * Math.sin(a); y = 8 - k * 1.25;
+                delay.push(0.32 + 0.3 * k / 13);
+            }
+            nat.push([x, y, z]);
+        }
+        let seed = 11;
+        const rnd = function () { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+        const coil = [[0, 0, 0]];
+        for (let i = 1; i < FOLD_N; i += 1) {
+            const t = rnd() * Math.PI * 2; const p = Math.acos(2 * rnd() - 1); const q = coil[i - 1];
+            coil.push([q[0] + 1.7 * Math.sin(p) * Math.cos(t), q[1] + 1.1 * Math.sin(p) * Math.sin(t) + 0.68, q[2] + 1.6 * Math.cos(p)]);
+        }
+        foldShapes = { nat: centre(nat), coil: centre(coil), delay: delay };
+        return foldShapes;
+    }
+
+    function foldProgress(t) {      // t in [0, 1) over one loop: coil, fold, folded, unfold
+        const ease = function (x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+        if (t < 0.12) return 0;
+        if (t < 0.5) return ease((t - 0.12) / 0.38);
+        if (t < 0.76) return 1;
+        return 1 - ease((t - 0.76) / 0.24);
+    }
+
+    function drawFold(canvas, now, still) {
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = canvas.clientWidth || 84; const hgt = canvas.clientHeight || 36;
+        if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr); }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, hgt);
+        const shapes = foldTargets();
+        const t = still ? 0.6 : (now % FOLD_PERIOD) / FOLD_PERIOD;
+        const p = foldProgress(t);
+        const yaw = still ? 0.5 : now * 0.00055;
+        const amp = 0.12 + 0.75 * (1 - p);
+        const cos = Math.cos(yaw); const sin = Math.sin(yaw);
+        // The helices lie along the screen's x axis and the chain rolls around that axis.
+        const scale = Math.min(w / 23, hgt / 13);
+        const P = [];
+        for (let i = 0; i < FOLD_N; i += 1) {
+            const d = shapes.delay[i];
+            const f = Math.max(0, Math.min(1, (p - d) / (1 - d * 0.9)));
+            const a = shapes.coil[i]; const b = shapes.nat[i];
+            const q = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+            if (!still) {
+                q[0] += amp * Math.sin(now * 0.0031 + i * 0.55);
+                q[1] += amp * Math.sin(now * 0.0027 + i * 0.47 + 1.7);
+                q[2] += amp * Math.sin(now * 0.0023 + i * 0.61 + 4.1);
+            }
+            P.push(q);
+        }
+        // Keep it a chain: bonds near 1.6, and no residue on top of its i+2 neighbour.
+        for (let it = 0; it < 8; it += 1) {
+            for (let i = 0; i < FOLD_N - 1; i += 1) {
+                for (const [j, lo, hi] of [[i + 1, 1.45, 1.75], [i + 2, 2.3, 99]]) {
+                    if (j >= FOLD_N) continue;
+                    const a = P[i]; const b = P[j];
+                    const dx = b[0] - a[0]; const dy = b[1] - a[1]; const dz = b[2] - a[2];
+                    const len = Math.hypot(dx, dy, dz) || 0.001;
+                    const target = len < lo ? lo : (len > hi ? hi : len);
+                    if (target === len) continue;
+                    const k = (len - target) / len * 0.5;
+                    a[0] += dx * k; a[1] += dy * k; a[2] += dz * k;
+                    b[0] -= dx * k; b[1] -= dy * k; b[2] -= dz * k;
+                }
+            }
+        }
+        const pts = [];
+        for (let i = 0; i < FOLD_N; i += 1) {
+            const x = P[i][0]; const y = P[i][1]; const z = P[i][2];
+            const rx = x * cos + z * sin; const rz = -x * sin + z * cos;
+            const persp = 22 / (22 + rz);
+            pts.push({ x: w / 2 + y * scale * persp, y: hgt / 2 - rx * scale * persp, z: rz, s: persp });
+        }
+        const segs = [];
+        for (let i = 0; i < FOLD_N - 1; i += 1) segs.push(i);
+        segs.sort(function (i, j) { return (pts[j].z + pts[j + 1].z) - (pts[i].z + pts[i + 1].z); });
+        ctx.lineCap = 'round';
+        segs.forEach(function (i) {
+            const a = pts[i]; const b = pts[i + 1];
+            const depth = (a.s + b.s) / 2;
+            ctx.strokeStyle = 'hsl(' + Math.round(240 * (1 - i / (FOLD_N - 2))) + ' 88% ' + Math.round(50 + 14 * depth) + '%)';
+            ctx.globalAlpha = Math.max(0.45, Math.min(1, depth * 0.95));
+            ctx.lineWidth = Math.max(1.4, 2.6 * depth * (hgt / 36));
+            ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        });
+        ctx.globalAlpha = 1;
+    }
+
+    function foldAnimation(canvas) {
+        const still = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        let frame = null;
+        let alive = true;
+        const tick = function (now) {
+            if (!alive) return;
+            drawFold(canvas, now, false);
+            frame = window.requestAnimationFrame(tick);
+        };
+        if (still || !window.requestAnimationFrame) drawFold(canvas, 0, true);
+        else frame = window.requestAnimationFrame(tick);
+        return function stop() {
+            alive = false;
+            if (frame && window.cancelAnimationFrame) window.cancelAnimationFrame(frame);
+        };
+    }
+
+    function workingIndicator(label) {
+        const canvas = h('canvas', { class: 'pa-fold', 'aria-hidden': 'true', width: 84, height: 36 });
+        const text = h('span', { class: 'pa-working-label', text: label || 'Thinking…' });
+        const time = h('span', { class: 'pa-working-time', text: '' });
+        const el = h('div', { class: 'pa-working', role: 'status', 'aria-live': 'polite' }, [canvas, text, time]);
+        const started = Date.now();
+        const stopFold = foldAnimation(canvas);
+        const clock = setInterval(function () {
+            const s = Math.round((Date.now() - started) / 1000);
+            time.textContent = s >= 3 ? (s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's') : '';
+        }, 1000);
+        return {
+            el: el,
+            set: function (value) { if (value && text.textContent !== value) text.textContent = value; },
+            stop: function () { stopFold(); clearInterval(clock); if (el.parentNode) el.parentNode.removeChild(el); },
+        };
+    }
+
+    // What the working indicator says for a stream event (null: keep the current label).
+    function workingLabel(event) {
+        switch (event.type) {
+            case 'delta': return 'Writing…';
+            case 'reasoning': return 'Thinking…';
+            case 'tool_call': return 'Running ' + String(event.name || 'a tool').replace(/_/g, ' ') + '…';
+            case 'tool_result': return 'Thinking about the result…';
+            case 'retry': return 'Model endpoint busy, retrying' + (event.wait_s ? ' in ' + Math.round(event.wait_s) + 's' : '') + '…';
+            case 'approval': return 'Waiting for your approval…';
+            case 'subagent_start': return 'Subagents working…';
+            case 'harness_feedback': return 'Checking progress…';
+            case 'context': return 'Compacting context…';
+            case 'tools_loaded': return 'Loading tools…';
+            case 'notice': return 'Continuing…';
+            default: return null;
+        }
+    }
+
     async function sendMessage() {
         const prompt = messageText();
         if (!prompt || state.busy) return;
@@ -1471,7 +1648,9 @@
         state.streamExtras = assistantWrap.querySelector('.pa-stream-extras');
         state.streamThinking = assistantWrap.querySelector('.pa-thinking');
         state.streamThinkingText = '';
-        if (!state.streamText) state.streamEl.appendChild(h('span', { class: 'pa-typing', text: 'Working…' }));
+        if (state.working) state.working.stop();
+        state.working = workingIndicator('Thinking…');
+        assistantWrap.querySelector('.pa-msg-bubble').appendChild(state.working.el);
         state.subCards = {};
         state.approvalCards = {};
         const streamTools = assistantWrap.querySelector('.pa-stream-tools');
@@ -1513,6 +1692,7 @@
         } catch (err) {
             if (err.name !== 'AbortError') showError(err.message || 'The assistant request failed.');
         } finally {
+            if (state.working) { state.working.stop(); state.working = null; }
             state.busy = false;
             state.abort = null;
             setBusy(false);
@@ -1539,6 +1719,7 @@
         if (!data) return;
         let event;
         try { event = JSON.parse(data); } catch (err) { return; }
+        if (state.working) state.working.set(workingLabel(event));
         if (handleCoworkEvent(event)) return;
         if (event.type === 'delta') {
             state.streamText += event.text || '';
@@ -1618,6 +1799,7 @@
         if (state.chat) {
             try { await api('POST', '/chats/' + state.chat.id + '/cancel', {}); } catch (err) { /* ignore */ }
         }
+        if (state.working) { state.working.stop(); state.working = null; }
         state.busy = false;
         setBusy(false);
     }

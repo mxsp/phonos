@@ -31,6 +31,55 @@ _PREFIXES = ("functions.", "function.", "default_api:", "default_api.", "tools."
 TEXT_CALL = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.DOTALL | re.IGNORECASE)
 _FENCED_JSON = re.compile(r"```(?:json|tool_call)?\s*(\{.*?\})\s*```", re.DOTALL)
 
+# Other ways models write tool calls as text (native mode included). Each pattern yields the
+# call body; "json" bodies hold {"name", "arguments"} (or a list of them), "named" bodies are the
+# arguments of the tool named in group 1 (JSON or <parameter=…> lines), "xml" bodies hold
+# <parameter name="…"> elements.
+_S, _SI = re.DOTALL, re.DOTALL | re.IGNORECASE
+_TEXT_PATTERNS = [
+    (re.compile(r"<(tool_call|toolcall|tool_calls|function_call)>\s*(.*?)\s*(?:</\1>|$)", _SI), "json", 2),
+    (re.compile(r"<function=([\w.:-]+)>\s*(.*?)\s*(?:</function>|$)", _S), "named", 2),
+    (re.compile(r"<invoke\s+name=[\"']([\w.:-]+)[\"']\s*>(.*?)(?:</invoke>|$)", _SI), "xml", 2),
+    (re.compile(r"\[TOOL_CALLS\]\s*(.*?)\s*(?=\[TOOL_CALLS\]|$)", _S), "mistral", 1),
+    (re.compile(r"<\|tool_call_begin\|>\s*([\w.:-]+?)(?::\d+)?\s*<\|tool_call_argument_begin\|>\s*(.*?)\s*"
+                r"(?:<\|tool_call_end\|>|$)", _S), "named", 2),
+    (re.compile(r"<｜tool▁call▁begin｜>\s*(?:function)?\s*<｜tool▁sep｜>\s*([\w.:-]+)\s*(.*?)\s*"
+                r"(?:<｜tool▁call▁end｜>|$)", _S), "named", 2),
+]
+# Wrappers left behind once the calls are cut out.
+_WRAPPERS = re.compile(
+    r"</?function_calls>|<\|tool_calls_section_(?:begin|end)\|>|<｜tool▁calls▁(?:begin|end)｜>", re.IGNORECASE)
+TEXT_CALL_MARKERS = ("<tool_call", "<toolcall", "<function_call", "<function=", "<invoke ", "[TOOL_CALLS]",
+                     "<|tool_call", "<｜tool▁call")
+_PARAM_EQ = re.compile(r"<parameter=([\w.-]+)>\s*(.*?)\s*(?:</parameter>|(?=<parameter=)|$)", _S)
+_PARAM_NAME = re.compile(r"<parameter\s+name=[\"']([\w.-]+)[\"']\s*>(.*?)</parameter>", _SI)
+
+
+def has_text_call(content: str) -> bool:
+    """Whether ``content`` contains something written like a text tool call."""
+    return bool(content) and any(marker in content for marker in TEXT_CALL_MARKERS)
+
+
+def _param_value(raw: str):
+    text = raw.strip()
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return text
+
+
+def _named_arguments(body: str) -> dict | None:
+    body = (body or "").strip()
+    if not body:
+        return {}
+    params = _PARAM_EQ.findall(body) or _PARAM_NAME.findall(body)
+    if params:
+        return {name: _param_value(value) for name, value in params}
+    try:
+        return parse_arguments(body)
+    except ArgumentError:
+        return None
+
 
 class ArgumentError(ValueError):
     """The arguments could not be read as a JSON object."""
@@ -203,6 +252,26 @@ def _closest_enum(value: str, choices: list):
     return by_norm[close[0]] if len(close) == 1 else None
 
 
+_ANNOUNCE = re.compile(
+    r"\b(let me|let's|i'?ll|i will|i'?m going to|i am going to|i'?m now|now i|next,? i|"
+    r"i need to|lass mich|ich werde|ich schaue|als nächstes)\b", re.IGNORECASE)
+_NOT_ANNOUNCE = re.compile(
+    r"\b(let me know|if you('d| would) like|would you like|do you want|shall i|should i|want me to|"
+    r"sag mir|möchtest du|soll ich)\b", re.IGNORECASE)
+
+
+def announces_action(content: str) -> bool:
+    """True when a reply ends by announcing a next step ("Let me check the schema:") instead of
+    answering: the model meant to call a tool but stopped. Questions to the user do not count."""
+    tail = re.sub(r"[\s*_`>#-]+$", "", str(content or ""))[-300:]
+    if not tail or tail.endswith("?"):
+        return False
+    last = re.split(r"(?<=[.!?])\s+|\n+", tail)[-1]
+    if _NOT_ANNOUNCE.search(last):
+        return False
+    return tail.endswith(":") or tail.endswith("…") or tail.endswith("...") or bool(_ANNOUNCE.search(last))
+
+
 def call_signature(name: str, arguments: dict) -> str:
     try:
         return name + ":" + json.dumps(arguments, sort_keys=True, default=str)
@@ -251,25 +320,24 @@ def text_protocol_prompt(tools: list[dict]) -> str:
 
 
 def extract_text_calls(content: str, known, *, allow_fenced: bool = False) -> tuple[str, list[dict]]:
-    """Find text-protocol tool calls; return ``(content_without_calls, tool_calls)``.
+    """Find tool calls written as text; return ``(content_without_calls, tool_calls)``.
 
-    Only names that resolve to registered tools count, so ordinary JSON in an
-    answer is left alone.
+    Understands ``<tool_call>{…}</tool_call>`` (the text protocol) plus the formats models
+    emit on their own: Llama ``<function=name>{…}</function>``, Qwen ``<parameter=…>`` lines,
+    ``<invoke name="…">`` XML, Mistral ``[TOOL_CALLS]``, Kimi and DeepSeek special tokens.
+    Only names that resolve to registered tools count, so ordinary JSON in an answer is left
+    alone. ``allow_fenced`` also accepts a fenced JSON object; otherwise one is accepted only
+    when it ends the reply.
     """
     if not content:
         return content, []
     calls: list[dict] = []
     spans: list[tuple[int, int]] = []
 
-    def take(match, body: str) -> None:
-        try:
-            data = parse_arguments(body)
-        except ArgumentError:
-            return
-        name = normalize_name(data.get("name") or data.get("tool") or data.get("function") or "", known)
+    def add(name: str, args, span) -> bool:
+        name = normalize_name(name or "", known)
         if name not in known:
-            return
-        args = data.get("arguments", data.get("parameters", data.get("args", {})))
+            return False
         if isinstance(args, str):
             try:
                 args = parse_arguments(args)
@@ -280,19 +348,69 @@ def extract_text_calls(content: str, known, *, allow_fenced: bool = False) -> tu
             "type": "function",
             "function": {"name": name, "arguments": json.dumps(args if isinstance(args, dict) else {})},
         })
-        spans.append(match.span())
+        spans.append(span)
+        return True
 
-    for match in TEXT_CALL.finditer(content):
-        take(match, match.group(1))
-    if not calls and allow_fenced:
+    def take_json(data, span) -> bool:
+        items = data if isinstance(data, list) else [data]
+        found = False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            fn = item.get("function") if isinstance(item.get("function"), dict) else None
+            name = (fn or {}).get("name") or item.get("name") or item.get("tool") or (
+                item.get("function") if isinstance(item.get("function"), str) else "")
+            args = (fn or {}).get("arguments", item.get("arguments", item.get("parameters", item.get("args", {}))))
+            found = add(str(name or ""), args, span) or found
+        return found
+
+    def json_body(body: str):
+        body = _FENCE.sub("", body or "").strip()
+        try:
+            return json.loads(_TRAILING_COMMA.sub(r"\1", body))
+        except (TypeError, ValueError):
+            pass
+        try:
+            return parse_arguments(body)
+        except ArgumentError:
+            return None
+
+    for pattern, kind, group in _TEXT_PATTERNS:
+        for match in pattern.finditer(content):
+            if any(start <= match.start() < end for start, end in spans):
+                continue
+            body = match.group(group)
+            if kind == "json":
+                data = json_body(body)
+                if data is not None:
+                    take_json(data, match.span())
+            elif kind == "named":
+                args = _named_arguments(body)
+                if args is not None:
+                    add(match.group(1), args, match.span())
+            elif kind == "xml":
+                args = {name: _param_value(value) for name, value in _PARAM_NAME.findall(body)}
+                add(match.group(1), args, match.span())
+            elif kind == "mistral":
+                head, sep, rest = body.partition("[ARGS]")
+                if sep:  # name[ARGS]{…}
+                    add(head.strip(), rest, match.span())
+                else:
+                    data = json_body(body)
+                    if data is not None:
+                        take_json(data, match.span())
+    if not calls:
         for match in _FENCED_JSON.finditer(content):
-            take(match, match.group(1))
+            if allow_fenced or not content[match.end():].strip():
+                data = json_body(match.group(1))
+                if isinstance(data, dict) and ("arguments" in data or "parameters" in data):
+                    take_json(data, match.span())
     if not calls:
         return content, []
     cleaned = content
     for start, end in sorted(spans, reverse=True):
         cleaned = cleaned[:start] + cleaned[end:]
-    return cleaned.strip(), calls
+    return _WRAPPERS.sub("", cleaned).strip(), calls
 
 
 def to_text_protocol(messages: list[dict]) -> list[dict]:
@@ -324,13 +442,13 @@ def to_text_protocol(messages: list[dict]) -> list[dict]:
 
 
 class StreamFilter:
-    """Holds back streamed text from the start of a ``<tool_call>`` block on.
+    """Holds back streamed text from the start of a text tool call (any of ``TEXT_CALL_MARKERS``).
 
     ``feed`` returns the text that is safe to show now; ``flush`` returns what is
     left once the stream ended (``""`` when the rest was a tool call).
     """
 
-    TAG = "<tool_call>"
+    TAGS = TEXT_CALL_MARKERS + ("<function_calls>",)
 
     def __init__(self) -> None:
         self._buffer = ""
@@ -341,15 +459,18 @@ class StreamFilter:
             self._buffer += text
             return ""
         self._buffer += text
-        index = self._buffer.find(self.TAG)
-        if index >= 0:
+        found = [i for i in (self._buffer.find(tag) for tag in self.TAGS) if i >= 0]
+        if found:
+            index = min(found)
             visible, self._buffer = self._buffer[:index], self._buffer[index:]
             self._hidden = True
             return visible
         # keep a possible partial tag at the end
         keep = 0
-        for size in range(min(len(self.TAG) - 1, len(self._buffer)), 0, -1):
-            if self.TAG.startswith(self._buffer[-size:]):
+        longest = max(len(tag) for tag in self.TAGS)
+        for size in range(min(longest - 1, len(self._buffer)), 0, -1):
+            tail = self._buffer[-size:]
+            if any(tag.startswith(tail) for tag in self.TAGS):
                 keep = size
                 break
         visible = self._buffer[: len(self._buffer) - keep]

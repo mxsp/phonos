@@ -2323,3 +2323,15 @@ details.pa-tool-summary > .pa-tool-table-wrap { margin-top: 6px; }
 .pa-run-dot { width: 7px; height: 7px; flex: none; background: var(--accent-cyan-light, #22d3ee); animation: pa-run-pulse 1.4s ease-in-out infinite; }
 @keyframes pa-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .pa-run-dot { animation: none; } }
+
+/* Working indicator: a protein chain folding and unfolding while the model works */
+.pa-working {
+    display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 4px 10px 4px 4px; width: fit-content; max-width: 100%;
+    border: 1px solid var(--pa-line, rgba(255, 255, 255, 0.14)); border-radius: 10px;
+    background: rgba(10, 13, 19, 0.35); font-size: 0.76rem; color: var(--text-secondary, #b8c4cd);
+}
+.pa-fold { display: block; flex: none; width: 84px; height: 36px; }
+.pa-fold-sm { width: 56px; height: 24px; }
+.pa-working-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-working-time { flex: none; color: var(--text-tertiary, #8a97a6); font-variant-numeric: tabular-nums; }
+.pa-working-time:empty { display: none; }

@@ -70,12 +70,16 @@ _TOOLS_UNSUPPORTED = re.compile(
 class ProviderError(Exception):
     """A readable provider failure."""
 
-    def __init__(self, detail: str, status: int = 502, code: str = ""):
+    def __init__(self, detail: str, status: int = 502, code: str = "", *, http_status: int | None = None,
+                 headers: dict | None = None):
         super().__init__(detail)
         self.detail = detail
         self.status = status
         self.code = code
         self.mid_stream = False  # raised while reading the stream (the request itself was accepted)
+        # The provider's own HTTP status (0 = not reached); None when the error was not an HTTP answer.
+        self.http_status = http_status
+        self.headers = headers or {}
 
 
 def _code_for(status: int, body: str) -> str:
@@ -119,34 +123,42 @@ def _content_text(value: Any) -> str:
 
 
 def _post(info: dict, payload: dict, *, timeout: int, url: str = ""):
-    """POST with retries for transient failures. Returns the open response."""
+    """One POST. Returns the open response or raises ``ProviderError`` (with ``http_status``)."""
     data = json.dumps(payload).encode("utf-8")
     url = url or providers.chat_url(info["base_url"])
     headers = providers.auth_headers(info["base_url"], info.get("api_key") or "",
                                      keyless=bool(info.get("keyless")), stream=True,
                                      session=info.get("session_id") or "")
-    last: providers.ProviderHTTPError | None = None
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        return providers.open_request(request, timeout=timeout)
+    except providers.ProviderHTTPError as exc:
+        status = 400 if exc.status in (400, 422) else 502
+        raise ProviderError(exc.detail, status, _code_for(exc.status, f"{exc.body} {exc.detail}"),
+                            http_status=exc.status, headers=exc.headers) from exc
+
+
+def _send(info: dict, payload: dict, *, timeout: int, url: str = "") -> Iterator[dict]:
+    """``_post`` with retries for transient failures; a generator that yields ``retry`` events
+    while it waits and returns the open response (``response = yield from _send(...)``)."""
+    kwargs = {"url": url} if url else {}
     waited = 0.0
     for attempt in range(len(RETRY_DELAYS) + 1):
-        request = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
-            return providers.open_request(request, timeout=timeout)
-        except providers.ProviderHTTPError as exc:
-            last = exc
-            retryable = exc.status in RETRY_STATUS or exc.status == 0
-            if retryable and _code_for(exc.status, f"{exc.body} {exc.detail}") in NO_RETRY_CODES:
-                retryable = False
-            if retryable and attempt < len(RETRY_DELAYS):
-                delay = retry_delay(attempt, exc.headers)
-                if waited + delay > MAX_RETRY_WAIT_S * 2:
-                    break  # do not hold the worker for minutes
-                waited += delay
-                pause(delay)
-                continue
-            break
-    assert last is not None
-    status = 400 if last.status in (400, 422) else 502
-    raise ProviderError(last.detail, status, _code_for(last.status, f"{last.body} {last.detail}")) from last
+            return _post(info, payload, timeout=timeout, **kwargs)
+        except ProviderError as exc:
+            http = exc.http_status
+            retryable = http is not None and (http in RETRY_STATUS or http == 0) and exc.code not in NO_RETRY_CODES
+            if not retryable or attempt >= len(RETRY_DELAYS):
+                raise
+            delay = retry_delay(attempt, exc.headers)
+            if waited + delay > MAX_RETRY_WAIT_S * 2:
+                raise  # do not hold the worker for minutes
+            waited += delay
+            yield {"type": "retry", "attempt": attempt + 1, "wait_s": round(delay, 1), "http_status": http,
+                   "detail": exc.detail[:200]}
+            pause(delay)
+    raise AssertionError("unreachable")
 
 
 def _sse_lines(response) -> Iterator[str]:
@@ -303,7 +315,7 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
     response = None
     for _ in range(len(optional) + 1):
         try:
-            response = _post(info, payload, timeout=timeout)
+            response = yield from _send(info, payload, timeout=timeout)
             break
         except ProviderError as exc:
             if exc.code or exc.status != 400:
@@ -527,7 +539,7 @@ def _stream_responses(info: dict, *, model, messages, tools, timeout, reasoning_
     response = None
     for _ in range(len(optional) + 1):
         try:
-            response = _post(info, payload, timeout=timeout, url=url)
+            response = yield from _send(info, payload, timeout=timeout, url=url)
             break
         except ProviderError as exc:
             if exc.code or exc.status != 400:
@@ -838,11 +850,11 @@ def _stream_anthropic(info: dict, *, model, messages, tools, timeout, reasoning_
     if cache:
         apply_cache_control(payload)
     try:
-        response = _post(info, payload, timeout=timeout)
+        response = yield from _send(info, payload, timeout=timeout)
     except ProviderError as exc:
         if exc.status == 400 and "output_config" in payload and re.search(r"effort|output_config", exc.detail, re.I):
             payload.pop("output_config", None)
-            response = _post(info, payload, timeout=timeout)
+            response = yield from _send(info, payload, timeout=timeout)
         elif exc.status == 400 and not exc.code and re.search(r"cache_control", exc.detail, re.I):
             # An Anthropic-compatible proxy without prompt caching: send the plain request.
             payload["system"] = system or None
@@ -852,7 +864,7 @@ def _stream_anthropic(info: dict, *, model, messages, tools, timeout, reasoning_
             if payload["tools"] is None:
                 payload.pop("tools")
             payload["messages"] = to_anthropic(messages)[1]
-            response = _post(info, payload, timeout=timeout)
+            response = yield from _send(info, payload, timeout=timeout)
         else:
             raise
 

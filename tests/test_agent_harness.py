@@ -402,7 +402,10 @@ def test_runner_wraps_up_at_step_limit(client, monkeypatch):
     monkeypatch.setattr(runner, "stream_completion", fake_stream)
     chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
     events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "loop"}).get_data(as_text=True))
-    assert calls["n"] == 3
+    # Every step produced something new, so the limit was extended twice (2 → 4 → 6) before the wrap-up.
+    assert calls["n"] == 2 * (1 + runner.MAX_EXTENSIONS) + 1
+    assert events[-1]["extensions"] == runner.MAX_EXTENSIONS
+    assert sum("more steps" in e.get("text", "") for e in events if e["type"] == "notice") == runner.MAX_EXTENSIONS
     assert events[-1]["step_limit"] is True and events[-1]["can_continue"] is True
     assert "Summary so far." in "".join(e["text"] for e in events if e["type"] == "delta")
     # The unfinished work is checkpointed and shown in the next system prompt.
@@ -416,6 +419,29 @@ def test_runner_wraps_up_at_step_limit(client, monkeypatch):
     monkeypatch.setattr(runner, "stream_completion", next_stream)
     _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "continue"}).get_data(as_text=True))
     assert "Unfinished work from the last turn" in seen["system"]
+
+
+def test_runner_does_not_extend_a_stuck_loop(client, monkeypatch):
+    from phonos_app.agent import runner
+
+    client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local", "max_steps": 3})
+    calls = {"n": 0}
+
+    def fake_stream(**kwargs):
+        calls["n"] += 1
+        if kwargs.get("tool_choice") == "none":
+            yield {"type": "text", "text": "Stuck."}
+            yield {"type": "done", "tool_calls": [], "usage": {}}
+            return
+        yield {"type": "done", "usage": {}, "tool_calls": [  # the same call every time: no new information
+            {"id": f"s{calls['n']}", "type": "function",
+             "function": {"name": "calculate", "arguments": json.dumps({"expression": "1+1"})}}]}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
+    events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "loop"}).get_data(as_text=True))
+    assert events[-1]["extensions"] == 0 and events[-1]["step_limit"] is True
+    assert calls["n"] == 4
 
 
 # ---------------------------------------------------------------------------
@@ -506,3 +532,158 @@ def test_openai_stream_separates_parallel_calls_without_index(monkeypatch):
     assert [c["function"]["name"] for c in calls] == ["sequence_analysis", "propose_job"]
     assert json.loads(calls[1]["function"]["arguments"]) == {"model_id": "type-9"}
     assert calls[1]["extra_content"]["google"]["thought_signature"] == "S-b"
+
+
+# ---------------------------------------------------------------------------
+# long-horizon resilience: text tool calls, retries, nudges, recovery
+# ---------------------------------------------------------------------------
+KNOWN = {"calculate", "list_models", "pubchem_compound"}
+
+
+@pytest.mark.parametrize("text,name,args", [
+    ('<tool_call>{"name": "calculate", "arguments": {"expression": "1+1"}}</tool_call>', "calculate", {"expression": "1+1"}),
+    ('Checking.\n<function=calculate>{"expression": "2"}</function>', "calculate", {"expression": "2"}),
+    ("<function=pubchem_compound>\n<parameter=name>\naspirin\n</parameter>\n</function>", "pubchem_compound", {"name": "aspirin"}),
+    ('<function_calls><invoke name="calculate"><parameter name="expression">3*3</parameter></invoke></function_calls>',
+     "calculate", {"expression": "3*3"}),
+    ('[TOOL_CALLS] [{"name": "list_models", "arguments": {}}]', "list_models", {}),
+    ('[TOOL_CALLS]calculate[ARGS]{"expression": "4"}', "calculate", {"expression": "4"}),
+    ('<|tool_calls_section_begin|><|tool_call_begin|>functions.calculate:0<|tool_call_argument_begin|>'
+     '{"expression": "5"}<|tool_call_end|><|tool_calls_section_end|>', "calculate", {"expression": "5"}),
+    ('<tool_call>[{"type": "function", "function": {"name": "calculate", "arguments": "{\\"expression\\": \\"6\\"}"}}]</tool_call>',
+     "calculate", {"expression": "6"}),
+    ('Let me compute it.\n```json\n{"name": "calculate", "arguments": {"expression": "7"}}\n```', "calculate", {"expression": "7"}),
+])
+def test_extract_text_calls_formats(text, name, args):
+    assert toolcalls.has_text_call(text) or "```" in text
+    content, calls = toolcalls.extract_text_calls(text, KNOWN)
+    assert [c["function"]["name"] for c in calls] == [name]
+    assert json.loads(calls[0]["function"]["arguments"]) == args
+    assert "<" not in content and "[TOOL_CALLS]" not in content
+
+
+def test_extract_text_calls_ignores_unknown_and_example_json():
+    text = 'Example:\n```json\n{"name": "calculate", "arguments": {"expression": "1"}}\n```\nThat is how it looks.'
+    assert toolcalls.extract_text_calls(text, KNOWN)[1] == []  # a fenced example mid-answer is not a call
+    assert toolcalls.extract_text_calls('<function=rm_rf>{}</function>', KNOWN)[1] == []
+
+
+def test_stream_filter_hides_other_formats():
+    hold = toolcalls.StreamFilter()
+    shown = hold.feed("Working on it. <func") + hold.feed('tion=calculate>{"expression": "1"}</function>')
+    assert shown == "Working on it. " and hold.flush() == ""
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Let me check the model schemas:", True),
+    ("Now I'll import the PubChem record.", True),
+    ("Ich werde jetzt die Struktur laden", True),
+    ("Aspirin is CID 2244.", False),
+    ("Should I run Boltz-2 next?", False),
+    ("Let me know if you want more designs.", False),
+    ("", False),
+])
+def test_announces_action(text, expected):
+    assert toolcalls.announces_action(text) is expected
+
+
+def test_send_yields_retry_events(monkeypatch):
+    monkeypatch.setattr(llm, "pause", lambda s: None)
+    attempts = {"n": 0}
+
+    def flaky(info, payload, *, timeout):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise llm.ProviderError("busy", 502, "overloaded", http_status=503, headers={"retry-after": "2"})
+        return _FakeResponse(_sse([{"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}]))
+
+    monkeypatch.setattr(llm, "_post", flaky)
+    out = list(llm.stream_completion(db=None, model="m", info={"base_url": "http://127.0.0.1:11434/v1", "keyless": True},
+                                     messages=[{"role": "user", "content": "q"}]))
+    retries = [e for e in out if e["type"] == "retry"]
+    assert [r["attempt"] for r in retries] == [1, 2] and retries[0]["wait_s"] == 2.0 and retries[0]["http_status"] == 503
+    assert out[-1]["content"] == "ok"
+
+
+def _scripted(monkeypatch, script):
+    from phonos_app.agent import runner
+
+    seen = []
+
+    def fake_stream(**kwargs):
+        seen.append([dict(m) for m in kwargs["messages"]])
+        item = script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        if callable(item):
+            yield from item()
+            return
+        text, calls = item
+        if text:
+            yield {"type": "text", "text": text}
+        yield {"type": "done", "usage": {}, "tool_calls": calls or [], "finish_reason": "stop"}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    monkeypatch.setattr(runner, "pause", lambda s: None)
+    return seen
+
+
+def _calc(n):
+    return [{"id": f"c{n}", "type": "function", "function": {"name": "calculate", "arguments": json.dumps({"expression": f"{n}+1"})}}]
+
+
+def _run(client, prompt="go"):
+    client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local", "max_steps": 8})
+    chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
+    return _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": prompt}).get_data(as_text=True))
+
+
+def test_runner_nudges_announced_step_without_call(client, monkeypatch):
+    seen = _scripted(monkeypatch, [("Let me compute that:", None), ("", _calc(1)), ("The answer is 2.", None)])
+    events = _run(client)
+    assert any(n["kind"] == "announced_no_call" for e in events if e["type"] == "harness_feedback" for n in e["notes"])
+    assert "makes no tool call" in seen[1][-1]["content"]
+    assert events[-1]["nudges"] == 1 and [e for e in events if e["type"] == "tool_result"]
+
+
+def test_runner_retries_an_empty_reply(client, monkeypatch):
+    seen = _scripted(monkeypatch, [("", None), ("Done: 2.", None)])
+    events = _run(client)
+    assert "reply was empty" in seen[1][-1]["content"]
+    assert "Done: 2." in "".join(e["text"] for e in events if e["type"] == "delta")
+
+
+def test_runner_recovers_from_transient_errors(client, monkeypatch):
+    busy = llm.ProviderError("The provider answered HTTP 503.", 502, "overloaded", http_status=503)
+    _scripted(monkeypatch, [busy, ("", _calc(1)), ("All good.", None)])
+    events = _run(client)
+    assert [e for e in events if e["type"] == "retry"] and events[-1]["recoveries"] == 1
+    assert events[-1]["type"] == "done" and not [e for e in events if e["type"] == "error"]
+
+
+def test_runner_continues_after_a_dropped_stream(client, monkeypatch):
+    def broken():
+        yield {"type": "text", "text": "Part one, "}
+        err = llm.ProviderError("The provider stream failed: connection reset", 502)
+        err.mid_stream = True
+        raise err
+
+    seen = _scripted(monkeypatch, [broken, ("part two.", None)])
+    events = _run(client)
+    assert seen[1][-2] == {"role": "assistant", "content": "Part one, "}
+    assert "interrupted by a connection problem" in seen[1][-1]["content"]
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == "Part one, part two."
+
+
+def test_runner_does_not_retry_permanent_errors(client, monkeypatch):
+    _scripted(monkeypatch, [llm.ProviderError("bad key", 502, "auth", http_status=401)])
+    events = _run(client)
+    assert events[-1]["type"] == "error" and events[-1]["code"] == "auth"
+
+
+def test_runner_runs_text_calls_from_native_mode(client, monkeypatch):
+    _scripted(monkeypatch, [('Computing.\n<function=calculate>{"expression": "2+2"}</function>', None), ("4.", None)])
+    events = _run(client)
+    results = [e for e in events if e["type"] == "tool_result"]
+    assert results and results[0]["name"] == "calculate" and results[0]["ok"]
+    assert "<function=" not in "".join(e["text"] for e in events if e["type"] == "delta")

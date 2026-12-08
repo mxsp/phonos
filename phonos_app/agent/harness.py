@@ -38,7 +38,10 @@ tools run you see their results and continue. The turn ends when you reply witho
 - Use tools whenever a fact about Phonos (projects, jobs, files, models, queues) or the outside world \
 is needed. Never guess what a tool could tell you.
 - Call independent tools together in one step (several reads at once); call dependent tools one after another. \
-An identical read in the same turn returns the earlier result, so there is no need to repeat calls.
+Database, literature and web lookups made in the same step run in parallel, so batch them (e.g. pdb_search, \
+uniprot_search and pubchem_compound together) instead of one per step. An identical read in the same turn returns \
+the earlier result, so there is no need to repeat calls. Tools that take lists (database_import identifiers, \
+pubmed_abstract ids, run_models) do several items in one call.
 - One short sentence before a tool call is fine ("Checking the job's outputs."). Do not narrate every step.
 - Some tools need the user's approval (permission mode: {permission}).
 - When the task is done, stop calling tools and give the answer.

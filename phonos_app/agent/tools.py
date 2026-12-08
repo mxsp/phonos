@@ -82,6 +82,9 @@ class ToolSpec:
     approval: bool = False
     admin_only: bool = False
     special: str = ""
+    # ``parallel``: a read-only lookup that never touches the database, so the runner may run it
+    # side by side with other such calls of the same step (see ``parallel_safe``).
+    parallel: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -2039,6 +2042,29 @@ TOOL_SPECS.extend(JOURNAL_SPECS)
 TOOL_SPECS.extend(MODEL_RUN_SPECS)
 TOOL_SPECS.extend(CRISPR_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
+
+# Read-only network lookups checked to use no database connection: the runner may run several of them
+# from one step at the same time. A call that would still write (graph, artifacts) is excluded by its
+# arguments (PARALLEL_BLOCKING_ARGS) and, failing that, by the runner's guarded context.
+PARALLEL_TOOLS = {
+    "web_search", "fetch_url", "wiki_lookup", "pubmed_search", "pubmed_abstract", "uniprot_search", "uniprot_entry",
+    "pdb_search", "pdb_entry", "pubchem_compound", "chembl_search", "chembl_activities", "alphafold_entry",
+    "ensembl_lookup", "string_interactions", "database_list", "database_search",
+}
+PARALLEL_BLOCKING_ARGS = ("add_to_graph", "show", "save", "save_as_artifacts", "open")
+for _name in PARALLEL_TOOLS:
+    if _name in TOOLS:
+        TOOLS[_name].parallel = True
+
+
+def parallel_safe(spec: ToolSpec | None, arguments: dict | None = None) -> bool:
+    """Whether this call may run concurrently with other parallel-safe calls of the same step."""
+    if spec is None or not spec.parallel:
+        return False
+    if spec.mutates or spec.approval or spec.special or spec.action or spec.write or spec.category == "Browser":
+        return False
+    args = arguments or {}
+    return not any(args.get(key) for key in PARALLEL_BLOCKING_ARGS)
 
 
 # ---------------------------------------------------------------------------

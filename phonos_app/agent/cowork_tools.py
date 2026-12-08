@@ -191,8 +191,27 @@ def _db_manager():
         raise ToolError(f"Database integration is not available: {exc}") from exc
 
 
+DATABASE_IDS = ["pdb", "uniprot", "alphafold", "pubchem"]
+# Fields the model needs from a search hit (keeps tool results small).
+_HIT_FIELDS = ("id", "title", "organism", "gene", "method", "resolution", "ligands", "uniprot_ids", "release_date",
+               "entry_name", "sequence_length", "reviewed", "plddt", "uniprot_id", "formula", "molecular_weight",
+               "smiles", "xlogp")
+_DETAIL_TOOLS = {"pdb": "pdb_entry", "uniprot": "uniprot_entry", "alphafold": "alphafold_entry",
+                 "pubchem": "pubchem_compound"}
+
+
+def _unavailable():
+    from ..helpers.public_databases import DatabaseUnavailable
+
+    return DatabaseUnavailable
+
+
 def database_list(ctx: ToolContext, args: dict) -> dict:
-    items = _db_manager().get_available_databases()
+    items = [{
+        "id": d["id"], "name": d["name"], "description": d["description"], "id_format": d.get("idFormat"),
+        "examples": d.get("exampleQueries"), "formats": [f["id"] for f in d.get("formats") or []],
+        "default_format": d.get("defaultFormat"), "filters": [f["key"] for f in d.get("filters") or []],
+    } for d in _db_manager().get_available_databases()]
     return {"ok": True, "databases": items, "summary": f"{len(items)} public databases available."}
 
 
@@ -200,72 +219,136 @@ def database_search(ctx: ToolContext, args: dict) -> dict:
     database = _text(args.get("database"), 40).lower()
     query = _text(args.get("query"), 300)
     if not database or not query:
-        raise ToolError('Parameters "database" and "query" are required. Use database_list for the names.')
-    limit = max(1, min(_int(args.get("limit"), default=10) or 10, 50))
+        raise ToolError('Parameters "database" and "query" are required (database: pdb, uniprot, alphafold or '
+                        'pubchem).')
+    limit = max(1, min(_int(args.get("limit"), default=10) or 10, 25))
+    offset = max(0, _int(args.get("offset"), default=0) or 0)
+    filters = {}
+    if args.get("reviewed") is not None:
+        filters["reviewed"] = bool(args.get("reviewed"))
+    if args.get("organism"):
+        filters["organism"] = str(args.get("organism"))
     try:
-        results = _db_manager().search(database, query, limit)
+        page = _db_manager().search_page(database, query, limit=limit, offset=offset, filters=filters)
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(str(exc), kind="invalid_args") from exc
+    except _unavailable() as exc:
+        raise ToolError(str(exc), kind="unavailable") from exc
     except Exception as exc:  # noqa: BLE001
         raise ToolError(f"Search in {database} failed: {exc}") from exc
-    return {"ok": True, "database": database, "query": query, "results": results[:limit],
-            "summary": f"{len(results[:limit])} result(s) in {database} for {query!r}."}
+    hits = [{k: r.get(k) for k in _HIT_FIELDS if r.get(k) not in (None, "", [])} for r in page["results"]]
+    shown = f"{offset + 1}–{offset + len(hits)}" if hits else "0"
+    out = {"ok": True, "database": page["database"], "query": page["query"], "total": page["total"],
+           "results": hits,
+           "summary": f"{page['total']} hit(s) in {page['database']} for {query!r}; showing {shown}."}
+    if page.get("has_more"):
+        out["next_offset"] = offset + len(hits)
+    if page.get("filters"):
+        out["filters"] = page["filters"]
+    if page.get("matched"):
+        out["note"] = f"No exact name match; these are {page['matched']}."
+    suggestions = page.get("suggestions") or []
+    if suggestions:
+        out["also_try"] = [f"database_search(database={s['database']!r}, query={s['id']!r}) – {s['kind']}"
+                           for s in suggestions]
+    if hits:
+        out["hint"] = (f"Details: {_DETAIL_TOOLS.get(page['database'], 'the entry tool')}. Import: database_import("
+                       f"database={page['database']!r}, identifiers=[…]) – several ids in one call.")
+    elif not suggestions:
+        out["hint"] = {
+            "pdb": "Try fewer or broader words, a gene name, or a 4-character PDB ID.",
+            "uniprot": "Try the gene symbol, an accession (P69905) or drop the reviewed/organism filters.",
+            "alphafold": "Try the UniProt accession, or the gene with organism=9606.",
+            "pubchem": "Try the common name, a CID or a formula such as C9H8O4.",
+        }.get(page["database"], "Try a different query.")
+    return out
 
 
 def database_import(ctx: ToolContext, args: dict) -> dict:
-    """Import an entry (structure, sequence, compound) into the chat's project."""
+    """Import entries (structures, sequences, compounds) into the chat's project."""
     scope = (ctx.extras or {}).get("scope")
     if scope is None:
-        raise ToolError("Importing needs a project chat; open Copilot inside a project.")
+        raise ToolError("Importing needs a project chat; open Copilot inside a project.", kind="permission")
     if not scope.writable:
-        raise ToolError("Your role in this project is read-only; imports need Project Manager or Contributor.")
+        raise ToolError("Your role in this project is read-only; imports need Project Manager or Contributor.",
+                        kind="permission")
     database = _text(args.get("database"), 40).lower()
-    identifier = _text(args.get("identifier"), 120)
-    if not database or not identifier:
-        raise ToolError('Parameters "database" and "identifier" are required.')
-    try:
-        content, original = _db_manager().fetch_file(database, identifier, args.get("file_format") or None)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise ToolError(f"Fetching {identifier} from {database} failed: {exc}") from exc
+    identifiers = args.get("identifiers") or []
+    if isinstance(identifiers, str):
+        identifiers = [part for part in re.split(r"[\s,;]+", identifiers) if part]
+    if args.get("identifier"):
+        identifiers = [args.get("identifier"), *identifiers]
+    identifiers = list(dict.fromkeys(_text(i, 120) for i in identifiers if _text(i, 120)))
+    if not database or not identifiers:
+        raise ToolError('Parameters "database" and "identifiers" (or "identifier") are required.')
+    if len(identifiers) > 10:
+        raise ToolError("Import at most 10 entries per call.", kind="invalid_args")
+    manager = _db_manager()
+    if not manager.get_connector(database):
+        raise ToolError(f"Unknown database {database!r}; use one of {', '.join(DATABASE_IDS)}.", kind="invalid_args")
     from werkzeug.utils import secure_filename
 
     from . import project_scope
 
-    if len(content) > workspace.MAX_UPLOAD_BYTES:
-        raise ToolError(f"The entry is larger than {workspace.size_label(workspace.MAX_UPLOAD_BYTES)}.")
-    available = project_scope.storage_available(ctx.db, ctx.user_id)
-    if available is not None and len(content) > available:
-        raise ToolError("Not enough storage left in your Phonos quota for this import.")
     folder = os.path.join(scope.project_path, "database-imports")
-    os.makedirs(folder, exist_ok=True)
-    name = secure_filename(original) or f"{database}_{identifier}"
-    path = os.path.join(folder, name)
-    if os.path.exists(path):
-        stem, ext = os.path.splitext(name)
-        path = os.path.join(folder, f"{stem}_{datetime.now().strftime('%Y%m%d_%H%M%S')}{ext}")
-    try:
-        from ..helpers.file_scanner import scan_upload
+    imported, failed = [], []
+    for identifier in identifiers:
+        try:
+            content, original = manager.fetch_file(database, identifier, args.get("file_format") or None)
+        except (LookupError, ValueError) as exc:
+            failed.append({"identifier": identifier, "error": str(exc)})
+            continue
+        except Exception as exc:  # noqa: BLE001 - one bad entry must not stop the others
+            failed.append({"identifier": identifier, "error": f"Fetching failed: {exc}"})
+            continue
+        if len(content) > workspace.MAX_UPLOAD_BYTES:
+            failed.append({"identifier": identifier,
+                           "error": f"Larger than {workspace.size_label(workspace.MAX_UPLOAD_BYTES)}."})
+            continue
+        available = project_scope.storage_available(ctx.db, ctx.user_id)
+        if available is not None and len(content) > available:
+            failed.append({"identifier": identifier, "error": "Not enough storage left in the Phonos quota."})
+            break
+        os.makedirs(folder, exist_ok=True)
+        name = secure_filename(original) or secure_filename(f"{database}_{identifier}") or "entry"
+        path = os.path.join(folder, name)
+        if os.path.exists(path):
+            stem, ext = os.path.splitext(name)
+            path = os.path.join(folder, f"{stem}_{datetime.now().strftime('%Y%m%d_%H%M%S')}{ext}")
+        try:
+            from ..helpers.file_scanner import scan_upload
 
-        tmp = path + ".tmp"
-        with open(tmp, "wb") as handle:
-            handle.write(content)
-        safe, message = scan_upload(tmp, os.path.basename(path), ctx.user_id, "copilot")
-        if not safe:
-            raise ToolError(f"The imported file was rejected by the scanner: {message}")
-        os.replace(tmp, path)
-    except ToolError:
-        raise
-    except ImportError:
-        with open(path, "wb") as handle:
-            handle.write(content)
-    file_id = project_scope.register_file(ctx.db, scope, path,
-                                          notes=f"Imported from {database.upper()}: {identifier} (Phonos Copilot)")
-    return {"ok": True, "file_id": file_id, "name": os.path.basename(path), "bytes": len(content),
-            "project_id": scope.project_id, "folder": "database-imports",
-            "summary": f"Imported {identifier} from {database} into {scope.name}/database-imports/{os.path.basename(path)}.",
-            "client_action": {"type": "open_file", "file_id": file_id} if file_id else None}
+            tmp = path + ".tmp"
+            with open(tmp, "wb") as handle:
+                handle.write(content)
+            safe, message = scan_upload(tmp, os.path.basename(path), ctx.user_id, "copilot")
+            if not safe:
+                os.remove(tmp)
+                failed.append({"identifier": identifier, "error": f"Rejected by the file scanner: {message}"})
+                continue
+            os.replace(tmp, path)
+        except ImportError:
+            with open(path, "wb") as handle:
+                handle.write(content)
+        file_id = project_scope.register_file(ctx.db, scope, path,
+                                              notes=f"Imported from {database.upper()}: {identifier} (Phonos Copilot)")
+        imported.append({"identifier": identifier, "file_id": file_id, "name": os.path.basename(path),
+                         "bytes": len(content)})
+    if not imported:
+        detail = "; ".join(f"{f['identifier']}: {f['error']}" for f in failed[:5])
+        raise ToolError(f"Nothing was imported from {database}. {detail}", kind="not_found")
+    names = ", ".join(item["name"] for item in imported[:6]) + (" …" if len(imported) > 6 else "")
+    out = {"ok": True, "project_id": scope.project_id, "folder": "database-imports", "imported": imported,
+           "summary": f"Imported {len(imported)} of {len(identifiers)} from {database} into "
+                      f"{scope.name}/database-imports/: {names}."}
+    if failed:
+        out["failed"] = failed
+        out["summary"] += f" {len(failed)} failed."
+    if len(imported) == 1:  # keep the single-import shape older prompts rely on
+        out.update({"file_id": imported[0]["file_id"], "name": imported[0]["name"], "bytes": imported[0]["bytes"]})
+        if imported[0]["file_id"]:
+            out["client_action"] = {"type": "open_file", "file_id": imported[0]["file_id"]}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -647,16 +730,37 @@ COWORK_SPECS = [
              ws_import_job_output, "Workspace", mutates=True),
 
     # Phonos public databases
-    ToolSpec("database_list", "List the public databases Phonos can search and import from (e.g. pdb, uniprot, pubchem, alphafold …).",
-             _schema({}), database_list, "Databases", network=True),
-    ToolSpec("database_search", "Search one Phonos public database (same connectors as the Databases view). Returns identifiers to import.",
-             _schema({"database": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}},
+    ToolSpec("database_list", "List the public databases Phonos searches and imports from (pdb, uniprot, alphafold, "
+                              "pubchem) with their ID formats, file formats and filters.",
+             _schema({}), database_list, "Databases", network=True, parallel=True),
+    ToolSpec("database_search",
+             "Search one public database with the same connectors as the Databases view. pdb: words or a PDB ID "
+             "(4HHB) → title, organism, method, resolution, ligands, UniProt ids. uniprot: protein/gene name, accession "
+             "(P69905) or entry name (HBA_HUMAN); reviewed=true for Swiss-Prot, organism=9606/human. alphafold: "
+             "accession, AF-…-F1 id or gene/protein name → mean pLDDT. pubchem: name (partial names get close "
+             "matches), CID or formula (C9H8O4). Returns total and next_offset for paging. The Databases view's "
+             "results and selection arrive in the page context (selection items 'pdb:4HHB' = database:identifier).",
+             _schema({"database": {"type": "string", "enum": ["pdb", "uniprot", "alphafold", "pubchem"]},
+                      "query": {"type": "string"},
+                      "limit": {"type": "integer", "description": "1-25, default 10"},
+                      "offset": {"type": "integer", "description": "skip this many hits (paging)"},
+                      "reviewed": {"type": "boolean", "description": "uniprot/alphafold: Swiss-Prot entries only"},
+                      "organism": {"type": "string", "description": "uniprot/alphafold: NCBI taxon id or human, "
+                                                                     "mouse, rat, yeast, ecoli"}},
                      ["database", "query"]),
-             database_search, "Databases", network=True),
-    ToolSpec("database_import", "Import an entry from a public database into the chat's project (folder database-imports/) as a real project file usable as job input. Needs Project Manager/Contributor.",
-             _schema({"database": {"type": "string"}, "identifier": {"type": "string"},
-                      "file_format": {"type": "string", "description": "optional, e.g. pdb, cif, fasta, sdf"}},
-                     ["database", "identifier"]),
+             database_search, "Databases", network=True, parallel=True),
+    ToolSpec("database_import",
+             "Import entries from a public database into the chat's project (folder database-imports/) as real "
+             "project files usable as job input: up to 10 identifiers in one call (several structures, sequences or "
+             "compounds at once). Needs Project Manager/Contributor.",
+             _schema({"database": {"type": "string", "enum": ["pdb", "uniprot", "alphafold", "pubchem"]},
+                      "identifiers": {"type": "array", "items": {"type": "string"},
+                                      "description": "e.g. [\"4HHB\", \"1A3N\"]"},
+                      "identifier": {"type": "string", "description": "one id (same as identifiers=[id])"},
+                      "file_format": {"type": "string",
+                                      "description": "optional: pdb|cif|xml (pdb, alphafold), fasta|txt|json "
+                                                     "(uniprot), sdf|sdf3d|mol|smiles (pubchem)"}},
+                     ["database"]),
              database_import, "Databases", network=True, mutates=True),
 
     # memory

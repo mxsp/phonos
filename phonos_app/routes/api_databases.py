@@ -1,24 +1,132 @@
 """
 API routes for public database integration.
-Allows searching and importing files from PDB, AlphaFold, UniProt, PubChem, etc.
+Search and import entries from PDB, AlphaFold DB, UniProt and PubChem.
+
+Errors are reported precisely so the Databases view can react: 400 for a bad
+request, 404 for an unknown entry, 502 when the upstream service failed (the
+client offers a retry), 503 when the integration itself is unavailable.
 """
 
-import os
 import logging
-from flask import jsonify, request, session
+import os
+from datetime import datetime
+
+from flask import Response, jsonify, request, session
 
 logger = logging.getLogger(__name__)
 
-# Lazy load database manager
-_db_manager = None
+MAX_BATCH_IMPORT = 20
+_MIMETYPES = {
+    "pdb": "chemical/x-pdb", "cif": "chemical/x-cif", "xml": "application/xml", "fasta": "text/x-fasta",
+    "txt": "text/plain", "json": "application/json", "sdf": "chemical/x-mdl-sdfile", "mol": "chemical/x-mdl-molfile",
+    "smi": "chemical/x-daylight-smiles",
+}
+
 
 def get_db_manager():
-    """Lazy initialization of database manager to avoid circular imports."""
-    global _db_manager
-    if _db_manager is None:
-        from phonos_app.helpers.public_databases import PublicDatabaseManager
-        _db_manager = PublicDatabaseManager()
-    return _db_manager
+    """The shared PublicDatabaseManager (lazy, so app start-up never waits on it)."""
+    from phonos_app.helpers.public_databases import get_manager
+
+    return get_manager()
+
+
+def _unavailable_type():
+    from phonos_app.helpers.public_databases import DatabaseUnavailable
+
+    return DatabaseUnavailable
+
+
+def _error(message, status, **extra):
+    return jsonify({"status": "error", "message": message, **extra}), status
+
+
+def _flag(value) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+class _ImportFailure(Exception):
+    def __init__(self, message, status=400, **extra):
+        super().__init__(message)
+        self.status = status
+        self.extra = extra
+
+
+def _import_entry(db, user_id, project_id, project_path, database, identifier, file_format, notes):
+    """Fetch one entry and register it as a project file; returns the file row as a dict."""
+    from werkzeug.utils import secure_filename
+
+    from phonos_app.helpers.file_scanner import scan_upload
+    from phonos_app.helpers.security import sanitize_html
+    from phonos_app.helpers.storage import format_storage_bytes, get_user_storage_state
+
+    DatabaseUnavailable = _unavailable_type()
+    try:
+        file_content, original_filename = get_db_manager().fetch_file(database, identifier, file_format)
+    except LookupError as exc:
+        raise _ImportFailure(str(exc), 404)
+    except ValueError as exc:
+        raise _ImportFailure(str(exc), 400)
+    except DatabaseUnavailable as exc:
+        raise _ImportFailure(str(exc), 502, retryable=True)
+
+    target_dir = os.path.join(project_path, "database-imports")
+    os.makedirs(target_dir, exist_ok=True)
+    filename = secure_filename(original_filename) or secure_filename(f"{database}_{identifier}") or "entry"
+    file_path = os.path.join(target_dir, filename)
+    if os.path.exists(file_path):
+        base, ext = os.path.splitext(filename)
+        filename = f"{base}_{datetime.now().strftime('%Y%m%d_%H%M%S')}{ext}"
+        file_path = os.path.join(target_dir, filename)
+
+    file_size = len(file_content)
+    storage_state = get_user_storage_state(db, user_id)
+    if storage_state["available"] <= 0:
+        raise _ImportFailure("You have no storage remaining.", 507, storage=storage_state)
+    if file_size > storage_state["available"]:
+        raise _ImportFailure(
+            f"This file requires {format_storage_bytes(file_size)}, but only "
+            f"{format_storage_bytes(storage_state['available'])} is available.", 507, storage=storage_state)
+
+    temp_path = file_path + ".tmp"
+    with open(temp_path, "wb") as handle:
+        handle.write(file_content)
+    try:
+        is_safe, message = scan_upload(temp_path, filename, user_id, request.remote_addr)
+    except Exception:
+        os.remove(temp_path)
+        raise
+    if not is_safe:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise _ImportFailure(message, 400)
+    os.replace(temp_path, file_path)
+
+    metadata_notes = f"Imported from {database.upper()}: {identifier}"
+    metadata_notes = sanitize_html(f"{metadata_notes}\n\n{notes}" if notes else metadata_notes)
+    try:
+        cursor = db.execute(
+            "INSERT INTO files (project_id, creator_id, name, path, size, notes) "
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (project_id, user_id, filename, file_path, file_size, metadata_notes),
+        )
+        file_id = cursor.fetchone()["id"]
+        db.execute("UPDATE users SET storage_used = storage_used + %s WHERE id = %s", (file_size, user_id))
+        db.commit()
+    except Exception:
+        db.rollback()
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        logger.error("Failed to save imported file %s", identifier, exc_info=True)
+        raise _ImportFailure("Failed to save the imported file.", 500)
+    row = db.execute(
+        "SELECT id, name as filename, size, created_at, notes, project_id, 'upload' as type FROM files WHERE id = %s",
+        (file_id,),
+    ).fetchone()
+    file_dict = dict(row)
+    if file_dict.get("created_at") and hasattr(file_dict["created_at"], "isoformat"):
+        file_dict["created_at"] = file_dict["created_at"].isoformat()
+    file_dict["identifier"] = identifier
+    return file_dict
 
 
 def register_database_routes(app):
@@ -26,356 +134,280 @@ def register_database_routes(app):
 
     @app.route('/api/databases/available', methods=['GET'])
     def get_available_databases():
-        """Get list of available public databases."""
+        """List the databases with their formats, filters, examples and ID formats."""
         from phonos_app.helpers.auth import login_required
 
         @login_required
         def _handler():
             try:
-                try:
-                    db_manager = get_db_manager()
-                except Exception as e:
-                    logger.error(f"Failed to initialize database manager: {e}", exc_info=True)
-                    return jsonify({'status': 'error', 'message': 'Database integration is not available.'}), 503
-
-                databases = db_manager.get_available_databases()
-                return jsonify(databases), 200
-            except Exception as e:
-                logger.error(f"Error fetching available databases: {e}", exc_info=True)
-                return jsonify({'status': 'error', 'message': 'Failed to fetch databases.'}), 500
+                return jsonify(get_db_manager().get_available_databases()), 200
+            except Exception as e:  # noqa: BLE001
+                logger.error(f"Database integration unavailable: {e}", exc_info=True)
+                return _error('Database integration is not available.', 503)
 
         return _handler()
 
     @app.route('/api/databases/<database>/search', methods=['GET'])
     def search_database(database):
-        """Search a public database."""
+        """One page of search results with the real total, filters and ID hints."""
         from phonos_app.helpers.auth import login_required
 
         @login_required
         def _handler():
+            DatabaseUnavailable = _unavailable_type()
+            query = request.args.get('query', '')
             try:
-                query = request.args.get('query', '')
                 page = max(1, int(request.args.get('page', 1)))
                 limit = min(100, max(1, int(request.args.get('limit', 20))))
-
-                if not query:
-                    return jsonify({'status': 'error', 'message': 'Query parameter is required.'}), 400
-
-                db_manager = get_db_manager()
-
-                # Fetch more results to enable pagination
-                # Most external APIs don't support offset, so we fetch extra and slice
-                fetch_limit = min(limit * page, 100)
-                all_results = db_manager.search(database, query, fetch_limit)
-
-                # Calculate pagination
-                offset = (page - 1) * limit
-                paginated_results = all_results[offset:offset + limit]
-                total_count = len(all_results)
-                total_pages = (total_count + limit - 1) // limit
-
-                return jsonify({
-                    'status': 'success',
-                    'database': database,
-                    'query': query,
-                    'count': len(paginated_results),
-                    'results': paginated_results,
-                    'pagination': {
-                        'page': page,
-                        'limit': limit,
-                        'total': total_count,
-                        'total_pages': total_pages,
-                        'has_next': page < total_pages,
-                        'has_prev': page > 1
-                    }
-                }), 200
-
+            except ValueError:
+                return _error('page and limit must be numbers.', 400)
+            filters = {}
+            if request.args.get('reviewed') is not None:
+                filters['reviewed'] = _flag(request.args.get('reviewed'))
+            if request.args.get('organism'):
+                filters['organism'] = request.args.get('organism')
+            try:
+                result = get_db_manager().search_page(database, query, limit=limit, offset=(page - 1) * limit,
+                                                      filters=filters)
             except ValueError as e:
-                return jsonify({'status': 'error', 'message': str(e)}), 400
-            except Exception as e:
+                return _error(str(e), 400)
+            except DatabaseUnavailable as e:
+                return _error(str(e), 502, retryable=True)
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error searching {database}: {e}", exc_info=True)
-                return jsonify({'status': 'error', 'message': f'Search failed: {str(e)}'}), 500
+                return _error('Search failed unexpectedly. Try again.', 500, retryable=True)
+            total = result['total']
+            total_pages = max(1, (total + limit - 1) // limit) if total else 0
+            return jsonify({
+                'status': 'success',
+                'database': result['database'],
+                'query': result['query'],
+                'filters': result.get('filters') or {},
+                'count': len(result['results']),
+                'results': result['results'],
+                'suggestions': result.get('suggestions') or [],
+                'matched': result.get('matched'),
+                'via': result.get('via'),
+                'exact': bool(result.get('exact')),
+                'cached': bool(result.get('cached')),
+                'pagination': {
+                    'page': page,
+                    'limit': limit,
+                    'total': total,
+                    'total_pages': total_pages,
+                    'has_next': bool(result.get('has_more')),
+                    'has_prev': page > 1,
+                },
+            }), 200
 
         return _handler()
 
     @app.route('/api/databases/<database>/import', methods=['POST'])
     def import_from_database(database):
-        """Import a file from a public database directly into a project."""
+        """Import one entry (identifier) or several (identifiers, up to 20) into a project."""
         from phonos_app.helpers.auth import login_required
-        from phonos_app.helpers.security import csrf_protect, sanitize_html
         from phonos_app.helpers.database import get_db
+        from phonos_app.helpers.paths import get_safe_project_path
         from phonos_app.helpers.projects import (
-            get_project_assignment,
             PROJECT_ROLE_CONTRIBUTOR,
             PROJECT_ROLE_MANAGER,
+            get_project_assignment,
         )
-        from phonos_app.helpers.paths import get_safe_project_path
-        from phonos_app.helpers.file_scanner import scan_upload
-        from phonos_app.helpers.storage import format_storage_bytes, get_user_storage_state
-        from werkzeug.utils import secure_filename
-        from datetime import datetime
+        from phonos_app.helpers.security import csrf_protect
 
         @login_required
         @csrf_protect
         def _handler():
+            db = get_db()
+            user_id = session['user_id']
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                return _error('No data provided.', 400)
+            project_id = data.get('project_id')
+            identifiers = data.get('identifiers')
+            if isinstance(identifiers, str):
+                identifiers = [part for part in identifiers.replace(',', ' ').split() if part]
+            single = not identifiers
+            if single:
+                identifiers = [data.get('identifier')] if data.get('identifier') else []
+            identifiers = [str(i).strip() for i in identifiers if str(i or '').strip()]
+            identifiers = list(dict.fromkeys(identifiers))  # keep order, drop repeats
+            if not project_id or not identifiers:
+                return _error('project_id and identifier (or identifiers) are required.', 400)
+            if len(identifiers) > MAX_BATCH_IMPORT:
+                return _error(f'Import at most {MAX_BATCH_IMPORT} entries at once.', 400)
+            if not get_db_manager().get_connector(database):
+                return _error(f"Unknown database '{database}'.", 400)
             try:
-                db = get_db()
-                user_id = session['user_id']
+                project_id = int(project_id)
+            except (TypeError, ValueError):
+                return _error('project_id must be a number.', 400)
 
-                data = request.get_json()
-                if not data:
-                    return jsonify({'status': 'error', 'message': 'No data provided.'}), 400
+            role = get_project_assignment(db, user_id, project_id)
+            if not role or role not in [PROJECT_ROLE_MANAGER, PROJECT_ROLE_CONTRIBUTOR]:
+                return _error('You do not have permission to import files to this project.', 403)
+            project = db.execute('SELECT name, team_id FROM projects WHERE id = %s', (project_id,)).fetchone()
+            if not project:
+                return _error('Project not found.', 404)
+            project_path = get_safe_project_path(project_id, project['team_id'])
+            if not project_path:
+                return _error('Invalid project path.', 404)
 
-                project_id = data.get('project_id')
-                identifier = data.get('identifier')
-                file_format = data.get('file_format')
-                notes = data.get('notes')
-
-                if not project_id or not identifier:
-                    return jsonify({'status': 'error', 'message': 'project_id and identifier are required.'}), 400
-
-                # Check project permissions
-                role = get_project_assignment(db, user_id, project_id)
-                if not role or role not in [PROJECT_ROLE_MANAGER, PROJECT_ROLE_CONTRIBUTOR]:
-                    return jsonify({'status': 'error', 'message': 'You do not have permission to import files to this project.'}), 403
-
-                # Get project info
-                project = db.execute('SELECT team_id FROM projects WHERE id = %s', (project_id,)).fetchone()
-                if not project:
-                    return jsonify({'status': 'error', 'message': 'Project not found.'}), 404
-
-                # Get project path
-                project_path = get_safe_project_path(project_id, project['team_id'])
-                if not project_path:
-                    return jsonify({'status': 'error', 'message': 'Invalid project path.'}), 404
-
-                # Create database-imports directory
-                target_dir = os.path.join(project_path, 'database-imports')
-                os.makedirs(target_dir, exist_ok=True)
-
-                # Fetch file from database
-                logger.info(f"Fetching {identifier} from {database} for user {user_id}")
-                db_manager = get_db_manager()
-                file_content, original_filename = db_manager.fetch_file(database, identifier, file_format)
-
-                # Generate safe filename
-                filename = secure_filename(original_filename)
-                file_path = os.path.join(target_dir, filename)
-
-                # Check if file already exists
-                if os.path.exists(file_path):
-                    # Add timestamp to make unique
-                    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-                    base, ext = os.path.splitext(filename)
-                    filename = f"{base}_{timestamp}{ext}"
-                    file_path = os.path.join(target_dir, filename)
-
-                # Check storage quota
-                file_size = len(file_content)
-                storage_state = get_user_storage_state(db, user_id)
-
-                if storage_state['available'] <= 0:
-                    return jsonify({
-                        'status': 'error',
-                        'message': 'You have no storage remaining.',
-                        'storage': storage_state
-                    }), 507
-
-                if file_size > storage_state['available']:
-                    return jsonify({
-                        'status': 'error',
-                        'message': (
-                            f"This file requires {format_storage_bytes(file_size)}, "
-                            f"but only {format_storage_bytes(storage_state['available'])} is available."
-                        ),
-                        'storage': storage_state
-                    }), 507
-
-                # Save to temporary location first
-                temp_path = file_path + '.tmp'
-                with open(temp_path, 'wb') as f:
-                    f.write(file_content)
-
-                # Scan the file for security
-                is_safe, message = scan_upload(temp_path, filename, user_id, request.remote_addr)
-                if not is_safe:
-                    return jsonify({'status': 'error', 'message': message}), 400
-
-                # Move to final location
-                os.rename(temp_path, file_path)
-
-                # Add metadata notes
-                metadata_notes = f"Imported from {database.upper()}: {identifier}"
-                if notes:
-                    sanitized_notes = sanitize_html(notes)
-                    metadata_notes = f"{metadata_notes}\n\n{sanitized_notes}"
-                else:
-                    metadata_notes = sanitize_html(metadata_notes)
-
-                # Insert into database
-                db.execute('BEGIN')
+            imported, failed = [], []
+            for identifier in identifiers:
+                logger.info(f"Importing {identifier} from {database} for user {user_id}")
                 try:
-                    cursor = db.execute(
-                        'INSERT INTO files (project_id, creator_id, name, path, size, notes) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
-                        (project_id, user_id, filename, file_path, file_size, metadata_notes)
-                    )
-                    file_id = cursor.fetchone()['id']
-                    db.execute('UPDATE users SET storage_used = storage_used + %s WHERE id = %s', (file_size, user_id))
-                    db.commit()
+                    imported.append(_import_entry(db, user_id, project_id, project_path, database, identifier,
+                                                  data.get('file_format'), data.get('notes')))
+                except _ImportFailure as exc:
+                    failed.append({'identifier': identifier, 'message': str(exc), 'status': exc.status, **exc.extra})
+                    if exc.status == 507:  # out of storage: the rest cannot fit either
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    logger.error(f"Error importing {identifier} from {database}: {exc}", exc_info=True)
+                    failed.append({'identifier': identifier, 'message': 'Import failed unexpectedly.', 'status': 500})
 
-                    new_file = db.execute(
-                        "SELECT id, name as filename, size, created_at, notes, project_id, 'upload' as type FROM files WHERE id = %s",
-                        (file_id,)
-                    ).fetchone()
-
-                    file_dict = dict(new_file)
-                    if file_dict.get('created_at') and hasattr(file_dict['created_at'], 'isoformat'):
-                        file_dict['created_at'] = file_dict['created_at'].isoformat()
-
-                    logger.info(f"Successfully imported {identifier} from {database} to project {project_id}")
-
-                    return jsonify({
-                        'status': 'success',
-                        'message': f'Successfully imported {filename} from {database.upper()}',
-                        'file': file_dict,
-                        'source': {
-                            'database': database,
-                            'identifier': identifier,
-                            'format': file_format or 'default'
-                        }
-                    }), 201
-
-                except Exception as e:
-                    db.rollback()
-                    if os.path.exists(file_path):
-                        os.remove(file_path)
-                    logger.error(f"Failed to save imported file to database: {e}", exc_info=True)
-                    return jsonify({'status': 'error', 'message': 'Failed to save imported file.'}), 500
-
-            except ValueError as e:
-                return jsonify({'status': 'error', 'message': str(e)}), 400
-            except Exception as e:
-                logger.error(f"Error importing from {database}: {e}", exc_info=True)
-                return jsonify({'status': 'error', 'message': f'Import failed: {str(e)}'}), 500
+            project_name = project['name'] if 'name' in project.keys() else None
+            for item in imported:
+                item['project_name'] = project_name
+            if single:
+                if failed:
+                    fail = failed[0]
+                    extra = {k: v for k, v in fail.items() if k not in ('identifier', 'message', 'status')}
+                    return _error(fail['message'], fail['status'], **extra)
+                item = imported[0]
+                return jsonify({
+                    'status': 'success',
+                    'message': f"Imported {item['filename']} from {database.upper()}",
+                    'file': item,
+                    'source': {'database': database, 'identifier': identifiers[0],
+                               'format': data.get('file_format') or 'default'},
+                }), 201
+            status = 'success' if imported and not failed else ('partial' if imported else 'error')
+            return jsonify({
+                'status': status,
+                'message': f"Imported {len(imported)} of {len(identifiers)} entries from {database.upper()}"
+                           + (f" into {project_name}" if project_name else ''),
+                'imported': imported,
+                'failed': failed,
+                'file': imported[0] if imported else None,
+            }), (201 if imported else (failed[0]['status'] if failed else 400))
 
         return _handler()
 
     @app.route('/api/databases/<database>/preview/<identifier>', methods=['GET'])
     def preview_database_entry(database, identifier):
-        """Get preview/metadata for a database entry without downloading."""
+        """Metadata for one entry without downloading it."""
         from phonos_app.helpers.auth import login_required
 
         @login_required
         def _handler():
+            DatabaseUnavailable = _unavailable_type()
             try:
-                db_manager = get_db_manager()
-                connector = db_manager.get_connector(database)
-                if not connector:
-                    return jsonify({'status': 'error', 'message': f'Unknown database: {database}'}), 400
-
-                metadata = connector.get_metadata(identifier)
-
-                return jsonify({
-                    'status': 'success',
-                    'database': database,
-                    'identifier': identifier,
-                    'metadata': metadata
-                }), 200
-
-            except Exception as e:
+                metadata = get_db_manager().get_metadata(database, identifier)
+            except LookupError as e:
+                return _error(str(e), 404)
+            except ValueError as e:
+                return _error(str(e), 400)
+            except DatabaseUnavailable as e:
+                return _error(str(e), 502, retryable=True)
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error previewing {identifier} from {database}: {e}", exc_info=True)
-                return jsonify({'status': 'error', 'message': f'Preview failed: {str(e)}'}), 500
+                return _error('Preview failed unexpectedly.', 500, retryable=True)
+            return jsonify({'status': 'success', 'database': database, 'identifier': identifier,
+                            'metadata': metadata}), 200
 
         return _handler()
 
     @app.route('/api/databases/<database>/content/<identifier>', methods=['GET'])
     def fetch_database_content(database, identifier):
-        """Fetch file content from a public database for preview (returns JSON)."""
+        """File content as JSON for the in-page 3D viewer; ``format`` is the format actually served."""
         from phonos_app.helpers.auth import login_required
 
         @login_required
         def _handler():
+            DatabaseUnavailable = _unavailable_type()
             try:
-                file_format = request.args.get('format', 'pdb')
-                db_manager = get_db_manager()
-
-                # Fetch content directly
-                content, filename = db_manager.fetch_file(database, identifier, file_format)
-
-                # Decode bytes to string for JSON response
-                try:
-                    content_str = content.decode('utf-8')
-                except (UnicodeDecodeError, AttributeError):
-                    content_str = content.decode('latin-1') if isinstance(content, bytes) else str(content)
-
-                return jsonify({
-                    'status': 'success',
-                    'content': content_str,
-                    'filename': filename,
-                    'format': file_format
-                }), 200
-
-            except Exception as e:
+                content, filename = get_db_manager().fetch_file(database, identifier, request.args.get('format'))
+            except LookupError as e:
+                return _error(str(e), 404)
+            except ValueError as e:
+                return _error(str(e), 400)
+            except DatabaseUnavailable as e:
+                return _error(str(e), 502, retryable=True)
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error fetching content for {identifier} from {database}: {e}", exc_info=True)
-                return jsonify({'status': 'error', 'message': f'Fetch failed: {str(e)}'}), 500
+                return _error('Fetching the file failed unexpectedly.', 500)
+            try:
+                content_str = content.decode('utf-8')
+            except UnicodeDecodeError:
+                content_str = content.decode('latin-1')
+            served = filename.rsplit('.', 1)[-1].lower() if '.' in filename else (request.args.get('format') or '')
+            return jsonify({'status': 'success', 'content': content_str, 'filename': filename,
+                            'format': served}), 200
 
         return _handler()
 
     @app.route('/api/databases/<database>/<identifier>/download', methods=['GET'])
     def download_database_entry(database, identifier):
-        """Download a file from a public database."""
+        """Download one entry as a file (default format of the database unless ``format`` is given)."""
+        from werkzeug.utils import secure_filename
+
         from phonos_app.helpers.auth import login_required
-        from flask import Response
 
         @login_required
         def _handler():
+            DatabaseUnavailable = _unavailable_type()
             try:
-                file_format = request.args.get('format') or 'pdb'
-                db_manager = get_db_manager()
-                
-                content, filename = db_manager.fetch_file(database, identifier, file_format)
-                
-                return Response(content, mimetype='application/octet-stream', headers={
-                    'Content-Disposition': f'attachment; filename="{filename}"'
-                })
-
-            except Exception as e:
+                content, filename = get_db_manager().fetch_file(database, identifier, request.args.get('format'))
+            except LookupError as e:
+                return _error(str(e), 404)
+            except ValueError as e:
+                return _error(str(e), 400)
+            except DatabaseUnavailable as e:
+                return _error(str(e), 502, retryable=True)
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error downloading {identifier} from {database}: {e}", exc_info=True)
-                return jsonify({'status': 'error', 'message': f'Download failed: {str(e)}'}), 500
+                return _error('Download failed unexpectedly.', 500)
+            safe_name = secure_filename(filename) or 'entry'
+            ext = safe_name.rsplit('.', 1)[-1].lower() if '.' in safe_name else ''
+            return Response(content, mimetype=_MIMETYPES.get(ext, 'application/octet-stream'), headers={
+                'Content-Disposition': f'attachment; filename="{safe_name}"',
+                'X-Content-Type-Options': 'nosniff',
+            })
 
         return _handler()
 
     @app.route('/api/databases/uniprot/<uniprot_id>/fasta', methods=['GET'])
     def proxy_uniprot_fasta(uniprot_id):
         """Proxy UniProt FASTA requests to avoid CORS issues."""
+        from werkzeug.utils import secure_filename
+
         from phonos_app.helpers.auth import login_required
-        from flask import Response
-        import requests
-        
+
         @login_required
         def _handler():
+            DatabaseUnavailable = _unavailable_type()
             try:
-                db_manager = get_db_manager()
-                # Use UniProtConnector directly or via manager
-                content, filename = db_manager.fetch_file('uniprot', uniprot_id, 'fasta')
-                
-                return Response(content, mimetype='text/plain', headers={
-                    'Content-Disposition': f'inline; filename="{filename}"'
-                })
-            except requests.exceptions.HTTPError as e:
-                if e.response.status_code == 404:
-                    return jsonify({'status': 'error', 'message': 'UniProt ID not found'}), 404
-                logger.error(f"UniProt upstream error for {uniprot_id}: {e}")
-                return jsonify({'status': 'error', 'message': f'UniProt error: {e.response.status_code}'}), e.response.status_code
-            except Exception as e:
+                content, filename = get_db_manager().fetch_file('uniprot', uniprot_id, 'fasta')
+            except LookupError:
+                return _error('UniProt ID not found', 404)
+            except ValueError as e:
+                return _error(str(e), 400)
+            except DatabaseUnavailable as e:
+                return _error(str(e), 502, retryable=True)
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error proxying UniProt FASTA for {uniprot_id}: {e}")
-                return jsonify({'status': 'error', 'message': str(e)}), 500
-        
+                return _error('UniProt request failed.', 500)
+            return Response(content, mimetype='text/plain', headers={
+                'Content-Disposition': f'inline; filename="{secure_filename(filename) or "entry.fasta"}"'
+            })
+
         return _handler()
 
     @app.route('/api/databases/stats', methods=['GET'])
     def get_database_import_stats():
-        """Get statistics on imported database files for the current user."""
+        """Statistics on imported database files for the current user."""
         from phonos_app.helpers.auth import login_required
         from phonos_app.helpers.database import get_db
 
@@ -384,8 +416,6 @@ def register_database_routes(app):
             try:
                 db = get_db()
                 user_id = session['user_id']
-
-                # Query files with database import metadata
                 stats = db.execute("""
                     SELECT
                         COUNT(*) as total_imports,
@@ -395,8 +425,6 @@ def register_database_routes(app):
                     WHERE creator_id = %s
                     AND notes LIKE 'Imported from%%'
                 """, (user_id,)).fetchone()
-
-                # Get breakdown by database
                 breakdown = db.execute("""
                     SELECT
                         CASE
@@ -414,15 +442,13 @@ def register_database_routes(app):
                     GROUP BY database
                     ORDER BY count DESC
                 """, (user_id,)).fetchall()
-
                 return jsonify({
                     'status': 'success',
                     'stats': dict(stats) if stats else {},
                     'breakdown': [dict(row) for row in breakdown]
                 }), 200
-
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error fetching database import stats: {e}", exc_info=True)
-                return jsonify({'status': 'error', 'message': 'Failed to fetch stats.'}), 500
+                return _error('Failed to fetch stats.', 500)
 
         return _handler()

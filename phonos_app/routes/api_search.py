@@ -565,11 +565,11 @@ def api_search_enhanced():
                         'database': 'PDB',
                         'id': result['id'],
                         'title': result['title'],
-                        'description': result['description'],
-                        'organism': result['organism'],
-                        'method': result['method'],
-                        'resolution': result['resolution'],
-                        'deposition_date': result['deposition_date'],
+                        'description': result.get('description'),
+                        'organism': result.get('organism'),
+                        'method': result.get('method'),
+                        'resolution': result.get('resolution'),
+                        'deposition_date': result.get('deposition_date'),
                         'url': result['url'],
                         'download_formats': ['pdb', 'cif', 'xml'],
                         'download_url': f"/api/databases/pdb/{result['id']}/download"
@@ -918,7 +918,10 @@ def api_database_details(database, identifier):
 
         # Get metadata
         if hasattr(connector, 'get_metadata'):
-            metadata = connector.get_metadata(identifier)
+            try:
+                metadata = connector.get_metadata(identifier)
+            except LookupError as missing:
+                return jsonify({'status': 'error', 'message': str(missing)}), 404
         else:
             # Fallback: search for the ID and return first result
             results = connector.search(identifier, limit=1)

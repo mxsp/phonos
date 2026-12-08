@@ -57,6 +57,8 @@ Resilience (v4):
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import functools
 import json
 import queue
@@ -64,6 +66,8 @@ import re
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 
 # ``tools`` must be imported before ``cowork_tools``: tools.py registers the
@@ -94,6 +98,88 @@ MAX_NUDGES = 2
 MAX_RECOVERIES = 3
 RECOVERY_WAITS = (8.0, 20.0, 45.0)
 _PERMANENT_CODES = ("auth", "context", "tools_unsupported", "not_found")
+# Independent read-only lookups of one step (tools with ``parallel=True``) run side by side.
+PARALLEL_WORKERS = 6
+PARALLEL_PING_S = 10.0
+
+
+class _GuardedDB:
+    """Stands in for the database connection while a tool runs in a worker thread.
+
+    ``commit``/``rollback`` are no-ops (``execute_tool`` calls them); any other use marks the
+    call as not parallel-safe, and the runner runs it again in the main thread.
+    """
+
+    def __init__(self) -> None:
+        self.touched = False
+
+    def commit(self) -> None:
+        return None
+
+    def rollback(self) -> None:
+        return None
+
+    def __getattr__(self, name):
+        self.touched = True
+        raise RuntimeError("this tool needs the database and cannot run in parallel")
+
+
+def _run_guarded(tool_ctx, name: str, arguments: dict, web_enabled: bool, app) -> dict:
+    guard = _GuardedDB()
+    ctx = dataclasses.replace(tool_ctx, db=guard)
+    started = time.monotonic()
+    with (app.app_context() if app is not None else contextlib.nullcontext()):
+        try:
+            outcome = ("ok", execute_tool(ctx, name, arguments, web_enabled=web_enabled))
+        except ToolError as exc:
+            outcome = ("tool_error", exc)
+        except Exception as exc:  # noqa: BLE001 - reported like a crash in the main loop
+            outcome = ("crash", exc)
+    return {"touched": guard.touched, "outcome": outcome, "elapsed": time.monotonic() - started}
+
+
+def plan_parallel(calls: list[dict], *, available, known, skip_ids=(), failures=None, reuse=None) -> dict:
+    """The calls of one step that may run concurrently: ``call_id -> (name, arguments)``.
+
+    Only valid calls to parallel-safe tools count, each distinct call once; fewer than two
+    means there is nothing to gain and the step runs as before.
+    """
+    failures, reuse = failures or {}, reuse or {}
+    chosen: dict[str, tuple[str, dict]] = {}
+    seen: set[str] = set()
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function") or {}
+        name = str(function.get("name") or "")
+        call_id = str(call.get("id"))
+        spec = TOOLS.get(name)
+        if call_id in skip_ids or spec is None or name not in available or name not in known:
+            continue
+        try:
+            parsed = toolcalls.parse_arguments(function.get("arguments"))
+        except toolcalls.ArgumentError:
+            continue
+        parsed, issues = toolcalls.validate(parsed, spec.parameters)
+        if issues or not tool_registry.parallel_safe(spec, parsed):
+            continue
+        signature = toolcalls.call_signature(name, parsed)
+        if signature in seen or signature in reuse or failures.get(signature, 0) >= 2:
+            continue
+        seen.add(signature)
+        chosen[call_id] = (name, parsed)
+    return chosen if len(chosen) >= 2 else {}
+
+
+def start_parallel(chosen: dict, tool_ctx, *, web_enabled: bool, app=None) -> dict:
+    """Start the chosen calls in worker threads; returns ``call_id -> Future``."""
+    if not chosen:
+        return {}
+    pool = ThreadPoolExecutor(max_workers=min(PARALLEL_WORKERS, len(chosen)), thread_name_prefix="copilot-tool")
+    futures = {call_id: pool.submit(_run_guarded, tool_ctx, name, args, web_enabled, app)
+               for call_id, (name, args) in chosen.items()}
+    pool.shutdown(wait=False)
+    return futures
 
 
 def _until_stopped(make_events, should_stop, poll_s: float = 0.25) -> Iterator[dict]:
@@ -821,6 +907,12 @@ def run_stream(
             if raw_blocks:
                 entry["_raw"] = raw_blocks
             messages.append(entry)
+            prefetched = {}
+            if not cancel_event.is_set():
+                prefetched = start_parallel(
+                    plan_parallel(calls, available=available, known=known, skip_ids=truncated_ids,
+                                  failures=failures, reuse=reuse),
+                    tool_ctx, web_enabled=web_enabled, app=app)
             for call in calls:
                 function = call.get("function") or {}
                 name = str(function.get("name") or "")
@@ -829,6 +921,8 @@ def run_stream(
                 parsed: dict = {}
                 problem = ""
                 error_kind = ""
+                elapsed_s = None
+                ran_parallel = False
                 if call_id in truncated_ids:
                     problem = (f"Your call to {name} was cut off at the output token limit (max_tokens="
                                f"{max_tokens}), so its arguments are incomplete and it did not run.")
@@ -876,6 +970,7 @@ def run_stream(
                         "arguments": parsed,
                         "write": bool(spec and spec.mutates),
                         "approval": bool(spec and spec.approval and mode != "auto"),
+                        "parallel": call_id in prefetched,
                     }
                     result = None
                     ok = True
@@ -968,6 +1063,34 @@ def run_stream(
                         result["note"] = (f"[harness] Same call as in step {first_step} of this turn; the result was "
                                           "reused, not fetched again. Use it instead of repeating the call.")
                         ok = True
+                    # -- started in parallel with the step's other lookups -------------
+                    future = prefetched.pop(call_id, None)
+                    if result is None and future is not None:
+                        done = None
+                        while done is None:
+                            try:
+                                done = future.result(timeout=PARALLEL_PING_S)
+                            except FutureTimeout:
+                                if cancel_event.is_set():
+                                    break
+                                yield {"type": "ping"}
+                        if done is None:
+                            stopped = True
+                            result, ok = {"ok": False, "error": "Stopped by the user while this tool ran."}, False
+                        elif not done["touched"]:
+                            kind, value = done["outcome"]
+                            ran_parallel, elapsed_s = True, done["elapsed"]
+                            if kind == "ok":
+                                result = value
+                                ok = bool(result.get("ok", True))
+                            elif kind == "tool_error":
+                                result, ok = {"ok": False, "error": str(value)}, False
+                                error_kind = getattr(value, "kind", "") or ""
+                            else:
+                                result, ok = {"ok": False, "error": f"The tool crashed: {type(value).__name__}: "
+                                                                     f"{value}"}, False
+                                error_kind = "tool_crash"
+                        # touched: the tool needed the database after all; run it normally below.
                     # -- normal tools -----------------------------------------------
                     if result is None:
                         try:
@@ -1045,7 +1168,8 @@ def run_stream(
                     "preview": store.preview(result),
                     "client_action": action,
                     "message_id": tool_message["id"],
-                    "duration_ms": int((time.monotonic() - started) * 1000),
+                    "duration_ms": int((elapsed_s if elapsed_s is not None else time.monotonic() - started) * 1000),
+                    "parallel": ran_parallel,
                 }
                 if new_packs:
                     added = load_packs(new_packs)

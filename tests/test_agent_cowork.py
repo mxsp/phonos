@@ -595,10 +595,14 @@ def test_database_import_into_project(project, monkeypatch):
 
     class FakeManager:
         def get_available_databases(self):
-            return [{"id": "pdb", "name": "RCSB PDB"}]
+            return [{"id": "pdb", "name": "RCSB PDB", "description": "Structures"}]
 
-        def search(self, database, query, limit):
-            return [{"id": "1CRN", "title": "Crambin"}]
+        def get_connector(self, database):
+            return object() if database == "pdb" else None
+
+        def search_page(self, database, query, limit=10, offset=0, filters=None):
+            return {"database": database, "query": query, "results": [{"id": "1CRN", "title": "Crambin"}],
+                    "total": 1, "has_more": False, "suggestions": []}
 
         def fetch_file(self, database, identifier, file_format=None):
             return b"HEADER CRAMBIN\nEND\n", f"{identifier}.pdb"
@@ -610,5 +614,8 @@ def test_database_import_into_project(project, monkeypatch):
     assert status == 200, data
     files = _project_files(pid)
     assert "1CRN.pdb" in files and "database-imports" in files["1CRN.pdb"]["path"]
+    status, data = _tool_project(client, "database_import", {"database": "pdb", "identifiers": ["2CRN", "3CRN"]}, pid)
+    assert status == 200 and len(data["result"]["imported"]) == 2
+    assert {"2CRN.pdb", "3CRN.pdb"} <= set(_project_files(pid))
     status, data = _tool(client, "database_import", {"database": "pdb", "identifier": "1CRN"})
     assert status == 400 and "project" in data["message"]

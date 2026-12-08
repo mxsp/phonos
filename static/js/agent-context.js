@@ -200,6 +200,11 @@
         settings: [
             { title: 'Provider check', text: 'Is the assistant provider configured correctly? Summarize the endpoint and model without revealing the key.' },
         ],
+        databases: [
+            { title: 'Explain these results', text: 'Look at my current database search results and tell me which entries are the best starting point, and why.' },
+            { title: 'Import the selection', text: 'Import the database entries I selected into my project.' },
+            { title: 'Find related entries', text: 'For the entry I have open (or the top result), find the related UniProt, PDB, AlphaFold and PubChem entries.' },
+        ],
     };
 
     function suggestions() {
@@ -386,6 +391,22 @@
                 label: viewer.name || 'Live structure',
             };
         } else if (entity) context.entity = entity;
+        // Views can describe themselves (window.PhonosViewContext[route] returns
+        // {entity, selection, settings, facts}); their details come first.
+        const provider = mode === 'page' ? null : (window.PhonosViewContext || {})[context.route];
+        const view = typeof provider === 'function' ? safeCall(provider) : null;
+        if (view && typeof view === 'object') {
+            if (view.entity && !viewer && !notebook) context.entity = view.entity;
+            if (Array.isArray(view.selection) && view.selection.length) {
+                selected.unshift.apply(selected, view.selection.slice(0, MAX_SELECTION));
+                selected.length = Math.min(selected.length, MAX_SELECTION);
+            }
+            if (view.settings && typeof view.settings === 'object') Object.assign(viewSettings, view.settings);
+            if (Array.isArray(view.facts) && view.facts.length) {
+                visibleFacts.unshift.apply(visibleFacts, view.facts.map(function (f) { return clip(f, 160); }));
+                visibleFacts.length = Math.min(visibleFacts.length, MAX_FACTS);
+            }
+        }
         if (selected.length) context.selection = selected;
         if (Object.keys(viewSettings).length) context.settings = viewSettings;
         if (visibleFacts.length) context.facts = visibleFacts;
@@ -450,6 +471,7 @@
         }
         window.setInterval(publishViewerContext, 4000);
         window.addEventListener('hashchange', notify);
+        document.addEventListener('phonos:view-context', notify);
         window.addEventListener('popstate', notify);
         document.addEventListener('change', notify, true);
         document.addEventListener('click', notify, true);

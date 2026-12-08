@@ -188,15 +188,70 @@ window.HubModels = function (util) {
         ${d.available ? '' : `<p class="hub-note">${esc(T('hub.models.dockerHint', 'Without Docker on this server you can still deploy to another Docker machine on your network (add it below), or use model servers that are already running.'))}</p>`}`;
     }
 
+    function workerSummary(w) {
+        const d = (w && w.docker) || {};
+        const parts = [];
+        if (d.version) parts.push('Docker ' + d.version);
+        if (d.cpus) parts.push(d.cpus + ' CPUs');
+        if (d.ram_gb) parts.push(d.ram_gb + ' GB RAM');
+        parts.push(d.gpu_runtime ? T('hub.models.gpuRuntime', 'NVIDIA GPU runtime') : T('hub.models.cpuOnly', 'CPU only'));
+        if (w && w.os) parts.push(w.os);
+        return parts.join(' · ');
+    }
+
+    function ago(sec) {
+        if (sec === null || sec === undefined) return T('hub.models.never', 'never');
+        if (sec < 90) return T('hub.models.secondsAgo', '{n} s ago', { n: sec });
+        if (sec < 5400) return T('hub.models.minutesAgo', '{n} min ago', { n: Math.round(sec / 60) });
+        return T('hub.models.hoursAgo', '{n} h ago', { n: Math.round(sec / 3600) });
+    }
+
     function renderTargets() {
         const targets = lib.data.targets || [];
-        $('ml-targets').innerHTML = targets.map((t) => `<li>
-            <span class="hub-dot" id="ml-tdot-${esc(t.id)}"></span>
-            <span style="flex:1"><b>${esc(t.name)}</b> <small class="hub-mono">${esc(t.docker_host || T('hub.models.localDocker', 'local Docker'))}</small><br><small id="ml-tstate-${esc(t.id)}" class="ml-muted"></small></span>
+        $('ml-targets').innerHTML = targets.map((t) => {
+            const w = t.kind === 'worker' ? (t.worker || {}) : null;
+            const dot = w ? (w.online ? 'ok' : 'error') : '';
+            const host = w ? `${t.address}:${(t.docker_host || '').split(':').pop()} · mTLS` : (t.docker_host || T('hub.models.localDocker', 'local Docker'));
+            const state = w ? (w.online
+                ? workerSummary(w)
+                : T('hub.models.workerOffline', 'Offline (last heartbeat {ago}). Start phonos_local_worker.py on it.', { ago: ago(w.last_seen_ago) })) : '';
+            return `<li>
+            <span class="hub-dot ${dot}" id="ml-tdot-${esc(t.id)}"></span>
+            <span style="flex:1"><b>${esc(t.name)}</b> ${w ? `<span class="ml-badge">${esc(T('hub.models.remoteWorker', 'Remote Worker'))}</span> ` : ''}<small class="hub-mono">${esc(host)}</small><br><small id="ml-tstate-${esc(t.id)}" class="ml-muted">${esc(state)}</small></span>
             <button class="btn btn-secondary btn-sm" data-m-check="${esc(t.id)}">${esc(T('hub.models.check', 'Check'))}</button>
             ${t.id !== 'local' ? `<button class="btn btn-danger btn-sm" data-m-deltarget="${esc(t.id)}" aria-label="Remove">✕</button>` : ''}
-        </li>`).join('');
-        $('ml-scanhosts').value = (lib.data.scan_hosts || []).join(', ');
+        </li>`;
+        }).join('');
+        if (document.activeElement !== $('ml-scanhosts')) $('ml-scanhosts').value = (lib.data.scan_hosts || []).join(', ');
+        const origin = window.location.origin;
+        $('ml-worker-cmd').textContent = `curl -o phonos_local_worker.py ${origin}/api/remote-workers/v1/script\n`
+            + `pip install cryptography\npython3 phonos_local_worker.py --server ${origin}`;
+    }
+
+    function renderWorkerRequests() {
+        const reqs = lib.data.remote_worker_requests || [];
+        const box = $('ml-wreqs');
+        if (!box) return;
+        box.innerHTML = reqs.length ? `<div class="ml-wreqs"><strong>${esc(T('hub.models.pairRequests', 'Pairing requests'))}</strong>
+            <p class="hub-muted">${esc(T('hub.models.pairCompare', 'Approve only if the code is the same as the one the worker shows in its terminal.'))}</p>
+            <ul class="hub-list">${reqs.map((r) => `<li>
+                <span style="flex:1"><b>${esc(r.name)}</b> <small class="hub-mono">${esc(r.address)}:${esc(r.port)}</small><br>
+                <small class="ml-muted">${esc(workerSummary(r))}</small></span>
+                <span class="ml-code" title="${esc(T('hub.models.pairCode', 'Pairing code'))}">${esc(String(r.code).slice(0, 3))} ${esc(String(r.code).slice(3))}</span>
+                <button class="btn btn-primary btn-sm" data-m-wapprove="${esc(r.id)}">${esc(T('hub.models.approve', 'Approve'))}</button>
+                <button class="btn btn-secondary btn-sm" data-m-wreject="${esc(r.id)}">${esc(T('hub.models.reject', 'Reject'))}</button>
+            </li>`).join('')}</ul></div>` : '';
+        if (reqs.length) $('ml-addworker').open = false;
+    }
+
+    async function workerRequest(id, action) {
+        try {
+            const r = await post('/api/admin/remote-workers/requests/' + encodeURIComponent(id) + '/' + action);
+            toast(action === 'approve'
+                ? T('hub.models.workerPaired', '{name} is paired. You can now pick it as deploy target.', { name: r.target.name })
+                : T('hub.models.workerRejected', 'Pairing request rejected.'));
+            await refresh();
+        } catch (err) { toast(err.message, true); }
     }
 
     function statusBlock(m) {
@@ -445,10 +500,13 @@ window.HubModels = function (util) {
         lib.data = await api('/api/admin/models');
         renderDownloads();
         renderHardware();
-        if (!isAuto) {
-            renderTargets();
-            renderHf();
-        }
+        renderWorkerRequests();
+        // Auto refresh re-draws the machine list only when it changed (a worker came online, paired, moved),
+        // so a "Check" result someone is reading stays put.
+        const sig = JSON.stringify((lib.data.targets || []).map((t) => [t.id, t.name, t.docker_host, t.worker && t.worker.online]));
+        if (!isAuto || sig !== lib.targetsSig) renderTargets();
+        lib.targetsSig = sig;
+        if (!isAuto) renderHf();
         renderCats();
         renderModels();
     }
@@ -511,11 +569,34 @@ window.HubModels = function (util) {
             <label class="hub-switch"><input type="checkbox" id="md-accept" ${done ? 'checked' : ''}><span><strong>${esc(T('hub.models.acceptLabel', 'I have read these terms and my use complies with them.'))}</strong>${done ? `<small class="ml-muted">${esc(T('hub.models.acceptedBy', 'Accepted by {who} on {when}.', { who: m.license_accepted.by, when: m.license_accepted.at }))}</small>` : ''}</span></label></fieldset>`;
     }
 
+    // Deploy target picker: this server, paired Local Remote Workers (offline ones shown but not selectable),
+    // then Docker machines added by address.
+    function targetOptions(targets) {
+        const opt = (t, label, disabled) => `<option value="${esc(t.id)}"${disabled ? ' disabled' : ''}>${esc(label)}</option>`;
+        const local = targets.filter((t) => t.id === 'local');
+        const workers = targets.filter((t) => t.kind === 'worker');
+        const others = targets.filter((t) => t.id !== 'local' && t.kind !== 'worker');
+        let html = local.map((t) => opt(t, t.name)).join('');
+        if (workers.length) {
+            html += `<optgroup label="${esc(T('hub.models.remoteWorkers', 'Local Remote Workers'))}">` + workers.map((t) => {
+                const w = t.worker || {};
+                const d = w.docker || {};
+                const hw = [d.gpu_runtime ? 'GPU' : 'CPU', d.ram_gb ? d.ram_gb + ' GB' : ''].filter(Boolean).join(', ');
+                return opt(t, `${t.name} — ${t.address}${w.online ? (hw ? ` (${hw})` : '') : ' · ' + T('hub.models.offline', 'offline')}`, !w.online);
+            }).join('') + '</optgroup>';
+        }
+        if (others.length) {
+            html += `<optgroup label="${esc(T('hub.models.dockerMachines', 'Docker machines'))}">`
+                + others.map((t) => opt(t, `${t.name} — ${t.docker_host}`)).join('') + '</optgroup>';
+        }
+        return html;
+    }
+
     function openDeploy(modelId) {
         const m = modelById(modelId);
         $('md-model').value = modelId;
         $('md-title-name').textContent = m.name;
-        $('md-target').innerHTML = lib.data.targets.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
+        $('md-target').innerHTML = targetOptions(lib.data.targets || []);
         $('md-port').value = (m.deployment && m.deployment.port) || m.default_port;
         $('md-device').value = 'auto';
         $('md-lan').checked = !!(m.deployment && m.deployment.expose_lan);
@@ -679,6 +760,8 @@ window.HubModels = function (util) {
             else if (d.mAction) containerAction(d.mId, d.mAction);
             else if (d.mAutostart) setModelAutostart(d.mId, d.mAutostart === '1');
             else if (d.mCheck) checkTarget(d.mCheck);
+            else if (d.mWapprove) workerRequest(d.mWapprove, 'approve');
+            else if (d.mWreject) workerRequest(d.mWreject, 'reject');
             else if (d.mDeltarget) {
                 hubConfirm(T('hub.models.confirmDelTarget', 'Remove this machine from the list?'), { danger: true, ok: T('hub.models.remove', 'Remove') }).then((ok) => {
                     if (ok) api('/api/admin/model-targets/' + encodeURIComponent(d.mDeltarget), { method: 'DELETE' }).then(refresh).catch((err) => toast(err.message, true));

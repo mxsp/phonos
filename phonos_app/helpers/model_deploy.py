@@ -2,7 +2,8 @@
 
 * Deploy targets: "This server" (local Docker) or any Docker host on the LAN
   (``ssh://user@192.168.1.20`` — uses the SSH keys of the account running Phonos —
-  or ``tcp://192.168.1.20:2375``).
+  or ``tcp://192.168.1.20:2375``), or a paired Local Remote Worker (``phonos_local_worker.py``,
+  target ``kind: "worker"``) reached over mutual TLS — see ``remote_workers``.
 * Deploying = ``docker build`` of the Phonos recipe in ``deploy/models/<id>`` (the build
   context is streamed to the target, so remote hosts need nothing pre-installed except
   Docker) + ``docker run`` with a persistent weights cache volume. Weights download on
@@ -127,7 +128,13 @@ def delete_target(db, target_id: str) -> None:
     deps = list_deployments(db)
     if any(d.get("target") == target_id for d in deps.values()):
         raise ValueError("Remove the models deployed on this machine first.")
-    _set_json(db, "model_targets", [t for t in _get_json(db, "model_targets", []) if t.get("id") != target_id])
+    target = get_target(db, target_id)
+    with _STORE_LOCK:
+        _set_json(db, "model_targets", [t for t in _get_json(db, "model_targets", []) if t.get("id") != target_id])
+    if target and target.get("kind") == "worker":
+        from . import remote_workers
+
+        remote_workers.forget_worker(db, target_id)  # revokes it: its next heartbeat is refused and it stops
 
 
 def list_deployments(db) -> Dict[str, Dict[str, Any]]:
@@ -462,9 +469,25 @@ def scan(db) -> List[Dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------- docker helpers
+def _tls_args(target: Optional[Dict[str, Any]]) -> List[str]:
+    """Mutual-TLS flags for a paired Local Remote Worker target ([] for local / ssh / plain tcp)."""
+    from . import remote_workers
+
+    return remote_workers.docker_tls_args(target)
+
+
 def _docker(target: Dict[str, Any], *args: str) -> List[str]:
     exe = shutil.which("docker") or "docker"
-    return [exe] + (["-H", target["docker_host"]] if target.get("docker_host") else []) + list(args)
+    return [exe] + _tls_args(target) + (["-H", target["docker_host"]] if target.get("docker_host") else []) + list(args)
+
+
+def target_docker_info(target: Dict[str, Any]) -> Dict[str, Any]:
+    """``docker info`` of a deploy target, over mutual TLS for Local Remote Workers."""
+    info = docker_info(target.get("docker_host", ""), _tls_args(target))
+    if target.get("kind") == "worker" and not info.get("available"):
+        info = dict(info, detail=f"Local Remote Worker '{target.get('name')}' is not reachable. Make sure "
+                                 f"phonos_local_worker.py is running on {target.get('address')}. ({info.get('detail')})")
+    return info
 
 
 def docker_ps(target: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -564,7 +587,7 @@ def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
             continue
         if tid == "local" and not docker_info("").get("available"):
             continue
-        if tid != "local" and not docker_info(t.get("docker_host", "")).get("available"):
+        if tid != "local" and not target_docker_info(t).get("available"):
             continue
         reachable_targets.add(tid)
         ps_rows = docker_ps(t)
@@ -680,7 +703,7 @@ def _check_start_budget(target: Dict[str, Any], name: str, model_id: str) -> Non
         limit = int((res.stdout or "0").strip() or 0)
     except (OSError, subprocess.SubprocessError, ValueError):
         return
-    info = docker_info(target.get("docker_host", ""))
+    info = target_docker_info(target)
     total = int(info.get("mem_total") or 0)
     cap = resource_guard.safe_cap(total)
     if not cap:
@@ -1049,7 +1072,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
     image = f"phonos/model-{mid}:latest"
     try:
         _log(job_id, f"Target: {target['name']} {target.get('docker_host') or '(local Docker)'}", step="Checking Docker", state="running")
-        info = docker_info(target.get("docker_host", ""))
+        info = target_docker_info(target)
         if not info.get("available"):
             raise RuntimeError(info.get("detail") or "Docker not available.")
         gpu = info.get("gpu_runtime") if use_gpu is None else bool(use_gpu)

@@ -7,6 +7,7 @@ from .api_accounts import *  # noqa: F401,F403 - Account management routes
 from . import api_lab_accounts  # noqa: F401 - Gimel-style Lab Account Manager, Setup Wizard & Updater
 from . import api_system_health  # noqa: F401 - Server Settings: system health, network & TLS cert download
 from . import api_model_library  # noqa: F401 - Server Settings: model library, auto-detection & deploy
+from . import api_remote_workers  # noqa: F401 - Local Remote Workers: LAN discovery, pairing, heartbeat
 from . import api_cellgemma  # noqa: F401 - CellGemma Studio page and its relay to the self-hosted model
 from . import api_containers  # noqa: F401 - Server Settings: database / notebook / model containers
 from . import api_shell  # noqa: F401 - Phonos Shell: terminal drawer + resettable CLI container

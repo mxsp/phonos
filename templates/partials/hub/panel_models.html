@@ -26,7 +26,14 @@
                     <div class="card">
                         <div class="card-header"><h2 class="card-title" data-i18n="hub.models.machines">Machines in your network</h2></div>
                         <div class="card-body">
+                            <div id="ml-wreqs" aria-live="polite"></div>
                             <ul class="hub-list" id="ml-targets"></ul>
+                            <details class="hub-help" id="ml-addworker">
+                                <summary data-i18n="hub.models.addWorker">Add a Local Remote Worker (recommended)</summary>
+                                <p class="hub-muted" data-i18n="hub.models.workerHelp">On the machine that should run models (needs Docker and Python 3.9+), download and start the worker. It finds this server on your network and asks to pair; approve it here when the code matches.</p>
+                                <pre class="hub-mono ml-cmd" id="ml-worker-cmd"></pre>
+                                <p class="hub-muted" data-i18n="hub.models.workerSecurity">Phonos then reaches the machine over mutual TLS (port 2377) and may only build and manage its own model containers there, never get full control of the machine.</p>
+                            </details>
                             <details class="hub-help">
                                 <summary data-i18n="hub.models.addMachine">Add a Docker machine</summary>
                                 <form id="f-target" class="ml-form">

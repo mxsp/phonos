@@ -1,0 +1,853 @@
+#!/usr/bin/env python3
+"""
+Phonos Local Remote Worker
+
+Run this on any machine in your network that has Docker. It finds the Phonos server on
+the LAN, pairs with it once (you compare a 6-digit code and approve it in Phonos →
+Server Settings → Model Library → Machines in your network), and from then on Phonos's
+Model Library can deploy models onto this machine.
+
+Usage:
+    pip install cryptography
+    python phonos_local_worker.py                    # scan the LAN, pair, serve
+    python phonos_local_worker.py --server http://192.168.1.10:5041
+    python phonos_local_worker.py --scan-only        # just list Phonos servers found
+    python phonos_local_worker.py --reset            # forget the pairing and pair again
+
+Security:
+    * Phonos reaches this machine over mutual TLS on --port (default 2377). Each side
+      only trusts the other's certificate authority, exchanged during pairing.
+    * The pairing code (shown here and in Phonos) is a hash of both certificates, so an
+      attacker who intercepts the pairing over plain HTTP produces a different code.
+    * Phonos does not get full Docker access: a filter lets through only what deploying a
+      model needs (build, run model containers, logs, start/stop/remove them). Privileged
+      containers, host mounts, host networking, exec and everything else are refused.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as _dt
+import hashlib
+import ipaddress
+import json
+import logging
+import os
+import platform
+import re
+import socket
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+WORKER_VERSION = "1.0.0"
+API = "/api/remote-workers/v1"
+SERVICE_ID = "phonos-remote-workers"
+DEFAULT_PORT = 2377
+DISCOVERY_PORTS = (5041, 5000, 443, 80, 8080)
+HEARTBEAT_INTERVAL = 30
+REDISCOVER_AFTER_FAILURES = 4
+PAIR_TIMEOUT = 600
+MAX_HEAD = 64 * 1024
+MAX_CREATE_BODY = 1024 * 1024
+
+# Docker objects Phonos may manage on this machine.
+MODEL_LABEL = "phonos.model"
+NAME_PREFIX = "phonos-model-"
+_VOLUME_RE = re.compile(r"^phonos-model-[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+_CONTAINER_NAME_RE = re.compile(r"^/?phonos-model-[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+
+log = logging.getLogger("phonos_local_worker")
+
+
+# =========================================================================== pairing code
+def pairing_code(worker_ca_pem: str, server_ca_pem: str, request_id: str) -> str:
+    """6-digit code both sides display. Phonos computes it the same way (helpers/remote_workers.py)."""
+    material = "\n".join([worker_ca_pem.strip(), server_ca_pem.strip(), request_id]).encode()
+    return f"{int(hashlib.sha256(material).hexdigest()[:12], 16) % 1_000_000:06d}"
+
+
+def format_code(code: str) -> str:
+    return f"{code[:3]} {code[3:]}"
+
+
+# =========================================================================== network helpers
+def local_ipv4s() -> List[str]:
+    """Non-loopback IPv4 addresses of this machine, primary (default route) first."""
+    ips: List[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # no packet is sent; picks the default-route interface
+            ips.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.append(info[4][0])
+    except OSError:
+        pass
+    out = []
+    for ip in ips:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if a.is_loopback or a.is_link_local or a.is_unspecified or ip in out:
+            continue
+        out.append(ip)
+    return out
+
+
+def _insecure_ctx() -> ssl.SSLContext:
+    # Phonos on HTTPS usually has a self-signed certificate. Pairing does not depend on this
+    # channel being authentic: the code comparison binds both certificates.
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def http_json(method: str, url: str, body: Optional[dict] = None, headers: Optional[Dict[str, str]] = None,
+              timeout: float = 10.0) -> Tuple[int, Dict[str, Any]]:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", f"phonos-local-worker/{WORKER_VERSION}")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_insecure_ctx() if url.startswith("https") else None) as r:
+            raw = r.read(1024 * 1024)
+            status = r.status
+    except urllib.error.HTTPError as e:
+        raw = e.read(1024 * 1024) if e.fp else b""
+        status = e.code
+    try:
+        payload = json.loads(raw.decode() or "{}")
+    except ValueError:
+        payload = {}
+    return status, payload if isinstance(payload, dict) else {}
+
+
+def probe_server(base: str, timeout: float = 1.5) -> Optional[Dict[str, Any]]:
+    try:
+        status, info = http_json("GET", base + API + "/hello", timeout=timeout)
+    except (OSError, ValueError):
+        return None
+    if status == 200 and info.get("service") == SERVICE_ID and info.get("server_id"):
+        return dict(info, url=base)
+    return None
+
+
+def _port_open(host: str, port: int, timeout: float) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def discover(ports=DISCOVERY_PORTS, timeout: float = 0.4, extra_hosts: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Find Phonos servers: this machine first, then every host in the /24 of each local IPv4."""
+    hosts: List[str] = ["127.0.0.1"] + list(extra_hosts or [])
+    for ip in local_ipv4s():
+        net = ipaddress.ip_network(f"{ip}/24", strict=False)
+        hosts.extend(str(h) for h in net.hosts())
+    hosts = list(dict.fromkeys(hosts))
+
+    def check(hp):
+        host, port = hp
+        if not _port_open(host, port, timeout):
+            return None
+        schemes = ("https",) if port == 443 else ("http",) if port == 80 else ("http", "https")
+        for scheme in schemes:
+            info = probe_server(f"{scheme}://{host}:{port}")
+            if info:
+                return info
+        return None
+
+    with ThreadPoolExecutor(max_workers=128) as pool:
+        results = [r for r in pool.map(check, [(h, p) for h in hosts for p in ports]) if r]
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for r in results:  # one entry per server; this machine (127.0.0.1) wins, it is listed first
+        by_id.setdefault(r["server_id"], r)
+    return list(by_id.values())
+
+
+# =========================================================================== certificates
+def _crypto():
+    try:
+        from cryptography import x509  # noqa: F401
+    except ImportError:
+        sys.exit("This worker needs the 'cryptography' package:  pip install cryptography")
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+    return x509, hashes, serialization, ec, ExtendedKeyUsageOID, NameOID
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)
+
+
+def ensure_ca(state_dir: Path) -> str:
+    """This worker's own certificate authority (signs its TLS server certificate). Returns the CA PEM."""
+    x509, hashes, serialization, ec, _eku, NameOID = _crypto()
+    ca_pem, ca_key = state_dir / "worker-ca.pem", state_dir / "worker-ca.key"
+    if ca_pem.exists() and ca_key.exists():
+        return ca_pem.read_text()
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Phonos Local Remote Worker CA ({socket.gethostname()[:40]})")])
+    now = _dt.datetime.now(_dt.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - _dt.timedelta(minutes=5)).not_valid_after(now + _dt.timedelta(days=3650))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                                         crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .sign(key, hashes.SHA256()))
+    _write_private(ca_key, key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                             serialization.NoEncryption()))
+    _write_private(ca_pem, cert.public_bytes(serialization.Encoding.PEM))
+    return ca_pem.read_text()
+
+
+def ensure_server_cert(state_dir: Path, ips: List[str]) -> Tuple[Path, Path]:
+    """TLS server certificate for the Docker proxy, valid for every current IP. Re-issued when they change."""
+    x509, hashes, serialization, ec, ExtendedKeyUsageOID, NameOID = _crypto()
+    cert_path, key_path = state_dir / "server.pem", state_dir / "server.key"
+    want = sorted(set(["127.0.0.1"] + list(ips)))
+    if cert_path.exists() and key_path.exists():
+        try:
+            cur = x509.load_pem_x509_certificate(cert_path.read_bytes())
+            san = cur.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            have = {str(a) for a in san.get_values_for_type(x509.IPAddress)}
+            fresh = cur.not_valid_after_utc > _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=14)
+            if fresh and set(want) <= have:
+                return cert_path, key_path
+        except Exception:  # noqa: BLE001 - re-issue on any parse problem
+            pass
+    ensure_ca(state_dir)
+    ca_cert = x509.load_pem_x509_certificate((state_dir / "worker-ca.pem").read_bytes())
+    ca_key = serialization.load_pem_private_key((state_dir / "worker-ca.key").read_bytes(), password=None)
+    key = ec.generate_private_key(ec.SECP256R1())
+    host = socket.gethostname()[:60] or "phonos-worker"
+    sans: List[Any] = [x509.DNSName("localhost")]
+    if re.match(r"^[A-Za-z0-9.-]+$", host):
+        sans.append(x509.DNSName(host))
+    sans += [x509.IPAddress(ipaddress.ip_address(ip)) for ip in want]
+    now = _dt.datetime.now(_dt.timezone.utc)
+    cert = (x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]))
+            .issuer_name(ca_cert.subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - _dt.timedelta(minutes=5)).not_valid_after(now + _dt.timedelta(days=730))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()), critical=False)
+            .sign(ca_key, hashes.SHA256()))
+    _write_private(key_path, key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                               serialization.NoEncryption()))
+    _write_private(cert_path, cert.public_bytes(serialization.Encoding.PEM))
+    log.info("TLS certificate issued for %s", ", ".join(want))
+    return cert_path, key_path
+
+
+# =========================================================================== local Docker
+def default_docker_host() -> str:
+    env = os.environ.get("DOCKER_HOST", "").strip()
+    if env:
+        return env
+    if os.name == "nt":
+        return "npipe:////./pipe/docker_engine"
+    candidates = ["/var/run/docker.sock", os.path.expanduser("~/.docker/run/docker.sock")]  # Linux, Docker Desktop
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        candidates.append(os.path.join(os.environ["XDG_RUNTIME_DIR"], "docker.sock"))  # rootless Docker
+    return "unix://" + next((p for p in candidates if os.path.exists(p)), candidates[0])
+
+
+async def open_docker(docker_host: str) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Raw stream to the local Docker daemon (unix socket, Windows named pipe or plain tcp)."""
+    if docker_host.startswith("unix://"):
+        return await asyncio.open_unix_connection(docker_host[len("unix://"):], limit=2 ** 20)
+    if docker_host.startswith("npipe://"):
+        path = docker_host[len("npipe://"):].replace("/", "\\")
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader(limit=2 ** 20)
+        protocol = asyncio.StreamReaderProtocol(reader)
+        transport, _ = await loop.create_pipe_connection(lambda: protocol, path)  # type: ignore[attr-defined]
+        return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
+    if docker_host.startswith("tcp://"):
+        hostport = docker_host[len("tcp://"):].rstrip("/")
+        host, _, port = hostport.rpartition(":")
+        return await asyncio.open_connection(host.strip("[]"), int(port), limit=2 ** 20)
+    raise ValueError(f"Unsupported Docker host {docker_host!r} (use unix://, npipe:// or tcp://).")
+
+
+def _dechunk(body: bytes) -> bytes:
+    out, i = bytearray(), 0
+    while i < len(body):
+        j = body.find(b"\r\n", i)
+        if j < 0:
+            break
+        size = int(body[i:j].split(b";")[0] or b"0", 16)
+        if size == 0:
+            break
+        out += body[j + 2:j + 2 + size]
+        i = j + 2 + size + 2
+    return bytes(out)
+
+
+async def docker_call(docker_host: str, method: str, path: str, timeout: float = 10.0) -> Tuple[int, Any]:
+    """One small JSON request to local Docker (used for info and the label check)."""
+    async def run():
+        reader, writer = await open_docker(docker_host)
+        try:
+            writer.write(f"{method} {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n".encode())
+            await writer.drain()
+            raw = await reader.read(-1)
+        finally:
+            writer.close()
+        head, _, body = raw.partition(b"\r\n\r\n")
+        lines = head.decode("latin-1").split("\r\n")
+        status = int(lines[0].split()[1]) if lines and len(lines[0].split()) > 1 else 0
+        if any(ln.lower().startswith("transfer-encoding:") and "chunked" in ln.lower() for ln in lines[1:]):
+            body = _dechunk(body)
+        try:
+            return status, json.loads(body.decode() or "null")
+        except ValueError:
+            return status, None
+    return await asyncio.wait_for(run(), timeout)
+
+
+def docker_summary(docker_host: str) -> Dict[str, Any]:
+    try:
+        status, info = asyncio.run(docker_call(docker_host, "GET", "/info"))
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "detail": str(exc)[:200]}
+    if status != 200 or not isinstance(info, dict):
+        return {"available": False, "detail": f"Docker answered HTTP {status}"}
+    runtimes = info.get("Runtimes") or {}
+    gpu = "nvidia" in {str(k).lower() for k in runtimes} or "nvidia" in str(info.get("DefaultRuntime", "")).lower()
+    return {"available": True, "version": info.get("ServerVersion"), "cpus": info.get("NCPU"),
+            "ram_gb": round((info.get("MemTotal") or 0) / 1024 ** 3, 1), "gpu_runtime": gpu,
+            "os": info.get("OperatingSystem")}
+
+
+# =========================================================================== Docker API policy
+class Decision:
+    __slots__ = ("allowed", "reason", "container", "check_create")
+
+    def __init__(self, allowed: bool, reason: str = "", container: Optional[str] = None, check_create: bool = False):
+        self.allowed, self.reason, self.container, self.check_create = allowed, reason, container, check_create
+
+
+_VERSION_PREFIX = re.compile(r"^/v\d+(\.\d+)?(?=/)")
+_CONTAINER_OP = re.compile(r"^/containers/([^/]+)(?:/(json|logs|start|stop|restart|kill|update|wait|top|stats))?$")
+
+
+def normalize_path(target: str) -> Tuple[str, Dict[str, List[str]]]:
+    path, _, query = target.partition("?")
+    path = _VERSION_PREFIX.sub("", urllib.parse.unquote(path))
+    path = re.sub(r"/{2,}", "/", path)
+    if "/../" in path + "/" or "/./" in path + "/":
+        path = "/__invalid__"
+    return path.rstrip("/") or "/", urllib.parse.parse_qs(query)
+
+
+def check_request(method: str, target: str) -> Decision:
+    """First pass on method + path. Container ops and creates need a second look (labels / body)."""
+    method = method.upper()
+    path, query = normalize_path(target)
+    if method in ("GET", "HEAD") and path in ("/_ping", "/version", "/info"):
+        return Decision(True)
+    if method == "POST" and path in ("/build", "/session", "/grpc"):
+        return Decision(True)  # build streams the recipe; BuildKit upgrades /session and /grpc
+    if method == "GET" and (path == "/images/json" or re.match(r"^/images/.+/json$", path)
+                            or re.match(r"^/distribution/.+/json$", path)):
+        return Decision(True)
+    if method == "POST" and path == "/images/create":
+        return Decision(True)  # docker pull of base images
+    if method == "GET" and path == "/containers/json":
+        return Decision(True)
+    if method == "POST" and path == "/containers/create":
+        name = (query.get("name") or [""])[0]
+        if not _CONTAINER_NAME_RE.match(name):
+            return Decision(False, f"Container name must start with {NAME_PREFIX}.")
+        return Decision(True, check_create=True)
+    m = _CONTAINER_OP.match(path)
+    if m:
+        op = m.group(2)
+        if (method == "DELETE" and op is None) or (method == "GET" and op in ("json", "logs", "top", "stats")) \
+                or (method == "POST" and op in ("start", "stop", "restart", "kill", "update", "wait")):
+            return Decision(True, container=m.group(1))
+        return Decision(False, "This container operation is not allowed.")
+    vm = re.match(r"^/volumes/([^/]+)$", path)
+    if vm and method in ("GET", "DELETE"):
+        if _VOLUME_RE.match(vm.group(1)):
+            return Decision(True)
+        return Decision(False, f"Only {NAME_PREFIX}* volumes may be touched.")
+    if method == "GET" and path == "/volumes":
+        return Decision(True)
+    if method == "POST" and path == "/volumes/create":
+        return Decision(True, check_create=True)
+    return Decision(False, f"{method} {path} is not allowed on a Phonos Local Remote Worker.")
+
+
+def check_volume_create(body: Dict[str, Any]) -> Optional[str]:
+    name = str(body.get("Name") or "")
+    if not _VOLUME_RE.match(name):
+        return f"Only {NAME_PREFIX}* volumes may be created."
+    if body.get("Driver") not in (None, "", "local") or body.get("DriverOpts"):
+        return "Only plain local volumes may be created."
+    return None
+
+
+def check_container_create(body: Dict[str, Any]) -> Optional[str]:
+    """Returns why a ``POST /containers/create`` body is refused, or None when it is allowed."""
+    if not isinstance(body, dict):
+        return "Invalid container definition."
+    labels = body.get("Labels") or {}
+    if not isinstance(labels, dict) or not labels.get(MODEL_LABEL):
+        return f"Containers must carry the {MODEL_LABEL} label."
+    hc = body.get("HostConfig") or {}
+    if not isinstance(hc, dict):
+        return "Invalid HostConfig."
+    if hc.get("Privileged"):
+        return "Privileged containers are not allowed."
+    for b in hc.get("Binds") or []:
+        src = str(b).split(":", 1)[0]
+        if not _VOLUME_RE.match(src):
+            return f"Only {NAME_PREFIX}* named volumes may be mounted (got {src!r})."
+    for m in hc.get("Mounts") or []:
+        if not isinstance(m, dict) or m.get("Type") not in ("volume", "tmpfs"):
+            return "Only named volume and tmpfs mounts are allowed."
+        if m.get("Type") == "volume" and not _VOLUME_RE.match(str(m.get("Source") or "")):
+            return f"Only {NAME_PREFIX}* named volumes may be mounted."
+        if (m.get("VolumeOptions") or {}).get("DriverConfig"):
+            return "Volume driver options are not allowed."
+    if hc.get("VolumesFrom"):
+        return "volumes-from is not allowed."
+    if str(hc.get("NetworkMode") or "default") not in ("default", "bridge"):
+        return "Only the default bridge network is allowed."
+    for key in ("PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode", "Cgroup"):
+        val = str(hc.get(key) or "")
+        if val in ("host",) or val.startswith("container:"):
+            return f"{key}={val} is not allowed."
+    if hc.get("CapAdd"):
+        return "Extra capabilities are not allowed."
+    if hc.get("Devices") or hc.get("DeviceCgroupRules"):
+        return "Device access is not allowed (GPUs go through --gpus)."
+    for dr in hc.get("DeviceRequests") or []:
+        caps = [c for group in (dr.get("Capabilities") or []) for c in (group or [])]
+        if str(dr.get("Driver") or "") not in ("", "nvidia") or "gpu" not in caps:
+            return "Only GPU device requests are allowed."
+    for opt in hc.get("SecurityOpt") or []:
+        if not str(opt).startswith("no-new-privileges"):
+            return f"Security option {opt!r} is not allowed."
+    if hc.get("Sysctls"):
+        return "Sysctls are not allowed."
+    if str(hc.get("Runtime") or "") not in ("", "runc", "nvidia"):
+        return "Only the runc or nvidia runtime is allowed."
+    if hc.get("Isolation") not in (None, "", "default"):
+        return "Custom isolation is not allowed."
+    return None
+
+
+# =========================================================================== mTLS proxy
+async def _read_head(reader: asyncio.StreamReader) -> bytes:
+    data = bytearray()
+    while b"\r\n\r\n" not in data:
+        chunk = await reader.read(4096)
+        if not chunk:
+            return bytes(data)
+        data += chunk
+        if len(data) > MAX_HEAD:
+            raise ValueError("request head too large")
+    return bytes(data)
+
+
+def _parse_head(head: bytes) -> Tuple[str, str, str, List[Tuple[str, str]]]:
+    lines = head.decode("latin-1").split("\r\n")
+    method, target, version = lines[0].split(" ", 2)
+    headers = []
+    for ln in lines[1:]:
+        if not ln:
+            continue
+        k, _, v = ln.partition(":")
+        headers.append((k.strip(), v.strip()))
+    return method, target, version, headers
+
+
+def _header(headers: List[Tuple[str, str]], name: str) -> str:
+    return next((v for k, v in headers if k.lower() == name.lower()), "")
+
+
+async def _send_error(writer: asyncio.StreamWriter, status: int, message: str) -> None:
+    body = json.dumps({"message": f"Phonos Local Remote Worker: {message}"}).encode()
+    reason = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}.get(status, "Error")
+    writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+                 f"Connection: close\r\n\r\n".encode() + body)
+    try:
+        await writer.drain()
+    except (ConnectionError, OSError):
+        pass
+
+
+async def _pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter, half_close: bool) -> None:
+    try:
+        while True:
+            chunk = await src.read(65536)
+            if not chunk:
+                break
+            dst.write(chunk)
+            await dst.drain()
+    except (ConnectionError, OSError, asyncio.IncompleteReadError):
+        pass
+    finally:
+        if half_close and dst.can_write_eof():
+            try:
+                dst.write_eof()
+            except (OSError, RuntimeError):
+                pass
+
+
+class DockerProxy:
+    def __init__(self, docker_host: str):
+        self.docker_host = docker_host
+
+    async def _is_model_container(self, ident: str) -> Optional[bool]:
+        """True if labelled phonos.model, False if not, None if it does not exist."""
+        status, info = await docker_call(self.docker_host, "GET", f"/containers/{urllib.parse.quote(ident, safe='')}/json")
+        if status == 404:
+            return None
+        labels = ((info or {}).get("Config") or {}).get("Labels") or {}
+        return bool(labels.get(MODEL_LABEL))
+
+    async def handle(self, creader: asyncio.StreamReader, cwriter: asyncio.StreamWriter) -> None:
+        peer = cwriter.get_extra_info("peername")
+        try:
+            head = await _read_head(creader)
+            if not head:
+                return
+            head_part, _, rest = head.partition(b"\r\n\r\n")
+            method, target, version, headers = _parse_head(head_part)
+            decision = check_request(method, target)
+            if decision.allowed and decision.container:
+                ok = await self._is_model_container(decision.container)
+                if ok is False:
+                    decision = Decision(False, "Only Phonos model containers may be managed.")
+            if decision.allowed and decision.check_create:
+                if "chunked" in _header(headers, "Transfer-Encoding").lower():
+                    decision = Decision(False, "Chunked create requests are not supported.")
+                else:
+                    length = int(_header(headers, "Content-Length") or 0)
+                    if length > MAX_CREATE_BODY:
+                        decision = Decision(False, "Create request too large.")
+                    else:
+                        while len(rest) < length:
+                            chunk = await creader.read(length - len(rest))
+                            if not chunk:
+                                break
+                            rest += chunk
+                        try:
+                            body = json.loads(rest[:length].decode() or "{}")
+                        except ValueError:
+                            body = None
+                        path, _ = normalize_path(target)
+                        why = check_volume_create(body or {}) if path == "/volumes/create" else check_container_create(body)
+                        if why:
+                            decision = Decision(False, why)
+            if not decision.allowed:
+                log.warning("Refused %s %s from %s: %s", method, target.split("?")[0], peer, decision.reason)
+                await _send_error(cwriter, 403, decision.reason)
+                return
+            log.info("%s %s", method, target.split("?")[0])
+            upgrade = "upgrade" in _header(headers, "Connection").lower()
+            out_headers = [(k, v) for k, v in headers if upgrade or k.lower() not in ("connection", "keep-alive")]
+            if not upgrade:
+                out_headers.append(("Connection", "close"))  # one request per connection keeps the filter simple
+            try:
+                dreader, dwriter = await open_docker(self.docker_host)
+            except OSError as exc:
+                await _send_error(cwriter, 502, f"local Docker is not reachable ({exc}).")
+                return
+            new_head = f"{method} {target} {version}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in out_headers) + "\r\n"
+            dwriter.write(new_head.encode("latin-1") + rest)
+            await dwriter.drain()
+            up = asyncio.ensure_future(_pipe(creader, dwriter, half_close=True))
+            await _pipe(dreader, cwriter, half_close=False)
+            up.cancel()
+            dwriter.close()
+        except (ValueError, IndexError) as exc:
+            await _send_error(cwriter, 400, f"bad request ({exc}).")
+        except (ConnectionError, OSError, asyncio.TimeoutError, ssl.SSLError):
+            pass
+        finally:
+            try:
+                cwriter.close()
+            except (OSError, RuntimeError):
+                pass
+
+
+def make_server_ssl(cert: Path, key: Path, client_ca_pem: str) -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(str(cert), str(key))
+    ctx.verify_mode = ssl.CERT_REQUIRED  # only Phonos's client certificate gets in
+    ctx.load_verify_locations(cadata=client_ca_pem)
+    return ctx
+
+
+# =========================================================================== state
+class State:
+    def __init__(self, state_dir: Path):
+        self.dir = state_dir
+        self.path = state_dir / "state.json"
+        self.data: Dict[str, Any] = {}
+        if self.path.exists():
+            try:
+                self.data = json.loads(self.path.read_text())
+            except ValueError:
+                self.data = {}
+
+    def save(self) -> None:
+        _write_private(self.path, json.dumps(self.data, indent=2).encode())
+
+    @property
+    def paired(self) -> bool:
+        return bool(self.data.get("token") and self.data.get("server_ca_pem") and self.data.get("server_url"))
+
+    def forget(self) -> None:
+        self.data = {}
+        if self.path.exists():
+            self.path.unlink()
+
+
+# =========================================================================== flows
+def choose_server(found: List[Dict[str, Any]]) -> Dict[str, Any]:
+    if len(found) == 1:
+        return found[0]
+    print("\nSeveral Phonos servers found:")
+    for i, s in enumerate(found, 1):
+        print(f"  {i}) {s.get('name') or 'Phonos'} {s.get('version') or ''} at {s['url']}")
+    while True:
+        pick = input(f"Which one? [1-{len(found)}] ").strip()
+        if pick.isdigit() and 1 <= int(pick) <= len(found):
+            return found[int(pick) - 1]
+
+
+def pair(state: State, server: Dict[str, Any], args, worker_ca_pem: str) -> None:
+    base = server["url"]
+    payload = {
+        "name": args.name, "hostname": socket.gethostname()[:80], "os": f"{platform.system()} {platform.release()}"[:80],
+        "port": args.port, "addresses": local_ipv4s(), "ca_pem": worker_ca_pem,
+        "docker": docker_summary(args.docker_host), "worker_version": WORKER_VERSION,
+    }
+    status, res = http_json("POST", base + API + "/pair", payload)
+    if status not in (200, 201):
+        sys.exit(f"Phonos refused the pairing request: {res.get('message') or 'HTTP %s' % status}")
+    rid, secret, server_ca = res["request_id"], res["poll_secret"], res["server_ca_pem"]
+    if res.get("server_id") != server.get("server_id"):
+        sys.exit("The server answered with a different identity than during the scan; not pairing.")
+    code = format_code(pairing_code(worker_ca_pem, server_ca, rid))
+    print("\n" + "=" * 60)
+    print(f"  Pairing code:  {code}")
+    print(f"  Open Phonos → Server Settings → Model Library → Machines in your network")
+    print(f"  and approve '{args.name}' only if it shows the same code.")
+    print("=" * 60 + "\n")
+    deadline = time.monotonic() + min(PAIR_TIMEOUT, int(res.get("expires_in") or PAIR_TIMEOUT))
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        try:
+            st, poll = http_json("GET", f"{base}{API}/pair/{urllib.parse.quote(rid)}", headers={"X-Pair-Secret": secret})
+        except OSError:
+            continue
+        s = poll.get("state")
+        if s == "approved" and poll.get("token"):
+            state.data = {"server_url": base, "server_id": server["server_id"], "server_name": server.get("name"),
+                          "server_ca_pem": server_ca, "worker_id": poll.get("worker_id"), "token": poll["token"],
+                          "name": args.name, "port": args.port, "paired_at": _dt.datetime.now(_dt.timezone.utc).isoformat()}
+            state.save()
+            print(f"Paired with Phonos at {base}. This machine is now a deploy target in the Model Library.")
+            return
+        if s in ("rejected", "expired") or st == 404:
+            sys.exit(f"Pairing {s or 'failed'}. Run the worker again to retry.")
+    sys.exit("Pairing timed out (nobody approved it within 10 minutes). Run the worker again to retry.")
+
+
+class Heartbeat(threading.Thread):
+    def __init__(self, state: State, args, on_ips_changed, stop: threading.Event):
+        super().__init__(daemon=True, name="heartbeat")
+        self.state, self.args, self.on_ips_changed, self.stop_event = state, args, on_ips_changed, stop
+        self.failures = 0
+        self.revoked = False
+        self.last_ips = local_ipv4s()
+
+    def beat(self) -> None:
+        ips = local_ipv4s()
+        if ips != self.last_ips:
+            self.last_ips = ips
+            self.on_ips_changed(ips)
+        body = {"addresses": ips, "port": self.args.port, "docker": docker_summary(self.args.docker_host),
+                "worker_version": WORKER_VERSION, "os": f"{platform.system()} {platform.release()}"[:80]}
+        try:
+            status, res = http_json("POST", self.state.data["server_url"] + API + "/heartbeat", body,
+                                    headers={"Authorization": "Bearer " + self.state.data["token"]})
+        except OSError as exc:
+            status, res = 0, {"message": str(exc)}
+        if status == 200:
+            if self.failures:
+                log.info("Phonos reachable again.")
+            self.failures = 0
+            return
+        if status in (401, 410):
+            log.error("Phonos removed this worker (%s). Stopping; run again to pair anew.", res.get("message") or status)
+            self.revoked = True
+            self.state.forget()
+            self.stop_event.set()
+            return
+        self.failures += 1
+        log.warning("Heartbeat failed (%s).", res.get("message") or f"HTTP {status}")
+        if self.failures >= REDISCOVER_AFTER_FAILURES:
+            self.rediscover()
+
+    def rediscover(self) -> None:
+        log.info("Looking for the Phonos server again (its address may have changed)…")
+        for s in discover():
+            if s["server_id"] == self.state.data.get("server_id"):
+                if s["url"] != self.state.data["server_url"]:
+                    log.info("Phonos moved to %s", s["url"])
+                    self.state.data["server_url"] = s["url"]
+                    self.state.save()
+                self.failures = 0
+                return
+
+    def run(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                self.beat()
+            except Exception:  # noqa: BLE001 - keep beating
+                log.exception("Heartbeat error")
+            self.stop_event.wait(HEARTBEAT_INTERVAL)
+
+
+async def serve(args, state: State, stop: threading.Event) -> None:
+    cert, key = ensure_server_cert(state.dir, local_ipv4s())
+    ctx = make_server_ssl(cert, key, state.data["server_ca_pem"])
+
+    def ips_changed(ips: List[str]) -> None:
+        c, k = ensure_server_cert(state.dir, ips)
+        ctx.load_cert_chain(str(c), str(k))  # new connections use the re-issued certificate
+
+    proxy = DockerProxy(args.docker_host)
+    try:
+        server = await asyncio.start_server(proxy.handle, host=args.bind, port=args.port, ssl=ctx)
+    except OSError as exc:
+        sys.exit(f"Cannot listen on {args.bind}:{args.port}: {exc}. Is another worker running? Try --port.")
+    hb = Heartbeat(state, args, ips_changed, stop)
+    hb.start()
+    addrs = ", ".join(local_ipv4s()) or "this machine"
+    print(f"Local Remote Worker '{state.data.get('name')}' ready on {addrs}:{args.port} (mutual TLS). "
+          f"Phonos: {state.data['server_url']}. Ctrl-C to stop.")
+    async with server:
+        while not stop.is_set():
+            await asyncio.sleep(0.5)
+    server.close()
+    if hb.revoked:
+        sys.exit(3)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(description="Phonos Local Remote Worker: lets the Phonos Model Library deploy models onto this machine.")
+    p.add_argument("--server", help="Phonos URL, e.g. http://192.168.1.10:5041 (default: scan the LAN)")
+    p.add_argument("--name", default=socket.gethostname()[:80] or "worker", help="Name shown in Phonos")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"TLS port Phonos connects to (default {DEFAULT_PORT})")
+    p.add_argument("--bind", default="0.0.0.0", help="Interface to listen on (default all)")
+    p.add_argument("--docker-host", default=None, help="Local Docker (default: DOCKER_HOST or the standard socket/pipe)")
+    p.add_argument("--state-dir", default=os.path.join(os.path.expanduser("~"), ".phonos-worker"))
+    p.add_argument("--reset", action="store_true", help="Forget the pairing and pair again")
+    p.add_argument("--scan-only", action="store_true", help="List Phonos servers on the LAN and exit")
+    p.add_argument("-v", "--verbose", action="store_true")
+    args = p.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    if not 1024 <= args.port <= 65535:
+        p.error("--port must be between 1024 and 65535")
+    args.docker_host = args.docker_host or default_docker_host()
+
+    if args.scan_only:
+        print("Scanning for Phonos servers…")
+        found = discover()
+        for s in found:
+            print(f"  {s.get('name') or 'Phonos'} {s.get('version') or ''} at {s['url']}  (id {s['server_id']})")
+        if not found:
+            print("  none found")
+        return 0 if found else 1
+
+    state_dir = Path(args.state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(state_dir, 0o700)
+    except OSError:
+        pass
+    state = State(state_dir)
+    if args.reset:
+        state.forget()
+
+    docker = docker_summary(args.docker_host)
+    if not docker.get("available"):
+        print(f"Docker is not reachable at {args.docker_host}: {docker.get('detail')}\nStart Docker and run again.")
+        return 2
+    print(f"Docker {docker.get('version')} · {docker.get('cpus')} CPUs · {docker.get('ram_gb')} GB RAM · "
+          f"{'NVIDIA GPU runtime' if docker.get('gpu_runtime') else 'CPU only'}")
+
+    worker_ca = ensure_ca(state_dir)
+    if not state.paired:
+        if args.server:
+            server = probe_server(args.server.rstrip("/"), timeout=5)
+            if not server:
+                print(f"No Phonos server answering at {args.server}.")
+                return 1
+        else:
+            print("Scanning the network for a Phonos server…")
+            found = discover()
+            if not found:
+                print("No Phonos server found. Pass --server http://<ip>:<port> if it is on another subnet.")
+                return 1
+            server = choose_server(found)
+        print(f"Found {server.get('name') or 'Phonos'} {server.get('version') or ''} at {server['url']}")
+        state.data["port"] = args.port
+        pair(state, server, args, worker_ca)
+    elif args.server:
+        state.data["server_url"] = args.server.rstrip("/")
+        state.save()
+
+    stop = threading.Event()
+    try:
+        asyncio.run(serve(args, state, stop))
+    except KeyboardInterrupt:
+        stop.set()
+        print("\nStopped. Phonos keeps this machine; start the worker again to bring it back online.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

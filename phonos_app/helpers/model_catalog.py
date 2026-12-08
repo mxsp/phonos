@@ -324,12 +324,15 @@ def _format_docker_error(detail: str, docker_host: str = "") -> str:
     return f"Docker daemon not reachable{target}."
 
 
-def docker_info(docker_host: str = "") -> Dict[str, Any]:
-    """Docker availability (and NVIDIA runtime) on the local daemon or ``docker_host`` (ssh://… / tcp://…)."""
+def docker_info(docker_host: str = "", tls_args: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Docker availability (and NVIDIA runtime) on the local daemon or ``docker_host`` (ssh://… / tcp://…).
+
+    ``tls_args`` are extra global CLI flags (``--tlsverify --tlscacert …``) for a paired Local Remote Worker.
+    """
     exe = shutil.which("docker")
     if not exe:
         return {"available": False, "detail": "Docker CLI not installed on the Phonos server."}
-    cmd = [exe] + (["-H", docker_host] if docker_host else []) + ["info", "--format", "{{json .}}"]
+    cmd = [exe] + list(tls_args or []) + (["-H", docker_host] if docker_host else []) + ["info", "--format", "{{json .}}"]
     raw, err = _run_with_err(cmd, timeout=15)
     if raw is None:
         return {"available": False, "detail": _format_docker_error(err, docker_host)}

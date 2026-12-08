@@ -11,6 +11,7 @@ from ..helpers import model_catalog as cat
 from ..helpers import model_deploy as dep
 from ..helpers import hf_access
 from ..helpers import model_licenses as lic
+from ..helpers import remote_workers as rw
 
 
 def _err(msg: str, code: int = 400):
@@ -131,7 +132,8 @@ def api_model_library():
         "hf": hf_access.status(models, db),
         "terms_version": lic.TERMS_VERSION,
         "hardware": hw,
-        "targets": dep.list_targets(db),
+        "targets": rw.annotate_targets(db, dep.list_targets(db)),
+        "remote_worker_requests": rw.pending_requests(db),
         "scan_hosts": dep.get_scan_hosts(db),
         "downloads": downloads,
         "models": models,
@@ -271,7 +273,7 @@ def api_model_target_check(target_id: str):
     t = dep.get_target(get_db(), target_id)
     if not t:
         return _err("Unknown target.", 404)
-    return jsonify({"status": "success", "docker": cat.docker_info(t.get("docker_host", ""))})
+    return jsonify({"status": "success", "docker": dep.target_docker_info(t)})
 
 
 @app.route("/api/admin/model-scan-hosts", methods=["POST"])

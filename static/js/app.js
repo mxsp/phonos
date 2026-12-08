@@ -11690,6 +11690,10 @@ console.log(data);`
 
             const deployments = Array.isArray(stats.deployments) ? stats.deployments : [];
             const externalWorkers = Array.isArray(stats.external_workers) ? stats.external_workers : [];
+            const remoteInfo = (stats.remote_machines && typeof stats.remote_machines === 'object') ? stats.remote_machines : {};
+            const remoteMachines = Array.isArray(remoteInfo.machines) ? remoteInfo.machines : [];
+            const remotePending = Array.isArray(remoteInfo.pending) ? remoteInfo.pending : [];
+            const remoteOnline = remoteMachines.filter(m => m.online).length;
             const externalQueue = stats.external_queue || {};
             const execSum = stats.execution_summary || {};
             const healthIssues = Array.isArray(stats.health_issues) ? stats.health_issues : [];
@@ -11981,7 +11985,7 @@ console.log(data);`
                                         return `
                                             <tr>
                                                 <td><strong>${escapeHtml(d.model_id || '')}</strong>${d.container_name ? `<div class="text-sm text-muted"><code>${escapeHtml(d.container_name)}</code></div>` : ''}</td>
-                                                <td>${escapeHtml(d.target || 'local')}${d.port ? ` :${escapeHtml(String(d.port))}` : ''}</td>
+                                                <td>${escapeHtml((remoteMachines.find(rm => rm.id === d.target) || {}).name || d.target || 'local')}${d.port ? ` :${escapeHtml(String(d.port))}` : ''}</td>
                                                 <td><span class="badge badge-${stBadge}">${escapeHtml(st.toUpperCase())}</span></td>
                                                 <td>${d.updated_at ? App.formatDate(d.updated_at) : '—'}</td>
                                             </tr>
@@ -11991,6 +11995,61 @@ console.log(data);`
                                 </tbody>
                             </table>
                         </div>
+                    </div>
+                </div>
+
+                <!-- Remote Machines (paired Local Remote Workers, deploy targets of the Model Library) -->
+                <div class="card" style="margin-bottom: var(--space-6);">
+                    <div class="card-header flex justify-between items-center" style="flex-wrap: wrap; gap: 8px;">
+                        <div>
+                            <h3 class="card-title" style="margin: 0;">Remote Machines (${remoteOnline}/${remoteMachines.length} online)</h3>
+                            <div class="text-sm text-muted" style="margin-top: 2px;">
+                                Local Remote Workers paired with this server. The Model Library deploys models onto them over mutual TLS.
+                            </div>
+                        </div>
+                        <a class="btn btn-secondary btn-sm" href="/admin/settings#models">${remotePending.length ? `Approve ${remotePending.length} pairing request(s)` : 'Manage in Library'}</a>
+                    </div>
+                    <div class="card-body" style="padding: 0;">
+                        <table class="table">
+                            <thead>
+                                <tr>
+                                    <th>Machine</th>
+                                    <th>Address</th>
+                                    <th>Hardware</th>
+                                    <th>Deployed models</th>
+                                    <th>Status</th>
+                                    <th>Last heartbeat</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${remoteMachines.map(m => {
+                                    const d = m.docker || {};
+                                    const hw = [d.version ? `Docker ${d.version}` : '', d.cpus ? `${d.cpus} CPUs` : '', d.ram_gb ? `${d.ram_gb} GB RAM` : '', d.gpu_runtime ? 'NVIDIA GPU' : 'CPU only'].filter(Boolean).join(' · ');
+                                    const models = (m.models || []).map(x => `<span class="badge badge-${String(x.status).toLowerCase() === 'running' ? 'success' : 'secondary'}" title="${escapeHtml(x.url || '')}">${escapeHtml(x.model_id)}${x.port ? ` :${escapeHtml(String(x.port))}` : ''}</span>`).join(' ');
+                                    return `
+                                        <tr>
+                                            <td><strong>${escapeHtml(m.name || '')}</strong>${m.hostname && m.hostname !== m.name ? `<div class="text-sm text-muted">${escapeHtml(m.hostname)}</div>` : ''}${m.os ? `<div class="text-sm text-muted">${escapeHtml(m.os)}</div>` : ''}</td>
+                                            <td><code>${escapeHtml(m.address || '')}:${escapeHtml(String(m.port || ''))}</code></td>
+                                            <td class="text-sm">${escapeHtml(hw)}</td>
+                                            <td>${models || '<span class="text-muted">—</span>'}</td>
+                                            <td><span class="badge badge-${m.online ? 'success' : 'danger'}">${m.online ? 'ONLINE' : 'OFFLINE'}</span></td>
+                                            <td>${m.last_seen ? App.formatDate(m.last_seen) : 'Never'}</td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                                ${remotePending.map(r => `
+                                    <tr>
+                                        <td><strong>${escapeHtml(r.name || '')}</strong><div class="text-sm text-muted">wants to pair · code ${escapeHtml(String(r.code || '').slice(0, 3))} ${escapeHtml(String(r.code || '').slice(3))}</div></td>
+                                        <td><code>${escapeHtml(r.address || '')}:${escapeHtml(String(r.port || ''))}</code></td>
+                                        <td class="text-sm">${escapeHtml([(r.docker || {}).cpus ? `${r.docker.cpus} CPUs` : '', (r.docker || {}).ram_gb ? `${r.docker.ram_gb} GB RAM` : '', (r.docker || {}).gpu_runtime ? 'NVIDIA GPU' : 'CPU only'].filter(Boolean).join(' · '))}</td>
+                                        <td><span class="text-muted">—</span></td>
+                                        <td><span class="badge badge-warning">PENDING</span></td>
+                                        <td><a href="/admin/settings#models">Approve in Library</a></td>
+                                    </tr>
+                                `).join('')}
+                                ${remoteMachines.length === 0 && remotePending.length === 0 ? '<tr><td colspan="6" class="text-center text-muted">No remote machines yet. Run <code>phonos_local_worker.py</code> on a machine with Docker (Model Library → Machines in your network shows the command).</td></tr>' : ''}
+                            </tbody>
+                        </table>
                     </div>
                 </div>
 

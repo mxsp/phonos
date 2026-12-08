@@ -881,6 +881,24 @@ def get_admin_stats():
             "No active model execution backend is ready: configure an NVIDIA API key, deploy a self-hosted container in Model Library, or start GPU workers."
         )
 
+    # --- Local Remote Workers (paired machines the Model Library deploys to) ---
+    try:
+        from ..helpers.remote_workers import remote_machines as _remote_machines
+
+        remote_machines = _remote_machines(db)
+    except Exception as exc:  # noqa: BLE001 - never break the oversight page
+        logger.warning("Could not list remote workers: %s", exc)
+        remote_machines = {"machines": [], "pending": []}
+    for m in remote_machines["machines"]:
+        if not m.get("online") and m.get("models"):
+            health_issues.append(
+                f"Remote worker {m.get('name')} ({m.get('address')}) is offline; {len(m['models'])} model(s) deployed there are unreachable."
+            )
+    if remote_machines["pending"]:
+        health_issues.append(
+            f"{len(remote_machines['pending'])} remote worker pairing request(s) waiting for approval in Model Library."
+        )
+
     ext_backlog = int(external_queue.get("pending", 0)) + int(external_queue.get("assigned", 0))
     if ext_backlog > 0 and external_keys_active == 0:
         health_issues.append(
@@ -904,6 +922,9 @@ def get_admin_stats():
         'external_worker_keys_total': len(external_workers),
         'external_worker_keys_active': external_keys_active,
         'external_queue': external_queue,
+        'remote_workers_total': len(remote_machines['machines']),
+        'remote_workers_online': sum(1 for m in remote_machines['machines'] if m.get('online')),
+        'remote_worker_requests': len(remote_machines['pending']),
     }
 
     # --- System-level Stats ---
@@ -952,6 +973,7 @@ def get_admin_stats():
         'external_workers': external_workers,
         'external_queue': external_queue,
         'deployments': deployments_summary,
+        'remote_machines': remote_machines,
         'worker_stats': sorted(worker_stats, key=lambda x: (x['worker_type'], x['worker_id'])),
         'stuck_jobs': stuck_jobs,
         'queue_status': queue_status,

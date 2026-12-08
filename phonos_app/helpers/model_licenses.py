@@ -132,10 +132,11 @@ INFO: Dict[str, Dict[str, Any]] = {
          "terms": _GH + "google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md",
          "paper": "https://doi.org/10.1038/s41586-024-07487-w"},
         "Abramson J. et al. Accurate structure prediction of biomolecular interactions with AlphaFold 3. Nature 630, 493-500 (2024).",
-        "Weights: non-commercial organizations only, requested individually from Google DeepMind (at its discretion), never redistributed. "
+        "Weights: non-commercial organizations only, requested individually from Google DeepMind (https://forms.gle/svvpY4u2jsHEwWYS6), never redistributed. "
         "Output Terms: non-commercial, may not be shared with commercial organizations except via publications / open source / journalism, may not "
         "train or distil similar structure-prediction models, must be attributed with the Nature paper and a notice, not for clinical use. "
-        "Phonos never downloads the weights; you mount your own copy.", accept=True),
+        "Weights are never baked into the container image: after accepting terms, deploy via Model Library (authorized GCS / custom URL / private HF repo) "
+        "or mount your local folder read-only in Containers. Web server: https://alphafoldserver.com.", accept=True),
     "alphafold2": _i(
         "Apache-2.0", "CC-BY-4.0 (AlphaFold2 parameters)", "yes",
         {"code": _GH + "sokrypton/ColabFold", "code_license": _GH + "sokrypton/ColabFold/blob/main/LICENSE",
@@ -310,6 +311,20 @@ INFO: Dict[str, Dict[str, Any]] = {
         "google/gemma-4-E4B-it. Two stages: the language model ranks differentially expressed genes, a small per-dataset "
         "decoder from the same repository maps them to expression and log-fold changes. Predictions are for research "
         "hypotheses, not a substitute for experiments. " + HF_NOTE),
+    "alphagenome": _i(
+        "Apache-2.0", "AlphaGenome Model Terms of Use (non-commercial, HF gated)", "no",
+        {"code": _GH + "google-deepmind/alphagenome_research",
+         "code_license": _GH + "google-deepmind/alphagenome_research/blob/main/LICENSE",
+         "weights": _HF + "google/alphagenome-all-folds",
+         "weights_license": "https://deepmind.google.com/science/alphagenome/model-terms",
+         "terms": "https://deepmind.google.com/science/alphagenome/model-terms",
+         "paper": "https://doi.org/10.1038/s41586-025-10014-0"},
+        "Avsec Z. et al. Advancing regulatory variant effect prediction with AlphaGenome. Nature (2026), https://doi.org/10.1038/s41586-025-10014-0.",
+        "Code (alphagenome_research & alphagenome Python client: https://github.com/google-deepmind/alphagenome) is Apache-2.0. "
+        "Model weights and hosted API (https://deepmind.google.com/science/alphagenome, docs: https://www.alphagenomedocs.com/) are governed by "
+        "Google DeepMind's AlphaGenome Model Terms of Use: non-commercial research use only, not for clinical use or patient care, and outputs may not "
+        "be used to train competing models. Self-hosted container downloads gated weights from Hugging Face (google/alphagenome-all-folds). "
+        + HF_NOTE, accept=True, via="huggingface"),
 }
 
 # Services a model option can send data to; surfaced next to the option and on the Licenses page.
@@ -320,6 +335,13 @@ EXTERNAL_SERVICES: Dict[str, Dict[str, str]] = {
         "terms": "Free, rate-limited service for light use: queries must be serial from a single IP, do not query from several computers, "
                  "do not run large-scale predictions on it (use a local MMseqs2 database). It has no formal terms page and no numeric limit. "
                  "Your sequences are sent to a third party, which your data rules may not allow. Cite Mirdita et al. 2022.",
+    },
+    "alphagenome-api": {
+        "name": "Google DeepMind AlphaGenome API (gdmscience.googleapis.com)",
+        "url": "https://deepmind.google.com/science/alphagenome",
+        "terms": "Hosted non-commercial research API requiring your own ALPHAGENOME_API_KEY (configured in Server Settings -> API Keys). "
+                 "Inputs leave this server unless AlphaGenome is routed to a self-hosted Model Library container. "
+                 "Governed by Google DeepMind's AlphaGenome Model Terms of Use (https://deepmind.google.com/science/alphagenome/model-terms).",
     },
 }
 

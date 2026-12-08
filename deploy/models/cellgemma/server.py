@@ -1,33 +1,52 @@
 """CellGemma (google/cellgemma-e4b, Apache-2.0): predicts how a single cell's transcriptome responds to a
-perturbation (a drug at a concentration, a CRISPR knockdown, a cytokine) in two stages, as on the model card:
+perturbation in two stages, following Google DeepMind's published pipeline:
+  * https://deepmind.google/models/gemma/cellgemma/
+  * https://gemma.ai/models/cellgemma/inference/#2-format-perturbation-prompts
+  * the model card's "Best Practices" and the reference engine of the official Space (google/cellgemma)
 
-1. The language model (Gemma 4 E4B, ~8B parameters) reads the baseline cell as a ranked gene list ("cell sentence")
-   plus the dataset-wide mean prediction and writes the residual differentially expressed genes as ``+GENE`` /
-   ``-GENE`` tokens, ranked.
-2. A small dataset-specific decoder (``decoders/<dataset>/`` in the same repository) turns that gene list into
+1. The language model (Gemma 4 E4B) reads the baseline cell as a ranked gene list (``Source:``) plus the
+   dataset-wide mean-shift prediction (``Mean Global prediction:``) and writes the residual differentially
+   expressed genes as ranked ``+GENE`` / ``-GENE`` tokens.
+2. A small dataset-specific ExpressionDecoder (``decoders/<dataset>/``) turns that ranked list into
    continuous expression and log-fold-change values.
 
 POST /biology/google/cellgemma/predict
   {"dataset": "tahoe",
    "perturbation_type": "drug", "drug_name": "Panobinostat", "smiles": "Cc1[nH]c2...", "concentration": "0.5 uM",
-   # or "perturbation_type": "crispr", "gene": "MYC"   |  "cytokine", "gene": "IFNG"  |  "other", "description": "..."
+   # or "crispr"   + "gene": "MYC" (combinations: "MYC+DNMT1")
+   #    "cytokine" + "gene": "IFNG" (gene symbol of the cytokine; combinations "IFNG+TNF")
+   #    "clinical" + "treatment": "Pembrolizumab"
+   #    "other"    + "description": "..." (written as is)
+   # combinatorial perturbations of any kind: "perturbations": [{...}, {...}] (each written out in full)
    # baseline cell, one of:
-   "cell_index": 0,                                   # a control cell from the repository's controls_sample.json
+   "cell_index": 0,                                     # a control cell from controls_sample.json (tahoe, k562)
    "control_expression": {"GAPDH": 5.1, ...} or "GAPDH 5.1\\nACTB 4.8",   # log1p-normalised pseudobulk values
-   "temperature": 0.0, "max_new_tokens": 1024, "decode": true, "top_n": 50}
--> {"up_genes": [...], "down_genes": [...], "raw_output": "+GENE -GENE ...", "prompt_genes": 1000,
-    "changes": [{"gene": "MYC", "baseline": 3.2, "predicted": 1.9, "lfc": -1.3, "direction": "down"}, ...],
-    "dataset": "tahoe", "model": "google/cellgemma-e4b", "decoded": true}
+   "temperature": 0.7, "max_new_tokens": 1024, "seed": 42, "decode": true, "top_n": 50,
+   "return_prompt": true, "all_genes": true}
+-> {"up_genes": [...], "down_genes": [...], "raw_output": "+GENE -GENE ...", "truncated": false,
+    "changes": [{"gene": "MYC", "direction": "down", "rank": 0, "emit_rank": 1, "control": 3.2, "mean_baseline": 3.0,
+                 "mean_shift": -0.2, "residual": -1.1, "predicted": 1.9, "lfc": -1.3, ...}, ...],
+    "perturbation_text": "...", "cell": {...}, "dataset": "tahoe", "model": "google/cellgemma-e4b", "decoded": true}
 
-The prompt template, the preamble and the ranked-list construction follow the model card word for word (the card
-warns that changing them degrades predictions). Defaults follow the Hugging Face Space (greedy decoding); the card's
-recommended sampling is temperature 0.7.
+POST /biology/google/cellgemma/prompt   same body -> {"prompt": ..., "gemma4_turn": ..., "perturbation_text": ...}
+  Builds the exact Stage-1 prompt without running the language model (also while the weights still load).
+
+The preamble, section order, top-1000 ranking and decoder features follow the model card word for word (the card
+warns that changing them degrades predictions). Sampling follows the card (temperature 0.7); the token budget
+defaults to 1024 like the Space, and a list cut off at that budget is decoded with the Space's correction.
 """
 import json
 import os
 import re
+import threading
 
 from phonos_server import DEVICE, create_app
+
+try:
+    from fastapi import Body, HTTPException
+except ImportError:  # pragma: no cover - unit tests import this module without FastAPI
+    Body = lambda default=None: default  # noqa: E731
+    HTTPException = RuntimeError
 
 try:  # older shared wrappers have no progress reporting
     from phonos_server import set_progress
@@ -38,15 +57,24 @@ except ImportError:  # pragma: no cover
 NAME = os.environ.get("CELLGEMMA_MODEL_ID", "google/cellgemma-e4b")
 DATASETS = ("tahoe", "k562", "hepg2", "jurkat", "rpe1", "l1000", "sciplex", "emeraldbay", "norman", "vcc",
             "parse", "dong", "tisch")
+KINDS = ("drug", "crispr", "cytokine", "clinical", "other")
+_KIND_ALIASES = {"knockdown": "crispr", "crispri": "crispr", "crispra": "crispr", "gene_knockdown": "crispr",
+                 "small_molecule": "drug", "custom": "other", "clinical_treatment": "clinical"}
 # Model card, "Getting Started": use word for word.
 PREAMBLE = ("Examine how the single-cell sample, captured in 'Source:', responds transcriptionally to the perturbation "
             "under the stated experimental conditions. You are given the dataset-wide average prediction in "
             "'Mean Global prediction:' and you need to predict the residual from that mean to the true final expression.")
 TOP_K = 1000
 MAX_NEW_TOKENS = 8192
+DEFAULT_NEW_TOKENS = 1024
+TRUNCATED_LIST_FLOOR = 550  # official Space: list lengths fed to the decoder when generation hit the budget
+TASK_ONE_HOT = [0.0] * 7 + [1.0]  # mean_global residual task
 MODEL = {}
-CACHE = {"decoders": {}, "controls": None, "kg": None}
+CACHE = {"decoders": {}, "controls": None, "kg": None, "mean": {}}
+_LOCK = threading.Lock()
 _GENE_TOKEN = re.compile(r"(?<![A-Za-z0-9])([+-])([A-Za-z0-9][A-Za-z0-9._\-]*)")
+_GENE_RE = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,30}")
+_SMILES_RE = re.compile(r"[A-Za-z0-9@+\-\[\]()=#$%/\\.*:]+")
 
 
 # ---------------------------------------------------------------------------
@@ -64,17 +92,16 @@ def _json_file(path):
 
 
 def controls():
-    if CACHE["controls"] is None:
-        CACHE["controls"] = _json_file("controls_sample.json")
+    with _LOCK:
+        if CACHE["controls"] is None:
+            CACHE["controls"] = _json_file("controls_sample.json")
     return CACHE["controls"]
 
 
 def kg_sentences():
-    if CACHE["kg"] is None:
-        try:
-            CACHE["kg"] = _json_file("kg_sentences.json")
-        except Exception:  # noqa: BLE001 - knockdowns then use the bare symbol
-            CACHE["kg"] = {}
+    with _LOCK:
+        if CACHE["kg"] is None:
+            CACHE["kg"] = {str(k).upper(): str(v) for k, v in _json_file("kg_sentences.json").items()}
     return CACHE["kg"]
 
 
@@ -122,6 +149,11 @@ def load():
     MODEL["model"] = AutoModelForCausalLM.from_pretrained(
         NAME, dtype=dtype, device_map=device_map, low_cpu_mem_usage=True,
         token=os.environ.get("HF_TOKEN") or None).eval()
+    set_progress(phase="loading", detail="Loading sample cells, knowledge-graph sentences and decoders")
+    controls()
+    kg_sentences()
+    for ds in ("tahoe", "k562"):
+        load_decoder(ds)
     set_progress(phase="ready")
 
 
@@ -146,73 +178,130 @@ def _text(body, key, limit=400):
 
 
 def _concentration(value):
-    value = " ".join(str(value or "").split())
-    if not value:
+    """Explicit units as the card asks; bare numbers are micromolar, written like the official helper."""
+    if value in (None, ""):
         return ""
-    if re.fullmatch(r"[0-9.]+", value):
-        value += " uM"  # the card asks for explicit units
-    return value
+    if isinstance(value, (int, float)):
+        if value <= 0:
+            raise ValueError("Concentration must be greater than zero.")
+        return f"{float(value)} uM"
+    value = " ".join(str(value).split())
+    match = re.fullmatch(r"([0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)\s*([A-Za-zµμ/%]{1,16})?", value)
+    if not match:
+        raise ValueError(f"Concentration {value!r} is not a number with a unit, e.g. 0.5 uM.")
+    if float(match.group(1)) <= 0:
+        raise ValueError("Concentration must be greater than zero.")
+    return f"{match.group(1)} {match.group(2)}" if match.group(2) else f"{float(match.group(1))} uM"
 
 
-def kg_sentence(gene):
-    text = kg_sentences().get(gene) or kg_sentences().get(gene.upper()) or ""
-    return str(text).strip()
+def _genes(value):
+    genes = []
+    for part in re.split(r"[,;+\s]+", str(value or "").upper()):
+        if part and part not in genes:
+            if not _GENE_RE.fullmatch(part):
+                raise ValueError(f"'{part}' is not an HGNC gene symbol (e.g. MYC).")
+            genes.append(part)
+    return genes
+
+
+def kg_block(gene, label):
+    sentence = kg_sentences().get(gene, "").strip()
+    if not sentence:
+        raise ValueError(f"{gene} has no knowledge-graph sentence in kg_sentences.json; CellGemma describes "
+                         f"{label} genes by that sentence, not by the bare symbol. Check the symbol (human, HGNC).")
+    return sentence
 
 
 def perturbation_text(spec):
-    """One perturbation block in the card's format."""
-    kind = spec.get("type", "drug")
+    """One perturbation in the card's format ("Describing Perturbations")."""
+    kind = spec["type"]
     if kind == "drug":
-        name = spec.get("drug_name") or ""
-        if not name and not spec.get("smiles"):
-            raise ValueError("A drug perturbation needs 'drug_name' or 'smiles'.")
-        lines = []
-        if name:
-            lines.append(f"Drug name: {name}")
-        if spec.get("smiles"):
-            lines.append(f"Drug SMILES: {spec['smiles']}")
-        if spec.get("concentration"):
-            lines.append(f"Concentration: {spec['concentration']}")
-        return "\n".join(lines)
+        if not spec.get("smiles"):
+            raise ValueError("A drug perturbation needs 'smiles'.")
+        if not _SMILES_RE.fullmatch(spec["smiles"]):
+            raise ValueError("'smiles' is not a valid single-line SMILES string.")
+        if not spec.get("concentration"):
+            raise ValueError("A drug perturbation needs 'concentration' with units, e.g. 0.5 uM.")
+        name = spec.get("drug_name") or "Compound"
+        return f"Drug name: {name}\nDrug SMILES: {spec['smiles']}\nConcentration: {spec['concentration']}"
     if kind in ("crispr", "cytokine"):
-        gene = (spec.get("gene") or "").upper()
-        if not re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,30}", gene):
-            raise ValueError("Give the gene as an HGNC symbol, e.g. MYC.")
-        sentence = kg_sentence(gene) or gene
-        if kind == "crispr":
-            return f"Gene knockdown: {sentence}"
-        return f"Cytokine: {gene}\n{sentence}" if sentence != gene else f"Cytokine: {gene}"
+        genes = _genes(spec.get("gene"))
+        if not genes:
+            raise ValueError("Give the gene as an HGNC symbol, e.g. MYC (cytokines: IFNG for IFN-γ).")
+        blocks = []
+        for gene in genes:
+            sentence = kg_block(gene, "knocked-down" if kind == "crispr" else "cytokine")
+            if kind == "crispr":
+                blocks.append(f"Gene knockdown: {sentence}")
+            else:  # gene symbol followed by its sentence; kg entries already open with the symbol
+                blocks.append(sentence if sentence.split(None, 1)[0].upper() == gene else f"{gene}\n{sentence}")
+        return "\n\n".join(blocks)
+    if kind == "clinical":
+        name = spec.get("treatment") or spec.get("description") or ""
+        if not name:
+            raise ValueError("Give the clinical treatment's name in 'treatment'.")
+        return name
     text = spec.get("description") or ""
     if not text:
         raise ValueError("Describe the perturbation in 'description'.")
     return text
 
 
+def _kind(value):
+    kind = str(value or "drug").strip().lower()
+    kind = _KIND_ALIASES.get(kind, kind)
+    if kind not in KINDS:
+        raise ValueError(f"'perturbation_type' must be one of: {', '.join(KINDS)}.")
+    return kind
+
+
 def _spec_from(body):
-    kind = _text(body, "perturbation_type", 20).lower() or "drug"
-    if kind not in ("drug", "crispr", "cytokine", "other"):
-        raise ValueError("'perturbation_type' must be drug, crispr, cytokine or other.")
-    return {"type": kind, "drug_name": _text(body, "drug_name", 120), "smiles": _text(body, "smiles", 400).replace(" ", ""),
-            "concentration": _concentration(body.get("concentration")), "gene": _text(body, "gene", 32),
-            "description": _text(body, "description", 2000)}
+    for key in ("description", "treatment", "drug_name"):
+        if any(bad in str(body.get(key) or "") for bad in ("<|think|>", "<|turn>", "<turn|>")):
+            raise ValueError("Perturbation text must not contain chat or thinking tokens.")
+    return {"type": _kind(body.get("perturbation_type")), "drug_name": _text(body, "drug_name", 120),
+            "smiles": re.sub(r"\s+", "", str(body.get("smiles") or body.get("drug_smiles") or ""))[:1000],
+            "concentration": _concentration(body.get("concentration", body.get("concentration_um"))),
+            "gene": _text(body, "gene", 200) or _text(body, "target_gene", 200),
+            "treatment": _text(body, "treatment", 300),
+            "description": " ".join(str(body.get("description") or "").split())[:4000]}
 
 
 def parse_expression(value):
-    """``{"GENE": value}`` or text lines ``GENE value`` (tab, comma or space separated) -> dict."""
-    if isinstance(value, dict):
+    """``{"GENE": value}``, ``{"genes": [...], "expression": [...]}`` or text lines ``GENE value`` -> dict."""
+    if isinstance(value, str) and value.strip()[:1] in ("{", "["):
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise ValueError(f"'control_expression' is not valid JSON: {exc}") from None
+    if isinstance(value, dict) and isinstance(value.get("genes"), list):
+        vec = next((value[k] for k in ("expression", "predicted_expression", "control_expression", "values")
+                    if isinstance(value.get(k), list)), None)
+        if vec is None and isinstance(value.get("cells"), list) and value["cells"]:
+            vec = value["cells"][0].get("expression") if isinstance(value["cells"][0], dict) else None
+        if vec is None or len(vec) != len(value["genes"]):
+            raise ValueError("'control_expression' with 'genes' needs an equally long 'expression' list.")
+        items = zip(value["genes"], vec)
+    elif isinstance(value, dict):
         items = value.items()
+    elif isinstance(value, list):
+        items = [(r.get("gene"), r.get("expression", r.get("predicted", r.get("value")))) if isinstance(r, dict)
+                 else (r[0], r[1]) for r in value if isinstance(r, (dict, list, tuple))]
     else:
         items = []
         for line in str(value or "").splitlines():
             parts = [p for p in re.split(r"[\s,;\t]+", line.strip()) if p]
-            if len(parts) >= 2:
+            if len(parts) >= 2 and not line.lstrip().startswith("#"):
                 items.append((parts[0], parts[1]))
     out = {}
     for gene, number in items:
         try:
-            out[str(gene).strip().upper()] = float(number)
+            num = float(number)
         except (TypeError, ValueError):
-            continue
+            continue  # header rows and text columns
+        if num < 0 or num != num:
+            raise ValueError(f"Expression of {gene} must be a non-negative log1p value.")
+        out[str(gene).strip().upper()] = num
     if not out:
         raise ValueError("'control_expression' has no 'GENE value' pairs.")
     return out
@@ -224,21 +313,23 @@ def parse(body):
         raise ValueError(f"'dataset' must be one of: {', '.join(DATASETS)}.")
     perturbations = body.get("perturbations")
     if isinstance(perturbations, list) and perturbations:  # combinatorial: each written out in sequence
-        specs = [_spec_from(p) for p in perturbations if isinstance(p, dict)][:4]
+        specs = [_spec_from(p) for p in perturbations if isinstance(p, dict)][:6]
     else:
         specs = [_spec_from(body)]
     control = None
     if body.get("control_expression") not in (None, "", {}):
         control = parse_expression(body["control_expression"])
+    seed = body.get("seed")
     return {
         "dataset": dataset,
         "perturbations": specs,
         "control": control,
-        "cell_index": _number(body, "cell_index", 0, 0, 100000, int),
-        "temperature": _number(body, "temperature", 0.0, 0.0, 1.5),
-        "max_new_tokens": _number(body, "max_new_tokens", 1024, 32, MAX_NEW_TOKENS, int),
+        "cell_index": _number(body, "cell_index", _number(body, "cell_idx", 0, 0, 100000, int), 0, 100000, int),
+        "temperature": _number(body, "temperature", 0.7, 0.0, 2.0),
+        "max_new_tokens": _number(body, "max_new_tokens", DEFAULT_NEW_TOKENS, 32, MAX_NEW_TOKENS, int),
+        "seed": None if seed in (None, "") else _number(body, "seed", 0, 0, 2 ** 31 - 1, int),
         "decode": str(body.get("decode", True)).lower() not in ("0", "false", "no"),
-        "top_n": _number(body, "top_n", 50, 1, 500, int),
+        "top_n": _number(body, "top_n", 50, 1, 2000, int),
     }
 
 
@@ -253,30 +344,49 @@ def top_genes(values, genes, k=TOP_K):
 
 
 def mean_delta(dataset):
-    """The decoder's ``mean_delta_global.json`` as ``{gene: value}``."""
+    """The decoder's ``mean_delta_global.json`` as ``{GENE: value}``."""
+    if dataset in CACHE["mean"]:
+        return CACHE["mean"][dataset]
     data = _json_file(f"decoders/{dataset}/mean_delta_global.json")
     if isinstance(data, dict) and "genes" in data and ("values" in data or "mean_delta" in data):
-        return dict(zip([str(g).upper() for g in data["genes"]], data.get("values") or data.get("mean_delta")))
-    if isinstance(data, dict):
-        return {str(k).upper(): float(v) for k, v in data.items() if isinstance(v, (int, float))}
-    if isinstance(data, list):
+        out = dict(zip([str(g).upper() for g in data["genes"]], data.get("values") or data.get("mean_delta")))
+    elif isinstance(data, dict):
+        out = {str(k).upper(): float(v) for k, v in data.items() if isinstance(v, (int, float))}
+    elif isinstance(data, list):
         genes = controls().get(dataset, {}).get("genes") or []
         if len(genes) != len(data):
             raise RuntimeError("mean_delta_global.json is a list that does not match the dataset's gene list.")
-        return dict(zip([str(g).upper() for g in genes], data))
-    raise RuntimeError("Unrecognised mean_delta_global.json format.")
+        out = dict(zip([str(g).upper() for g in genes], data))
+    else:
+        raise RuntimeError("Unrecognised mean_delta_global.json format.")
+    CACHE["mean"][dataset] = out
+    return out
 
 
 def baseline_cell(spec):
     """``(genes, ctrl_expr)`` for the baseline cell; ``spec["cell_info"]`` gets its id and cell line."""
+    block = controls().get(spec["dataset"]) or {}
     if spec["control"] is not None:
-        genes = list(spec["control"])
-        spec["cell_info"] = {"source": "user", "cell_id": "user-provided", "cell_line": ""}
-        return genes, [spec["control"][g] for g in genes]
-    block = controls().get(spec["dataset"])
+        # The dataset's gene universe, so the mean-shift baseline and the decoder see every gene they know;
+        # genes the profile leaves out count as not expressed.
+        universe = ([str(g).upper() for g in block.get("genes") or []] or list(mean_delta(spec["dataset"]))
+                    or list(spec["control"]))  # no gene list known: the profile's own genes
+        known = set(universe)
+        genes = universe + [g for g in spec["control"] if g not in known]
+        matched = sum(1 for g, v in spec["control"].items() if g in known and v > 0)
+        spec["cell_info"] = {"source": "user", "cell_id": "user-provided", "cell_line": "",
+                             "profile_genes": len(spec["control"]), "matched_genes": matched}
+        if matched == 0:
+            raise ValueError(f"None of the profile's expressed genes is in the '{spec['dataset']}' gene list; "
+                             "use uppercase HGNC symbols and log1p-normalised values.")
+        if matched < 200:
+            spec.setdefault("warnings", []).append(
+                f"Only {matched} expressed genes of the profile match the '{spec['dataset']}' gene list; "
+                "CellGemma expects up to 1,000 ranked genes.")
+        return genes, [spec["control"].get(g, 0.0) for g in genes]
     if not block:
-        raise ValueError(f"The repository has no sample control cells for '{spec['dataset']}'; "
-                         "send 'control_expression' instead (log1p-normalised values per gene).")
+        raise ValueError(f"The repository has no sample control cells for '{spec['dataset']}' (only tahoe and k562); "
+                         "send 'control_expression' instead (log1p-normalised pseudobulk values per gene).")
     cells = block.get("cells") or []
     if not cells:
         raise ValueError("No sample control cells available.")
@@ -286,7 +396,8 @@ def baseline_cell(spec):
     spec["cell_info"] = {"source": "sample", "cell_index": spec["cell_index"], "cells_available": len(cells),
                          "cell_id": str(cell.get("cell_id") or cell.get("id") or "") if isinstance(cell, dict) else "",
                          "cell_line": str((cell.get("cell_line") if isinstance(cell, dict) else "")
-                                          or block.get("cell_line") or "")}
+                                          or block.get("cell_line") or ""),
+                         "cell_line_id": str(block.get("cell_line_id") or "")}
     genes = [str(g).upper() for g in block.get("genes") or []]
     expr = cell.get("expression") if isinstance(cell, dict) else cell
     if isinstance(expr, dict):
@@ -300,6 +411,7 @@ def baseline_cell(spec):
 def build_prompt(spec, genes, ctrl, mean_vec):
     baseline = [max(0.0, c + mean_vec.get(g, 0.0)) for g, c in zip(genes, ctrl)]
     perturbation = "\n\n".join(perturbation_text(p) for p in spec["perturbations"])
+    spec["perturbation_text"] = perturbation
     prompt = (f"{PREAMBLE}\n\n{perturbation}\n\nSource: {top_genes(ctrl, genes)}\n\n"
               f"Mean Global prediction: {top_genes(baseline, genes)}\nTarget: ")
     return prompt, baseline
@@ -322,95 +434,96 @@ def parse_genes(text, known=None):
 
 
 # ---------------------------------------------------------------------------
-# stage 2: expression decoder (model card ExpressionDecoder)
+# stage 2: expression decoder (model card ExpressionDecoder, unchanged)
 # ---------------------------------------------------------------------------
+def _decoder_class():
+    import torch
+    from torch import nn
+
+    class ExpressionDecoder(nn.Module):
+        def __init__(self, input_dim, hidden_dims, max_exp_arg=88.0):
+            super().__init__()
+            self.input_dim = input_dim
+            self.max_exp_arg = max_exp_arg
+            self.bn0 = nn.BatchNorm1d(input_dim + 1)
+            layers, d = [self.bn0], input_dim + 1
+            for h in hidden_dims:
+                layers += [nn.Linear(d, h), nn.ReLU()]
+                d = h
+            self.mlp = nn.Sequential(*layers, nn.Linear(d, 1))
+
+        def forward(self, features, control_expression):
+            eps, ctrl = 1e-6, control_expression.view(-1, 1)
+            x = self.mlp(torch.cat([features, ctrl], dim=1))
+            ctrl_safe = ctrl - torch.where(x >= 0, eps, -eps)
+            exp_term = (x / ctrl_safe).clamp(max=self.max_exp_arg)
+            neg_delta = ctrl_safe * (torch.exp(exp_term) - 1.0)
+            return torch.where(x > 0, x, neg_delta) + eps
+
+    return ExpressionDecoder
+
+
 def load_decoder(dataset):
-    if dataset in CACHE["decoders"]:
-        return CACHE["decoders"][dataset]
+    with _LOCK:
+        if dataset in CACHE["decoders"]:
+            return CACHE["decoders"][dataset]
     from safetensors.torch import load_file
 
     cfg = _json_file(f"decoders/{dataset}/config.json")
-    state = load_file(_hf_file(f"decoders/{dataset}/model.safetensors"))
-    bn_prefix = next((k[: -len("running_mean")] for k in state if k.endswith("running_mean")), None)
-    linears = []
-    for key, tensor in state.items():
-        if key.endswith("weight") and tensor.dim() == 2:
-            prefix = key[: -len("weight")]
-            numbers = [int(n) for n in re.findall(r"\d+", prefix)] or [0]
-            linears.append((numbers, tensor.float(), state.get(prefix + "bias")))
-    linears.sort(key=lambda item: item[0])
-    if not linears:
-        raise RuntimeError(f"Decoder '{dataset}' has no linear layers.")
-    decoder = {
-        "input_dim": int(cfg.get("input_dim") or linears[0][1].shape[1] - 1),
-        "bn": None if bn_prefix is None else {k: state[bn_prefix + k].float() for k in
-                                             ("weight", "bias", "running_mean", "running_var") if bn_prefix + k in state},
-        "layers": [(w, None if b is None else b.float()) for _, w, b in linears],
-    }
-    CACHE["decoders"][dataset] = decoder
+    decoder = _decoder_class()(int(cfg["input_dim"]), list(cfg["hidden_dims"]))
+    decoder.load_state_dict(load_file(_hf_file(f"decoders/{dataset}/model.safetensors")))
+    decoder = decoder.eval()
+    with _LOCK:
+        CACHE["decoders"][dataset] = decoder
     return decoder
 
 
-def decoder_features(up, down):
-    """Per-gene features from the card: [is_up, rank, n_up, n_down] + 7 zeros + 1 (mean-global residual task)."""
+def decoder_features(up, down, truncated=False):
+    """Per-gene features from the card: [is_up, rank, n_up, n_down] + task one-hot (mean-global residual)."""
+    n_up = float(max(len(up), TRUNCATED_LIST_FLOOR) if truncated else len(up))
+    n_down = float(max(len(down), TRUNCATED_LIST_FLOOR) if truncated else len(down))
     rows = []
     for genes, is_up in ((up, 1.0), (down, 0.0)):
         for rank, gene in enumerate(genes):
-            rows.append((gene, [is_up, float(rank), float(len(up)), float(len(down))] + [0.0] * 7 + [1.0]))
+            rows.append((gene, [is_up, float(rank), n_up, n_down] + TASK_ONE_HOT))
     return rows
 
 
-def run_decoder(decoder, features, ctrl_values, eps=1e-6, max_exp_arg=88.0):
+def run_decoder(decoder, features, ctrl_values):
     import torch
 
-    x = torch.tensor(features, dtype=torch.float32)
-    ctrl = torch.tensor(ctrl_values, dtype=torch.float32).unsqueeze(1)
-    h = torch.cat([x, ctrl], dim=1)
-    bn = decoder["bn"]
-    if bn:
-        h = (h - bn["running_mean"]) / torch.sqrt(bn["running_var"] + 1e-5) * bn.get("weight", 1.0) + bn.get("bias", 0.0)
-    layers = decoder["layers"]
-    for index, (weight, bias) in enumerate(layers):
-        h = h @ weight.T + (bias if bias is not None else 0.0)
-        if index < len(layers) - 1:
-            h = torch.relu(h)
-    out = h.squeeze(1)
-    c = ctrl.squeeze(1)
-    ctrl_safe = c - eps * torch.sign(c)
-    ctrl_safe = torch.where(ctrl_safe == 0, torch.full_like(ctrl_safe, eps), ctrl_safe)
-    exp_term = (out / ctrl_safe).clamp(max=max_exp_arg)
-    neg_delta = ctrl_safe * (torch.exp(exp_term) - 1)
-    residual = torch.where(out > 0, out, neg_delta) + eps
-    return residual.tolist()
+    with torch.no_grad():
+        out = decoder(torch.tensor(features, dtype=torch.float32), torch.tensor(ctrl_values, dtype=torch.float32))
+    return out.cpu().flatten().tolist()
 
 
 def gene_rows(up, down, genes, ctrl, baseline, residual_by_gene):
-    """Every emitted gene: untreated, dataset-mean and predicted log expression, residual and log-fold change."""
+    """Every emitted gene, up list then down list: untreated, mean-shift and predicted log expression, residual, LFC.
+
+    ``baseline``/``global_mean`` are kept for older callers (= ``control``/``mean_baseline``).
+    """
     index = {g: i for i, g in enumerate(genes)}
+    rank_of = {g: r for r, g in enumerate(up)}
+    rank_of.update({g: r for r, g in enumerate(down)})
     up_set = set(up)
     rows = []
-    for rank, gene in enumerate(up + down):
+    for gene in up + down:
         i = index.get(gene)
         if i is None:
             continue
         residual = residual_by_gene.get(gene, 0.0)
         predicted = baseline[i] + residual
-        rows.append({"gene": gene, "direction": "up" if gene in up_set else "down",
-                     "rank": rank if gene in up_set else rank - len(up),
-                     "baseline": round(ctrl[i], 4), "global_mean": round(baseline[i], 4),
-                     "predicted": round(predicted, 4), "residual": round(residual, 4),
-                     "lfc": round(predicted - ctrl[i], 4)})
+        rows.append({"gene": gene, "direction": "up" if gene in up_set else "down", "rank": rank_of[gene],
+                     "control": round(ctrl[i], 4), "mean_baseline": round(baseline[i], 4),
+                     "mean_shift": round(baseline[i] - ctrl[i], 4), "residual": round(residual, 4),
+                     "predicted": round(predicted, 4), "lfc": round(predicted - ctrl[i], 4),
+                     "baseline": round(ctrl[i], 4), "global_mean": round(baseline[i], 4)})
     return rows
-
-
-def changes(up, down, genes, ctrl, baseline, residual_by_gene, top_n):
-    rows = gene_rows(up, down, genes, ctrl, baseline, residual_by_gene)
-    rows.sort(key=lambda r: abs(r["lfc"]), reverse=True)
-    return rows[:top_n]
 
 
 # ---------------------------------------------------------------------------
 def generate(prompt, spec):
+    """Stage 1 exactly as the card: Gemma 4 turn, add_special_tokens=False, stop at EOS or <turn|>."""
     import torch
 
     tok, model = MODEL["tok"], MODEL["model"]
@@ -427,38 +540,92 @@ def generate(prompt, spec):
         kwargs.update(do_sample=True, temperature=spec["temperature"])
     else:
         kwargs.update(do_sample=False)
+    if spec["seed"] is not None:
+        torch.manual_seed(spec["seed"])
     with torch.no_grad():
         out = model.generate(**enc, **kwargs)
-    return tok.decode(out[0, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+    new_tokens = out[0, enc["input_ids"].shape[1]:]
+    n_new = int(new_tokens.shape[0])
+    ended = n_new > 0 and int(new_tokens[-1]) in eos
+    return tok.decode(new_tokens, skip_special_tokens=True), n_new, (n_new >= spec["max_new_tokens"] and not ended)
 
 
-def infer(body):
+def _prepare(body):
     spec = parse(body)
     genes, ctrl = baseline_cell(spec)
     mean_vec = mean_delta(spec["dataset"])
     prompt, baseline = build_prompt(spec, genes, ctrl, mean_vec)
-    text = generate(prompt, spec)
+    return spec, genes, ctrl, baseline, prompt
+
+
+def prompt_only(body):
+    spec, genes, ctrl, _baseline, prompt = _prepare(body)
+    return {"prompt": prompt, "gemma4_turn": wrap(prompt), "perturbation_text": spec["perturbation_text"],
+            "dataset": spec["dataset"], "cell": spec.get("cell_info") or {}, "warnings": spec.get("warnings", []),
+            "expressed_genes": sum(1 for v in ctrl if v > 0), "total_genes": len(genes),
+            "prompt_genes": min(TOP_K, sum(1 for v in ctrl if v > 0))}
+
+
+def infer(body):
+    spec, genes, ctrl, baseline, prompt = _prepare(body)
+    text, n_new, truncated = generate(prompt, spec)
     up, down = parse_genes(text, known=set(genes))
-    result = {"up_genes": up, "down_genes": down, "raw_output": text.strip()[:20000], "dataset": spec["dataset"],
+    result = {"up_genes": up, "down_genes": down, "raw_output": text.strip()[:60000], "dataset": spec["dataset"],
               "prompt_genes": min(TOP_K, sum(1 for v in ctrl if v > 0)), "model": NAME, "decoded": False,
               "count_up": len(up), "count_down": len(down), "cell": spec.get("cell_info") or {},
-              "expressed_genes": sum(1 for v in ctrl if v > 0), "total_genes": len(genes), "changes": []}
+              "expressed_genes": sum(1 for v in ctrl if v > 0), "total_genes": len(genes), "changes": [],
+              "perturbation_text": spec["perturbation_text"], "perturbations": spec["perturbations"],
+              "generated_tokens": n_new, "max_new_tokens": spec["max_new_tokens"], "truncated": truncated,
+              "temperature": spec["temperature"], "seed": spec["seed"], "warnings": list(spec.get("warnings", []))}
     if str(body.get("return_prompt", "")).lower() in ("1", "true", "yes"):
         result["prompt"] = prompt
     residual_by_gene = {}
     if spec["decode"] and (up or down):
         decoder = load_decoder(spec["dataset"])
-        rows = decoder_features(up, down)
+        rows = decoder_features(up, down, truncated)
         index = {g: i for i, g in enumerate(genes)}
         residual = run_decoder(decoder, [f for _, f in rows], [baseline[index[g]] for g, _ in rows])
         residual_by_gene = {g: r for (g, _), r in zip(rows, residual)}
-        result["changes"] = changes(up, down, genes, ctrl, baseline, residual_by_gene, spec["top_n"])
         result["decoded"] = True
+    rows = gene_rows(up, down, genes, ctrl, baseline, residual_by_gene)
+    emit_order = {g: n for n, g in enumerate(parse_genes_in_order(text, set(genes)), 1)}
+    for row in rows:
+        row["emit_rank"] = emit_order.get(row["gene"])
+    result["changes"] = sorted(rows, key=lambda r: abs(r["lfc"]), reverse=True)[:spec["top_n"]]
     if str(body.get("all_genes", "")).lower() in ("1", "true", "yes"):
-        result["all_genes"] = gene_rows(up, down, genes, ctrl, baseline, residual_by_gene)
+        result["all_genes"] = rows
+    if truncated:
+        result["warnings"].append(f"The gene list stopped at the {spec['max_new_tokens']}-token budget; the decoder "
+                                  "used the Space's correction for cut-off lists. Raise max_new_tokens (8192 matches "
+                                  "the model card's evaluation) for the full list.")
     if not up and not down:
         result["note"] = "The model returned no recognised +GENE/-GENE tokens; raise max_new_tokens or try sampling."
     return result
 
 
+def parse_genes_in_order(text, known):
+    """Genes in the order the model wrote them (first mention), for the emit_rank column."""
+    order, seen = [], set()
+    for _sign, gene in _GENE_TOKEN.findall(text or ""):
+        gene = gene.upper()
+        if gene in known and gene not in seen:
+            seen.add(gene)
+            order.append(gene)
+    return order
+
+
 app = create_app("CellGemma", "/biology/google/cellgemma/predict", load, infer)
+
+
+def _prompt_route(body: dict = Body(None)):  # noqa: B008 - FastAPI reads the JSON body
+    try:
+        return prompt_only(body or {})
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, f"{type(exc).__name__}: {exc}") from exc
+
+
+# A plain ``def`` runs in a worker thread, so a first call that downloads controls/kg does not block health checks.
+if app is not None:  # None when unit tests stub the wrapper
+    app.post("/biology/google/cellgemma/prompt")(_prompt_route)

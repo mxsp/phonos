@@ -79,7 +79,7 @@ def _worker_forward_kind(parsed) -> Optional[str]:
 
 
 def _host_kind(url: str) -> str:
-    """'nvidia' | 'local' | 'lan' | 'tunnel' | 'remote' for an endpoint URL.
+    """'nvidia' | 'google' | 'local' | 'lan' | 'tunnel' | 'remote' for an endpoint URL.
 
     'tunnel': a model on a Local Remote Worker reached over the internet through a Cloudflare Tunnel.
     """
@@ -98,6 +98,8 @@ def _host_kind(url: str) -> str:
     # label look-alikes such as "evilnvidia.com" as NVIDIA's cloud.
     if host == "nvidia.com" or host.endswith(".nvidia.com"):
         return "nvidia"
+    if host == "gdmscience.googleapis.com" or host.endswith(".googleapis.com"):
+        return "google"
     if host in LOCAL_NAMES or host.endswith(".localhost"):
         return "local"
     try:
@@ -168,7 +170,7 @@ def locality_rank(model: Dict[str, Any]) -> int:
             url = str(model.get("worker_endpoint_url") or "").strip()
             if url:
                 hk = _host_kind(url)
-                kind = "local-container" if hk == "local" else ("lan" if hk == "lan" else ("cloud" if hk == "nvidia" else "self-hosted"))
+                kind = "local-container" if hk == "local" else ("lan" if hk == "lan" else ("cloud" if hk in ("nvidia", "google") else "self-hosted"))
             elif mode == "webhook_bridge":
                 kind = "custom"
     if kind in ("local-worker", "local-container", "lan"):
@@ -217,6 +219,14 @@ def resolve_custom_run_location(url: Optional[str], endpoint_mode: Optional[str]
             "data_leaves": True,
             "region": "",
         }
+    if hk == "google":
+        return {
+            "kind": "cloud",
+            "label": "Google DeepMind API",
+            "detail": "Sent to Google DeepMind's hosted AlphaGenome API. Inputs leave this server.",
+            "data_leaves": True,
+            "region": "",
+        }
     return {
         "kind": "self-hosted",
         "label": "Self-hosted endpoint",
@@ -254,7 +264,9 @@ def resolve_run_location(model: Dict[str, Any], overrides: Optional[Dict[str, st
 
     ids = _endpoint_ids(mid) + [str(a) for a in (model.get("aliases") or []) if a]
     url = next((overrides.get(i) for i in ids if overrides.get(i)), "") if overrides else ""
-    is_nim_default = "nvidia" in provider.lower() or not provider
+    prov_low = provider.lower()
+    is_google_default = ("deepmind" in prov_low or "alphagenome" in prov_low or "google" in prov_low) and "self-hosted" not in prov_low
+    is_nim_default = "nvidia" in prov_low or not provider
     if not url and nim_base and is_nim_default and _host_kind(nim_base) != "nvidia":
         url = nim_base
 
@@ -274,8 +286,18 @@ def resolve_run_location(model: Dict[str, Any], overrides: Optional[Dict[str, st
             return {"kind": "self-hosted", "label": "Self-hosted endpoint",
                     "detail": "An endpoint your admin configured outside this network.",
                     "data_leaves": True, "region": ""}
+        if kind == "google":
+            where = f" ({region})" if region else ""
+            return {"kind": "cloud", "label": f"Google DeepMind API{where}",
+                    "detail": f"Sent to Google DeepMind's hosted AlphaGenome API{where}. Inputs leave this server.",
+                    "data_leaves": True, "region": region}
         # explicit NVIDIA URL: fall through to the cloud label
 
+    if is_google_default:
+        where = f" ({region})" if region else ""
+        return {"kind": "cloud", "label": f"Google DeepMind API{where}",
+                "detail": f"Sent to Google DeepMind's hosted AlphaGenome API{where}. Inputs leave this server.",
+                "data_leaves": True, "region": region}
     if is_nim_default:
         where = f" ({region})" if region else ""
         return {"kind": "cloud", "label": f"NVIDIA cloud{where}",
@@ -322,6 +344,10 @@ ENDPOINT_SPECS: Dict[str, Dict[str, Any]] = {
     "msa-search": {"env": "MSA_SEARCH_API_URL", "path": "/biology/colabfold/msa-search/predict", "live": ("api_msa_search", "NVIDIA_MSA_SEARCH_URL")},
     "molmim": {"env": "MOLMIM_API_URL", "path": "/biology/nvidia/molmim/generate", "live": ("api_molmim", "NVIDIA_MOLMIM_URL")},
     "genmol": {"env": "GENMOL_API_URL", "path": "/biology/nvidia/genmol/generate", "live": None},
+    "alphagenome": {"env": "ALPHAGENOME_API_URL", "path": "/biology/deepmind/alphagenome/predict",
+                    "default": "https://gdmscience.googleapis.com",
+                    "provider_id": "alphagenome",
+                    "live": ("api_alphagenome", "ALPHAGENOME_API_URL")},
 }
 
 KIND_LABELS = {
@@ -330,6 +356,7 @@ KIND_LABELS = {
     "tunnel": ("self-hosted", "Remote worker (Cloudflare Tunnel)"),
     "remote": ("self-hosted", "External server"),
     "nvidia": ("cloud", "NVIDIA cloud"),
+    "google": ("cloud", "Google DeepMind API"),
 }
 
 
@@ -341,17 +368,21 @@ def resolve_endpoint(mid: str, overrides: Dict[str, str], base: str, env=None) -
     if not spec:
         return None
     env = os.environ if env is None else env
-    default = CLOUD_PREFIX + spec["path"]
+    default = spec.get("default") or (CLOUD_PREFIX + spec["path"])
+    provider_id = spec.get("provider_id", "nvidia-nim")
     explicit = (env.get(spec["env"]) or "").strip()
     if explicit:
-        return {"url": explicit, "source": "env", "source_detail": spec["env"], "default": default, "env": spec["env"]}
+        return {"url": explicit, "source": "env", "source_detail": spec["env"], "default": default,
+                "env": spec["env"], "provider_id": provider_id}
     for i in _endpoint_ids(mid):
         if overrides.get(i):
-            return {"url": overrides[i], "source": "override", "source_detail": i, "default": default, "env": spec["env"]}
-    if base and base.rstrip("/") != CLOUD_PREFIX:
+            return {"url": overrides[i], "source": "override", "source_detail": i, "default": default,
+                    "env": spec["env"], "provider_id": provider_id}
+    if provider_id == "nvidia-nim" and not spec.get("default") and base and base.rstrip("/") != CLOUD_PREFIX:
         return {"url": base.rstrip("/") + spec["path"], "source": "base", "source_detail": base, "default": default,
-                "env": spec["env"]}
-    return {"url": default, "source": "default", "source_detail": "", "default": default, "env": spec["env"]}
+                "env": spec["env"], "provider_id": provider_id}
+    return {"url": default, "source": "default", "source_detail": "", "default": default,
+            "env": spec["env"], "provider_id": provider_id}
 
 
 def split_url(url: str) -> Dict[str, str]:
@@ -408,8 +439,9 @@ def endpoint_table(models: list, catalog: list, deployments: Dict[str, Dict[str,
             row.update(res)
             row["host_kind"] = kind
             row["display"] = split_url(res["url"])
-            row["data_leaves"] = kind in ("nvidia", "remote") and not row["workers"]
-            row["needs_key"] = kind == "nvidia"
+            row["data_leaves"] = kind in ("nvidia", "google", "remote") and not row["workers"]
+            row["needs_key"] = kind in ("nvidia", "google")
+            row["key_provider"] = "alphagenome" if kind == "google" else ("nvidia-nim" if kind == "nvidia" else "")
             live = _live_url(ENDPOINT_SPECS[mid])
             row["live_url"] = live
             row["restart_pending"] = bool(live and live != res["url"])

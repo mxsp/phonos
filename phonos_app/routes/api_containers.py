@@ -236,10 +236,13 @@ def api_containers_remove(ref: str):
             from ..helpers import model_deploy as md
 
             db = get_db()
-            if result["model_id"] in md.CATALOG_BY_ID:
-                md.stop_using(db, result["model_id"])
-            if result["model_id"] in md.list_deployments(db):
-                md._save_deployment(db, result["model_id"], None)
+            # A deploy still running would otherwise create the container (and its record) again.
+            md.cancel_deploy(result["model_id"])
+            with md._STORE_LOCK:
+                if result["model_id"] in md.CATALOG_BY_ID:
+                    md.stop_using(db, result["model_id"])
+                if result["model_id"] in md.list_deployments(db):
+                    md._save_deployment(db, result["model_id"], None)
         _audit("remove", result["id"], name=result["name"], managed_by=result["managed_by"],
                removed_volumes=result["removed_volumes"])
         return jsonify(dict(result, status="success"))

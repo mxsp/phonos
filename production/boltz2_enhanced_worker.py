@@ -72,10 +72,11 @@ try:
 except (TypeError, ValueError):
     BOLTZ2_INITIAL_CONNECT_TIMEOUT = 20
 
+# Hosted Boltz2 can hold the first POST for 7-10 minutes while it queues the job; see boltz2_worker.py.
 try:
-    BOLTZ2_INITIAL_READ_TIMEOUT = max(30, int(os.getenv("BOLTZ2_INITIAL_READ_TIMEOUT", "300")))
+    BOLTZ2_INITIAL_READ_TIMEOUT = max(30, int(os.getenv("BOLTZ2_INITIAL_READ_TIMEOUT", "900")))
 except (TypeError, ValueError):
-    BOLTZ2_INITIAL_READ_TIMEOUT = 300
+    BOLTZ2_INITIAL_READ_TIMEOUT = 900
 
 try:
     BOLTZ2_INITIAL_REQUEST_RETRIES = max(1, int(os.getenv("BOLTZ2_INITIAL_REQUEST_RETRIES", "3")))
@@ -362,6 +363,13 @@ def call_boltz2_api_enhanced(
                 time.sleep(BOLTZ2_INITIAL_RETRY_BACKOFF_SECONDS * attempt)
                 continue
             break
+        except requests.exceptions.ReadTimeout:
+            # The request reached the server and may still be running: do not queue a second copy.
+            logger.error(
+                "Initial enhanced Boltz2 request got no answer within "
+                f"{BOLTZ2_INITIAL_READ_TIMEOUT}s; not resubmitting (it may still be running upstream)"
+            )
+            raise
         except requests.exceptions.Timeout:
             logger.warning(
                 "Initial enhanced Boltz2 request timed out "

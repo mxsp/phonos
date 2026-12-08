@@ -81,6 +81,7 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
     # --- Nucleotides & alignments ---
     'type-8':                 (KIND_NUCLEOTIDE,),               # Evo2 (legacy id)
     'evo2':                   (KIND_NUCLEOTIDE,),
+    'alphagenome':            (KIND_NUCLEOTIDE,),
     'msa-search':             (KIND_PROTEIN,),
 }
 

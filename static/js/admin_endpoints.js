@@ -32,7 +32,10 @@ window.HubEndpoints = function (util) {
 
     function badge(r) {
         const [cls, label, help] = kindOf(r);
-        return `<span class="hub-badge ${cls} ep-kind" title="${esc(help())}">${esc(label())}</span>`;
+        const loc = r.location || {};
+        const text = (loc.kind === 'cloud' && loc.label) ? loc.label : label();
+        const title = (loc.kind === 'cloud' && loc.detail) ? loc.detail : help();
+        return `<span class="hub-badge ${cls} ep-kind" title="${esc(title)}">${esc(text)}</span>`;
     }
 
     function urlCell(r) {
@@ -57,9 +60,12 @@ window.HubEndpoints = function (util) {
         const editBtn = r.configurable
             ? `<button class="btn btn-secondary btn-sm" data-ep-edit="${esc(r.id)}" aria-expanded="${st.open === r.id}">${esc(st.open === r.id ? T('common.close', 'Close') : T('hub.ep.change', 'Change'))}</button>` : '';
         const testBtn = r.configurable ? `<button class="btn btn-secondary btn-sm" data-ep-test="${esc(r.id)}">${esc(T('hub.ep.test', 'Test'))}</button>` : '';
+        const needsKeyText = r.key_provider === 'alphagenome'
+            ? T('hub.ep.needsAlphaGenomeKey', 'needs AlphaGenome key')
+            : T('hub.ep.needsKey', 'needs NVIDIA key');
         return `<tr data-ep-row="${esc(r.id)}" class="${r.active ? '' : 'ep-inactive'}">
             <td><b>${esc(r.name)}</b><br><small class="hub-mono ml-muted">${esc(r.id)}</small>${libNote}</td>
-            <td>${badge(r)}${workers}${r.needs_key ? `<br><small class="ml-muted">${esc(T('hub.ep.needsKey', 'needs NVIDIA key'))}</small>` : ''}</td>
+            <td>${badge(r)}${workers}${r.needs_key ? `<br><small class="ml-muted">${esc(needsKeyText)}</small>` : ''}</td>
             <td class="ep-urlcell">${urlCell(r)}<div class="ep-testout" id="ep-out-${esc(r.id)}"></div></td>
             <td>${sourceCell(r)}</td>
             <td class="ep-actions">${testBtn}${editBtn}</td>
@@ -68,8 +74,14 @@ window.HubEndpoints = function (util) {
 
     function editorHtml(r) {
         const lib = r.library;
+        const isNim = !r.provider_id || r.provider_id === 'nvidia-nim';
+        const defaultLabel = r.provider_id === 'alphagenome'
+            ? T('hub.ep.modeDefaultAlphaGenome', 'Google DeepMind AlphaGenome API')
+            : (isNim
+                ? (st.data.base_is_cloud ? T('hub.ep.modeDefaultCloud', 'NVIDIA cloud') : T('hub.ep.modeDefaultBase', 'NIM base URL: {url}', { url: st.data.base_url }))
+                : (r.default || T('hub.ep.srcDefault', 'Built-in default')));
         const choices = [`<label><input type="radio" name="ep-mode" value="default" ${r.source !== 'override' ? 'checked' : ''}> ${esc(T('hub.ep.modeDefault', 'Default'))}
-            <small class="ml-muted">${esc(st.data.base_is_cloud ? T('hub.ep.modeDefaultCloud', 'NVIDIA cloud') : T('hub.ep.modeDefaultBase', 'NIM base URL: {url}', { url: st.data.base_url }))}</small></label>`];
+            <small class="ml-muted">${esc(defaultLabel)}</small></label>`];
         if (lib && lib.suggested_url) {
             choices.push(`<label><input type="radio" name="ep-mode" value="library" ${r.source === 'override' && r.url === lib.suggested_url ? 'checked' : ''}> ${esc(T('hub.ep.modeLibrary', 'Model Library container on this server'))}
                 <small class="hub-mono ml-muted">${esc(lib.suggested_url)}</small></label>`);
@@ -101,7 +113,7 @@ window.HubEndpoints = function (util) {
         const herePct = (s['local-worker'] || 0) + (s['local-container'] || 0) + (s.lan || 0);
         $('ep-summary').innerHTML = `
             <div class="ep-stat ok"><b>${herePct}</b><span>${esc(T('hub.ep.sumHere', 'run on this server or lab network'))}</span></div>
-            <div class="ep-stat env"><b>${s.cloud || 0}</b><span>${esc(T('hub.ep.sumCloud', 'use the NVIDIA cloud'))}</span></div>
+            <div class="ep-stat env"><b>${s.cloud || 0}</b><span>${esc(T('hub.ep.sumCloud', 'use cloud APIs'))}</span></div>
             <div class="ep-stat warn"><b>${s['self-hosted'] || 0}</b><span>${esc(T('hub.ep.sumExternal', 'use another external server'))}</span></div>
             <div class="ep-stat ${d.leaving ? 'warn' : 'ok'}"><b>${d.leaving || 0}</b><span>${esc(T('hub.ep.sumLeaving', 'send inputs outside the lab'))}</span></div>`;
         $('ep-filters').innerHTML = FILTERS.map(([k, l]) => `<button class="ep-chip${st.filter === k ? ' on' : ''}" data-ep-filter="${k}" aria-pressed="${st.filter === k}">${esc(l())}</button>`).join('');
@@ -177,7 +189,8 @@ window.HubEndpoints = function (util) {
                     out('ep-fout-' + r.id, { ok: false, detail: T('hub.ep.urlNeeded', 'Enter the endpoint URL.') });
                     return;
                 }
-                const defaultTarget = (!st.data.base_is_cloud && st.data.base_url && r.display && r.display.path)
+                const isNim = !r.provider_id || r.provider_id === 'nvidia-nim';
+                const defaultTarget = (isNim && !st.data.base_is_cloud && st.data.base_url && r.display && r.display.path)
                     ? st.data.base_url.replace(/\/+$/, '') + r.display.path
                     : r.default;
                 test(url || defaultTarget, 'ep-fout-' + r.id);

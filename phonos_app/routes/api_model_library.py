@@ -361,6 +361,23 @@ def api_admin_endpoint_test():
             return jsonify({"ok": False, "kind": kind, "detail": f"NVIDIA cloud not reachable from this server: {type(exc).__name__}"})
         return jsonify({"ok": True, "kind": kind, "ms": int((time.monotonic() - t0) * 1000),
                         "detail": f"NVIDIA cloud reachable (HTTP {code}). Jobs also need the NVIDIA API key (API Keys tab)."})
+    if kind == "google":
+        import socket
+        import ssl
+        from urllib.parse import urlparse as _urlparse
+
+        parsed = _urlparse(url)
+        host = parsed.hostname or "gdmscience.googleapis.com"
+        port = parsed.port or 443
+        try:
+            ctx = ssl.create_default_context()
+            with socket.create_connection((host, port), timeout=6) as sock:
+                with ctx.wrap_socket(sock, server_hostname=host):
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "kind": kind, "detail": f"Google DeepMind AlphaGenome API not reachable from this server: {type(exc).__name__}"})
+        return jsonify({"ok": True, "kind": kind, "ms": int((time.monotonic() - t0) * 1000),
+                        "detail": f"Google DeepMind AlphaGenome API ({host}:{port}) reachable over TLS. Jobs also need the AlphaGenome API key (API Keys tab)."})
     status, body = dep.probe_status(parts["origin"], timeout=4)
     ms = int((time.monotonic() - t0) * 1000)
     if status is None:

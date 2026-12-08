@@ -135,21 +135,21 @@ CATALOG: List[Dict[str, Any]] = [
         "api_path": "/biology/deepmind/alphafold3/predict",
         "default_port": 8111,
         "license": "CC-BY-NC-SA-4.0 code; weights under Google DeepMind's AlphaFold 3 terms (non-commercial)",
-        "weights": "Requested from Google DeepMind and mounted by you (af3.bin.zst, ~1 GB). Never downloaded by Phonos.",
+        "weights": "Request access from Google DeepMind (forms.gle/svvpY4u2jsHEwWYS6; ~1 GB af3.bin.zst). Download at runtime via Model Library (authorized GCS / custom URL / private HF repo) after accepting terms, or mount read-only under Containers.",
         "code": "github.com/google-deepmind/alphafold3",
         "gpu": "required", "min_vram_gb": 40, "min_ram_gb": 64,
         "cpu_note": "Not supported on CPU.",
         "disk_gb": 700,
-        "deployable": False,
+        "deployable": True,
         "open": False,
-        "containers": True,  # set up in Server Settings -> Containers (needs mounted weights + databases)
+        "containers": True,  # also configurable in Server Settings -> Containers for read-only bind-mounted weights + databases
         "mounts": [
             {"key": "weights_dir", "label": "Model weights folder (af3.bin.zst)", "target": "/root/models",
              "mode": "ro", "required": True},
             {"key": "db_dir", "label": "Genetic databases folder (fetch_databases.sh, ~630 GB)", "target": "/root/public_databases",
              "mode": "ro", "required": False},
         ],
-        "status_note": "Set up in Server Settings → Containers. Mount your own weights from Google DeepMind (non-commercial terms).",
+        "status_note": "Deploy directly from Model Library (downloads authorized weights at container startup after accepting DeepMind's non-commercial terms) or mount existing local weights & genetic databases under Server Settings → Containers.",
     },
     {
         "id": "alphafold2",

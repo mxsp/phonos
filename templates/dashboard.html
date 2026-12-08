@@ -55,6 +55,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/sidebar-update.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/addons.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/mol_visualizer.css') }}">
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card, .submit-job-card, .inline-job-submission, .inline-job-submission .card, #wizard-container .card, .fm-fullframe .dash-v4-panel, .fm-fullframe .dash-v4-command-bar" defer></script>
 </head>
 <body data-page="dashboard">
@@ -583,6 +584,7 @@
             document.write('<script defer src="{{ url_for('static', filename='js/model_io.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/ligand_diagram.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/mol_visualizer.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/app-shell.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/bunches.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/flows_module.js') }}"><\/script>');

@@ -198,6 +198,7 @@ def _load_execution_context(db, supported_models: list[dict[str, Any]], runtime:
     nim_base = ""
     nim_has_key = False
     nim_key_source = "none"
+    provider_keys: dict[str, dict[str, Any]] = {}
     deployments: dict[str, dict[str, Any]] = {}
     ep_rows: dict[str, dict[str, Any]] = {}
 
@@ -211,9 +212,14 @@ def _load_execution_context(db, supported_models: list[dict[str, Any]], runtime:
                 overrides[str(rd["model_id"])] = str(rd["endpoint_url"])
         prow = db.execute("SELECT base_url FROM phonos_model_providers WHERE provider_id = %s", ("nvidia-nim",)).fetchone()
         nim_base = str(_row_to_dict(prow).get("base_url") or "").strip().rstrip("/")
-        creds = resolve_provider_credentials("nvidia-nim", user_id=user_id, db=db) or {}
-        nim_has_key = bool(creds.get("has_key"))
-        nim_key_source = str(creds.get("key_source") or "none")
+        for pid in ("nvidia-nim", "alphagenome"):
+            pcreds = resolve_provider_credentials(pid, user_id=user_id, db=db) or {}
+            provider_keys[pid] = {
+                "has_key": bool(pcreds.get("has_key")),
+                "key_source": str(pcreds.get("key_source") or "none"),
+            }
+        nim_has_key = provider_keys["nvidia-nim"]["has_key"]
+        nim_key_source = provider_keys["nvidia-nim"]["key_source"]
     except Exception as exc:
         logger.debug("Provider/override inspection fell back cleanly: %s", exc)
 
@@ -238,6 +244,7 @@ def _load_execution_context(db, supported_models: list[dict[str, Any]], runtime:
         "nim_base": nim_base,
         "nim_has_key": nim_has_key,
         "nim_key_source": nim_key_source,
+        "provider_keys": provider_keys,
         "deployments": deployments,
         "ep_rows": ep_rows,
     }
@@ -268,6 +275,7 @@ def _build_worker_model_entries(
     nim_base = ctx["nim_base"]
     nim_has_key = ctx["nim_has_key"]
     nim_key_source = ctx["nim_key_source"]
+    provider_keys = ctx.get("provider_keys") or {}
     deployments = ctx["deployments"]
     ep_rows = ctx["ep_rows"]
 
@@ -306,7 +314,10 @@ def _build_worker_model_entries(
         dep_status = str((dep_info or {}).get("status") or "").lower()
         lib = ep_row.get("library") or {}
         needs_key = bool(ep_row.get("needs_key")) or (endpoint_kind == "cloud" and is_active)
-        has_key = nim_has_key if needs_key else True
+        key_provider = str(ep_row.get("key_provider") or ("alphagenome" if model_id == "alphagenome" else "nvidia-nim"))
+        pinfo = provider_keys.get(key_provider) or {"has_key": nim_has_key, "key_source": nim_key_source}
+        has_key = bool(pinfo.get("has_key")) if needs_key else True
+        effective_key_source = str(pinfo.get("key_source") or "none") if needs_key else "none"
 
         if is_retired:
             execution_mode = "retired"
@@ -404,7 +415,8 @@ def _build_worker_model_entries(
                 "data_leaves": data_leaves,
                 "needs_key": needs_key,
                 "has_key": has_key,
-                "key_source": nim_key_source if needs_key else "none",
+                "key_provider": key_provider if needs_key else "",
+                "key_source": effective_key_source,
                 "endpoint_source": str(ep_row.get("source") or "default"),
                 "library_deployed": bool(lib.get("deployed")),
                 "library_deployable": bool(lib.get("deployable")),

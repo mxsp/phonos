@@ -483,7 +483,8 @@
 
         for (var j = 0; j < scores.length; j++) {
             var s = scores[j].score;
-            if (typeof s !== 'number' || !isFinite(s)) { scores[j].score = null; continue; }
+            if (typeof s !== 'number' || !isFinite(s)) { scores[j].score = null; scores[j].rawB = null; continue; }
+            scores[j].rawB = Math.round(s * 100) / 100;
             if (scale === 'fraction') s = s * 100;
             if (hasScores) s = Math.max(0, Math.min(100, s));
             scores[j].score = Math.round(s * 100) / 100;
@@ -1284,6 +1285,15 @@
         this._customSelectData = null;
         this._sceneEntries = [];
         this._sceneNextId = 1;
+        this._measurements = [];
+        this._measurementNextId = 1;
+        this._interactionBondRefs = [];
+        this._hiddenChains = {};
+        this._cameraMode = 'perspective';
+        this._axesVisible = false;
+        this._nativeUiVisible = false;
+        this._spinSpeed = 1;
+        this._currentModelIndex = 0;
         // When false, a structure with confidence scores is NOT auto-colored by pLDDT on
         // load (the caller drives coloring itself). Defaults on so every embedding —
         // including the file manager, which never re-applies color — gets the default.
@@ -1852,6 +1862,9 @@
         // Measurements reference loci in the previous structure's atom indices,
         // which are meaningless (or wrong) against freshly-loaded data — clear
         // rather than try to re-anchor them.
+        this._hiddenChains = {};
+        this._interactionBondRefs = [];
+        this._currentModelIndex = 0;
         this.clearMeasurements();
 
         // Small molecules (SDF / MOL / MOL2) have no polymer backbone — using
@@ -2301,6 +2314,56 @@
             .catch(function () { return false; });
     };
 
+    /* Replace an overlay structure's coordinates in-place (e.g., after C-alpha
+       Kabsch structural superposition) while preserving its id, label, style,
+       color, opacity, and visibility. */
+    PhonosViewer.prototype.replaceStructureData = function (idOrIndex, newData, newFormat, meta) {
+        var self = this;
+        var resolved = this._resolveMolstarStructure(idOrIndex);
+        if (!resolved.plugin || !resolved.entry || resolved.entry.isPrimary) {
+            return Promise.resolve(false);
+        }
+        var entry = resolved.entry;
+        var fmt = newFormat || entry.format || 'pdb';
+        var opts = {
+            label: entry.label,
+            fileName: entry.label,
+            style: entry.style,
+            color: entry.color,
+            opacity: entry.opacity
+        };
+        if (this._appendedRaw) {
+            for (var i = 0; i < this._appendedRaw.length; i++) {
+                if (this._appendedRaw[i].data === entry.rawData) {
+                    this._appendedRaw[i].data = newData;
+                    this._appendedRaw[i].format = fmt;
+                    break;
+                }
+            }
+        }
+        entry.rawData = newData;
+        entry.format = fmt;
+        if (meta && typeof meta === 'object') {
+            entry.alignment = meta;
+        }
+        return this._queueVisualUpdate(function () {
+            var removePromise = resolved.struct
+                ? Promise.resolve(resolved.plugin.managers.structure.hierarchy.remove([resolved.struct], false)).catch(function () {})
+                : Promise.resolve();
+            return removePromise.then(function () {
+                return self._appendViaMolstarBuildersWork(newData, fmt, opts).then(function (structObj) {
+                    if (structObj && structObj.cell && structObj.cell.transform) {
+                        entry.structureRef = structObj.cell.transform.ref;
+                    }
+                    if (entry.visible === false) {
+                        self.setStructureVisible(entry.id, false);
+                    }
+                    return true;
+                });
+            });
+        }, false);
+    };
+
     /* Combine a ligand (SDF/MOL) or second protein with the already-loaded structure.
        For SDF/MOL + PDB base: converts to HETATM PDB records and appends inline.
        For SDF/MOL + CIF base: uses raw Mol* builder API to add second structure to scene.
@@ -2427,7 +2490,8 @@
     };
 
     PhonosViewer.prototype.getConfidenceStats = function () {
-        return this.confidenceData ? computeConfidenceStats(this.confidenceData) : null;
+        if (!confidenceHasScores(this.confidenceData)) return null;
+        return computeConfidenceStats(this.confidenceData);
     };
 
     /* True when the displayed structure carries real per-residue pLDDT values. */
@@ -2872,7 +2936,7 @@
         var scores = (this.confidenceData && this.confidenceData.scores) || [];
         var min = Infinity, max = -Infinity;
         for (var i = 0; i < scores.length; i++) {
-            var v = scores[i].score;
+            var v = scores[i].rawB != null ? scores[i].rawB : scores[i].score;
             if (typeof v === 'number' && isFinite(v)) {
                 if (v < min) min = v;
                 if (v > max) max = v;
@@ -2881,8 +2945,9 @@
         var span = (max > min && isFinite(min) && isFinite(max)) ? (max - min) : 1;
         var byChain = (this.confidenceData && this.confidenceData.byChain) || {};
         var data = buildRampSelectData(byChain, function (entry) {
-            if (typeof entry.score !== 'number' || !isFinite(entry.score)) return null;
-            return rampColor(BFACTOR_STOPS, (entry.score - min) / span);
+            var val = entry.rawB != null ? entry.rawB : entry.score;
+            if (typeof val !== 'number' || !isFinite(val)) return null;
+            return rampColor(BFACTOR_STOPS, (val - min) / span);
         });
         this._rampScheme = 'bfactor';
         return this._applyRampColoring(data, silent, 'B-factor / Flexibility', 'No B-factor values to color');
@@ -3242,13 +3307,17 @@
         // were torn down by the fallback reload, and _layerReps was left stale.
         // Capturing the count via closure makes it independent of dataTransaction.
         var added = 0;
+        // When independent overlay structures are loaded via appendStructure(),
+        // only rebuild the primary structure (index 0) so overlays retain their
+        // own independent styles, colors, and opacities.
+        var targetCount = (self._sceneEntries && self._sceneEntries.length > 1) ? 1 : structures.length;
         var build = async function () {
             // Reset the per-layer representation registry INSIDE the async build
             // so in-place opacity/colour updates queued between now and the first
             // await don't see an empty registry and trigger a redundant full rebuild.
             self._layerReps = {};
             added = 0;
-            for (var si = 0; si < structures.length; si++) {
+            for (var si = 0; si < targetCount; si++) {
                 var structure = structures[si];
                 try { await plugin.managers.structure.component.clear([structure]); } catch (e) {}
 
@@ -3300,13 +3369,22 @@
         return Promise.resolve(run).then(function () {
             if (!added) return self._fallbackSingleStyle(layers);
             self._fireLoaded();
-            // Rebuilding the reps clears any prior overpaint. For overpaint-based
-            // schemes (pLDDT) the neutral base theme is now on every layer, so paint
-            // the per-residue confidence colors on top; otherwise drop stale overpaint.
-            // Use the worker (silent, no user-pick claim) so an overlay build during an
-            // initial load doesn't lock the scheme in as user-chosen.
-            if (OVERPAINT_SCHEMES[colorScheme]) { try { self._doConfidenceColoring(true); } catch (e) {} }
-            else { try { self.instance.visual.clearSelection(); } catch (e) {} }
+            // Rebuilding the reps clears any prior overpaint. Dispatch to the
+            // exact overpaint worker for pLDDT / charge / B-factor; otherwise
+            // drop stale overpaint.
+            if (OVERPAINT_SCHEMES[colorScheme]) {
+                try {
+                    if (colorScheme === 'charge') self._doChargeColoring(true);
+                    else if (colorScheme === 'bfactor') self._doBFactorColoring(true);
+                    else self._doConfidenceColoring(true);
+                } catch (e) {}
+            } else {
+                try { self.instance.visual.clearSelection(); } catch (e) {}
+            }
+            // Re-apply any hidden chains if the user hid chains before restyling.
+            if (self._hiddenChains && Object.keys(self._hiddenChains).length) {
+                try { self._applyHiddenChainsWork(); } catch (e) {}
+            }
             return true;
         }).catch(function (e) {
             console.warn('[PhonosViewer] setDisplayLayers failed, falling back to single style', e);
@@ -3319,7 +3397,7 @@
     PhonosViewer.prototype._updateRepTransform = function (sel, mutate) {
         var plugin = this.instance && this.instance.plugin;
         if (!plugin || !sel) return Promise.resolve(false);
-        var ref = (sel.ref != null) ? sel.ref : sel;
+        var ref = (sel.ref != null) ? sel.ref : (sel.transform && sel.transform.ref != null ? sel.transform.ref : sel);
         try {
             var cell = plugin.state.data.cells.get(ref);
             if (!cell || !cell.transform || !cell.transform.transformer) return Promise.resolve(false);
@@ -3512,6 +3590,57 @@
         }
     };
 
+    /* Find the single Mol* atom closest to a 3D coordinate [x, y, z] within maxDist Å
+       across all loaded structures. Works identically for embedded PDB/mmCIF ligands
+       and separately overlaid SDF/MOL2 docking poses. */
+    PhonosViewer.prototype._buildAtomLociNearCoord = function (plugin, coord, maxDist) {
+        try {
+            if (!coord || coord.length < 3) return null;
+            var tx = Number(coord[0]), ty = Number(coord[1]), tz = Number(coord[2]);
+            if (!isFinite(tx) || !isFinite(ty) || !isFinite(tz)) return null;
+            var structures = plugin.managers.structure.hierarchy.current.structures;
+            if (!structures || !structures.length) return null;
+            var limit2 = Math.pow(maxDist != null ? maxDist : 0.6, 2);
+            var bestD2 = limit2;
+            var bestStruct = null, bestUnit = null, bestEi = -1;
+
+            for (var si = 0; si < structures.length; si++) {
+                var structCell = structures[si] && structures[si].cell;
+                if (!structCell || !structCell.obj) continue;
+                var structure = structCell.obj.data;
+                if (!structure || !structure.units) continue;
+                for (var ui = 0; ui < structure.units.length; ui++) {
+                    var unit = structure.units[ui];
+                    if (!unit || !unit.model || !unit.elements) continue;
+                    var uConf = unit.conformation;
+                    var mConf = unit.model.atomicConformation;
+                    var hasU = uConf && typeof uConf.x === 'function' && typeof uConf.y === 'function' && typeof uConf.z === 'function';
+                    var hasM = mConf && mConf.x && mConf.y && mConf.z;
+                    if (!hasU && !hasM) continue;
+                    var elements = unit.elements;
+                    for (var ei = 0; ei < elements.length; ei++) {
+                        var atomIdx = elements[ei];
+                        var ax = hasU ? uConf.x(atomIdx) : mConf.x.value(atomIdx);
+                        var ay = hasU ? uConf.y(atomIdx) : mConf.y.value(atomIdx);
+                        var az = hasU ? uConf.z(atomIdx) : mConf.z.value(atomIdx);
+                        var dx = ax - tx, dy = ay - ty, dz = az - tz;
+                        var d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < bestD2) {
+                            bestD2 = d2;
+                            bestStruct = structure;
+                            bestUnit = unit;
+                            bestEi = ei;
+                        }
+                    }
+                }
+            }
+            if (bestStruct && bestUnit && bestEi >= 0) {
+                return { kind: 'element-loci', structure: bestStruct, elements: [{ unit: bestUnit, indices: new Int32Array([bestEi]) }] };
+            }
+        } catch (e) {}
+        return null;
+    };
+
     PhonosViewer.prototype._buildAtomLoci = function (plugin, chain, resNum, atomName, compId) {
         var num = (resNum != null && resNum !== '') ? parseInt(resNum, 10) : null;
         var wantedAtom = atomName ? String(atomName).trim().toUpperCase() : null;
@@ -3650,26 +3779,127 @@
         return false;
     };
 
-    /* ---- Measurement tools (distance / angle) ----------------------------
-       Built on Mol*'s own click-interaction behavior (plugin.behaviors
-       .interaction.click) to pick atoms, and its structure measurement
-       manager (plugin.managers.structure.measurement) to render the
-       distance/angle representations - the same manager backing Mol*
-       Viewer's own built-in "Measurements" panel. No new 3D engine or
-       vendor library is introduced (NGL's dead measurement code elsewhere
-       in this codebase is being retired separately, not reused).
+    /* ---- Measurement & annotation tools (distance / angle / dihedral / label) ---- */
 
-       Design choice: measurements are cleared on every loadData()/restyle
-       reload (added below in the reload path) rather than re-anchored,
-       since the underlying structure/atom indices can change across a
-       reload (e.g. a different file loaded) - simpler and safer than
-       trying to re-resolve stale loci against new structure data. */
+    function _formatAtomTag(info) {
+        if (!info) return '?';
+        var ch = info.chain || 'A';
+        var rn = info.resname || '';
+        var num = info.resnum != null ? info.resnum : '';
+        var an = info.atomName ? ('.' + info.atomName) : '';
+        return ch + ':' + rn + num + an;
+    }
+
+    function _vecSub(a, b) { return [a.x - b.x, a.y - b.y, a.z - b.z]; }
+    function _vecDot(u, v) { return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]; }
+    function _vecCross(u, v) { return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; }
+    function _vecLen(u) { return Math.sqrt(_vecDot(u, u)); }
+
+    function _computeDistance3D(a, b) {
+        if (!a || !b || a.x == null || b.x == null) return null;
+        return _vecLen(_vecSub(b, a));
+    }
+
+    function _computeAngle3D(a, b, c) {
+        if (!a || !b || !c || a.x == null || b.x == null || c.x == null) return null;
+        var u = _vecSub(a, b), v = _vecSub(c, b);
+        var lu = _vecLen(u), lv = _vecLen(v);
+        if (lu < 1e-8 || lv < 1e-8) return null;
+        var cosA = Math.max(-1, Math.min(1, _vecDot(u, v) / (lu * lv)));
+        return Math.acos(cosA) * 180 / Math.PI;
+    }
+
+    function _computeDihedral3D(a, b, c, d) {
+        if (!a || !b || !c || !d || a.x == null || d.x == null) return null;
+        var b1 = _vecSub(b, a), b2 = _vecSub(c, b), b3 = _vecSub(d, c);
+        var n1 = _vecCross(b1, b2), n2 = _vecCross(b2, b3);
+        var ln1 = _vecLen(n1), ln2 = _vecLen(n2), lb2 = _vecLen(b2);
+        if (ln1 < 1e-8 || ln2 < 1e-8 || lb2 < 1e-8) return null;
+        n1 = [n1[0] / ln1, n1[1] / ln1, n1[2] / ln1];
+        n2 = [n2[0] / ln2, n2[1] / ln2, n2[2] / ln2];
+        var u = [b2[0] / lb2, b2[1] / lb2, b2[2] / lb2];
+        var m1 = _vecCross(n1, u);
+        return -Math.atan2(_vecDot(m1, n2), _vecDot(n1, n2)) * 180 / Math.PI;
+    }
+
+    PhonosViewer.prototype._snapshotMeasurementRefs = function (kind) {
+        var mgr = this._measurementManager();
+        var set = {};
+        try {
+            var arr = mgr && mgr.state && mgr.state[kind];
+            if (Array.isArray(arr)) {
+                for (var i = 0; i < arr.length; i++) {
+                    var r = arr[i] && arr[i].transform && arr[i].transform.ref;
+                    if (r) set[r] = true;
+                }
+            }
+        } catch (e) {}
+        return set;
+    };
+
+    PhonosViewer.prototype._diffMeasurementRefs = function (kind, beforeSet) {
+        var mgr = this._measurementManager();
+        var added = [];
+        try {
+            var arr = mgr && mgr.state && mgr.state[kind];
+            if (Array.isArray(arr)) {
+                for (var i = 0; i < arr.length; i++) {
+                    var r = arr[i] && arr[i].transform && arr[i].transform.ref;
+                    if (r && !beforeSet[r]) added.push(r);
+                }
+            }
+        } catch (e) {}
+        return added;
+    };
+
+    PhonosViewer.prototype._deleteStateRefs = function (refs) {
+        var plugin = this.instance && this.instance.plugin;
+        if (!plugin || !refs || !refs.length) return Promise.resolve(false);
+        try {
+            var b = plugin.build ? plugin.build() : (plugin.state && plugin.state.data && plugin.state.data.build ? plugin.state.data.build() : null);
+            if (!b) return Promise.resolve(false);
+            for (var i = 0; i < refs.length; i++) {
+                try { b.delete(refs[i]); } catch (e) {}
+            }
+            return Promise.resolve(b.commit()).then(function () { return true; }).catch(function () { return false; });
+        } catch (e) {
+            return Promise.resolve(false);
+        }
+    };
+
+    PhonosViewer.prototype._emitMeasurementsChanged = function () {
+        try {
+            if (this.container) {
+                this.container.dispatchEvent(new CustomEvent('phonos:measurements', {
+                    detail: { measurements: this.getMeasurements() }
+                }));
+            }
+        } catch (e) {}
+    };
+
+    PhonosViewer.prototype._emitMeasurementStep = function (mode, picked, needed, lastAtom) {
+        try {
+            if (this.container) {
+                this.container.dispatchEvent(new CustomEvent('phonos:measurement-step', {
+                    detail: { mode: mode, picked: picked, needed: needed, lastAtom: lastAtom || null }
+                }));
+            }
+        } catch (e) {}
+    };
 
     PhonosViewer.prototype._setMeasurementMode = function (mode) {
-        this._measurementMode = mode;
+        this._measurementMode = mode || null;
         this._measurementPicks = [];
-        this._ensureMeasurementClickSub();
+        this._measurementInfos = [];
+        this._rulerActive = (mode === 'distance');
+        if (mode) this._ensureMeasurementClickSub();
+        var needed = mode === 'dihedral' ? 4 : (mode === 'angle' ? 3 : (mode === 'label' ? 1 : (mode === 'distance' ? 2 : 0)));
+        this._emitMeasurementStep(this._measurementMode, 0, needed, null);
         return !!mode;
+    };
+
+    PhonosViewer.prototype.getMeasurementMode = function () {
+        return this._measurementMode || null;
     };
 
     PhonosViewer.prototype._ensureMeasurementClickSub = function () {
@@ -3697,21 +3927,32 @@
         try {
             var loci = event && event.current && event.current.loci;
             if (!loci || loci.kind !== 'element-loci' || !loci.elements || !loci.elements.length) return;
+            var info = this._describeLoci(loci);
 
             this._measurementPicks = this._measurementPicks || [];
+            this._measurementInfos = this._measurementInfos || [];
             this._measurementPicks.push(loci);
+            this._measurementInfos.push(info);
 
-            var needed = this._measurementMode === 'angle' ? 3 : 2;
+            var mode = this._measurementMode;
+            var needed = mode === 'dihedral' ? 4 : (mode === 'angle' ? 3 : (mode === 'label' ? 1 : 2));
             if (this._measurementPicks.length < needed) {
+                this._emitMeasurementStep(mode, this._measurementPicks.length, needed, info);
                 showToast(this, (window.i18n ? window.i18n.t('phonosViewer.measurePickMore') : 'Picked ') +
-                    this._measurementPicks.length + '/' + needed);
+                    this._measurementPicks.length + '/' + needed + (info ? ' (' + _formatAtomTag(info) + ')' : ''));
                 return;
             }
 
             var picks = this._measurementPicks;
+            var infos = this._measurementInfos;
             this._measurementPicks = [];
-            if (this._measurementMode === 'distance') this._addDistanceMeasurement(picks[0], picks[1]);
-            else if (this._measurementMode === 'angle') this._addAngleMeasurement(picks[0], picks[1], picks[2]);
+            this._measurementInfos = [];
+            this._emitMeasurementStep(mode, 0, needed, info);
+
+            if (mode === 'distance') this._addDistanceMeasurement(picks[0], picks[1], infos);
+            else if (mode === 'angle') this._addAngleMeasurement(picks[0], picks[1], picks[2], infos);
+            else if (mode === 'dihedral') this._addDihedralMeasurement(picks[0], picks[1], picks[2], picks[3], infos);
+            else if (mode === 'label') this._addLabelMeasurement(picks[0], infos[0]);
         } catch (e) {
             console.warn('[PhonosViewer] measurement click handling failed.', e);
         }
@@ -3724,15 +3965,38 @@
         } catch (e) { return null; }
     };
 
-    PhonosViewer.prototype._addDistanceMeasurement = function (lociA, lociB) {
+    PhonosViewer.prototype._addDistanceMeasurement = function (lociA, lociB, infos) {
+        var self = this;
         var mgr = this._measurementManager();
         if (!mgr || !mgr.addDistance) {
-            console.warn('[PhonosViewer] measurement tools: structure.measurement.addDistance not available in this Mol* build.');
             showToast(this, window.i18n ? window.i18n.t('phonosViewer.measureUnavailable') : 'Measurement tools unavailable in this viewer build');
             return false;
         }
         try {
-            mgr.addDistance(lociA, lociB);
+            var before = this._snapshotMeasurementRefs('distances');
+            var a = infos && infos[0], b = infos && infos[1];
+            var dist = _computeDistance3D(a, b);
+            var note = dist != null ? (dist < 3.5 ? 'H-bond / salt-bridge range' : (dist < 5.0 ? 'Hydrophobic contact' : '')) : '';
+            var rec = {
+                id: 'meas-' + (this._measurementNextId++),
+                type: 'distance',
+                label: _formatAtomTag(a) + ' ↔ ' + _formatAtomTag(b),
+                value: dist,
+                valueText: dist != null ? (dist.toFixed(2) + ' Å') : 'Distance',
+                note: note,
+                atoms: [a, b],
+                loci: lociA,
+                refs: []
+            };
+            this._lastMeasurement = rec.label + ' = ' + rec.valueText;
+            Promise.resolve(mgr.addDistance(lociA, lociB)).then(function () {
+                rec.refs = self._diffMeasurementRefs('distances', before);
+                self._measurements.push(rec);
+                self._emitMeasurementsChanged();
+                showToast(self, rec.valueText + (note ? ' · ' + note : ''));
+            }).catch(function (e) {
+                console.warn('[PhonosViewer] addDistance failed.', e);
+            });
             return true;
         } catch (e) {
             console.warn('[PhonosViewer] addDistance failed.', e);
@@ -3740,15 +4004,37 @@
         }
     };
 
-    PhonosViewer.prototype._addAngleMeasurement = function (lociA, lociB, lociC) {
+    PhonosViewer.prototype._addAngleMeasurement = function (lociA, lociB, lociC, infos) {
+        var self = this;
         var mgr = this._measurementManager();
         if (!mgr || !mgr.addAngle) {
-            console.warn('[PhonosViewer] measurement tools: structure.measurement.addAngle not available in this Mol* build.');
             showToast(this, window.i18n ? window.i18n.t('phonosViewer.measureUnavailable') : 'Measurement tools unavailable in this viewer build');
             return false;
         }
         try {
-            mgr.addAngle(lociA, lociB, lociC);
+            var before = this._snapshotMeasurementRefs('angles');
+            var a = infos && infos[0], b = infos && infos[1], c = infos && infos[2];
+            var ang = _computeAngle3D(a, b, c);
+            var rec = {
+                id: 'meas-' + (this._measurementNextId++),
+                type: 'angle',
+                label: _formatAtomTag(a) + ' — ' + _formatAtomTag(b) + ' — ' + _formatAtomTag(c),
+                value: ang,
+                valueText: ang != null ? (ang.toFixed(1) + '°') : 'Angle',
+                note: '',
+                atoms: [a, b, c],
+                loci: lociB,
+                refs: []
+            };
+            this._lastMeasurement = rec.label + ' = ' + rec.valueText;
+            Promise.resolve(mgr.addAngle(lociA, lociB, lociC)).then(function () {
+                rec.refs = self._diffMeasurementRefs('angles', before);
+                self._measurements.push(rec);
+                self._emitMeasurementsChanged();
+                showToast(self, 'Angle: ' + rec.valueText);
+            }).catch(function (e) {
+                console.warn('[PhonosViewer] addAngle failed.', e);
+            });
             return true;
         } catch (e) {
             console.warn('[PhonosViewer] addAngle failed.', e);
@@ -3756,13 +4042,167 @@
         }
     };
 
-    /* Remove all rendered distance/angle measurements and exit measurement
-       picking mode. Safe to call even if none were added. */
+    PhonosViewer.prototype._addDihedralMeasurement = function (lociA, lociB, lociC, lociD, infos) {
+        var self = this;
+        var mgr = this._measurementManager();
+        var a = infos && infos[0], b = infos && infos[1], c = infos && infos[2], d = infos && infos[3];
+        var dih = _computeDihedral3D(a, b, c, d);
+        var rec = {
+            id: 'meas-' + (this._measurementNextId++),
+            type: 'dihedral',
+            label: _formatAtomTag(a) + '–' + _formatAtomTag(b) + '–' + _formatAtomTag(c) + '–' + _formatAtomTag(d),
+            value: dih,
+            valueText: dih != null ? (dih.toFixed(1) + '°') : 'Dihedral',
+            note: 'Torsion angle',
+            atoms: [a, b, c, d],
+            loci: lociB,
+            refs: []
+        };
+        this._lastMeasurement = rec.label + ' = ' + rec.valueText;
+        if (mgr && mgr.addDihedral) {
+            try {
+                var before = this._snapshotMeasurementRefs('dihedrals');
+                Promise.resolve(mgr.addDihedral(lociA, lociB, lociC, lociD)).then(function () {
+                    rec.refs = self._diffMeasurementRefs('dihedrals', before);
+                    self._measurements.push(rec);
+                    self._emitMeasurementsChanged();
+                    showToast(self, 'Dihedral: ' + rec.valueText);
+                }).catch(function () {
+                    self._measurements.push(rec);
+                    self._emitMeasurementsChanged();
+                    showToast(self, 'Dihedral: ' + rec.valueText);
+                });
+                return true;
+            } catch (e) {}
+        }
+        this._measurements.push(rec);
+        this._emitMeasurementsChanged();
+        showToast(this, 'Dihedral: ' + rec.valueText);
+        return true;
+    };
+
+    PhonosViewer.prototype._addLabelMeasurement = function (loci, info) {
+        var self = this;
+        var mgr = this._measurementManager();
+        if (!mgr || !mgr.addLabel) {
+            showToast(this, '3D labels unavailable in this viewer build');
+            return false;
+        }
+        try {
+            var before = this._snapshotMeasurementRefs('labels');
+            var tag = _formatAtomTag(info);
+            var rec = {
+                id: 'meas-' + (this._measurementNextId++),
+                type: 'label',
+                label: tag,
+                value: null,
+                valueText: info && info.resname ? (info.resname + ' ' + (info.chain || '') + (info.resnum != null ? info.resnum : '')) : tag,
+                note: info && info.bFactor != null ? ('B/pLDDT ' + info.bFactor.toFixed(1)) : '',
+                atoms: [info],
+                loci: loci,
+                refs: []
+            };
+            Promise.resolve(mgr.addLabel(loci)).then(function () {
+                rec.refs = self._diffMeasurementRefs('labels', before);
+                self._measurements.push(rec);
+                self._emitMeasurementsChanged();
+                showToast(self, 'Pinned label: ' + tag);
+            }).catch(function (e) {
+                console.warn('[PhonosViewer] addLabel failed.', e);
+            });
+            return true;
+        } catch (e) {
+            console.warn('[PhonosViewer] addLabel failed.', e);
+            return false;
+        }
+    };
+
+    PhonosViewer.prototype.addLabelForResidue = function (chain, resNum, atomName) {
+        if (!this._initialized || !this.instance) return false;
+        var plugin = this.instance.plugin;
+        var loci = this._buildAtomLoci(plugin, chain, resNum, atomName || 'CA', null)
+            || this._tryBuildResidueLoci(plugin, chain, resNum);
+        if (!loci) return false;
+        var info = this._describeLoci(loci) || { chain: chain, resnum: resNum, resname: '', atomName: atomName || 'CA' };
+        return this._addLabelMeasurement(loci, info);
+    };
+
+    PhonosViewer.prototype.addDistanceBetweenResidues = function (chainA, resA, atomA, chainB, resB, atomB) {
+        if (!this._initialized || !this.instance) return false;
+        var plugin = this.instance.plugin;
+        var lociA = this._buildAtomLoci(plugin, chainA, resA, atomA || 'CA', null)
+            || this._tryBuildResidueLoci(plugin, chainA, resA);
+        var lociB = this._buildAtomLoci(plugin, chainB, resB, atomB || 'CA', null)
+            || this._tryBuildResidueLoci(plugin, chainB, resB);
+        if (!lociA || !lociB) return false;
+        var infoA = this._describeLoci(lociA) || { chain: chainA, resnum: resA, resname: '', atomName: atomA || 'CA' };
+        var infoB = this._describeLoci(lociB) || { chain: chainB, resnum: resB, resname: '', atomName: atomB || 'CA' };
+        return this._addDistanceMeasurement(lociA, lociB, [infoA, infoB]);
+    };
+
+    PhonosViewer.prototype.getMeasurements = function () {
+        return (this._measurements || []).map(function (m) {
+            return {
+                id: m.id,
+                type: m.type,
+                label: m.label,
+                value: m.value,
+                valueText: m.valueText,
+                note: m.note,
+                atoms: m.atoms
+            };
+        });
+    };
+
+    PhonosViewer.prototype.removeMeasurement = function (id) {
+        var self = this;
+        var idx = -1;
+        for (var i = 0; i < this._measurements.length; i++) {
+            if (this._measurements[i].id === id) { idx = i; break; }
+        }
+        if (idx < 0) return Promise.resolve(false);
+        var rec = this._measurements.splice(idx, 1)[0];
+        this._emitMeasurementsChanged();
+        if (rec && rec.refs && rec.refs.length) {
+            return this._deleteStateRefs(rec.refs);
+        }
+        return Promise.resolve(true);
+    };
+
+    PhonosViewer.prototype.focusMeasurement = function (id) {
+        for (var i = 0; i < this._measurements.length; i++) {
+            if (this._measurements[i].id === id) {
+                var rec = this._measurements[i];
+                if (rec.loci) return this._zoomToLoci(rec.loci, 5);
+                if (rec.atoms && rec.atoms[0] && rec.atoms[0].chain && rec.atoms[0].resnum != null) {
+                    return this.focusBallAndStick(rec.atoms[0].chain, rec.atoms[0].resnum, '#10b981', { zoom: true });
+                }
+            }
+        }
+        return false;
+    };
+
+    /* Remove all user measurements/labels (preserving active 3D ligand bonds
+       if only user measurements are cleared, or clearing everything safely). */
     PhonosViewer.prototype.clearMeasurements = function () {
         this._measurementMode = null;
         this._measurementPicks = [];
+        this._measurementInfos = [];
+        this._rulerActive = false;
+        var allRefs = [];
+        for (var i = 0; i < (this._measurements || []).length; i++) {
+            var refs = this._measurements[i].refs || [];
+            for (var j = 0; j < refs.length; j++) allRefs.push(refs[j]);
+        }
+        this._measurements = [];
+        this._emitMeasurementStep(null, 0, 0, null);
+        this._emitMeasurementsChanged();
+        if (allRefs.length) {
+            this._deleteStateRefs(allRefs);
+            return true;
+        }
         var mgr = this._measurementManager();
-        if (mgr && mgr.clear) {
+        if (mgr && mgr.clear && !(this._interactionBondRefs && this._interactionBondRefs.length)) {
             try { mgr.clear(); return true; } catch (e) { console.warn('[PhonosViewer] clearMeasurements failed.', e); }
         }
         return false;
@@ -3770,51 +4210,90 @@
 
     PhonosViewer.prototype.enableDistanceMeasurement = function () { return this._setMeasurementMode('distance'); };
     PhonosViewer.prototype.enableAngleMeasurement = function () { return this._setMeasurementMode('angle'); };
+    PhonosViewer.prototype.enableDihedralMeasurement = function () { return this._setMeasurementMode('dihedral'); };
+    PhonosViewer.prototype.enableLabelMode = function () { return this._setMeasurementMode('label'); };
     PhonosViewer.prototype.disableMeasurementMode = function () { return this._setMeasurementMode(null); };
 
     /* Render 3D dashed distance bonds between the active ligand and contacting
-       protein atoms/residues using Mol*'s measurement manager. */
+       protein atoms without destroying user distance/angle/label measurements. */
     PhonosViewer.prototype.showInteractionContacts3D = function (interactions, ligand, opts) {
         if (!this._initialized || !this.instance) return Promise.resolve(0);
         opts = opts || {};
         var self = this;
-        var list = (interactions || []).slice(0, opts.maxBonds || 24);
+        var list = (interactions || []).slice(0, opts.maxBonds || 28);
         return this._queueVisualUpdate(function () {
             var plugin = self.instance.plugin;
             var mgr = self._measurementManager();
             if (!plugin || !mgr || !mgr.addDistance) return 0;
-            try { mgr.clear(); } catch (e) {}
 
-            var ligChain = ligand && ligand.chain ? ligand.chain : null;
-            var ligNum = ligand && (ligand.resi != null ? ligand.resi : ligand.num);
-            var ligName = ligand && (ligand.resName || ligand.name);
-            var ligFallback = self._buildLigandLoci(plugin, ligChain, ligNum, ligName);
-            if (!ligFallback) return 0;
+            var clearPrev = (self._interactionBondRefs && self._interactionBondRefs.length)
+                ? self._deleteStateRefs(self._interactionBondRefs.splice(0))
+                : Promise.resolve();
 
-            var drawn = 0;
-            var seen = {};
-            for (var i = 0; i < list.length; i++) {
-                var inter = list[i];
-                var p = inter && inter.protein;
-                if (!p || p.resnum == null) continue;
-                var atomName = (p.atom && p.atom !== 'ring_centroid' && p.atom !== 'charge_centre') ? p.atom : null;
-                var dedupeKey = p.chain + ':' + p.resnum + ':' + (atomName || inter.type);
-                if (seen[dedupeKey]) continue;
-                seen[dedupeKey] = true;
+            return clearPrev.then(function () {
+                var ligChain = ligand && ligand.chain ? ligand.chain : null;
+                var ligNum = ligand && (ligand.resi != null ? ligand.resi : ligand.num);
+                var ligName = ligand && (ligand.resName || ligand.name);
+                var ligFallback = self._buildLigandLoci(plugin, ligChain, ligNum, ligName);
 
-                var protLoci = self._buildAtomLoci(plugin, p.chain, p.resnum, atomName, p.resname);
-                if (!protLoci) continue;
-                try {
-                    mgr.addDistance(protLoci, ligFallback);
-                    drawn++;
-                } catch (e) {}
-            }
-            return drawn;
+                var before = self._snapshotMeasurementRefs('distances');
+                var promises = [];
+                var seen = {};
+                for (var i = 0; i < list.length; i++) {
+                    var inter = list[i];
+                    var p = inter && inter.protein;
+                    if (!p || p.resnum == null) continue;
+                    var atomName = (p.atom && p.atom !== 'ring_centroid' && p.atom !== 'charge_centre') ? p.atom : null;
+                    var ligAtomName = (inter.ligand && inter.ligand.atom && inter.ligand.atom !== 'ring_centroid' && inter.ligand.atom !== 'charge_centre')
+                        ? inter.ligand.atom : null;
+                    var ligKey = inter.ligand_atom_index != null ? ('idx:' + inter.ligand_atom_index)
+                        : (ligAtomName || (inter.ligand_coord ? inter.ligand_coord.join(',') : ''));
+                    var dedupeKey = p.chain + ':' + p.resnum + ':' + (atomName || inter.type) + ':' + ligKey;
+                    if (seen[dedupeKey]) continue;
+                    seen[dedupeKey] = true;
+
+                    var protLoci = atomName
+                        ? self._buildAtomLoci(plugin, p.chain, p.resnum, atomName, p.resname)
+                        : ((inter.protein_coord && self._buildAtomLociNearCoord(plugin, inter.protein_coord, 1.9))
+                            || self._buildAtomLoci(plugin, p.chain, p.resnum, null, p.resname));
+                    if (!protLoci) continue;
+
+                    // Prefer exact 3D ligand atom coordinate match (works for PDB, mmCIF, and overlaid SDF/MOL2!)
+                    var targetLigLoci = null;
+                    if (inter.ligand_coord) {
+                        var tol = inter.ligand_atom_index != null ? 0.55 : 1.9;
+                        targetLigLoci = self._buildAtomLociNearCoord(plugin, inter.ligand_coord, tol);
+                    }
+                    if (!targetLigLoci && ligAtomName) {
+                        targetLigLoci = self._buildAtomLoci(plugin, ligChain, ligNum, ligAtomName, ligName);
+                    }
+                    if (!targetLigLoci) targetLigLoci = ligFallback;
+                    if (!targetLigLoci) continue;
+
+                    try {
+                        if (inter.type === 'water_bridge' && inter.water && inter.water.coord) {
+                            var waterLoci = self._buildAtomLociNearCoord(plugin, inter.water.coord, 0.55);
+                            if (waterLoci) {
+                                promises.push(Promise.resolve(mgr.addDistance(protLoci, waterLoci)).catch(function () {}));
+                                promises.push(Promise.resolve(mgr.addDistance(waterLoci, targetLigLoci)).catch(function () {}));
+                                continue;
+                            }
+                        }
+                        promises.push(Promise.resolve(mgr.addDistance(protLoci, targetLigLoci)).catch(function () {}));
+                    } catch (e) {}
+                }
+                return Promise.all(promises).then(function () {
+                    self._interactionBondRefs = self._diffMeasurementRefs('distances', before);
+                    return promises.length;
+                });
+            });
         }, false);
     };
 
     PhonosViewer.prototype.clearInteractionContacts3D = function () {
-        return this.clearMeasurements();
+        var refs = (this._interactionBondRefs || []).splice(0);
+        if (refs.length) return this._deleteStateRefs(refs);
+        return Promise.resolve(false);
     };
 
     PhonosViewer.prototype._focusLociRep = function (loci) {
@@ -3917,12 +4396,12 @@
         var data = [];
         for (var i = 0; i < selections.length; i++) {
             var s = selections[i];
-            data.push({
-                struct_asym_id: s.chain,
-                start_residue_number: s.start,
-                end_residue_number: s.end,
-                color: s.color || '#10b981'
-            });
+            var ch = s.authChain || s.chain;
+            var start = s.start != null ? s.start : s.resi;
+            var end = s.end != null ? s.end : start;
+            if (ch != null && start != null) {
+                data.push(residueRunEntry(ch, start, end, s.color || '#10b981'));
+            }
         }
         var nonSel = nonSelectedColor || '#505055';
         if (opts && opts.persist) {
@@ -3931,8 +4410,93 @@
             this._customSelectData = { data: data, nonSelectedColor: nonSel };
         }
         return this._queueVisualUpdate(function () {
-            return self.instance.visual.select({ data: data, nonSelectedColor: nonSel });
+            var payload = { data: data };
+            if (nonSelectedColor !== null) payload.nonSelectedColor = nonSel;
+            return self.instance.visual.select(payload);
         }, false);
+    };
+
+    /* Focus and render a list of residue selections [{chain, start, end, color?}]
+       as ball-and-stick pocket / motif spotlight, with optional dimming (isolate). */
+    PhonosViewer.prototype.focusResiduesList = function (selections, opts) {
+        if (!this._initialized || !this.instance || !selections || !selections.length) return Promise.resolve(false);
+        opts = opts || {};
+        var self = this;
+        return this._queueVisualUpdate(function () {
+            var plugin = self.instance.plugin;
+            var loci = self._buildRangesLoci(plugin, selections);
+            if (loci) {
+                if (opts.ballAndStick !== false) self._focusLociRep(loci);
+                if (opts.zoom !== false) self._zoomToLoci(loci, opts.extraRadius != null ? opts.extraRadius : 5);
+                if (opts.highlight !== false) self._highlightLoci(loci);
+            }
+            if (opts.isolate || opts.color) {
+                var data = [];
+                for (var i = 0; i < selections.length; i++) {
+                    var s = selections[i];
+                    var start = s.start != null ? s.start : s.resi;
+                    var end = s.end != null ? s.end : start;
+                    data.push(residueRunEntry(s.chain || 'A', start, end, s.color || opts.color || '#10b981'));
+                }
+                var payload = { data: data };
+                if (opts.isolate) payload.nonSelectedColor = opts.dimColor || '#262b33';
+                try { self.instance.visual.select(payload); } catch (e) {}
+            }
+            return !!loci;
+        }, false);
+    };
+
+    /* Hide / show specific chains on the primary structure using Mol*'s
+       selection + component intersection, or clean fallback dimming. */
+    PhonosViewer.prototype._applyHiddenChainsWork = function () {
+        var plugin = this.instance && this.instance.plugin;
+        if (!plugin || !plugin.managers || !plugin.managers.structure) return Promise.resolve(false);
+        var structs = plugin.managers.structure.hierarchy && plugin.managers.structure.hierarchy.current &&
+            plugin.managers.structure.hierarchy.current.structures;
+        if (!structs || !structs.length) return Promise.resolve(false);
+        var hidden = this._hiddenChains || {};
+        var hiddenKeys = Object.keys(hidden).filter(function (k) { return !!hidden[k]; });
+        if (!hiddenKeys.length) return Promise.resolve(true);
+
+        var visibleLoci = this._buildLociByPredicate(plugin, function (chainId) {
+            return !hidden[chainId];
+        }, { structureIndex: 0 });
+        if (!visibleLoci) return Promise.resolve(false);
+
+        try {
+            var selMgr = plugin.managers.structure.selection;
+            var compMgr = plugin.managers.structure.component;
+            if (selMgr && selMgr.fromLoci && compMgr && compMgr.modifyByCurrentSelection) {
+                selMgr.clear();
+                selMgr.fromLoci('set', visibleLoci);
+                return Promise.resolve(compMgr.modifyByCurrentSelection([structs[0]], 'intersect'))
+                    .then(function () {
+                        try { selMgr.clear(); } catch (e) {}
+                        return true;
+                    }).catch(function () {
+                        try { selMgr.clear(); } catch (e) {}
+                        return false;
+                    });
+            }
+        } catch (e) {}
+        return Promise.resolve(false);
+    };
+
+    PhonosViewer.prototype.setHiddenChains = function (hiddenMap) {
+        var self = this;
+        this._hiddenChains = {};
+        if (hiddenMap && typeof hiddenMap === 'object') {
+            Object.keys(hiddenMap).forEach(function (k) {
+                if (hiddenMap[k]) self._hiddenChains[k] = true;
+            });
+        }
+        return this._queueVisualUpdate(function () {
+            return self._applyHiddenChainsWork();
+        }, false);
+    };
+
+    PhonosViewer.prototype.getHiddenChains = function () {
+        return Object.assign({}, this._hiddenChains || {});
     };
 
     PhonosViewer.prototype.highlightResidues = function (selections) {
@@ -4104,19 +4668,244 @@
         return true;
     };
 
-    PhonosViewer.prototype.setClipSlab = function (percent) {
-        var p = Math.max(0, Math.min(95, Number(percent) || 0));
+    /* ---- Camera, Projection, Clipping, Axes, Models & Native UI ------ */
+
+    PhonosViewer.prototype.setCameraMode = function (mode) {
+        var m = mode === 'orthographic' ? 'orthographic' : 'perspective';
+        this._cameraMode = m;
         var plugin = this.instance && this.instance.plugin;
-        if (!plugin || !plugin.canvas3d || !plugin.canvas3d.setProps) return false;
+        var c3d = plugin && plugin.canvas3d;
+        if (!c3d || !c3d.setProps) return false;
         try {
-            plugin.canvas3d.setProps({
-                camera: { clipping: { far: p > 0, minNear: 0.1 } },
-                cameraFog: { name: 'on', params: { intensity: p > 0 ? Math.min(80, 15 + p * 0.65) : 15 } }
-            });
+            c3d.setProps({ camera: { mode: m } });
+            if (c3d.requestDraw) c3d.requestDraw();
             return true;
         } catch (e) {
+            console.warn('[PhonosViewer] setCameraMode failed', e);
             return false;
         }
+    };
+
+    PhonosViewer.prototype.getCameraMode = function () {
+        try {
+            var c3d = this.instance && this.instance.plugin && this.instance.plugin.canvas3d;
+            if (c3d && c3d.props && c3d.props.camera && c3d.props.camera.mode) return c3d.props.camera.mode;
+        } catch (e) {}
+        return this._cameraMode || 'perspective';
+    };
+
+    PhonosViewer.prototype.setAxesVisible = function (visible) {
+        this._axesVisible = !!visible;
+        var plugin = this.instance && this.instance.plugin;
+        var c3d = plugin && plugin.canvas3d;
+        if (!c3d || !c3d.setProps) return false;
+        try {
+            var helperProps = c3d.props && c3d.props.camera && c3d.props.camera.helper;
+            if (helperProps && helperProps.axes !== undefined) {
+                c3d.setProps({ camera: { helper: { axes: { name: visible ? 'on' : 'off', params: {} } } } });
+                if (c3d.requestDraw) c3d.requestDraw();
+                return true;
+            }
+        } catch (e) {
+            console.warn('[PhonosViewer] setAxesVisible failed', e);
+        }
+        return false;
+    };
+
+    PhonosViewer.prototype.getAxesVisible = function () {
+        return !!this._axesVisible;
+    };
+
+    PhonosViewer.prototype.getCameraSnapshot = function () {
+        try {
+            var c3d = this.instance && this.instance.plugin && this.instance.plugin.canvas3d;
+            if (c3d && c3d.camera && c3d.camera.getSnapshot) {
+                var s = c3d.camera.getSnapshot();
+                return {
+                    mode: s.mode,
+                    fov: s.fov,
+                    position: Array.prototype.slice.call(s.position),
+                    target: Array.prototype.slice.call(s.target),
+                    up: Array.prototype.slice.call(s.up),
+                    radius: s.radius,
+                    radiusMax: s.radiusMax,
+                    fog: s.fog,
+                    clipFar: s.clipFar,
+                    minNear: s.minNear
+                };
+            }
+        } catch (e) {}
+        return null;
+    };
+
+    PhonosViewer.prototype.setCameraSnapshot = function (snapshot, durationMs) {
+        if (!snapshot) return false;
+        try {
+            var plugin = this.instance && this.instance.plugin;
+            var dur = durationMs == null ? 260 : durationMs;
+            if (plugin && plugin.managers && plugin.managers.camera && plugin.managers.camera.setSnapshot) {
+                plugin.managers.camera.setSnapshot(snapshot, dur);
+                return true;
+            }
+            var c3d = plugin && plugin.canvas3d;
+            if (c3d && c3d.camera && c3d.camera.setState) {
+                c3d.camera.setState(snapshot, dur);
+                if (c3d.requestDraw) c3d.requestDraw();
+                return true;
+            }
+        } catch (e) {
+            console.warn('[PhonosViewer] setCameraSnapshot failed', e);
+        }
+        return false;
+    };
+
+    PhonosViewer.prototype.setCameraOrientation = function (dir) {
+        var snap = this.getCameraSnapshot();
+        if (!snap) return false;
+        var t = snap.target || [0, 0, 0];
+        var p = snap.position || [0, 0, 50];
+        var dx = p[0] - t[0], dy = p[1] - t[1], dz = p[2] - t[2];
+        var dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || Math.max((snap.radius || 20) * 2.5, 40);
+        var map = {
+            front:  { d: [0, 0, 1],  u: [0, 1, 0] },
+            back:   { d: [0, 0, -1], u: [0, 1, 0] },
+            right:  { d: [1, 0, 0],  u: [0, 1, 0] },
+            left:   { d: [-1, 0, 0], u: [0, 1, 0] },
+            top:    { d: [0, 1, 0],  u: [0, 0, -1] },
+            bottom: { d: [0, -1, 0], u: [0, 0, 1] }
+        };
+        var spec = map[String(dir || 'front').toLowerCase()] || map.front;
+        var next = Object.assign({}, snap, {
+            position: [t[0] + spec.d[0] * dist, t[1] + spec.d[1] * dist, t[2] + spec.d[2] * dist],
+            up: spec.u.slice()
+        });
+        return this.setCameraSnapshot(next, 280);
+    };
+
+    PhonosViewer.prototype.setSpinSpeed = function (speed) {
+        var s = Math.max(0.1, Math.min(5, Number(speed) || 1));
+        this._spinSpeed = s;
+        var c3d = this.instance && this.instance.plugin && this.instance.plugin.canvas3d;
+        if (this._spinning && c3d && c3d.setProps && c3d.props && c3d.props.trackball) {
+            try {
+                c3d.setProps({ trackball: { animate: { name: 'spin', params: { speed: s } } } });
+                return true;
+            } catch (e) {}
+        }
+        return false;
+    };
+
+    PhonosViewer.prototype.setClipping = function (opts) {
+        opts = opts || {};
+        var plugin = this.instance && this.instance.plugin;
+        var c3d = plugin && plugin.canvas3d;
+        if (!c3d || !c3d.setProps) return false;
+        try {
+            var props = c3d.props || {};
+            var bs = c3d.boundingSphereVisible || c3d.boundingSphere || { radius: 40 };
+            var radius = Math.max(10, bs.radius || 40);
+            var update = {};
+
+            if (opts.fog !== undefined) {
+                var fogPct = Math.max(0, Math.min(100, Number(opts.fog) || 0));
+                update.cameraFog = fogPct > 0
+                    ? { name: 'on', params: { intensity: Math.round(fogPct) } }
+                    : { name: 'off', params: {} };
+            }
+
+            if (opts.near !== undefined || opts.slab !== undefined || opts.far !== undefined) {
+                var nearPct = Math.max(0, Math.min(90, Number(opts.near != null ? opts.near : 0)));
+                var slabPct = Math.max(0, Math.min(95, Number(opts.slab != null ? opts.slab : 0)));
+                var clipObj = {
+                    far: opts.far !== false,
+                    minNear: nearPct > 0 ? Math.max(5, radius * (nearPct / 45)) : 5
+                };
+                if (slabPct > 0) {
+                    clipObj.radius = Math.max(2, radius * (1 - slabPct / 100));
+                } else {
+                    clipObj.radius = 0;
+                }
+                if (props.cameraClipping !== undefined) {
+                    update.cameraClipping = Object.assign({}, props.cameraClipping, clipObj);
+                } else if (props.camera && props.camera.clipping !== undefined) {
+                    update.camera = { clipping: clipObj };
+                }
+            }
+
+            if (Object.keys(update).length) {
+                c3d.setProps(update);
+                if (c3d.requestDraw) c3d.requestDraw();
+            }
+            return true;
+        } catch (e) {
+            console.warn('[PhonosViewer] setClipping failed', e);
+            return false;
+        }
+    };
+
+    PhonosViewer.prototype.setClipSlab = function (percent) {
+        var p = Math.max(0, Math.min(95, Number(percent) || 0));
+        return this.setClipping({ slab: p, fog: p > 0 ? Math.min(85, 15 + p * 0.7) : 15, far: true });
+    };
+
+    PhonosViewer.prototype.toggleMolstarNativeUI = function (visible) {
+        if (!this._initialized || !this.instance) return false;
+        var next = (visible === undefined) ? !this._nativeUiVisible : !!visible;
+        this._nativeUiVisible = next;
+        if (this.container) {
+            this.container.classList.toggle('phonos-native-molstar-ui', next);
+        }
+        try { this.instance.canvas.toggleControls(next); } catch (e) {}
+        return next;
+    };
+
+    PhonosViewer.prototype.getModelCount = function () {
+        try {
+            var plugin = this.instance && this.instance.plugin;
+            var trajs = plugin && plugin.managers && plugin.managers.structure &&
+                plugin.managers.structure.hierarchy && plugin.managers.structure.hierarchy.current &&
+                plugin.managers.structure.hierarchy.current.trajectories;
+            if (trajs && trajs.length && trajs[0].cell && trajs[0].cell.obj && trajs[0].cell.obj.data) {
+                var fc = trajs[0].cell.obj.data.frameCount;
+                if (typeof fc === 'number' && fc > 0) return fc;
+            }
+        } catch (e) {}
+        return 1;
+    };
+
+    PhonosViewer.prototype.getCurrentModelIndex = function () {
+        return this._currentModelIndex || 0;
+    };
+
+    PhonosViewer.prototype.setModelIndex = function (idx) {
+        var self = this;
+        var total = this.getModelCount();
+        var clamped = Math.max(0, Math.min(Math.max(0, total - 1), parseInt(idx, 10) || 0));
+        try {
+            var plugin = this.instance && this.instance.plugin;
+            var trajs = plugin && plugin.managers && plugin.managers.structure &&
+                plugin.managers.structure.hierarchy && plugin.managers.structure.hierarchy.current &&
+                plugin.managers.structure.hierarchy.current.trajectories;
+            var modelCell = trajs && trajs[0] && trajs[0].models && trajs[0].models[0] && trajs[0].models[0].cell;
+            if (modelCell && modelCell.transform && modelCell.transform.ref && plugin.build) {
+                var snap = this.getCameraSnapshot();
+                var update = plugin.build();
+                update.to(modelCell.transform.ref).update(function (old) {
+                    return Object.assign({}, old, { modelIndex: clamped });
+                });
+                return Promise.resolve(update.commit()).then(function () {
+                    self._currentModelIndex = clamped;
+                    if (snap) self.setCameraSnapshot(snap, 0);
+                    return true;
+                }).catch(function (e) {
+                    console.warn('[PhonosViewer] setModelIndex commit failed', e);
+                    return false;
+                });
+            }
+        } catch (e) {
+            console.warn('[PhonosViewer] setModelIndex failed', e);
+        }
+        return Promise.resolve(false);
     };
 
     PhonosViewer.prototype.toggleFullscreen = function () {
@@ -4554,81 +5343,38 @@
     };
 
     PhonosViewer.prototype.toggleDistanceRuler = function (forceState) {
-        var self = this;
-        this._rulerActive = (forceState !== undefined) ? !!forceState : !this._rulerActive;
-        this._rulerFirstAtom = null;
-        var hud = this._ensureScientificHud();
-        if (!this._rulerActive) {
-            if (hud) hud.style.display = 'none';
-            showToast(this, 'Distance ruler off');
-            return false;
+        var next = (forceState !== undefined) ? !!forceState : (this._measurementMode !== 'distance');
+        if (next) {
+            this.enableDistanceMeasurement();
+            showToast(this, 'Distance tool ON — click two atoms in 3D');
+            return true;
         }
-        var plugin = this.instance && this.instance.plugin;
-        var interaction = plugin && plugin.behaviors && plugin.behaviors.interaction;
-        if (interaction && interaction.click && !this._rulerSub) {
-            this._rulerSub = interaction.click.subscribe(function (ev) {
-                if (!self._rulerActive) return;
-                var info = self._describeLoci(ev && ev.current && ev.current.loci);
-                if (!info || info.x === null) return;
-                if (!self._rulerFirstAtom) {
-                    self._rulerFirstAtom = info;
-                    if (hud) {
-                        hud.style.display = 'block';
-                        hud.textContent = '📏 Atom 1: ' + (info.chain || 'A') + ':' + info.resname + info.resnum + '.' + info.atomName + ' — click second atom…';
-                    }
-                } else {
-                    var a = self._rulerFirstAtom;
-                    var dx = info.x - a.x, dy = info.y - a.y, dz = info.z - a.z;
-                    var dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    var note = dist < 3.5 ? ' (H-bond / salt-bridge range)' : (dist < 5.0 ? ' (hydrophobic contact)' : '');
-                    var label = '📏 ' + (a.chain || 'A') + ':' + a.resname + a.resnum + '.' + a.atomName +
-                        ' ↔ ' + (info.chain || 'A') + ':' + info.resname + info.resnum + '.' + info.atomName +
-                        ' = ' + dist.toFixed(2) + ' Å' + note;
-                    self._lastMeasurement = label;
-                    self._rulerFirstAtom = null;
-                    if (hud) {
-                        hud.style.display = 'block';
-                        hud.textContent = label;
-                    }
-                    showToast(self, dist.toFixed(2) + ' Å');
-                }
-            });
-        }
-        if (interaction && interaction.hover && !this._hoverHudSub) {
-            this._hoverHudSub = interaction.hover.subscribe(function (ev) {
-                if (self._rulerFirstAtom) return;
-                var info = self._describeLoci(ev && ev.current && ev.current.loci);
-                if (!info || !hud) return;
-                var bf = info.bFactor !== null ? (' · pLDDT/B ' + (info.bFactor <= 1.0 && info.bFactor > 0 ? (info.bFactor * 100).toFixed(1) : info.bFactor.toFixed(1))) : '';
-                hud.style.display = 'block';
-                hud.textContent = (info.chain || 'A') + ':' + info.resname + ' ' + info.resnum + ' · ' + info.atomName + ' (' + info.element + ')' + bf;
-            });
-        }
-        if (hud) {
-            hud.style.display = 'block';
-            hud.textContent = '📏 Distance Ruler ON — click any two atoms to measure Ångström distance';
-        }
-        showToast(this, 'Distance ruler ON (M)');
-        return true;
+        this.disableMeasurementMode();
+        showToast(this, 'Distance tool OFF');
+        return false;
     };
 
-    PhonosViewer.prototype.exportCoordinates = function () {
-        var src = this._currentSource;
-        if (!src) {
+    PhonosViewer.prototype.exportCoordinates = function (filename) {
+        var raw = this._rawData || (this._currentSource && this._currentSource.rawData);
+        var src = this._currentSource || {};
+        if (!raw && !src.url) {
             showToast(this, 'No structure loaded to export');
-            return;
+            return false;
         }
-        if (src.rawData) {
-            var fmt = (src.format || 'pdb').toLowerCase() === 'mmcif' ? 'cif' : (src.format || 'pdb');
-            var blob = new Blob([src.rawData], { type: 'chemical/x-' + fmt });
+        var fmt = (this._rawFormat || src.format || 'pdb').toLowerCase();
+        var ext = (fmt === 'mmcif' || fmt === 'cif') ? 'cif' : fmt;
+        var outName = filename || ('phonos-structure-' + nowStamp() + '.' + ext);
+        if (raw) {
+            var blob = new Blob([raw], { type: 'chemical/x-' + ext });
             var url = URL.createObjectURL(blob);
-            downloadDataUrl(url, 'phonos-structure-' + nowStamp() + '.' + fmt);
-            setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
-            showToast(this, 'Exported .' + fmt);
-        } else if (src.url) {
-            downloadDataUrl(src.url, 'phonos-structure-' + nowStamp() + '.' + (src.format || 'pdb'));
-            showToast(this, 'Downloading coordinates…');
+            downloadDataUrl(url, outName);
+            setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 2000);
+            showToast(this, 'Exported ' + outName);
+            return true;
         }
+        downloadDataUrl(src.url, outName);
+        showToast(this, 'Downloading coordinates…');
+        return true;
     };
 
     PhonosViewer.prototype.askCopilotAboutStructure = function () {
@@ -4648,6 +5394,9 @@
     PhonosViewer.prototype.destroy = function () {
         this._destroyed = true;
         this.disablePicking();
+        if (this._measurementClickSub) { try { this._measurementClickSub.unsubscribe(); } catch (e) {} this._measurementClickSub = null; }
+        if (this._rulerSub) { try { this._rulerSub.unsubscribe(); } catch (e) {} this._rulerSub = null; }
+        if (this._hoverHudSub) { try { this._hoverHudSub.unsubscribe(); } catch (e) {} this._hoverHudSub = null; }
         clearTimeout(this._loadingTimer);
         clearTimeout(this._toastTimer);
         for (var i = 0; i < this._blobUrls.length; i++) {
@@ -4655,6 +5404,7 @@
         }
         this._blobUrls = [];
         if (this._panel && this._panel.parentNode) this._panel.remove();
+        if (this._sciHud && this._sciHud.parentNode) this._sciHud.remove();
         if (this._shortcutSheet && this._shortcutSheet.parentNode) this._shortcutSheet.remove();
         this._shortcutSheet = null;
         if (this._toast && this._toast.parentNode) this._toast.remove();
@@ -4665,6 +5415,9 @@
         this._loadedCallbacks = [];
         this._currentSource = null;
         this._appendedRaw = [];
+        this._measurements = [];
+        this._interactionBondRefs = [];
+        this._hiddenChains = {};
     };
 
     /* ---- Static ------------------------------------------------------ */

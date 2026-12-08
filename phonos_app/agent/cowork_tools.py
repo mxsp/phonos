@@ -610,7 +610,8 @@ def delegate_parallel(ctx: ToolContext, args: dict) -> dict:
 _PATH = {"path": {"type": "string", "description": "Path relative to the workspace root, e.g. analysis/plot.py"}}
 _ROLE = {"type": "string", "enum": list(subagents.ROLES),
          "description": "researcher (literature, databases, web), analyst (data, structures, sequences, numbers), "
-                        "coder (writes code), reviewer (checks a draft, plan or claim), summarizer, general"}
+                        "coder (writes code), reviewer (checks a draft, plan or claim), summarizer, "
+                        "crispr (CRISPR-GPT guide & Cas design), general"}
 _BRIEF = {"type": "string", "description": "A self-contained brief; the helper cannot see this chat. State the goal, "
                                            "what is known (exact ids, sequences, file and job ids, constraints) and "
                                            "what to return in which form (table, ranked list, yes/no with evidence)."}

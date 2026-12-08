@@ -1,0 +1,18 @@
+{
+  "id": "cellgemma-live",
+  "name": "CellGemma Live",
+  "version": "1.1.0",
+  "description": "CellGemma single-cell perturbation studio: drugs (incl. combinations), CRISPR knockdowns, cytokines and clinical treatments on a sample cell or your own profile. Every predicted gene with mean shift and residual, the exact prompt and raw output.",
+  "author": "Phonos",
+  "entry": "index.html",
+  "icon": "icon.svg",
+  "color": "#14b8a6",
+  "permissions": [
+    "project:read",
+    "files:read",
+    "models:read",
+    "jobs:read",
+    "jobs:write"
+  ],
+  "sdk": 1
+}

@@ -74,6 +74,12 @@ TESTS=(
   tests/test_user_model_aliases.py
   tests/test_job_status_sync.py
   tests/test_startup_recovery.py
+  tests/test_remote_workers.py
+  tests/test_remote_links.py
+  tests/test_agent_crispr.py
+  tests/test_alphagenome_and_af3.py
+  tests/test_cellgemma_jobs.py
+  tests/test_visualizer_workbench.py
 )
 
 failed=()

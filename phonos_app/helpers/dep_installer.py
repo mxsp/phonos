@@ -74,9 +74,10 @@ SYSTEM_PACKAGES: Dict[str, Dict[str, List[List[str]]]] = {
 # Items the UI can ask to fix, in the order they run (Docker before Redis: Redis prefers a container).
 FIXABLE = ("packages", "docker", "redis", "gpu", "relaunch")
 
-# Optional Python packages installed automatically (the Docker SDK powers notebook kernels); the other
-# extras (GeoIP, quantum) are large and opt-in: pip install -e '.[geoip]' / '.[quantum]'.
-AUTO_OPTIONAL = ("docker",)
+# Optional Python packages installed automatically (Docker SDK powers notebook kernels;
+# alphagenome powers the Google DeepMind AlphaGenome hosted API). The other extras
+# (GeoIP, quantum) are large and opt-in: pip install -e '.[geoip]' / '.[quantum]'.
+AUTO_OPTIONAL = ("docker", "alphagenome")
 
 DOCKERD_LOG = "/var/log/phonos-dockerd.log"
 SETTINGS_FILE = "auto-install.json"
@@ -550,8 +551,10 @@ def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=
     """Start what should be running: Docker, Phonos' Redis, and Phonos containers.
 
     ``explicit`` (an admin pressed the button): stopped Phonos containers are started. At launch
-    (``explicit=False``) only the containers in autostart start. Missing model servers are never re-deployed
-    here (that would build and download gigabytes without anyone asking); the Model Library offers it.
+    (``explicit=False``) only the containers in autostart start. Model servers start only when they are in
+    autostart, either way: "Fix" and "Relaunch services" run this too, and must not bring back a model the
+    admin stopped (each takes gigabytes of memory); Model Library starts them one by one. Missing model
+    servers are never re-deployed here (that would build and download gigabytes without anyone asking).
     """
     say(step="Relaunching services")
     done: List[str] = []
@@ -580,11 +583,12 @@ def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=
         listing = {}
     grouped = listing.get("containers") or {}
     # Only Phonos' own containers: "other" holds containers Phonos did not create.
-    own = [c for kind, rows in grouped.items() if kind != "other" for c in rows or []]
-    for c in own:
+    own = [(kind, c) for kind, rows in grouped.items() if kind != "other" for c in rows or []]
+    for kind, c in own:
         state = str(c.get("state") or "").lower()
         ref = c.get("name") or c.get("id")
-        if state in ("exited", "created", "stopped", "dead") and not (explicit or c.get("autostart") or c.get("core")):
+        may_start = c.get("autostart") or c.get("core") or (explicit and kind != "model")
+        if state in ("exited", "created", "stopped", "dead") and not may_start:
             continue  # not in autostart: it only runs when someone starts it
         if state in ("exited", "created", "stopped", "dead"):
             try:
@@ -607,8 +611,8 @@ def relaunch(runner: _Privileged, base_dir: Path, mode: Optional[str], say, app=
 
 
 def _relaunch_models(say, app=None, *, explicit: bool = True) -> List[str]:
-    """Start stopped model servers (at launch: only those in autostart). Missing ones are reported, never
-    re-deployed automatically."""
+    """Start the stopped model servers that are in autostart (``explicit`` does not change that: a model
+    the admin stopped stays stopped). Missing ones are reported, never re-deployed automatically."""
     if app is None:
         if "phonos_app.app" not in sys.modules:
             # Launcher stage: don't import the whole app early just for this.
@@ -630,7 +634,7 @@ def _relaunch_models(say, app=None, *, explicit: bool = True) -> List[str]:
             deployments = dep.reconcile_deployments(db)
             for model_id, d in deployments.items():
                 status = str(d.get("status") or "").lower()
-                if status == "stopped" and not (explicit or d.get("autostart")):
+                if status == "stopped" and not d.get("autostart"):
                     continue
                 if status == "stopped":
                     try:

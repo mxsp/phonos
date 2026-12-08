@@ -378,6 +378,8 @@ def handle_job_status_update(data, r=None):
                     'num_poses', 'ligand_file_type', 'input_ligand_smiles',
                     # General fields
                     'structure_format', 'model_used',
+                    # CellGemma: headline, counts and top genes of the perturbation prediction
+                    'cellgemma_output',
                 )
                 for meta_key in WORKER_METADATA_KEYS:
                     val = result_data.get(meta_key)

@@ -37,6 +37,7 @@ Full license texts of Python packages ship inside their distributions (`pip-lice
 | Biopython | BSD-3-Clause (alternatively the "Biopython License Agreement") | |
 | RDKit | BSD-3-Clause | |
 | NumPy, pandas, SciPy | BSD-3-Clause | |
+| alphagenome (Google DeepMind AlphaGenome Python API client) | Apache-2.0 | Hosted API usage governed by AlphaGenome Model Terms of Use (non-commercial) |
 | pytest, flake8 (dev only) | MIT | not shipped |
 | torch (`[models]` extra, dev) | BSD-3-Clause | CPU wheel in dev; model containers install their own |
 
@@ -112,7 +113,7 @@ Code and weights often differ. `Commercial` refers to the model's own terms; Pho
 | Evo 2 | Apache-2.0 | Apache-2.0 (HF card) | yes | no | [code](https://github.com/ArcInstitute/evo2) · [weights](https://huggingface.co/arcinstitute/evo2_7b) · [paper](https://doi.org/10.1101/2025.02.18.638918) |
 | RFdiffusion | BSD-3-Clause | BSD-3-Clause per upstream, **verify** (SE(3)-Transformer / RoseTTAFold-derived parts not itemised) | yes (README) | no | [code](https://github.com/RosettaCommons/RFdiffusion) · [license](https://github.com/RosettaCommons/RFdiffusion/blob/main/LICENSE) · [paper](https://doi.org/10.1038/s41586-023-06415-8) |
 | OpenFold3 | Apache-2.0 | Apache-2.0, HF repo gated | yes | via Hugging Face | [code](https://github.com/aqlaboratory/openfold-3) · [weights](https://huggingface.co/OpenFold/OpenFold3) |
-| **AlphaFold 3** | CC-BY-NC-SA-4.0 | **AF3 Model Parameters Terms**: non-commercial organizations, request required, no redistribution | **no** | **yes** | [code](https://github.com/google-deepmind/alphafold3) · [weights terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) · [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) · [paper](https://doi.org/10.1038/s41586-024-07487-w) |
+| **AlphaFold 3** | CC-BY-NC-SA-4.0 | **AF3 Model Parameters Terms**: non-commercial organizations, request required, no redistribution | **no** | **yes** | [code](https://github.com/google-deepmind/alphafold3) · [request weights](https://forms.gle/svvpY4u2jsHEwWYS6) · [weights terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) · [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) · [AlphaFold Server](https://alphafoldserver.com) · [paper](https://doi.org/10.1038/s41586-024-07487-w) |
 | AlphaFold2 (via ColabFold) | Apache-2.0 (ColabFold MIT) | CC-BY-4.0 | yes | no | [AF2](https://github.com/google-deepmind/alphafold#model-parameters-license) · [ColabFold](https://github.com/sokrypton/ColabFold) · [paper](https://doi.org/10.1038/s41586-021-03819-2) |
 | Chai-1 | Apache-2.0 | Apache-2.0 | yes | no | [code](https://github.com/chaidiscovery/chai-lab) · [paper](https://doi.org/10.1101/2024.10.10.615955) |
 | Protenix (catalog only) | Apache-2.0 | Apache-2.0 for v0.5 / v1; **protenix-v2 weights proprietary** | conditional | no | [code](https://github.com/bytedance/Protenix) · [paper](https://doi.org/10.1101/2025.01.08.631967) |
@@ -128,6 +129,7 @@ Code and weights often differ. `Commercial` refers to the model's own terms; Pho
 | ProstT5 | MIT | MIT (Hugging Face card) | yes | no | [code](https://github.com/mheinzinger/ProstT5) · [weights](https://huggingface.co/Rostlab/ProstT5) · [paper](https://doi.org/10.1093/nargab/lqae150) |
 | ProtGPT2 | MIT (repository LICENSE) | **Apache-2.0 per the HF card, MIT per the repository LICENSE file**, **verify** | yes | no | [code](https://huggingface.co/nferruz/ProtGPT2) · [weights](https://huggingface.co/nferruz/ProtGPT2) · [paper](https://doi.org/10.1038/s41467-022-32007-7) |
 | CellGemma | Apache-2.0 (Space code) | Apache-2.0 (model card; built on Gemma 4 E4B, not gated) | yes | no | [code](https://huggingface.co/spaces/google/cellgemma) · [weights](https://huggingface.co/google/cellgemma-e4b) · [license](https://ai.google.dev/gemma/apache_2) |
+| **AlphaGenome** | Apache-2.0 | **AlphaGenome Model Terms of Use** (non-commercial research only, HF gated, no clinical use) | **no** | **yes** (terms + HF gate) | [research code](https://github.com/google-deepmind/alphagenome_research) · [API client](https://github.com/google-deepmind/alphagenome) · [weights](https://huggingface.co/google/alphagenome-all-folds) · [API portal](https://deepmind.google.com/science/alphagenome) · [docs](https://www.alphagenomedocs.com/) · [model terms](https://deepmind.google.com/science/alphagenome/model-terms) · [paper](https://doi.org/10.1038/s41586-025-10014-0) |
 | DNABERT-2 | Apache-2.0 | **not declared on HF**, **verify** | unclear | **yes** | [code](https://github.com/MAGICS-LAB/DNABERT_2) · [weights](https://huggingface.co/zhihan1996/DNABERT-2-117M) · [paper](https://arxiv.org/abs/2306.15006) |
 | **Nucleotide Transformer v2** | CC-BY-NC-SA-4.0 | **CC-BY-NC-SA-4.0** (share-alike) | **no** | **yes** | [code](https://github.com/instadeepai/nucleotide-transformer) · [weights](https://huggingface.co/InstaDeepAI/nucleotide-transformer-v2-100m-multi-species) · [paper](https://doi.org/10.1038/s41592-024-02523-z) |
 | GenMol (NVIDIA NIM) | Apache-2.0 | **NVIDIA Open Model License** | conditional | yes | [code](https://github.com/NVIDIA-Digital-Bio/genmol) · [license](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) · [paper](https://arxiv.org/abs/2501.06158) |
@@ -145,7 +147,19 @@ Databases and services used by the models:
 | RCSB PDB | CC0-1.0 |
 | PubChem | NCBI public data; some records carry depositor terms |
 | NVIDIA NIM hosted APIs | NVIDIA API Trial / NIM terms; each operator brings their own key |
+| Google DeepMind AlphaGenome API (`gdmscience.googleapis.com`) | [AlphaGenome Model Terms of Use](https://deepmind.google.com/science/alphagenome/model-terms) (non-commercial research only); operator brings their own `ALPHAGENOME_API_KEY` from https://deepmind.google.com/science/alphagenome |
 | Hugging Face Hub | https://huggingface.co/terms-of-service plus per-repo terms for gated models |
+
+### Copilot voice models (`deploy/voice`, built only when an admin presses Prepare voice)
+
+Downloaded at image build time from the original sources and checked against SHA-256 (`deploy/voice/fetch_models.py`); not in the repository.
+
+| Component | License | Sources |
+|---|---|---|
+| Kokoro-82M v1.0 (int8 ONNX export, `voices-v1.0.bin`) | Apache-2.0 (code and weights); ONNX export and runtime `kokoro-onnx` MIT | [weights](https://huggingface.co/hexgrad/Kokoro-82M) · [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) |
+| Piper voices `de_DE-thorsten-high`, `de_DE-thorsten-medium` | MIT (voice repo); Thorsten-Voice dataset CC0 | [voices](https://huggingface.co/rhasspy/piper-voices) · [dataset](https://github.com/thorstenMueller/Thorsten-Voice) |
+| Piper voice `en_US-ljspeech-medium` | MIT (voice repo); LJ Speech dataset public domain | [voices](https://huggingface.co/rhasspy/piper-voices) · [dataset](https://keithito.com/LJ-Speech-Dataset/) |
+| onnxruntime | MIT | [code](https://github.com/microsoft/onnxruntime) |
 
 ## 6. Copyleft components and how Phonos complies
 
@@ -157,7 +171,8 @@ Databases and services used by the models:
 | GNINA image (`gnina/gnina`) | Apache-2.0 OR GPL-2.0 (OpenBabel) | `deploy/models/gnina` | Separate container; Phonos talks to it over HTTP only. Treated as GPL-2.0. | Phonos does not distribute the image (built locally by the operator). If you publish a built image, offer its corresponding source and keep the labels. |
 | Foldseek | GPL-3.0 | `deploy/models/foldseek` | Unmodified upstream binary downloaded at build time into its own container; no linking. | Same as above. |
 | MMseqs2 | GPL-3.0 | `deploy/databases/colabfold` | Unmodified static binary downloaded at build time, separate process. | Same as above. |
-| CC-BY-NC-SA / non-commercial assets | CC-BY-NC-SA-4.0 and others | AlphaFold 3 code, Nucleotide Transformer | Not included in the repository. Gated in the product (acceptance required). | Never redistribute AF3 weights; keep share-alike for derivatives of NT. |
+| piper-tts, phonemizer, espeak-ng | GPL-3.0(-or-later) | `deploy/voice` (Copilot voice sidecar); piper-tts also in the opt-in `[voice]` extra | Unmodified PyPI packages installed at build time into their own container; Phonos sends text and receives WAV over HTTP, no linking. | Same as for GNINA. If you install the `[voice]` extra into a Phonos build you distribute, that build must comply with GPL-3.0. |
+| CC-BY-NC-SA / non-commercial assets | CC-BY-NC-SA-4.0 and others | AlphaFold 3 code & weights, AlphaGenome weights/API, Nucleotide Transformer | Not included in the repository. Gated in the product (acceptance required). | Never redistribute AF3 or AlphaGenome weights; keep share-alike for derivatives of NT. |
 
 No AGPL dependencies were found. The Phonos license is itself not OSI open source (source-available, non-commercial). Its non-commercial restriction applies to Phonos code only and does not change third-party licenses above.
 

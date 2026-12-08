@@ -1,0 +1,66 @@
+/* AlphaGenome interactive regulatory genomics output view */
+.agv { display: grid; gap: 16px; }
+.agv-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.agv-title { font-size: 16px; font-weight: 700; color: var(--text-primary); }
+.agv-sub { font-size: 12px; color: var(--text-secondary); margin-top: 2px; font-family: var(--font-mono, monospace); }
+.agv-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.agv-badge { font-size: 11px; padding: 3px 8px; border: 1px solid var(--border-color, rgba(148,163,184,.28)); color: var(--text-secondary); font-family: var(--font-mono, monospace); }
+.agv-badge.is-accent { border-color: rgba(56,189,248,.45); color: #38bdf8; background: rgba(56,189,248,.08); }
+.agv-badge.is-warn { border-color: rgba(245,158,11,.45); color: #f59e0b; background: rgba(245,158,11,.08); }
+
+.agv-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
+.agv-stat { border: 1px solid var(--border-color, rgba(148,163,184,.25)); padding: 9px 11px; background: rgba(15,23,42,.35); }
+.agv-stat span { display: block; font-size: 10px; color: var(--text-tertiary); text-transform: uppercase; letter-spacing: .05em; }
+.agv-stat b { display: block; font-size: 17px; color: var(--text-primary); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.agv-stat small { display: block; font-size: 11px; color: var(--text-secondary); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agv-pos { color: #10b981; }
+.agv-neg { color: #fb7185; }
+
+.agv-warn { border: 1px solid rgba(245,158,11,.45); background: rgba(245,158,11,.08); padding: 8px 12px; font-size: 12px; color: var(--text-secondary); }
+
+.agv-panel { border: 1px solid var(--border-color, rgba(148,163,184,.25)); padding: 14px; background: rgba(15,23,42,.25); display: grid; gap: 12px; }
+.agv-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.agv-panel-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text-primary); margin: 0; }
+.agv-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.agv-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.agv-pill { padding: 4px 10px; font-size: 11px; font-weight: 600; border: 1px solid var(--border-color, rgba(148,163,184,.3)); background: transparent; color: var(--text-secondary); cursor: pointer; font-family: var(--font-mono, monospace); }
+.agv-pill:hover { border-color: #38bdf8; color: var(--text-primary); }
+.agv-pill.active { background: rgba(56,189,248,.16); border-color: #38bdf8; color: #38bdf8; }
+
+.agv-select, .agv-input { padding: 5px 8px; font-size: 12px; background: var(--bg-secondary, #0f172a); color: var(--text-primary); border: 1px solid var(--border-color, rgba(148,163,184,.3)); }
+.agv-input { min-width: 170px; }
+.agv-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); cursor: pointer; }
+
+.agv-tracks-list { display: grid; gap: 12px; }
+.agv-track-card { border: 1px solid rgba(148,163,184,.2); padding: 10px 12px; background: rgba(15,23,42,.45); }
+.agv-track-meta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+.agv-track-name { font-weight: 600; color: var(--text-primary); }
+.agv-track-tags { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--text-tertiary); font-family: var(--font-mono, monospace); }
+.agv-chart-box { position: relative; height: 155px; width: 100%; }
+
+.agv-heatmap-wrap { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.agv-canvas-box { position: relative; border: 1px solid rgba(148,163,184,.25); background: #0b1120; }
+.agv-canvas-box canvas { display: block; cursor: crosshair; image-rendering: pixelated; }
+.agv-hover-readout { font-size: 12px; font-family: var(--font-mono, monospace); color: var(--text-secondary); min-height: 18px; }
+
+.agv-sashimi-svg { width: 100%; height: 190px; background: #0b1120; border: 1px solid rgba(148,163,184,.22); display: block; }
+
+.agv-table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--border-color, rgba(148,163,184,.25)); }
+.agv-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.agv-table th { position: sticky; top: 0; background: var(--bg-secondary, #111827); text-align: left; padding: 7px 8px; font-weight: 600; color: var(--text-secondary); cursor: pointer; white-space: nowrap; border-bottom: 1px solid rgba(148,163,184,.2); }
+.agv-table th.num, .agv-table td.num { text-align: right; }
+.agv-table td { padding: 5px 8px; border-top: 1px solid rgba(148,163,184,.12); color: var(--text-primary); }
+.agv-table tr:hover td { background: rgba(56,189,248,.06); }
+
+.agv-qbar-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 118px; }
+.agv-qbar { position: relative; width: 64px; height: 8px; background: rgba(148,163,184,.18); }
+.agv-qbar-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: rgba(148,163,184,.5); }
+.agv-qbar-fill { position: absolute; top: 0; bottom: 0; }
+.agv-qbar-fill.pos { background: #10b981; left: 50%; }
+.agv-qbar-fill.neg { background: #fb7185; right: 50%; }
+
+.agv-ism-box { overflow-x: auto; border: 1px solid rgba(148,163,184,.22); background: #0b1120; padding: 8px; }
+.agv-links { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--text-tertiary); padding-top: 4px; }
+.agv-links a { color: #38bdf8; text-decoration: none; }
+.agv-links a:hover { text-decoration: underline; }
+.agv-note { font-size: 11px; color: var(--text-tertiary); }

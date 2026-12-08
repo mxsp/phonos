@@ -1,0 +1,151 @@
+{# CellGemma job output — Overview tab. Data: cellgemma_view (phonos_app/helpers/cellgemma_view.py). #}
+{% set v = cellgemma_view %}
+<style>
+.cgv { display: grid; gap: 14px; }
+.cgv-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.cgv-title { font-size: 15px; font-weight: 700; color: var(--text-primary); }
+.cgv-sub { font-size: 12px; color: var(--text-secondary); }
+.cgv-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.cgv-stat { border: 1px solid var(--border-color, rgba(148,163,184,.25)); padding: 8px 10px; }
+.cgv-stat b { display: block; font-size: 18px; color: var(--text-primary); }
+.cgv-stat span { font-size: 11px; color: var(--text-tertiary); text-transform: uppercase; letter-spacing: .04em; }
+.cgv-up { color: #10b981; } .cgv-down { color: #ec4899; }
+.cgv-warn { border: 1px solid rgba(245,158,11,.4); background: rgba(245,158,11,.08); padding: 8px 10px; font-size: 12px; color: var(--text-secondary); }
+.cgv-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 760px) { .cgv-cols { grid-template-columns: 1fr; } }
+.cgv-col h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+.cgv-bar { display: grid; grid-template-columns: 78px 1fr 64px; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
+.cgv-bar code { font-weight: 700; color: var(--text-primary); }
+.cgv-track { height: 10px; background: rgba(148,163,184,.14); position: relative; }
+.cgv-fill { position: absolute; top: 0; bottom: 0; left: 0; }
+.cgv-fill.is-up { background: #10b981; } .cgv-fill.is-down { background: #ec4899; }
+.cgv-num { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.cgv-table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--border-color, rgba(148,163,184,.25)); }
+.cgv-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.cgv-table th { position: sticky; top: 0; background: var(--bg-secondary, #111827); text-align: right; padding: 6px 8px; font-weight: 600; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.cgv-table th:first-child, .cgv-table td:first-child, .cgv-table th:nth-child(2), .cgv-table td:nth-child(2) { text-align: left; }
+.cgv-table td { padding: 4px 8px; border-top: 1px solid rgba(148,163,184,.12); text-align: right; color: var(--text-primary); }
+.cgv-filter { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 12px; color: var(--text-secondary); }
+.cgv-filter input { padding: 4px 8px; font-size: 12px; min-width: 180px; }
+.cgv details { border: 1px solid var(--border-color, rgba(148,163,184,.25)); padding: 6px 10px; }
+.cgv details summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.cgv pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; max-height: 320px; overflow: auto; margin: 8px 0 0; }
+.cgv-note { font-size: 11px; color: var(--text-tertiary); }
+</style>
+<div class="cgv" id="cellgemma-overview">
+    <div class="cgv-head">
+        <div>
+            <div class="cgv-title">{{ v.label }}</div>
+            <div class="cgv-sub">{{ v.headline }}</div>
+        </div>
+        <div class="cgv-sub">
+            {% if v.dataset %}Decoder <code>{{ v.dataset }}</code>{% endif %}
+            {% if v.cell_text %} · {{ v.cell_text }}{% endif %}
+        </div>
+    </div>
+
+    <div class="cgv-stats">
+        <div class="cgv-stat"><span>Up (residual)</span><b class="cgv-up">{{ v.count_up }}</b></div>
+        <div class="cgv-stat"><span>Down (residual)</span><b class="cgv-down">{{ v.count_down }}</b></div>
+        {% if v.expressed_genes %}<div class="cgv-stat"><span>Expressed in control</span><b>{{ v.expressed_genes }}</b></div>{% endif %}
+        {% if v.prompt_genes %}<div class="cgv-stat"><span>Genes in prompt</span><b>{{ v.prompt_genes }}</b></div>{% endif %}
+        {% if v.generated_tokens %}<div class="cgv-stat"><span>Tokens generated</span><b>{{ v.generated_tokens }}{% if v.max_new_tokens %}<small class="cgv-note"> / {{ v.max_new_tokens }}</small>{% endif %}</b></div>{% endif %}
+        {% if v.temperature is not none %}<div class="cgv-stat"><span>Temperature{% if v.seed is not none %} · seed{% endif %}</span><b>{{ v.temperature }}{% if v.seed is not none %} · {{ v.seed }}{% endif %}</b></div>{% endif %}
+    </div>
+
+    {% for w in v.warnings %}<div class="cgv-warn">{{ w }}</div>{% endfor %}
+    {% if v.truncated and not v.warnings %}<div class="cgv-warn">The gene list stopped at the token budget; raise Max new tokens (8192 = full list) to see every gene.</div>{% endif %}
+
+    <div class="cgv-cols">
+        {% for title, rows, cls in [('Strongest increases', v.top_up, 'up'), ('Strongest decreases', v.top_down, 'down')] %}
+        <div class="cgv-col">
+            <h4 class="cgv-{{ cls }}">{{ title }}</h4>
+            {% if rows %}
+            {% for r in rows %}
+            <div class="cgv-bar" title="untreated {{ '%.3f'|format(r.control) if r.control is not none else '?' }} → mean shift {{ '%.3f'|format(r.mean_baseline) if r.mean_baseline is not none else '?' }} → predicted {{ '%.3f'|format(r.predicted) if r.predicted is not none else '?' }} (log1p)">
+                <code>{{ r.gene }}</code>
+                <div class="cgv-track"><div class="cgv-fill is-{{ cls }}" style="width: {{ [4, (100 * (r.lfc|abs) / v.max_abs)|round(1)]|max }}%"></div></div>
+                <span class="cgv-num">{{ '%+.2f'|format(r.lfc) }}</span>
+            </div>
+            {% endfor %}
+            {% else %}<div class="cgv-note">None predicted.</div>{% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    <div class="cgv-note">Bars: change in log1p expression vs. the untreated cell (predicted − control). Predicted = control + dataset mean shift + CellGemma's residual. Model predictions for research use; validate experimentally.</div>
+
+    {% if v.genes %}
+    <div>
+        <div class="cgv-filter">
+            <strong style="color: var(--text-primary);">All emitted genes</strong>
+            <span>{{ v.gene_total }}{% if v.gene_total > v.genes|length %} (first {{ v.genes|length }} shown; the CSV has all){% endif %}</span>
+            <input type="search" id="cgv-filter" placeholder="Filter genes…" aria-label="Filter genes">
+        </div>
+        <div class="cgv-table-wrap">
+            <table class="cgv-table" id="cgv-table">
+                <thead><tr>
+                    <th data-k="0">Gene</th><th data-k="1">Dir.</th><th data-k="2" title="Position in the model's ranked list (0 = largest residual)">Model rank</th>
+                    <th data-k="3">Control</th><th data-k="4" title="Dataset-wide mean shift">Mean shift</th>
+                    <th data-k="5" title="CellGemma's perturbation-specific residual (Stage 2 decoder)">Residual</th>
+                    <th data-k="6">Predicted</th><th data-k="7">Δ log1p</th><th data-k="8">% (1+x)</th>
+                </tr></thead>
+                <tbody>
+                {% for r in v.genes %}
+                <tr>
+                    <td><code>{{ r.gene }}</code></td>
+                    <td class="cgv-{{ r.direction }}">{{ '+' if r.direction == 'up' else '−' }}</td>
+                    <td>{{ r.rank if r.rank is not none else '' }}</td>
+                    <td>{{ '%.3f'|format(r.control) if r.control is not none else '' }}</td>
+                    <td>{{ '%+.3f'|format(r.mean_shift) if r.mean_shift is not none else '' }}</td>
+                    <td>{{ '%+.3f'|format(r.residual) if r.residual is not none else '' }}</td>
+                    <td>{{ '%.3f'|format(r.predicted) if r.predicted is not none else '' }}</td>
+                    <td class="cgv-{{ 'up' if r.lfc >= 0 else 'down' }}">{{ '%+.3f'|format(r.lfc) }}</td>
+                    <td>{{ '%+.1f'|format(r.pct_change) }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if v.perturbation_text or v.prompt %}
+    <details>
+        <summary>Stage-1 prompt (official CellGemma template)</summary>
+        <pre>{{ v.prompt or v.perturbation_text }}</pre>
+    </details>
+    {% endif %}
+    {% if v.raw_output %}
+    <details>
+        <summary>Raw model output (ranked +GENE / −GENE residuals)</summary>
+        <pre>{{ v.raw_output }}</pre>
+    </details>
+    {% endif %}
+</div>
+<script>
+(function () {
+    var table = document.getElementById('cgv-table');
+    var filter = document.getElementById('cgv-filter');
+    if (!table) return;
+    var body = table.tBodies[0];
+    if (filter) filter.addEventListener('input', function () {
+        var q = filter.value.trim().toUpperCase();
+        Array.prototype.forEach.call(body.rows, function (tr) { tr.hidden = q && tr.cells[0].textContent.toUpperCase().indexOf(q) < 0; });
+    });
+    var dir = {};
+    Array.prototype.forEach.call(table.tHead.rows[0].cells, function (th) {
+        th.addEventListener('click', function () {
+            var k = +th.getAttribute('data-k');
+            dir[k] = !dir[k];
+            var rows = Array.prototype.slice.call(body.rows);
+            rows.sort(function (a, b) {
+                var x = a.cells[k].textContent.trim(), y = b.cells[k].textContent.trim();
+                var nx = parseFloat(x.replace('−', '-')), ny = parseFloat(y.replace('−', '-'));
+                var c = (!isNaN(nx) && !isNaN(ny)) ? nx - ny : x.localeCompare(y);
+                return dir[k] ? c : -c;
+            });
+            rows.forEach(function (tr) { body.appendChild(tr); });
+        });
+    });
+})();
+</script>

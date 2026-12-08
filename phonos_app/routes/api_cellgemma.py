@@ -9,11 +9,19 @@ Routes
 * ``GET  /cellgemma``                     the page
 * ``GET  /api/cellgemma/bootstrap``       presets, datasets, featured genes and whether a server is connected
 * ``GET  /api/cellgemma/molecule?smiles=`` RDKit facts and a 2D SVG for the SMILES editor
+* ``POST /api/cellgemma/prompt``          the exact Stage-1 prompt the container would send (no generation)
 * ``POST /api/cellgemma/predict``         forwards one prediction to the CellGemma container
 
 The model runs in the container from ``deploy/models/cellgemma`` (Model Library →
 CellGemma → Deploy, or "Use existing server"); this module only finds its URL
-and relays requests. Nothing here downloads weights.
+and relays requests. Nothing here downloads weights. The same helpers serve the
+classic CellGemma job (``production/cellgemma_worker.py``), the CellGemma Live
+add-on (``helpers/cellgemma_addon.py``) and Copilot (``agent/lab_tools.py``).
+
+Request contract (``build_request``), following the model card's "Describing Perturbations":
+``kind`` drug (``smiles``, ``drug_name``, ``concentration_um`` / ``concentration``), crispr (``gene``,
+combinations ``MYC+DNMT1``), cytokine (``gene`` = the cytokine's gene symbol, e.g. IFNG), clinical
+(``treatment``) or other (``description``); extra drugs of a combination in ``perturbations``.
 """
 from __future__ import annotations
 
@@ -32,7 +40,12 @@ from ..helpers.security import csrf_protect
 
 MODEL_ID = "cellgemma"
 API_PATH = "/biology/google/cellgemma/predict"
+PROMPT_PATH = "/biology/google/cellgemma/prompt"
 PREDICT_TIMEOUT_S = int(os.environ.get("PHONOS_CELLGEMMA_TIMEOUT", "900"))
+DEFAULT_TEMPERATURE = 0.7      # model card "Sampling Parameters"
+DEFAULT_MAX_NEW_TOKENS = 1024  # like the Space; 8192 gives the full list the card evaluates
+KINDS = ("drug", "crispr", "cytokine", "clinical", "other")
+_KIND_ALIASES = {"knockdown": "crispr", "crispri": "crispr", "gene_knockdown": "crispr", "custom": "other"}
 
 PRESETS = [
     {"id": "panobinostat", "kind": "drug", "dataset": "tahoe", "name": "Panobinostat", "role": "HDAC inhibitor",
@@ -48,23 +61,26 @@ PRESETS = [
      "gene": "DNMT1", "cell_idx": 0},
 ]
 FEATURED_GENES = ["MYC", "DNMT1", "TP53", "KRAS", "EGFR", "GATA1", "BRCA1", "EZH2", "HDAC1", "STAT3", "BCL2", "CDK4"]
+FEATURED_CYTOKINES = ["IFNG", "TNF", "IL6", "IL1B", "IL2", "IL4", "IL10", "IL13", "IL17A", "TGFB1", "IFNB1", "CSF2"]
 DATASETS = [
     {"id": "tahoe", "label": "Tahoe-100M · drugs (A549 sample cells)", "kinds": ["drug"], "sample_cells": True},
     {"id": "k562", "label": "K562 CRISPRi (Replogle)", "kinds": ["crispr"], "sample_cells": True},
     {"id": "hepg2", "label": "HepG2 CRISPRi", "kinds": ["crispr"]},
     {"id": "jurkat", "label": "Jurkat CRISPRi", "kinds": ["crispr"]},
     {"id": "rpe1", "label": "RPE1 CRISPRi", "kinds": ["crispr"]},
-    {"id": "l1000", "label": "L1000 · drugs", "kinds": ["drug"]},
+    {"id": "l1000", "label": "L1000 · drugs (bulk)", "kinds": ["drug"]},
     {"id": "sciplex", "label": "sci-Plex · drugs", "kinds": ["drug"]},
-    {"id": "emeraldbay", "label": "Emerald Bay · drugs", "kinds": ["drug"]},
+    {"id": "emeraldbay", "label": "Emerald Bay · drugs and combinations", "kinds": ["drug"]},
     {"id": "norman", "label": "Norman · combinatorial CRISPRa", "kinds": ["crispr"]},
     {"id": "vcc", "label": "Virtual Cell Challenge", "kinds": ["crispr"]},
     {"id": "parse", "label": "Parse · cytokines (PBMC)", "kinds": ["cytokine"]},
-    {"id": "dong", "label": "Dong · cytokines", "kinds": ["cytokine"]},
-    {"id": "tisch", "label": "TISCH · clinical", "kinds": ["other"]},
+    {"id": "dong", "label": "Dong · cytokines (PBMC)", "kinds": ["cytokine"]},
+    {"id": "tisch", "label": "TISCH2 · clinical cohorts", "kinds": ["clinical", "other"]},
 ]
 _DATASET_IDS = {d["id"] for d in DATASETS}
+_SAMPLE_DATASETS = {d["id"] for d in DATASETS if d.get("sample_cells")}
 _GENE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,19}$")
+_SMILES_RE = re.compile(r"^[A-Za-z0-9@+\-\[\]()=#$%/\\.*:]+$")
 
 
 def _err(message: str, status: int = 400):
@@ -74,19 +90,40 @@ def _err(message: str, status: int = 400):
 
 
 def endpoint_url(db) -> str:
-    """The CellGemma predict URL: the Model Library's managed endpoint, else ``PHONOS_CELLGEMMA_URL``."""
+    """The CellGemma predict URL: the Model Library deployment (endpoint override of the built-in
+    ``cellgemma`` card, or an older "(self-hosted)" custom card), else ``PHONOS_CELLGEMMA_URL``."""
+    url = ""
     try:
-        from ..helpers.model_deploy import active_custom_urls
+        from production.nim_endpoints import nim_url
 
-        url = active_custom_urls(db).get(MODEL_ID) or ""
-    except Exception:  # noqa: BLE001 - Model Library tables may not exist on a fresh install
-        db.rollback()
+        url = (nim_url((MODEL_ID,), "CELLGEMMA_API_URL", "") or "").strip().rstrip("/")
+        if url and "/biology/" not in url:
+            url += API_PATH
+    except Exception:  # noqa: BLE001 - override table may not exist on a fresh install
         url = ""
     if not url:
-        base = (os.environ.get("PHONOS_CELLGEMMA_URL") or "").strip().rstrip("/")
+        try:
+            from ..helpers.model_deploy import active_custom_urls
+
+            url = active_custom_urls(db).get(MODEL_ID) or ""
+        except Exception:  # noqa: BLE001 - Model Library tables may not exist on a fresh install
+            db.rollback()
+            url = ""
+    if not url:
+        base = (os.environ.get("PHONOS_CELLGEMMA_URL") or os.environ.get("CELLGEMMA_API_URL") or "").strip().rstrip("/")
         if base:
             url = base if base.endswith(API_PATH) else base + API_PATH
     return url
+
+
+def resolve_endpoint_url() -> str:
+    """:func:`endpoint_url` from outside a request (classic job worker thread)."""
+    try:
+        with app.app_context():
+            return endpoint_url(get_db())
+    except Exception:  # noqa: BLE001 - e.g. no database configured in a standalone worker
+        base = (os.environ.get("PHONOS_CELLGEMMA_URL") or os.environ.get("CELLGEMMA_API_URL") or "").strip().rstrip("/")
+        return (base if base.endswith(API_PATH) else base + API_PATH) if base else ""
 
 
 def _base(url: str) -> str:
@@ -112,6 +149,38 @@ def server_status(url: str) -> dict:
     return {"connected": False, "state": "unreachable", "detail": "The CellGemma server does not answer."}
 
 
+_READY_CACHE = {"at": 0.0, "url": None, "ready": False}
+READY_CACHE_S = 15.0
+
+
+def is_running(db) -> bool:
+    """True while a CellGemma container is connected and answers ready (cached for a few seconds).
+
+    Model pickers list the built-in CellGemma card only then: without a running container the
+    self-hosted model would just fail every job.
+    """
+    import time
+
+    url = endpoint_url(db)
+    if not url:
+        return False
+    now = time.monotonic()
+    if _READY_CACHE["url"] == url and now - _READY_CACHE["at"] < READY_CACHE_S:
+        return _READY_CACHE["ready"]
+    ready = server_status(url).get("state") == "ready"
+    _READY_CACHE.update(at=now, url=url, ready=ready)
+    return ready
+
+
+def hide_unless_running(db, models: list) -> list:
+    """Drop the CellGemma card from a model list unless its container is up and running."""
+    if not any(isinstance(m, dict) and m.get("id") == MODEL_ID for m in models):
+        return models
+    if is_running(db):
+        return models
+    return [m for m in models if not (isinstance(m, dict) and m.get("id") == MODEL_ID)]
+
+
 # ---------------------------------------------------------------------------
 @app.route("/cellgemma")
 @login_required
@@ -130,10 +199,12 @@ def cellgemma_bootstrap():
         "status": "success",
         "presets": PRESETS,
         "featured_genes": FEATURED_GENES,
+        "featured_cytokines": FEATURED_CYTOKINES,
         "datasets": DATASETS,
         "server": server_status(url),
         "is_admin": bool(session.get("is_admin")),
-        "limits": {"cell_idx_max": 99, "dose_min": 0.05, "dose_max": 5.0, "temperature_max": 1.0},
+        "limits": {"cell_idx_max": 99, "dose_min": 0.001, "dose_max": 100.0, "temperature_max": 1.5,
+                   "max_new_tokens_max": 8192},
     })
 
 
@@ -173,6 +244,8 @@ def cellgemma_molecule():
 
 def _number(payload, key, default, low, high, cast=float):
     value = payload.get(key, default)
+    if value in (None, ""):
+        value = default
     try:
         value = cast(float(value))
     except (TypeError, ValueError):
@@ -182,49 +255,122 @@ def _number(payload, key, default, low, high, cast=float):
     return value
 
 
+def _kind(payload) -> str:
+    kind = str(payload.get("kind") or payload.get("perturbation_type") or "drug").strip().lower()
+    kind = _KIND_ALIASES.get(kind, kind)
+    if kind not in KINDS:
+        raise ValueError("Unknown perturbation kind.")
+    return kind
+
+
+def _genes(raw) -> str:
+    parts = [p.strip() for p in re.split(r"[,;+]+", str(raw or "").strip()) if p.strip()]
+    if not parts:
+        raise ValueError("Enter a human gene symbol, e.g. MYC.")
+    for part in parts:
+        if not _GENE_RE.match(part):
+            raise ValueError(f"'{part}' is not a human gene symbol (e.g. MYC).")
+    if len(parts) > 4:
+        raise ValueError("Up to four genes can be combined.")
+    return "+".join(dict.fromkeys(p.upper() for p in parts))
+
+
+def _drug(entry: dict, *, first: bool) -> dict:
+    smiles = re.sub(r"\s+", "", str(entry.get("smiles") or entry.get("drug_smiles") or ""))[:400]
+    if not smiles:
+        raise ValueError("Enter the drug's SMILES." if first else "Every drug of the combination needs a SMILES.")
+    if not _SMILES_RE.match(smiles):
+        raise ValueError("The SMILES contains characters that are not valid in SMILES.")
+    name = " ".join(str(entry.get("drug_name") or entry.get("name") or "").split())[:60] or "Custom Compound"
+    raw_conc = entry.get("concentration")
+    if raw_conc not in (None, "") and not isinstance(raw_conc, (int, float)):
+        text = " ".join(str(raw_conc).split())
+        if not re.fullmatch(r"[0-9]*\.?[0-9]+\s*(uM|µM|μM|nM|mM|pM|M|ng/mL|ug/mL|µg/mL)", text):
+            raise ValueError("Concentration needs a number and a unit, e.g. 0.5 uM.")
+        concentration = text
+    else:
+        dose = _number(entry, "concentration_um", 0.5, 0.001, 100.0)
+        concentration = f"{float(dose)} uM"  # the official helper's f"{concentration_um} uM" with a float
+    return {"perturbation_type": "drug", "drug_name": name, "smiles": smiles, "concentration": concentration}
+
+
 def build_request(payload: dict) -> dict:
-    """Validate the page's request and translate it to the container's API."""
-    dataset = str(payload.get("dataset") or "tahoe").lower()
+    """Validate a page / job / add-on / Copilot request and translate it to the container's API."""
+    kind = _kind(payload)
+    dataset = str(payload.get("dataset") or ("k562" if kind == "crispr" else "parse" if kind == "cytokine"
+                                             else "tisch" if kind == "clinical" else "tahoe")).lower()
     if dataset not in _DATASET_IDS:
         raise ValueError("Unknown dataset.")
-    kind = str(payload.get("kind") or "drug").lower()
-    body = {"dataset": dataset, "cell_index": _number(payload, "cell_idx", 0, 0, 100000, int),
-            "temperature": _number(payload, "temperature", 0.0, 0.0, 1.5),
-            "max_new_tokens": _number(payload, "max_new_tokens", 1024, 32, 8192, int),
-            "decode": True, "top_n": 50, "return_prompt": True, "all_genes": True}
+    body = {"dataset": dataset, "cell_index": _number(payload, "cell_idx", payload.get("cell_index", 0), 0, 100000, int),
+            "temperature": _number(payload, "temperature", DEFAULT_TEMPERATURE, 0.0, 1.5),
+            "max_new_tokens": _number(payload, "max_new_tokens", DEFAULT_MAX_NEW_TOKENS, 32, 8192, int),
+            "decode": True, "top_n": _number(payload, "top_n", 50, 1, 500, int), "return_prompt": True,
+            "all_genes": True}
+    if payload.get("seed") not in (None, ""):
+        body["seed"] = _number(payload, "seed", 0, 0, 2 ** 31 - 1, int)
     if kind == "drug":
-        smiles = re.sub(r"\s+", "", str(payload.get("smiles") or ""))[:400]
-        name = " ".join(str(payload.get("drug_name") or "").split())[:60] or "Custom Compound"
-        if not smiles:
-            raise ValueError("Enter the drug's SMILES.")
-        dose = _number(payload, "concentration_um", 0.5, 0.001, 100.0)
-        body.update(perturbation_type="drug", drug_name=name, smiles=smiles, concentration=f"{dose:g} uM")
+        body.update(_drug(payload, first=True))
+        extra = [p for p in (payload.get("perturbations") or []) if isinstance(p, dict)]
+        if extra:  # a drug combination: every drug written out in full, one after another
+            if len(extra) > 3:
+                raise ValueError("Up to four drugs can be combined.")
+            body["perturbations"] = [dict(_drug(payload, first=True))] + [_drug(p, first=False) for p in extra]
     elif kind in ("crispr", "cytokine"):
-        gene = str(payload.get("gene") or "").strip()
-        if not _GENE_RE.match(gene):
-            raise ValueError("Enter a human gene symbol, e.g. MYC.")
-        body.update(perturbation_type=kind, gene=gene.upper())
-    elif kind == "other":
-        text = " ".join(str(payload.get("description") or "").split())[:2000]
+        body.update(perturbation_type=kind, gene=_genes(payload.get("gene") or payload.get("target_gene")
+                                                         or payload.get("cytokine")))
+    elif kind == "clinical":
+        name = " ".join(str(payload.get("treatment") or payload.get("description") or "").split())[:300]
+        if not name:
+            raise ValueError("Enter the clinical treatment's name.")
+        body.update(perturbation_type="clinical", treatment=name)
+    else:
+        text = " ".join(str(payload.get("description") or payload.get("perturbation_text") or "").split())[:2000]
         if not text:
             raise ValueError("Describe the perturbation.")
         body.update(perturbation_type="other", description=text)
-    else:
-        raise ValueError("Unknown perturbation kind.")
     control = payload.get("control_expression")
+    if isinstance(control, (dict, list)) and control:
+        control = json.dumps(control)
     if isinstance(control, str) and control.strip():
         body["control_expression"] = control[:2_000_000]
+    elif dataset not in _SAMPLE_DATASETS:
+        raise ValueError(f"The {dataset} decoder ships no sample control cells: add a baseline expression profile "
+                         "(GENE value per line, log1p-normalised) or pick tahoe / k562.")
     return body
 
 
+def label_for(body: dict) -> str:
+    """Short label for a request (job names, CSV titles)."""
+    kind = body.get("perturbation_type")
+    if kind == "drug":
+        drugs = body.get("perturbations") or [body]
+        if len(drugs) > 1:
+            return " + ".join(d.get("drug_name") or "Compound" for d in drugs)
+        return f"{body.get('drug_name') or 'Compound'} · {body.get('concentration') or ''}".strip(" ·")
+    if kind == "crispr":
+        return f"CRISPRi {body.get('gene', '').replace('+', ' + ')}"
+    if kind == "cytokine":
+        return f"Cytokine {body.get('gene', '').replace('+', ' + ')}"
+    if kind == "clinical":
+        return body.get("treatment") or "Clinical treatment"
+    return (body.get("description") or "Custom perturbation")[:60]
+
+
 def enrich(result: dict) -> dict:
-    """Add the Space's display numbers: fold change and % shift vs the untreated cell."""
+    """Add the Space's display numbers (fold change and % shift vs the untreated cell) and a headline.
+
+    ``lfc`` is the change in log1p expression, so ``fold_change`` = exp(lfc) is the ratio of (1 + expression).
+    """
     rows = result.get("all_genes") or result.get("changes") or []
     for row in rows:
         lfc = float(row.get("lfc") or 0.0)
         fold = math.exp(max(-50.0, min(50.0, lfc)))
         row["fold_change"] = round(fold, 4)
         row["pct_change"] = round((fold - 1) * 100, 2)  # signed: +50 = 1.5x, -40 = 0.6x
+        row.setdefault("control", row.get("baseline"))
+        row.setdefault("mean_baseline", row.get("global_mean"))
+        if row.get("mean_shift") is None and row.get("global_mean") is not None and row.get("baseline") is not None:
+            row["mean_shift"] = round(float(row["global_mean"]) - float(row["baseline"]), 4)
     up = sorted((r for r in rows if r.get("direction") == "up"), key=lambda r: -float(r.get("lfc") or 0))
     down = sorted((r for r in rows if r.get("direction") == "down"), key=lambda r: float(r.get("lfc") or 0))
     result["top_up"] = up[:12]
@@ -235,6 +381,7 @@ def enrich(result: dict) -> dict:
                               + (f" · strongest: {lead[0]['gene']} ({lead[0]['pct_change']:+.0f}%)" if lead else ""))
     else:
         result["headline"] = "No differentially expressed genes predicted"
+    result.setdefault("warnings", [])
     return result
 
 
@@ -246,29 +393,63 @@ class CellGemmaError(Exception):
         self.status = status
 
 
-def call_predict(url: str, body: dict, *, timeout: int | None = None) -> dict:
-    """POST one prediction to the container and return the enriched result (shared by the page and Copilot)."""
+def _post(url: str, body: dict, timeout: int) -> dict:
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"Content-Type": "application/json", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout or PREDICT_TIMEOUT_S) as response:  # noqa: S310 - admin-configured URL
-            result = json.loads(response.read(32 * 1024 * 1024).decode("utf-8") or "{}")
+        with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310 - admin-configured URL
+            result = json.loads(response.read(64 * 1024 * 1024).decode("utf-8") or "{}")
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
             detail = (json.loads(exc.read(4000).decode("utf-8", "replace")) or {}).get("detail") or ""
         except Exception:  # noqa: BLE001
             pass
-        status = 503 if exc.code == 503 else (400 if exc.code == 422 else 502)
+        status = 503 if exc.code == 503 else (400 if exc.code == 422 else 404 if exc.code == 404 else 502)
         raise CellGemmaError(str(detail or f"The CellGemma server answered with HTTP {exc.code}."), status) from exc
     except Exception as exc:  # noqa: BLE001
         raise CellGemmaError(f"Could not reach the CellGemma server: {exc}", 502) from exc
     if not isinstance(result, dict):
         raise CellGemmaError("The CellGemma server returned an unexpected answer.", 502)
-    result = enrich(result)
-    result["request"] = {k: v for k, v in body.items() if k != "control_expression"}
     return result
+
+
+def call_predict(url: str, body: dict, *, timeout: int | None = None) -> dict:
+    """POST one prediction to the container and return the enriched result (shared by the page and Copilot)."""
+    result = enrich(_post(url, body, timeout or PREDICT_TIMEOUT_S))
+    result["request"] = {k: v for k, v in body.items() if k != "control_expression"}
+    result["label"] = label_for(body)
+    return result
+
+
+def call_prompt(url: str, body: dict, *, timeout: int = 60) -> dict:
+    """The exact Stage-1 prompt from the container's ``/prompt`` route (no generation)."""
+    prompt_url = (url[: -len(API_PATH)] + PROMPT_PATH) if url.endswith(API_PATH) else url.rsplit("/", 1)[0] + "/prompt"
+    try:
+        return _post(prompt_url, body, timeout)
+    except CellGemmaError as exc:
+        if exc.status == 404:
+            raise CellGemmaError("This CellGemma server is older and has no prompt preview; redeploy it from the "
+                                 "Model Library.", 501) from exc
+        raise
+
+
+@app.route("/api/cellgemma/prompt", methods=["POST"])
+@login_required
+@csrf_protect
+def cellgemma_prompt():
+    db = get_db()
+    url = endpoint_url(db)
+    if not url:
+        return _err(server_status("")["detail"], 503)
+    try:
+        body = build_request(request.get_json(silent=True) or {})
+        return jsonify({"status": "success", "result": call_prompt(url, body)})
+    except ValueError as exc:
+        return _err(str(exc))
+    except CellGemmaError as exc:
+        return _err(str(exc), exc.status)
 
 
 @app.route("/api/cellgemma/predict", methods=["POST"])

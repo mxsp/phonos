@@ -2136,10 +2136,22 @@ details.pa-tool-summary > .pa-tool-table-wrap { margin-top: 6px; }
 #pa-panel.pa-compact.is-frame-overlay.has-frame { width: min(560px, 100vw); }
 
 /* ---------- full page ---------- */
-.pa-shell { grid-template-columns: 264px minmax(0, 1fr); transition: grid-template-columns 90ms steps(2, end); }
-.pa-shell.has-frame { grid-template-columns: 264px minmax(360px, 1fr) var(--pa-frame-w, 560px); }
-.pa-shell.is-side-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
-.pa-shell.is-side-collapsed.has-frame { grid-template-columns: 0 minmax(360px, 1fr) var(--pa-frame-w, 560px); }
+/* Four fixed columns: chat list | chat | sidebar (plan, tools) | artifact frame. A part that is closed
+   gets a 0 column, so the others never shift into its place. */
+.pa-shell {
+    --pa-col-side: 264px; --pa-col-dock: 0px; --pa-col-frame: 0px; --pa-col-main-min: 0px;
+    position: relative;
+    grid-template-columns: var(--pa-col-side) minmax(var(--pa-col-main-min), 1fr) var(--pa-col-dock) var(--pa-col-frame);
+    transition: grid-template-columns 90ms steps(2, end);
+}
+.pa-shell > .pa-side { grid-column: 1; grid-row: 1; }
+.pa-shell > .pa-main { grid-column: 2; grid-row: 1; }
+.pa-shell > .pa-dock { grid-column: 3; grid-row: 1; }
+.pa-shell > .pa-frame { grid-column: 4; grid-row: 1; }
+.pa-shell.has-dock { --pa-col-dock: var(--pa-dock-w, 300px); }
+.pa-shell.has-frame { --pa-col-frame: var(--pa-frame-w, 560px); --pa-col-main-min: 320px; }
+.pa-shell.is-side-collapsed { --pa-col-side: 0px; }
+.pa-shell.is-frame-overlay { --pa-col-frame: 0px; --pa-col-main-min: 0px; }
 .pa-shell.is-side-collapsed > .pa-side { visibility: hidden; overflow: hidden; border: 0; }
 .pa-shell.is-resizing, .pa-compact.is-resizing { transition: none; user-select: none; cursor: col-resize; }
 .pa-topbar { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; max-width: none; padding: 8px 14px; margin: 0; border-bottom: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24)); }
@@ -2153,7 +2165,7 @@ details.pa-tool-summary > .pa-tool-table-wrap { margin-top: 6px; }
 .pa-more-btn { display: inline-flex; align-items: center; gap: 4px; }
 .pa-more-pop { position: fixed; min-width: 180px; }
 @media (max-width: 1100px) {
-    .pa-shell, .pa-shell.has-frame { grid-template-columns: 0 minmax(0, 1fr); }
+    .pa-shell, .pa-shell.has-frame, .pa-shell.has-dock { --pa-col-side: 0px; --pa-col-dock: 0px; --pa-col-frame: 0px; --pa-col-main-min: 0px; }
     .pa-shell > .pa-side { visibility: hidden; overflow: hidden; border: 0; }
     .pa-shell:not(.is-side-collapsed) > .pa-side { visibility: visible; position: absolute; z-index: 30; top: 0; bottom: 0; left: 0; width: 264px; box-shadow: 4px 0 0 rgba(0, 0, 0, 0.45); }
 }
@@ -2169,45 +2181,91 @@ details.pa-tool-summary > .pa-tool-table-wrap { margin-top: 6px; }
 .pa-queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary, #C5D1DC); }
 .pa-run-banner .pa-run-stop { margin-left: auto; flex: none; }
 
-/* ---------- plan column: between the chat list and the chat, pops in when Copilot plans ---------- */
-.pa-plan-side {
-    --pa-plan-w: 280px;
-    display: flex; flex-direction: column; min-width: 0; min-height: 0;
+/* ---------- right sidebar: plan and tools, each switched on and off from the top bar ---------- */
+.pa-dock {
+    --pa-dock-w: 300px;
+    display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
     background: var(--bg-surface, #30404D);
-    border-right: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24));
+    border-left: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24));
 }
-.pa-plan-side[hidden] { display: none; }
-.pa-plan-side.is-popin { animation: pa-plan-popin 200ms steps(5, end); }
-@keyframes pa-plan-popin { from { opacity: 0; transform: translateX(-22px); } to { opacity: 1; transform: none; } }
-.pa-plan-side-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px 14px; color: var(--pa-accent, #22d3ee); flex: none; }
-.pa-plan-side-head strong { font-family: var(--font-mono); font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.12em; }
-.pa-plan-side-count { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary, #AFBDCC); }
+.pa-dock[hidden], .pa-dock-section[hidden], .pa-dock-foot[hidden], .pa-dock-filter[hidden], .pa-plan-progress[hidden],
+.pa-dock-toggle-count[hidden], .pa-dock-tool-detail[hidden] { display: none; }
+.pa-dock.is-popin, .pa-dock-section.is-popin { animation: pa-dock-popin 200ms steps(5, end); }
+@keyframes pa-dock-popin { from { opacity: 0; transform: translateX(22px); } to { opacity: 1; transform: none; } }
+.pa-dock-section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 0; }
+/* Both open: the plan takes what it needs (up to half), the tool list the rest. */
+.pa-dock.is-both .pa-dock-section.is-plan { flex: 0 1 auto; max-height: 48%; }
+.pa-dock-section + .pa-dock-section { border-top: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24)); }
+.pa-dock-head { display: flex; align-items: center; gap: 8px; padding: 9px 8px 8px 14px; color: var(--pa-accent, #22d3ee); flex: none; }
+.pa-dock-head strong { font-family: var(--font-mono); font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.12em; }
+.pa-dock-count { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary, #AFBDCC); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pa-dock-close { flex: none; width: 24px; height: 24px; }
+.pa-dock-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; }
+.pa-dock-foot { flex: none; display: flex; justify-content: flex-end; padding: 8px 14px; border-top: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24)); }
+.pa-dock-empty { margin: 0; font-size: 0.78rem; line-height: 1.5; color: var(--text-tertiary, #AFBDCC); }
 .pa-plan-progress { height: 3px; flex: none; background: rgba(255, 255, 255, 0.12); }
 .pa-plan-progress > span { display: block; height: 100%; width: 0; background: var(--pa-ok, #34d399); transition: width 160ms steps(4, end); }
-.pa-plan-side-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 14px 18px; }
-.pa-plan-side .pa-plan-list { margin: 0; padding: 0; gap: 12px; }
-.pa-plan-side .pa-plan-list li { font-size: 0.82rem; line-height: 1.4; align-items: flex-start; overflow-wrap: anywhere; color: var(--text-secondary, #C5D1DC); }
-.pa-plan-side .pa-plan-dot { margin-top: 5px; transform: none; }
-.pa-plan-side .pa-plan-list li.is-in_progress { color: var(--text-primary, #F5F8FA); }
-.pa-plan-side .pa-plan-list li.is-in_progress .pa-plan-dot { border-color: var(--pa-accent, #22d3ee); background: var(--pa-accent, #22d3ee); }
-.pa-plan-side-foot { flex: none; display: flex; justify-content: flex-end; padding: 10px 14px; border-top: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24)); }
-.pa-plan-toggle { position: relative; display: inline-flex; align-items: center; gap: 6px; }
-.pa-plan-toggle[hidden] { display: none; }
-.pa-plan-toggle.is-active { color: var(--pa-accent, #22d3ee); }
-.pa-plan-toggle .pa-plan-count { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-tertiary, #AFBDCC); }
-.pa-shell.has-plan { grid-template-columns: 264px var(--pa-plan-w, 280px) minmax(0, 1fr); }
-.pa-shell.has-plan.has-frame { grid-template-columns: 264px var(--pa-plan-w, 280px) minmax(320px, 1fr) var(--pa-frame-w, 560px); }
-.pa-shell.has-plan.is-side-collapsed { grid-template-columns: 0 var(--pa-plan-w, 280px) minmax(0, 1fr); }
-.pa-shell.has-plan.is-side-collapsed.has-frame { grid-template-columns: 0 var(--pa-plan-w, 280px) minmax(320px, 1fr) var(--pa-frame-w, 560px); }
+.pa-dock .pa-plan-list { margin: 0; padding: 0; gap: 12px; }
+.pa-dock .pa-plan-list li { font-size: 0.82rem; line-height: 1.4; align-items: flex-start; overflow-wrap: anywhere; color: var(--text-secondary, #C5D1DC); }
+.pa-dock .pa-plan-dot { margin-top: 5px; transform: none; }
+.pa-dock .pa-plan-list li.is-in_progress { color: var(--text-primary, #F5F8FA); }
+.pa-dock .pa-plan-list li.is-in_progress .pa-plan-dot { border-color: var(--pa-accent, #22d3ee); background: var(--pa-accent, #22d3ee); }
+
+/* tool calls, grouped by the message that started them */
+.pa-dock-filter { flex: none; margin: 0 12px 4px; padding: 5px 8px; font: inherit; font-size: 0.76rem; color: var(--text-primary, #F5F8FA);
+    background: var(--pa-sunken, rgba(0, 0, 0, 0.22)); border: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24)); border-radius: var(--radius-sm, 4px); }
+.pa-dock-filter:focus { outline: none; border-color: var(--pa-accent, #22d3ee); }
+.pa-dock-section.is-tools .pa-dock-body { padding: 6px 8px 14px; }
+.pa-dock-turn + .pa-dock-turn { margin-top: 10px; }
+.pa-dock-turn-head { display: flex; align-items: baseline; gap: 6px; padding: 4px 6px; font-size: 0.72rem; color: var(--text-tertiary, #AFBDCC); min-width: 0; }
+.pa-dock-turn-n { flex: none; font-family: var(--font-mono); font-size: 10.5px; color: var(--pa-accent, #22d3ee); }
+.pa-dock-turn-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-dock-tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.pa-dock-tool { border-left: 2px solid transparent; border-radius: 0 var(--radius-sm, 4px) var(--radius-sm, 4px) 0; }
+.pa-dock-tool:hover, .pa-dock-tool.is-open { background: var(--bg-hover, rgba(255, 255, 255, 0.05)); }
+.pa-dock-tool.is-open { border-left-color: var(--pa-accent, #22d3ee); }
+.pa-dock-tool-head { appearance: none; display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px 1px; border: 0; background: none;
+    color: var(--text-primary, #F5F8FA); font: inherit; font-size: 0.8rem; text-align: left; cursor: pointer; }
+.pa-dock-tool-head:focus-visible { outline: 1px solid var(--pa-accent, #22d3ee); outline-offset: -1px; }
+.pa-dock-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-tertiary, #AFBDCC); }
+.pa-dock-tool.is-ok .pa-dock-dot { background: var(--pa-ok, #34d399); }
+.pa-dock-tool.is-error .pa-dock-dot { background: var(--pa-danger, #f07171); }
+.pa-dock-tool.is-running .pa-dock-dot { background: var(--pa-accent, #22d3ee); animation: pa-job-pulse 1.4s ease-in-out infinite; }
+.pa-dock-tool.is-none .pa-dock-dot { background: transparent; border: 1px solid var(--text-tertiary, #AFBDCC); }
+.pa-dock-tool-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-dock-tool-ms { flex: none; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-tertiary, #AFBDCC); }
+.pa-dock-tool.is-error .pa-dock-tool-ms { color: var(--pa-danger, #f07171); }
+.pa-dock-tool-sum { padding: 0 6px 5px 21px; font-size: 0.72rem; line-height: 1.35; color: var(--text-tertiary, #AFBDCC);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-dock-tool.is-error .pa-dock-tool-sum { color: #f5b3b3; }
+.pa-dock-tool.is-open .pa-dock-tool-sum { white-space: normal; overflow-wrap: anywhere; }
+.pa-dock-tool-detail { padding: 2px 6px 8px 21px; }
+.pa-dock-tool-detail .pa-tool-pre { max-height: 180px; overflow: auto; margin: 0 0 8px; font-size: 10.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pa-dock-tool-actions { display: flex; gap: 12px; }
+tr.pa-tool-row.is-popin { animation: pa-tool-row-flash 1200ms steps(6, end); }
+@keyframes pa-tool-row-flash { 0%, 60% { box-shadow: inset 3px 0 0 var(--pa-accent, #22d3ee); background: var(--pa-accent-soft, rgba(34, 211, 238, 0.12)); } 100% { box-shadow: none; } }
+
+/* the switches in the top bar */
+.pa-dock-toggles { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--pa-line, rgba(255, 255, 255, 0.24)); border-radius: var(--radius-sm, 4px); margin-right: 4px; }
+.pa-dock-toggle { appearance: none; position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 0; border-radius: 3px;
+    background: transparent; color: var(--text-tertiary, #AFBDCC); font: inherit; font-size: 0.74rem; cursor: pointer; white-space: nowrap; }
+.pa-dock-toggle:hover { background: var(--bg-hover, #3D4F5D); color: var(--text-primary, #F5F8FA); }
+.pa-dock-toggle.is-active { background: var(--pa-accent-soft, rgba(34, 211, 238, 0.12)); color: var(--pa-accent, #22d3ee); }
+.pa-dock-toggle-count { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-tertiary, #AFBDCC); }
+.pa-dock-toggle.is-active .pa-dock-toggle-count { color: inherit; }
+/* something new behind a closed section: a fresh plan, or tools running */
+.pa-dock-toggle.has-news::after { content: ''; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--pa-accent, #22d3ee); animation: pa-job-pulse 1.4s ease-in-out infinite; }
+
 @media (max-width: 1100px) {
-    /* narrow: the plan lies over the chat (opened with the plan button) instead of taking a column */
-    .pa-shell.has-plan, .pa-shell.has-plan.has-frame, .pa-shell.has-plan.is-side-collapsed,
-    .pa-shell.has-plan.is-side-collapsed.has-frame { grid-template-columns: 0 minmax(0, 1fr); }
-    .pa-shell.has-plan > .pa-plan-side { position: absolute; z-index: 29; top: 0; bottom: 0; left: 0; width: min(300px, 88vw); box-shadow: 4px 0 0 rgba(0, 0, 0, 0.45); }
+    /* narrow: the sidebar lies over the chat from the right instead of taking a column */
+    .pa-shell > .pa-dock { position: absolute; z-index: 29; top: var(--pa-topbar-h, 51px); bottom: 0; right: 0; width: min(320px, 92vw); box-shadow: -4px 0 0 rgba(0, 0, 0, 0.45); }
+    .pa-dock-toggle-label { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-    .pa-plan-side.is-popin { animation: none; }
+    .pa-dock.is-popin, .pa-dock-section.is-popin, tr.pa-tool-row.is-popin { animation: none; }
     .pa-plan-progress > span { transition: none; }
+    .pa-dock-toggle.has-news::after, .pa-dock-tool.is-running .pa-dock-dot { animation: none; }
 }
 
 /* ---------- knowledge (sub-tabs) ---------- */

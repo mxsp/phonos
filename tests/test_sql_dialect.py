@@ -29,6 +29,8 @@ ALLOWLIST = {
     'helpers/database.py': {'sqlite3.connect', "datetime('now'"},
     # Copilot usage tool: the SQLite branch is guarded by _is_sqlite(); Postgres uses INTERVAL.
     'agent/tools.py': {"datetime('now'"},
+    # Copilot CRISPR tool: opens bundled/user sgRNA library files read-only (mode=ro), not the app DB.
+    'agent/crispr_tools.py': {'sqlite3.connect'},
     # Owned by another work package (extension routes); still has
     # datetime('now') at the PDB-import insert. Remove from here once fixed.
 }

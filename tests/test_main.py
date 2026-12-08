@@ -2902,7 +2902,15 @@ class WorkerOversightTestCase(unittest.TestCase):
             self.assertIn('deployments', stats)
             self.assertTrue(stats['execution_summary']['nvidia_key_configured'])
             self.assertGreaterEqual(stats['execution_summary']['ready_models'], 2)
-            self.assertEqual(stats['execution_summary']['self_hosted_models'], 1)
+            # openfold3 (local override) plus any model that is self-hosted by default
+            # (such as CellGemma), exactly as /api/workers reports them.
+            self_hosted_modes = ('local_container', 'lan_server', 'remote_endpoint')
+            expected_self_hosted = sum(
+                1 for m in by_id_ready.values()
+                if m.get('is_active') and not m.get('retired') and m.get('execution_mode') in self_hosted_modes
+            )
+            self.assertGreaterEqual(expected_self_hosted, 1)
+            self.assertEqual(stats['execution_summary']['self_hosted_models'], expected_self_hosted)
         finally:
             if orig_key is not None:
                 os.environ['NVIDIA_API_KEY'] = orig_key

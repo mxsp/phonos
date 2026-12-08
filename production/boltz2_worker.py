@@ -73,10 +73,13 @@ try:
 except (TypeError, ValueError):
     BOLTZ2_INITIAL_CONNECT_TIMEOUT = 20
 
+# NVIDIA's hosted Boltz2 sometimes holds the first POST for 7-10 minutes while it queues the job. A 300 s read
+# timeout plus resubmission turned those waits into failures at ~906 s (3 x 300 s) and queued the same job again.
+# The default now matches the poll window; connection-level failures are still retried (see the loop below).
 try:
-    BOLTZ2_INITIAL_READ_TIMEOUT = max(30, int(os.getenv("BOLTZ2_INITIAL_READ_TIMEOUT", "300")))
+    BOLTZ2_INITIAL_READ_TIMEOUT = max(30, int(os.getenv("BOLTZ2_INITIAL_READ_TIMEOUT", "900")))
 except (TypeError, ValueError):
-    BOLTZ2_INITIAL_READ_TIMEOUT = 300
+    BOLTZ2_INITIAL_READ_TIMEOUT = 900
 
 try:
     BOLTZ2_INITIAL_REQUEST_RETRIES = max(1, int(os.getenv("BOLTZ2_INITIAL_REQUEST_RETRIES", "3")))
@@ -791,6 +794,14 @@ def call_boltz2_api(
                 continue
 
             break
+        except requests.exceptions.ReadTimeout:
+            # The request reached the server, so it may still be running there. Sending it again would queue a
+            # second copy of the job and count against the rate limit: stop and report the timeout instead.
+            logger.error(
+                "Initial Boltz2 request got no answer within "
+                f"{BOLTZ2_INITIAL_READ_TIMEOUT}s; not resubmitting (it may still be running upstream)"
+            )
+            raise
         except requests.exceptions.Timeout:
             logger.warning(
                 "Initial Boltz2 request timed out "

@@ -2049,6 +2049,34 @@ def view_output(job_id):
                 except Exception as e:
                     logger.error(f"Error reading Evo2 output file: {e}")
 
+        # ALPHAGENOME: build rich interactive regulatory tracks / variant scores / ISM / gradients view
+        alphagenome_view = None
+        if job.get('model') == 'alphagenome':
+            from ..helpers.alphagenome_view import build_alphagenome_view
+            ag_raw = None
+            output_file = job.get('output_file')
+            if output_file and os.path.exists(output_file):
+                try:
+                    with open(output_file, 'r', encoding='utf-8') as f:
+                        ag_raw = json.load(f)
+                except Exception as e:
+                    logger.error(f"Error reading AlphaGenome output file: {e}")
+            alphagenome_view = build_alphagenome_view(ag_raw, metadata)
+
+        # CELLGEMMA: the result JSON holds every emitted gene with its expression decomposition.
+        cellgemma_view = None
+        if job.get('model') == 'cellgemma':
+            from ..helpers.cellgemma_view import build_cellgemma_view
+            cg_raw = None
+            output_file = job.get('output_file')
+            if output_file and os.path.exists(output_file):
+                try:
+                    with open(output_file, 'r', encoding='utf-8') as f:
+                        cg_raw = json.load(f)
+                except Exception as e:
+                    logger.error(f"Error reading CellGemma output file: {e}")
+            cellgemma_view = build_cellgemma_view(cg_raw, metadata)
+
         # SPECIAL HANDLING FOR NIM STRUCTURE MODELS: scan artifacts and validate files
         NIM_STRUCTURE_MODELS = {'openfold3', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer', 'diffdock-re', 'proteinmpnn-re'}
         if job.get('model') in NIM_STRUCTURE_MODELS:
@@ -3228,6 +3256,8 @@ def view_output(job_id):
             metadata=metadata,
             embedding_summary=embedding_summary,
             evo2_view=evo2_view,
+            alphagenome_view=alphagenome_view,
+            cellgemma_view=cellgemma_view,
             molmim_result=molmim_result,
             is_molmim_job=is_molmim_job,
             summary_error=summary_error,
@@ -3349,8 +3379,13 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
 
     job_task = model_info.get('task') or 'protein_folding'
     supported_inputs = set(model_info.get('input_modes') or [])
-    has_sequence_input = 'sequence' in supported_inputs
-    has_file_input = 'file' in supported_inputs or 'pdb' in supported_inputs
+    # MolMIM and GenMol take only a SMILES: typed in (submitted like a sequence) or read from a SMILES file.
+    # Without this they were refused here as "not ready", for the web form and for Copilot alike.
+    smiles_only_model = 'smiles' in supported_inputs and not ({'sequence', 'pdb', 'file'} & supported_inputs)
+    # CellGemma's input is a perturbation (custom_params); its label stands in for the sequence below.
+    perturbation_model = 'perturbation' in supported_inputs
+    has_sequence_input = 'sequence' in supported_inputs or smiles_only_model or perturbation_model
+    has_file_input = 'file' in supported_inputs or 'pdb' in supported_inputs or smiles_only_model
     if not has_sequence_input and not has_file_input:
         return jsonify({'status': 'error', 'message': 'Selected model is not ready for interactive submissions yet.'}), 400
 
@@ -3397,6 +3432,17 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             custom_params = validated_params
             job_metadata['custom_params'] = custom_params
 
+    if perturbation_model:
+        from ..helpers.cellgemma_jobs import prepare_submission as _cellgemma_prepare
+        try:
+            custom_params, _cg_meta, _cg_label = _cellgemma_prepare(db, project_id, custom_params or {})
+        except ValueError as exc:
+            return jsonify({'status': 'error', 'message': str(exc)}), 400
+        job_metadata['custom_params'] = _cg_meta
+        payload = dict(payload)
+        payload['sequence'] = _cg_label
+        payload.pop('file_id', None)
+
     output_extension = model_info.get('output_extension') or '.out'
     output_display_name = None
     data_file_rows: list[Any] = []
@@ -3442,7 +3488,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             molecule_type = str(custom_params.get('molecule_type') or '').strip().lower()
         if molecule_type in {'protein', 'dna', 'rna'}:
             return molecule_type
-        if model_type in {'evo2', 'type-8'} or job_task in {'dna_sequence_generation', 'dna_generation'}:
+        if model_type in {'evo2', 'type-8', 'alphagenome'} or job_task in {'dna_sequence_generation', 'dna_generation', 'regulatory_genomics'}:
             return 'dna'
         if has_sequence_input:
             return 'protein'
@@ -3766,13 +3812,27 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             and model_type == 'type-12'
             and bool((custom_params.get('input_pdb_content') or '').strip())
         )
+        has_alphagenome_coords = (
+            (model_type == 'alphagenome' or job_task == 'regulatory_genomics')
+            and str((custom_params or {}).get('prediction_mode') or 'sequence').strip().lower() in {'interval', 'variant', 'score_variant', 'ism', 'gradients'}
+            and bool(
+                str((custom_params or {}).get('chromosome') or '').strip()
+                or str((custom_params or {}).get('interval_str') or '').strip()
+                or str((custom_params or {}).get('variant_str') or '').strip()
+                or str((custom_params or {}).get('ism_interval') or '').strip()
+                or str((custom_params or {}).get('gene_id') or '').strip()
+            )
+        )
         if (
             not sequence_value
             and job_task not in pipeline_tasks
             and not has_rfdiffusion_pdb_content
+            and not has_alphagenome_coords
             and not has_multimer
             and not primary_input_is_list
         ):
+            if smiles_only_model:
+                return jsonify({'status': 'error', 'message': 'A SMILES string is required for this model.'}), 400
             _molecule_type, _valid_chars, sequence_label = _sequence_validation_profile()
             return jsonify({'status': 'error', 'message': f'{sequence_label} sequence is required for this model.'}), 400
 
@@ -3814,6 +3874,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             # primary input is a list (each worker validates its own entries).
             if (
                 model_type not in ['type-3', 'type-4', 'type-6']
+                and not perturbation_model
                 and not is_pdb_content
                 and not has_multimer
                 and not primary_input_is_list

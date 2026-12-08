@@ -29,7 +29,7 @@ CATEGORY_OF = {
     "proteinmpnn": "design", "rfdiffusion": "design", "ligandmpnn": "design", "protgpt2": "design",
     "diffdock": "docking", "vina": "docking", "gnina": "docking", "unimol-docking": "docking", "p2rank": "docking",
     "genmol": "molecules", "molmim": "molecules", "chemberta": "molecules",
-    "evo2": "genomics", "dnabert2": "genomics", "nucleotide-transformer": "genomics",
+    "evo2": "genomics", "dnabert2": "genomics", "nucleotide-transformer": "genomics", "alphagenome": "genomics",
     "esm2": "embeddings", "prott5": "embeddings", "prostt5": "embeddings", "foldseek": "embeddings",
     "cellgemma": "cells",
 }
@@ -43,19 +43,25 @@ HF_REPOS = {
     "dnabert2": "zhihan1996/DNABERT-2-117M",
     "nucleotide-transformer": "InstaDeepAI/nucleotide-transformer-v2-100m-multi-species",
     "prostt5": "Rostlab/ProstT5", "protgpt2": "nferruz/ProtGPT2", "cellgemma": "google/cellgemma-e4b",
+    "alphagenome": "google/alphagenome-all-folds",
 }
 
-_URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/\-]*)?$")
+_URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/\-]*)?(\?[A-Za-z0-9._~=&%+\-:/]*)?$")
+_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 # Gated weights on Hugging Face: a read token plus accepting the model's terms (helpers/hf_access.py).
-HF_GATED = {"openfold3": "OpenFold/OpenFold3"}
+HF_GATED = {
+    "openfold3": "OpenFold/OpenFold3",
+    "alphagenome": "google/alphagenome-all-folds",
+}
 
 
 def _entry(id: str, name: str, task: str, port: int, license: str, weights: str, code: str, *, gpu: str = "optional",
            vram: int = 0, ram: int = 8, disk: int = 8, cpu: str = "", deployable: bool = False, open_: bool = True,
-           note: str = "", api_path: str = "", cpu_ram: int = 0, gpu_host_ram: int = 0) -> Dict[str, Any]:
+           note: str = "", api_path: str = "", cpu_ram: int = 0, gpu_host_ram: int = 0,
+           builtin_ids: Optional[List[str]] = None) -> Dict[str, Any]:
     d: Dict[str, Any] = {
-        "id": id, "name": name, "task": task, "builtin_ids": [], "api_path": api_path, "default_port": port,
+        "id": id, "name": name, "task": task, "builtin_ids": list(builtin_ids or []), "api_path": api_path, "default_port": port,
         "license": license, "weights": weights, "code": code, "gpu": gpu, "min_vram_gb": vram, "min_ram_gb": ram,
         "cpu_note": cpu, "disk_gb": disk, "deployable": deployable,
     }
@@ -135,7 +141,18 @@ NEW_MODELS: List[Dict[str, Any]] = [
            "huggingface.co/spaces/google/cellgemma", gpu="recommended", vram=20, ram=24, disk=40,
            cpu="Runs on CPU in bfloat16 (about 18 GB RAM, 20 GB container limit), slowly: minutes per prediction.",
            deployable=True, api_path="/biology/google/cellgemma/predict", cpu_ram=20, gpu_host_ram=8,
+           # The built-in "cellgemma" card (classic job) runs the deployment and is listed only while the
+           # container answers ready (routes/api_files.get_available_models): no "(self-hosted)" duplicate.
+           builtin_ids=["cellgemma"],
            note="Research use only. Predictions are model outputs for hypothesis generation, not measurements."),
+    _entry("alphagenome", "AlphaGenome", "Regulatory genomics tracks & variant effect prediction up to 1 Mb DNA", 8121,
+           "Apache-2.0 code; AlphaGenome Model Terms of Use (non-commercial, HF gated)",
+           "huggingface.co/google/alphagenome-all-folds (gated, ~2.5 GB JAX checkpoint)",
+           "github.com/google-deepmind/alphagenome_research", gpu="required", vram=24, ram=32, disk=35,
+           cpu="Needs an NVIDIA GPU (24+ GB VRAM recommended for JAX inference; 16 kb windows use less VRAM than 1 Mb).",
+           deployable=True, open_=False, api_path="/biology/deepmind/alphagenome/predict", builtin_ids=["alphagenome"],
+           note="Official Google DeepMind JAX stack (alphagenome_research) with gated Hugging Face weights (google/alphagenome-all-folds). "
+                "Non-commercial research use only. Also available via the hosted Google DeepMind AlphaGenome API (Server Settings → API Keys)."),
 ]
 
 _DEMO = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ"
@@ -202,7 +219,15 @@ INPUTS: Dict[str, List[Dict[str, Any]]] = {
     ],
     "chai1": [_protein(), _LIG],
     "openfold3": [_protein(), _LIG],
-    "alphafold3": [_protein(), _LIG],
+    "alphafold3": [
+        _protein(),
+        _LIG,
+        _in("ligand_ccd", "Ligand CCD code (optional)", "text", False, "", placeholder="e.g. ATP, HEM, MG",
+            help="Optional PDB Chemical Component Dictionary code instead of (or in addition to) SMILES."),
+        _in("run_data_pipeline", "Run genetic MSA data pipeline", "boolean", False, False,
+            checkbox_label="Run HMMER / Jackhmmer MSA search (requires mounted genetic databases)",
+            help="Leave unchecked for MSA-free inference when only model weights are present."),
+    ],
     "proteinmpnn": [
         _pdb_file("input_pdb", "Backbone structure"),
         _in("num_seq_per_target", "Sequences to design", "number", False, "4", min=1, max=50, step=1,
@@ -347,6 +372,37 @@ INPUTS: Dict[str, List[Dict[str, Any]]] = {
         _pdb_file("structure", "Query structure"),
         _in("max_hits", "Maximum hits", "number", False, "25", min=1, max=100, step=1),
     ],
+    "alphagenome": [
+        _in("prediction_mode", "Prediction mode", "select", True, "sequence",
+            options=[{"value": "sequence", "label": "DNA sequence prediction"},
+                     {"value": "interval", "label": "Reference genomic interval"},
+                     {"value": "variant", "label": "Variant effect prediction (Ref vs Alt)"}],
+            help="Sequence mode predicts directly from pasted DNA; interval/variant modes score genomic coordinates."),
+        _in("sequence", "DNA sequence (sequence mode)", "sequence", False, "ATGGCGTACGTTAGC",
+            help=_DNA_HELP + " Automatically centered and N-padded to the selected context window."),
+        _in("variant_str", "Variant (chr:pos:ref>alt, variant mode)", "text", False, "", placeholder="e.g. chr22:36201698:A>C",
+            help="Standard AlphaGenome Variant string (auto-centers the context interval when interval_str is empty)."),
+        _in("interval_str", "Genomic interval (chr:start-end[:strand])", "text", False, "", placeholder="e.g. chr22:35677410-36725986:+",
+            help="0-based half-open interval; resized cleanly to the selected context window."),
+        _in("organism", "Organism", "select", False, "HOMO_SAPIENS",
+            options=[{"value": "HOMO_SAPIENS", "label": "Human (Homo sapiens, hg38)"},
+                     {"value": "MUS_MUSCULUS", "label": "Mouse (Mus musculus, mm10)"}]),
+        _in("sequence_length", "Context window length (bp)", "select", False, "16384",
+            options=[{"value": "16384", "label": "16 kb (16,384 bp)"},
+                     {"value": "131072", "label": "100 kb (131,072 bp)"},
+                     {"value": "524288", "label": "500 kb (524,288 bp)"},
+                     {"value": "1048576", "label": "1 Mb (1,048,576 bp)"}]),
+        _in("requested_outputs", "Output modalities (comma-separated)", "text", False, "RNA_SEQ,DNASE",
+            placeholder="RNA_SEQ,DNASE,ATAC,CAGE,SPLICE_SITES,SPLICE_JUNCTIONS,CONTACT_MAPS",
+            help="Modalities: ATAC, CAGE, DNASE, RNA_SEQ, CHIP_HISTONE, CHIP_TF, SPLICE_SITES, SPLICE_SITE_USAGE, SPLICE_JUNCTIONS, CONTACT_MAPS, PROCAP."),
+        _in("ontology_terms", "Tissue / cell-type ontology CURIEs (optional)", "text", False, "",
+            placeholder="e.g. UBERON:0001157, EFO:0002067"),
+        _in("strand", "Strand filter", "select", False, "all",
+            options=[{"value": "all", "label": "All strands"},
+                     {"value": "+", "label": "Plus (+)"},
+                     {"value": "-", "label": "Minus (-)"},
+                     {"value": ".", "label": "Unstranded (.)"}]),
+    ],
 }
 
 
@@ -425,6 +481,13 @@ NEW_RUN_SPECS: Dict[str, Dict[str, Any]] = {
         "output": "fasta", "result_path": "mfasta", "runtime_s": 300,
         "schema": [_field("num_sequences", "Number of sequences", "number", False, "3")],
     },
+    "alphagenome": {
+        "output": "json", "result_path": "", "runtime_s": 600,
+        "schema": [
+            _field("sequence", "DNA sequence", "textarea", False, "ATGGCGTACGTTAGC"),
+            _field("organism", "Organism", "select", False, "HOMO_SAPIENS"),
+        ],
+    },
 }
 
 # Deploy-time options, handed to the container as environment variables.
@@ -475,6 +538,35 @@ OPTIONS: Dict[str, List[Dict[str, Any]]] = {
                      "nucleotide-transformer-v2-250m-multi-species", "nucleotide-transformer-v2-500m-multi-species"],
          "default": "nucleotide-transformer-v2-100m-multi-species", "env": "PHONOS_NT_MODEL"},
     ],
+    "alphagenome": [
+        {"key": "fold", "label": "Checkpoint fold (google/alphagenome-*)", "type": "choice",
+         "choices": ["all_folds", "fold_0", "fold_1", "fold_2", "fold_3"],
+         "default": "all_folds", "env": "PHONOS_ALPHAGENOME_FOLD",
+         "help": "all_folds is the distilled full-genome checkpoint (google/alphagenome-all-folds)."},
+        {"key": "max_tracks", "label": "Maximum tracks summarized per modality", "type": "number",
+         "default": 24, "min": 1, "max": 256, "env": "PHONOS_ALPHAGENOME_MAX_TRACKS",
+         "help": "Caps the per-modality track list returned in the JSON summary."},
+    ],
+    "alphafold3": [
+        {"key": "weights_source", "label": "Weights source (after Google DeepMind authorization)", "type": "choice",
+         "choices": ["gcs_official", "custom_url", "huggingface", "mounted_only"],
+         "default": "gcs_official", "env": "PHONOS_AF3_WEIGHTS_SOURCE",
+         "help": "Request authorization at https://forms.gle/svvpY4u2jsHEwWYS6 first. gcs_official downloads the selected file from "
+                 "Google DeepMind's GCS bucket into the container cache; custom_url fetches your authorized link; huggingface pulls "
+                 "from a private Hugging Face repo; mounted_only expects /root/models to be bind-mounted via Containers."},
+        {"key": "weights_variant", "label": "Official parameter file", "type": "choice",
+         "choices": ["af3.bin.zst", "af3_synthid.bin.zst", "af3_leaving_atom.bin.zst"],
+         "default": "af3.bin.zst", "env": "PHONOS_AF3_WEIGHTS_FILE",
+         "help": "Used when Weights source is gcs_official or huggingface."},
+        {"key": "weights_url", "label": "Authorized weights URL (custom_url only)", "type": "text",
+         "default": "", "env": "PHONOS_AF3_WEIGHTS_URL",
+         "placeholder": "https://storage.googleapis.com/alphafold3/af3.bin.zst",
+         "help": "Full http(s) URL to your authorized AlphaFold 3 parameter file."},
+        {"key": "hf_repo", "label": "Private Hugging Face weights repo (huggingface only)", "type": "text",
+         "format": "hf_repo", "default": "", "env": "PHONOS_AF3_HF_REPO",
+         "placeholder": "your-org/alphafold3-weights",
+         "help": "Private org/repo containing your authorized parameters (uses the Hugging Face token linked above)."},
+    ],
 }
 
 
@@ -494,7 +586,10 @@ def validate_options(model_id: str, raw: Optional[Dict[str, Any]]) -> Dict[str, 
             env[o["env"]] = "1" if str(val).strip().lower() in ("1", "true", "on", "yes") else "0"
         elif o["type"] == "text":
             val = str(val or "").strip()
-            if val and not _URL_RE.match(val):
+            if o.get("format") == "hf_repo":
+                if val and not _HF_REPO_RE.match(val):
+                    raise ValueError(f"{o['label']}: enter a Hugging Face repo id like org/model-weights.")
+            elif val and not _URL_RE.match(val):
                 raise ValueError(f"{o['label']}: enter an http(s) URL such as http://127.0.0.1:8140.")
             env[o["env"]] = val
         elif o["type"] == "choice":

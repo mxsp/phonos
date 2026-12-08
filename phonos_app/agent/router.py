@@ -1165,6 +1165,18 @@ def discovery_routines():
             "category": "Models",
             "prompt": "Call check_model_providers, list_custom_models, and list_model_library to audit our server's bio-model readiness (local containers, NVIDIA NIM key, custom BYOM endpoints), test custom endpoint reachability if needed, and help me prepare a run.",
         },
+        {
+            "id": "crispr-knockout-meta",
+            "title": "CRISPR-GPT Meta-Mode (Step-by-Step Knockout)",
+            "category": "CRISPR",
+            "prompt": "Start a CRISPR-GPT Meta-Mode knockout design session. Load the crispr tool pack, check local sgRNA libraries with crispr_list_libraries, and guide me step-by-step starting with biosafety screening, Cas system selection (SpCas9 / enCas12a / SaCas9 / SpRYCas9), target gene & exon confirmation, sgRNA design, and CRISPRitz off-target planning.",
+        },
+        {
+            "id": "crispr-auto-design",
+            "title": "CRISPR-GPT Auto-Mode (End-to-End Gene Editing)",
+            "category": "CRISPR",
+            "prompt": "Run a CRISPR-GPT Auto-Mode workflow: ask for my target gene, species, editing modality (knockout / base / prime / CRISPRi / CRISPRa) and delivery constraints, then run crispr_safety_check, select the Cas system, design sgRNAs (library lookup or Ensembl + PAM scan), generate a CRISPRitz off-target plan, and offer a CellGemma CRISPR perturbation prediction.",
+        },
     ]
     return _json({"status": "success", "routines": routines})
 
@@ -1620,6 +1632,12 @@ def runtime_status():
                           "error": bc._building.get("error") or ""}
     except Exception as exc:  # noqa: BLE001
         out["browser"] = {"error": str(exc)}
+    try:
+        from ..helpers import voice_container as vc
+
+        out["voice"] = vc.status()
+    except Exception as exc:  # noqa: BLE001
+        out["voice"] = {"error": str(exc)}
     return _json({"status": "success", **out})
 
 
@@ -1641,6 +1659,10 @@ def runtime_prepare(kind):
             from ..helpers import browser_container as bc
 
             result = bc.prepare()
+        elif kind == "voice":
+            from ..helpers import voice_container as vc
+
+            result = vc.prepare()
         else:
             return _error("Unknown runtime.", 404)
     except Exception as exc:  # noqa: BLE001 - Docker missing etc.

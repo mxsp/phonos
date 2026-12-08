@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CellGemma Live — Phonos Add-on</title>
+    <link rel="stylesheet" href="studio.css">
+</head>
+<body class="cg-body">
+<div class="cg-app" id="cg-app">
+    <!-- Top bar -->
+    <header class="cg-topbar">
+        <div class="cg-brand-group">
+            <div class="cg-brand-title">
+                <span class="cg-brand-dot" aria-hidden="true"></span>
+                <span class="cg-brand-name">CellGemma</span>
+                <span class="cg-badge-e4b" title="google/cellgemma-e4b · Gemma 4 E4B">E4B</span>
+            </div>
+            <div class="cg-status-pill is-checking" id="cg-health-pill" title="Checking the CellGemma server…">
+                <span class="cg-status-dot"></span>
+                <span id="cg-health-text">Checking…</span>
+            </div>
+        </div>
+        <div class="cg-presets-bar" aria-label="Example perturbations">
+            <span class="cg-preset-group-label">Drugs</span>
+            <div class="cg-preset-pills" id="cg-presets-drug"></div>
+            <span class="cg-preset-sep" aria-hidden="true"></span>
+            <span class="cg-preset-group-label">CRISPR</span>
+            <div class="cg-preset-pills" id="cg-presets-crispr"></div>
+        </div>
+        <div class="cg-actions-group">
+            <button type="button" class="cg-btn cg-btn-ghost" id="cg-reset-btn">Reset</button>
+            <button type="button" class="cg-btn cg-btn-primary" id="cg-run-btn">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+                <span id="cg-run-btn-label">Run CellGemma</span>
+            </button>
+        </div>
+    </header>
+
+    <div class="cg-body-grid">
+        <!-- Experiment panel -->
+        <aside class="cg-panel" aria-label="Experiment">
+            <section class="cg-section">
+                <div class="cg-section-head"><span class="cg-step">1</span> Perturbation</div>
+                <div class="cg-kind-tabs" role="tablist" id="cg-kind-tabs">
+                    <button type="button" class="cg-ktab is-active" data-kind="drug" role="tab" aria-selected="true">Drug</button>
+                    <button type="button" class="cg-ktab" data-kind="crispr" role="tab" aria-selected="false">CRISPR</button>
+                    <button type="button" class="cg-ktab" data-kind="cytokine" role="tab" aria-selected="false">Cytokine</button>
+                    <button type="button" class="cg-ktab" data-kind="clinical" role="tab" aria-selected="false">Clinical</button>
+                    <button type="button" class="cg-ktab" data-kind="other" role="tab" aria-selected="false">Text</button>
+                </div>
+
+                <div class="cg-kind-panel" data-kind="drug">
+                    <div class="cg-field-row">
+                        <div class="cg-field cg-field-grow">
+                            <label for="cg-drug-name">Drug name</label>
+                            <input type="text" id="cg-drug-name" value="Panobinostat" placeholder="e.g. Panobinostat" autocomplete="off">
+                        </div>
+                        <div class="cg-field cg-field-dose">
+                            <label for="cg-drug-conc">Dose (µM)</label>
+                            <input type="number" id="cg-drug-conc" step="0.05" min="0.001" max="100" value="0.5">
+                        </div>
+                    </div>
+                    <div class="cg-chip-row">
+                        <span class="cg-chip-label">Tahoe doses</span>
+                        <button type="button" class="cg-mini-chip" data-dose="0.05">0.05</button>
+                        <button type="button" class="cg-mini-chip" data-dose="0.5">0.5</button>
+                        <button type="button" class="cg-mini-chip" data-dose="5">5</button>
+                        <span class="cg-chip-label">µM</span>
+                    </div>
+                    <div class="cg-field">
+                        <label for="cg-drug-smiles">SMILES</label>
+                        <textarea id="cg-drug-smiles" rows="2" spellcheck="false">Cc1[nH]c2ccccc2c1CCNCc1ccc(/C=C/C(=O)NO)cc1</textarea>
+                        <div class="cg-field-hint" id="cg-mol-facts">&nbsp;</div>
+                    </div>
+                    <details class="cg-combo" id="cg-combo">
+                        <summary>Combination: add a second drug</summary>
+                        <div class="cg-field-row">
+                            <div class="cg-field cg-field-grow">
+                                <label for="cg-drug2-name">Second drug</label>
+                                <input type="text" id="cg-drug2-name" placeholder="name" autocomplete="off">
+                            </div>
+                            <div class="cg-field cg-field-dose">
+                                <label for="cg-drug2-conc">Dose (µM)</label>
+                                <input type="number" id="cg-drug2-conc" step="0.05" min="0.001" max="100" placeholder="0.5">
+                            </div>
+                        </div>
+                        <div class="cg-field">
+                            <label for="cg-drug2-smiles">SMILES</label>
+                            <textarea id="cg-drug2-smiles" rows="2" spellcheck="false" placeholder="SMILES of the second drug"></textarea>
+                        </div>
+                        <div class="cg-field-hint">Each drug is written out in full, one after another (model card: combinatorial perturbations). EmeraldBay was trained on drug combinations.</div>
+                    </details>
+                </div>
+
+                <div class="cg-kind-panel" data-kind="crispr cytokine" hidden>
+                    <div class="cg-field">
+                        <label for="cg-target-gene" id="cg-gene-label">Gene(s) to knock down</label>
+                        <input type="text" id="cg-target-gene" value="MYC" placeholder="MYC or MYC+DNMT1" autocomplete="off" spellcheck="false">
+                        <div class="cg-field-hint" id="cg-gene-hint">HGNC symbol; combine with +. The server writes each gene's knowledge-graph sentence (kg_sentences.json), not the bare symbol.</div>
+                    </div>
+                    <div class="cg-chip-row" id="cg-gene-chips"></div>
+                </div>
+
+                <div class="cg-kind-panel" data-kind="clinical" hidden>
+                    <div class="cg-field">
+                        <label for="cg-treatment">Treatment name</label>
+                        <input type="text" id="cg-treatment" placeholder="e.g. Pembrolizumab" autocomplete="off">
+                        <div class="cg-field-hint">Clinical treatments are written as a plain-text name (TISCH2 decoder).</div>
+                    </div>
+                </div>
+
+                <div class="cg-kind-panel" data-kind="other" hidden>
+                    <div class="cg-field">
+                        <label for="cg-custom-text">Perturbation text</label>
+                        <textarea id="cg-custom-text" rows="3" placeholder="Written into the prompt as is"></textarea>
+                        <div class="cg-field-hint cg-warn-text">CellGemma was trained on the structured formats above; free text is outside its training distribution.</div>
+                    </div>
+                </div>
+
+                <div class="cg-preview-box" id="cg-preview-box">
+                    <canvas id="cg-preview-canvas" width="300" height="130" aria-label="Perturbation preview"></canvas>
+                    <div class="cg-preview-caption" id="cg-preview-caption">Drag to rotate</div>
+                </div>
+            </section>
+
+            <section class="cg-section">
+                <div class="cg-section-head"><span class="cg-step">2</span> Cell &amp; decoder</div>
+                <div class="cg-field">
+                    <label for="cg-dataset">Dataset / ExpressionDecoder</label>
+                    <select id="cg-dataset"></select>
+                    <div class="cg-field-hint" id="cg-dataset-hint"></div>
+                </div>
+                <div class="cg-seg" role="radiogroup" aria-label="Baseline cell" id="cg-baseline-seg">
+                    <button type="button" class="cg-seg-btn is-active" data-src="sample" role="radio" aria-checked="true">Sample cell</button>
+                    <button type="button" class="cg-seg-btn" data-src="file" role="radio" aria-checked="false">Project file</button>
+                    <button type="button" class="cg-seg-btn" data-src="paste" role="radio" aria-checked="false">Paste / upload</button>
+                </div>
+                <div class="cg-baseline-pane" data-src="sample">
+                    <div class="cg-field-row">
+                        <div class="cg-field cg-field-sm">
+                            <label for="cg-cell-idx">Cell #</label>
+                            <input type="number" id="cg-cell-idx" min="0" max="99" value="0">
+                        </div>
+                        <div class="cg-field cg-field-grow">
+                            <label>&nbsp;</label>
+                            <div class="cg-field-hint" id="cg-cell-hint">One of 100 untreated cells shipped with the decoder.</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="cg-baseline-pane" data-src="file" hidden>
+                    <div class="cg-field">
+                        <label for="cg-project-file">Expression profile in this project</label>
+                        <select id="cg-project-file"><option value="">Loading files…</option></select>
+                    </div>
+                </div>
+                <div class="cg-baseline-pane" data-src="paste" hidden>
+                    <div class="cg-field">
+                        <label for="cg-baseline-text">GENE value per line, CSV/TSV or JSON (log1p, pseudobulk)</label>
+                        <textarea id="cg-baseline-text" rows="3" spellcheck="false" placeholder="GAPDH 5.1&#10;ACTB 4.8&#10;…"></textarea>
+                        <div class="cg-file-row"><input type="file" id="cg-baseline-file" accept=".json,.csv,.tsv,.txt"></div>
+                    </div>
+                </div>
+                <div class="cg-field-hint" id="cg-baseline-status">Using a sample control cell.</div>
+            </section>
+
+            <details class="cg-section cg-sampling">
+                <summary class="cg-section-head"><span class="cg-step">3</span> Sampling <span class="cg-summary-val" id="cg-sampling-summary">T 0.70 · 1024 tokens</span></summary>
+                <div class="cg-field">
+                    <label for="cg-temp">Temperature <span id="cg-temp-val">0.70</span></label>
+                    <input type="range" id="cg-temp" min="0" max="1.5" step="0.05" value="0.7">
+                    <div class="cg-field-hint">0.7 matches the model card's evaluation; 0 is deterministic.</div>
+                </div>
+                <div class="cg-field-row">
+                    <div class="cg-field cg-field-grow">
+                        <label for="cg-max-tokens">Max new tokens</label>
+                        <input type="number" id="cg-max-tokens" min="64" max="8192" step="64" value="1024">
+                    </div>
+                    <div class="cg-field cg-field-sm">
+                        <label for="cg-seed">Seed</label>
+                        <input type="number" id="cg-seed" min="0" placeholder="random">
+                    </div>
+                </div>
+                <div class="cg-field-hint">8192 tokens give the full ranked list (the card's setting); smaller budgets cut it, and the decoder then applies the Space's correction.</div>
+            </details>
+
+            <div class="cg-panel-actions">
+                <button type="button" class="cg-btn cg-btn-ghost cg-btn-sm" id="cg-prompt-btn">Preview prompt</button>
+                <button type="button" class="cg-btn cg-btn-primary cg-btn-sm" id="cg-run-btn-2">Run</button>
+            </div>
+        </aside>
+
+        <!-- Results -->
+        <main class="cg-main">
+            <div class="cg-stage" id="cg-stage">
+                <canvas id="cg-hero-canvas" aria-label="Untreated cell, CellGemma and the predicted cell"></canvas>
+                <div class="cg-stage-banner" id="cg-stage-banner" hidden>
+                    <span class="cg-spinner" id="cg-stage-spinner" hidden></span>
+                    <span id="cg-stage-banner-text"></span>
+                </div>
+                <div class="cg-legend" aria-hidden="true">
+                    <span class="cg-legend-item"><i class="cg-dot cg-dot-up"></i>up</span>
+                    <span class="cg-legend-item"><i class="cg-dot cg-dot-down"></i>down</span>
+                    <span class="cg-legend-sep"></span>
+                    <span class="cg-legend-item">size = |Δ log1p| · place = compartment (approx.)</span>
+                </div>
+                <aside class="cg-tooltip" id="cg-gene-tooltip" hidden>
+                    <div class="cg-tooltip-head">
+                        <strong id="cg-tt-gene"></strong>
+                        <span class="cg-tt-badge" id="cg-tt-loc"></span>
+                        <span class="cg-tt-lfc" id="cg-tt-lfc"></span>
+                    </div>
+                    <div class="cg-tt-decomp" id="cg-tt-decomp"></div>
+                    <div class="cg-tt-metrics" id="cg-tt-metrics"></div>
+                </aside>
+            </div>
+
+            <div class="cg-summary">
+                <div class="cg-summary-titles">
+                    <div class="cg-verdict" id="cg-verdict">Choose a perturbation and run CellGemma</div>
+                    <div class="cg-subtitle" id="cg-subtitle">Stage 1 ranks residual genes (+GENE / −GENE) against the dataset's mean shift; Stage 2 decodes them into expression changes.</div>
+                </div>
+                <div class="cg-summary-chips">
+                    <span class="cg-count-pill is-up" id="cg-count-up">↑ 0</span>
+                    <span class="cg-count-pill is-down" id="cg-count-down">↓ 0</span>
+                    <span class="cg-chip-info" id="cg-run-info"></span>
+                </div>
+            </div>
+            <div class="cg-warnings" id="cg-warnings" hidden></div>
+
+            <div class="cg-tabs" role="tablist" id="cg-result-tabs">
+                <button type="button" class="cg-rtab is-active" data-tab="response" role="tab" aria-selected="true">Response</button>
+                <button type="button" class="cg-rtab" data-tab="genes" role="tab" aria-selected="false">All genes <span id="cg-gene-count"></span></button>
+                <button type="button" class="cg-rtab" data-tab="prompt" role="tab" aria-selected="false">Prompt</button>
+                <button type="button" class="cg-rtab" data-tab="raw" role="tab" aria-selected="false">Raw output</button>
+                <span class="cg-tabs-spacer"></span>
+                <button type="button" class="cg-btn cg-btn-ghost cg-btn-sm" id="cg-csv-btn" disabled>↓ CSV</button>
+                <button type="button" class="cg-btn cg-btn-ghost cg-btn-sm" id="cg-save-btn" disabled>Save to project</button>
+            </div>
+
+            <div class="cg-tab-body" data-tab="response">
+                <div class="cg-decomp-legend">
+                    <span><i class="cg-sw cg-sw-mean"></i>dataset mean shift</span>
+                    <span><i class="cg-sw cg-sw-up"></i><i class="cg-sw cg-sw-down"></i>CellGemma residual</span>
+                    <span class="cg-muted">bar end = Δ log1p vs. untreated · rows in the model's rank order</span>
+                </div>
+                <div class="cg-resp-cols">
+                    <div class="cg-resp-col">
+                        <div class="cg-resp-head is-up">Increased <span class="cg-muted" id="cg-up-note"></span></div>
+                        <div class="cg-resp-list" id="cg-list-up"><div class="cg-empty">Run a perturbation to see the genes CellGemma ranks up.</div></div>
+                    </div>
+                    <div class="cg-resp-col">
+                        <div class="cg-resp-head is-down">Decreased <span class="cg-muted" id="cg-down-note"></span></div>
+                        <div class="cg-resp-list" id="cg-list-down"><div class="cg-empty">…and the genes it ranks down.</div></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="cg-tab-body" data-tab="genes" hidden>
+                <div class="cg-table-tools">
+                    <input type="search" id="cg-gene-filter" placeholder="Filter genes…" aria-label="Filter genes">
+                    <span class="cg-muted" id="cg-table-note"></span>
+                </div>
+                <div class="cg-table-wrap">
+                    <table class="cg-table" id="cg-gene-table">
+                        <thead><tr>
+                            <th data-k="dirRank" title="Position in the model's list (0 = largest residual)">Rank</th>
+                            <th data-k="gene">Gene</th>
+                            <th data-k="control" title="Untreated cell, log1p">Control</th>
+                            <th data-k="mean_shift" title="Dataset-wide mean shift">Mean shift</th>
+                            <th data-k="residual" title="CellGemma's perturbation-specific residual">Residual</th>
+                            <th data-k="predicted" title="control + mean shift + residual">Predicted</th>
+                            <th data-k="lfc">Δ log1p</th>
+                            <th data-k="pct_change" title="Change of (1 + expression)">%</th>
+                            <th data-k="location">Compartment*</th>
+                        </tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <div class="cg-muted cg-footnote">* approximate, from the gene symbol; not a model output.</div>
+            </div>
+
+            <div class="cg-tab-body" data-tab="prompt" hidden>
+                <div class="cg-code-tools">
+                    <span class="cg-badge" id="cg-prompt-badge">not built yet</span>
+                    <span class="cg-muted" id="cg-prompt-note"></span>
+                    <span class="cg-tabs-spacer"></span>
+                    <button type="button" class="cg-mini-chip" id="cg-prompt-refresh">Rebuild</button>
+                    <button type="button" class="cg-mini-chip" id="cg-copy-prompt-btn">Copy</button>
+                </div>
+                <pre class="cg-code-block" id="cg-prompt-text">Press “Preview prompt” to see the exact Stage-1 prompt for the current inputs.</pre>
+            </div>
+
+            <div class="cg-tab-body" data-tab="raw" hidden>
+                <div class="cg-code-tools">
+                    <span class="cg-muted" id="cg-raw-note">Generated tokens, in order. Green = up, pink = down, grey = not in the decoder's gene list.</span>
+                    <span class="cg-tabs-spacer"></span>
+                    <button type="button" class="cg-mini-chip" id="cg-copy-output-btn">Copy</button>
+                </div>
+                <div class="cg-code-block cg-raw-tokens" id="cg-raw-text"></div>
+            </div>
+        </main>
+    </div>
+</div>
+
+<script src="/addons/sdk/phonos-addon.js"></script>
+<script src="studio.js"></script>
+</body>
+</html>

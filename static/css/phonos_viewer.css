@@ -12,13 +12,21 @@
     border: none !important;
 }
 
-/* Hide ALL Mol* canvas overlay buttons — PhonosViewer provides its own controls */
-.msp-plugin .msp-viewport-controls,
-.msp-plugin .msp-controls-overlay,
-.msp-plugin .msp-btn-screenshot,
-.msp-plugin .msp-btn-expand,
-.msp-plugin .msp-btn-animation-toggle {
+/* Hide ALL Mol* canvas overlay buttons by default — PhonosViewer provides its own controls.
+   When a user toggles native Mol* UI (.phonos-native-molstar-ui), let them appear cleanly. */
+:not(.phonos-native-molstar-ui) > .msp-plugin .msp-viewport-controls,
+:not(.phonos-native-molstar-ui) > .msp-plugin .msp-controls-overlay,
+:not(.phonos-native-molstar-ui) > .msp-plugin .msp-btn-screenshot,
+:not(.phonos-native-molstar-ui) > .msp-plugin .msp-btn-expand,
+:not(.phonos-native-molstar-ui) > .msp-plugin .msp-btn-animation-toggle {
     display: none !important;
+}
+
+/* Move PhonosViewer toast to bottom-right inside workbench so it never overlaps telemetry HUD */
+.mv-workbench .pfp-toast {
+    left: auto;
+    right: 12px;
+    bottom: 12px;
 }
 
 /* Sequence panel — dark theme integration */

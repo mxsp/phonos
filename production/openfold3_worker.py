@@ -539,13 +539,20 @@ def call_openfold3_api(
                 raise Exception(f"Rate limited after {API_MAX_RETRIES + 1} attempts")
 
             elif response.status_code >= 500:
+                # Keep NVIDIA's own error text: without it an outage and a request-specific
+                # failure look identical.
+                body = (response.text or "").strip()[:500] or "(empty response body)"
+                logger.error(
+                    f"OpenFold3 upstream HTTP {response.status_code} from {NVIDIA_OPENFOLD3_URL} "
+                    f"(NVCF-REQID={response.headers.get('NVCF-REQID', '-')}): {body}"
+                )
                 if "health.api.nvidia.com" in NVIDIA_OPENFOLD3_URL:
                     raise Exception(
-                        f"Upstream NVIDIA cloud service error (HTTP {response.status_code}). "
-                        "Your inputs passed validation, but NVIDIA's hosted OpenFold3 NIM endpoint is currently returning InternalServerError. "
-                        "Retry later or deploy a local container in Model Library."
+                        f"Upstream NVIDIA cloud service error (HTTP {response.status_code}): {body} "
+                        "If this repeats for every input, the hosted OpenFold3 endpoint is down: "
+                        "retry later or deploy a local container in Model Library."
                     )
-                raise Exception(f"API error: {response.status_code} - {response.text[:500]}")
+                raise Exception(f"API error: {response.status_code} - {body}")
 
             else:
                 raise Exception(f"API error: {response.status_code} - {response.text[:500]}")

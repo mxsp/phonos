@@ -317,6 +317,18 @@ RESPONSES = {
     "cellgemma": ({"up_genes": ["CDKN1A"], "down_genes": ["MYC"], "raw_output": "+CDKN1A -MYC", "dataset": "tahoe",
                    "changes": [{"gene": "MYC", "baseline": 3.2, "predicted": 1.9, "lfc": -1.3, "direction": "down"}],
                    "model": "google/cellgemma-e4b", "decoded": True}, "json"),
+    "alphagenome": ({
+        "status": "success",
+        "model": "alphagenome",
+        "backend": "self_hosted_container",
+        "mode": "sequence",
+        "organism": "HOMO_SAPIENS",
+        "sequence_length": 16384,
+        "requested_outputs": ["RNA_SEQ", "DNASE"],
+        "tracks": {
+            "RNA_SEQ": {"shape": [16384, 2], "num_positions": 16384, "num_tracks": 2, "resolution": 1, "tracks_returned": 1, "tracks": [{"track_index": 0, "min": 0.0, "max": 1.2, "mean": 0.25}]},
+        },
+    }, "json"),
 }
 
 
@@ -420,6 +432,97 @@ def test_removing_a_model_deletes_its_weights_volume(monkeypatch):
     assert calls[-1][-3:] == ["volume", "rm", "phonos-model-esm2-cache"]
     assert calls[0][-3:] == ["rm", "-f", "phonos-model-esm2"]  # the container goes first, then its volume
     assert "weights deleted" in msg and ("esm2", None) in saved
+
+
+# --------------------------------------------------------------------------- remove while deploying
+def _deploy_job(monkeypatch, model_id="esm2", state="running"):
+    jid = "job-" + model_id
+    monkeypatch.setitem(dep._JOBS, jid, {"id": jid, "model_id": model_id, "target": "local", "port": 8101,
+                                         "state": state, "step": "Building", "log": [], "started_at": "", "url": None})
+    return jid
+
+
+def test_removing_a_model_cancels_its_running_deploy_even_without_a_record(monkeypatch):
+    ok = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    calls, saved = _remove_env(monkeypatch, lambda cmd: ok)
+    monkeypatch.setattr(dep, "list_deployments", lambda db: {})  # first deploy: no record yet
+    jid = _deploy_job(monkeypatch)
+    proc = types.SimpleNamespace(killed=False)
+    proc.kill = lambda: setattr(proc, "killed", True)
+    monkeypatch.setitem(dep._PROCS, jid, proc)
+    msg = dep.container_action(None, "esm2", "remove")
+    assert dep._JOBS[jid]["cancelled"] is True and proc.killed  # the docker build is stopped
+    assert calls[0][-3:] == ["rm", "-f", "phonos-model-esm2"] and ("esm2", None) in saved
+    assert "cancelled" in msg
+
+
+def test_remove_without_record_or_job_still_says_not_deployed(monkeypatch):
+    monkeypatch.setattr(dep, "list_deployments", lambda db: {})
+    with pytest.raises(ValueError, match="not deployed"):
+        dep.container_action(None, "esm2", "remove")
+
+
+def _run_deploy_env(monkeypatch, *, on_build=None, on_probe=None):
+    from phonos_app.helpers import resource_guard
+
+    jid = _deploy_job(monkeypatch, state="queued")
+    monkeypatch.setattr(dep, "target_docker_info", lambda t: {"available": True, "gpu_runtime": False, "cpus": 4,
+                                                              "ram_gb": 16, "mem_total": 16 << 30,
+                                                              "server_version": "test"})
+    monkeypatch.setattr(dep, "committed_memory", lambda t, exclude="": 0)
+    monkeypatch.setattr(resource_guard, "plan_memory", lambda *a, **k: {"limit": 4 << 30})
+    monkeypatch.setattr(resource_guard, "docker_run_args", lambda plan, autostart=False: ["--restart", "no"])
+    monkeypatch.setattr(dep.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dep, "_docker_inspect", lambda t, n: None)
+    monkeypatch.setattr(dep, "_tail_container_logs", lambda *a, **k: "")
+    monkeypatch.setattr(dep, "probe_status", lambda base, timeout=3: (on_probe and on_probe()) or (None, {}))
+    saved, popen_cmds, run_cmds = [], [], []
+    monkeypatch.setattr(dep, "_save_deployment", lambda db, mid, data: saved.append((mid, data)))
+    monkeypatch.setattr(dep, "_set_override", lambda *a: saved.append(("override",)))
+    monkeypatch.setattr(dep.subprocess, "run", lambda cmd, **kw: run_cmds.append(cmd) or types.SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+
+    class Proc:
+        def __init__(self, cmd, **kw):
+            popen_cmds.append(cmd)
+            self.is_build = "build" in cmd
+
+            def lines():
+                if self.is_build and on_build:
+                    on_build()  # the admin removes the model while the image builds
+                yield "step\n"
+            self.stdout = lines()
+
+        def wait(self):
+            return -9 if dep._cancelled(jid) else 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(dep.subprocess, "Popen", Proc)
+    return jid, saved, popen_cmds, run_cmds
+
+
+def test_model_removed_during_build_is_never_created_afterwards(monkeypatch):
+    jid, saved, popen_cmds, run_cmds = _run_deploy_env(monkeypatch, on_build=lambda: dep.cancel_deploy("esm2"))
+    dep._run_deploy(None, jid, cat.CATALOG_BY_ID["esm2"], dict(dep.LOCAL_TARGET), False, False, 8101, 1)
+    assert not any("run" in cmd for cmd in popen_cmds)  # no "docker run" after the removal
+    assert saved == []  # no deployment record (not even "failed") comes back
+    assert dep._JOBS[jid]["step"] == "Cancelled" and dep._JOBS[jid]["state"] == "failed"
+    assert run_cmds and run_cmds[-1][-3:] == ["rm", "-f", "phonos-model-esm2"]
+
+
+def test_model_removed_while_warming_up_is_not_recorded(monkeypatch):
+    def remove_now():
+        dep.cancel_deploy("esm2")
+        return None
+
+    jid, saved, popen_cmds, run_cmds = _run_deploy_env(monkeypatch, on_probe=remove_now)
+    dep._run_deploy(None, jid, cat.CATALOG_BY_ID["esm2"], dict(dep.LOCAL_TARGET), False, False, 8101, 1)
+    assert any("run" in cmd for cmd in popen_cmds)  # it had been started
+    assert saved == [] and dep._JOBS[jid]["step"] == "Cancelled"
+    assert run_cmds[-1][-3:] == ["rm", "-f", "phonos-model-esm2"]  # and is taken away again
+    assert dep.active_job_for("esm2") is None
 
 
 def test_keep_cache_leaves_the_volume(monkeypatch):

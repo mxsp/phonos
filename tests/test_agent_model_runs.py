@@ -354,6 +354,68 @@ def test_docking_takes_smiles_and_strips_the_old_ligand(env):
         assert "AIN" not in params["pdb_content"] and params["num_poses"] == 5
 
 
+ASPIRIN = "CC(=O)OC1=CC=CC=C1C(=O)O"
+
+
+def test_molmim_runs_from_a_seed_smiles(env):
+    """MolMIM takes no protein: the seed goes in as ``ligand_smiles`` or as ``custom_params.smi``."""
+    uid, pid, sent = env
+    with app.app_context():
+        ctx = _ctx(uid)
+        checked = execute_tool(ctx, "check_model_run", {"model_id": "molmim", "project_id": pid,
+                                                        "ligand_smiles": ASPIRIN,
+                                                        "custom_params": {"num_molecules": 5}})
+        assert checked["preview"]["params"]["smi"] == ASPIRIN and checked["preview"]["params"]["num_molecules"] == 5
+        assert "sequence" not in checked["preview"] and sent == []
+        result = execute_tool(ctx, "run_model", {"model_id": "molmim", "project_id": pid,
+                                                 "ligand_smiles": ASPIRIN, "custom_params": {"num_molecules": 5}})
+        assert result["ok"] and result["job"]["job_id"] and len(sent) == 1
+        assert sent[0]["model"] == "molmim" and sent[0]["params"]["smi"] == ASPIRIN
+        assert sent[0]["params"]["num_molecules"] == 5
+        # The seed given the way the model_guide example writes it works as well.
+        again = execute_tool(ctx, "run_model", {"model_id": "molmim", "project_id": pid,
+                                                "custom_params": {"smi": ASPIRIN, "property_name": "QED"}})
+        assert again["ok"] and sent[1]["params"]["smi"] == ASPIRIN
+
+
+def test_genmol_runs_from_a_seed_or_a_masked_template(env):
+    uid, pid, sent = env
+    template = "C124CN3C1.S3(=O)(=O)CC.C4C#N.[*{20-20}]"
+    with app.app_context():
+        ctx = _ctx(uid)
+        plain = execute_tool(ctx, "run_model", {"model_id": "genmol", "project_id": pid, "ligand_smiles": ASPIRIN})
+        assert plain["ok"] and sent[0]["params"]["smiles"] == ASPIRIN
+        masked = execute_tool(ctx, "run_model", {"model_id": "genmol", "project_id": pid,
+                                                 "custom_params": {"smiles": template, "num_molecules": 20}})
+        assert masked["ok"] and sent[1]["params"]["smiles"] == template and sent[1]["params"]["num_molecules"] == 20
+
+
+def test_generators_reject_a_missing_or_broken_seed_without_submitting(env):
+    uid, pid, sent = env
+    with app.app_context():
+        ctx = _ctx(uid)
+        with pytest.raises(ToolError) as none_given:
+            execute_tool(ctx, "run_model", {"model_id": "molmim", "project_id": pid})
+        assert "SMILES" in str(none_given.value) and "sequence" not in str(none_given.value).lower()
+        with pytest.raises(ToolError) as broken:
+            execute_tool(ctx, "run_model", {"model_id": "molmim", "project_id": pid, "ligand_smiles": "C1CC(("})
+        assert "not a valid SMILES" in str(broken.value)
+        with pytest.raises(ToolError) as bad_mask:
+            execute_tool(ctx, "run_model", {"model_id": "genmol", "project_id": pid,
+                                            "custom_params": {"smiles": "CCO.[*{abc}]"}})
+        assert "mask" in str(bad_mask.value).lower()
+        assert sent == []
+
+
+def test_run_models_fans_out_seeds_for_a_generator(env):
+    uid, pid, sent = env
+    with app.app_context():
+        result = execute_tool(_ctx(uid), "run_models", {"model_id": "molmim", "project_id": pid, "runs": [
+            {"name": "aspirin", "ligand_smiles": ASPIRIN}, {"name": "ethanol", "ligand_smiles": "CCO"}]})
+        assert result["ok"] and len(result["job_ids"]) == 2 and not result["failed"]
+        assert [s["params"]["smi"] for s in sent] == [ASPIRIN, "CCO"]
+
+
 # ---------------------------------------------------------------------------
 # waiting and scoring
 # ---------------------------------------------------------------------------

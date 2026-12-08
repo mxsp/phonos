@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phonos"
-version = "1.9.110"
+version = "1.9.150"
 description = "Self-hosted computational biology, 3D molecular structure, Python notebook, and Bio-AI discovery workbench"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -47,6 +47,7 @@ dependencies = [
   "numpy>=1.26.0",
   "pandas>=2.2.0",
   "scipy>=1.13.0",
+  "alphagenome>=0.1.0",
 ]
 
 [project.urls]

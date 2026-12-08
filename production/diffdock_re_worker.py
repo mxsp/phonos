@@ -49,8 +49,12 @@ NODE_CONFIG_FILE = 'node_config_diffdock_re.json'
 JOB_RESULTS_QUEUE = "queue:job_results"
 WORKER_HEARTBEAT_CHANNEL = "pubsub:worker_heartbeats"
 
-# NVCF polling settings
-NVCF_POLL_SECONDS = 300  # Max time to poll for results
+# NVCF polling settings. A queued hosted job can take 10 minutes or more, so the window matches the other
+# hosted-model workers (Boltz2, OpenFold3, Evo2) instead of the old 300 s.
+try:
+    NVCF_POLL_SECONDS = max(60, int(os.getenv("DIFFDOCK_POLL_SECONDS", "900")))  # Max time to poll for results
+except (TypeError, ValueError):
+    NVCF_POLL_SECONDS = 900
 NVCF_POLL_INTERVAL = 2   # Poll every 2 seconds
 
 # Valid ligand file types
@@ -190,10 +194,11 @@ try:
 except (TypeError, ValueError):
     DIFFDOCK_INITIAL_CONNECT_TIMEOUT = 20
 
+# Matches the poll window: waiting for the first answer must not end earlier than polling would.
 try:
-    DIFFDOCK_INITIAL_READ_TIMEOUT = max(30, int(os.getenv("DIFFDOCK_INITIAL_READ_TIMEOUT", "180")))
+    DIFFDOCK_INITIAL_READ_TIMEOUT = max(30, int(os.getenv("DIFFDOCK_INITIAL_READ_TIMEOUT", "900")))
 except (TypeError, ValueError):
-    DIFFDOCK_INITIAL_READ_TIMEOUT = 180
+    DIFFDOCK_INITIAL_READ_TIMEOUT = 900
 
 try:
     DIFFDOCK_INITIAL_REQUEST_RETRIES = max(1, int(os.getenv("DIFFDOCK_INITIAL_REQUEST_RETRIES", "2")))
@@ -372,6 +377,13 @@ def call_diffdock_re_api(
                 timeout=(DIFFDOCK_INITIAL_CONNECT_TIMEOUT, _read_timeout(NVIDIA_DIFFDOCK_URL, DIFFDOCK_INITIAL_READ_TIMEOUT))
             )
             break
+        except requests.exceptions.ReadTimeout:
+            # The request reached the server and may still be running: do not queue a second copy.
+            logger.error(
+                "Initial DiffDock-RE request got no answer within "
+                f"{DIFFDOCK_INITIAL_READ_TIMEOUT}s; not resubmitting (it may still be running upstream)"
+            )
+            raise
         except requests.exceptions.Timeout:
             logger.warning(
                 "Initial DiffDock-RE request timed out "
@@ -411,13 +423,21 @@ def call_diffdock_re_api(
         return poll_nvcf_status(nvcf_reqid)
 
     elif response.status_code >= 500:
+        # Keep NVIDIA's own error text: without it an outage and a request-specific
+        # failure (oversized protein, unreadable ligand) look identical.
+        body = (response.text or "").strip()[:500] or "(empty response body)"
+        logger.error(
+            f"DiffDock-RE upstream HTTP {response.status_code} from {NVIDIA_DIFFDOCK_URL} "
+            f"(NVCF-REQID={response.headers.get('NVCF-REQID', '-')}, "
+            f"protein={len(protein)} chars, ligand={len(ligand)} chars): {body}"
+        )
         if "health.api.nvidia.com" in NVIDIA_DIFFDOCK_URL:
             raise Exception(
-                f"Upstream NVIDIA cloud service error (HTTP {response.status_code}). "
-                "NVIDIA's hosted DiffDock NIM endpoint is currently returning InternalServerError. "
-                "Retry later or deploy a local container in Model Library."
+                f"Upstream NVIDIA cloud service error (HTTP {response.status_code}): {body} "
+                "If this repeats for every input, the hosted DiffDock endpoint is down: "
+                "retry later or deploy a local container in Model Library."
             )
-        raise Exception(f"DiffDock-RE API error: {response.status_code} - {response.text[:500]}")
+        raise Exception(f"DiffDock-RE API error: {response.status_code} - {body}")
 
     else:
         raise Exception(f"DiffDock-RE API error: {response.status_code} - {response.text[:500]}")

@@ -47,6 +47,8 @@ RUNNERS: Dict[str, tuple] = {
     "molmim": ("molmim_worker.py", "process_molmim_job"),
     "genmol": ("genmol_worker.py", "process_genmol_job"),
     "msa-search": ("msa_search_worker.py", "process_msa_search_job"),
+    "cellgemma": ("cellgemma_worker.py", "process_cellgemma_job"),
+    "alphagenome": ("alphagenome_worker.py", "process_alphagenome_job"),
 }
 
 

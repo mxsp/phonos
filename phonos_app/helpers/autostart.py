@@ -30,7 +30,7 @@ from typing import Any, Dict, List
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.RLock()
-OWN_LABELS = ("phonos.managed", "phonos.model", "phonos.sandbox", "phonos.browser", "phonos.shell")
+OWN_LABELS = ("phonos.managed", "phonos.model", "phonos.sandbox", "phonos.browser", "phonos.voice", "phonos.shell")
 # Kinds that keep their old Docker autostart as a Phonos autostart when migrated.
 KEEP_ON_MIGRATION = ("database", "notebook")
 
@@ -190,11 +190,11 @@ def start_models(app) -> List[str]:
     return started
 
 
-HELPER_LABELS = ("phonos.sandbox", "phonos.browser")
+HELPER_LABELS = ("phonos.sandbox", "phonos.browser", "phonos.voice")
 
 
 def stop_helpers(reason: str) -> List[str]:
-    """Stop the Copilot sandbox and browser containers: they only serve a running Phonos."""
+    """Stop the Copilot sandbox, browser and voice containers: they only serve a running Phonos."""
     stopped = []
     try:
         rows = _api().json("GET", "/containers/json", params={"all": "0"}, timeout=5) or []

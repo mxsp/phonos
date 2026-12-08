@@ -1,11 +1,12 @@
 # Phonos self-hosted AlphaFold 3 (github.com/google-deepmind/alphafold3). Build from deploy/models:
 #   docker build -f alphafold3/Dockerfile -t phonos/model-alphafold3 .
 #
-# Follows the upstream docker/Dockerfile. The model weights are NOT part of the image and are
-# never downloaded by Phonos: request them from Google DeepMind (their terms apply) and mount
-# the folder that holds af3.bin(.zst) at /root/models. Mount the genetic databases from
-# fetch_databases.sh at /root/public_databases (optional: without them, requests must
-# carry their own MSAs, or run MSA-free).
+# Follows the upstream docker/Dockerfile. The model weights are NOT baked into this image:
+# request authorization from Google DeepMind (https://forms.gle/svvpY4u2jsHEwWYS6; their
+# non-commercial terms apply), then either mount the folder that holds af3.bin(.zst) at
+# /root/models (Containers) or configure runtime download into /cache/models (Model Library).
+# Mount the genetic databases from fetch_databases.sh at /root/public_databases (optional:
+# without them, requests must carry their own MSAs, or run MSA-free).
 FROM nvidia/cuda:12.9.2-base-ubuntu24.04
 ARG AF3_REF=main
 ARG DEVICE=cuda
@@ -33,12 +34,14 @@ RUN mkdir /hmmer_build /hmmer && \
 
 WORKDIR /app/alphafold
 RUN uv sync --frozen --all-groups --no-editable && uv run build_data
-RUN uv pip install --python /alphafold3_venv/bin/python "fastapi>=0.110" "uvicorn[standard]>=0.29"
+RUN uv pip install --python /alphafold3_venv/bin/python "fastapi>=0.110" "uvicorn[standard]>=0.29" "huggingface_hub>=0.25"
 
 ENV XLA_FLAGS="--xla_gpu_enable_triton_gemm=false" XLA_PYTHON_CLIENT_PREALLOCATE=true XLA_CLIENT_MEM_FRACTION=0.95 \
-    PHONOS_AF3_DIR=/app/alphafold PHONOS_AF3_MODELS=/root/models PHONOS_AF3_DB=/root/public_databases
+    HF_HOME=/cache/huggingface PHONOS_AF3_DIR=/app/alphafold PHONOS_AF3_MODELS=/root/models \
+    PHONOS_AF3_CACHE_MODELS=/cache/models PHONOS_AF3_DB=/root/public_databases
 COPY common/phonos_server.py alphafold3/server.py /srv/phonos/
 WORKDIR /srv/phonos
+VOLUME ["/cache"]
 EXPOSE 8000
 # OCI + Phonos license metadata (generated from phonos_app/helpers/model_licenses.py; keep in sync, tests check it)
 LABEL org.opencontainers.image.title="Phonos model server: AlphaFold 3" \

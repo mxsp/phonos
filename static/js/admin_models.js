@@ -73,6 +73,7 @@ window.HubModels = function (util) {
         molmim: ['MOLMIM', 'pink', 'molecule'],
         chemberta: ['CHEMB', 'pink', 'molecule'],
         evo2: ['EVO2', 'orange', 'dna'],
+        alphagenome: ['AGENOME', 'blue', 'dna'],
         dnabert2: ['DNAB2', 'orange', 'dna'],
         'nucleotide-transformer': ['NT-V2', 'red', 'dna'],
         esm2: ['ESM-2', 'indigo', 'align'],
@@ -671,7 +672,7 @@ window.HubModels = function (util) {
                 const help = (o.help ? `<small class="${o.leaves ? 'ml-bad' : 'ml-muted'}">${esc(o.help)}</small>` : '');
                 if (o.type === 'bool') return `<label class="hub-switch"><input type="checkbox" id="${id}" data-opt="${esc(o.key)}" ${v ? 'checked' : ''}><span><strong>${esc(o.label)}</strong>${help}</span></label>`;
                 if (o.type === 'choice') return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><select class="form-select" id="${id}" data-opt="${esc(o.key)}">${o.choices.map((c) => `<option ${String(c) === String(v) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${help}</div>`;
-                if (o.type === 'text') return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><input type="url" class="form-input hub-mono" id="${id}" data-opt="${esc(o.key)}" value="${esc(v || '')}" placeholder="http://host.docker.internal:8120">${help}${o.key === 'msa_url' ? ` <button type="button" class="btn btn-secondary btn-sm" data-m-containers="colabfold-db">${esc(T('hub.models.setupDb', 'Set up the ColabFold database'))}</button>` : ''}</div>`;
+                if (o.type === 'text') return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><input type="${o.format === 'hf_repo' ? 'text' : 'url'}" class="form-input hub-mono" id="${id}" data-opt="${esc(o.key)}" value="${esc(v || '')}" placeholder="${esc(o.placeholder || 'http://host.docker.internal:8120')}">${help}${o.key === 'msa_url' ? ` <button type="button" class="btn btn-secondary btn-sm" data-m-containers="colabfold-db">${esc(T('hub.models.setupDb', 'Set up the ColabFold database'))}</button>` : ''}</div>`;
                 return `<div class="aa-field hub-field"><label class="form-label" for="${id}">${esc(o.label)}</label><input type="number" class="form-input" id="${id}" data-opt="${esc(o.key)}" value="${esc(v)}" min="${esc(o.min)}" max="${esc(o.max)}">${help}</div>`;
             }).join('') + '</fieldset>' : '';
     }

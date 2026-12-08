@@ -2769,12 +2769,18 @@ const ModelRegistry = {
         }
         const h = m.hosted_by;
         if (!h) return null;
-        const isNim = /nvidia/i.test(h.provider || '');
+        const prov = h.provider || '';
+        const isNim = /nvidia/i.test(prov);
+        const isGoogleCloud = (/deepmind|alphagenome|google/i.test(prov)) && !/self-hosted/i.test(prov);
+        if (isGoogleCloud) {
+            return { kind: 'cloud', label: 'Google DeepMind API' + (h.region ? ' (' + h.region + ')' : ''),
+                detail: this._t('models.loc.alphaGenomeCloudDetail', "Sent to Google DeepMind's hosted AlphaGenome API. Inputs leave this server."), data_leaves: true };
+        }
         return isNim
             ? { kind: 'cloud', label: 'NVIDIA cloud' + (h.region ? ' (' + h.region + ')' : ''),
                 detail: this._t('models.loc.cloudDetail', "Sent to NVIDIA's hosted NIM API. Inputs leave this server."), data_leaves: true }
-            : { kind: 'self-hosted', label: h.provider + (h.region ? ' (' + h.region + ')' : ''),
-                detail: 'Hosted by ' + h.provider + '.', data_leaves: true };
+            : { kind: 'self-hosted', label: prov + (h.region ? ' (' + h.region + ')' : ''),
+                detail: 'Hosted by ' + prov + '.', data_leaves: true };
     },
     /** Badge HTML for a model's run location (escaped). */
     locationBadge(idOrModel, opts) {
@@ -11738,8 +11744,8 @@ console.log(data);`
                 local_container: { badge: 'info', label: 'This Server Container' },
                 lan_server: { badge: 'info', label: 'Lab Network Server' },
                 remote_endpoint: { badge: 'warning', label: 'Remote Endpoint' },
-                cloud_nim: { badge: 'info', label: 'NVIDIA Cloud NIM' },
-                needs_api_key: { badge: 'warning', label: 'NVIDIA Cloud (No Key)' },
+                cloud_nim: { badge: 'info', label: 'Cloud API / NIM' },
+                needs_api_key: { badge: 'warning', label: 'Cloud API (No Key)' },
                 inactive: { badge: 'secondary', label: 'Inactive Alias' },
                 retired: { badge: 'secondary', label: 'Retired' },
             };
@@ -11768,10 +11774,12 @@ console.log(data);`
                 }
                 if (m.execution_mode === 'cloud_nim') {
                     const src = m.key_source && m.key_source !== 'none' ? ` (${escapeHtml(m.key_source)} key)` : '';
-                    return `<span class="text-muted">NIM API${src}</span>`;
+                    const apiName = m.key_provider === 'alphagenome' ? 'AlphaGenome API' : 'NIM API';
+                    return `<span class="text-muted">${apiName}${src}</span>`;
                 }
                 if (m.execution_mode === 'needs_api_key') {
-                    return '<a href="#server-keys" style="color: var(--accent-warning-light); text-decoration: underline;">Set NVIDIA Key</a>';
+                    const keyBtn = m.key_provider === 'alphagenome' ? 'Set AlphaGenome Key' : 'Set NVIDIA Key';
+                    return `<a href="#server-keys" style="color: var(--accent-warning-light); text-decoration: underline;">${keyBtn}</a>`;
                 }
                 return '<span class="text-muted">—</span>';
             };
@@ -23680,15 +23688,26 @@ if signature == expected:
         document.getElementById('mol-vis-interaction-ligand')?.addEventListener('change', (e) => {
             state.interactionLigandKey = e.target.value || null;
             this.renderMolVisInteractionDiagram();
+            if (state.interactionLigandKey && state.viewer && typeof state.viewer.focusLigandResidue === 'function') {
+                const parts = state.interactionLigandKey.split(':');
+                if (parts.length >= 3 && parts[0] !== 'Z') {
+                    try { state.viewer.focusLigandResidue(parts[0], parts[1], parts[2]); } catch (err) {}
+                }
+            }
         });
         const intCutoff = document.getElementById('mol-vis-interaction-cutoff');
         if (intCutoff) {
+            let cutoffTimer = null;
             intCutoff.addEventListener('input', (e) => {
                 const opts = this.ensureMolVisInteractionOptions();
                 opts.cutoff = parseFloat(e.target.value) || 4.0;
                 const lbl = document.getElementById('mol-vis-interaction-cutoff-val');
                 if (lbl) lbl.textContent = opts.cutoff.toFixed(1);
-                this.renderMolVisInteractionDiagram();
+                if (cutoffTimer) clearTimeout(cutoffTimer);
+                cutoffTimer = setTimeout(() => {
+                    cutoffTimer = null;
+                    this.renderMolVisInteractionDiagram();
+                }, 220);
             });
         }
         // Type toggles only change what is drawn, not what was computed - filter
@@ -23714,7 +23733,8 @@ if signature == expected:
                 const diagram = state._ligandDiagram;
                 if (!diagram) return;
                 const act = btn.dataset.lidAct;
-                const name = (document.getElementById('mol-vis-status-name')?.textContent
+                const name = (state.currentStructureName
+                    || document.getElementById('mol-vis-status-name')?.textContent
                     || 'ligand-interaction-diagram').replace(/[^\w.-]+/g, '_');
                 try {
                     if (act === 'zoom-in') diagram.zoomBy(1.25);
@@ -27616,15 +27636,22 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             this.setMolVisDefaultLayersForStyle(autoStyle);
             this.syncMolVisStyleButtons(autoStyle);
 
-            // Choose color scheme: prefer pLDDT when the structure carries confidence
+            // Choose color scheme: only prefer pLDDT when the structure actually carries
+            // predicted confidence scores (not crystallographic B-factors on X-ray structures).
             const colorSelect = document.getElementById('mol-vis-color-scheme');
-            const hasConfidence = !!(state.viewer.confidenceData
-                && state.viewer.confidenceData.scores
-                && state.viewer.confidenceData.scores.length);
+            const hasConfidence = typeof state.viewer.hasConfidence === 'function'
+                ? state.viewer.hasConfidence()
+                : !!(state.viewer.confidenceData
+                    && state.viewer.confidenceData.hasScores !== false
+                    && state.viewer.confidenceData.scores
+                    && state.viewer.confidenceData.scores.length);
             let scheme = colorSelect?.value || state.colorScheme || 'chainid';
             if (hasConfidence && (!colorSelect || !state.userPickedColor)) {
                 scheme = 'plddt';
                 if (colorSelect) colorSelect.value = 'plddt';
+            } else if (!hasConfidence && scheme === 'plddt' && !state.userPickedColor) {
+                scheme = 'chainid';
+                if (colorSelect) colorSelect.value = 'chainid';
             }
             state.colorScheme = scheme;
             // Re-render the appearance panel so the layer toggles reflect the new
@@ -28148,12 +28175,19 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         // From PDB ID tab handlers
         const pdbInput = backdrop.querySelector('#mol-vis-modal-pdb-id');
         backdrop.querySelectorAll('[data-pdb-example]').forEach((eb) => {
-            eb.addEventListener('click', () => { if (pdbInput) pdbInput.value = eb.dataset.pdbExample; });
+            eb.addEventListener('click', () => {
+                if (pdbInput) {
+                    pdbInput.value = eb.dataset.pdbExample;
+                    pdbInput.focus();
+                }
+            });
         });
         backdrop.querySelector('#mol-vis-modal-pdb-add')?.addEventListener('click', async (e) => {
+            const wasEmpty = !state.currentStructureText;
             e.target.disabled = true;
-            await this.appendMolVisFromPdbId(pdbInput?.value, { replace: false });
+            const ok = await this.appendMolVisFromPdbId(pdbInput?.value, { replace: false });
             e.target.disabled = false;
+            if (ok && wasEmpty) closeModal();
         });
         backdrop.querySelector('#mol-vis-modal-pdb-replace')?.addEventListener('click', async (e) => {
             e.target.disabled = true;
@@ -28252,7 +28286,15 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             if (typeof v.clearInteractionContacts3D === 'function') v.clearInteractionContacts3D();
             return;
         }
-        const payload = state.currentLigandDiagram;
+        let payload = state.currentLigandDiagram;
+        if ((!payload || !payload.interactions || !payload.interactions.length) && state.currentStructureText) {
+            const atoms0 = this.collectMolVisAllAtoms();
+            const ligs0 = this.detectMolVisLigands(atoms0);
+            if (ligs0.length) {
+                await this.renderMolVisInteractionDiagram();
+                payload = state.currentLigandDiagram;
+            }
+        }
         if (!payload || !payload.interactions || !payload.interactions.length) {
             if (typeof Toast !== 'undefined') Toast.info('Load a protein–ligand complex to show 3D interaction bonds');
             state.show3DBonds = false;
@@ -28875,8 +28917,15 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         } catch (e) {
             console.warn('[MolVis] focus structure ligand failed', e);
         }
-        // Also surface the protein contact shell for this ligand.
+        // Also surface the protein contact shell and sync the 2D interaction map + 3D bonds to this ligand copy.
         try { this.showMolVisLigandContacts(lig); } catch (e) { console.warn('[MolVis] contacts failed', e); }
+        const ligKey = `${lig.chain}:${parseInt(lig.num, 10)}:${lig.name}`;
+        if (state.interactionLigandKey !== ligKey) {
+            state.interactionLigandKey = ligKey;
+            const ligSel = document.getElementById('mol-vis-interaction-ligand');
+            if (ligSel) ligSel.value = ligKey;
+            try { this.renderMolVisInteractionDiagram(); } catch (e) {}
+        }
     },
 
     // Clear ligand isolation and show the full structure again.
@@ -29744,6 +29793,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                 if (checkbox) checkbox.checked = opts.types[entry.type];
                 diagram.setTypeFilter(opts.types);
                 this.renderMolVisDiagramLegend(diagram);
+                if (state.show3DBonds) this.toggleMolVis3DBonds(true);
             });
             legend.appendChild(item);
         });
@@ -34786,7 +34836,7 @@ const App = {
                                     <div style="grid-column: 1 / -1; margin-top: ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'var(--space-4)' : '0'}; padding-top: ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'var(--space-4)' : '0'}; ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'border-top: 1px solid var(--color-border);' : ''}">
                                         <h4 style="font-size: 14px; font-weight: 600; color: var(--color-text-secondary); margin: 0; display: flex; align-items: center; gap: 8px;">
                                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-                                            NVIDIA Cloud NIM Models
+                                            Cloud API &amp; NVIDIA NIM Models
                                         </h4>
                                     </div>
                                     ${cloudBuiltins.map(renderBuiltinCard).join('')}
@@ -35331,6 +35381,23 @@ const App = {
                 'Use modest generation lengths first, then scale context as needed.'
             ]
         },
+        'alphagenome': {
+            name: 'AlphaGenome',
+            author: 'Google DeepMind / Avsec et al. (Nature 2026)',
+            paper_url: 'https://doi.org/10.1038/s41586-025-10014-0',
+            github_url: 'https://github.com/google-deepmind/alphagenome_research',
+            api_url: 'https://deepmind.google.com/science/alphagenome',
+            docs_url: 'https://www.alphagenomedocs.com/',
+            hf_url: 'https://huggingface.co/google/alphagenome-all-folds',
+            terms_url: 'https://deepmind.google.com/science/alphagenome/model-terms',
+            full_description: 'AlphaGenome is Google DeepMind\'s unified regulatory genomics model predicting thousands of functional tracks — RNA-seq, CAGE, PRO-cap, DNase-seq, ATAC-seq, histone & TF ChIP, splicing sites/usage/junctions, and 3D contact maps — across up to 1 Mb of DNA at single-base resolution. Runs via the hosted Google DeepMind AlphaGenome API (configure ALPHAGENOME_API_KEY in Server Settings → API Keys) or locally as a self-hosted Model Library container.',
+            help_tips: [
+                'Sequence mode predicts regulatory tracks directly from any pasted or uploaded DNA sequence (auto-padded to 16 kb–1 Mb).',
+                'Interval & Variant modes score reference hg38/mm10 genomic coordinates and Ref-vs-Alt variant effects.',
+                'Filter tracks with UBERON, CL, or EFO ontology CURIEs (e.g. UBERON:0001157) to focus on specific tissues.',
+                'Non-commercial research use only; see Google DeepMind AlphaGenome Model Terms of Use.'
+            ]
+        },
         'msa-search': {
             name: 'MSA Search',
             author: 'Steinegger & Söding (MMseqs2)',
@@ -35464,7 +35531,27 @@ const App = {
                         ${metadata.github_url ? `
                             <a href="${metadata.github_url}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--color-border); text-decoration: none;">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>
-                                Source / Docs
+                                Source / Code
+                            </a>
+                        ` : ''}
+                        ${metadata.hf_url ? `
+                            <a href="${metadata.hf_url}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--color-border); text-decoration: none;">
+                                Weights (Hugging Face) ↗
+                            </a>
+                        ` : ''}
+                        ${metadata.api_url ? `
+                            <a href="${metadata.api_url}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--color-border); text-decoration: none;">
+                                API Portal / Key ↗
+                            </a>
+                        ` : ''}
+                        ${metadata.docs_url ? `
+                            <a href="${metadata.docs_url}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--color-border); text-decoration: none;">
+                                Documentation ↗
+                            </a>
+                        ` : ''}
+                        ${metadata.terms_url ? `
+                            <a href="${metadata.terms_url}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost" style="display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--color-border); text-decoration: none;">
+                                Model Terms ↗
                             </a>
                         ` : ''}
                     </div>
@@ -35703,8 +35790,12 @@ const App = {
         var isSmilesModel = !!(mdl.input_modes && mdl.input_modes.includes('smiles'));
         var isDNA = mdl.task === 'dna_sequence_generation' || mdl.task === 'dna_generation' || mdl.id === 'evo2' || mdl.id === 'type-8';
         var isFileOnlyModel = this.isSimpleModeFileOnlyModel(mdl);
+        var isCellGemma = this.isCellGemmaModel(mdl);
 
-        if (isFileOnlyModel) {
+        if (isCellGemma) {
+            container.insertAdjacentHTML('beforeend', this.renderCellGemmaFormHtml(projectId, files, true));
+            this.toggleCellGemmaPerturbationType(projectId, false);
+        } else if (isFileOnlyModel) {
             var notice = document.createElement('div');
             notice.style.cssText = 'padding:var(--space-4);background:var(--color-bg-tertiary);border-radius:var(--radius-md);border:1px solid var(--color-border);text-align:center;';
             var noticeTitle = document.createElement('p');
@@ -35904,7 +35995,7 @@ const App = {
         }
 
         // Read-only defaults summary
-        if (mdl.custom_fields && mdl.custom_fields.length > 0) {
+        if (mdl.custom_fields && mdl.custom_fields.length > 0 && !isCellGemma) {
             var skipNames = ['ligand', 'ligand_input_type', 'protein_input_type', 'input_source', 'contigs', 'hotspot_res', 'smi', 'protein', 'input_pdb'];
             var defaultItems = [];
             mdl.custom_fields.forEach(function(field) {
@@ -35967,12 +36058,313 @@ const App = {
         return !model.input_modes.includes('sequence') && !model.input_modes.includes('smiles') && model.input_modes.includes('pdb');
     },
 
+    // ------------------------------------------------------------------
+    // CellGemma (single-cell perturbation) classic job form.
+    // Fields follow the model card's "Describing Perturbations"; the server validates them with the
+    // CellGemma Studio relay (routes/api_cellgemma.build_request) and the worker runs the container.
+    // ------------------------------------------------------------------
+    CELLGEMMA_DECODERS: [
+        ['tahoe', 'Tahoe-100M · drugs (A549 sample cells)', 'drug', true],
+        ['sciplex', 'sci-Plex 3 · drugs', 'drug', false],
+        ['emeraldbay', 'EmeraldBay · drugs & combinations', 'drug', false],
+        ['l1000', 'LINCS L1000 · drugs (bulk)', 'drug', false],
+        ['k562', 'Replogle K562 · CRISPRi (sample cells)', 'crispr', true],
+        ['rpe1', 'Replogle RPE1 · CRISPRi', 'crispr', false],
+        ['hepg2', 'Nadig HepG2 · CRISPRi', 'crispr', false],
+        ['jurkat', 'Nadig Jurkat · CRISPRi', 'crispr', false],
+        ['norman', 'Norman K562 · single & paired CRISPRa', 'crispr', false],
+        ['vcc', 'Virtual Cell Challenge · CRISPRi', 'crispr', false],
+        ['parse', 'Parse 10M PBMC · cytokines', 'cytokine', false],
+        ['dong', 'Dong PBMC · cytokines', 'cytokine', false],
+        ['tisch', 'TISCH2 · clinical cohorts', 'clinical', false],
+    ],
+
+    isCellGemmaModel(model) {
+        if (!model) return false;
+        return model.id === 'cellgemma'
+            || model.task === 'cell_perturbation'
+            || (Array.isArray(model.input_modes) && model.input_modes.includes('perturbation'));
+    },
+
+    renderCellGemmaFormHtml(projectId, files, simpleMode) {
+        const baselineFiles = (files || []).filter(f => fileRealName(f).match(/\.(json|csv|tsv|txt)$/i));
+        const presets = [
+            { key: 'panobinostat', label: 'Panobinostat · A549' },
+            { key: 'trametinib', label: 'Trametinib · A549' },
+            { key: 'myc', label: 'MYC knockdown · K562' },
+            { key: 'dnmt1', label: 'DNMT1 knockdown · K562' },
+        ];
+        const decoderOptions = this.CELLGEMMA_DECODERS.map(([id, label, kind, sample]) =>
+            `<option value="${id}" data-kind="${kind}" data-sample="${sample ? '1' : '0'}">${escapeHtml(label)}</option>`).join('');
+        const pid = projectId;
+        return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin-bottom:12px;border:1px solid var(--color-border);border-left:3px solid #10b981;">
+                <div>
+                    <div style="font-size:13px;font-weight:700;color:var(--color-text-primary);">CellGemma · single-cell perturbation response</div>
+                    <div style="font-size:11px;color:var(--color-text-secondary);margin-top:2px;">Ranked residual genes (+GENE / −GENE) and decoded expression / log-fold changes for one baseline cell. Runs on the self-hosted CellGemma server.</div>
+                </div>
+                <a href="/cellgemma" class="btn btn-secondary btn-sm" style="white-space:nowrap;text-decoration:none;">CellGemma Studio ↗</a>
+            </div>
+            <div class="form-group" style="margin-bottom:10px;">
+                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                    ${presets.map(p => `<button type="button" class="btn btn-secondary btn-sm" style="font-size:11px;padding:3px 9px;" onclick="App.applyCellGemmaPreset(${pid}, '${p.key}')">${escapeHtml(p.label)}</button>`).join('')}
+                </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+                <div class="form-group">
+                    <label class="form-label" style="font-weight:600;">Perturbation <span style="color:#ef4444;">*</span></label>
+                    <select class="form-select" id="inline-param-perturbation_type-${pid}" name="perturbation_type" onchange="App.toggleCellGemmaPerturbationType(${pid}, true)">
+                        <option value="drug">Small molecule (SMILES + concentration)</option>
+                        <option value="crispr">CRISPR knockdown (gene)</option>
+                        <option value="cytokine">Cytokine (gene symbol)</option>
+                        <option value="clinical">Clinical treatment (name)</option>
+                        <option value="other">Free text</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label class="form-label" style="font-weight:600;">Dataset / ExpressionDecoder</label>
+                    <select class="form-select" id="inline-param-dataset-${pid}" name="dataset" onchange="App.updateCellGemmaBaselineHint(${pid})">${decoderOptions}</select>
+                    <div class="form-hint" id="cellgemma-dataset-hint-${pid}"></div>
+                </div>
+            </div>
+
+            <div id="cellgemma-drug-panel-${pid}">
+                <div style="display:grid;grid-template-columns:2fr 1fr;gap:12px;">
+                    <div class="form-group">
+                        <label class="form-label" style="font-weight:600;">Drug name</label>
+                        <input type="text" class="form-input" id="inline-param-drug_name-${pid}" name="drug_name" value="Panobinostat" placeholder="e.g. Panobinostat">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" style="font-weight:600;">Concentration (µM)</label>
+                        <input type="number" step="0.01" min="0.001" max="100" class="form-input" id="inline-param-concentration_um-${pid}" name="concentration_um" value="0.5">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label" style="font-weight:600;">Drug SMILES <span style="color:#ef4444;">*</span></label>
+                    <textarea class="form-textarea" id="inline-param-drug_smiles-${pid}" name="drug_smiles" rows="2" style="font-family:monospace;" placeholder="SMILES">Cc1[nH]c2ccccc2c1CCNCc1ccc(/C=C/C(=O)NO)cc1</textarea>
+                    <div class="form-hint">Written into the prompt as <code>Drug name</code> / <code>Drug SMILES</code> / <code>Concentration: … uM</code>.</div>
+                </div>
+                <details id="cellgemma-combo-${pid}" style="margin-bottom:10px;">
+                    <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--color-text-secondary);">Add a second drug (combination)</summary>
+                    <div style="display:grid;grid-template-columns:2fr 1fr;gap:12px;margin-top:8px;">
+                        <input type="text" class="form-input" id="inline-param-drug2_name-${pid}" name="drug2_name" placeholder="Second drug name">
+                        <input type="number" step="0.01" min="0.001" max="100" class="form-input" id="inline-param-drug2_concentration_um-${pid}" name="drug2_concentration_um" placeholder="µM">
+                    </div>
+                    <textarea class="form-textarea" id="inline-param-drug2_smiles-${pid}" name="drug2_smiles" rows="2" style="font-family:monospace;margin-top:8px;" placeholder="Second drug SMILES"></textarea>
+                    <div class="form-hint">Each drug is written out in full, one after another (model card, combinatorial perturbations).</div>
+                </details>
+            </div>
+
+            <div id="cellgemma-gene-panel-${pid}" style="display:none;">
+                <div class="form-group">
+                    <label class="form-label" style="font-weight:600;" id="cellgemma-gene-label-${pid}">Target gene(s) <span style="color:#ef4444;">*</span></label>
+                    <input type="text" class="form-input" id="inline-param-target_gene-${pid}" name="target_gene" value="MYC" style="font-family:monospace;text-transform:uppercase;" placeholder="e.g. MYC or MYC+DNMT1">
+                    <div class="form-hint" id="cellgemma-gene-hint-${pid}">HGNC symbol; combine with <code>+</code>. The server writes each gene's knowledge-graph sentence (kg_sentences.json), not the bare symbol.</div>
+                </div>
+            </div>
+
+            <div id="cellgemma-clinical-panel-${pid}" style="display:none;">
+                <div class="form-group">
+                    <label class="form-label" style="font-weight:600;">Treatment name <span style="color:#ef4444;">*</span></label>
+                    <input type="text" class="form-input" id="inline-param-treatment-${pid}" name="treatment" placeholder="e.g. Pembrolizumab">
+                    <div class="form-hint">Clinical treatments are written as a plain-text name.</div>
+                </div>
+            </div>
+
+            <div id="cellgemma-other-panel-${pid}" style="display:none;">
+                <div class="form-group">
+                    <label class="form-label" style="font-weight:600;">Perturbation description <span style="color:#ef4444;">*</span></label>
+                    <textarea class="form-textarea" id="inline-param-perturbation_text-${pid}" name="perturbation_text" rows="3" placeholder="Written into the prompt as is"></textarea>
+                    <div class="form-hint">Prefer the structured types: CellGemma was trained on their exact formats.</div>
+                </div>
+            </div>
+
+            <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--color-border);">
+                <div style="font-size:12px;font-weight:600;color:var(--color-text-secondary);margin-bottom:8px;">Baseline cell</div>
+                <div style="display:grid;grid-template-columns:1fr 2fr;gap:12px;">
+                    <div class="form-group">
+                        <label class="form-label">Sample control cell #</label>
+                        <input type="number" class="form-input" id="inline-param-cell_idx-${pid}" name="cell_idx" min="0" max="99" value="0">
+                        <div class="form-hint">tahoe: A549 · k562: K562 (100 cells each).</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Or your own profile (project file)</label>
+                        <select class="form-select" id="inline-param-control_file-${pid}" name="control_file" onchange="App.updateCellGemmaBaselineHint(${pid})">
+                            <option value="">— use the sample control cell —</option>
+                            ${baselineFiles.map(f => `<option value="${escapeHtml(String(f.id))}">${escapeHtml(f.filename || fileRealName(f))}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">…or paste it (GENE value per line, log1p-normalised pseudobulk)</label>
+                    <textarea class="form-textarea" id="inline-param-control_expression-${pid}" name="control_expression" rows="2" style="font-family:monospace;" placeholder="GAPDH 5.1&#10;ACTB 4.8&#10;…" oninput="App.updateCellGemmaBaselineHint(${pid})"></textarea>
+                </div>
+                ${simpleMode ? '' : `
+                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;">
+                    <div class="form-group">
+                        <label class="form-label">Temperature</label>
+                        <input type="number" step="0.05" min="0" max="1.5" class="form-input" id="inline-param-temperature-${pid}" name="temperature" value="0.7">
+                        <div class="form-hint">0.7 = model card; 0 = deterministic.</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Max new tokens</label>
+                        <input type="number" step="64" min="64" max="8192" class="form-input" id="inline-param-max_new_tokens-${pid}" name="max_new_tokens" value="1024">
+                        <div class="form-hint">8192 = full ranked list (slow on CPU).</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Seed</label>
+                        <input type="number" class="form-input" id="inline-param-seed-${pid}" name="seed" placeholder="random">
+                    </div>
+                </div>`}
+            </div>
+        `;
+    },
+
+    cellGemmaElement(projectId, field) {
+        return document.getElementById(`inline-param-${field}-${projectId}`);
+    },
+
+    toggleCellGemmaPerturbationType(projectId, pickDataset) {
+        const kind = this.cellGemmaElement(projectId, 'perturbation_type')?.value || 'drug';
+        const show = (id, on) => { const el = document.getElementById(`cellgemma-${id}-panel-${projectId}`); if (el) el.style.display = on ? 'block' : 'none'; };
+        show('drug', kind === 'drug');
+        show('gene', kind === 'crispr' || kind === 'cytokine');
+        show('clinical', kind === 'clinical');
+        show('other', kind === 'other');
+        const label = document.getElementById(`cellgemma-gene-label-${projectId}`);
+        if (label) label.firstChild.textContent = kind === 'cytokine' ? 'Cytokine (gene symbol) ' : 'Target gene(s) ';
+        const geneInput = this.cellGemmaElement(projectId, 'target_gene');
+        if (geneInput) geneInput.placeholder = kind === 'cytokine' ? 'e.g. IFNG (IFN-γ), TNF, IL6 — combine with +' : 'e.g. MYC or MYC+DNMT1';
+        if (kind === 'cytokine' && geneInput && geneInput.value.trim().toUpperCase() === 'MYC') geneInput.value = 'IFNG';
+        if (kind === 'crispr' && geneInput && geneInput.value.trim().toUpperCase() === 'IFNG') geneInput.value = 'MYC';
+        const ds = this.cellGemmaElement(projectId, 'dataset');
+        if (ds && pickDataset) {
+            const current = ds.options[ds.selectedIndex];
+            const want = { drug: 'tahoe', crispr: 'k562', cytokine: 'parse', clinical: 'tisch', other: ds.value }[kind];
+            if (!current || (current.dataset.kind !== kind && kind !== 'other')) ds.value = want;
+        }
+        this.updateCellGemmaBaselineHint(projectId);
+    },
+
+    cellGemmaHasBaseline(projectId) {
+        return !!(this.cellGemmaElement(projectId, 'control_file')?.value
+            || (this.cellGemmaElement(projectId, 'control_expression')?.value || '').trim());
+    },
+
+    updateCellGemmaBaselineHint(projectId) {
+        const ds = this.cellGemmaElement(projectId, 'dataset');
+        const hint = document.getElementById(`cellgemma-dataset-hint-${projectId}`);
+        if (!ds || !hint) return;
+        const opt = ds.options[ds.selectedIndex];
+        const kind = this.cellGemmaElement(projectId, 'perturbation_type')?.value || 'drug';
+        const notes = [];
+        if (opt && opt.dataset.sample !== '1' && !this.cellGemmaHasBaseline(projectId)) {
+            notes.push('No sample cells ship for this decoder: add your baseline profile below.');
+        }
+        if (opt && kind !== 'other' && opt.dataset.kind !== kind) {
+            notes.push(`Trained on ${opt.dataset.kind} perturbations; decoders do not transfer well across assays.`);
+        }
+        hint.textContent = notes.join(' ') || (opt && opt.dataset.sample === '1' ? 'Sample control cells available.' : 'Using your baseline profile.');
+        hint.style.color = notes.length ? '#f59e0b' : '';
+    },
+
+    applyCellGemmaPreset(projectId, presetKey) {
+        const map = {
+            panobinostat: { perturbation_type: 'drug', dataset: 'tahoe', drug_name: 'Panobinostat', concentration_um: '0.5',
+                drug_smiles: 'Cc1[nH]c2ccccc2c1CCNCc1ccc(/C=C/C(=O)NO)cc1' },
+            trametinib: { perturbation_type: 'drug', dataset: 'tahoe', drug_name: 'Trametinib', concentration_um: '0.5',
+                drug_smiles: 'CC(=O)Nc1cccc(-n2c(=O)n(C3CC3)c(=O)c3c(Nc4ccc(I)cc4F)n(C)c(=O)c(C)c32)c1' },
+            myc: { perturbation_type: 'crispr', dataset: 'k562', target_gene: 'MYC' },
+            dnmt1: { perturbation_type: 'crispr', dataset: 'k562', target_gene: 'DNMT1' },
+        };
+        const p = map[presetKey];
+        if (!p) return;
+        const setVal = (field, val) => { const el = this.cellGemmaElement(projectId, field); if (el && val !== undefined) el.value = val; };
+        setVal('perturbation_type', p.perturbation_type);
+        this.toggleCellGemmaPerturbationType(projectId, false);
+        Object.keys(p).forEach(k => setVal(k, p[k]));
+        setVal('control_file', '');
+        setVal('control_expression', '');
+        this.updateCellGemmaBaselineHint(projectId);
+    },
+
+    validateCellGemmaInputs(projectId) {
+        const val = (f) => (this.cellGemmaElement(projectId, f)?.value || '').trim();
+        const kind = val('perturbation_type') || 'drug';
+        if (kind === 'drug') {
+            if (!val('drug_smiles')) { Toast.error('Enter the drug\'s SMILES'); return false; }
+            const conc = parseFloat(val('concentration_um'));
+            if (!(conc > 0)) { Toast.error('Enter a concentration greater than 0 µM'); return false; }
+            if (val('drug2_name') && !val('drug2_smiles')) { Toast.error('Enter the second drug\'s SMILES or clear its name'); return false; }
+        } else if (kind === 'crispr' || kind === 'cytokine') {
+            const genes = val('target_gene').split(/[+,;]+/).map(s => s.trim()).filter(Boolean);
+            if (!genes.length) { Toast.error(kind === 'cytokine' ? 'Enter the cytokine\'s gene symbol, e.g. IFNG' : 'Enter a target gene symbol'); return false; }
+            const bad = genes.find(g => !/^[A-Za-z0-9][A-Za-z0-9.\-]{0,19}$/.test(g));
+            if (bad) { Toast.error(`"${bad}" is not a gene symbol`); return false; }
+        } else if (kind === 'clinical') {
+            if (!val('treatment')) { Toast.error('Enter the treatment name'); return false; }
+        } else if (!val('perturbation_text')) {
+            Toast.error('Describe the perturbation'); return false;
+        }
+        const ds = this.cellGemmaElement(projectId, 'dataset');
+        const opt = ds && ds.options[ds.selectedIndex];
+        if (opt && opt.dataset.sample !== '1' && !this.cellGemmaHasBaseline(projectId)) {
+            Toast.error(`The ${opt.value} decoder has no sample cells: add a baseline expression profile`);
+            return false;
+        }
+        return true;
+    },
+
+    collectCellGemmaParams(projectId) {
+        const val = (f) => { const el = this.cellGemmaElement(projectId, f); return el ? String(el.value || '').trim() : ''; };
+        const kind = val('perturbation_type') || 'drug';
+        const params = { perturbation_type: kind, dataset: val('dataset') || 'tahoe' };
+        const num = (f) => { const v = val(f); return v === '' ? undefined : Number(v); };
+        if (kind === 'drug') {
+            params.drug_name = val('drug_name') || 'Compound';
+            params.drug_smiles = val('drug_smiles').replace(/\s+/g, '');
+            params.concentration_um = num('concentration_um');
+            if (val('drug2_smiles')) {
+                params.drug2_name = val('drug2_name') || 'Compound 2';
+                params.drug2_smiles = val('drug2_smiles').replace(/\s+/g, '');
+                params.drug2_concentration_um = num('drug2_concentration_um') ?? params.concentration_um;
+            }
+        } else if (kind === 'crispr' || kind === 'cytokine') {
+            params.target_gene = val('target_gene').toUpperCase();
+        } else if (kind === 'clinical') {
+            params.treatment = val('treatment');
+        } else {
+            params.perturbation_text = val('perturbation_text');
+        }
+        if (val('control_file')) params.control_file = val('control_file');
+        else if (val('control_expression')) params.control_expression = val('control_expression');
+        params.cell_idx = num('cell_idx') ?? 0;
+        ['temperature', 'max_new_tokens', 'seed'].forEach(f => { const v = num(f); if (v !== undefined && !Number.isNaN(v)) params[f] = v; });
+        return params;
+    },
+
+    cellGemmaSummary(params) {
+        const p = params || {};
+        if (p.perturbation_type === 'drug') {
+            const one = `${p.drug_name || 'Compound'} · ${p.concentration_um} µM`;
+            return p.drug2_smiles ? `${one} + ${p.drug2_name || 'Compound 2'} · ${p.drug2_concentration_um} µM` : one;
+        }
+        if (p.perturbation_type === 'crispr') return `CRISPRi ${p.target_gene || ''}`;
+        if (p.perturbation_type === 'cytokine') return `Cytokine ${p.target_gene || ''}`;
+        if (p.perturbation_type === 'clinical') return p.treatment || 'Clinical treatment';
+        return (p.perturbation_text || 'Custom perturbation').slice(0, 60);
+    },
+
     validateSimpleModeStep2(projectId, model) {
         if (!model) return false;
 
         if (this.isSimpleModeFileOnlyModel(model)) {
             Toast.error('This task requires Advanced mode for file inputs.');
             return false;
+        }
+
+        if (this.isCellGemmaModel(model)) {
+            return this.validateCellGemmaInputs(projectId);
         }
 
         if (model.input_modes && model.input_modes.includes('smiles')) {
@@ -36680,6 +37072,8 @@ const App = {
                             if (!ligand || !ligand.trim()) return Toast.error('Please enter a ligand structure (SMILES, SDF, or Mol2)');
                         }
                     }
+                } else if (this.isCellGemmaModel(model)) {
+                    if (!this.validateCellGemmaInputs(projectId)) return;
                 } else if (model.input_modes && model.input_modes.includes('smiles')) {
                     // SMILES-based hosted models (molmim)
                     const smilesInputSource = document.getElementById(`molmim-smiles-input-type-${projectId}`)?.value || 'text';
@@ -36713,16 +37107,34 @@ const App = {
                     } else if (batchContainer) {
                         const sequenceInputs = batchContainer.querySelectorAll('.batch-sequence-input');
                         const validSequences = Array.from(sequenceInputs).filter(input => input.value.trim().length > 0);
-                        if (validSequences.length === 0) {
-                            const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation' || model.id === 'type-8' || model.id === 'evo2';
+                        const agMode = document.getElementById(`inline-param-prediction_mode-${projectId}`)?.value;
+                        const agAnyCoord = Boolean(
+                            (document.getElementById(`inline-param-chromosome-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-interval_str-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-variant_str-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-ism_interval-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-gene_id-${projectId}`)?.value || '').trim()
+                        );
+                        const isAgCoords = model.id === 'alphagenome' && ['interval', 'variant', 'score_variant', 'ism', 'gradients'].includes(String(agMode || '').toLowerCase()) && agAnyCoord;
+                        if (validSequences.length === 0 && !isAgCoords) {
+                            const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation' || model.task === 'regulatory_genomics' || model.id === 'type-8' || model.id === 'evo2' || model.id === 'alphagenome';
                             Toast.error(isDNA ? 'Please provide at least one DNA sequence' : 'Please provide at least one protein sequence');
                             return;
                         }
                     } else {
                         // Fall back to legacy single sequence input
                         const seq = document.getElementById(`inline-job-sequence-${projectId}`)?.value;
-                        if (!seq || seq.trim().length === 0) {
-                            const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation' || model.id === 'type-8' || model.id === 'evo2';
+                        const agMode = document.getElementById(`inline-param-prediction_mode-${projectId}`)?.value;
+                        const agAnyCoord = Boolean(
+                            (document.getElementById(`inline-param-chromosome-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-interval_str-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-variant_str-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-ism_interval-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-gene_id-${projectId}`)?.value || '').trim()
+                        );
+                        const isAgCoords = model.id === 'alphagenome' && ['interval', 'variant', 'score_variant', 'ism', 'gradients'].includes(String(agMode || '').toLowerCase()) && agAnyCoord;
+                        if ((!seq || seq.trim().length === 0) && !isAgCoords) {
+                            const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation' || model.task === 'regulatory_genomics' || model.id === 'type-8' || model.id === 'evo2' || model.id === 'alphagenome';
                             Toast.error(isDNA ? 'Please provide a DNA sequence' : 'Please provide a protein sequence');
                             return;
                         }
@@ -36962,6 +37374,12 @@ const App = {
                 const ligand = document.getElementById(`inline-param-ligand-${projectId}`)?.value || 'Not provided';
                 extraParams += `<div class="review-item"><span class="review-label">Ligand</span><span class="review-value" style="font-family: monospace; font-size: 0.85rem;">${escapeHtml(ligand.substring(0, 40))}${ligand.length > 40 ? '...' : ''}</span></div>`;
             }
+        } else if (this.isCellGemmaModel(model)) {
+            const cg = this.collectCellGemmaParams(projectId);
+            inputSummary = this.cellGemmaSummary(cg);
+            extraParams += `<div class="review-item"><span class="review-label">Decoder</span><span class="review-value">${escapeHtml(cg.dataset || '')}</span></div>`;
+            const cellTxt = cg.control_file ? 'Your profile (project file)' : (cg.control_expression ? 'Your pasted profile' : `Sample cell #${cg.cell_idx}`);
+            extraParams += `<div class="review-item"><span class="review-label">Baseline</span><span class="review-value">${escapeHtml(cellTxt)}</span></div>`;
         } else if (model.input_modes && model.input_modes.includes('smiles')) {
             const smilesInputSource = document.getElementById(`molmim-smiles-input-type-${projectId}`)?.value || 'text';
             if (smilesInputSource === 'file') {
@@ -38588,7 +39006,12 @@ const App = {
                 return;
             }
 
-            if (model.input_modes && model.input_modes.includes('smiles')) {
+            if (this.isCellGemmaModel(model)) {
+                var cgSimple = this.collectCellGemmaParams(projectId);
+                jobData.input_type = 'perturbation';
+                jobData.custom_params = Object.assign(jobData.custom_params || {}, cgSimple);
+                jobData.sequence = this.cellGemmaSummary(cgSimple);
+            } else if (model.input_modes && model.input_modes.includes('smiles')) {
                 var smilesSource = document.getElementById('molmim-smiles-input-type-' + projectId)?.value || 'text';
                 jobData.custom_params = jobData.custom_params || {};
 
@@ -38946,6 +39369,12 @@ const App = {
                 }
             }
         }
+        else if (this.isCellGemmaModel(model)) {
+            const cgParams = this.collectCellGemmaParams(projectId);
+            jobData.input_type = 'perturbation';
+            jobData.custom_params = Object.assign({}, cgParams);
+            jobData.sequence = this.cellGemmaSummary(cgParams);
+        }
         else if (model.input_modes && model.input_modes.includes('smiles')) { // SMILES-based hosted models
             jobData.custom_params = jobData.custom_params || {};
             const smilesInputSource = document.getElementById(`molmim-smiles-input-type-${projectId}`)?.value || 'text';
@@ -38972,6 +39401,57 @@ const App = {
                 jobData.sequence = smi;
                 jobData.custom_params.smi = smi;
                 jobData.custom_params.smiles_input_source = 'text';
+            }
+        }
+        else if (model.id === 'alphagenome') { // Google DeepMind AlphaGenome (6 official analysis modes)
+            jobData.input_type = 'sequence';
+            jobData.custom_params = jobData.custom_params || {};
+            if (data.standardized && this.FormBuilder && this.FormBuilder.getSchema(model).length > 0) {
+                const fbValues = this.FormBuilder.collectValues(projectId) || {};
+                for (var agKey in fbValues) {
+                    if (!fbValues.hasOwnProperty(agKey)) continue;
+                    if (agKey === 'sequence') continue;
+                    var agVal = fbValues[agKey];
+                    if (agVal !== '' && agVal !== null && agVal !== undefined) {
+                        jobData.custom_params[agKey] = agVal;
+                    }
+                }
+                const mode = String(jobData.custom_params.prediction_mode || 'variant').toLowerCase();
+                if (mode === 'sequence') {
+                    const rawSeq = (fbValues.sequence || '').replace(/\s+/g, '');
+                    if (!rawSeq) {
+                        Toast.error('Please enter a DNA sequence (A/C/G/T/N) for sequence prediction mode');
+                        return;
+                    }
+                    jobData.sequence = rawSeq;
+                } else if (mode === 'variant' || mode === 'score_variant') {
+                    if (!String(jobData.custom_params.variant_str || '').trim()) {
+                        Toast.error('Please enter a genetic variant (e.g. chr22:36201698:A>C)');
+                        return;
+                    }
+                    jobData.sequence = '';
+                } else if (mode === 'interval') {
+                    if (!String(jobData.custom_params.interval_str || '').trim()) {
+                        Toast.error('Please enter a genomic interval (e.g. chr22:35677410-36725986:+)');
+                        return;
+                    }
+                    jobData.sequence = '';
+                } else if (mode === 'ism') {
+                    if (!String(jobData.custom_params.variant_str || '').trim() && !String(jobData.custom_params.interval_str || '').trim() && !String(jobData.custom_params.ism_interval || '').trim()) {
+                        Toast.error('Please enter a genomic interval or variant to center the ISM window');
+                        return;
+                    }
+                    jobData.sequence = '';
+                } else if (mode === 'gradients') {
+                    if (!String(jobData.custom_params.gene_id || '').trim()) {
+                        Toast.error('Please enter an Ensembl gene ID (e.g. ENSG00000188157)');
+                        return;
+                    }
+                    jobData.sequence = '';
+                }
+            } else {
+                const rawSeq = document.getElementById(`inline-job-sequence-${projectId}`)?.value.trim() || '';
+                jobData.sequence = rawSeq;
             }
         }
         else if (model.input_modes.includes('sequence')) { // Sequence Models
@@ -39032,13 +39512,22 @@ const App = {
             const rawSequence = batchSequences?.[0]?.sequence
                 || (window._uniprotFetched?.[projectId] || []).find(e => e.sequence)?.sequence
                 || document.getElementById(`inline-job-sequence-${projectId}`)?.value.trim();
-            if (!rawSequence) {
+            const isAlphaGenomeCoordMode = model.id === 'alphagenome'
+                && ['interval', 'variant', 'score_variant', 'ism', 'gradients'].includes(String(jobData.custom_params?.prediction_mode || '').toLowerCase())
+                && Boolean(
+                    String(jobData.custom_params?.chromosome || '').trim()
+                    || String(jobData.custom_params?.interval_str || '').trim()
+                    || String(jobData.custom_params?.variant_str || '').trim()
+                    || String(jobData.custom_params?.ism_interval || '').trim()
+                    || String(jobData.custom_params?.gene_id || '').trim()
+                );
+            if (!rawSequence && !isAlphaGenomeCoordMode) {
                 const sequenceType = this.getInlineSequenceTypeConfig(projectId, model);
                 Toast.error(`Please enter a ${sequenceType.lowerLabel} sequence`);
                 return;
             }
 
-            jobData.sequence = rawSequence;
+            jobData.sequence = rawSequence || '';
             } // end else (monomer) for OpenFold3 multimer check
         }
         else { // Generic File Models or V1 Fallback
@@ -39345,8 +39834,10 @@ const App = {
         const moleculeType = document.getElementById(`inline-param-molecule_type-${projectId}`)?.value;
         const isDnaGenerationModel = model?.task === 'dna_sequence_generation'
             || model?.task === 'dna_generation'
+            || model?.task === 'regulatory_genomics'
             || selectedModelId === 'type-8'
-            || selectedModelId === 'evo2';
+            || selectedModelId === 'evo2'
+            || selectedModelId === 'alphagenome';
 
         let type = isDnaGenerationModel ? 'dna' : 'protein';
         if (moleculeType && ['protein', 'dna', 'rna'].includes(moleculeType)) {
@@ -43941,6 +44432,9 @@ const App = {
         // all model types. Falls back to the legacy per-model HTML otherwise.
         if (this.FormBuilder && this.FormBuilder.getSchema(model).length > 0) {
             container.innerHTML = this.FormBuilder.render(projectId, model);
+            if (typeof this.FormBuilder._applyConditionalVisibility === 'function') {
+                this.FormBuilder._applyConditionalVisibility(projectId);
+            }
             // Mark the form as standardized so the review step can use FormReview
             // and the Next button can run full validation.
             window._inlineJobData = window._inlineJobData || {};
@@ -44257,6 +44751,11 @@ const App = {
                 `;
             }
         }
+        // --- CELL PERTURBATION (CellGemma) ---
+        else if (this.isCellGemmaModel(model)) {
+            html += this.renderCellGemmaFormHtml(projectId, files, false);
+            setTimeout(() => this.toggleCellGemmaPerturbationType(projectId, false), 0);
+        }
         // --- SMILES-BASED HOSTED MODELS (MolMIM) ---
         else if (model.input_modes && model.input_modes.includes('smiles')) {
             const smilesCandidateFiles = files.filter(f => fileRealName(f).match(/\.(smi|smiles|txt|csv|tsv)$/i));
@@ -44298,7 +44797,7 @@ const App = {
         // --- SEQUENCE-BASED MODELS (ESMFold, Fold+Dock, etc.) ---
         else if (model.input_modes.includes('sequence')) {
             // Detect default sequence mode (can be overridden by model-specific controls like OpenFold3/Boltz2)
-            const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation' || model.id === 'type-8' || model.id === 'evo2';
+            const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation' || model.task === 'regulatory_genomics' || model.id === 'type-8' || model.id === 'evo2' || model.id === 'alphagenome';
             let sequenceLabel = isDNA ? 'DNA Sequence' : 'Protein Sequence';
             let sequencePlaceholder = isDNA ? 'ATGCATGCATGCATGC...' : '>Sequence_1\nMKTVRQERLKSIVRILERSKEPVSGAQLAEELSVSRQVIVQDIAYLRSLGYNIVATPRGYVLAGG';
             let sequenceHint = isDNA ? 'Enter DNA sequence (A, T, G, C).' : 'Enter amino acid sequence in raw format or FASTA. Headers starting with > will be automatically removed.';
@@ -44540,6 +45039,9 @@ const App = {
         // Render other custom parameters
         if (model.custom_fields) {
             const fieldsToSkip = ['protein_input_type', 'protein_file', 'protein_pdb_id', 'protein_uniprot_id', 'ligand_input_type', 'ligand', 'ligand_file', 'ligand_pubchem_cid', 'ligand_smiles', 'ligand_ccd', 'chunk_size', 'sequence'];
+            if (this.isCellGemmaModel(model)) {
+                (model.custom_fields || []).forEach(f => fieldsToSkip.push(f.name));
+            }
 
             // ESMFold (type-0) - Styled Parameter Card
             if (model.id === 'type-0') {
@@ -50943,6 +51445,9 @@ const Chat = {
             if (id === 'type-0' || id === 'type-2' || id === 'alphafold2-re' || id === 'alphafold2-re-multimer') {
                 return this._sequenceSchema(model);
             }
+            if (id === 'alphagenome') {
+                return this._alphagenomeSchema(model);
+            }
             if (id === 'type-4' || id === 'type-8' || id === 'evo2' || id === 'type-5') {
                 return this._sequenceSchema(model);
             }
@@ -51248,7 +51753,8 @@ const Chat = {
 
         _sequenceSchema(model) {
             const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation'
-                || model.id === 'type-8' || model.id === 'evo2';
+                || model.task === 'regulatory_genomics'
+                || model.id === 'type-8' || model.id === 'evo2' || model.id === 'alphagenome';
             const help = isDNA
                 ? 'DNA sequence (A/T/C/G). Standard IUPAC codes allowed.'
                 : 'Protein sequence (standard amino acid letters). 1 - 2000 residues recommended.';
@@ -51284,6 +51790,121 @@ const Chat = {
             return fields;
         },
 
+        _alphagenomeSchema() {
+            return [
+                { name: 'prediction_mode', type: this.TYPE.SELECT, label: 'Analysis mode',
+                  help: 'Official AlphaGenome User Guide workflows: Ref/Alt variant tracks + scoring, batch scoring, genomic interval, custom DNA, ISM motif attribution, or v2 enhancer-to-gene gradients.',
+                  required: true, default: 'variant', group: 'input',
+                  options: [
+                      { value: 'variant', label: 'Variant tracks + quantitative scoring (Ref vs Alt)' },
+                      { value: 'score_variant', label: 'Batch variant scoring only (single / multi-line)' },
+                      { value: 'interval', label: 'Reference genomic interval (hg38 / mm10)' },
+                      { value: 'sequence', label: 'Custom / synthetic DNA sequence' },
+                      { value: 'ism', label: 'In silico mutagenesis (ISM sequence logo)' },
+                      { value: 'gradients', label: 'Enhancer-to-gene input gradients (API v2)' },
+                  ] },
+                { name: 'variant_str', type: this.TYPE.TEXTAREA, label: 'Genetic variant(s)',
+                  help: '1-based notation chr:pos:ref>alt (e.g. chr22:36201698:A>C). Enter one variant per line in Batch Variant Scoring mode. Also accepts chr-pos-ref-alt or VCF columns.',
+                  default: 'chr22:36201698:A>C', placeholder: 'chr22:36201698:A>C',
+                  showWhen: { field: 'prediction_mode', in: ['variant', 'score_variant', 'ism'] }, group: 'input' },
+                { name: 'interval_str', type: this.TYPE.TEXT, label: 'Genomic interval (chr:start-end[:strand])',
+                  help: '0-based half-open interval (Interval.from_str). Optional in Variant/ISM mode (auto-centered around the variant when left blank).',
+                  placeholder: 'chr22:35677410-36725986:+',
+                  showWhen: { field: 'prediction_mode', in: ['interval', 'variant', 'ism'] }, group: 'input' },
+                { name: 'sequence', type: this.TYPE.SEQUENCE, label: 'DNA sequence',
+                  help: 'Custom or synthetic DNA sequence (A/C/G/T/N, FASTA accepted). Automatically center-padded with N to the selected context window.',
+                  placeholder: 'GATTACA...',
+                  showWhen: { field: 'prediction_mode', equals: 'sequence' }, group: 'input', preview: 'sequence' },
+                { name: 'gene_id', type: this.TYPE.TEXT, label: 'Target Ensembl gene ID (v2)',
+                  help: 'Ensembl gene ID (e.g. ENSG00000188157). Interval is centered automatically on the gene median TSS.',
+                  placeholder: 'ENSG00000188157',
+                  showWhen: { field: 'prediction_mode', equals: 'gradients' }, group: 'input' },
+
+                { name: 'organism', type: this.TYPE.SELECT, label: 'Organism / genome build',
+                  default: 'HOMO_SAPIENS', group: 'options',
+                  options: [
+                      { value: 'HOMO_SAPIENS', label: 'Human (Homo sapiens, hg38)' },
+                      { value: 'MUS_MUSCULUS', label: 'Mouse (Mus musculus, mm10)' },
+                  ] },
+                { name: 'sequence_length', type: this.TYPE.SELECT, label: 'Context window length',
+                  help: '1 Mb gives maximum long-range accuracy; 16 kb–100 kb runs faster.',
+                  default: '131072', group: 'options',
+                  options: [
+                      { value: '16384', label: '16 kb (16,384 bp — fastest)' },
+                      { value: '131072', label: '100 kb (131,072 bp — balanced)' },
+                      { value: '524288', label: '500 kb (524,288 bp — long-range)' },
+                      { value: '1048576', label: '1 Mb (1,048,576 bp — maximum accuracy)' },
+                  ] },
+                { name: 'requested_outputs', type: this.TYPE.TEXT, label: 'Output modalities (comma-separated)',
+                  help: 'v1: RNA_SEQ, DNASE, ATAC, CAGE, PROCAP, CHIP_HISTONE, CHIP_TF, SPLICE_SITES, SPLICE_SITE_USAGE, SPLICE_JUNCTIONS, CONTACT_MAPS. v2 adds: METHYLATION, SC_GENE_EXPRESSION, SC_ATAC.',
+                  default: 'RNA_SEQ,DNASE,ATAC,CAGE', placeholder: 'RNA_SEQ,DNASE,ATAC,CAGE,SPLICE_JUNCTIONS,CONTACT_MAPS',
+                  showWhen: { field: 'prediction_mode', in: ['variant', 'interval', 'sequence'] }, group: 'options' },
+                { name: 'ontology_terms', type: this.TYPE.TEXT, label: 'Tissue / cell-type ontology CURIEs or v2 condition',
+                  help: 'Examples: UBERON:0001157 (colon), UBERON:0002048 (lung), EFO:0002067 (K562), or v2 composite UBERON:0000178_CL:0001054 (blood CD14+ monocytes). Leave blank for all.',
+                  placeholder: 'UBERON:0001157, EFO:0002067', group: 'options' },
+                { name: 'run_variant_scorers', type: this.TYPE.BOOLEAN, label: 'Quantitative variant scoring',
+                  checkboxLabel: 'Run official variant_scorers (tidy_scores table + downloadable TSV)',
+                  default: true, showWhen: { field: 'prediction_mode', equals: 'variant' }, group: 'options' },
+                { name: 'variant_scorers', type: this.TYPE.TEXT, label: 'Variant scorers (optional)',
+                  help: 'Leave blank to use RECOMMENDED_VARIANT_SCORERS matching selected modalities, or enter "recommended" for all, or list e.g. RNA_SEQ,ATAC,DNASE,SPLICE_JUNCTIONS,CONTACT_MAPS.',
+                  placeholder: 'recommended',
+                  showWhen: { field: 'prediction_mode', in: ['variant', 'score_variant'] }, group: 'options' },
+                { name: 'ism_interval', type: this.TYPE.TEXT, label: 'ISM target sub-interval (optional)',
+                  help: 'Short genomic window (16–64 bp) to mutate every position to A/C/G/T. Leave blank to center around the variant or interval.',
+                  placeholder: 'chr22:36201682-36201714',
+                  showWhen: { field: 'prediction_mode', equals: 'ism' }, group: 'options' },
+                { name: 'ism_width', type: this.TYPE.NUMBER, label: 'ISM window width (bp)',
+                  help: 'Used when ISM target sub-interval is blank (4–256 bp).',
+                  default: 32, min: 4, max: 256, step: 2,
+                  showWhen: { field: 'prediction_mode', equals: 'ism' }, group: 'options' },
+                { name: 'ism_scorer', type: this.TYPE.SELECT, label: 'ISM attribution scorer',
+                  default: 'DNASE', showWhen: { field: 'prediction_mode', equals: 'ism' }, group: 'options',
+                  options: [
+                      { value: 'DNASE', label: 'DNASE (CenterMask 501 bp)' },
+                      { value: 'ATAC', label: 'ATAC (CenterMask 501 bp)' },
+                      { value: 'CAGE', label: 'CAGE (CenterMask 501 bp)' },
+                      { value: 'RNA_SEQ', label: 'RNA_SEQ (GeneMask LFC)' },
+                      { value: 'CHIP_TF', label: 'CHIP_TF (CenterMask 501 bp)' },
+                      { value: 'CHIP_HISTONE', label: 'CHIP_HISTONE (CenterMask 2001 bp)' },
+                  ] },
+                { name: 'gradient_output', type: this.TYPE.SELECT, label: 'Gradient output modality (v2)',
+                  default: 'RNA_SEQ', showWhen: { field: 'prediction_mode', equals: 'gradients' }, group: 'options',
+                  options: [
+                      { value: 'RNA_SEQ', label: 'RNA_SEQ (Bulk RNA-seq)' },
+                      { value: 'SC_GENE_EXPRESSION', label: 'SC_GENE_EXPRESSION (Single-cell)' },
+                      { value: 'SC_GENE_EXPRESSION_DENOISED', label: 'SC_GENE_EXPRESSION_DENOISED' },
+                  ] },
+
+                { name: 'api_version', type: this.TYPE.SELECT, label: 'API version',
+                  help: 'Auto uses v1 by default and switches to v2 whenever v2-only modalities, Observed-only filtering, composite conditions, or Gradients mode are selected.',
+                  default: 'auto', group: 'advanced',
+                  options: [
+                      { value: 'auto', label: 'Auto (recommended)' },
+                      { value: 'v1', label: 'AlphaGenome v1' },
+                      { value: 'v2', label: 'AlphaGenome v2' },
+                  ] },
+                { name: 'strand', type: this.TYPE.SELECT, label: 'Strand filter',
+                  help: 'Maps to AlphaGenome Output.filter_to_strand().',
+                  default: 'all', group: 'advanced',
+                  options: [
+                      { value: 'all', label: 'All strands (+, -, unstranded)' },
+                      { value: '+', label: 'Positive strand (+)' },
+                      { value: '-', label: 'Negative strand (-)' },
+                      { value: '.', label: 'Unstranded only (.)' },
+                  ] },
+                { name: 'observed_only', type: this.TYPE.BOOLEAN, label: 'Observed experimental tracks only (v2)',
+                  checkboxLabel: 'Drop imputed tracks (Output.filter_to_observed; auto-uses v2)',
+                  default: false, group: 'advanced' },
+                { name: 'run_interval_scorers', type: this.TYPE.BOOLEAN, label: 'Interval gene scoring',
+                  checkboxLabel: 'Also run score_interval() for per-gene expression scores',
+                  default: false, showWhen: { field: 'prediction_mode', equals: 'interval' }, group: 'advanced' },
+                { name: 'zoom_bp', type: this.TYPE.NUMBER, label: 'Variant zoom window (bp)',
+                  help: 'High-resolution Ref vs Alt track zoom window centered on the variant (default 4096 bp).',
+                  default: 4096, min: 256, max: 65536, step: 256,
+                  showWhen: { field: 'prediction_mode', equals: 'variant' }, group: 'advanced' },
+            ];
+        },
+
         _msaSchema() {
             return [
                 { name: 'sequence', type: this.TYPE.SEQUENCE, label: 'Query sequence',
@@ -51309,7 +51930,7 @@ const Chat = {
                 ? `<div class="form-hint" style="margin-top:4px;font-size:12px;color:var(--text-muted);">${escapeHtml(field.help)}</div>`
                 : '';
             const showWhen = field.showWhen
-                ? `data-show-field="${escapeHtml(field.showWhen.field)}" data-show-equals="${escapeHtml(field.showWhen.equals)}"`
+                ? `data-show-field="${escapeHtml(field.showWhen.field)}" data-show-equals="${escapeHtml(Array.isArray(field.showWhen.in) ? field.showWhen.in.join(',') : field.showWhen.equals)}"`
                 : '';
             const requiredAttr = field.required ? 'data-required="true"' : '';
             const defaultVal = field.default !== undefined ? String(field.default) : '';
@@ -51342,6 +51963,15 @@ const Chat = {
                             value="${escapeHtml(defaultVal)}"
                             style="font-family:var(--font-mono);"
                             oninput="App.FormBuilder._onFieldInput('${projectId}','${escapeHtml(field.name)}', this)">`;
+                    break;
+                }
+                case this.TYPE.TEXTAREA: {
+                    inputHtml = `
+                        <textarea class="form-textarea" id="${id}" data-fb-field="${escapeHtml(field.name)}"
+                            rows="3" ${requiredAttr} ${showWhen}
+                            placeholder="${escapeHtml(field.placeholder || '')}"
+                            style="font-family:var(--font-mono);font-size:13px;"
+                            oninput="App.FormBuilder._onFieldInput('${projectId}','${escapeHtml(field.name)}', this)">${escapeHtml(defaultVal)}</textarea>`;
                     break;
                 }
                 case this.TYPE.NUMBER: {
@@ -51810,6 +52440,9 @@ const Chat = {
         _isVisible(projectId, showWhen) {
             const el = document.getElementById(this._inputId(showWhen.field, projectId));
             if (!el) return true;
+            if (Array.isArray(showWhen.in)) {
+                return showWhen.in.map(String).includes(String(el.value));
+            }
             return String(el.value) === String(showWhen.equals);
         },
 

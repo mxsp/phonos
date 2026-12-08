@@ -18,7 +18,7 @@
         || (window.PHONOS_CONFIG && window.PHONOS_CONFIG.csrfToken) || '';
     const STORE_CHAT = 'phonos-agent-last-chat';
     const STORE_TAB = 'phonos-agent-tab';
-    const PLAN_W = 280; // px of the plan column (keep in step with --pa-plan-w in agent.css)
+    const DOCK_W = 300; // px of the right-hand sidebar with the plan and tools (keep in step with --pa-dock-w in agent.css)
 
     const state = {
         config: null,
@@ -29,8 +29,9 @@
         toolSummary: null,
         tab: localStorage.getItem(STORE_TAB) || 'chat',
         busy: false,
-        planOpen: false,
         planSig: '',
+        planFresh: false,   // a new plan arrived while the plan section was switched off
+        dockToolOpen: {},   // tool call id -> expanded in the sidebar's tool list
         queue: [],
         abort: null,
         runTimer: null,
@@ -86,7 +87,7 @@
     state.ui = (function () {
         try {
             const stored = JSON.parse(localStorage.getItem(UI_STORE) || 'null');
-            if (stored && UI_LEVELS.indexOf(stored.level) >= 0) return { level: stored.level, overrides: stored.overrides || {}, frame_width: stored.frame_width, sidebar: stored.sidebar };
+            if (stored && UI_LEVELS.indexOf(stored.level) >= 0) return { level: stored.level, overrides: stored.overrides || {}, frame_width: stored.frame_width, sidebar: stored.sidebar, rail: stored.rail };
         } catch (err) { /* ignore */ }
         return { level: 'simple', overrides: {} };
     })();
@@ -111,6 +112,8 @@
         try {
             const data = await api('GET', '/ui');
             if (data && data.prefs) {
+                // A server without the sidebar setting (not restarted yet) must not wipe the choice made here.
+                if (!data.prefs.rail && state.ui && state.ui.rail) data.prefs.rail = state.ui.rail;
                 state.ui = data.prefs;
                 state.uiCatalog = data;
                 persistUi();
@@ -128,7 +131,11 @@
         applyUi();
         try {
             const data = await api('PUT', '/ui', patch);
-            if (data && data.prefs) { state.ui = data.prefs; persistUi(); }
+            if (data && data.prefs) {
+                if (!data.prefs.rail && state.ui.rail) data.prefs.rail = state.ui.rail;
+                state.ui = data.prefs;
+                persistUi();
+            }
         } catch (err) { /* the local choice still applies on this computer */ }
     }
 
@@ -1035,7 +1042,7 @@
         if (!chatId) return;
         if (state.busy) await stopStream();
         const data = await api('GET', '/chats/' + chatId);
-        if (!state.chat || state.chat.id !== chatId) { state.queue = []; renderQueue(); }   // each chat has its own queue
+        if (!state.chat || state.chat.id !== chatId) { state.queue = []; renderQueue(); state.dockToolOpen = {}; }   // each chat has its own queue
         state.chat = data.chat;
         state.pendingModel = null;
         state.localJobCards = [];
@@ -1045,6 +1052,7 @@
             renderProjectPicker();
         }
         const previousProfile = activeProfile();
+        state.planFresh = false;
         state.prefs = data.prefs || {};
         state.pendingPrefs = {};
         try { localStorage.setItem(STORE_CHAT, String(chatId)); } catch (err) { /* ignore */ }
@@ -1708,6 +1716,7 @@
                 class: 'pa-tool-row is-' + status.key,
                 tabindex: '0',
                 title: 'Show arguments and result',
+                dataset: call.id != null ? { callId: String(call.id) } : null,
                 onclick: function () { detail.hidden = !detail.hidden; row.classList.toggle('is-open', !detail.hidden); },
             }, [
                 h('td', { class: 'pa-tool-cell-name' }, [
@@ -2316,6 +2325,7 @@
                 clear(streamTools);
                 if (table) streamTools.appendChild(table);
             }
+            renderDock();
             scrollMessages();
         } else if (event.type === 'tool_result') {
             state.streamToolResults[String(event.id)] = {
@@ -2333,6 +2343,7 @@
                 clear(streamTools);
                 if (table) streamTools.appendChild(table);
             }
+            renderDock();
             if (event.client_action) handleAction(event.client_action);
         } else if (event.type === 'assistant') {
             // Keep the text of every step; separate steps that end in tool calls.
@@ -2393,8 +2404,9 @@
 
     // ------------------------------------------------------------------
     // Voice. Preferred: this server recognises (faster-whisper) and speaks
-    // (Piper) - audio stays on the machine. Fallback when the server lacks the
-    // [voice] extra: the browser's own SpeechRecognition / speechSynthesis.
+    // (Phonos Voice sidecar: Kokoro / Piper) - audio stays on the machine.
+    // Fallback when the server has neither: the browser's own
+    // SpeechRecognition / speechSynthesis.
     // ------------------------------------------------------------------
     const VOICE = {
         startDb: -42,        // mic level that starts an utterance
@@ -2659,7 +2671,9 @@
         const chunks = [];
         let current = '';
         parts.forEach(function (part) {
-            if ((current + part).length > 380 && current) { chunks.push(current.trim()); current = part; }
+            // The first chunk is one sentence: playback starts sooner, the rest is fetched while it plays.
+            const limit = chunks.length ? 380 : 1;
+            if ((current + part).length > limit && current) { chunks.push(current.trim()); current = part; }
             else current += part;
         });
         if (current.trim()) chunks.push(current.trim());
@@ -2853,8 +2867,10 @@
             try { localStorage.setItem('phonos-agent-speak', state.autoSpeak ? '1' : '0'); } catch (err) { /* ignore */ }
             speakBtn.classList.toggle('is-active', state.autoSpeak);
             if (!state.autoSpeak) stopSpeaking();
+            else loadVoiceInfo();   // starts the server voice now, so it is loaded by the time an answer arrives
         }, 'speaker');
-        speakBtn.title = 'Read answers aloud (local server voice when installed, else the browser voice).';
+        speakBtn.title = 'Read answers aloud (open-source voice on this server when an admin prepared it, else the browser voice).';
+        if (state.autoSpeak) loadVoiceInfo();
         const autoBtn = button('Auto-run', 'pa-mini-btn' + (state.chat && state.chat.write_mode ? ' is-active' : ''), function () { toggleAutoRun(); }, 'bolt');
         autoBtn.title = 'Let Copilot submit bio-model jobs without a second confirmation.';
         state.stageEls.liveBtn = liveBtn;
@@ -3174,6 +3190,8 @@
         }
         if (event.type === 'plan') {
             state.prefs = Object.assign({}, state.prefs || {}, { plan: event.steps || [] });
+            // Plan switched off: leave it closed, but mark its button.
+            if (railPref('plan') === false && (event.steps || []).length) state.planFresh = true;
             renderPlanCard();
             return true;
         }
@@ -3232,10 +3250,49 @@
         return false;
     }
 
-    // On the full page the plan has its own column between the chat list and the chat; it pops in when
-    // Copilot makes a plan and follows every update. Other surfaces keep the inline card.
-    function planIsNarrow() {
+    // ---------------------------------------------------------------------
+    // Right-hand sidebar on the full page: the plan and the chat's tool calls. Each section is opted
+    // in or out with its button in the top bar (state.ui.rail, kept per user on the server):
+    //   rail.plan  true = shown, false = off (a new plan only marks the button), missing = opens itself
+    //              when Copilot makes a plan
+    //   rail.tools true = shown, otherwise off
+    // Other surfaces keep the inline plan card.
+    // ---------------------------------------------------------------------
+    function dockIsNarrow() {
         return !!(window.matchMedia && window.matchMedia('(max-width: 1100px)').matches);
+    }
+
+    function railPref(key) {
+        const rail = (state.ui && state.ui.rail) || {};
+        return typeof rail[key] === 'boolean' ? rail[key] : null;
+    }
+
+    function setRailPref(key, value) {
+        const rail = Object.assign({}, (state.ui && state.ui.rail) || {});
+        if (value == null) delete rail[key]; else rail[key] = !!value;
+        state.ui.rail = rail;
+        persistUi();
+        const patch = {};
+        patch[key] = value == null ? null : !!value;
+        api('PUT', '/ui', { rail: patch }).catch(function () { /* the local choice still applies on this computer */ });
+    }
+
+    function currentPlan() { return (state.prefs && state.prefs.plan) || []; }
+
+    function planShown() {
+        const pref = railPref('plan');
+        if (pref !== null) return pref;
+        // Default: open while the chat has a plan (not on a narrow screen, where it would cover the chat).
+        return !!state.chat && currentPlan().length > 0 && !dockIsNarrow();
+    }
+
+    function toolsShown() { return railPref('tools') === true; }
+
+    function toggleDockSection(key) {
+        const shown = key === 'plan' ? planShown() : toolsShown();
+        setRailPref(key, !shown);
+        if (key === 'plan') state.planFresh = false;
+        renderDock();
     }
 
     async function clearPlan() {
@@ -3247,53 +3304,67 @@
         renderPlanCard();
     }
 
-    function setPlanOpen(open) {
-        state.planOpen = !!open;
-        renderPlanCard();
+    function popIn(node) {
+        node.classList.remove('is-popin');
+        void node.offsetWidth; // restart the animation
+        node.classList.add('is-popin');
     }
 
-    function renderPlanSide(plan) {
-        const els = state.stageEls;
-        const side = els.planSide;
-        const shell = frameHost();
-        const toggle = els.planToggle;
-        if (els.planHost) { clear(els.planHost); els.planHost.hidden = true; }
-        if (!state.chat || !plan.length) {
-            state.planSig = '';
-            state.planOpen = false;
-            side.hidden = true;
-            if (toggle) toggle.hidden = true;
-            if (shell) shell.classList.remove('has-plan');
-            updateFrameOverlay();
-            return;
-        }
-        // A new or reworked plan opens itself (not on a narrow screen, where it would cover the chat).
-        const signature = plan.map(function (item) { return String(item.step || ''); }).join('\n');
-        if (signature !== state.planSig) {
-            state.planSig = signature;
-            state.planOpen = !planIsNarrow();
-        }
-        const total = plan.length;
-        const done = plan.filter(function (item) { return item.status === 'done' || item.status === 'skipped'; }).length;
-        if (toggle) {
-            toggle.hidden = false;
-            toggle.classList.toggle('is-active', state.planOpen);
-            toggle.setAttribute('aria-pressed', state.planOpen ? 'true' : 'false');
-            const badge = toggle.querySelector('.pa-plan-count');
-            if (badge) badge.textContent = done + '/' + total;
-        }
-        const wasHidden = side.hidden;
-        side.hidden = !state.planOpen;
-        if (shell) shell.classList.toggle('has-plan', state.planOpen);
-        updateFrameOverlay();
-        if (!state.planOpen) return;
+    function paintDockToggle(btn, shown, count, flag) {
+        if (!btn) return;
+        btn.classList.toggle('is-active', shown);
+        btn.classList.toggle('has-news', !!flag);
+        btn.setAttribute('aria-pressed', shown ? 'true' : 'false');
+        const badge = btn.querySelector('.pa-dock-toggle-count');
+        if (badge) { badge.textContent = count || ''; badge.hidden = !count; }
+    }
 
+    function renderDock() {
+        const els = state.stageEls;
+        if (!els.dock) return;
+        if (els.planHost) { clear(els.planHost); els.planHost.hidden = true; }
+        const plan = currentPlan();
+        const showPlan = planShown();
+        const showTools = toolsShown();
+        const any = showPlan || showTools;
+        const wasHidden = els.dock.hidden;
+        const planWasHidden = els.dockPlan.hidden;
+        els.dock.hidden = !any;
+        els.dockPlan.hidden = !showPlan;
+        els.dockTools.hidden = !showTools;
+        els.dock.classList.toggle('is-both', showPlan && showTools);
+        const shell = frameHost();
+        if (shell) shell.classList.toggle('has-dock', any);
+        // Narrow screens: the sidebar lies over the chat below the top bar, so its switches stay reachable.
+        if (shell && els.topbar && any && dockIsNarrow()) shell.style.setProperty('--pa-topbar-h', els.topbar.offsetHeight + 'px');
+
+        const done = plan.filter(function (item) { return item.status === 'done' || item.status === 'skipped'; }).length;
+        paintDockToggle(els.planToggle, showPlan, plan.length ? done + '/' + plan.length : '', state.planFresh && !showPlan);
+        const tools = dockToolTurns();
+        paintDockToggle(els.toolsToggle, showTools, tools.total ? String(tools.total) : '', tools.running > 0 && !showTools);
+
+        if (showPlan) renderDockPlan(plan, done);
+        if (showTools) renderDockTools(tools);
+        if (any && wasHidden) popIn(els.dock);
+        else if (showPlan && planWasHidden) popIn(els.dockPlan);
+        updateFrameOverlay();
+    }
+
+    function renderDockPlan(plan, done) {
+        const els = state.stageEls;
+        const total = plan.length;
         const body = els.planBody;
         clear(body);
-        els.planCount.textContent = done + '/' + total;
-        els.planBar.style.width = Math.round(done / total * 100) + '%';
+        els.planCount.textContent = total ? done + '/' + total : '';
+        els.planBar.style.width = total ? Math.round(done / total * 100) + '%' : '0';
+        els.planBarTrack.hidden = !total;
         els.planBarTrack.setAttribute('aria-valuenow', String(done));
         els.planBarTrack.setAttribute('aria-valuemax', String(total));
+        els.planFoot.hidden = !total;
+        if (!total) {
+            body.appendChild(h('p', { class: 'pa-dock-empty', text: 'No plan in this chat yet. For longer tasks Copilot writes one here and ticks off each step.' }));
+            return;
+        }
         const list = h('ol', { class: 'pa-plan-list' });
         plan.forEach(function (item) {
             list.appendChild(h('li', { class: 'is-' + (item.status || 'pending'), 'aria-current': item.status === 'in_progress' ? 'step' : null }, [
@@ -3302,18 +3373,155 @@
             ]));
         });
         body.appendChild(list);
-        if (wasHidden) {
-            side.classList.remove('is-popin');
-            void side.offsetWidth; // restart the animation
-            side.classList.add('is-popin');
+    }
+
+    // Every tool call of the open chat, by turn (the user message that started it), plus the calls of
+    // the answer being written right now.
+    function dockToolTurns() {
+        const results = {};
+        state.messages.forEach(function (message) {
+            if (message.role !== 'tool') return;
+            try { results[String(message.tool_call_id)] = JSON.parse(message.content || '{}'); } catch (err) { results[String(message.tool_call_id)] = { summary: message.content }; }
+        });
+        const turns = [];
+        let current = null;
+        let n = 0;
+        state.messages.forEach(function (message) {
+            if (message.role === 'user') {
+                n += 1;
+                current = { n: n, prompt: splitAttachments(message.content || '').text, calls: [] };
+                turns.push(current);
+                return;
+            }
+            if (message.role !== 'assistant' || !(message.tool_calls || []).length) return;
+            if (!current) { current = { n: 0, prompt: '', calls: [] }; turns.push(current); }
+            message.tool_calls.forEach(function (call) {
+                current.calls.push({ call: call, result: results[String(call.id)] || null, live: false });
+            });
+        });
+        if (state.busy && (state.streamToolCalls || []).length) {
+            if (!current) { current = { n: n + 1, prompt: '', calls: [] }; turns.push(current); }
+            state.streamToolCalls.forEach(function (call) {
+                current.calls.push({ call: call, result: (state.streamToolResults || {})[String(call.id)] || null, live: true });
+            });
         }
+        const out = { turns: turns.filter(function (turn) { return turn.calls.length; }), total: 0, failed: 0, running: 0 };
+        out.turns.forEach(function (turn) {
+            turn.calls.forEach(function (entry) {
+                out.total += 1;
+                if (entry.result && entry.result.ok === false) out.failed += 1;
+                if (!entry.result && entry.live) out.running += 1;
+            });
+        });
+        return out;
+    }
+
+    function renderDockTools(data) {
+        const els = state.stageEls;
+        const body = els.toolsBody;
+        const bits = [];
+        if (data.total) bits.push(data.total + ' call' + (data.total === 1 ? '' : 's'));
+        if (data.running) bits.push(data.running + ' running');
+        if (data.failed) bits.push(data.failed + ' failed');
+        els.toolsMeta.textContent = bits.join(' · ');
+        els.toolsFilter.hidden = data.total < 6;
+        const needle = els.toolsFilter.hidden ? '' : els.toolsFilter.value.trim().toLowerCase();
+        // Follow new calls while the list is scrolled to its end.
+        const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+        clear(body);
+        if (!data.total) {
+            body.appendChild(h('p', { class: 'pa-dock-empty', text: state.chat ? 'No tool calls in this chat yet.' : 'The tools Copilot calls in a chat show up here, live.' }));
+            return;
+        }
+        data.turns.forEach(function (turn) {
+            const items = turn.calls.filter(function (entry) {
+                if (!needle) return true;
+                const fn = entry.call.function || {};
+                const result = entry.result || {};
+                return ((fn.name || '') + ' ' + (result.summary || '') + ' ' + (result.error || '')).toLowerCase().indexOf(needle) >= 0;
+            });
+            if (!items.length) return;
+            const list = h('ol', { class: 'pa-dock-tools' });
+            items.forEach(function (entry) { list.appendChild(dockToolItem(entry)); });
+            body.appendChild(h('section', { class: 'pa-dock-turn' }, [
+                h('div', { class: 'pa-dock-turn-head', title: turn.prompt || '' }, [
+                    h('span', { class: 'pa-dock-turn-n', text: turn.n ? '#' + turn.n : '' }),
+                    h('span', { class: 'pa-dock-turn-text', text: turn.prompt || 'Earlier messages' }),
+                ]),
+                list,
+            ]));
+        });
+        if (!body.children.length) body.appendChild(h('p', { class: 'pa-dock-empty', text: 'No tool call matches the filter.' }));
+        if (atEnd || data.running) body.scrollTop = body.scrollHeight;
+    }
+
+    function dockToolItem(entry) {
+        const call = entry.call;
+        const fn = call.function || {};
+        const name = fn.name || 'tool';
+        const result = entry.result;
+        const key = result ? (result.ok === false ? 'error' : 'ok') : (entry.live ? 'running' : 'none');
+        const id = String(call.id);
+        const ms = result && result.duration_ms != null
+            ? (result.duration_ms < 1000 ? result.duration_ms + ' ms' : (result.duration_ms / 1000).toFixed(1) + ' s') : '';
+        const summary = result ? (result.summary || result.error || '') : (entry.live ? 'Running…' : 'No result stored.');
+        const open = !!state.dockToolOpen[id];
+        const detail = h('div', { class: 'pa-dock-tool-detail', hidden: !open });
+        const fill = function () {
+            clear(detail);
+            detail.appendChild(h('div', { class: 'pa-tool-detail-label', text: 'Arguments' }));
+            detail.appendChild(h('pre', { class: 'pa-tool-pre', text: prettyValue(fn.arguments) || '{}' }));
+            detail.appendChild(h('div', { class: 'pa-tool-detail-label', text: 'Result' }));
+            detail.appendChild(h('pre', { class: 'pa-tool-pre', text: result ? prettyValue(result.preview || result) : (entry.live ? 'Waiting for the tool…' : 'No result stored.') }));
+            const actions = h('div', { class: 'pa-dock-tool-actions' }, [
+                button('Show in chat', 'pa-link-btn', function () { revealToolInChat(id); }),
+            ]);
+            if (result && result.preview) {
+                actions.appendChild(button('Copy result', 'pa-link-btn', function () {
+                    if (navigator.clipboard) navigator.clipboard.writeText(String(result.preview)).catch(function () { /* ignore */ });
+                }));
+            }
+            detail.appendChild(actions);
+        };
+        if (open) fill();
+        const head = h('button', { type: 'button', class: 'pa-dock-tool-head', 'aria-expanded': open ? 'true' : 'false', title: name }, [
+            h('span', { class: 'pa-dock-dot', 'aria-hidden': 'true' }),
+            h('span', { class: 'pa-dock-tool-name', text: name.replace(/_/g, ' ') }),
+            h('span', { class: 'pa-dock-tool-ms', text: ms || { ok: 'done', error: 'failed', running: 'running', none: '' }[key] }),
+        ]);
+        const item = h('li', { class: 'pa-dock-tool is-' + key + (open ? ' is-open' : '') }, [
+            head,
+            summary ? h('div', { class: 'pa-dock-tool-sum', title: summary, text: summary }) : null,
+            detail,
+        ]);
+        head.addEventListener('click', function () {
+            const next = !state.dockToolOpen[id];
+            if (next) state.dockToolOpen[id] = true; else delete state.dockToolOpen[id];
+            if (next) fill();
+            detail.hidden = !next;
+            item.classList.toggle('is-open', next);
+            head.setAttribute('aria-expanded', next ? 'true' : 'false');
+        });
+        return item;
+    }
+
+    // Scroll the chat to a tool call's row (opening the answer's tool list) and flash it.
+    function revealToolInChat(callId) {
+        if (state.tab !== 'chat') setTab('chat');
+        const list = state.stageEls.messages;
+        if (!list) return;
+        const row = Array.prototype.find.call(list.querySelectorAll('tr.pa-tool-row'), function (node) { return node.dataset.callId === callId; });
+        if (!row) { showError('This tool call is not shown in the chat (it may belong to an answer that is still being written).'); return; }
+        const wrapper = row.closest('details');
+        if (wrapper) wrapper.open = true;
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        popIn(row);
     }
 
     function renderPlanCard() {
+        if (state.stageEls.dock) { renderDock(); return; }
         const host = state.stageEls.planHost;
         if (!host) return;
-        const sidePlan = (state.prefs && state.prefs.plan) || [];
-        if (state.stageEls.planSide) { renderPlanSide(sidePlan); return; }
         clear(host);
         const plan = (state.prefs && state.prefs.plan) || [];
         if (!state.chat || !plan.length) { host.hidden = true; return; }
@@ -3741,6 +3949,7 @@
                 if (filter === 'web' && !tool.network) return;
                 if (filter === 'models' && tool.category !== 'Models') return;
                 if (filter === 'bio' && tool.category !== 'Bio') return;
+                if (filter === 'crispr' && tool.category !== 'CRISPR') return;
                 if (filter === 'run' && tool.category !== 'Run') return;
                 if (filter === '3d' && tool.category !== '3D') return;
                 if (tool.network && tool.available === false) return;
@@ -3773,7 +3982,7 @@
             });
             if (!list.children.length) list.appendChild(h('p', { class: 'pa-muted', text: 'No tool matches this filter.' }));
         };
-        [['all', 'All'], ['models', 'Models'], ['bio', 'Bio'], ['3d', '3D'], ['run', 'Run'],
+        [['all', 'All'], ['models', 'Models'], ['bio', 'Bio'], ['crispr', 'CRISPR'], ['3d', '3D'], ['run', 'Run'],
          ['read', 'Read'], ['actions', 'Actions'], ['web', 'Web']].forEach(function (item) {
             const chip = button(item[1], 'pa-chip' + (filter === item[0] ? ' is-active' : ''), function () {
                 filter = item[0];
@@ -4356,12 +4565,13 @@
         execBackend.value = settings.exec_backend || 'sandbox';
         const sandboxNet = h('input', { type: 'checkbox', checked: !!settings.sandbox_network, disabled: !isAdmin });
         const browserOn = h('input', { type: 'checkbox', checked: !!settings.browser_enabled, disabled: !isAdmin });
-        const runtimeNote = h('p', { class: 'pa-muted', text: 'Checking the code sandbox and browser…' });
+        const runtimeNote = h('p', { class: 'pa-muted', text: 'Checking the code sandbox, browser and voice…' });
         function describeRuntime(data) {
-            const sb = data.sandbox || {}, br = data.browser || {};
+            const sb = data.sandbox || {}, br = data.browser || {}, vo = data.voice || {};
             const sbText = sb.image_present ? 'Code sandbox: ready.' : sb.building ? 'Code sandbox: building…' : sb.error ? 'Code sandbox: ' + sb.error : 'Code sandbox: not set up (nothing is built until you press Prepare).';
             const brText = br.external ? 'Browser: external service.' : br.image_present ? 'Browser: ready.' : br.building ? 'Browser: building…' : br.error ? 'Browser: ' + br.error : 'Browser: not set up.';
-            runtimeNote.textContent = sbText + ' ' + brText;
+            const voText = vo.external ? 'Voice: external service.' : vo.image_present ? 'Voice: ready (Kokoro / Piper on this server).' : vo.building ? 'Voice: building…' : vo.error ? 'Voice: ' + vo.error : 'Voice: not set up (Read aloud uses the browser voice).';
+            runtimeNote.textContent = sbText + ' ' + brText + ' ' + voText;
         }
         function loadRuntime() { api('GET', '/runtime/status').then(describeRuntime).catch(function (err) { runtimeNote.textContent = err.message; }); }
         loadRuntime();
@@ -4377,6 +4587,8 @@
         }
         const prepareSandbox = prepareButton('sandbox', 'Prepare sandbox (~1.5 GB)');
         const prepareBrowser = prepareButton('browser', 'Prepare browser (~2 GB)');
+        const prepareVoice = prepareButton('voice', 'Prepare voice (~1.2 GB)');
+        prepareVoice.title = 'Open-source speech output on this server: Kokoro-82M, and Piper for German and slower CPUs.';
         const toolLoading = h('select', { class: 'pa-select', disabled: !isAdmin });
         [['deferred', 'Deferred – core tools plus packs loaded on demand (tool_search)'], ['all', 'All tools in every request']]
             .forEach(function (pair) { toolLoading.appendChild(h('option', { value: pair[0], text: pair[1] })); });
@@ -4385,6 +4597,12 @@
         [['auto', 'Auto – show plots, screenshots and page captures to models that take images'], ['off', 'Off – text only']]
             .forEach(function (pair) { visionMode.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         visionMode.value = settings.vision || 'auto';
+        const voiceQuality = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['auto', 'Auto – natural voice (Kokoro) where this server keeps up, else a fast Piper voice'],
+         ['quality', 'Natural – always Kokoro / Thorsten high (answers start later on slow CPUs)'],
+         ['speed', 'Fast – always the light Piper voices']]
+            .forEach(function (pair) { voiceQuality.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        voiceQuality.value = settings.voice_quality || 'auto';
         const harness = h('textarea', { rows: '16', class: 'pa-harness-text', disabled: !isAdmin, spellcheck: 'false' });
         const operator = h('textarea', { rows: '4', disabled: !isAdmin, placeholder: 'Optional extra instruction for your team (house style, preferred tools, project conventions …).' });
         operator.value = settings.system_prompt || '';
@@ -4416,6 +4634,7 @@
                     fallback_profile: fallbackProfile.value, fallback_model: fallbackModel.value.trim(),
                     exec_backend: execBackend.value, sandbox_network: sandboxNet.checked,
                     browser_enabled: browserOn.checked, tool_loading: toolLoading.value, vision: visionMode.value,
+                    voice_quality: voiceQuality.value,
                     harness_prompt: text === defaultHarness.trim() ? '' : text,
                 });
                 state.config.settings = data.settings;
@@ -4444,9 +4663,10 @@
             h('div', { class: 'pa-field-row' }, [field('History messages', history), field('History turns', historyTurns)]),
             h('div', { class: 'pa-field-row' }, [field('Fallback profile', fallbackProfile), field('Fallback model', fallbackModel)]),
             field('Code execution', execBackend, 'Where run_command, run_python and python_session run.'),
-            h('div', { class: 'pa-field' }, [h('div', { class: 'pa-settings-actions' }, [prepareSandbox, prepareBrowser]), runtimeNote]),
+            h('div', { class: 'pa-field' }, [h('div', { class: 'pa-settings-actions' }, [prepareSandbox, prepareBrowser, prepareVoice]), runtimeNote]),
             field('Tool loading', toolLoading, 'Deferred keeps requests small; Copilot loads tool packs when it needs them.'),
             field('Vision', visionMode, 'Models that refuse images are detected automatically and get text only.'),
+            field('Voice (Read aloud)', voiceQuality, 'Needs Prepare voice above. Auto times each voice once on this server and picks the natural one only if it speaks faster than it is played.'),
             h('label', { class: 'pa-check' }, [web, h('span', { text: 'Allow public web search and page fetch tools' })]),
             h('label', { class: 'pa-check' }, [browserOn, h('span', { text: 'Integrated browser (headless Chromium sidecar; needs Docker or PHONOS_BROWSER_URL, and web tools)' })]),
             h('label', { class: 'pa-check' }, [sandboxNet, h('span', { text: 'Give the code sandbox network access (bridge network – it can reach the host; off is safer)' })]),
@@ -6156,8 +6376,8 @@
         const maxWidth = function (rect) {
             const outer = MODE === 'panel' ? window.innerWidth * 0.96 : rect.width;
             const host = frameHost();
-            const plan = MODE !== 'panel' && host && host.classList.contains('has-plan') ? PLAN_W : 0;
-            return Math.max(320, outer - 340 - plan);
+            const dock = MODE !== 'panel' && host && host.classList.contains('has-dock') && !dockIsNarrow() ? DOCK_W : 0;
+            return Math.max(320, outer - 340 - dock);
         };
         const commit = function () {
             persistUi();
@@ -6206,8 +6426,8 @@
     function updateFrameOverlay() {
         const host = frameHost();
         if (!host) return;
-        const planWidth = host.classList.contains('has-plan') && !planIsNarrow() ? PLAN_W : 0;
-        const width = MODE === 'panel' ? window.innerWidth : host.clientWidth - planWidth;
+        const dockWidth = host.classList.contains('has-dock') && !dockIsNarrow() ? DOCK_W : 0;
+        const width = MODE === 'panel' ? window.innerWidth : host.clientWidth - dockWidth;
         host.classList.toggle('is-frame-overlay', width < 880);
     }
 
@@ -6422,22 +6642,58 @@
         persistUi();
     }
 
-    function buildPlanSide() {
-        const count = h('span', { class: 'pa-plan-side-count' });
+    function dockCloseButton(label, onClick) {
+        const close = button('', 'pa-icon-btn pa-dock-close', onClick, 'close');
+        close.setAttribute('aria-label', label);
+        close.title = label;
+        return close;
+    }
+
+    // The right-hand sidebar: a plan section and a tools section, each shown or hidden on its own.
+    function buildDock() {
+        const count = h('span', { class: 'pa-dock-count' });
         const bar = h('span');
         const track = h('div', { class: 'pa-plan-progress', role: 'progressbar', 'aria-label': 'Plan progress', 'aria-valuemin': '0' }, [bar]);
-        const close = button('', 'pa-icon-btn pa-plan-side-close', function () { setPlanOpen(false); }, 'close');
-        close.setAttribute('aria-label', 'Close the plan');
-        close.title = 'Close the plan';
-        const body = h('div', { class: 'pa-plan-side-body', 'aria-live': 'polite' });
-        const aside = h('aside', { class: 'pa-plan-side', hidden: true, 'aria-label': 'Plan of this chat' }, [
-            h('div', { class: 'pa-plan-side-head' }, [icon('list', 16), h('strong', { text: 'Plan' }), count, close]),
+        const planBody = h('div', { class: 'pa-dock-body', 'aria-live': 'polite' });
+        const planFoot = h('div', { class: 'pa-dock-foot' }, [button('Clear plan', 'pa-btn pa-btn-sm', function () { clearPlan(); })]);
+        const planSection = h('section', { class: 'pa-dock-section is-plan', hidden: true, 'aria-label': 'Plan of this chat' }, [
+            h('div', { class: 'pa-dock-head' }, [icon('list', 15), h('strong', { text: 'Plan' }), count,
+                dockCloseButton('Hide the plan', function () { toggleDockSection('plan'); })]),
             track,
-            body,
-            h('div', { class: 'pa-plan-side-foot' }, [button('Clear plan', 'pa-btn pa-btn-sm', function () { clearPlan(); })]),
+            planBody,
+            planFoot,
         ]);
-        Object.assign(state.stageEls, { planSide: aside, planBody: body, planCount: count, planBar: bar, planBarTrack: track });
+        const toolsMeta = h('span', { class: 'pa-dock-count' });
+        const toolsFilter = h('input', { type: 'search', class: 'pa-dock-filter', placeholder: 'Filter tool calls…', 'aria-label': 'Filter tool calls', hidden: true });
+        toolsFilter.addEventListener('input', function () { renderDockTools(dockToolTurns()); });
+        const toolsBody = h('div', { class: 'pa-dock-body' });
+        const toolsSection = h('section', { class: 'pa-dock-section is-tools', hidden: true, 'aria-label': 'Tool calls of this chat' }, [
+            h('div', { class: 'pa-dock-head' }, [icon('tools', 15), h('strong', { text: 'Tools' }), toolsMeta,
+                dockCloseButton('Hide the tool calls', function () { toggleDockSection('tools'); })]),
+            toolsFilter,
+            toolsBody,
+        ]);
+        const aside = h('aside', { class: 'pa-dock', hidden: true, 'aria-label': 'Plan and tools' }, [planSection, toolsSection]);
+        Object.assign(state.stageEls, {
+            dock: aside, dockPlan: planSection, dockTools: toolsSection,
+            planBody: planBody, planCount: count, planBar: bar, planBarTrack: track, planFoot: planFoot,
+            toolsBody: toolsBody, toolsMeta: toolsMeta, toolsFilter: toolsFilter,
+        });
+        // The default plan state depends on the window width.
+        let narrow = dockIsNarrow();
+        window.addEventListener('resize', function () {
+            if (dockIsNarrow() !== narrow) { narrow = !narrow; renderDock(); }
+        });
         return aside;
+    }
+
+    // A top-bar switch for one sidebar section: icon, name and a count.
+    function dockToggle(iconName, label, title, onClick) {
+        return h('button', { type: 'button', class: 'pa-dock-toggle', title: title, 'aria-label': title, 'aria-pressed': 'false', onclick: onClick }, [
+            icon(iconName, 15),
+            h('span', { class: 'pa-dock-toggle-label', text: label }),
+            h('span', { class: 'pa-dock-toggle-count', hidden: true }),
+        ]);
     }
 
     function mountPage() {
@@ -6494,23 +6750,23 @@
         const gear = h('button', { type: 'button', class: 'pa-tab pa-gear', title: 'Settings', 'aria-label': 'Settings',
             onclick: function () { setTab('settings'); } }, [icon('gear', 15)]);
         state.stageEls.gear = gear;
-        const planSide = buildPlanSide();
-        const planToggle = headerIconButton('list', 'Show or hide the plan', function () { setPlanOpen(!state.planOpen); });
-        planToggle.classList.add('pa-plan-toggle');
-        planToggle.appendChild(h('span', { class: 'pa-plan-count' }));
-        planToggle.hidden = true;
+        const dock = buildDock();
+        const planToggle = dockToggle('list', 'Plan', 'Show or hide the plan', function () { toggleDockSection('plan'); });
+        const toolsToggle = dockToggle('tools', 'Tools', 'Show or hide the tool calls of this chat', function () { toggleDockSection('tools'); });
         state.stageEls.planToggle = planToggle;
+        state.stageEls.toolsToggle = toolsToggle;
         const topbar = h('header', { class: 'pa-topbar' }, [
             sideToggle,
             h('div', { class: 'pa-topbar-title' }, [h('h1', { text: 'Copilot' })]),
             topNav,
-            h('div', { class: 'pa-topbar-actions' }, [planToggle, reopen, gear]),
+            h('div', { class: 'pa-topbar-actions' }, [h('div', { class: 'pa-dock-toggles', role: 'group', 'aria-label': 'Sidebar' }, [planToggle, toolsToggle]), reopen, gear]),
         ]);
+        state.stageEls.topbar = topbar;
         state.stageEls.banner = h('div', { class: 'pa-disabled-banner', hidden: true });
         const main = h('main', { class: 'pa-main' }, [topbar, state.stageEls.banner,
             h('div', { class: 'pa-main-body' }, panels)]);
         const frame = buildFrame();
-        const stage = h('div', { class: 'pa-shell' }, [sidebar, planSide, main, frame]);
+        const stage = h('div', { class: 'pa-shell' }, [sidebar, main, dock, frame]);
         state.stageEls.frameHost = stage;
         if (state.ui.sidebar === false) stage.classList.add('is-side-collapsed');
         ROOT.appendChild(stage);

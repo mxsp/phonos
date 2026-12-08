@@ -38,6 +38,11 @@ OPTIONS: dict[str, dict] = {
 
 DEFAULT = {"level": "simple", "overrides": {}}
 
+# Sections of the right-hand sidebar on the full Copilot page.  Each is opted in (True) or
+# out (False); a missing key means the default: the plan opens itself when Copilot makes
+# one, the tool list stays closed until the user opens it.
+RAIL_SECTIONS = ("plan", "tools")
+
 
 class UiPrefsError(ValueError):
     pass
@@ -70,6 +75,11 @@ def normalize(prefs: dict | None) -> dict:
     width = prefs.get("frame_width")
     if isinstance(width, (int, float)) and 280 <= width <= 1600:
         out["frame_width"] = int(width)
+    rail = prefs.get("rail")
+    if isinstance(rail, dict):
+        rail = {key: rail[key] for key in RAIL_SECTIONS if isinstance(rail.get(key), bool)}
+        if rail:
+            out["rail"] = rail
     return out
 
 
@@ -106,6 +116,12 @@ def save(db, user_id: int, payload: dict) -> dict:
     for key in ("sidebar", "frame_width"):
         if key in payload:
             merged[key] = payload[key]
+    if "rail" in payload:
+        # One section at a time: {"rail": {"tools": true}} keeps the plan's choice; null resets one.
+        if not isinstance(payload["rail"], dict):
+            raise UiPrefsError("rail must be an object.")
+        rail = {**current.get("rail", {}), **payload["rail"]}
+        merged["rail"] = {k: v for k, v in rail.items() if v is not None}
     prefs = normalize(merged)
     text = json.dumps(prefs)
     updated = db.execute(

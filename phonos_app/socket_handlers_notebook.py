@@ -4,6 +4,7 @@ Real-time kernel communication via Socket.IO
 """
 import base64
 import json
+import os
 import time
 import asyncio
 import logging
@@ -23,8 +24,12 @@ except ImportError:
 try:
     import eventlet.patcher
     _real_queue = eventlet.patcher.original('queue')
+    # Eventlet's threading is green; the terminal reader does blocking OS reads
+    # and must not stall the hub, so it runs in a real OS thread.
+    _real_threading = eventlet.patcher.original('threading')
 except Exception:
     _real_queue = queue
+    _real_threading = threading
 
 from flask import request, current_app
 from flask_socketio import emit, join_room, leave_room, disconnect
@@ -1371,6 +1376,11 @@ def register_notebook_socket_handlers(socketio):
             return
 
         if getattr(session, 'is_virtual', False):
+            # The zero-Docker local Python runtime has no container, but it does
+            # run on this server: give it a shell in the notebook workspace.
+            if (session.connection_info or {}).get('local_python'):
+                _start_local_terminal(session, socketio, cols=cols, rows=rows)
+                return
             emit('terminal:error', {'message': 'Terminal is not available for Wolfram/cloud sessions'})
             return
 
@@ -1416,7 +1426,9 @@ def register_notebook_socket_handlers(socketio):
             client.exec_resize(exec_id, height=rows, width=cols)
 
             # Start listener thread
-            socketio.start_background_task(_terminal_stream_listener, socket, request.sid, socketio)
+            socketio.start_background_task(_terminal_stream_listener,
+                                           kernel_manager.terminal_sockets[request.sid],
+                                           request.sid, socketio)
 
             emit('terminal:ready')
             logger.info(f"Terminal started for session {session_id}")
@@ -1434,12 +1446,8 @@ def register_notebook_socket_handlers(socketio):
 
         if hasattr(kernel_manager, 'terminal_sockets') and request.sid in kernel_manager.terminal_sockets:
             try:
-                sock = kernel_manager.terminal_sockets[request.sid]['socket']
-                # If using raw socket from docker-py, we might need to write bytes
-                if hasattr(sock, '_sock'): # requests socket
-                    sock._sock.send(input_data.encode('utf-8'))
-                else:
-                    sock.send(input_data.encode('utf-8'))
+                _terminal_write(kernel_manager.terminal_sockets[request.sid],
+                                input_data.encode('utf-8'))
             except Exception as e:
                 logger.error(f"Terminal input error: {e}")
 
@@ -1451,8 +1459,7 @@ def register_notebook_socket_handlers(socketio):
         
         if hasattr(kernel_manager, 'terminal_sockets') and request.sid in kernel_manager.terminal_sockets:
             try:
-                info = kernel_manager.terminal_sockets[request.sid]
-                kernel_manager.docker_client.api.exec_resize(info['exec_id'], height=rows, width=cols)
+                _terminal_resize(kernel_manager.terminal_sockets[request.sid], rows, cols)
             except Exception as e:
                 logger.error(f"Terminal resize error: {e}")
 
@@ -1669,6 +1676,62 @@ def register_notebook_socket_handlers(socketio):
     logger.info("Notebook socket handlers registered")
 
 
+def _start_local_terminal(session, socketio, cols=80, rows=24) -> None:
+    """Open a shell for the zero-Docker local Python runtime.
+
+    The kernel already runs arbitrary Python as this server's user, so a shell
+    in the notebook workspace grants no extra access. On POSIX a real PTY is
+    used, so prompts, echo, colours and Ctrl-C behave like a normal terminal;
+    Windows falls back to a pipe-backed shell.
+    """
+    import subprocess
+
+    sid = request.sid
+    _close_terminal_socket(sid)
+    workspace = session.workspace_path or os.getcwd()
+    try:
+        os.makedirs(workspace, exist_ok=True)
+    except OSError:
+        pass
+
+    info = {'proc': None, 'fd': None, 'pty': False}
+    if os.name != 'nt':
+        master = slave = None
+        try:
+            import pty
+            master, slave = pty.openpty()
+            proc = subprocess.Popen(
+                [os.environ.get('SHELL') or '/bin/bash', '-i'],
+                cwd=workspace, stdin=slave, stdout=slave, stderr=slave,
+                start_new_session=True, close_fds=True)
+            info.update(proc=proc, fd=master, pty=True)
+            master = None  # ownership moved to info
+        except Exception as e:  # noqa: BLE001 - fall back to pipes
+            logger.warning(f"PTY terminal unavailable, falling back to pipes: {e}")
+        finally:
+            for fd in (slave, master):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+    if info['proc'] is None:
+        shell = [os.environ.get('COMSPEC', 'cmd.exe')] if os.name == 'nt' else ['/bin/sh']
+        info['proc'] = subprocess.Popen(
+            shell, cwd=workspace, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+
+    if not hasattr(kernel_manager, 'terminal_sockets'):
+        kernel_manager.terminal_sockets = {}
+    kernel_manager.terminal_sockets[sid] = info
+    _terminal_resize(info, rows, cols)
+    _real_threading.Thread(target=_terminal_stream_listener, args=(info, sid, socketio),
+                           daemon=True, name=f"terminal-{sid[:8]}").start()
+    emit('terminal:ready')
+    logger.info(f"Local terminal started for session {session.session_id[:8]}")
+
+
 def _close_terminal_socket(sid: str) -> None:
     """Close and forget any terminal exec socket attached to ``sid``.
 
@@ -1683,13 +1746,62 @@ def _close_terminal_socket(sid: str) -> None:
     if not info:
         return
     try:
-        info['socket'].close()
+        proc = info.get('proc')
+        if proc is not None:
+            if proc.poll() is None:
+                if info.get('pty'):
+                    # Interactive shells can ignore SIGTERM; hang up the whole
+                    # session (we started it with start_new_session=True).
+                    import signal
+                    try:
+                        os.killpg(proc.pid, signal.SIGHUP)
+                    except OSError:
+                        proc.terminate()
+                else:
+                    proc.terminate()
+            if info.get('pty'):
+                try:
+                    os.close(info['fd'])
+                except OSError:
+                    pass
+        elif info.get('pty'):
+            os.close(info['fd'])
+        else:
+            info['socket'].close()
     except Exception as e:
         logger.error(f"Terminal stop error: {e}")
 
 
-def _terminal_stream_listener(socket, sid, socketio):
-    """Listen for terminal output from Docker socket and forward to client"""
+def _terminal_write(info, payload: bytes) -> None:
+    """Send keystrokes to a Docker exec socket, a local PTY or a local pipe."""
+    if info.get('pty'):
+        os.write(info['fd'], payload)
+    elif info.get('proc') is not None:
+        info['proc'].stdin.write(payload)
+        info['proc'].stdin.flush()
+    else:
+        sock = info['socket']
+        # docker-py wraps the raw socket in a requests-style object
+        if hasattr(sock, '_sock'):
+            sock._sock.send(payload)
+        else:
+            sock.send(payload)
+
+
+def _terminal_resize(info, rows, cols) -> None:
+    """Resize the terminal where the backend supports it (PTY / docker exec)."""
+    if info.get('pty'):
+        import fcntl
+        import struct
+        import termios
+        fcntl.ioctl(info['fd'], termios.TIOCSWINSZ, struct.pack('HHHH', rows or 24, cols or 80, 0, 0))
+    elif info.get('proc') is None:
+        kernel_manager.docker_client.api.exec_resize(info['exec_id'], height=rows, width=cols)
+    # Pipe-backed local shells have no TTY to resize.
+
+
+def _terminal_stream_listener(info, sid, socketio):
+    """Forward terminal output (Docker socket, PTY or local pipe) to the client."""
     import codecs
     import socket as pysocket
     # A stateful incremental decoder so a multi-byte UTF-8 character split
@@ -1701,11 +1813,14 @@ def _terminal_stream_listener(socket, sid, socketio):
         # Docker socket stream reader
         while True:
             try:
-                # Read from socket - handling raw socket or requests socket wrapper
-                if hasattr(socket, '_sock'):
-                    data = socket._sock.recv(4096)
+                if info.get('pty'):
+                    data = os.read(info['fd'], 4096)
+                elif info.get('proc') is not None:
+                    data = info['proc'].stdout.read(4096)
                 else:
-                    data = socket.recv(4096)
+                    # Read from socket - handling raw socket or requests socket wrapper
+                    sock = info['socket']
+                    data = sock._sock.recv(4096) if hasattr(sock, '_sock') else sock.recv(4096)
 
                 if not data:
                     break

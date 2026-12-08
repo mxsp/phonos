@@ -28,6 +28,7 @@ rdkit>=2024.3.5
 numpy>=1.26.0
 pandas>=2.2.0
 scipy>=1.13.0
+alphagenome>=0.1.0
 
 # Optional integrations (install via pip extras: .[quantum], .[docker], .[geoip]):
 #   qiskit, qiskit-aer, qiskit-ibm-runtime

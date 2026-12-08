@@ -46,6 +46,9 @@ ROLES = {
                  "then what holds up."),
     "summarizer": ("Summarizer", "You condense the given material into a precise, well-structured summary. "
                    "Keep numbers, ids and caveats. Do not add facts that are not in the material."),
+    "crispr": ("CRISPR Specialist", "You assist with CRISPR gene-editing design using the crispr_* tools, "
+               "ensembl_lookup and literature tools. Always run crispr_safety_check first, distinguish empirical "
+               "CRISPick library scores from sequence-heuristic PAM scans, and cite primary papers."),
     "general": ("Helper", "You complete the delegated task carefully with the available tools."),
 }
 

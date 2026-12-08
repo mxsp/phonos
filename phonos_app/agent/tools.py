@@ -1802,6 +1802,10 @@ PACKS = {
     "bio": "Sequence, structure and chemistry analysis: sequence_analysis, align_sequences, structure_compare, "
            "structure_contacts, structure_ligands, molecule_similarity, admet_lipinski_profile, "
            "design_mutation_scan, lab maths (solution_calc, convert_units, protein_extinction, statistics).",
+    "crispr": "CRISPR-GPT gene-editing design and biosafety: crispr_safety_check, crispr_select_cas_system "
+              "(SpCas9/enCas12a/SaCas9/SpRYCas9), crispr_list_libraries, crispr_design_sgrna (precomputed "
+              "CRISPick KO tables -> CSV/FASTA), crispr_scan_pams (any DNA sequence), crispr_off_target_plan "
+              "(CRISPRitz). Loading it adds the CRISPR-GPT workflow & biosafety playbook to this prompt.",
     "3d": "The open 3D viewer: get_viewer_context, read_viewer_structure, viewer_selection, pLDDT confidence.",
     "graph": "The project knowledge graph (relationships between proteins, compounds, papers, jobs): graph_query "
              "(stats/search/node/neighbors/path/policy), graph_upsert, graph_merge, graph_import_project, graph_enrich, "
@@ -1815,6 +1819,7 @@ PACKS = {
 PACK_OF_CATEGORY = {
     "Science": "research", "Web": "research", "Databases": "research",
     "Bio": "bio", "Lab maths": "bio",
+    "CRISPR": "crispr",
     "3D": "3d",
     "Graph": "graph",
     "Literature": "literature",
@@ -1837,6 +1842,8 @@ PACK_HINTS = {
     "bio": r"sequence|align|blast|mutat|residue|structure|rmsd|contact|pocket|ligand|smiles|molecule|compound|"
            r"tanimoto|similarity|substructure|lipinski|admet|molar|dilution|concentration|extinction|"
            r"\bstat|mean|median",
+    "crispr": r"crispr|sgrna|\bgrna\b|guide ?rna|pegrna|cas9|cas12|spcas9|sacas9|encas12a|sprycas9|"
+              r"knockout|base.?edit|prime.?edit|crispra|crispri|crispritz|crispick|off.?target|\bpam\b",
     "3d": r"viewer|\b3d\b|selection|plddt",
     "graph": r"knowledge graph|\bgraph\b|relationship",
     "collab": r"notebook|\bcells?\b|kernel|jupyter|pipeline|workflow|\bflow|team|ticket|notification|activity",
@@ -2015,6 +2022,7 @@ from .literature_tools import LITERATURE_SPECS  # noqa: E402
 from .db_tools import DB_SPECS  # noqa: E402
 from .journal_tools import JOURNAL_SPECS  # noqa: E402
 from .model_runs import MODEL_RUN_SPECS  # noqa: E402
+from .crispr_tools import CRISPR_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -2029,6 +2037,7 @@ TOOL_SPECS.extend(LITERATURE_SPECS)
 TOOL_SPECS.extend(DB_SPECS)
 TOOL_SPECS.extend(JOURNAL_SPECS)
 TOOL_SPECS.extend(MODEL_RUN_SPECS)
+TOOL_SPECS.extend(CRISPR_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 
@@ -2076,7 +2085,7 @@ def tool_search(ctx: ToolContext, args: dict) -> dict:
 TOOL_SEARCH_SPEC = ToolSpec(
     "tool_search",
     "Find tools that are not offered yet and load them. Without arguments: list the tool packs (research, bio, "
-    "3d, graph, collab, browser, admin). With query (keywords) or pack: return matching tools and load their "
+    "crispr, 3d, graph, collab, browser, admin). With query (keywords) or pack: return matching tools and load their "
     "packs so they can be called from the next step on.",
     _schema({"query": {"type": "string", "description": "Keywords, e.g. 'align sequences' or 'pubmed'."},
              "pack": {"type": "string", "enum": list(PACKS)},

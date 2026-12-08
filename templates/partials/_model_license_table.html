@@ -83,4 +83,10 @@
         <strong>ColabFold public MSA server (api.colabfold.com)</strong> — {{ 'nur wenn der Administrator die Option aktiviert; Ihre Sequenzen werden an Dritte gesendet. Nutzung: leichte, serielle Anfragen von einer einzelnen IP, keine Anfragen von mehreren Rechnern, keine großen Läufe (lokale MMseqs2-Datenbank verwenden). Es gibt keine förmlichen Nutzungsbedingungen und keine genauen Limits; bitte Mirdita et al., Nature Methods 2022 zitieren.' if _de else 'only when the administrator enables the option; your sequences are sent to a third party. Usage: light, serial queries from a single IP, no queries from several computers, no large-scale runs (use a local MMseqs2 database). There is no formal terms page and no numeric limit. Cite Mirdita et al., Nature Methods 2022.' }}
         <a href="https://github.com/sokrypton/ColabFold#faq" target="_blank" rel="noopener noreferrer">ColabFold FAQ</a>
     </p>
+    <p class="text-secondary" style="margin-top: var(--space-3);">
+        <strong>Google DeepMind AlphaGenome API (gdmscience.googleapis.com)</strong> — {{ 'gehostete Forschungs-API für nicht-kommerzielle Nutzung (erfordert Ihren eigenen ALPHAGENOME_API_KEY unter Server-Einstellungen → API-Schlüssel). Eingaben verlassen diesen Server, sofern AlphaGenome nicht auf den selbst gehosteten Model-Library-Container umgeleitet wird.' if _de else 'hosted non-commercial research API requiring your own ALPHAGENOME_API_KEY (configured in Server Settings → API Keys). Inputs leave this server unless AlphaGenome is routed to a self-hosted Model Library container.' }}
+        <a href="https://deepmind.google.com/science/alphagenome" target="_blank" rel="noopener noreferrer">API Portal</a> ·
+        <a href="https://www.alphagenomedocs.com/" target="_blank" rel="noopener noreferrer">{{ 'Dokumentation' if _de else 'Docs' }}</a> ·
+        <a href="https://deepmind.google.com/science/alphagenome/model-terms" target="_blank" rel="noopener noreferrer">{{ 'Nutzungsbedingungen' if _de else 'Model Terms' }}</a>
+    </p>
 </div>

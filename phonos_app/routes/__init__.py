@@ -42,6 +42,7 @@ from .api_diffdock_re import *  # noqa: F401,F403 - DiffDock-RE molecular dockin
 from .api_proteinmpnn_re import *  # noqa: F401,F403 - ProteinMPNN-RE sequence design (NVIDIA NIM)
 from .api_molmim import *  # noqa: F401,F403 - MolMIM molecule generation (NVIDIA NIM)
 from .api_alphafold2_re import *  # noqa: F401,F403 - AlphaFold2-RE structure prediction (NVIDIA NIM)
+from .api_alphagenome import *  # noqa: F401,F403 - AlphaGenome regulatory genomics routes
 from .api_tools import *  # noqa: F401,F403 - Notebook IDE and IoT Device Bridge routes
 from .api_model_io import *  # noqa: F401,F403 - Output->input chaining (imports helpers from api_files)
 from . import api_model_registry  # noqa: F401 - Model registry: cost estimate, app version

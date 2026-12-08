@@ -596,10 +596,14 @@ def test_protgpt2_cleans_generations_and_validates_settings():
 
 def test_cellgemma_prompt_follows_the_model_card(monkeypatch):
     server = load_server("cellgemma")
-    monkeypatch.setitem(server.CACHE, "kg", {"MYC": "MYC encodes a transcription factor."})
+    monkeypatch.setitem(server.CACHE, "kg", {"MYC": "MYC\nMYC functional MAX", "DNMT1": "DNMT1\nDNMT1 functional UHRF1",
+                                             "IFNG": "IFNG\nIFNG functional IFNGR1"})
+    monkeypatch.setitem(server.CACHE, "controls", {})  # no sample cells: the user's profile is the gene universe
+    monkeypatch.setitem(server.CACHE, "mean", {"tahoe": {}})
     spec = server.parse({"dataset": "tahoe", "drug_name": "Panobinostat", "smiles": "C C", "concentration": "0.5",
                          "control_expression": "GAPDH 5\nMYC 3\nACTB 0\nTP53 1"})
     assert spec["perturbations"][0]["concentration"] == "0.5 uM" and spec["perturbations"][0]["smiles"] == "CC"
+    assert spec["temperature"] == 0.7  # model card sampling
     genes, ctrl = server.baseline_cell(spec)
     prompt, baseline = server.build_prompt(spec, genes, ctrl, {"ACTB": 2.0, "MYC": -3.5})
     assert prompt.startswith(server.PREAMBLE + "\n\nDrug name: Panobinostat\nDrug SMILES: CC\nConcentration: 0.5 uM\n\n")
@@ -607,13 +611,29 @@ def test_cellgemma_prompt_follows_the_model_card(monkeypatch):
     assert prompt.endswith("Mean Global prediction: GAPDH ACTB TP53\nTarget: ")  # max(0, ctrl + mean)
     assert baseline == [5.0, 0.0, 2.0, 1.0]
     assert server.wrap("x") == "<bos><|turn>user\nx<turn|>\n<|turn>model\n"
-    knock = server.parse({"perturbation_type": "crispr", "gene": "myc"})
-    assert server.perturbation_text(knock["perturbations"][0]) == "Gene knockdown: MYC encodes a transcription factor."
+    # numbers become micromolar the way the official helper writes them; units are kept
+    assert server._concentration(5) == "5.0 uM" and server._concentration("10 nM") == "10 nM"
+    # genetic: "Gene knockdown:" + the kg sentence, combinations written out one after another
+    knock = server.parse({"perturbation_type": "knockdown", "gene": "myc+dnmt1"})
+    assert server.perturbation_text(knock["perturbations"][0]) == (
+        "Gene knockdown: MYC\nMYC functional MAX\n\nGene knockdown: DNMT1\nDNMT1 functional UHRF1")
+    # cytokine: the gene symbol followed by its sentence (the kg entry starts with the symbol)
+    cyto = server.parse({"perturbation_type": "cytokine", "gene": "IFNG"})
+    assert server.perturbation_text(cyto["perturbations"][0]) == "IFNG\nIFNG functional IFNGR1"
+    clinical = server.parse({"perturbation_type": "clinical", "treatment": "Pembrolizumab"})
+    assert server.perturbation_text(clinical["perturbations"][0]) == "Pembrolizumab"
+    combo = server.parse({"perturbations": [
+        {"perturbation_type": "drug", "drug_name": "A", "smiles": "CC", "concentration": 1},
+        {"perturbation_type": "drug", "drug_name": "B", "smiles": "CO", "concentration": "2 uM"}]})
+    assert "\n".join(server.perturbation_text(p) for p in combo["perturbations"]).count("Drug name:") == 2
+    with pytest.raises(ValueError):  # unknown gene: no bare-symbol fallback
+        server.perturbation_text(server.parse({"perturbation_type": "crispr", "gene": "ZZZ9"})["perturbations"][0])
     with pytest.raises(ValueError):
         server.parse({"dataset": "mars"})
     with pytest.raises(ValueError):
-        server.parse({"perturbation_type": "crispr", "gene": "not a gene!"}) and server.perturbation_text(
-            server.parse({"perturbation_type": "crispr", "gene": "not a gene!"})["perturbations"][0])
+        server.perturbation_text(server.parse({"perturbation_type": "crispr", "gene": "not a gene!"})["perturbations"][0])
+    with pytest.raises(ValueError):
+        server.parse({"description": "x <|think|>", "perturbation_type": "other"})
 
 
 def test_cellgemma_parses_genes_and_runs_the_decoder():
@@ -624,13 +644,22 @@ def test_cellgemma_parses_genes_and_runs_the_decoder():
     rows = server.decoder_features(up, down)
     assert [g for g, _ in rows] == ["CDKN1A", "GADD45A", "MYC"]
     assert rows[2][1][:4] == [0.0, 0.0, 2.0, 1.0] and len(rows[0][1]) == 12 and rows[0][1][-1] == 1.0
-    # A decoder that outputs +1 for the first gene and -100 for the second: positive residuals pass through,
-    # negative ones are bounded so expression never drops below zero.
-    decoder = {"bn": None, "layers": [(torch.tensor([[0.0] * 12 + [1.0]]), torch.tensor([0.0]))]}
-    residual = server.run_decoder(decoder, [r[1] for r in rows[:1]], [1.0])
-    assert residual[0] == pytest.approx(1.0, abs=1e-4)
-    decoder = {"bn": None, "layers": [(torch.tensor([[0.0] * 13]), torch.tensor([-100.0]))]}
-    residual = server.run_decoder(decoder, [rows[0][1]], [2.0])
-    assert -2.0 <= residual[0] < 0
-    out = server.changes(["CDKN1A"], ["MYC"], ["CDKN1A", "MYC"], [1.0, 3.0], [1.5, 3.0], {"CDKN1A": 0.2, "MYC": -1.0}, 10)
-    assert out[0]["gene"] == "MYC" and out[0]["lfc"] == -1.0 and out[1]["predicted"] == 1.7
+    # a list cut off at the token budget: lengths floored at 550, as in the official Space
+    assert server.decoder_features(up, down, truncated=True)[0][1][2:4] == [550.0, 550.0]
+    # The model card's ExpressionDecoder: positive outputs pass through, negative ones are bounded so the
+    # predicted expression (baseline + delta) never drops below zero.
+    decoder = server._decoder_class()(12, [4]).eval()
+    with torch.no_grad():
+        for param in decoder.parameters():
+            param.zero_()
+        decoder.mlp[-1].bias.fill_(1.0)
+    assert server.run_decoder(decoder, [rows[0][1]], [1.0])[0] == pytest.approx(1.0, abs=1e-4)
+    with torch.no_grad():
+        decoder.mlp[-1].bias.fill_(-100.0)
+    residual = server.run_decoder(decoder, [rows[0][1]], [2.0])[0]
+    assert -2.0 <= residual < 0
+    out = server.gene_rows(["CDKN1A"], ["MYC"], ["CDKN1A", "MYC"], [1.0, 3.0], [1.5, 3.0], {"CDKN1A": 0.2, "MYC": -1.0})
+    myc = next(r for r in out if r["gene"] == "MYC")
+    assert myc["lfc"] == -1.0 and myc["mean_shift"] == 0.0 and myc["residual"] == -1.0 and myc["direction"] == "down"
+    cdk = next(r for r in out if r["gene"] == "CDKN1A")
+    assert cdk["predicted"] == 1.7 and cdk["mean_shift"] == 0.5 and cdk["control"] == cdk["baseline"] == 1.0

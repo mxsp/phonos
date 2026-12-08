@@ -32,9 +32,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 NVIDIA_GENMOL_URL = _nim_url(('genmol',), "GENMOL_API_URL", "https://health.api.nvidia.com/v1/biology/nvidia/genmol/generate")
 NVIDIA_STATUS_URL = os.getenv(
     "GENMOL_STATUS_URL",
@@ -52,8 +52,8 @@ NODE_CONFIG_FILE = 'node_config_genmol.json'
 JOB_RESULTS_QUEUE = "queue:job_results"
 WORKER_HEARTBEAT_CHANNEL = "pubsub:worker_heartbeats"
 
-# NVCF polling settings
-NVCF_POLL_SECONDS = 300
+# NVCF polling settings (a queued hosted job can take 10+ minutes: same window as Boltz2/OpenFold3/Evo2)
+NVCF_POLL_SECONDS = 900
 NVCF_POLL_INTERVAL = 2
 
 # Valid NVIDIA API parameter sets
@@ -217,7 +217,7 @@ def call_genmol_api(params: dict) -> Dict[str, Any]:
         url=NVIDIA_GENMOL_URL,
         headers=headers,
         json=payload,
-        timeout=120
+        timeout=_read_timeout(NVIDIA_GENMOL_URL, 120)
     )
 
     if response.status_code == 200:

@@ -21,6 +21,7 @@ PACKAGES = [
     ("rdkit", "rdkit", True, "chemistry (molecules, SMILES, 2D/3D)"),
     ("Bio", "biopython", True, "sequences and structures"),
     ("redis", "redis", True, "Redis client (job queue, live updates)"),
+    ("alphagenome", "alphagenome", False, "Google DeepMind AlphaGenome hosted API client"),
     ("docker", "docker", False, "Docker SDK: notebook kernel containers (extra: .[docker])"),
     ("geoip2", "geoip2", False, "GeoIP lookups (extra: .[geoip])"),
     ("qiskit", "qiskit", False, "quantum chemistry jobs (extra: .[quantum])"),

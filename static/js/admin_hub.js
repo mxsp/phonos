@@ -436,9 +436,15 @@
                         <label class="form-label" for="px-${id}">${esc(p.extra_label || p.extra_field)}</label>
                         <input type="text" class="form-input hub-mono" id="px-${id}" value="${esc((p.extra && p.extra[p.extra_field]) || '')}" placeholder="${esc(p.extra_placeholder || '')}">
                     </div>` : '';
-                const showUrl = p.id !== 'nvidia-nim';  // NIM base URL lives in the Endpoints tab
+                const showUrl = p.id !== 'nvidia-nim' && p.id !== 'alphagenome';  // Cloud API base/routing lives in the Endpoints tab
+                const links = [
+                    p.key_url ? `<a href="${esc(p.key_url)}" target="_blank" rel="noopener">${esc(T('hub.keys.getKey', 'Get API key'))} ↗</a>` : '',
+                    p.docs_url ? `<a href="${esc(p.docs_url)}" target="_blank" rel="noopener">${esc(T('hub.keys.docs', 'Docs'))} ↗</a>` : '',
+                    p.terms_url ? `<a href="${esc(p.terms_url)}" target="_blank" rel="noopener">${esc(T('hub.keys.terms', 'Terms'))} ↗</a>` : '',
+                ].filter(Boolean);
+                const linkRow = links.length ? `<div class="hub-muted" style="font-size:12px;display:flex;gap:10px;flex-wrap:wrap;margin-top:4px">${links.join(' · ')}</div>` : '';
                 return `<div class="hub-prov ${cls}">
-                    <div><h3>${esc(p.label)}</h3><p>${esc(p.description)}</p></div>
+                    <div><h3>${esc(p.label)}</h3><p>${esc(p.description)}</p>${linkRow}</div>
                     <div class="hub-prov-state">${badge}${p.key_hint ? `<code>${esc(p.key_hint)}</code>` : ''}${p.key_source === 'environment' ? `<small>${esc(p.env_var)}</small>` : ''}</div>
                     <div class="aa-field hub-field" style="margin:0">
                         <label class="form-label" for="pk-${id}">${esc(p.has_key ? T('hub.keys.replace', 'Replace key') : (p.key_label || 'API key'))}</label>

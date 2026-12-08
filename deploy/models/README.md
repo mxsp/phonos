@@ -95,7 +95,7 @@ Nothing of Phonos runs unless someone started it or put it in autostart:
 | `rfdiffusion` | **RFdiffusion** | `8106` | `/biology/ipd/rfdiffusion/generate` | BSD-3-Clause | Required (12 GB / 16 GB) | De novo backbone design via contig maps |
 | `openfold3` | **OpenFold3** | `8107` | `/biology/openfold/openfold3/predict` | Apache-2.0 (gated weights) | Required (40 GB / 64 GB) | Needs `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms on Hugging Face |
 | `alphafold2` | **AlphaFold2 (ColabFold)** | `8108` | `/biology/deepmind/alphafold2` | Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback. Several chains (`sequences`, up to 6) run AlphaFold-Multimer; not with the local DB yet |
-| `alphafold3` | **AlphaFold 3** | `8111` | `/biology/deepmind/alphafold3/predict` | CC-BY-NC-SA-4.0 code / DeepMind weights terms (non-commercial; terms must be accepted) | Required (40 GB / 64 GB) | Managed via **Server Settings → Containers**; mount user-obtained weights (`af3.bin.zst`) & DBs |
+| `alphafold3` | **AlphaFold 3** | `8111` | `/biology/deepmind/alphafold3/predict` | CC-BY-NC-SA-4.0 code / DeepMind weights terms (non-commercial; terms must be accepted) | Required (40 GB / 64 GB) | Deployable from **Model Library** (runtime download of authorized GCS / custom URL / private HF weights after terms acceptance) OR bind-mount weights & DBs under **Containers** |
 | `chai1` | **Chai-1** | `8112` | `/biology/chaidiscovery/chai1/predict` | Apache-2.0 | Required (24 GB / 32 GB) | Biomolecular complex prediction (proteins, nucleic acids, ligands) |
 | `esm2` | **ESM-2** | `8113` | `/biology/meta/esm2/embeddings` | MIT | Optional (0 GB / 8 GB) | Variants `8M` to `3B` (default `esm2_t33_650M_UR50D`) |
 | `gnina` | **GNINA** | `8122` | `/biology/gnina/dock` | Apache-2.0 OR GPL-2.0 (GPL OpenBabel in image; weights unstated, verify) | Recommended (4 GB / 8 GB) | CNN-scored docking; requires 3D `.sdf`/`.mol` ligand input |
@@ -110,6 +110,7 @@ Nothing of Phonos runs unless someone started it or put it in autostart:
 | `prostt5` | **ProstT5** | `8116` | `/biology/rostlab/prostt5/translate` | MIT | Recommended (8 GB / 24 GB) | Sequence to 3Di tokens, inverse folding, embeddings; ~11 GB checkpoint |
 | `protgpt2` | **ProtGPT2** | `8118` | `/biology/nferruz/protgpt2/generate` | MIT / Apache-2.0 (upstream inconsistent, verify) | Optional (0 GB / 12 GB) | Generates novel protein sequences; ~3.1 GB weights |
 | `cellgemma` | **CellGemma** | `8119` | `/biology/google/cellgemma/predict` | Apache-2.0 | Recommended (20 GB VRAM; CPU needs ~32 GB RAM) | Predicts single-cell transcriptional responses to drugs, CRISPR knockdowns and cytokines (Gemma 4 E4B + per-dataset decoders, ~16 GB download). Interactive page: **CellGemma Studio** (`/cellgemma`, app switcher); without the Model Library it uses `PHONOS_CELLGEMMA_URL` |
+| `alphagenome` | **AlphaGenome** | `8121` | `/biology/deepmind/alphagenome/predict` | Apache-2.0 code / AlphaGenome Model Terms (non-commercial, HF gated) | Required (24 GB / 32 GB) | Official Google DeepMind JAX stack (`alphagenome_research` + gated `google/alphagenome-all-folds`); also usable via hosted API (`ALPHAGENOME_API_KEY`) |
 
 ---
 
@@ -147,6 +148,8 @@ When Phonos activates a self-hosted container via **Use**, the custom model form
 - **`esm2`, `prott5`, `dnabert2`, `nucleotide-transformer`**: `sequence` plus optional multi-line `sequences` textarea for batch embedding in a single call.
 - **`rfdiffusion`**: `contigs` (`100-100` or `A1-30/0 70-70`), `num_designs` (`1–4`), optional `input_pdb`.
 - **`foldseek`**: `structure` (PDB), `max_hits` (`1–100`, default `25`).
+- **`alphagenome`**: `prediction_mode` (`sequence` | `interval` | `variant`), `sequence` (auto-padded to `16384`/`131072`/`524288`/`1048576` bp), `organism` (`HOMO_SAPIENS` | `MUS_MUSCULUS`), `sequence_length`, `requested_outputs` (`RNA_SEQ`, `CAGE`, `PROCAP`, `DNASE`, `ATAC`, `CHIP_HISTONE`, `CHIP_TF`, `SPLICE_SITES`, `SPLICE_SITE_USAGE`, `SPLICE_JUNCTIONS`, `CONTACT_MAPS`), optional `ontology_terms`, and genomic coordinates (`chromosome`, `interval_start`, `interval_end`, `variant_position`, `reference_bases`, `alternate_bases`).
+- **`alphafold3`**: `sequence`, optional `ligand_smiles`, optional `ligand_ccd` (e.g. `ATP`, `HEM`), `model_seeds`, `run_data_pipeline` (boolean; requires mounted genetic databases when enabled).
 
 ---
 
@@ -164,7 +167,7 @@ When Phonos activates a self-hosted container via **Use**, the custom model form
 | Model | Requirement | How to Configure |
 |---|---|---|
 | `alphafold2` | MSAs (single-sequence accuracy drops sharply — crambin ~42 mean pLDDT without MSAs) | Build **Containers → ColabFold / MMseqs2 databases** (`deploy/databases/`, `:8120`), tick **Expose to LAN**, and set `PHONOS_MSA_URL` to `http://host.docker.internal:8120` (same machine) or `http://<host>:8120`. |
-| `alphafold3` | Google DeepMind weights + ~630 GB databases | Configure in **Server Settings → Containers → AlphaFold 3** by mounting your `/root/models` (`af3.bin.zst`) and `/root/public_databases` paths read-only. |
+| `alphafold3` | Google DeepMind weights + optional ~630 GB databases | Deploy via **Model Library** (`gcs_official`, `custom_url`, or private `huggingface` repo after DeepMind authorization at https://forms.gle/svvpY4u2jsHEwWYS6) or mount `/root/models` (`af3.bin.zst`) and `/root/public_databases` read-only in **Server Settings → Containers → AlphaFold 3**. |
 | `boltz2` | Optional MSAs | Enable `PHONOS_BOLTZ_MSA_SERVER=1` during deploy (**note:** sends protein sequences to `api.colabfold.com`). |
 | `foldseek` | PDB search index | Downloaded automatically into `/cache` on first container start (~1 GB). |
 

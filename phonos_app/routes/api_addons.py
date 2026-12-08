@@ -679,3 +679,75 @@ def addon_api_storage_item(key):
         return jsonify({"status": "success", "key": key})
     except A.StorageError as e:
         return _err("invalid_storage", 400, str(e))
+
+
+# ---------------------------------------------------------------------------
+# CellGemma Live official add-on endpoints (/api/addons/v1/cellgemma/*)
+# ---------------------------------------------------------------------------
+
+@app.route(f"{API_PREFIX}/cellgemma/bootstrap", methods=["GET"])
+@require_addon_token("models:read")
+def addon_api_cellgemma_bootstrap():
+    from ..helpers import cellgemma_addon as CGA
+    return jsonify(CGA.bootstrap_payload(get_db()))
+
+
+@app.route(f"{API_PREFIX}/cellgemma/molecule", methods=["GET"])
+@require_addon_token("models:read")
+def addon_api_cellgemma_molecule():
+    from ..helpers import cellgemma_addon as CGA
+    smiles = (request.args.get("smiles") or "").strip()
+    if not smiles or len(smiles) > 2000:
+        return _err("invalid_request", 400, "Provide a valid SMILES string.")
+    return jsonify(CGA.molecule_3d(smiles))
+
+
+@app.route(f"{API_PREFIX}/cellgemma/gene_graph", methods=["GET"])
+@require_addon_token("models:read")
+def addon_api_cellgemma_gene_graph():
+    from ..helpers import cellgemma_addon as CGA
+    gene = (request.args.get("gene") or "MYC").strip()[:80]
+    kind = "cytokine" if (request.args.get("kind") or "").strip().lower() == "cytokine" else "crispr"
+    return jsonify(CGA.gene_graph(gene, get_db(), kind))
+
+
+@app.route(f"{API_PREFIX}/cellgemma/prompt", methods=["POST"])
+@require_addon_token("models:read")
+def addon_api_cellgemma_prompt():
+    from ..helpers import cellgemma_addon as CGA
+    try:
+        return jsonify(CGA.prompt_preview(request.get_json(silent=True) or {}, get_db()))
+    except ValueError as exc:
+        return _err("invalid_request", 400, str(exc))
+
+
+@app.route(f"{API_PREFIX}/cellgemma/predict", methods=["POST"])
+@require_addon_token("jobs:write")
+def addon_api_cellgemma_predict():
+    from ..helpers import cellgemma_addon as CGA
+    from . import api_cellgemma as CG
+    try:
+        return jsonify(CGA.predict_for_addon(get_db(), request.get_json(silent=True) or {}))
+    except ValueError as exc:
+        return _err("invalid_request", 400, str(exc))
+    except CG.CellGemmaError as exc:
+        return _err("cellgemma_error", exc.status, str(exc))
+
+
+@app.route(f"{API_PREFIX}/cellgemma/save", methods=["POST"])
+@require_addon_token("jobs:write")
+def addon_api_cellgemma_save():
+    from ..helpers import cellgemma_addon as CGA, get_safe_project_path
+    ctx = _ctx()
+    body = request.get_json(silent=True) or {}
+    result = body.get("result")
+    if not isinstance(result, dict):
+        return _err("invalid_request", 400, "Missing result object.")
+    try:
+        saved = CGA.save_for_addon(
+            get_db(), ctx["project_id"], ctx["user_id"], get_safe_project_path,
+            str(body.get("job_name") or ""), result,
+        )
+        return jsonify(saved)
+    except ValueError as exc:
+        return _err("invalid_request", 400, str(exc))

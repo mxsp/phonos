@@ -1,6 +1,6 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
-> **Beta Release (`v1.9.110`):** Phonos is currently in active Beta (indicated by the top `Beta Release` banner across web views). Core workflows are functional and tested, while self-hosted GPU model containers and new discovery integrations continue to evolve rapidly.  
+> **Beta Release (`v1.9.150`):** Phonos is currently in active Beta (indicated by the top `Beta Release` banner across web views). Core workflows are functional and tested, while self-hosted GPU model containers and new discovery integrations continue to evolve rapidly.  
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
 
@@ -16,6 +16,7 @@
   - [Self-Hosted Prioritization & "Where models run" Privacy Badges](#self-hosted-prioritization--where-models-run-privacy-badges)
 - [One-Time Setup & Quick Start](#one-time-setup--quick-start)
 - [Run as a LAN Server (`install-server.sh` & Settings)](#run-as-a-lan-server-install-serversh--settings)
+- [Remote Workers (Deploy Models onto Other Machines)](#remote-workers-deploy-models-onto-other-machines)
 - [API Keys, Encrypted Provider Vault & Key Prefixes](#api-keys-encrypted-provider-vault--key-prefixes)
 - [Bring Your Own Model (BYOM) & External Worker Bridge](#bring-your-own-model-byom--external-worker-bridge)
 - [Worker & Execution Oversight (`/admin`)](#worker--execution-oversight-admin)
@@ -54,7 +55,7 @@
 | **Complexes** | **Boltz-2** | `8103` | MIT (code & weights) | Recommended (16 GB+ VRAM) | Yes (`boltz2`) | Protein–ligand co-folding + affinity estimation |
 | **Complexes** | **Chai-1** | `8112` | Apache-2.0 | Required (24 GB+ VRAM) | Yes (`chai1`) | Protein/nucleic-acid/ligand complexes |
 | **Complexes** | **OpenFold3** | `8107` | Apache-2.0 (gated HF weights) | Required (40 GB+ VRAM) | Yes (`openfold3`) | Requires `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms |
-| **Complexes** | **AlphaFold 3** | `8111` | CC-BY-NC-SA-4.0 code / GDM terms | Required (40 GB+ VRAM) | Containers tab (`alphafold3`) | Mount user-obtained `af3.bin.zst` weights & ~630 GB public DBs (no auto-download) |
+| **Complexes** | **AlphaFold 3** | `8111` | CC-BY-NC-SA-4.0 code / GDM terms (non-commercial) | Required (40 GB+ VRAM) | Yes (`alphafold3`) + Containers tab | Runtime download of authorized weights (GCS / custom URL / private HF repo after terms acceptance) or bind-mount `af3.bin.zst` & DBs in Containers |
 | **Complexes** | **Protenix** | `8117` | Apache-2.0 | Required (24 GB+ VRAM) | Catalog / External (`Use existing server`) | Connect external Protenix endpoint |
 | **Protein Design** | **ProteinMPNN** | `8102` | MIT | Optional (fast on CPU) | Yes (`proteinmpnn`) | Weights shipped with repo (~50 MB) |
 | **Protein Design** | **RFdiffusion** | `8106` | BSD-3-Clause | Required (12 GB+ VRAM) | Yes (`rfdiffusion`) | De novo backbone design via contig maps |
@@ -68,6 +69,7 @@
 | **Small Molecules** | **ChemBERTa-2** | `8131` | MIT code; no license on the Hugging Face weights page (verify) | Optional (CPU friendly) | Yes (`chemberta`) | Molecular embeddings from SMILES lists (up to 64 lines) |
 | **Small Molecules** | **GenMol** / **MolMIM** | `8109` / `8110` | NVIDIA Open Model / Proprietary | Recommended / Required | Cloud NIM / External | Cloud NVIDIA NIM (`MolMIM` non-commercial; `GenMol` NGC weights) |
 | **Genomics** | **Evo 2 (7B / 1B)** | `8105` | Apache-2.0 (code and weights) | Required (24 GB+ VRAM) | Yes (`evo2`) | DNA/RNA autoregressive sequence generation |
+| **Genomics** | **AlphaGenome** | `8121` | Apache-2.0 code / DeepMind Model Terms (non-commercial, HF gated) | Required (24 GB+ VRAM) | Yes (`alphagenome`) + Hosted API | Regulatory tracks & variant effects up to 1 Mb DNA; runs via hosted Google DeepMind API (`ALPHAGENOME_API_KEY`) or self-hosted JAX container (`google/alphagenome-all-folds`) |
 | **Genomics** | **DNABERT-2** | `8125` | Apache-2.0 (Hugging Face page declares none; verify) | Optional (CPU supported) | Yes (`dnabert2`) | DNA sequence embeddings |
 | **Genomics** | **Nucleotide Transformer v2** | `8126` | CC-BY-NC-SA-4.0 (non-commercial; terms must be accepted before deploy) | Optional (CPU supported) | Yes (`nucleotide-transformer`) | 50M / 100M / 250M / 500M genomic embeddings |
 | **Embeddings / Search** | **ESM-2** / **ProtT5-XL** | `8113` / `8130` | MIT / MIT code + AFL-3.0 weights | Optional / Recommended | Yes (`esm2`, `prott5`) | Protein language-model vector embeddings |
@@ -76,7 +78,7 @@
 
 > **How Phonos relates to these models.** Phonos is a launcher for other people's models ("Ollama for biotech"). It does **not** distribute model weights: when an operator asks, the server downloads code and weights from the original upstream source (or the operator mounts them). The operator is responsible for complying with each model's license, citation and attribution duties; Phonos' own license covers only Phonos. Every catalog entry links its original sources (`links.code`, `links.code_license`, `links.weights`, `links.weights_license`, `links.terms`, `links.paper`) plus a `citation` and `notes` (restrictions, gating, dual-use remarks); they appear in `GET /api/admin/models`, the Model Library and the in-app Licenses page. Using the public ColabFold MSA server sends sequences to a third party under its informal fair-use rules (serial single-IP queries, no large-scale runs).
 >
-> **Model licenses & the terms gate.** Code and weights are licensed separately upstream; the catalog records both (`license_code`, `license_weights`, `commercial_use`, `terms_url`, `requires_acceptance`, `license_verify`, `links`, `citation`, `notes` in `phonos_app/helpers/model_licenses.py`). Models with restrictive terms or no stated weights terms (AlphaFold 3, Nucleotide Transformer, GenMol, MolMIM, OmegaFold, GNINA, ChemBERTa-2, DNABERT-2, Uni-Mol) are only deployed after an admin sends `accept_license: true` to `POST /api/admin/models/<id>/deploy` (or the Containers create call); who accepted and when is stored in `phonos_model_license_acceptances` and the audit log. Hugging Face gated models (OpenFold3) keep using the token/terms flow. "Verify" marks upstream licenses that are ambiguous. The full table is on the in-app **Licenses** page and in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md).
+> **Model licenses & the terms gate.** Code and weights are licensed separately upstream; the catalog records both (`license_code`, `license_weights`, `commercial_use`, `terms_url`, `requires_acceptance`, `license_verify`, `links`, `citation`, `notes` in `phonos_app/helpers/model_licenses.py`). Models with restrictive terms or no stated weights terms (AlphaFold 3, AlphaGenome, Nucleotide Transformer, GenMol, MolMIM, OmegaFold, GNINA, ChemBERTa-2, DNABERT-2, Uni-Mol) are only deployed after an admin sends `accept_license: true` to `POST /api/admin/models/<id>/deploy` (or the Containers create call); who accepted and when is stored in `phonos_model_license_acceptances` and the audit log. Hugging Face gated models (OpenFold3, AlphaGenome) also verify the linked Hugging Face token and repo access. "Verify" marks upstream licenses that are ambiguous. The full table is on the in-app **Licenses** page and in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md).
 
 ### Expanded Runtime Inference Parameters
 
@@ -232,6 +234,47 @@ netsh interface portproxy add v4tov4 listenport=5041 listenaddress=0.0.0.0 conne
 
 ---
 
+## Remote Workers (Deploy Models onto Other Machines)
+
+A **Remote Worker** turns any other machine with Docker (a GPU workstation, a lab server, a second PC) into a deploy target for the **Model Library**. Phonos keeps running where it is; model containers start on the worker.
+
+**Set up a worker.** The Model Library (**Machines in your network**) shows a one-line command with your server's URL filled in. Run it on the worker machine (needs Docker and Python 3.9+):
+
+```bash
+# Linux / macOS
+curl -fsSL http://<phonos-host>:5041/api/remote-workers/v1/setup.sh -o phonos-worker.sh && sh phonos-worker.sh setup
+```
+
+```powershell
+# Windows (PowerShell)
+iwr http://<phonos-host>:5041/api/remote-workers/v1/setup.ps1 -OutFile phonos-worker.ps1; powershell -ExecutionPolicy Bypass -File .\phonos-worker.ps1 setup
+```
+
+`setup` installs the worker into `~/.phonos-worker` (a private venv), finds Phonos on the LAN and asks to pair. The worker terminal and the Model Library both show a **6-digit code** derived from both CA certificates; an admin approves the request only if the codes match. A request that nobody approves within 10 minutes is renewed with a new code until it is approved or rejected.
+
+**Manage it** with the same script (`phonos-worker.ps1` takes the same commands on Windows):
+
+| Command | What it does |
+|---|---|
+| `start` · `stop` · `restart` · `status` · `logs [-f]` | Run in the background; `status` shows pairing, process, port and certificate (no secrets) |
+| `autostart on\|off` | Start with the machine (systemd / launchd / cron `@reboot`; scheduled task on Windows) |
+| `update` | Fetch the latest worker from your Phonos server and restart |
+| `tunnel on\|off\|status` | Link over the internet through a Cloudflare Tunnel (see below) |
+| `reset` · `uninstall [--purge-models]` | Forget the pairing · remove the worker (`--purge-models` also deletes model containers, weights and images) |
+
+Options: `--server URL`, `--port N` (default `2377`), `--name NAME`, `--foreground`, `--yes`, `--no-lan` (on Windows: `-Server`, `-Port`, `-Name`, …). Everything lives in `~/.phonos-worker` (override with `PHONOS_WORKER_HOME`).
+
+**Security model.**
+- After pairing, Phonos drives the worker's Docker over **mutual TLS**. The worker filters the Docker API: only image builds/pulls and `phonos-model-*` containers and volumes labelled `phonos.model` are allowed. Privileged mode, host mounts/network/PID, extra capabilities, devices (except GPUs), `exec` and `prune` are refused.
+- Model containers publish on the worker's `127.0.0.1` only. Model traffic always runs through the link: Phonos keeps a local forwarder per deployment (mutual TLS + `CONNECT`), which the worker allows only to running `phonos.model` containers.
+- Removing a machine in the Model Library revokes its certificate.
+
+**Over the internet (optional, off by default).** A worker can also link through a **Cloudflare Tunnel**: a quick tunnel needs no account, a named tunnel runs on your own domain (`--tunnel named --tunnel-hostname HOST --tunnel-token TOKEN`). The mutual-TLS session runs end to end inside a WebSocket, so Cloudflare only carries ciphertext. Both sides have to opt in: on the worker, `tunnel on --tunnel quick` (or `named …`) asks you to type `ALLOW` once (recorded; background starts never open a tunnel without it, and `tunnel off` withdraws it), and an admin has to enable **Allow remote workers over the internet** in Phonos (audit-logged). Switching it off refuses tunnel pairing and closes tunnel links at once. The "Where models run" badges mark tunnel workers as *data leaves this network*.
+
+**Where to see them.** Model Library (pairing requests, worker badges and status, workers in the deploy target picker), **Containers → Remote workers** (start / stop / restart / logs / remove) and **Worker & Execution Oversight → Remote Machines**. Details: [deploy/remote-worker/README.md](./deploy/remote-worker/README.md).
+
+---
+
 ## API Keys, Encrypted Provider Vault & Key Prefixes
 
 Phonos strictly separates **outbound external provider keys** (encrypted in your local database vault) from **inbound platform/worker keys** (SHA-256 hashed tokens issued by Phonos). For a full cryptographic and operational breakdown, see [docs/self-hosting-and-api-keys.md](./docs/self-hosting-and-api-keys.md).
@@ -243,7 +286,8 @@ Secrets are sealed using [`phonos_app/helpers/data_crypto.py`](./phonos_app/help
 | Provider | Env Variable | Example Prefix | Scope & Security Notes |
 |---|---|---|---|
 | **NVIDIA NIM / BioNeMo** | `NVIDIA_API_KEY` | `nvapi-...` | Powers cloud Boltz-2, OpenFold3, DiffDock, RFdiffusion, ProteinMPNN, Evo 2, GenMol & MolMIM. Sent **exclusively** to `*.nvidia.com` hosts — never leaked to self-hosted or LAN servers. |
-| **Hugging Face** | `HF_TOKEN` | `hf_...` | Read token used by Model Library to verify & pull gated weights (such as `OpenFold/OpenFold3` after accepting terms). |
+| **Google DeepMind AlphaGenome API** | `ALPHAGENOME_API_KEY` | — | Powers hosted AlphaGenome regulatory genomics predictions on `gdmscience.googleapis.com` (non-commercial research only). Sent **exclusively** to `*.googleapis.com` — never leaked to self-hosted containers. |
+| **Hugging Face** | `HF_TOKEN` | `hf_...` | Read token used by Model Library to verify & pull gated weights (such as `google/alphagenome-all-folds`, `OpenFold/OpenFold3`, or private AlphaFold 3 weight repos). |
 | **Wolfram Engine / Cloud** | `WOLFRAM_LICENSE` | — | Persistent stateful Wolfram notebook evaluations (`http://localhost:5100`). |
 | **IBM Cloud / Quantum** | `IBM_QUANTUM_API_KEY` | — | IBM Quantum Runtime execution + optional Instance CRN (`crn:v1:...`). |
 | **Discovery Copilot LLMs** | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` | — | Configured in `.env` or Copilot Settings; local **Ollama**, **LM Studio**, and **vLLM** endpoints require no API key. |
@@ -372,6 +416,7 @@ Key environment variables (`.env.example`):
 - **[Deployment & Upgrade Guide](./deploy/DEPLOY.md)** — Systemd LAN installer, firewall ports, TLS/reverse proxy setup, backups, and Docker Compose.
 - **[Self-Hosted Model Containers](./deploy/models/README.md)** — Per-model ports, API paths, expanded inference parameters, database mounts, and CPU/GPU verification status.
 - **[Reference Database Containers](./deploy/databases/README.md)** — `colabfold` / MMseqs2 local database container setup (`:8120`).
+- **[Remote Workers](./deploy/remote-worker/README.md)** — Pair other Docker machines as Model Library deploy targets (LAN or Cloudflare Tunnel), mutual-TLS Docker filter, setup/start scripts.
 - **[Distributed GPU Workers Guide](./deploy/workers/README.md)** — Docker Compose & Kubernetes deployment for Redis/ZeroMQ GPU worker nodes.
 - **[Discovery Copilot Architecture](./docs/agent-lab.md)** — Tool registry, streaming contract, page context sanitization, and write audit log.
 - **[Notebook IDE Guide](./docs/notebook_ide.md)** — Kernel lifecycle, serialized execution queue, 500-message replay buffer, and Wolfram sessions.
@@ -390,6 +435,8 @@ production/           PostgreSQL/SQLite migrations, ZeroMQ MRS broker (`mrs.py`)
 phonos_lib/           Python helper library for notebooks (`get_project`, `ModelManager`, `FileManager`)
 static/ & templates/  Mol* 3D viewer (`phonos_viewer.js`), Notebook IDE, Copilot UI, Model Library & Admin views
 deploy/               LAN installer (`install-server.sh`), 18+ model containers (`models/`), `databases/`, `workers/`, `shell/`
+  remote-worker/      Remote Worker setup/control scripts (`phonos-worker.sh`, `phonos-worker.ps1`)
+phonos_local_worker.py  Remote Worker process (pairing, filtered Docker API over mutual TLS, tunnel bridge)
 examples/             Reference `custom_model_server.py` BYOM HTTP starter
 docs/                 Deep technical guides, architecture notes, API key & security references
 scripts/              Zero-dependency `install-ui.py` wizard, `setup.sh` (Linux/macOS) & `setup.ps1` (Windows)

@@ -31,9 +31,9 @@ except ImportError:
     send_job_result = None
 
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
 NVIDIA_MSA_SEARCH_URL = _nim_url(('msa-search',), "MSA_SEARCH_API_URL", "https://health.api.nvidia.com/v1/biology/colabfold/msa-search/predict")
 try:
     from nvidia_key import NVIDIA_API_KEY  # live: env -> encrypted vault
@@ -139,7 +139,7 @@ def call_msa_search_api(
         url=NVIDIA_MSA_SEARCH_URL,
         headers=headers,
         json=payload,
-        timeout=300
+        timeout=_read_timeout(NVIDIA_MSA_SEARCH_URL, 300)
     )
 
     if response.status_code == 200:

@@ -51,7 +51,7 @@ JOB_RESULTS_QUEUE = "queue:job_results"
 WORKER_HEARTBEAT_CHANNEL = "pubsub:worker_heartbeats"
 
 # NVCF polling settings
-NVCF_POLL_SECONDS = 300  # Max time to poll for results
+NVCF_POLL_SECONDS = 900  # Max time to poll for results (queued hosted jobs can take 10+ minutes)
 NVCF_POLL_INTERVAL = 2   # Poll every 2 seconds
 
 # Sequence validation

@@ -1,9 +1,10 @@
 """Voice routes of Copilot: local speech recognition and speech output.
 
 Registered on the Copilot blueprint, so the same opt-in gate, session login and
-CSRF rules apply.  Recognition (faster-whisper) and speech output (Piper) run on
-this server; without the optional ``[voice]`` extra the endpoints answer 503 and
-the page falls back to the browser's own speech services.
+CSRF rules apply.  Recognition (faster-whisper, optional ``[voice]`` extra) and
+speech output (the Phonos Voice sidecar with Kokoro/Piper, or Piper from the
+extra) run on this server; without them the endpoints answer 503 and the page
+falls back to the browser's own speech services.
 """
 
 from __future__ import annotations
@@ -20,18 +21,29 @@ _AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/wa
                 "audio/mp4", "audio/mpeg", "audio/aac", "video/webm")
 
 
+def _voice_quality() -> str:
+    """The admin's Copilot → Settings voice choice (auto / quality / speed)."""
+    try:
+        from ..helpers import get_db
+        from . import settings as agent_settings
+
+        return agent_settings.read_settings(get_db()).get("voice_quality") or "auto"
+    except Exception:  # noqa: BLE001 - settings table not there yet
+        return "auto"
+
+
 @agent_bp.route("/api/agent/voice", methods=["GET"])
 @login_required
 def voice_info():
+    quality = _voice_quality()
     return _json({
         "status": "success",
         "stt_available": voice_stt.available(),
         "stt_loaded": voice_stt.loaded(),
         "stt_model": voice_stt.MODEL_NAME,
         "max_seconds": int(voice_stt.MAX_SECONDS),
-        "tts_available": voice_tts.available(),
-        "default_voice": voice_tts.default_voice(request.args.get("lang", "")),
-        "voices": [{"id": k, "name": v} for k, v in voice_tts.voices().items()],
+        "voice_quality": quality,
+        **voice_tts.info(request.args.get("lang", ""), quality),
     })
 
 
@@ -75,7 +87,7 @@ def voice_speech():
     text = str(payload.get("text") or "")
     try:
         audio = offload(voice_tts.synthesize, text, str(payload.get("voice") or ""),
-                        payload.get("rate") or 1.0, str(payload.get("lang") or ""))
+                        payload.get("rate") or 1.0, str(payload.get("lang") or ""), _voice_quality())
     except voice_tts.SpeechUnavailable as exc:
         return _error(str(exc), 503)
     response = Response(audio, mimetype="audio/wav")

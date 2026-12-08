@@ -190,7 +190,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "role": "molecule generator (property optimisation)",
         "summary": "MolMIM: generates molecules around a seed SMILES while optimising a property (QED, logP).",
         "use_for": ["analogs of a hit with better drug-likeness"],
-        "inputs": "custom_params.smi = the seed SMILES.",
+        "inputs": "The seed SMILES, as ligand_smiles or custom_params.smi (no protein or structure).",
         "outputs": ".smi list of generated molecules.",
         "next": ["type-9", "diffdock-re"],
         "example": {"custom_params": {"smi": "<SMILES>", "num_molecules": 10, "property_name": "QED"}},
@@ -199,8 +199,9 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "role": "molecule generator (fragment based)",
         "summary": "GenMol: fills masked positions of a SAFE/SMILES template to generate molecules.",
         "use_for": ["scaffold hopping and linker/fragment growing"],
-        "inputs": "custom_params.smiles = a SAFE-style template with a mask, e.g. "
-                  "'C124CN3C1.S3(=O)(=O)CC.C4C#N.[*{20-20}]' (the mask [*{20-20}] is filled with 20 atoms).",
+        "inputs": "A plain seed SMILES (ligand_smiles), or custom_params.smiles = a SAFE-style template with a mask, "
+                  "e.g. 'C124CN3C1.S3(=O)(=O)CC.C4C#N.[*{20-20}]' (the mask [*{20-20}] is filled with 20 atoms). "
+                  "No protein or structure.",
         "outputs": "A JSON list of molecules with scores.",
         "next": ["type-9", "diffdock-re"],
         "example": {"custom_params": {"smiles": "<template>", "num_molecules": 20, "scoring": "QED"}},
@@ -913,6 +914,48 @@ def _model_ready(ctx: ToolContext, model: dict) -> dict:
     return state
 
 
+_MASK = re.compile(r"\[\*\{(\d+)-(\d+)\}\]")
+
+
+def _is_generator(modes: set) -> bool:
+    """A model whose only input is a molecule (MolMIM, GenMol): no protein sequence, no structure."""
+    return "smiles" in modes and not ({"sequence", "pdb", "file"} & modes)
+
+
+def _seed_field(model: dict) -> tuple[str, str]:
+    """``(field, alias)``: where this generator reads its seed (MolMIM ``smi``, GenMol ``smiles``)."""
+    names = {f.get("name") for f in model.get("custom_fields") or [] if isinstance(f, dict)}
+    return ("smi", "smiles") if "smi" in names else ("smiles", "smi")
+
+
+def _check_seed(model_id: str, seed: str) -> str | None:
+    """Why ``seed`` cannot be sent to a molecule generator, or ``None`` when it can.
+
+    GenMol also takes a SAFE-style template with a mask such as ``[*{20-20}]``, which is not valid SMILES,
+    so a mask is checked on its own instead of with RDKit.
+    """
+    if not seed:
+        return "a seed SMILES is required (ligand_smiles, or custom_params." + ("smi" if model_id == "molmim" else "smiles") + ")."
+    if len(seed.split()) != 1:
+        return "pass one SMILES without spaces or line breaks."
+    if "[*{" in seed:
+        if model_id != "genmol":
+            return "masked templates like [*{20-20}] are GenMol-only; MolMIM needs a plain seed SMILES."
+        masks = list(_MASK.finditer(seed))
+        if not masks or "[*{" in _MASK.sub("", seed):
+            return "the mask must look like [*{20-20}] (a number range inside [*{ }])."
+        if any(int(m.group(1)) > int(m.group(2)) or int(m.group(2)) > 200 for m in masks):
+            return "mask sizes run from low to high and stay at 200 atoms or fewer, e.g. [*{10-20}]."
+        return None
+    try:
+        from rdkit import Chem  # type: ignore
+
+        valid = Chem.MolFromSmiles(seed) is not None
+    except Exception:  # noqa: BLE001 - RDKit is optional here
+        valid = model_io.looks_like_smiles(seed, trusted=True)
+    return None if valid else f"'{seed[:60]}' is not a valid SMILES (check it with validate_ligand)."
+
+
 def prepare_run(ctx: ToolContext, args: dict) -> dict:
     """Resolve and validate one run. Returns ``{"model", "payload", "preview", "warnings"}`` or raises ToolError."""
     model = _model_def(str(args.get("model_id") or ""))
@@ -923,6 +966,7 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
     state = _model_ready(ctx, model)
     project = _require_project(ctx, _project_id(ctx, args))
     modes = set(model.get("input_modes") or [])
+    generator = _is_generator(modes)
     raw = args.get("custom_params")
     params: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
     warnings: list[str] = []
@@ -935,7 +979,7 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
         "type-12", "proteinmpnn-re", "diffdock-re", "type-3", "type-4")
 
     ligand = _text(args.get("ligand_smiles"), 4000)
-    if ligand:
+    if ligand and not generator:  # a generator's seed is checked in its own branch (it may be a masked template)
         ok_smiles = True
         try:
             from rdkit import Chem  # type: ignore
@@ -946,7 +990,24 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
         if not ok_smiles:
             errors.append(f"ligand_smiles '{ligand[:60]}' is not a valid SMILES (check it with validate_ligand).")
 
-    if wants_structure:
+    if generator:
+        field, alias = _seed_field(model)
+        seed = ""
+        for candidate in (params.get(field), params.get(alias), ligand, args.get("smiles"), args.get("smi"),
+                          args.get("sequence")):  # models often pass the seed as ``sequence``
+            seed = _text(candidate, 4000)
+            if seed:
+                break
+        params.pop(alias, None)
+        problem = _check_seed(model_id, seed)
+        if problem:
+            errors.append(f"{short}: {problem}")
+        if args.get("ligand_ccd"):
+            errors.append(f"{short} takes no ligand besides its seed SMILES.")
+        params[field] = seed
+        payload["sequence"] = seed  # the web form submits a seed the same way (input_type 'sequence')
+        preview["input"] = {"source": "seed SMILES", "smiles": seed[:200]}
+    elif wants_structure:
         text, label, pdb_id = _structure_input(ctx, args)
         inventory = pdb_inventory(text)
         if not inventory["chains"]:

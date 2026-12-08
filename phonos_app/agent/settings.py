@@ -79,7 +79,10 @@ DEFAULTS = {
     "library_context": "auto",
     "chat_summary": "auto",
     "background_runs": "on",
+    # Speech output (Phonos Voice): auto = natural voice where the CPU keeps up, quality, speed.
+    "voice_quality": "auto",
 }
+VOICE_QUALITY = ("auto", "quality", "speed")
 
 DEFAULT_PROFILE = "default"
 PROFILE_PREFIX = "profile:"
@@ -519,6 +522,7 @@ def read_settings(db) -> dict:
         "library_context": "off" if rows.get("library_context") == "off" else "auto",
         "chat_summary": "off" if rows.get("chat_summary") == "off" else "auto",
         "background_runs": "off" if rows.get("background_runs") == "off" else "on",
+        "voice_quality": rows.get("voice_quality") if rows.get("voice_quality") in VOICE_QUALITY else "auto",
         "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
         "subagent_profile": rows.get("subagent_profile") or "",
         "subagent_model": rows.get("subagent_model") or "",
@@ -577,6 +581,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "library_context",
         "chat_summary",
         "background_runs",
+        "voice_quality",
     }
     updates: dict[str, str] = {}
     if "harness_prompt" in payload:
@@ -632,6 +637,11 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if vision not in ("auto", "off"):
             raise SettingsError("Vision must be auto or off.")
         updates["vision"] = vision
+    if "voice_quality" in payload:
+        quality = _strip(payload.get("voice_quality")).lower() or "auto"
+        if quality not in VOICE_QUALITY:
+            raise SettingsError("Voice must be auto, quality or speed.")
+        updates["voice_quality"] = quality
     if "library_context" in payload:
         lib = _strip(payload.get("library_context")).lower() or "auto"
         if lib not in ("auto", "off"):

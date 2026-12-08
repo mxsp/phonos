@@ -58,11 +58,17 @@ for doc_name in ("LICENSE", "DISCLAIMER.md", "THIRD_PARTY_LICENSES.md", "NOTICE"
     if doc_path.is_file():
         datas.append((str(doc_path), "."))
 
-for pkg in ("certifi", "rdkit", "Bio"):
+for pkg in ("certifi", "rdkit", "Bio", "alphagenome", "grpc"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
         pass
+
+def _safe_submodules(pkg_name: str) -> list[str]:
+    try:
+        return collect_submodules(pkg_name)
+    except Exception:
+        return []
 
 hiddenimports = sorted(set([
     *_walk_pkg_modules("phonos_app"),
@@ -71,6 +77,7 @@ hiddenimports = sorted(set([
     *collect_submodules("engineio"),
     *collect_submodules("socketio"),
     *collect_submodules("eventlet"),
+    *_safe_submodules("alphagenome"),
     "engineio.async_drivers.threading",
     "engineio.async_drivers.eventlet",
     "dns",

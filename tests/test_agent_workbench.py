@@ -136,6 +136,23 @@ def test_ui_prefs_api_is_per_user(env):
     assert client.get("/api/agent/ui").get_json()["prefs"]["level"] == "simple"
 
 
+def test_ui_prefs_rail_sections_opt_in_and_out(env):
+    client, ids, login, pid = env
+    assert "rail" not in client.get("/api/agent/ui").get_json()["prefs"]
+    # Each section is saved on its own; the other keeps its choice.
+    client.put("/api/agent/ui", json={"rail": {"tools": True}})
+    saved = client.put("/api/agent/ui", json={"rail": {"plan": False}}).get_json()
+    assert saved["prefs"]["rail"] == {"plan": False, "tools": True}
+    # A level change keeps the sidebar; null puts one section back to its default.
+    client.put("/api/agent/ui", json={"level": "expert"})
+    again = client.put("/api/agent/ui", json={"rail": {"plan": None}}).get_json()
+    assert again["prefs"]["rail"] == {"tools": True} and again["prefs"]["level"] == "expert"
+    assert client.put("/api/agent/ui", json={"rail": "plan"}).status_code == 422
+    # Unknown sections and non-boolean values are dropped.
+    assert ui_prefs.normalize({"rail": {"plan": "yes", "tools": False, "graph": True}})["rail"] == {"tools": False}
+    assert "rail" not in ui_prefs.normalize({"rail": {"plan": 1}})
+
+
 def test_artifact_display_and_show_artifact(env):
     client, ids, login, pid = env
     status, data = _tool(client, "create_artifact", {"kind": "svg", "title": "Fig", "content": "<svg xmlns='http://www.w3.org/2000/svg'/>"})

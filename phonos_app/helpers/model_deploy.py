@@ -57,6 +57,40 @@ _JOBS_LOCK = threading.Lock()
 # deploys finishing together (or the Model Library page reconciling while one finishes) cannot
 # overwrite each other's record.
 _STORE_LOCK = threading.RLock()
+# The docker build/run process a deploy job is waiting on, so removing the model can stop it.
+_PROCS: Dict[str, subprocess.Popen] = {}
+
+
+class DeployCancelled(Exception):
+    """The model was removed while its deploy job was still running."""
+
+
+def _cancelled(job_id: str) -> bool:
+    with _JOBS_LOCK:
+        return bool((_JOBS.get(job_id) or {}).get("cancelled"))
+
+
+def _check_cancelled(job_id: str) -> None:
+    if _cancelled(job_id):
+        raise DeployCancelled()
+
+
+def cancel_deploy(model_id: str) -> Optional[str]:
+    """Stop the running deploy job of ``model_id`` (when the model is removed): it must not go on to
+    create the container or write a deployment record afterwards. Returns the job id, or None."""
+    with _JOBS_LOCK:
+        job = next((j for j in _JOBS.values()
+                    if j.get("model_id") == model_id and j.get("state") in ("queued", "running")), None)
+        if not job:
+            return None
+        job["cancelled"] = True
+        proc = _PROCS.get(job["id"])
+    if proc is not None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    return job["id"]
 
 
 def _now() -> str:
@@ -731,6 +765,13 @@ def _check_start_budget(target: Dict[str, Any], name: str, model_id: str) -> Non
 
 def container_action(db, model_id: str, action: str, keep_cache: bool = False) -> str:
     dep = list_deployments(db).get(model_id)
+    cancelled = None
+    if action == "remove":
+        # First stop a deploy that is still running, or it creates the container (and its record) again
+        # after the removal. A first deploy has no record yet: the job knows the target.
+        cancelled = cancel_deploy(model_id)
+        if not dep and cancelled:
+            dep = {"target": (get_job(cancelled) or {}).get("target") or "local"}
     if not dep:
         raise ValueError("This model is not deployed.")
     target = get_target(db, dep["target"])
@@ -760,10 +801,12 @@ def container_action(db, model_id: str, action: str, keep_cache: bool = False) -
             _save_deployment(db, model_id, {"status": "missing", "error": "Container not found on Docker host."})
         raise RuntimeError(err_msg)
     if action == "remove":
-        stop_using(db, model_id)
-        _save_deployment(db, model_id, None)
+        with _STORE_LOCK:  # pairs with the final write of a deploy job (see _run_deploy)
+            stop_using(db, model_id)
+            _save_deployment(db, model_id, None)
         note = "" if keep_cache else " " + _delete_cache_volume(target, model_id)
-        return ("Removed. The built-in model uses its default endpoint again; separate GPU worker processes "
+        return (("The running deployment was cancelled. " if cancelled else "")
+                + "Removed. The built-in model uses its default endpoint again; separate GPU worker processes "
                 "pick that up when they restart." + note)
     _save_deployment(db, model_id, {"status": "running" if action in ("start", "restart") else "stopped", "error": ""})
     return "Done."
@@ -786,6 +829,8 @@ EXPECTED_WEIGHT_BYTES: Dict[str, int] = {
     "chemberta": 350_000_000,
     "dnabert2": 470_000_000,
     "nucleotide-transformer": 400_000_000,
+    "alphagenome": 2_500_000_000,
+    "alphafold3": 1_100_000_000,
 }
 
 _DEPLOY_STEP_PCT = (
@@ -967,6 +1012,16 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
         if access.get("state") != "granted":
             raise ValueError(f"Hugging Face access to {model['hf_gated']['repo']} is not granted yet: "
                              f"{access.get('detail') or access.get('state')}")
+    if model_id == "alphafold3":
+        src = env_options.get("PHONOS_AF3_WEIGHTS_SOURCE", "gcs_official")
+        if src == "custom_url" and not env_options.get("PHONOS_AF3_WEIGHTS_URL"):
+            raise ValueError("Custom weights URL is required when Weights source is set to 'custom_url'.")
+        if src == "huggingface":
+            if not env_options.get("PHONOS_AF3_HF_REPO"):
+                raise ValueError("Hugging Face repository (org/repo) is required when Weights source is set to 'huggingface'.")
+            from . import hf_access
+
+            hf_token = hf_access.token(db) or ""
     if not os.path.isfile(recipe_dockerfile(model_id)):
         raise ValueError("Container recipe missing for this model.")
     target = get_target(db, target_id)
@@ -1044,8 +1099,17 @@ def _log(job_id: str, line: str, *, step: Optional[str] = None, state: Optional[
 
 
 def _stream(job_id: str, cmd: List[str], timeout: float, env: Optional[Dict[str, str]] = None) -> int:
+    _check_cancelled(job_id)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
     assert proc.stdout is not None
+    with _JOBS_LOCK:
+        _PROCS[job_id] = proc
+        killed_already = bool((_JOBS.get(job_id) or {}).get("cancelled"))
+    if killed_already:  # cancelled between the check above and registering the process
+        try:
+            proc.kill()
+        except OSError:
+            pass
     timed_out = threading.Event()
 
     def _expire() -> None:
@@ -1066,6 +1130,9 @@ def _stream(job_id: str, cmd: List[str], timeout: float, env: Optional[Dict[str,
         code = proc.wait()
     finally:
         watchdog.cancel()
+        with _JOBS_LOCK:
+            _PROCS.pop(job_id, None)
+    _check_cancelled(job_id)
     if timed_out.is_set():
         _log(job_id, f"Timed out after {int(timeout)} s.")
         return 124
@@ -1127,6 +1194,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         if rc != 0:
             raise RuntimeError(f"docker build failed (exit {rc}).")
 
+        _check_cancelled(job_id)
         _log(job_id, "", step="Starting container")
         subprocess.run(_docker(target, "rm", "-f", name), capture_output=True, timeout=60, check=False)
         bind = "0.0.0.0" if expose_lan else "127.0.0.1"
@@ -1156,6 +1224,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         seen_log_lines: set[str] = set()
         last_log_poll = 0.0
         while time.monotonic() < deadline:
+            _check_cancelled(job_id)
             http_code, health_body = probe_status(base, timeout=3)
             if http_code is not None and 200 <= http_code < 300:
                 break
@@ -1195,7 +1264,9 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                     if stripped and stripped not in seen_log_lines:
                         seen_log_lines.add(stripped)
                         _log(job_id, stripped)
-            time.sleep(8)
+            for _ in range(8):  # notice a removal within a second
+                _check_cancelled(job_id)
+                time.sleep(1)
         else:
             tail = _tail_container_logs(target, name, tail=40)
             for ln in tail.splitlines():
@@ -1203,7 +1274,9 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             raise RuntimeError("Container did not become healthy in time. Check the logs.")
 
         url = base + model["api_path"]
-        with app.app_context():
+        with app.app_context(), _STORE_LOCK:
+            # Under the store lock: a removal either cancels before this point or clears what is written here.
+            _check_cancelled(job_id)
             db = get_db()
             _set_override(db, model, url, actor_id)
             runnable = _register_custom_model(db, model, url, actor_id)
@@ -1230,6 +1303,16 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             from . import remote_links
 
             remote_links.release_forward(target["id"], mid)
+        if isinstance(exc, DeployCancelled) or _cancelled(job_id):
+            # The model was removed meanwhile: take away a container this job may have created, write no record.
+            try:
+                subprocess.run(_docker(target, "rm", "-f", name), capture_output=True, timeout=60, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            logger.info("Deploy of %s cancelled: the model was removed.", mid)
+            _log(job_id, "Cancelled: the model was removed while it was being deployed.", step="Cancelled",
+                 state="failed")
+            return
         logger.warning("Deploy of %s failed: %s", mid, exc)
         try:
             with app.app_context():

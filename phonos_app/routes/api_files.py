@@ -1831,6 +1831,9 @@ def get_available_models():
             model for model in models
             if model.get('is_visible', True) and model.get('id') not in hidden_model_ids
         ]
+        # Self-hosted CellGemma appears only while its container is up and running.
+        from .api_cellgemma import hide_unless_running
+        models = hide_unless_running(db, models)
         # Mark greyed-out models so the UI can render them as disabled
         for model in models:
             if model.get('id') in greyed_model_ids:

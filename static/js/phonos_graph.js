@@ -45,6 +45,11 @@
         check: ['M20 6L9 17l-5-5'],
         download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'],
         save: ['M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z', 'M17 21v-8H7v8', 'M7 3v5h8'],
+        plus: ['M12 5v14', 'M5 12h14'],
+        minus: ['M5 12h14'],
+        fit: ['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7'],
+        play: ['M6 4l14 8-14 8V4z'],
+        settings: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z'],
     };
 
     function icon(name, size) {
@@ -92,47 +97,177 @@
         return GRAPH_COLORS[(index < 0 ? 0 : index) % GRAPH_COLORS.length];
     }
 
-    function layoutGraph(nodes, edges, width, height) {
-        const pos = {};
-        const n = nodes.length || 1;
-        nodes.forEach(function (node, i) {
-            const angle = (2 * Math.PI * i) / n;
-            const r = Math.min(width, height) * 0.35;
-            pos[node.key] = { x: width / 2 + r * Math.cos(angle) + (Math.random() - 0.5) * 10, y: height / 2 + r * Math.sin(angle) + (Math.random() - 0.5) * 10, vx: 0, vy: 0 };
-        });
-        const k = Math.sqrt((width * height) / n) * (n < 30 ? 0.8 : 0.55);
-        const iterations = n > 400 ? 80 : 180;
-        for (let it = 0; it < iterations; it += 1) {
-            const temp = (1 - it / iterations) * k * 0.6;
-            for (let i = 0; i < nodes.length; i += 1) {
-                const a = pos[nodes[i].key];
-                for (let j = i + 1; j < nodes.length; j += 1) {
-                    const b = pos[nodes[j].key];
-                    let dx = a.x - b.x; let dy = a.y - b.y;
-                    let d2 = dx * dx + dy * dy;
-                    if (d2 < 0.01) { dx = Math.random(); dy = Math.random(); d2 = 1; }
-                    if (d2 > 9 * k * k) continue;
-                    const f = (k * k) / d2;
-                    a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+    // Node positions survive a refresh and a re-mount of the same graph (personal or one project), so the
+    // drawing does not jump around when the graph changes or the view is opened again.
+    const MEMOS = {};
+    function graphMemo(id) {
+        const key = String(id || 'personal');
+        if (!MEMOS[key]) MEMOS[key] = { pos: {}, selected: null };
+        return MEMOS[key];
+    }
+
+    // A number in [0, 1) that depends only on the text: the same graph is laid out the same way every time.
+    function seeded(text) {
+        let hash = 2166136261;
+        for (let i = 0; i < text.length; i += 1) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+        return ((hash >>> 0) % 100000) / 100000;
+    }
+
+    function nodeRadius(degree) { return Math.min(16, 4.5 + Math.sqrt(degree || 0) * 2); }
+
+    // ---- Graph settings (the panel behind the gear), shared by every graph view and kept in this browser.
+    const SETTINGS_KEY = 'phonos.graph.settings.v1';
+    const SETTING_DEFAULTS = {
+        autorun: false,            // opt-in: keep the physics running, so the layout moves live and reacts to drags
+        orphans: true, arrows: false, colorGroups: true,
+        textFade: 0.5, nodeSize: 1, linkWidth: 1,
+        center: 0.5, repel: 10, linkForce: 1, linkDistance: 70,
+    };
+    const SETTINGS = (function () {
+        const out = Object.assign({}, SETTING_DEFAULTS, { open: { filters: false, display: true, forces: false } });
+        try {
+            const saved = JSON.parse(window.localStorage.getItem(SETTINGS_KEY) || 'null');
+            if (saved && typeof saved === 'object') {
+                Object.keys(SETTING_DEFAULTS).forEach(function (key) {
+                    const value = saved[key];
+                    if (typeof value === typeof SETTING_DEFAULTS[key] && (typeof value !== 'number' || isFinite(value))) out[key] = value;
+                });
+                if (saved.open && typeof saved.open === 'object') Object.assign(out.open, saved.open);
+            }
+        } catch (err) { /* private mode or unreadable: defaults */ }
+        return out;
+    })();
+    function saveSettings() {
+        try { window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(SETTINGS)); } catch (err) { /* ignore */ }
+    }
+
+    // ---- Force simulation, as in d3-force: link springs, many-body repulsion (Barnes-Hut above 150 nodes),
+    // a pull towards the centre, velocity decay, and an "alpha" that cools the layout until it stands still.
+    function jiggle() { return (Math.random() - 0.5) * 1e-6; }
+
+    function quad(x0, y0, size) { return { x0: x0, y0: y0, s: size, kids: null, body: null, extra: null, m: 0, cx: 0, cy: 0 }; }
+    function quadInsert(q, n, depth) {
+        if (!q.kids) {
+            if (!q.body) { q.body = n; return; }
+            if (depth > 22) { (q.extra = q.extra || []).push(n); return; }   // (nearly) the same spot
+            const old = q.body;
+            q.body = null;
+            q.kids = [null, null, null, null];
+            quadInsertKid(q, old, depth);
+        }
+        quadInsertKid(q, n, depth);
+    }
+    function quadInsertKid(q, n, depth) {
+        const half = q.s / 2;
+        const right = n.x >= q.x0 + half ? 1 : 0;
+        const down = n.y >= q.y0 + half ? 1 : 0;
+        const i = right + down * 2;
+        if (!q.kids[i]) q.kids[i] = quad(q.x0 + right * half, q.y0 + down * half, half);
+        quadInsert(q.kids[i], n, depth + 1);
+    }
+    function quadMass(q) {
+        let m = 0; let x = 0; let y = 0;
+        if (q.kids) {
+            q.kids.forEach(function (kid) {
+                if (!kid) return;
+                quadMass(kid);
+                m += kid.m; x += kid.cx * kid.m; y += kid.cy * kid.m;
+            });
+        } else {
+            (q.extra ? [q.body].concat(q.extra) : [q.body]).forEach(function (b) { m += 1; x += b.x; y += b.y; });
+        }
+        q.m = m; q.cx = x / m; q.cy = y / m;
+    }
+    function pushApart(n, dx, dy, k, mass) {
+        let l = dx * dx + dy * dy;
+        if (!l) { dx = jiggle(); dy = jiggle(); l = dx * dx + dy * dy; }
+        if (l < 1) l = Math.sqrt(l);
+        const w = k * mass / l;
+        n.vx += dx * w; n.vy += dy * w;
+    }
+    function quadPush(q, n, k) {
+        if (q.kids) {
+            const dx = q.cx - n.x; const dy = q.cy - n.y;
+            if (q.s * q.s < 0.81 * (dx * dx + dy * dy)) { pushApart(n, dx, dy, k, q.m); return; }   // far: one body
+            for (let i = 0; i < 4; i += 1) if (q.kids[i]) quadPush(q.kids[i], n, k);
+            return;
+        }
+        const all = q.extra ? [q.body].concat(q.extra) : [q.body];
+        for (let i = 0; i < all.length; i += 1) if (all[i] !== n) pushApart(n, all[i].x - n.x, all[i].y - n.y, k, 1);
+    }
+    function manyBody(bodies, k) {
+        const n = bodies.length;
+        if (n < 2 || !k) return;
+        if (n <= 150) {
+            for (let i = 0; i < n; i += 1) {
+                const a = bodies[i];
+                for (let j = i + 1; j < n; j += 1) {
+                    const b = bodies[j];
+                    let dx = b.x - a.x; let dy = b.y - a.y; let l = dx * dx + dy * dy;
+                    if (!l) { dx = jiggle(); dy = jiggle(); l = dx * dx + dy * dy; }
+                    if (l < 1) l = Math.sqrt(l);
+                    const w = k / l;
+                    a.vx += dx * w; a.vy += dy * w; b.vx -= dx * w; b.vy -= dy * w;
                 }
             }
-            edges.forEach(function (e) {
-                const a = pos[e.src]; const b = pos[e.dst];
-                if (!a || !b) return;
-                const dx = a.x - b.x; const dy = a.y - b.y;
-                const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
-                const f = (d * d) / k / d;
-                a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
-            });
-            nodes.forEach(function (node) {
-                const p = pos[node.key];
-                p.vx += (width / 2 - p.x) * 0.03; p.vy += (height / 2 - p.y) * 0.03;
-                const v = Math.sqrt(p.vx * p.vx + p.vy * p.vy) || 1;
-                p.x += (p.vx / v) * Math.min(v, temp); p.y += (p.vy / v) * Math.min(v, temp);
-                p.vx = 0; p.vy = 0;
-            });
+            return;
         }
-        return pos;
+        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+        bodies.forEach(function (b) {
+            if (b.x < x0) x0 = b.x; if (b.y < y0) y0 = b.y; if (b.x > x1) x1 = b.x; if (b.y > y1) y1 = b.y;
+        });
+        const root = quad(x0, y0, Math.max(x1 - x0, y1 - y0, 1) * 1.0001);
+        bodies.forEach(function (b) { quadInsert(root, b, 0); });
+        quadMass(root);
+        bodies.forEach(function (b) { quadPush(root, b, k); });
+    }
+
+    // bodies: [{x, y, vx, vy, fx, fy}] (fx/fy pin a body while it is dragged); links: [{source, target}].
+    // The forces are read from `settings` on every tick, so a slider takes effect at once.
+    function createSimulation(bodies, links, settings) {
+        const count = new Map();
+        links.forEach(function (l) {
+            count.set(l.source, (count.get(l.source) || 0) + 1);
+            count.set(l.target, (count.get(l.target) || 0) + 1);
+        });
+        links.forEach(function (l) {
+            const s = count.get(l.source); const t = count.get(l.target);
+            l.bias = s / (s + t);
+            l.strength = 1 / Math.min(s, t);
+        });
+        const sim = { alpha: 1, alphaTarget: 0, alphaMin: 0.002, alphaDecay: 1 - Math.pow(0.002, 1 / 300), velocityDecay: 0.42 };
+        sim.tick = function () {
+            sim.alpha += (sim.alphaTarget - sim.alpha) * sim.alphaDecay;
+            const alpha = sim.alpha;
+            const linkK = settings.linkForce;
+            const dist = settings.linkDistance;
+            if (linkK > 0) {
+                for (let i = 0; i < links.length; i += 1) {
+                    const l = links[i]; const s = l.source; const t = l.target;
+                    let x = t.x + t.vx - s.x - s.vx || jiggle();
+                    let y = t.y + t.vy - s.y - s.vy || jiggle();
+                    let d = Math.sqrt(x * x + y * y);
+                    d = (d - dist) / d * alpha * l.strength * linkK;
+                    x *= d; y *= d;
+                    t.vx -= x * l.bias; t.vy -= y * l.bias;
+                    s.vx += x * (1 - l.bias); s.vy += y * (1 - l.bias);
+                }
+            }
+            manyBody(bodies, -settings.repel * 6 * alpha);
+            const c = settings.center * 0.1 * alpha;
+            const keep = 1 - sim.velocityDecay;
+            for (let i = 0; i < bodies.length; i += 1) {
+                const b = bodies[i];
+                if (b.fx != null) { b.x = b.fx; b.y = b.fy; b.vx = 0; b.vy = 0; continue; }
+                b.vx = (b.vx - b.x * c) * keep; b.vy = (b.vy - b.y * c) * keep;
+                b.x += b.vx; b.y += b.vy;
+            }
+        };
+        // Run to rest at once (no animation).
+        sim.settle = function (maxTicks) {
+            for (let i = 0; i < (maxTicks || 300) && sim.alpha > sim.alphaMin; i += 1) sim.tick();
+        };
+        return sim;
     }
 
     function svgEl(tag, attrs) {
@@ -141,108 +276,622 @@
         return el;
     }
 
-    function renderGraphCanvas(host, data, onSelect) {
+    let markerSeq = 0;
+
+    // Draws the graph into host and returns a handle: select(key, center), highlight(query), next(), fit().
+    //   opts.onSelect(node | null)   a node was chosen (null: the selection was cleared)
+    //   opts.memo                    { pos, selected, panel } kept between draws of the same graph
+    //   opts.rebuild()               draw again (a setting changed which nodes are drawn)
+    // With SETTINGS.autorun the simulation runs live (animated, a dragged node pulls its neighbours along);
+    // without it the layout is computed at once and stands still.
+    function renderGraphCanvas(host, data, opts) {
+        if (host._pgResize) { host._pgResize.disconnect(); host._pgResize = null; }
+        if (host._pgStop) { host._pgStop(); host._pgStop = null; }
         clear(host);
-        const nodes = data.nodes || [];
-        const edges = data.edges || [];
-        if (!nodes.length) {
+        const S = SETTINGS;
+        const memo = opts.memo || { pos: {}, selected: null };
+        const allNodes = data.nodes || [];
+        const allEdges = (data.edges || []).filter(function (e) { return e.src !== e.dst; });
+        if (!allNodes.length) {
             host.appendChild(h('div', { class: 'pg-graph-empty' }, [
                 h('p', { text: 'The graph is empty.' }),
                 h('p', { class: 'pg-muted', text: 'Import the project\'s jobs, models and files, or ask Copilot to record what it finds (proteins, compounds, targets, papers).' }),
             ]));
-            return;
+            return null;
         }
-        const width = Math.max(320, host.clientWidth || 800);
-        const height = Math.max(320, Math.min(640, Math.round(width * 0.62)));
+        // Orphans (no relationship at all) can be left out, as in Obsidian; never all of the graph.
+        const present = {};
+        allNodes.forEach(function (node) { present[node.key] = true; });
+        const linked = {};
+        allEdges.forEach(function (e) { if (present[e.src] && present[e.dst]) { linked[e.src] = true; linked[e.dst] = true; } });
+        const nodes = S.orphans || !Object.keys(linked).length ? allNodes : allNodes.filter(function (node) { return linked[node.key]; });
+        const hiddenOrphans = allNodes.length - nodes.length;
+
+        let width = Math.max(320, host.clientWidth || 800);   // follows the canvas (see resize below)
+        const top = host.getBoundingClientRect().top;
+        const room = window.innerHeight - (top > 0 ? top : 220) - 70;
+        const height = Math.round(Math.max(380, Math.min(900, room > 0 ? room : width * 0.62)));
         const labels = Object.keys((data.stats && data.stats.labels) || {}).sort();
-        const pos = layoutGraph(nodes, edges, width, height);
-        // Fit the drawing to the nodes (disconnected parts drift apart) and keep labels readable.
-        let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
-        nodes.forEach(function (node) {
-            const p = pos[node.key];
-            minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
-        });
-        const pad = 60;
-        let vbW = Math.max(maxX - minX + pad * 2, width * 0.5);
-        let vbH = Math.max(maxY - minY + pad * 2, height * 0.5);
-        if (vbW / vbH > width / height) vbH = vbW * height / width; else vbW = vbH * width / height;
-        const vbX = (minX + maxX) / 2 - vbW / 2;
-        const vbY = (minY + maxY) / 2 - vbH / 2;
-        const unit = vbW / width; // SVG units per screen pixel
-        const svg = svgEl('svg', { viewBox: [vbX, vbY, vbW, vbH].join(' '), class: 'pg-graph-svg', role: 'img', 'aria-label': 'Knowledge graph with ' + nodes.length + ' nodes' });
-        svg.style.setProperty('--pg-graph-font', (12 * unit).toFixed(2) + 'px');
-        svg.style.setProperty('--pg-graph-stroke', (1.3 * unit).toFixed(2) + 'px');
-        const view = svgEl('g', {});
-        svg.appendChild(view);
+        allNodes.forEach(function (node) { if (labels.indexOf(node.label) < 0) labels.push(node.label); });
+        const byKey = {};
+        nodes.forEach(function (node) { byKey[node.key] = node; });
+        const edges = allEdges.filter(function (e) { return byKey[e.src] && byKey[e.dst]; });
         const degree = {};
-        edges.forEach(function (e) { degree[e.src] = (degree[e.src] || 0) + 1; degree[e.dst] = (degree[e.dst] || 0) + 1; });
-        const edgeEls = [];
+        const neighbours = {};
         edges.forEach(function (e) {
-            const a = pos[e.src]; const b = pos[e.dst];
-            if (!a || !b) return;
-            const line = svgEl('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: 'pg-graph-edge' });
-            const title = svgEl('title', {}); title.textContent = e.src + ' —' + e.rel + '→ ' + e.dst;
-            line.appendChild(title);
-            line._edge = e;
-            view.appendChild(line);
-            edgeEls.push(line);
+            degree[e.src] = (degree[e.src] || 0) + 1; degree[e.dst] = (degree[e.dst] || 0) + 1;
+            (neighbours[e.src] = neighbours[e.src] || {})[e.dst] = true;
+            (neighbours[e.dst] = neighbours[e.dst] || {})[e.src] = true;
         });
-        const nodeEls = {};
-        nodes.forEach(function (node) {
-            const p = pos[node.key];
-            const r = Math.min(18, 6 + Math.sqrt(degree[node.key] || 0) * 2.2) * unit;
-            const g = svgEl('g', { class: 'pg-graph-node', transform: 'translate(' + p.x + ',' + p.y + ')', tabindex: '0', role: 'button', 'aria-label': node.label + ' ' + node.name });
-            g.appendChild(svgEl('circle', { r: r, fill: graphColor(node.label, labels) }));
-            const text = svgEl('text', { x: r + 3 * unit, y: 4 * unit });
-            text.textContent = String(node.name || node.key).slice(0, 28);
-            g.appendChild(text);
-            const choose = function () {
-                Object.keys(nodeEls).forEach(function (key) { nodeEls[key].classList.remove('is-selected'); });
-                g.classList.add('is-selected');
-                edgeEls.forEach(function (line) {
-                    const hit = line._edge.src === node.key || line._edge.dst === node.key;
-                    line.classList.toggle('is-hot', hit);
-                });
-                onSelect(node);
+        const radius = function (key) { return nodeRadius(degree[key]) * S.nodeSize; };
+
+        // ---- bodies: a node drawn before starts where it was (positions live in memo.pos, which holds these
+        // very objects, so they survive a refresh); a new one starts beside a placed neighbour, else on a spiral.
+        const ranked = nodes.slice().sort(function (a, b) { return (degree[b.key] || 0) - (degree[a.key] || 0); });
+        const body = {};
+        let warm = 0;
+        ranked.forEach(function (node) {
+            const p = memo.pos[node.key];
+            const ok = !!p && isFinite(p.x) && isFinite(p.y);
+            if (ok) warm += 1;
+            body[node.key] = { key: node.key, x: ok ? p.x : NaN, y: ok ? p.y : NaN, vx: 0, vy: 0, fx: null, fy: null };
+            memo.pos[node.key] = body[node.key];
+        });
+        const seed = function (all) {
+            let spiral = 0;
+            ranked.forEach(function (node) {
+                const b = body[node.key];
+                if (!all && isFinite(b.x)) return;
+                b.vx = 0; b.vy = 0;
+                const angle = seeded(node.key + '#a') * Math.PI * 2;
+                const near = all ? null : Object.keys(neighbours[node.key] || {})
+                    .map(function (key) { return body[key]; }).filter(function (o) { return o && isFinite(o.x); })[0];
+                if (near) { b.x = near.x + Math.cos(angle) * 24; b.y = near.y + Math.sin(angle) * 24; return; }
+                const r = 12 * Math.sqrt(0.5 + spiral);
+                const t = spiral * Math.PI * (3 - Math.sqrt(5));
+                spiral += 1;
+                b.x = r * Math.cos(t); b.y = r * Math.sin(t);
+            });
+        };
+        seed(false);
+        const sim = createSimulation(ranked.map(function (node) { return body[node.key]; }),
+            edges.map(function (e) { return { source: body[e.src], target: body[e.dst] }; }), S);
+        sim.alpha = warm === nodes.length ? 0 : (warm / nodes.length > 0.6 ? 0.3 : 1);
+        if (!S.autorun) sim.settle(300);
+
+        const svg = svgEl('svg', { viewBox: '0 0 ' + width + ' ' + height, class: 'pg-graph-svg',
+            role: 'group', 'aria-label': 'Knowledge graph with ' + nodes.length + ' nodes and ' + edges.length + ' relationships' });
+        svg.style.height = height + 'px';
+        const seq = (markerSeq += 1);
+        const marker = function (id, cls) {
+            const m = svgEl('marker', { id: id, viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse', markerUnits: 'strokeWidth' });
+            m.appendChild(svgEl('path', { d: 'M0,1 L10,5 L0,9 z', class: cls }));
+            return m;
+        };
+        const arrow = 'pg-arrow-' + seq;
+        const arrowHot = 'pg-arrow-hot-' + seq;
+        const defs = svgEl('defs', {});
+        defs.appendChild(marker(arrow, 'pg-graph-arrow'));
+        defs.appendChild(marker(arrowHot, 'pg-graph-arrow is-hot'));
+        svg.appendChild(defs);
+        const view = svgEl('g', {});
+        const edgeLayer = svgEl('g', { class: 'pg-graph-edges' });
+        const edgeLabelLayer = svgEl('g', { class: 'pg-graph-edge-labels' });
+        const nodeLayer = svgEl('g', { class: 'pg-graph-nodes' });
+        view.appendChild(edgeLayer); view.appendChild(nodeLayer); view.appendChild(edgeLabelLayer);
+        svg.appendChild(view);
+
+        // Edges: parallel relationships between the same two nodes bend apart so each stays visible.
+        const pairs = {};
+        const edgeRecs = [];
+        edges.forEach(function (e) {
+            const pair = e.src < e.dst ? e.src + '\u0000' + e.dst : e.dst + '\u0000' + e.src;
+            const rec = { e: e, pair: pair, el: null, label: null };
+            (pairs[pair] = pairs[pair] || []).push(rec);
+            edgeRecs.push(rec);
+        });
+        Object.keys(pairs).forEach(function (pair) {
+            const list = pairs[pair];
+            list.forEach(function (rec, i) {
+                const off = (i - (list.length - 1) / 2) * 22;
+                rec.offset = rec.e.src < rec.e.dst ? off : -off;   // same side whatever the direction
+            });
+        });
+        const incident = {};
+        const geometry = function (rec) {
+            const a = body[rec.e.src]; const b = body[rec.e.dst];
+            const dx = b.x - a.x; const dy = b.y - a.y;
+            const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+            const ux = dx / d; const uy = dy / d;
+            const nx = -uy; const ny = ux;
+            const cx = (a.x + b.x) / 2 + nx * rec.offset * 2; const cy = (a.y + b.y) / 2 + ny * rec.offset * 2;
+            const ra = radius(rec.e.src); const rb = radius(rec.e.dst) + (S.arrows ? 1.5 : 0);
+            // shorten both ends to the circles, along the direction the line leaves / enters them
+            const sdx = (rec.offset ? cx : b.x) - a.x; const sdy = (rec.offset ? cy : b.y) - a.y;
+            const sl = Math.sqrt(sdx * sdx + sdy * sdy) || 0.01;
+            const edx = b.x - (rec.offset ? cx : a.x); const edy = b.y - (rec.offset ? cy : a.y);
+            const el = Math.sqrt(edx * edx + edy * edy) || 0.01;
+            const sx = (a.x + sdx / sl * ra).toFixed(2); const sy = (a.y + sdy / sl * ra).toFixed(2);
+            const ex = (b.x - edx / el * rb).toFixed(2); const ey = (b.y - edy / el * rb).toFixed(2);
+            const d2 = rec.offset ? 'M' + sx + ',' + sy + ' Q' + cx.toFixed(2) + ',' + cy.toFixed(2) + ' ' + ex + ',' + ey : 'M' + sx + ',' + sy + ' L' + ex + ',' + ey;
+            // point at t (0 = source, 1 = target) on the line or curve, for the relationship's name
+            const at = function (t) {
+                if (!rec.offset) return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+                const u = 1 - t;
+                return { x: u * u * a.x + 2 * u * t * cx + t * t * b.x, y: u * u * a.y + 2 * u * t * cy + t * t * b.y };
             };
-            g.addEventListener('click', function (event) { event.stopPropagation(); choose(); });
-            g.addEventListener('keydown', function (event) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); } });
-            nodeEls[node.key] = g;
-            view.appendChild(g);
+            return { d: d2, at: at };
+        };
+        const setMarker = function (rec, hot) {
+            if (S.arrows) rec.el.setAttribute('marker-end', 'url(#' + (hot ? arrowHot : arrow) + ')');
+            else rec.el.removeAttribute('marker-end');
+        };
+        edgeRecs.forEach(function (rec) {
+            const path = svgEl('path', { class: 'pg-graph-edge' });
+            const title = svgEl('title', {});
+            title.textContent = (byKey[rec.e.src].name || rec.e.src) + ' —' + rec.e.rel + '→ ' + (byKey[rec.e.dst].name || rec.e.dst);
+            path.appendChild(title);
+            rec.el = path;
+            setMarker(rec, false);
+            edgeLayer.appendChild(path);
+            (incident[rec.e.src] = incident[rec.e.src] || []).push(rec);
+            (incident[rec.e.dst] = incident[rec.e.dst] || []).push(rec);
         });
-        // pan + zoom
-        let scale = 1; let tx = 0; let ty = 0; let drag = null;
-        const apply = function () { view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + scale + ')'); };
+
+        // Nodes: a dot sized by its relationships, its name underneath. Names fade in with zoom (the "text fade
+        // threshold") and always show next to what is hovered, selected or found.
+        const nodeEls = {};
+        const circles = {};
+        const texts = {};
+        nodes.forEach(function (node) {
+            const r = radius(node.key);
+            const g = svgEl('g', { class: 'pg-graph-node', tabindex: '0', role: 'button',
+                'aria-label': node.label + ' ' + (node.name || node.key) + ', ' + (degree[node.key] || 0) + ' relationships' });
+            g.dataset.key = node.key;
+            g.dataset.label = node.label;
+            g.style.setProperty('--pg-type-color', graphColor(node.label, labels));
+            circles[node.key] = svgEl('circle', { r: r });
+            g.appendChild(circles[node.key]);
+            texts[node.key] = svgEl('text', { y: r, dy: '1.15em', 'text-anchor': 'middle' });
+            texts[node.key].textContent = String(node.name || node.key).slice(0, 32);
+            g.appendChild(texts[node.key]);
+            const title = svgEl('title', {});
+            title.textContent = node.label + ': ' + (node.name || node.key) + ' (' + (degree[node.key] || 0) + ' relationships)';
+            g.appendChild(title);
+            nodeEls[node.key] = g;
+            nodeLayer.appendChild(g);
+        });
+        const placeNode = function (key) {
+            const b = body[key];
+            nodeEls[key].setAttribute('transform', 'translate(' + b.x.toFixed(2) + ',' + b.y.toFixed(2) + ')');
+        };
+        const placeEdge = function (rec) {
+            const geo = geometry(rec);
+            rec.el.setAttribute('d', geo.d);
+            if (rec.label) { const p = geo.at(rec.labelT); rec.label.setAttribute('x', p.x); rec.label.setAttribute('y', p.y); }
+        };
+        const drawAll = function () {
+            nodes.forEach(function (node) { placeNode(node.key); });
+            edgeRecs.forEach(placeEdge);
+        };
+
+        // ---- highlight state: hover, selection, legend type, search hits
+        let hoverKey = null;
+        let selectedKey = null;
+        let typeLabel = null;
+        let hits = [];
+        let hitIndex = -1;
+        const paintFocus = function () {
+            const key = hoverKey || selectedKey;
+            svg.classList.toggle('has-focus', !!key);
+            const near = key ? (neighbours[key] || {}) : {};
+            Object.keys(nodeEls).forEach(function (k) {
+                nodeEls[k].classList.toggle('is-focus', k === key);
+                nodeEls[k].classList.toggle('is-near', !!near[k]);
+                nodeEls[k].classList.toggle('is-selected', k === selectedKey);
+            });
+            clear(edgeLabelLayer);
+            // Relationship names sit out toward the neighbour, so a hub's names spread around it. A hovered hub
+            // with very many relationships shows them only once it is selected.
+            const hotCount = key ? (incident[key] || []).length : 0;
+            const named = key && (key === selectedKey || hotCount <= 14);
+            edgeRecs.forEach(function (rec) {
+                const hot = !!key && (rec.e.src === key || rec.e.dst === key);
+                rec.el.classList.toggle('is-hot', hot);
+                setMarker(rec, hot);
+                rec.label = null;
+                if (hot && named) {
+                    rec.labelT = rec.e.src === key ? 0.62 : 0.38;
+                    const p = geometry(rec).at(rec.labelT);
+                    const label = svgEl('text', { class: 'pg-graph-edge-label', x: p.x, y: p.y, dy: '-0.35em', 'text-anchor': 'middle' });
+                    label.textContent = rec.e.rel.replace(/_/g, ' ').toLowerCase();
+                    edgeLabelLayer.appendChild(label);
+                    rec.label = label;
+                }
+            });
+        };
+        const paintType = function () {
+            svg.classList.toggle('has-type', !!typeLabel);
+            Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.toggle('is-type', !!typeLabel && byKey[k].label === typeLabel); });
+            legend.querySelectorAll('.pg-graph-legend-item').forEach(function (item) {
+                const on = item.dataset.label === typeLabel;
+                item.classList.toggle('is-active', on);
+                item.setAttribute('aria-pressed', on ? 'true' : 'false');
+            });
+        };
+
+        // ---- zoom and pan (in viewBox units; the viewBox is the visible window onto the layout)
+        let scale = 1; let tx = 0; let ty = 0;
+        let userView = false;   // the user zoomed, panned or dragged: stop fitting the view to the layout
+        const apply = function () {
+            view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + scale + ')');
+            svg.style.setProperty('--pg-k', String(scale));
+            // names fade in over one zoom doubling, ending at 2^textFade
+            const fade = Math.max(0, Math.min(1, Math.log2(scale) - S.textFade + 1));
+            svg.style.setProperty('--pg-text-o', fade.toFixed(2));
+            svg.classList.toggle('no-text', fade <= 0.01);   // faded out: skip drawing the names at all
+            svg.style.setProperty('--pg-link-w', String(S.linkWidth));
+            svg.classList.toggle('is-grouped', !!S.colorGroups);
+        };
+        const toSvg = function (clientX, clientY) {
+            const ctm = svg.getScreenCTM();
+            if (!ctm) return { x: 0, y: 0 };
+            const pt = svg.createSVGPoint();
+            pt.x = clientX; pt.y = clientY;
+            const out = pt.matrixTransform(ctm.inverse());
+            return { x: out.x, y: out.y };
+        };
+        const zoomAt = function (factor, cx, cy) {
+            const next = Math.max(0.1, Math.min(8, scale * factor));
+            const f = next / scale;
+            tx = cx - (cx - tx) * f; ty = cy - (cy - ty) * f;
+            scale = next;
+            userView = true;
+            apply();
+        };
+        // smooth: ease towards the fitted view (used every frame while the layout moves)
+        const fit = function (smooth) {
+            let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+            nodes.forEach(function (node) {
+                const b = body[node.key]; const r = radius(node.key);
+                minX = Math.min(minX, b.x - r - 30); maxX = Math.max(maxX, b.x + r + 30);   // + room for the name
+                minY = Math.min(minY, b.y - r); maxY = Math.max(maxY, b.y + r + 18);
+            });
+            const pad = 28;
+            const s = Math.max(0.1, Math.min(2.2, Math.min(width / (maxX - minX + pad * 2), height / (maxY - minY + pad * 2))));
+            const x = width / 2 - s * (minX + maxX) / 2;
+            const y = height / 2 - s * (minY + maxY) / 2;
+            if (smooth) { scale += (s - scale) * 0.12; tx += (x - tx) * 0.12; ty += (y - ty) * 0.12; }
+            else { scale = s; tx = x; ty = y; }
+            userView = false;
+            apply();
+        };
+        const centerOn = function (key) {
+            const b = body[key];
+            if (!b) return;
+            if (scale < 1) scale = 1;
+            tx = width / 2 - scale * b.x; ty = height / 2 - scale * b.y;
+            userView = true;
+            apply();
+        };
+        // The canvas changes width when a sidebar opens or the window is resized: widen the viewBox with it,
+        // so the drawing is not shrunk into the middle.
+        const resize = function () {
+            if (!host.isConnected || !host.clientWidth) return;
+            const next = Math.max(320, host.clientWidth);
+            if (Math.abs(next - width) < 4) return;
+            const shift = (next - width) / 2;
+            width = next;
+            svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+            if (userView) { tx += shift; apply(); } else fit(false);
+        };
+        if (window.ResizeObserver) {
+            host._pgResize = new ResizeObserver(function () { resize(); });
+            host._pgResize.observe(host);
+        }
+
+        // ---- the live loop. It runs while the layout is warm and stops by itself once it stands still; a drag
+        // or a changed force warms it up again. Only with autorun, or once for "Animate".
+        let frame = 0;
+        let oneShot = false;
+        // While it moves, a large graph draws only the names next to the focus (text is the costly part).
+        if (nodes.length > 250) svg.classList.add('is-large');
+        const stop = function () { if (frame) cancelAnimationFrame(frame); frame = 0; svg.classList.remove('is-moving'); };
+        const step = function () {
+            frame = 0;
+            if (!host.isConnected) return;
+            svg.classList.add('is-moving');
+            sim.tick();
+            drawAll();
+            if (!userView) fit(true);
+            if (sim.alpha > sim.alphaMin || sim.alphaTarget > 0) frame = requestAnimationFrame(step);
+            else { oneShot = false; svg.classList.remove('is-moving'); }
+        };
+        const kick = function (alpha) {
+            if (alpha) sim.alpha = Math.max(sim.alpha, alpha);
+            if (!frame && (S.autorun || oneShot) && (sim.alpha > sim.alphaMin || sim.alphaTarget > 0)) frame = requestAnimationFrame(step);
+        };
+        host._pgStop = stop;
+        let settleQueued = 0;
+        const reheat = function () {
+            if (S.autorun || oneShot) { kick(0.35); return; }
+            if (settleQueued) return;
+            settleQueued = requestAnimationFrame(function () {   // a slider fires often: settle once per frame
+                settleQueued = 0;
+                if (!host.isConnected) return;
+                sim.alpha = Math.max(sim.alpha, 0.35);
+                sim.settle(300);
+                drawAll();
+                if (!userView) fit(false);
+            });
+        };
+
+        const select = function (key, center) {
+            selectedKey = key && byKey[key] ? key : null;
+            memo.selected = selectedKey;
+            paintFocus();
+            if (selectedKey && center) centerOn(selectedKey);
+            opts.onSelect(selectedKey ? byKey[selectedKey] : null);
+        };
+        const moveNode = function (key, x, y) {   // without autorun: only the dragged node moves
+            const b = body[key];
+            b.x = x; b.y = y;
+            placeNode(key);
+            (incident[key] || []).forEach(placeEdge);
+        };
+
         svg.addEventListener('wheel', function (event) {
             event.preventDefault();
-            const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-            const rect = svg.getBoundingClientRect();
-            const mx = ((event.clientX - rect.left) / rect.width) * vbW;
-            const my = ((event.clientY - rect.top) / rect.height) * vbH;
-            tx = mx - (mx - tx) * factor; ty = my - (my - ty) * factor;
-            scale = Math.max(0.2, Math.min(6, scale * factor));
-            apply();
+            const c = toSvg(event.clientX, event.clientY);
+            zoomAt(event.deltaY < 0 ? 1.15 : 1 / 1.15, c.x, c.y);
         }, { passive: false });
-        svg.addEventListener('pointerdown', function (event) { if (event.target === svg || event.target.tagName === 'line') { drag = { x: event.clientX, y: event.clientY, tx: tx, ty: ty }; } });
-        svg.addEventListener('pointerup', function () { drag = null; });
-        svg.addEventListener('pointerleave', function () { drag = null; });
+        // One pointer gesture: on a node it drags the node (a click without movement selects it); on the
+        // background it pans (a click without movement clears the selection).
+        let gesture = null;
+        svg.addEventListener('pointerdown', function (event) {
+            if (event.button !== 0) return;
+            const nodeEl = event.target.closest ? event.target.closest('.pg-graph-node') : null;
+            const c = toSvg(event.clientX, event.clientY);
+            gesture = { id: event.pointerId, key: nodeEl ? nodeEl.dataset.key : null, start: c, x: event.clientX, y: event.clientY, tx: tx, ty: ty, moved: false };
+            if (gesture.key) {
+                const b = body[gesture.key];
+                gesture.grab = { x: (c.x - tx) / scale - b.x, y: (c.y - ty) / scale - b.y };
+            }
+            try { svg.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+        });
         svg.addEventListener('pointermove', function (event) {
-            if (!drag) return;
-            const rect = svg.getBoundingClientRect();
-            tx = drag.tx + ((event.clientX - drag.x) / rect.width) * vbW;
-            ty = drag.ty + ((event.clientY - drag.y) / rect.height) * vbH;
+            if (!gesture || event.pointerId !== gesture.id) return;
+            if (!gesture.moved && Math.abs(event.clientX - gesture.x) + Math.abs(event.clientY - gesture.y) < 4) return;
+            const c = toSvg(event.clientX, event.clientY);
+            if (!gesture.moved) {
+                gesture.moved = true;
+                svg.classList.add(gesture.key ? 'is-dragging-node' : 'is-panning');
+                if (gesture.key) {
+                    userView = true;
+                    if (S.autorun) { gesture.live = true; sim.alphaTarget = 0.3; kick(); }
+                }
+            }
+            if (gesture.key) {
+                const x = (c.x - tx) / scale - gesture.grab.x; const y = (c.y - ty) / scale - gesture.grab.y;
+                if (gesture.live) { body[gesture.key].fx = x; body[gesture.key].fy = y; } else moveNode(gesture.key, x, y);
+            } else {
+                tx = gesture.tx + (c.x - gesture.start.x); ty = gesture.ty + (c.y - gesture.start.y);
+                userView = true;
+                apply();
+            }
+        });
+        const endGesture = function (event) {
+            if (!gesture || event.pointerId !== gesture.id) return;
+            const done = gesture;
+            gesture = null;
+            svg.classList.remove('is-dragging-node', 'is-panning');
+            if (done.live) {   // let go: the node rejoins the simulation, which cools down again
+                body[done.key].fx = null; body[done.key].fy = null;
+                sim.alphaTarget = 0;
+            }
+            try { svg.releasePointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+            if (event.type !== 'pointerup' || done.moved) return;
+            if (done.key) select(done.key, false);
+            else if (selectedKey) select(null, false);
+        };
+        svg.addEventListener('pointerup', endGesture);
+        svg.addEventListener('pointercancel', endGesture);
+        svg.addEventListener('dblclick', function (event) {
+            if (event.target.closest && event.target.closest('.pg-graph-node')) return;
+            fit(false);
+        });
+        nodeLayer.addEventListener('pointerover', function (event) {
+            if (gesture && gesture.moved) return;
+            const nodeEl = event.target.closest ? event.target.closest('.pg-graph-node') : null;
+            const key = nodeEl ? nodeEl.dataset.key : null;
+            if (key !== hoverKey) { hoverKey = key; paintFocus(); }
+        });
+        nodeLayer.addEventListener('pointerleave', function () {
+            if (hoverKey && !(gesture && gesture.moved)) { hoverKey = null; paintFocus(); }
+        });
+        nodeLayer.addEventListener('keydown', function (event) {
+            const nodeEl = event.target.closest ? event.target.closest('.pg-graph-node') : null;
+            if (!nodeEl) return;
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(nodeEl.dataset.key, true); }
+        });
+        nodeLayer.addEventListener('focusin', function (event) {
+            const nodeEl = event.target.closest ? event.target.closest('.pg-graph-node') : null;
+            if (nodeEl && !(gesture && gesture.moved)) { hoverKey = nodeEl.dataset.key; paintFocus(); }
+        });
+        nodeLayer.addEventListener('focusout', function () { if (hoverKey) { hoverKey = null; paintFocus(); } });
+        svg.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && selectedKey) { event.stopPropagation(); select(null, false); }
+            else if (event.key === '+' || event.key === '=') zoomAt(1.25, width / 2, height / 2);
+            else if (event.key === '-') zoomAt(1 / 1.25, width / 2, height / 2);
+        });
+
+        // ---- settings panel (gear, top right), as in Obsidian: Filters, Display, Forces
+        const restyle = function () {
+            nodes.forEach(function (node) {
+                const r = radius(node.key);
+                circles[node.key].setAttribute('r', r);
+                texts[node.key].setAttribute('y', r);
+            });
+            edgeRecs.forEach(function (rec) { setMarker(rec, rec.el.classList.contains('is-hot')); placeEdge(rec); });
             apply();
+        };
+        const animate = function () {   // start the layout over from the spiral and watch it unfold
+            seed(true);
+            sim.alpha = 1; sim.alphaTarget = 0;
+            oneShot = !S.autorun;
+            drawAll();
+            fit(false);
+            kick();
+        };
+        const switchRow = function (text, key, hint, onChange) {
+            const input = h('input', { type: 'checkbox', class: 'pg-switch-input', role: 'switch' });
+            input.checked = !!S[key];
+            input.addEventListener('change', function () { S[key] = input.checked; saveSettings(); onChange(input.checked); });
+            return h('label', { class: 'pg-gs-row', title: hint || null }, [
+                h('span', { class: 'pg-gs-label', text: text }), input, h('span', { class: 'pg-switch', 'aria-hidden': 'true' })]);
+        };
+        const sliderRow = function (text, key, min, max, stepBy, onInput) {
+            const shown = function () { return String(Math.round(S[key] * 100) / 100); };
+            const value = h('span', { class: 'pg-gs-val', text: shown() });
+            const input = h('input', { type: 'range', class: 'pg-gs-range', min: String(min), max: String(max), step: String(stepBy), 'aria-label': text });
+            input.value = String(S[key]);
+            input.addEventListener('input', function () { S[key] = parseFloat(input.value); value.textContent = shown(); onInput(); });
+            input.addEventListener('change', saveSettings);
+            return h('label', { class: 'pg-gs-row pg-gs-slider' }, [h('span', { class: 'pg-gs-label' }, [text, value]), input]);
+        };
+        const section = function (id, title, rows) {
+            const content = h('div', { class: 'pg-gs-body' }, rows);
+            const head = h('button', { type: 'button', class: 'pg-gs-head', 'aria-expanded': S.open[id] ? 'true' : 'false' },
+                [h('span', { class: 'pg-gs-chev', 'aria-hidden': 'true' }), h('span', { text: title })]);
+            content.hidden = !S.open[id];
+            head.addEventListener('click', function () {
+                S.open[id] = !S.open[id];
+                content.hidden = !S.open[id];
+                head.setAttribute('aria-expanded', S.open[id] ? 'true' : 'false');
+                saveSettings();
+            });
+            return h('div', { class: 'pg-gs-section' }, [head, content]);
+        };
+        const rebuild = function () { if (typeof opts.rebuild === 'function') opts.rebuild(); };
+        const panel = h('div', { class: 'pg-gs', role: 'group', 'aria-label': 'Graph settings' }, [
+            section('filters', 'Filters', [
+                switchRow('Orphans' + (hiddenOrphans ? ' (' + hiddenOrphans + ' hidden)' : ''), 'orphans', 'Show nodes without any relationship', rebuild),
+            ]),
+            section('display', 'Display', [
+                switchRow('Arrows', 'arrows', 'Show which way each relationship points', restyle),
+                switchRow('Colour by type', 'colorGroups', 'Colour nodes by their type, as in the legend below', restyle),
+                sliderRow('Text fade threshold', 'textFade', -3, 3, 0.1, apply),
+                sliderRow('Node size', 'nodeSize', 0.4, 3, 0.1, restyle),
+                sliderRow('Link thickness', 'linkWidth', 0.3, 4, 0.1, apply),
+                button('Animate', 'pg-btn pg-btn-sm pg-gs-animate', animate, 'play'),
+            ]),
+            section('forces', 'Forces', [
+                sliderRow('Center force', 'center', 0, 1, 0.01, reheat),
+                sliderRow('Repel force', 'repel', 0, 20, 0.5, reheat),
+                sliderRow('Link force', 'linkForce', 0, 1, 0.01, reheat),
+                sliderRow('Link distance', 'linkDistance', 20, 300, 5, reheat),
+            ]),
+            h('div', { class: 'pg-gs-foot' }, [button('Restore defaults', 'pg-link-btn', function () {
+                Object.keys(SETTING_DEFAULTS).forEach(function (key) { if (key !== 'autorun') S[key] = SETTING_DEFAULTS[key]; });
+                saveSettings();
+                rebuild();
+            })]),
+        ]);
+        const gear = button('', 'pg-icon-btn pg-graph-ctl pg-gs-gear', null, 'settings');
+        gear.setAttribute('aria-label', 'Graph settings');
+        gear.title = 'Graph settings';
+        const setPanel = function (open) {
+            memo.panel = !!open;
+            panel.hidden = !open;
+            gear.classList.toggle('is-active', !!open);
+            gear.setAttribute('aria-expanded', open ? 'true' : 'false');
+        };
+        gear.addEventListener('click', function () { setPanel(panel.hidden); });
+        panel.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape') { event.stopPropagation(); setPanel(false); gear.focus(); }
         });
-        host.appendChild(svg);
+        setPanel(!!memo.panel);
+
+        // Autorun: the opt-in for a live layout. Off (the default) the graph is laid out once and stands still.
+        const autorunInput = h('input', { type: 'checkbox' });
+        autorunInput.checked = !!S.autorun;
+        const autorun = h('label', { class: 'pg-graph-ctl pg-graph-autorun',
+            title: 'Autorun: keep the physics running. The graph settles in motion and a dragged node pulls its neighbours along. Off: a still layout.' },
+        [autorunInput, h('span', { text: 'Autorun' })]);
+        autorunInput.addEventListener('change', function () {
+            S.autorun = autorunInput.checked;
+            saveSettings();
+            if (S.autorun) { kick(0.12); return; }
+            stop();
+            sim.alphaTarget = 0;
+            oneShot = false;
+            if (sim.alpha > sim.alphaMin) { sim.settle(300); drawAll(); if (!userView) fit(false); }
+        });
+
+        const zoomButton = function (name, label, onClick) {
+            const btn = button('', 'pg-icon-btn pg-graph-zoom-btn', onClick, name);
+            btn.setAttribute('aria-label', label);
+            btn.title = label;
+            return btn;
+        };
+        const stage = h('div', { class: 'pg-graph-stage' }, [
+            svg,
+            h('div', { class: 'pg-graph-controls' }, [autorun, gear]),
+            panel,
+            h('div', { class: 'pg-graph-zoom', role: 'group', 'aria-label': 'Zoom' }, [
+                zoomButton('plus', 'Zoom in', function () { zoomAt(1.3, width / 2, height / 2); }),
+                zoomButton('minus', 'Zoom out', function () { zoomAt(1 / 1.3, width / 2, height / 2); }),
+                zoomButton('fit', 'Fit the graph (double-click)', function () { fit(false); }),
+            ]),
+        ]);
+        host.appendChild(stage);
+
+        const counts = (data.stats && data.stats.labels) || {};
+        const shown = {};
+        nodes.forEach(function (node) { shown[node.label] = (shown[node.label] || 0) + 1; });
         const legend = h('div', { class: 'pg-graph-legend' });
-        labels.forEach(function (label) {
-            legend.appendChild(h('span', { class: 'pg-graph-legend-item' }, [
+        labels.filter(function (label) { return shown[label]; }).forEach(function (label) {
+            const item = h('button', { type: 'button', class: 'pg-graph-legend-item', 'aria-pressed': 'false',
+                title: 'Highlight every ' + label + ' (click again to clear)' }, [
                 h('span', { class: 'pg-graph-swatch', style: 'background:' + graphColor(label, labels) }),
-                h('span', { text: label + ' ' + data.stats.labels[label] }),
-            ]));
+                h('span', { text: label + ' ' + (counts[label] || shown[label]) }),
+            ]);
+            item.dataset.label = label;
+            item.addEventListener('click', function () { typeLabel = typeLabel === label ? null : label; paintType(); });
+            legend.appendChild(item);
         });
+        legend.appendChild(h('span', { class: 'pg-graph-hint', text: 'Scroll to zoom · drag to pan or move a node · double-click to fit' }));
         host.appendChild(legend);
-        host._select = function (key) { const el = nodeEls[key]; if (el) el.dispatchEvent(new Event('click')); };
+
+        apply();
+        drawAll();
+        fit(false);
+        if (memo.selected && byKey[memo.selected]) select(memo.selected, false);
+        kick();
+
+        return {
+            select: select,
+            fit: function () { fit(false); },
+            // Mark every node whose name, key or alias contains the text; returns how many match.
+            highlight: function (query) {
+                const q = String(query || '').trim().toLowerCase();
+                hits = !q ? [] : ranked.filter(function (node) {
+                    return (node.name || '').toLowerCase().indexOf(q) >= 0 || node.key.toLowerCase().indexOf(q) >= 0
+                        || (node.aliases || []).some(function (alias) { return String(alias).toLowerCase().indexOf(q) >= 0; });
+                }).map(function (node) { return node.key; });
+                hitIndex = -1;
+                svg.classList.toggle('has-search', !!q);
+                Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.toggle('is-hit', hits.indexOf(k) >= 0); });
+                return hits.length;
+            },
+            // Select and centre the next search hit; returns its position (1-based) or 0.
+            next: function () {
+                if (!hits.length) return 0;
+                hitIndex = (hitIndex + 1) % hits.length;
+                select(hits[hitIndex], true);
+                return hitIndex + 1;
+            },
+        };
     }
 
     // A button that opens a menu of checkboxes. `group` holds every dropdown of one view so that
@@ -307,14 +956,23 @@
             ]),
         ]));
         const status = h('span', { class: 'pg-muted pg-graph-status', 'aria-live': 'polite' });
-        const search = h('input', { type: 'search', class: 'pg-input pg-graph-search', placeholder: 'Find node…', 'aria-label': 'Find node' });
+        const search = h('input', { type: 'search', class: 'pg-input pg-graph-search', placeholder: 'Find node…', 'aria-label': 'Find node',
+            title: 'Matches stay highlighted; Enter jumps to the next one' });
+        const hitsLine = h('span', { class: 'pg-muted pg-graph-hits', 'aria-live': 'polite' });
         const dropdowns = [];
         const showDd = dropdown('Show', dropdowns, function () { renderShow(); });
         const storeDd = dropdown('Store', dropdowns, function () { renderStore(); });
-        const tools = h('div', { class: 'pg-graph-tools' }, [search, showDd.root, storeDd.root, status]);
+        const tools = h('div', { class: 'pg-graph-tools' }, [search, hitsLine, showDd.root, storeDd.root, status]);
         const errorLine = h('p', { class: 'pg-error', role: 'alert', hidden: 'hidden' });
         const canvas = h('div', { class: 'pg-graph-canvas' });
-        const side = h('aside', { class: 'pg-graph-side' }, [h('p', { class: 'pg-muted', text: 'Click a node for details.' })]);
+        const sideHint = function () {
+            clear(side);
+            side.appendChild(h('p', { class: 'pg-muted', text: 'Click a node for its details and relationships. Hover a node to see its neighbours; drag it to move it.' }));
+        };
+        const side = h('aside', { class: 'pg-graph-side' });
+        sideHint();
+        const memo = graphMemo(opts.projectId);
+        let graph = null;   // the drawn canvas (renderGraphCanvas handle)
         host.appendChild(tools);
         host.appendChild(errorLine);
         host.appendChild(h('div', { class: 'pg-graph-layout' }, [canvas, side]));
@@ -448,7 +1106,8 @@
             storeDd.place();
         };
 
-        const showNode = async function (node) {
+        const showNode = function (node) {
+            if (!node) { sideHint(); return; }
             clear(side);
             side.appendChild(h('div', { class: 'pg-graph-node-head' }, [
                 h('span', { class: 'pg-art-badge', text: node.label }),
@@ -470,14 +1129,18 @@
             if (rels.length) {
                 side.appendChild(h('div', { class: 'pg-tool-detail-label', text: 'Relationships (' + rels.length + ')' }));
                 const ul = h('ul', { class: 'pg-graph-rels' });
+                const names = {};
+                (current.nodes || []).forEach(function (n) { names[n.key] = n.name || n.key; });
                 rels.slice(0, 60).forEach(function (e) {
                     const other = e.src === node.key ? e.dst : e.src;
                     const prov = [];
                     if (e.confidence != null) prov.push(Math.round(e.confidence * 100) + '%');
                     if (e.evidence) prov.push(e.evidence);
+                    const link = button(names[other] || other, 'pg-link-btn', function () { if (graph) graph.select(other, true); });
+                    link.title = other;
                     ul.appendChild(h('li', {}, [
                         h('span', { class: 'pg-muted', text: (e.src === node.key ? '→ ' : '← ') + e.rel + ' ' }),
-                        button(other, 'pg-link-btn', function () { if (canvas._select) canvas._select(other); }),
+                        link,
                         prov.length ? h('span', { class: 'pg-graph-prov', title: 'Confidence and evidence', text: prov.join(' · ') })
                             : (e.source === 'phonos' ? null : h('span', { class: 'pg-graph-prov is-none', text: 'no evidence' })),
                     ]));
@@ -491,14 +1154,25 @@
             ]));
         };
 
+        // Search marks the matches in place (no new layout); the first match is selected and centred.
+        let lastQuery = null;
+        let hitCount = 0;
+        const find = function (jump) {
+            if (!graph) { hitsLine.textContent = ''; return; }
+            const q = search.value.trim();
+            // Same text again (Enter): go on to the next match instead of starting over.
+            if (q !== lastQuery || !jump) { hitCount = graph.highlight(q); lastQuery = q; }
+            if (!q) { hitsLine.textContent = ''; return; }
+            if (!hitCount) { hitsLine.textContent = 'No match'; return; }
+            const at = jump ? graph.next() : 0;
+            hitsLine.textContent = at ? at + ' of ' + hitCount : hitCount + (hitCount === 1 ? ' match' : ' matches');
+        };
+
         const draw = function () {
-            const q = search.value.trim().toLowerCase();
-            const data = current;
-            renderGraphCanvas(canvas, data, showNode);
-            if (q) {
-                const hit = data.nodes.find(function (n) { return (n.name || '').toLowerCase().indexOf(q) >= 0 || n.key.toLowerCase().indexOf(q) >= 0; });
-                if (hit && canvas._select) canvas._select(hit.key);
-            }
+            graph = renderGraphCanvas(canvas, current, { onSelect: showNode, memo: memo, rebuild: function () { draw(); } });
+            lastQuery = null;
+            if (!graph) sideHint();
+            if (search.value.trim()) find(false);
         };
 
         const load = async function () {
@@ -519,7 +1193,10 @@
             }
         };
         let timer = null;
-        search.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(function () { if (current) draw(); }, 250); });
+        search.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(function () { find(true); }, 200); });
+        search.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter') { event.preventDefault(); clearTimeout(timer); find(true); }
+        });
         load();
         return { refresh: load };
     }

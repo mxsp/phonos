@@ -70,10 +70,11 @@ try:
 except (TypeError, ValueError):
     EVO2_INITIAL_CONNECT_TIMEOUT = 20
 
+# Matches the poll window: a hosted job that queues for minutes must not be cut off and resubmitted.
 try:
-    EVO2_INITIAL_READ_TIMEOUT = max(30, int(os.getenv("EVO2_INITIAL_READ_TIMEOUT", "300")))
+    EVO2_INITIAL_READ_TIMEOUT = max(30, int(os.getenv("EVO2_INITIAL_READ_TIMEOUT", "900")))
 except (TypeError, ValueError):
-    EVO2_INITIAL_READ_TIMEOUT = 300
+    EVO2_INITIAL_READ_TIMEOUT = 900
 
 try:
     EVO2_INITIAL_REQUEST_RETRIES = max(1, int(os.getenv("EVO2_INITIAL_REQUEST_RETRIES", "3")))
@@ -227,6 +228,13 @@ def call_evo2_api(
                 timeout=(EVO2_INITIAL_CONNECT_TIMEOUT, _read_timeout(NVIDIA_EVO2_URL, EVO2_INITIAL_READ_TIMEOUT))
             )
             break
+        except requests.exceptions.ReadTimeout:
+            # The request reached the server and may still be running: do not queue a second copy.
+            logger.error(
+                "Initial Evo2 request got no answer within "
+                f"{EVO2_INITIAL_READ_TIMEOUT}s; not resubmitting (it may still be running upstream)"
+            )
+            raise
         except requests.exceptions.Timeout:
             logger.warning(
                 "Initial Evo2 request timed out "

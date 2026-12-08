@@ -221,32 +221,69 @@ def _angle_between_vectors_deg(v1, v2):
 # ============================================================================
 # Protein parsing (Biopython)
 # ============================================================================
+# Polymer residues (canonical + modified AAs + DNA/RNA) used to guarantee
+# non-polymer ligands written with group_PDB=ATOM in predicted mmCIFs (Boltz2,
+# Chai, OpenFold3) never contaminate the protein-side atom list.
+POLYMER_RESNAMES = {
+    'ALA', 'ARG', 'ASN', 'ASP', 'CYS', 'GLN', 'GLU', 'GLY', 'HIS', 'ILE',
+    'LEU', 'LYS', 'MET', 'PHE', 'PRO', 'SER', 'THR', 'TRP', 'TYR', 'VAL',
+    'MSE', 'SEC', 'PYL', 'ASX', 'GLX', 'HID', 'HIE', 'HIP', 'CYX', 'CYM',
+    'ASH', 'GLH', 'LYN', 'SEP', 'TPO', 'PTR', 'CSO', 'CME',
+    'A', 'C', 'G', 'U', 'I', 'DA', 'DC', 'DG', 'DT', 'DU', 'DI',
+    'ADE', 'CYT', 'GUA', 'URA', 'THY',
+}
+
+
 def _parse_protein_atoms(protein_text: str, fmt: str) -> list:
     """Returns a flat list of dicts: {coord, element, atom_name, resname,
-    resnum, chain, residue} for every protein atom, via Biopython."""
+    resnum, chain} for every polymer atom, via Biopython."""
     from Bio.PDB import PDBParser, MMCIFParser
 
     fmt = (fmt or 'pdb').lower()
-    handle = io.StringIO(protein_text)
     if fmt in ('cif', 'mmcif'):
-        parser = MMCIFParser(QUIET=True)
+        try:
+            handle = io.StringIO(protein_text)
+            structure = MMCIFParser(QUIET=True).get_structure('protein', handle)
+        except Exception:
+            # Minimal / predicted mmCIFs (Boltz2/Chai/OpenFold3) can omit optional columns
+            # like _atom_site.label_alt_id that Biopython's MMCIFParser requires.
+            from .ligand_split import _parse_cif_atom_records
+            atoms = []
+            for rec in _parse_cif_atom_records(protein_text.split('\n')):
+                if rec['group'] != 'ATOM' or rec['resname'] not in POLYMER_RESNAMES:
+                    continue
+                try:
+                    resnum = int(rec['resnum'])
+                except (TypeError, ValueError):
+                    continue
+                atoms.append({
+                    'coord': (rec['x'], rec['y'], rec['z']),
+                    'element': rec['element'],
+                    'atom_name': rec['atom_name'],
+                    'resname': rec['resname'],
+                    'resnum': resnum,
+                    'chain': rec['chain'],
+                })
+            return atoms
     else:
-        parser = PDBParser(QUIET=True)
-    structure = parser.get_structure('protein', handle)
+        handle = io.StringIO(protein_text)
+        structure = PDBParser(QUIET=True).get_structure('protein', handle)
 
     atoms = []
     for model in structure:
         for chain in model:
             for residue in chain:
-                resname = residue.get_resname()
+                resname = residue.get_resname().strip().upper()
                 hetflag = residue.id[0]
                 if hetflag != ' ':
                     continue  # skip HETATM/water in the protein-side atom list
+                if resname not in POLYMER_RESNAMES:
+                    continue  # skip non-polymer ligands tagged as ATOM in predicted mmCIFs
                 for atom in residue:
                     atoms.append({
                         'coord': tuple(float(x) for x in atom.get_coord()),
-                        'element': (atom.element or atom.get_name()[0]).upper(),
-                        'atom_name': atom.get_name(),
+                        'element': (atom.element or atom.get_name()[0]).strip().upper(),
+                        'atom_name': atom.get_name().strip(),
                         'resname': resname,
                         'resnum': residue.id[1],
                         'chain': chain.id,
@@ -266,9 +303,42 @@ def _parse_het_atoms(protein_text: str, fmt: str) -> tuple:
     from Bio.PDB import PDBParser, MMCIFParser
 
     fmt = (fmt or 'pdb').lower()
-    handle = io.StringIO(protein_text)
-    parser = MMCIFParser(QUIET=True) if fmt in ('cif', 'mmcif') else PDBParser(QUIET=True)
-    structure = parser.get_structure('het', handle)
+    if fmt in ('cif', 'mmcif'):
+        try:
+            handle = io.StringIO(protein_text)
+            structure = MMCIFParser(QUIET=True).get_structure('het', handle)
+        except Exception:
+            from .ligand_split import _parse_cif_atom_records
+            waters, metals = [], []
+            het_by_res = {}
+            for rec in _parse_cif_atom_records(protein_text.split('\n')):
+                if rec['group'] != 'HETATM':
+                    continue
+                key = (rec['chain'], rec['resnum'], rec['resname'])
+                het_by_res.setdefault(key, []).append(rec)
+            for (_ch, _rn, resname), recs in het_by_res.items():
+                try:
+                    resnum_int = int(_rn)
+                except (TypeError, ValueError):
+                    resnum_int = 0
+                for rec in recs:
+                    record = {
+                        'coord': (rec['x'], rec['y'], rec['z']),
+                        'element': rec['element'],
+                        'atom_name': rec['atom_name'],
+                        'resname': resname,
+                        'resnum': resnum_int,
+                        'chain': rec['chain'],
+                    }
+                    if resname in WATER_RESNAMES:
+                        if rec['element'] == 'O':
+                            waters.append(record)
+                    elif rec['element'] in METAL_ELEMENTS and len(recs) == 1:
+                        metals.append(record)
+            return waters, metals
+    else:
+        handle = io.StringIO(protein_text)
+        structure = PDBParser(QUIET=True).get_structure('het', handle)
 
     waters, metals = [], []
     for model in structure:
@@ -378,8 +448,15 @@ def analyze_interactions(protein_text: str, protein_format: str,
     lig_atoms = _ligand_atoms(mol)
     feat_idx = _ligand_feature_index(features)
 
-    # Build a Biopython NeighborSearch index over protein atoms for fast
-    # proximity queries (same tool used elsewhere in structure_analysis.py).
+    # O(1) lookup for donor parent heavy atoms & fast spatial queries
+    atom_coord_index = {
+        (a['chain'], a['resnum'], a['atom_name']): a['coord']
+        for a in protein_atoms
+    }
+
+    def _r3(coord):
+        return [round(float(coord[0]), 3), round(float(coord[1]), 3), round(float(coord[2]), 3)]
+
     bio_atoms = []
     for i, a in enumerate(protein_atoms):
         ba = BioAtom(a['atom_name'], a['coord'], 0.0, 1.0, ' ', a['atom_name'], i, element=a['element'])
@@ -396,6 +473,8 @@ def analyze_interactions(protein_text: str, protein_format: str,
         for bio_atom in nearby:
             p = protein_lookup(bio_atom)
             d = _dist(lig_atom['coord'], p['coord'])
+            if d < 0.5:
+                continue  # guard against coordinate overlap / self-contact artifacts
 
             # ---- Hydrogen bond ----
             lig_is_donor = lig_atom['idx'] in feat_idx.get('Donor', set())
@@ -414,11 +493,6 @@ def analyze_interactions(protein_text: str, protein_format: str,
             if p['atom_name'] in sc_acceptor:
                 prot_acceptor = True
 
-            # Each check below is independent - a single atom pair can
-            # legitimately be classified as more than one interaction type
-            # (e.g. an amidinium...carboxylate contact is both a salt
-            # bridge and a hydrogen bond). Don't let one match suppress
-            # another for the same pair.
             if d <= HBOND_DISTANCE_CUTOFF and lig_atom['element'] in ('N', 'O', 'F', 'S'):
                 # Ligand donor -> protein acceptor
                 if lig_is_donor and prot_acceptor:
@@ -426,13 +500,13 @@ def analyze_interactions(protein_text: str, protein_format: str,
                         'type': 'hydrogen_bond', 'role': 'ligand_donor',
                         'distance': round(d, 2),
                         'protein': {'chain': p['chain'], 'resname': p['resname'], 'resnum': p['resnum'], 'atom': p['atom_name']},
+                        'protein_coord': _r3(p['coord']),
                         'ligand_atom_index': lig_atom['idx'], 'ligand_element': lig_atom['element'],
+                        'ligand_coord': _r3(lig_atom['coord']),
                     })
                 # Protein donor -> ligand acceptor, with directionality check
                 if prot_donor and lig_is_acceptor and prot_donor_parent:
-                    parent_coord = next((a['coord'] for a in protein_atoms
-                                          if a['chain'] == p['chain'] and a['resnum'] == p['resnum']
-                                          and a['atom_name'] == prot_donor_parent), None)
+                    parent_coord = atom_coord_index.get((p['chain'], p['resnum'], prot_donor_parent))
                     if parent_coord:
                         angle = _angle_deg(parent_coord, p['coord'], lig_atom['coord'])
                         if angle >= HBOND_MIN_DIRECTIONALITY_ANGLE:
@@ -440,24 +514,25 @@ def analyze_interactions(protein_text: str, protein_format: str,
                                 'type': 'hydrogen_bond', 'role': 'protein_donor',
                                 'distance': round(d, 2), 'angle': round(angle, 1),
                                 'protein': {'chain': p['chain'], 'resname': p['resname'], 'resnum': p['resnum'], 'atom': p['atom_name']},
+                                'protein_coord': _r3(p['coord']),
                                 'ligand_atom_index': lig_atom['idx'], 'ligand_element': lig_atom['element'],
+                                'ligand_coord': _r3(lig_atom['coord']),
                             })
 
             # ---- Hydrophobic contact ----
             if (lig_atom['idx'] in feat_idx.get('Hydrophobe', set()) or lig_atom['idx'] in feat_idx.get('LumpedHydrophobe', set())) \
                     and p['element'] == 'C' and lig_atom['element'] == 'C':
-                vdw_sum = lig_atom['vdw'] + 1.7  # carbon vdW radius (Biopython doesn't expose vdW; use RDKit's C value)
+                vdw_sum = lig_atom['vdw'] + 1.7
                 if d <= vdw_sum + HYDROPHOBIC_VDW_TOLERANCE:
                     interactions.append({
                         'type': 'hydrophobic', 'distance': round(d, 2),
                         'protein': {'chain': p['chain'], 'resname': p['resname'], 'resnum': p['resnum'], 'atom': p['atom_name']},
+                        'protein_coord': _r3(p['coord']),
                         'ligand_atom_index': lig_atom['idx'], 'ligand_element': lig_atom['element'],
+                        'ligand_coord': _r3(lig_atom['coord']),
                     })
 
             # ---- Halogen bond ----
-            # The sigma-hole sits on the far side of the C-X bond, so a genuine
-            # halogen bond needs a near-linear C-X...acceptor angle; a halogen
-            # merely close to an acceptor is not one.
             if (d <= HALOGEN_BOND_DISTANCE_CUTOFF
                     and lig_atom['element'] in HALOGENS and prot_acceptor):
                 parent_idx = lig_atom['neighbors'][0] if lig_atom['neighbors'] else None
@@ -469,7 +544,9 @@ def analyze_interactions(protein_text: str, protein_format: str,
                             'type': 'halogen_bond', 'distance': round(d, 2),
                             'angle': round(x_angle, 1),
                             'protein': {'chain': p['chain'], 'resname': p['resname'], 'resnum': p['resnum'], 'atom': p['atom_name']},
+                            'protein_coord': _r3(p['coord']),
                             'ligand_atom_index': lig_atom['idx'], 'ligand_element': lig_atom['element'],
+                            'ligand_coord': _r3(lig_atom['coord']),
                         })
 
             # ---- Salt bridge ----
@@ -482,13 +559,17 @@ def analyze_interactions(protein_text: str, protein_format: str,
                     interactions.append({
                         'type': 'salt_bridge', 'role': 'ligand_positive', 'distance': round(d, 2),
                         'protein': {'chain': p['chain'], 'resname': p['resname'], 'resnum': p['resnum'], 'atom': p['atom_name']},
+                        'protein_coord': _r3(p['coord']),
                         'ligand_atom_index': lig_atom['idx'], 'ligand_element': lig_atom['element'],
+                        'ligand_coord': _r3(lig_atom['coord']),
                     })
                 elif lig_neg and p['atom_name'] in prot_pos_atoms:
                     interactions.append({
                         'type': 'salt_bridge', 'role': 'ligand_negative', 'distance': round(d, 2),
                         'protein': {'chain': p['chain'], 'resname': p['resname'], 'resnum': p['resnum'], 'atom': p['atom_name']},
+                        'protein_coord': _r3(p['coord']),
                         'ligand_atom_index': lig_atom['idx'], 'ligand_element': lig_atom['element'],
+                        'ligand_coord': _r3(lig_atom['coord']),
                     })
 
     # ---- Pi-stacking: ligand aromatic rings vs protein aromatic residues ----
@@ -527,9 +608,9 @@ def analyze_interactions(protein_text: str, protein_format: str,
                     'geometry': 'face-to-face' if is_parallel else 'edge-to-face',
                     'distance': round(cd, 2), 'angle': round(normal_angle, 1),
                     'protein': {'chain': key[0], 'resname': key[2], 'resnum': key[1], 'atom': 'ring_centroid'},
+                    'protein_coord': _r3(p_centroid),
                     'ligand_atom_index': None, 'ligand_element': None,
-                    # Ring-level interactions have no single ligand atom; the 2D
-                    # diagram anchors them to the whole ring instead.
+                    'ligand_coord': _r3(lring['centroid']),
                     'ligand_atom_indices': list(lring['atom_ids']),
                 })
 
@@ -557,7 +638,9 @@ def analyze_interactions(protein_text: str, protein_format: str,
                     'distance': round(cd, 2), 'angle': round(offset, 1),
                     'protein': {'chain': key[0], 'resname': key[2], 'resnum': key[1],
                                 'atom': 'charge_centre'},
+                    'protein_coord': _r3(cat_centre),
                     'ligand_atom_index': None, 'ligand_element': None,
+                    'ligand_coord': _r3(lring['centroid']),
                     'ligand_atom_indices': list(lring['atom_ids']),
                 })
 
@@ -580,7 +663,9 @@ def analyze_interactions(protein_text: str, protein_format: str,
                     'distance': round(cd, 2), 'angle': round(offset, 1),
                     'protein': {'chain': key[0], 'resname': key[2], 'resnum': key[1],
                                 'atom': 'ring_centroid'},
+                    'protein_coord': _r3(p_centroid),
                     'ligand_atom_index': cat['idx'], 'ligand_element': cat['element'],
+                    'ligand_coord': _r3(cat['coord']),
                 })
 
     # ---- Metal coordination and water-mediated bridges ----
@@ -599,10 +684,9 @@ def analyze_interactions(protein_text: str, protein_format: str,
             d = _dist(metal['coord'], lig_atom['coord'])
             if d > METAL_COORDINATION_CUTOFF:
                 continue
-            # Report the protein-side residues completing the same shell, which is
-            # what makes a metal site interpretable rather than a bare contact.
             shell = []
-            for p in protein_atoms:
+            for bio_atom in ns.search(metal['coord'], METAL_COORDINATION_CUTOFF, level='A'):
+                p = protein_lookup(bio_atom)
                 if p['atom_name'] not in METAL_PROTEIN_ATOMS.get(p['resname'], []):
                     continue
                 if _dist(metal['coord'], p['coord']) <= METAL_COORDINATION_CUTOFF:
@@ -611,15 +695,14 @@ def analyze_interactions(protein_text: str, protein_format: str,
                 'type': 'metal_coordination', 'distance': round(d, 2),
                 'protein': {'chain': metal['chain'], 'resname': metal['resname'],
                             'resnum': metal['resnum'], 'atom': metal['atom_name']},
+                'protein_coord': _r3(metal['coord']),
                 'metal_element': metal['element'],
                 'coordinating_residues': sorted(set(shell)),
                 'ligand_atom_index': lig_atom['idx'], 'ligand_element': lig_atom['element'],
+                'ligand_coord': _r3(lig_atom['coord']),
             })
 
     if waters:
-        # A bridging water must reach a ligand polar atom AND a protein polar atom
-        # at once. Waters are indexed first so the protein sweep runs only for the
-        # few waters that already touch the ligand.
         lig_polar = [a for a in lig_atoms
                      if a['element'] in ('N', 'O')
                      and (a['idx'] in feat_idx.get('Donor', set())
@@ -632,7 +715,9 @@ def analyze_interactions(protein_text: str, protein_format: str,
                     lig_side.append((d, lig_atom))
             if not lig_side:
                 continue
-            for p in protein_atoms:
+            dl, lig_atom = min(lig_side, key=lambda pair: pair[0])
+            for bio_atom in ns.search(water['coord'], WATER_BRIDGE_MAX_DISTANCE, level='A'):
+                p = protein_lookup(bio_atom)
                 if p['element'] not in ('N', 'O'):
                     continue
                 is_polar_site = (
@@ -646,17 +731,18 @@ def analyze_interactions(protein_text: str, protein_format: str,
                 dp = _dist(water['coord'], p['coord'])
                 if not (WATER_BRIDGE_MIN_DISTANCE <= dp <= WATER_BRIDGE_MAX_DISTANCE):
                     continue
-                dl, lig_atom = min(lig_side, key=lambda pair: pair[0])
                 interactions.append({
                     'type': 'water_bridge',
                     'distance': round(dl + dp, 2),
                     'ligand_water_distance': round(dl, 2),
                     'protein_water_distance': round(dp, 2),
                     'water': {'chain': water['chain'], 'resnum': water['resnum'],
-                              'resname': water['resname']},
+                              'resname': water['resname'], 'coord': _r3(water['coord'])},
                     'protein': {'chain': p['chain'], 'resname': p['resname'],
                                 'resnum': p['resnum'], 'atom': p['atom_name']},
+                    'protein_coord': _r3(p['coord']),
                     'ligand_atom_index': lig_atom['idx'], 'ligand_element': lig_atom['element'],
+                    'ligand_coord': _r3(lig_atom['coord']),
                 })
 
     counts = {}

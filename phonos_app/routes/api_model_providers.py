@@ -128,7 +128,12 @@ def api_save_builtin_model_override():
     data = request.get_json(silent=True) or {}
     model_id = (data.get("model_id") or "").strip()
     endpoint_url = (data.get("endpoint_url") or "").strip()
-    provider_id = (data.get("provider_id") or "nvidia-nim").strip()
+    try:
+        from ..helpers.model_location import ENDPOINT_SPECS as _EP_SPECS
+        default_provider = (_EP_SPECS.get(model_id) or {}).get("provider_id", "nvidia-nim")
+    except Exception:  # noqa: BLE001
+        default_provider = "nvidia-nim"
+    provider_id = (data.get("provider_id") or default_provider).strip()
 
     if not model_id:
         return jsonify({"status": "error", "message": "model_id is required."}), 400

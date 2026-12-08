@@ -60,9 +60,9 @@ HEARTBEAT_INTERVAL = 30
 
 # NVIDIA API configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url, post_read_timeout as _read_timeout
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url, post_read_timeout as _read_timeout
 NVIDIA_API_BASE = _nim_url((), "RFDIFFUSION_API_BASE", "https://health.api.nvidia.com/v1/biology")
 RFDIFFUSION_ENDPOINT = _nim_url(("type-12",), "RFDIFFUSION_API_URL", f"{NVIDIA_API_BASE}/ipd/rfdiffusion/generate")
 NVIDIA_STATUS_ENDPOINT = os.environ.get("RFDIFFUSION_STATUS_URL", "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status")
@@ -300,12 +300,15 @@ def call_rfdiffusion_api(
 
     logger.info(f"Calling RFDiffusion API with {diffusion_steps} steps, contigs: {contigs}")
 
+    # 10 minutes against NVIDIA's cloud (it answers 202 and we poll). A self-hosted container holds the POST open
+    # until the designs are done, which can take far longer, so it gets the self-hosted limit (3 h by default).
+    post_timeout = _read_timeout(RFDIFFUSION_ENDPOINT, 600)
     try:
         response = requests.post(
             RFDIFFUSION_ENDPOINT,
             headers=headers,
             json=payload,
-            timeout=600  # 10 minute timeout for diffusion
+            timeout=post_timeout
         )
 
         # Check for async task (202 Accepted)
@@ -325,7 +328,7 @@ def call_rfdiffusion_api(
         return response.json()
 
     except requests.exceptions.Timeout:
-        raise ValueError("API request timed out (600s)")
+        raise ValueError(f"API request timed out ({int(post_timeout)}s)")
     except requests.exceptions.RequestException as e:
         raise ValueError(f"API request failed: {str(e)}")
 

@@ -77,6 +77,10 @@ MODEL_TYPE_MAP = {
     # Evo2 (canonical id evo2; type-8 is an alias)
     'evo2': 'evo2',
     'type-8': 'evo2',
+    # AlphaGenome (canonical id alphagenome)
+    'alphagenome': 'alphagenome',
+    'alpha-genome': 'alphagenome',
+    'alpha_genome': 'alphagenome',
     # Boltz2 (canonical id type-9)
     'boltz2': 'type-9',
     'type-9': 'type-9',

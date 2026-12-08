@@ -22,6 +22,11 @@
     {% endif %}
     {% include '_molstar_head.html' %}
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.js"></script>
+    {% if alphagenome_view %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/alphagenome_output.css') }}">
+    <script type="application/json" id="alphagenome-data">{{ alphagenome_view.js_data | tojson }}</script>
+    <script defer src="{{ url_for('static', filename='js/alphagenome_output.js') }}"></script>
+    {% endif %}
     <script src="{{ url_for('static', filename='js/job-prefetch.js') }}"></script>
     <script src="{{ url_for('static', filename='js/model_io.js') }}"></script>
     {% include "_i18n_scripts.html" %}
@@ -850,6 +855,10 @@
                         {% if evo2_view %}
                         <button class="tab-btn active" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.overview">Overview</button>
                         <button class="tab-btn" onclick="switchTab('sequence')" data-i18n="viewOutput.tabs.dnaSequence">Sequence</button>
+                        {% elif cellgemma_view %}
+                        <button class="tab-btn active" onclick="switchTab('metrics')">Perturbation response</button>
+                        {% elif alphagenome_view %}
+                        <button class="tab-btn active" onclick="switchTab('metrics')">Regulatory Genomics</button>
                         {% elif job.model in ['molmim', 'genmol'] %}
                         <button class="tab-btn active" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.metrics">Metrics &amp; Molecules</button>
                         {% else %}
@@ -1773,6 +1782,10 @@
                         
                         {% elif evo2_view %}
                             {% include 'partials/_evo2_overview.html' %}
+                        {% elif cellgemma_view %}
+                            {% include 'partials/_cellgemma_overview.html' %}
+                        {% elif alphagenome_view %}
+                            {% include 'partials/_alphagenome_overview.html' %}
                         {% else %}
                             <div style="padding: 24px; text-align: center; color: var(--text-tertiary);" data-i18n="viewOutput.metrics.noAdvancedMetrics">
                                 No advanced metrics available for this model type.

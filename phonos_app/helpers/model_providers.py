@@ -46,7 +46,26 @@ BIO_PROVIDER_PRESETS: List[Dict[str, Any]] = [
         "url_label": "NVIDIA NIM Base URL",
         "auth_type": "bearer",
         "keyless": False,
+        "key_url": "https://build.nvidia.com/",
+        "docs_url": "https://docs.nvidia.com/nim/bionemo/",
         "description": "Powers Boltz-2, OpenFold3, DiffDock, RFdiffusion, ProteinMPNN, Evo 2, GenMol & MolMIM.",
+    },
+    {
+        "id": "alphagenome",
+        "label": "Google DeepMind AlphaGenome API",
+        "category": "bio_cloud",
+        "base_url": "https://gdmscience.googleapis.com",
+        "test_url": "https://gdmscience.googleapis.com",
+        "env_var": "ALPHAGENOME_API_KEY",
+        "key_label": "AlphaGenome API Key",
+        "key_placeholder": "Enter Google DeepMind AlphaGenome API key",
+        "url_label": "AlphaGenome API Endpoint",
+        "auth_type": "alphagenome",
+        "keyless": False,
+        "key_url": "https://deepmind.google.com/science/alphagenome",
+        "docs_url": "https://www.alphagenomedocs.com/",
+        "terms_url": "https://deepmind.google.com/science/alphagenome/model-terms",
+        "description": "Powers hosted AlphaGenome regulatory genomics predictions (up to 1 Mb DNA, variant effects, RNA-seq, splicing, ATAC, CAGE, contact maps). Non-commercial research use only.",
     },
     {
         "id": "wolfram",
@@ -93,7 +112,8 @@ BIO_PROVIDER_PRESETS.append({
     "url_label": "Hugging Face URL",
     "auth_type": "bearer",
     "keyless": False,
-    "description": "Downloads gated model weights (e.g. OpenFold3, ESM3) when you deploy them in Model Library. "
+    "key_url": "https://huggingface.co/settings/tokens",
+    "description": "Downloads gated model weights (e.g. AlphaGenome, OpenFold3, ESM3) when you deploy them in Model Library. "
                    "Create a read token at huggingface.co/settings/tokens and accept each model's terms on its page.",
 })
 
@@ -101,6 +121,9 @@ PRESET_BY_ID = {p["id"]: p for p in BIO_PROVIDER_PRESETS}
 PROVIDER_ALIASES = {
     "nvidia": "nvidia-nim",
     "nvidia-nim": "nvidia-nim",
+    "alphagenome": "alphagenome",
+    "alpha-genome": "alphagenome",
+    "deepmind-alphagenome": "alphagenome",
     "wolfram": "wolfram",
     "ibm": "ibm-cloud",
     "ibm-cloud": "ibm-cloud",
@@ -222,6 +245,8 @@ def resolve_provider_credentials(provider_id: str = "nvidia-nim", user_id: Optio
     preset = PRESET_BY_ID.get(provider_id, {})
     env_name = preset.get("env_var") or ""
     env_val = os.environ.get(env_name, "").strip() if env_name else ""
+    if not env_val and provider_id == "alphagenome":
+        env_val = os.environ.get("ALPHA_GENOME_API_KEY", "").strip()
     if env_val == "nvapi-YOUR_API_KEY_HERE":
         env_val = ""
     base_url = preset.get("base_url") or ""
@@ -293,6 +318,12 @@ def resolve_nvidia_api_key(user_id: Optional[int] = None, db=None) -> str:
     return creds["api_key"]
 
 
+def resolve_alphagenome_api_key(user_id: Optional[int] = None, db=None) -> str:
+    """Drop-in runtime helper for Google DeepMind AlphaGenome API routes & workers."""
+    creds = resolve_provider_credentials("alphagenome", user_id=user_id, db=db)
+    return creds["api_key"]
+
+
 def resolve_wolfram_api_key(db=None) -> str:
     """Drop-in runtime helper for Wolfram license / API key."""
     creds = resolve_provider_credentials("wolfram", db=db)
@@ -360,6 +391,9 @@ def list_providers_public(db, user_id: Optional[int] = None) -> List[Dict[str, A
             "key_source": resolved["key_source"],
             "key_hint": key_hint(resolved["api_key"]),
             "last_test": get_last_test(db, pid),
+            "key_url": preset.get("key_url", ""),
+            "docs_url": preset.get("docs_url", ""),
+            "terms_url": preset.get("terms_url", ""),
             "description": preset["description"],
         })
     return out
@@ -401,6 +435,7 @@ def record_test_result(db, provider_id: str, result: Dict[str, Any]) -> None:
 
 _ENV_FOR_PROVIDER = {
     "nvidia-nim": "NVIDIA_API_KEY",
+    "alphagenome": "ALPHAGENOME_API_KEY",
     "wolfram": "WOLFRAM_LICENSE",
     "ibm-cloud": "IBM_QUANTUM_API_KEY",
 }
@@ -518,6 +553,8 @@ def save_instance_provider(
     plain = open_secret(new_enc)
     if provider_id == "nvidia-nim":
         _sync_env("NVIDIA_API_KEY", plain, clearing=clear_key)
+    elif provider_id == "alphagenome":
+        _sync_env("ALPHAGENOME_API_KEY", plain, clearing=clear_key)
     elif provider_id == "wolfram":
         _sync_env("WOLFRAM_LICENSE", plain, clearing=clear_key)
         if new_url:
@@ -576,6 +613,97 @@ def test_provider_connection(provider_id: str, user_id: Optional[int] = None, db
         return {"ok": False, "error": "No API key configured for this provider."}
 
     t0 = time.monotonic()
+    if auth_type == "alphagenome":
+        base = (custom_url or "").strip() or creds["base_url"] or preset.get("base_url") or "https://gdmscience.googleapis.com"
+        try:
+            clean_base = validate_endpoint_url(base)
+        except ValueError as ve:
+            return {"ok": False, "error": str(ve)}
+        parsed = urllib.parse.urlparse(clean_base)
+        host = (parsed.hostname or "").lower()
+        is_google = host == "gdmscience.googleapis.com" or host.endswith(".googleapis.com")
+        if not is_google:
+            # Self-hosted AlphaGenome container: probe health endpoint without sending the DeepMind API key.
+            for probe_path in ("/v1/health/ready", "/health"):
+                probe_url = clean_base.rstrip("/") + probe_path
+                req = urllib.request.Request(
+                    probe_url,
+                    headers={"Accept": "application/json", "User-Agent": "phonos-provider-probe/1.0"},
+                    method="GET",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310
+                        ms = int((time.monotonic() - t0) * 1000)
+                        return {
+                            "ok": True,
+                            "status_code": resp.status,
+                            "latency_ms": ms,
+                            "key_source": creds["key_source"],
+                            "detail": f"Self-hosted AlphaGenome server reachable at {clean_base}.",
+                        }
+                except Exception:
+                    continue
+            ms = int((time.monotonic() - t0) * 1000)
+            return {"ok": False, "latency_ms": ms, "error": f"AlphaGenome server at {clean_base} is unreachable."}
+
+        # Hosted Google DeepMind AlphaGenome API (gRPC over TLS on gdmscience.googleapis.com:443).
+        try:
+            from production.alphagenome_worker import ensure_alphagenome_client
+
+            dna_client, _genome = ensure_alphagenome_client()
+        except Exception:
+            try:
+                from alphagenome.models.v1 import dna_client  # type: ignore
+            except ImportError:
+                try:
+                    from alphagenome.models import dna_client  # type: ignore
+                except ImportError:
+                    dna_client = None
+
+        if dna_client is None:
+            import socket
+            import ssl
+
+            port = parsed.port or 443
+            try:
+                ctx = ssl.create_default_context()
+                with socket.create_connection((host, port), timeout=8) as sock:
+                    with ctx.wrap_socket(sock, server_hostname=host):
+                        pass
+                ms = int((time.monotonic() - t0) * 1000)
+                return {
+                    "ok": True,
+                    "status_code": 200,
+                    "latency_ms": ms,
+                    "key_source": creds["key_source"],
+                    "detail": (
+                        f"API key stored and {host}:{port} is reachable over TLS. "
+                        "Install `pip install alphagenome` on the Phonos server to enable live hosted API inference "
+                        "and full key verification."
+                    ),
+                }
+            except Exception as exc:
+                ms = int((time.monotonic() - t0) * 1000)
+                return {"ok": False, "latency_ms": ms, "error": f"Could not reach {host}:{port}: {exc}"}
+
+        try:
+            port = parsed.port or 443
+            address = f"dns:///{host}:{port}"
+            client = dna_client.create(api_key=api_key, address=address)
+            if hasattr(client, "output_metadata"):
+                client.output_metadata(dna_client.Organism.HOMO_SAPIENS)
+            ms = int((time.monotonic() - t0) * 1000)
+            return {
+                "ok": True,
+                "status_code": 200,
+                "latency_ms": ms,
+                "key_source": creds["key_source"],
+                "detail": f"Google DeepMind AlphaGenome API key verified ({host}).",
+            }
+        except Exception as exc:
+            ms = int((time.monotonic() - t0) * 1000)
+            return {"ok": False, "latency_ms": ms, "error": f"AlphaGenome API verification failed: {exc}"}
+
     if auth_type == "ibm_iam":
         # Validate IBM Cloud API key via IBM Cloud IAM OAuth token exchange
         iam_url = "https://iam.cloud.ibm.com/identity/token"

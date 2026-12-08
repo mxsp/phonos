@@ -368,12 +368,30 @@ Default harness parameters (`phonos_app/agent/settings.py`): `max_steps=16` (cap
   the optional `voice` extra (`pip install -e ".[voice]"`: faster-whisper, PyAV,
   Piper) the server recognises (`POST /api/agent/transcribe`, raw audio body, one
   recognition at a time, 120 s / 10 MB cap, container sniffed from the first bytes)
-  and speaks (`POST /api/agent/speech`, local Piper WAV, sentence by sentence with
-  prefetch). No audio or text leaves the machine. The page cuts an utterance on
-  silence, and speaking over the answer interrupts it (echo cancellation on).
-  `GET /api/agent/voice` reports what is installed. Without the extra the page falls
+  and speaks (`POST /api/agent/speech`, WAV, sentence by sentence with prefetch; the
+  first chunk is one sentence so playback starts early). No audio or text leaves the
+  machine. The page cuts an utterance on silence, and speaking over the answer
+  interrupts it (echo cancellation on).
+- **Phonos Voice** (`deploy/voice`, `helpers/voice_container.py`): the preferred
+  speech output, a sidecar container an admin builds once with **Copilot → Settings →
+  Harness & tool calling → Prepare voice** (about 1.2 GB; weights baked in and checked
+  against SHA-256, no network needed at runtime). It runs **Kokoro-82M** (Apache-2.0)
+  for English, Spanish, French, Italian, Portuguese and Hindi and **Piper** for German
+  (Thorsten high / medium) and as a light English stand-in (LJ Speech). It exists
+  because onnxruntime and espeak-ng publish no wheels for Alpine/musl or very new
+  Pythons, and it keeps their GPL parts out of the Phonos process. The container
+  starts on first use (or when the Speak toggle is on), `127.0.0.1` only, all
+  capabilities dropped, read-only root, 1.5 GB memory limit, random token, and it is
+  stopped when Phonos exits. The **Voice (Read aloud)** setting chooses: *Auto*
+  (default) times each voice once per container start and uses the natural one only
+  if it speaks faster than 0.7 x real time on this CPU, else the Piper voice; *Natural*
+  always Kokoro / Thorsten high; *Fast* always Piper. `GET /api/agent/voice` warms the
+  voice for the browser language in the background and reports the voices, the
+  choice per language and the measured speeds. `PHONOS_VOICE_TTS_URL` (+
+  `PHONOS_VOICE_TTS_TOKEN`) points Phonos at a sidecar elsewhere instead.
+  `GET /api/agent/voice` reports what is installed. Without a server voice the page falls
   back to the browser SpeechRecognition / speechSynthesis, which may use the browser
-  vendor's service. Piper voices live in `PHONOS_VOICE_PIPER_DIR`
+  vendor's service. Piper voices for the in-process `[voice]` extra live in `PHONOS_VOICE_PIPER_DIR`
   (default `~/.local/share/phonos/piper-voices`, e.g. `en_US-lessac-medium` and `de_DE-thorsten-medium`; the voice matching the browser language is chosen, `python -m piper.download_voices
   --download-dir <dir> en_US-lessac-medium`); `PHONOS_VOICE_STT_MODEL` (default
   `small`) and `PHONOS_VOICE_STT_THREADS` tune recognition. A per-answer

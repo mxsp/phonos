@@ -112,7 +112,8 @@ def test_launcher_relaunch_starts_only_autostart_and_never_redeploys(monkeypatch
     assert calls == [("phonos-db-pg", "start"), ("models", False)]
     calls.clear()
     dep_installer.relaunch(None, ".", None, lambda *a, **k: None, explicit=True)
-    assert ("phonos-db-scratch", "start") in calls and ("phonos-model-x", "start") in calls
+    # "Relaunch services" / "Fix" starts stopped services, but never a model server outside autostart.
+    assert ("phonos-db-scratch", "start") in calls and ("phonos-model-x", "start") not in calls
 
 
 def test_relaunch_models_never_redeploys(monkeypatch):
@@ -135,6 +136,9 @@ def test_relaunch_models_never_redeploys(monkeypatch):
     started = dep_installer._relaunch_models(lambda line="", **k: lines.append(line), App(), explicit=False)
     assert started == ["chai1"] and deployed == [("chai1", "start")]
     assert any("Re-deploy it from Model Library" in line for line in lines)
+    deployed.clear()
+    started = dep_installer._relaunch_models(lambda line="", **k: lines.append(line), App(), explicit=True)
+    assert started == ["chai1"] and deployed == [("chai1", "start")]  # boltz2 (stopped, no autostart) stays off
 
 
 def test_no_phonos_container_recipe_asks_docker_to_restart_it():
@@ -142,6 +146,6 @@ def test_no_phonos_container_recipe_asks_docker_to_restart_it():
 
     root = pathlib.Path(__file__).resolve().parents[1] / "phonos_app" / "helpers"
     for name in ("container_manager.py", "shell_container.py", "browser_container.py", "sandbox_container.py",
-                 "model_deploy.py", "resource_guard.py"):
+                 "voice_container.py", "model_deploy.py", "resource_guard.py"):
         text = (root / name).read_text()
         assert '"unless-stopped"' not in text.replace('"always", "unless-stopped"', ""), name

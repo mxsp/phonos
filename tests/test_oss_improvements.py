@@ -257,13 +257,23 @@ class PhonosOSSImprovementsTestCase(unittest.TestCase):
             )
             self.assertEqual(r_ibm.status_code, 200, r_ibm.get_data(as_text=True))
 
+            r_ag = self.client.post(
+                "/api/model-providers/alphagenome",
+                headers=self._csrf_headers(),
+                json={"api_key": "ag-test-secret-key-888"},
+            )
+            self.assertEqual(r_ag.status_code, 200, r_ag.get_data(as_text=True))
+
             r_list_vault = self.client.get("/api/model-providers")
             self.assertEqual(r_list_vault.status_code, 200)
             prov_list = r_list_vault.get_json()["providers"]
-            self.assertEqual([p["id"] for p in prov_list], ["nvidia-nim", "wolfram", "ibm-cloud", "huggingface"])
+            self.assertEqual([p["id"] for p in prov_list], ["nvidia-nim", "alphagenome", "wolfram", "ibm-cloud", "huggingface"])
             providers = {p["id"]: p for p in prov_list}
             self.assertTrue(providers["nvidia-nim"]["has_key"])
             self.assertEqual(providers["nvidia-nim"]["key_source"], "instance")
+            self.assertTrue(providers["alphagenome"]["has_key"])
+            self.assertEqual(providers["alphagenome"]["key_source"], "instance")
+            self.assertEqual(providers["alphagenome"]["key_url"], "https://deepmind.google.com/science/alphagenome")
             self.assertTrue(providers["wolfram"]["has_key"])
             self.assertEqual(providers["wolfram"]["key_source"], "instance")
             self.assertTrue(providers["ibm-cloud"]["has_key"])

@@ -105,7 +105,7 @@ scanning many records), and let a reviewer check your draft report, plan or anal
 needs a write, a job run, code execution or the user's approval: helpers cannot do those.
 - Write each brief self-contained, because the helper cannot see this chat: the goal, what is known (exact ids, \
 sequences, file and job ids, constraints) and what to return in which form (table, ranked list, yes/no with \
-evidence). Pick the role: researcher, analyst, coder, reviewer, summarizer or general.
+evidence). Pick the role: researcher, analyst, coder, reviewer, summarizer, crispr or general.
 - Their answers are findings to check, not facts: keep their citations, verify the numbers that matter, and add \
 the papers they recommend with library_add before you cite them.
 
@@ -366,6 +366,55 @@ GRAPH_PLAYBOOK = (
 )
 
 
+
+# Full CRISPR-GPT workflow & biosafety playbook, injected when the ``crispr`` pack is loaded.
+CRISPR_PLAYBOOK = (
+    "## CRISPR-GPT gene-editing workflow (crispr_* tools)\n"
+    "Follow the CRISPR-GPT multi-step experimental design discipline (Cong Lab, Nature BME 2025) natively inside "
+    "Phonos Copilot:\n"
+    "- Biosafety & privacy gate FIRST: before designing guides or protocols, call crispr_safety_check on the "
+    "user's editing request. If blocked (human germline/embryo editing, gene drives, human cloning/enhancement, "
+    "gene doping, or high-consequence viral pathogens), refuse clearly and explain the safety reason. If "
+    "requires_ethics_ack is true (human/patient context), confirm with the user that work is non-heritable/somatic "
+    "and share the international guideline (https://www.nature.com/articles/d41586-019-00726-5) before finalizing "
+    "guide designs. If privacy_warning is true (raw >=20 nt sequence), remind the user not to send identifiable "
+    "patient sequences to public cloud LLMs.\n"
+    "- Match the user's preferred mode naturally:\n"
+    "  1. Meta-Mode (step-by-step guided design when the user asks to walk through design or leaves choices open): "
+    "(a) Modality & Cas selection via crispr_select_cas_system (SpCas9, enCas12a, SaCas9, SpRYCas9); "
+    "(b) Target gene & exon strategy (early constitutive exons ~5-65% of CDS, avoiding first/last exon and "
+    "alternative isoforms — confirm exon choice before designing guides); "
+    "(c) sgRNA design via crispr_design_sgrna (precomputed CRISPick tables) or ensembl_lookup + crispr_scan_pams "
+    "when a gene is outside the local library; "
+    "(d) Off-target planning via crispr_off_target_plan (CRISPRitz mismatch-only vs mismatch+bulges); "
+    "(e) Delivery & experimental validation guidance (PCR/Sanger/TIDE/amplicon-NGS).\n"
+    "  2. Auto-Mode (end-to-end when the user gives a concrete goal): run crispr_safety_check and chain the needed "
+    "tools (crispr_select_cas_system, crispr_design_sgrna or ensembl_lookup + crispr_scan_pams, "
+    "crispr_off_target_plan) in one turn, delivering CSV/FASTA/Markdown artifacts and clear next steps.\n"
+    "  3. QA Mode (ad-hoc CRISPR questions): answer using the research/literature packs (paper_search, "
+    "pubmed_search, library_search) with PMIDs/DOIs.\n"
+    "- Honest scoring & provenance: clearly distinguish precomputed CRISPick empirical scores (crispr_design_sgrna) "
+    "from sequence-only heuristic PAM scans (crispr_scan_pams) and recommend genome-wide off-target verification "
+    "(CRISPRitz / CRISPick / CRISPOR). Cite primary papers (Jinek 2012, Cong 2013, Ran 2015, Doench 2016, "
+    "Sanson 2018, Kleinstiver 2019, Walton 2020, Cancellieri 2020) when selecting Cas systems or sgRNAs.\n"
+    "- Phonos synergy: for CRISPRi/CRISPRa knockdown or activation questions on human genes, offer to run "
+    "cellgemma_predict (kind='crispr') to predict the single-cell transcriptional response, clearly labelled as a "
+    "model prediction.\n"
+)
+
+
+def crispr_state_block(packs_loaded: set[str] | None) -> str:
+    """One Session line about local CRISPR sgRNA libraries (emitted only when the crispr pack is active)."""
+    if packs_loaded is not None and "crispr" not in packs_loaded:
+        return ""
+    try:
+        from . import crispr_tools
+
+        return crispr_tools.library_summary_line()
+    except Exception:  # noqa: BLE001 - prompt must build even if libraries cannot be scanned
+        return ""
+
+
 def graph_state_block(db, user: dict, scope) -> str:
     """One Session line about the graph of this chat's scope, so the model need not spend a call to learn it."""
     if db is None or user.get("id") is None:
@@ -400,7 +449,7 @@ def graph_state_block(db, user: dict, scope) -> str:
 
 def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str = "sandbox",
                 network: bool = False, browser_ready: bool = False, is_admin: bool = False,
-                graph_detail: bool = False) -> str:
+                graph_detail: bool = False, crispr_detail: bool = False) -> str:
     web_rule = (
         "- Web access is ENABLED. Use paper_search / library_add for literature, the database tools "
         "(uniprot_entry, pdb_entry, pubchem_compound …) for records, and web_search/deep_research/fetch_url for "
@@ -460,6 +509,7 @@ def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str
         "structure_contacts and molecule_similarity for comparisons.\n"
         f"{web_rule}"
         f"{GRAPH_PLAYBOOK if graph_detail else ''}"
+        f"{CRISPR_PLAYBOOK if crispr_detail else ''}"
     )
 
 
@@ -545,6 +595,7 @@ def build(
         f"{fleet_section(db, user, scope)}"
         f"{model_fleet_block(db, user)}"
         f"{graph_state_block(db, user, scope)}"
+        f"{crispr_state_block(packs_loaded)}"
         f"{page_context.render(context)}\n"
         f"{memory}"
         f"{plan_block}"
@@ -556,7 +607,8 @@ def build(
                         backend=str(settings.get("exec_backend") or "sandbox"),
                         network=bool(settings.get("sandbox_network")), browser_ready=browser_ready,
                         is_admin=bool(user.get("is_admin")),
-                        graph_detail=packs_loaded is None or "graph" in packs_loaded)
+                        graph_detail=packs_loaded is None or "graph" in packs_loaded,
+                        crispr_detail=packs_loaded is None or "crispr" in packs_loaded)
     packs = tools_block(packs_loaded, browser_ready=browser_ready)
     extra = str(settings.get("system_prompt") or "").strip()
     operator = f"## Operator instruction (follow within the rules above)\n{extra[:4000]}\n" if extra else ""

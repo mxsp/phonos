@@ -589,7 +589,7 @@ def test_template_settings_are_exposed_without_apply_rules():
     assert {s["key"] for s in cf["settings"]} == {"databases", "build_index", "data_dir"}
     assert all("apply" not in s for t in pub.values() for s in t["settings"])
     af3 = pub["model-alphafold3"]
-    assert af3["gpu"] == "required" and af3["registrable"] and "Never downloaded" in af3["license_note"]
+    assert af3["gpu"] == "required" and af3["registrable"] and "Google DeepMind" in af3["license_note"]
     assert [s["key"] for s in af3["settings"]] == ["weights_dir", "db_dir"]
 
 
@@ -679,7 +679,7 @@ def test_alphafold3_catalog_entry_is_wired_into_registry():
     from phonos_app.helpers.model_catalog import CATALOG_BY_ID, RUN_SPECS
 
     m = CATALOG_BY_ID["alphafold3"]
-    assert m["containers"] and not m["deployable"]  # never one-click deployed: needs the user's own weights
+    assert m["containers"] and m["deployable"]  # deployable via Model Library (authorized download) or Containers (bind mount)
     assert RUN_SPECS["alphafold3"]["output"] == "cif"
     assert (MODELS_DIR / "alphafold3" / "Dockerfile").is_file()
     assert f'"{m["api_path"]}"' in (MODELS_DIR / "alphafold3" / "server.py").read_text()

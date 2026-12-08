@@ -6341,7 +6341,7 @@
         if (state.chat) params.set('chat', String(state.chat.id));
         if (opts.tab) params.set('tab', opts.tab);
         const url = '/agent?' + params.toString();
-        if (body.dataset.embedded === '1') window.open(url, '_blank', 'noopener');
+        if (body.dataset.embedded === '1' || opts.newTab) window.open(url, '_blank', 'noopener');
         else window.location.href = url;
     }
 
@@ -6569,18 +6569,29 @@
         if (embed) {
             ROOT.appendChild(shell);
         } else {
-            // No floating button: Copilot opens from the sidebar entry, the header button (any element with
-            // data-agent-open) and Ctrl+Shift+A.
+            // No floating button. The Copilot buttons (sidebar entry, header button: any element with
+            // data-agent-open) open the full page /agent, in a new tab on Ctrl/Cmd/Shift or middle click.
+            // data-agent-open="panel" (the notebook launcher) toggles this side panel instead, and
+            // Ctrl+Shift+A toggles it on every page.
             ROOT.appendChild(shell);
             state.stageEls.panel = shell;
             const toggle = function () {
                 if (shell.hidden) openPanel(); else closePanel();
             };
             document.querySelectorAll('[data-agent-open]').forEach(function (node) {
+                const panelOnly = node.getAttribute('data-agent-open') === 'panel';
                 node.addEventListener('click', function (event) {
                     event.preventDefault();
-                    toggle();
+                    if (panelOnly) toggle();
+                    else openAgentPage({ newTab: event.ctrlKey || event.metaKey || event.shiftKey });
                 });
+                if (!panelOnly) {
+                    node.addEventListener('auxclick', function (event) {
+                        if (event.button !== 1) return;
+                        event.preventDefault();
+                        openAgentPage({ newTab: true });
+                    });
+                }
             });
             document.addEventListener('keydown', function (event) {
                 if (event.ctrlKey && event.shiftKey && (event.key === 'A' || event.key === 'a')) {
@@ -6617,7 +6628,7 @@
         const panel = state.stageEls.panel;
         if (!panel) return;
         panel.hidden = false;
-        document.querySelectorAll('[data-agent-open]').forEach(function (node) { node.setAttribute('aria-expanded', 'true'); });
+        document.querySelectorAll('[data-agent-open="panel"]').forEach(function (node) { node.setAttribute('aria-expanded', 'true'); });
         state.context = currentContext();
         renderContextBar();
         updateFrameOverlay();
@@ -6628,7 +6639,7 @@
         const panel = state.stageEls.panel;
         if (!panel) return;
         panel.hidden = true;
-        document.querySelectorAll('[data-agent-open]').forEach(function (node) { node.setAttribute('aria-expanded', 'false'); });
+        document.querySelectorAll('[data-agent-open="panel"]').forEach(function (node) { node.setAttribute('aria-expanded', 'false'); });
     }
 
     // ---------------------------------------------------------------------
@@ -6802,8 +6813,9 @@
     // Global bridge for 3D Viewer & Notebook IDE 1-click Copilot prompts
     window.PhonosCopilotAsk = function (promptText) {
         try {
-            const openBtn = document.querySelector('[data-agent-open]');
-            if (openBtn && MODE !== 'page') openBtn.click();
+            // Keep the user on the page they asked from: open the side panel, not the full page.
+            const panel = state.stageEls && state.stageEls.panel;
+            if (MODE !== 'page' && panel && panel.hidden) openPanel();
             setTimeout(function () {
                 if (state.stageEls && state.stageEls.input) {
                     state.stageEls.input.value = String(promptText || '');

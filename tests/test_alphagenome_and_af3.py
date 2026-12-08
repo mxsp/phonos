@@ -805,3 +805,141 @@ def test_alphagenome_real_v2_sdk_importable():
     assert hasattr(dna_v2.DnaClient, "score_variant")
     assert hasattr(genome.Interval, "from_str")
     assert hasattr(genome.Variant, "from_str")
+
+
+# --------------------------------------------------------------------------- AlphaGenome: Polyadenylation + REF/ALT custom sequences
+def test_alphagenome_polyadenylation_is_a_supported_derived_output():
+    assert "POLYADENYLATION" in agw.SUPPORTED_OUTPUT_TYPES
+    assert "POLYADENYLATION" in agw.DERIVED_OUTPUT_TYPES
+    assert agw.normalize_requested_outputs("RNA_SEQ, polyadenylation") == ["RNA_SEQ", "POLYADENYLATION"]
+    # It is derived from RNA-seq, so it must not force API v2
+    assert agw.normalize_api_version("auto", outputs=["POLYADENYLATION"]) == "v1"
+    assert agw.normalize_requested_outputs(["POLYADENYLATION"], api_version="v2") == ["POLYADENYLATION"]
+    # explicit scorer lists keep the derived scorer, blank / recommended resolve by themselves
+    assert agw._with_derived_scorers("RNA_SEQ,ATAC", ["POLYADENYLATION"]) == ["RNA_SEQ", "ATAC", "POLYADENYLATION"]
+    assert agw._with_derived_scorers("", ["POLYADENYLATION"]) == ""
+    assert agw._with_derived_scorers("recommended", ["POLYADENYLATION"]) == "recommended"
+    assert agw._with_derived_scorers("RNA_SEQ", []) == "RNA_SEQ"
+
+
+def test_alphagenome_real_sdk_scores_polyadenylation_but_has_no_such_track():
+    for ver in ("v1", "v2"):
+        dna_client, _genome = agw.ensure_alphagenome_client(auto_install=False, api_version=ver)
+        assert not hasattr(dna_client.OutputType, "POLYADENYLATION")  # derived from RNA_SEQ, never requested as a track
+        vs_mod, _is_mod, _ism_mod = agw._import_scorers(api_version=ver)
+        assert "POLYADENYLATION" in vs_mod.RECOMMENDED_VARIANT_SCORERS
+
+
+def test_alphagenome_variant_mode_picks_polyadenylation_scorer():
+    vs_mod = types.SimpleNamespace(RECOMMENDED_VARIANT_SCORERS={
+        "RNA_SEQ": "rna-scorer", "DNASE": "dnase-scorer", "POLYADENYLATION": "polya-scorer",
+    })
+    picked = agw._resolve_variant_scorers(
+        vs_mod, "HOMO_SAPIENS", agw._with_derived_scorers("", ["POLYADENYLATION"]),
+        requested_outputs=["RNA_SEQ", "POLYADENYLATION"],
+    )
+    assert picked == ["rna-scorer", "polya-scorer"]
+    explicit = agw._resolve_variant_scorers(
+        vs_mod, "HOMO_SAPIENS", agw._with_derived_scorers("DNASE", ["POLYADENYLATION"]),
+        requested_outputs=["DNASE", "POLYADENYLATION"],
+    )
+    assert explicit == ["dnase-scorer", "polya-scorer"]
+
+
+def test_alphagenome_sequence_pair_padding_keeps_ref_and_alt_aligned():
+    ref = "ACGT" * 10
+    snv = ref[:20] + "T" + ref[21:]
+    r_p, a_p, r_len, a_len, window = agw.pad_dna_sequence_pair(ref, snv)
+    assert (r_len, a_len, window) == (40, 40, 16384)
+    assert len(r_p) == len(a_p) == 16384
+    offset = (16384 - 40) // 2
+    assert r_p[:offset] == "N" * offset and a_p[:offset] == "N" * offset  # same left offset for both
+    assert r_p[offset:offset + 40] == ref and a_p[offset:offset + 40] == snv
+
+    deletion = ref[:20] + ref[23:]
+    r_p, a_p, r_len, a_len, window = agw.pad_dna_sequence_pair(ref, deletion)
+    assert (r_len, a_len) == (40, 37)
+    assert a_p.startswith("N" * offset + ref[:20]) and len(a_p) == len(r_p) == 16384
+
+    with pytest.raises(ValueError, match="alternative sequence"):
+        agw.pad_dna_sequence_pair(ref, "ACGTX")
+    with pytest.raises(ValueError, match="alternative DNA sequence"):
+        agw.pad_dna_sequence_pair(ref, "")
+    with pytest.raises(ValueError, match="exceeds"):
+        agw.pad_dna_sequence_pair("A" * (1048576 + 1), "A")
+
+
+def test_alphagenome_sequence_pair_difference_summary():
+    snv = agw.summarize_sequence_pair_difference("ACGTACGT", "ACGTTCGT")
+    assert snv["kind"] == "substitutions" and snv["substitution_count"] == 1
+    assert snv["substitutions"] == [{"position": 5, "reference": "A", "alternate": "T"}]
+    ins = agw.summarize_sequence_pair_difference("ACGTACGT", "ACGTGGACGT")
+    assert ins["kind"] == "insertion" and ins["length_delta"] == 2
+    dele = agw.summarize_sequence_pair_difference("ACGTACGT", "ACGT")
+    assert dele["kind"] == "deletion" and dele["length_delta"] == -4
+    assert agw.summarize_sequence_pair_difference("ACGT", "acgt")["kind"] == "identical"
+
+
+def test_alphagenome_worker_ref_vs_alt_custom_sequence(monkeypatch):
+    calls = _install_fake_alphagenome_sdk(monkeypatch)
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", "test-ag-key-12345")
+    monkeypatch.delenv("ALPHAGENOME_API_URL", raising=False)
+
+    res = agw.process_alphagenome_job({
+        "job_id": "job-ag-pair-001",
+        "sequence": "ACGTACGTAC",
+        "params": {
+            "prediction_mode": "sequence",
+            "alt_sequence": ">alt\nACGTTCGTAC",
+            "requested_outputs": "RNA_SEQ,DNASE",
+        },
+    })
+    assert res["status"] == "success", res
+    payload = json.loads(base64.b64decode(res["output_file_content"]).decode("utf-8"))
+    assert [c[0] for c in calls] == ["sequence", "sequence"]  # reference, then alternative
+    assert payload["mode"] == "sequence"
+    assert payload["input_sequence_length"] == 10 and payload["alt_sequence_length"] == 10
+    assert payload["sequence_comparison"]["kind"] == "substitutions"
+    assert "tracks" not in payload
+    assert set(payload["reference_tracks"]) == {"RNA_SEQ", "DNASE"}
+    assert set(payload["alternate_tracks"]) == {"RNA_SEQ", "DNASE"}
+    assert "RNA_SEQ" in payload["variant_effects"]
+    from phonos_app.helpers.alphagenome_view import build_alphagenome_view
+    view = build_alphagenome_view(payload)
+    assert view["title"] == "Custom DNA: Reference vs Alternative"
+    assert "1 substitution" in view["headline"]
+    assert view["has_tracks"] is True
+    assert res["metrics"]["modalities_returned"] == ["DNASE", "RNA_SEQ"]
+
+
+def test_alphagenome_worker_polyadenylation_requests_rna_track_and_warns_outside_variant_mode(monkeypatch):
+    calls = _install_fake_alphagenome_sdk(monkeypatch)
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", "test-ag-key-12345")
+    monkeypatch.delenv("ALPHAGENOME_API_URL", raising=False)
+
+    out = agw.call_alphagenome_api(
+        prediction_mode="sequence", sequence="ACGTACGT", requested_outputs=["POLYADENYLATION"],
+    )
+    assert out["requested_outputs"] == ["POLYADENYLATION"]
+    assert out["derived_outputs"] == ["POLYADENYLATION"]
+    assert calls[-1][3] == ["RNA_SEQ"]  # only the RNA-seq track is requested from the model
+    assert "RNA_SEQ" in out["tracks"]
+    assert "Polyadenylation" in out["warning"] and "Variant mode" in out["warning"]
+
+
+def test_alphagenome_ref_vs_alt_sequence_is_hosted_only(monkeypatch):
+    with pytest.raises(ValueError, match="hosted Google DeepMind AlphaGenome API"):
+        agw.call_alphagenome_api(
+            sequence="ACGTACGT",
+            alt_sequence="ACGTTCGT",
+            endpoint_url="http://127.0.0.1:8121/biology/deepmind/alphagenome/predict",
+        )
+
+
+def test_alphagenome_model_definition_declares_new_inputs():
+    # custom_params are filtered against the model's custom_fields on submit, so both must be declared.
+    model = next(m for m in Config.SUPPORTED_MODELS if m.get("id") == "alphagenome")
+    fields = {f["name"]: f for f in model["custom_fields"]}
+    assert fields["alt_sequence"]["type"] == "textarea"
+    assert "POLYADENYLATION" in {o["value"] for o in fields["requested_outputs"]["options"]}
+    assert "POLYADENYLATION" in fields["variant_scorers"]["placeholder"]

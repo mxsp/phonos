@@ -161,7 +161,21 @@ def build_alphagenome_view(result: Optional[dict], metadata: Optional[dict] = No
         "gradients": "Enhancer-to-Gene Input Gradients",
     }
 
+    comparison = src.get("sequence_comparison") if isinstance(src.get("sequence_comparison"), dict) else None
+    if mode == "sequence" and comparison:
+        mode_titles["sequence"] = "Custom DNA: Reference vs Alternative"
+
     headline_parts: List[str] = []
+    if comparison:
+        kind = str(comparison.get("kind") or "")
+        ref_len = comparison.get("reference_length")
+        alt_len = comparison.get("alternate_length")
+        if kind == "substitutions":
+            headline_parts.append(f"{comparison.get('substitution_count', 0)} substitution(s) in {int(ref_len or 0):,} bp")
+        elif kind in ("insertion", "deletion"):
+            headline_parts.append(f"{kind}: {int(ref_len or 0):,} → {int(alt_len or 0):,} bp")
+        else:
+            headline_parts.append("REF and ALT sequences are identical")
     if var:
         headline_parts.append(_fmt_variant(var))
     elif len(variants) > 1:
@@ -193,6 +207,7 @@ def build_alphagenome_view(result: Optional[dict], metadata: Optional[dict] = No
         "junction_modalities": junction_modalities,
         "gene_expr_modalities": gene_expr_modalities,
         "variant_effects": variant_effects,
+        "sequence_comparison": comparison,
         "variant_scores": vs_block if isinstance(vs_block, dict) else {},
         "ism": ism_data,
         "gradients": grad_data,

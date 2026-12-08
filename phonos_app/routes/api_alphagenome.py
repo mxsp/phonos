@@ -208,6 +208,7 @@ def alphagenome_predict():
             api_version=data.get("api_version") or "auto",
             model_version=str(data.get("model_version") or ""),
             sequence=str(data.get("sequence") or ""),
+            alt_sequence=str(data.get("alt_sequence") or ""),
             organism=data.get("organism") or "HOMO_SAPIENS",
             sequence_length=data.get("sequence_length") or 16384,
             requested_outputs=data.get("requested_outputs"),

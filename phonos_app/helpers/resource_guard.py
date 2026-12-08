@@ -139,6 +139,23 @@ def _cpus(ncpu: int) -> float:
     return float(n - 1) if n > 2 else (float(n) if n > 0 else 0.0)
 
 
+_EXIT_REASONS = {
+    132: "illegal CPU instruction (SIGILL): a library in the container uses an instruction this CPU does not have "
+         "(for example AVX-512 on an AVX-only Xeon). Redeploy with the current Phonos, which checks the CPU at "
+         "startup, or deploy the model on a newer machine or an NVIDIA GPU",
+    134: "the program aborted (SIGABRT), usually a failed assertion in a native library",
+    135: "bus error (SIGBUS): damaged weights cache or a full disk",
+    137: "killed (SIGKILL), usually out of memory at the container's limit",
+    139: "segmentation fault (SIGSEGV) in a native library, often a CUDA driver or library mismatch",
+    143: "stopped (SIGTERM)",
+}
+
+
+def explain_exit_code(code: int) -> str:
+    """Plain-language reason for a container exit code (empty for 0 and for codes without a known meaning)."""
+    return _EXIT_REASONS.get(int(code or 0), "")
+
+
 def docker_run_args(plan: Dict[str, Any], *, autostart: bool = False) -> List[str]:
     """``docker run`` flags for a guarded model container (Docker never restarts it; see ``autostart``)."""
     mb = max(256, int(plan["limit"] // MIB))

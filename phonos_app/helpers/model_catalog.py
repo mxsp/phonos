@@ -273,6 +273,14 @@ RUN_SPECS: Dict[str, Dict[str, Any]] = {
 from .model_catalog_more import CATEGORIES, extend as _extend, validate_options  # noqa: E402,F401
 
 _extend(CATALOG, RUN_SPECS)
+
+# Lowest NVIDIA compute capability the model's GPU kernels run on (flash-attention, bf16 and fused kernels need
+# Ampere, 8.0). Checked before a local deploy, and again inside the container (PHONOS_MIN_COMPUTE_CAPABILITY).
+MIN_COMPUTE_CAPABILITY = {"evo2": "8.0", "openfold3": "8.0", "alphafold3": "8.0"}
+for _m in CATALOG:
+    if _m["id"] in MIN_COMPUTE_CAPABILITY:
+        _m.setdefault("min_compute_capability", MIN_COMPUTE_CAPABILITY[_m["id"]])
+
 CATALOG_BY_ID = {m["id"]: m for m in CATALOG}
 
 
@@ -300,16 +308,47 @@ def detect_gpus() -> List[Dict[str, Any]]:
     exe = shutil.which("nvidia-smi") or ("/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-smi") else None)
     if not exe:
         return []
-    raw = _run([exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
+    # ``compute_cap`` needs a driver from 2022 on; older drivers reject the field, so fall back to name + memory.
+    raw = _run([exe, "--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"])
+    with_cc = raw is not None
+    if raw is None:
+        raw = _run([exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
     gpus = []
     for line in (raw or "").splitlines():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) >= 2:
             try:
-                gpus.append({"name": parts[0], "vram_gb": round(int(float(parts[1])) / 1024, 1)})
+                gpu = {"name": parts[0], "vram_gb": round(int(float(parts[1])) / 1024, 1)}
             except ValueError:
                 continue
+            if with_cc and len(parts) >= 3 and compute_capability_tuple(parts[2]):
+                gpu["compute_capability"] = parts[2]
+            gpus.append(gpu)
     return gpus
+
+
+def compute_capability_tuple(value: Any) -> Optional[tuple]:
+    """``"8.9"`` -> ``(8, 9)``; None when it is not a capability."""
+    parts = str(value or "").strip().split(".")
+    try:
+        return int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        return None
+
+
+def gpu_compute_problem(model: Dict[str, Any], gpus: List[Dict[str, Any]]) -> str:
+    """Why none of ``gpus`` can run ``model`` (compute capability too low), or "" when it fits or is unknown."""
+    need = compute_capability_tuple(model.get("min_compute_capability"))
+    known = [(compute_capability_tuple(g.get("compute_capability")), g) for g in gpus]
+    known = [(cc, g) for cc, g in known if cc]
+    if not need or not known:
+        return ""
+    best_cc, best = max(known, key=lambda item: item[0])
+    if best_cc >= need:
+        return ""
+    return (f"{model.get('name') or model['id']} needs an NVIDIA GPU with compute capability {need[0]}.{need[1]} or "
+            f"higher (Ampere or later for 8.0); the best GPU here is {best['name']} "
+            f"({best_cc[0]}.{best_cc[1]}).")
 
 
 def _format_docker_error(detail: str, docker_host: str = "") -> str:
@@ -420,6 +459,9 @@ def fit_for(model: Dict[str, Any], hw: Dict[str, Any]) -> Dict[str, str]:
     if model.get("min_ram_gb") and ram and ram < model["min_ram_gb"] * 0.75:
         return {"level": "no", "reason": f"Needs about {model['min_ram_gb']} GB RAM (has {ram} GB)."}
     gpu_ok = vram >= (model.get("min_vram_gb") or 0) and vram > 0
+    cc_problem = gpu_compute_problem(model, hw.get("gpus") or []) if gpu_ok else ""
+    if cc_problem:
+        gpu_ok = False
     if ram:
         from .resource_guard import GIB, model_need_bytes, safe_cap
 
@@ -432,7 +474,7 @@ def fit_for(model: Dict[str, Any], hw: Dict[str, Any]) -> Dict[str, str]:
     if gpu_ok:
         return {"level": "good", "reason": f"GPU with {vram} GB VRAM."}
     if model["gpu"] == "required":
-        return {"level": "no", "reason": f"Needs an NVIDIA GPU with {model['min_vram_gb']}+ GB VRAM."}
+        return {"level": "no", "reason": cc_problem or f"Needs an NVIDIA GPU with {model['min_vram_gb']}+ GB VRAM."}
     if model["gpu"] == "recommended":
         return {"level": "slow", "reason": model.get("cpu_note") or "Runs on CPU, slowly."}
     return {"level": "good", "reason": model.get("cpu_note") or "Runs well on CPU."}

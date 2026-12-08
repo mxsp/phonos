@@ -1139,6 +1139,22 @@ def _stream(job_id: str, cmd: List[str], timeout: float, env: Optional[Dict[str,
     return code
 
 
+def _log_hardware(job_id: str, health: Dict[str, Any]) -> None:
+    """Write what the model server found on its machine (device, CPU tier, self-test result, GPUs) to the job log."""
+    hw = (health or {}).get("hardware") or {}
+    cpu, gpus = hw.get("cpu") or {}, hw.get("gpu") or []
+    if gpus:
+        _log(job_id, "GPU: " + "; ".join(f"{g.get('name')} (compute capability {g.get('compute_capability') or '?'}, "
+                                         f"{g.get('vram_gb')} GB)" for g in gpus))
+    elif cpu:
+        line = f"CPU: {cpu.get('isa', '?')} instruction set; startup self-test {cpu.get('canary', '?')}"
+        if cpu.get("mode"):
+            line += f" - compatibility mode ({cpu['mode']}): slower, but the container stays up"
+        elif cpu.get("mkl_cap"):
+            line += f"; math library capped at {cpu['mkl_cap']} (this CPU has no AVX2)"
+        _log(job_id, line)
+
+
 def _tail_container_logs(target: Dict[str, Any], name: str, tail: int = 30) -> str:
     try:
         out = subprocess.run(
@@ -1175,6 +1191,12 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                     "but Docker does not have the NVIDIA Container Toolkit runtime enabled."
                 )
             raise RuntimeError(f"{model['name']} needs an NVIDIA GPU, but none is available on {target['name']}.")
+        if gpu and target.get("id") == "local":
+            from .model_catalog import gpu_compute_problem
+
+            problem = gpu_compute_problem(model, detect_gpus())
+            if problem:  # remote targets are checked inside the container (PHONOS_MIN_COMPUTE_CAPABILITY)
+                raise RuntimeError(problem)
         device = "cuda" if gpu else "cpu"
         _log(job_id, f"Docker {info.get('server_version')} · {info.get('cpus')} CPUs · {info.get('ram_gb')} GB RAM · device={device}")
         # Memory plan before anything is downloaded: a model that does not fit is refused here.
@@ -1202,6 +1224,8 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                "-p", f"{bind}:{port}:{CONTAINER_PORT}",
                "-v", f"phonos-model-{mid}-cache:/cache", "--label", f"phonos.model={mid}", "-e", f"PHONOS_DEVICE={device}",
                "--add-host", "host.docker.internal:host-gateway"]
+        if gpu and model.get("min_compute_capability"):
+            run += ["-e", f"PHONOS_MIN_COMPUTE_CAPABILITY={model['min_compute_capability']}"]
         for k, v in sorted((env_options or {}).items()):
             run += ["-e", f"{k}={v}"]
         run_env = None
@@ -1227,6 +1251,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             _check_cancelled(job_id)
             http_code, health_body = probe_status(base, timeout=3)
             if http_code is not None and 200 <= http_code < 300:
+                _log_hardware(job_id, health_body)
                 break
             if http_code == 503 and health_body.get("error"):
                 tail = _tail_container_logs(target, name, tail=40)
@@ -1249,7 +1274,9 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                     tail = _tail_container_logs(target, name, tail=40)
                     for ln in tail.splitlines():
                         _log(job_id, ln)
-                    raise RuntimeError(f"Container {inspected['state']} during startup (exit code {inspected['exit_code']}).")
+                    why = resource_guard.explain_exit_code(inspected["exit_code"])
+                    raise RuntimeError(f"Container {inspected['state']} during startup (exit code {inspected['exit_code']}"
+                                       + (f": {why}" if why else "") + ").")
                 if inspected["restarts"] >= 2:
                     tail = _tail_container_logs(target, name, tail=40)
                     for ln in tail.splitlines():

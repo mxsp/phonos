@@ -42,6 +42,7 @@ TESTS=(
   tests/test_agent_lab.py
   tests/test_agent_cowork.py
   tests/test_databases_v2.py
+  tests/test_model_hardware_safety.py
   tests/test_agent_platform.py
   tests/test_agent_harness.py
   tests/test_agent_artifact_tools.py

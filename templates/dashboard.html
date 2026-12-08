@@ -174,7 +174,7 @@
                         <span data-i18n="hub.nav.models">Custom Models</span>
                     </button>
 {% if _copilot_state %}
-                    <button class="nav-item" data-agent-open aria-label="Copilot" title="Phonos Copilot (Ctrl+Shift+A)" style="--nav-accent-color: #22d3ee;">
+                    <button class="nav-item" data-agent-open aria-label="Copilot" title="Open Phonos Copilot (Ctrl+Shift+A: side panel)" style="--nav-accent-color: #22d3ee;">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: #22d3ee;">
                             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                         </svg>
@@ -276,7 +276,7 @@
 
                 <div class="header-actions">
 {% if _copilot_state %}
-                    <button class="btn btn-ghost btn-icon" id="pa-header-toggle" aria-label="Open Phonos Copilot" title="Phonos Copilot (Ctrl+Shift+A)" data-agent-open>
+                    <button class="btn btn-ghost btn-icon" id="pa-header-toggle" aria-label="Open Phonos Copilot" title="Open Phonos Copilot (Ctrl+Shift+A: side panel)" data-agent-open>
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M12 3l1.9 4.6L18.5 9.5 13.9 11.4 12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/>
                             <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>
@@ -566,7 +566,7 @@
     <!-- Knowledge graph view: the Project page's Graph tab (and Copilot's) mount it. Needs no Copilot. -->
     <script defer src="{{ url_for('static', filename='js/phonos_graph.js') }}"></script>
 {% if _copilot_state %}
-    <!-- Phonos Copilot: launcher and right-hand panel (Ctrl+Shift+A); the full page is /agent. -->
+    <!-- Phonos Copilot: the sidebar entry and header button open the full page /agent; Ctrl+Shift+A toggles the right-hand panel. -->
     <div id="phonos-agent-root"></div>
     <script defer src="{{ url_for('static', filename='js/agent-context.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent.js') }}"></script>

@@ -181,7 +181,11 @@ V2_OUTPUT_TYPES: Tuple[str, ...] = tuple(
     o for o in V1_OUTPUT_TYPES if o != "PROCAP"
 ) + V2_ONLY_OUTPUT_TYPES
 
-SUPPORTED_OUTPUT_TYPES: Tuple[str, ...] = V1_OUTPUT_TYPES + V2_ONLY_OUTPUT_TYPES
+# Output types that are *derived* from a predicted track rather than predicted directly
+# (the AlphaGenome Atlas lists 12 output types; Polyadenylation is scored from RNA-seq).
+DERIVED_OUTPUT_TYPES: Tuple[str, ...] = ("POLYADENYLATION",)
+
+SUPPORTED_OUTPUT_TYPES: Tuple[str, ...] = V1_OUTPUT_TYPES + V2_ONLY_OUTPUT_TYPES + DERIVED_OUTPUT_TYPES
 
 SUPPORTED_MODES: Tuple[str, ...] = (
     "sequence",
@@ -330,6 +334,73 @@ def pad_dna_sequence(sequence: str, requested_length: Any = None) -> Tuple[str, 
     target_len = select_sequence_length(len(cleaned), requested_length)
     padded = cleaned.center(target_len, "N") if len(cleaned) < target_len else cleaned
     return padded, len(cleaned), target_len
+
+
+def pad_dna_sequence_pair(ref_sequence: str, alt_sequence: str, requested_length: Any = None) -> Tuple[str, str, int, int, int]:
+    """Pad a REF/ALT custom sequence pair to the same window, keeping both left-aligned.
+
+    Both sequences start at the same offset inside the window (so an indel shifts only the
+    downstream bases, as in a real variant), and the window is the smallest valid AlphaGenome
+    length that fits the longer of the two (or ``requested_length`` when it is large enough).
+    Returns ``(ref_padded, alt_padded, ref_len, alt_len, window_len)``.
+    """
+    ref = clean_dna_sequence(ref_sequence)
+    alt = clean_dna_sequence(alt_sequence)
+    if not ref:
+        raise ValueError("A reference DNA sequence (A/C/G/T/N) is required for sequence prediction mode.")
+    if not alt:
+        raise ValueError("An alternative DNA sequence (A/C/G/T/N) is required for REF vs ALT comparison.")
+    for label, seq in (("reference", ref), ("alternative", alt)):
+        invalid = sorted(set(seq) - set("ACGTN"))
+        if invalid:
+            raise ValueError(
+                f"Invalid DNA characters in the {label} sequence: {', '.join(invalid)}. Allowed: A, C, G, T, N."
+            )
+    window = select_sequence_length(max(len(ref), len(alt)), requested_length)
+    offset = (window - len(ref)) // 2
+    ref_p = "N" * offset + ref + "N" * (window - offset - len(ref))
+    alt_p = "N" * offset + alt + "N" * (window - offset - len(alt))
+    return ref_p, alt_p, len(ref), len(alt), window
+
+
+def summarize_sequence_pair_difference(ref_sequence: str, alt_sequence: str, *, max_listed: int = 25) -> Dict[str, Any]:
+    """Describe how a custom ALT sequence differs from the REF sequence (SNVs, indel, identical)."""
+    ref = clean_dna_sequence(ref_sequence)
+    alt = clean_dna_sequence(alt_sequence)
+    out: Dict[str, Any] = {
+        "reference_length": len(ref),
+        "alternate_length": len(alt),
+        "length_delta": len(alt) - len(ref),
+    }
+    if ref == alt:
+        out["kind"] = "identical"
+        out["substitutions"] = []
+        out["substitution_count"] = 0
+        return out
+    if len(ref) == len(alt):
+        diffs = [(i + 1, r, a) for i, (r, a) in enumerate(zip(ref, alt)) if r != a]
+        out["kind"] = "substitutions"
+        out["substitution_count"] = len(diffs)
+        out["substitutions"] = [
+            {"position": pos, "reference": r, "alternate": a} for pos, r, a in diffs[:max_listed]
+        ]
+        return out
+    # Different lengths: report the shared prefix/suffix so the indel window is visible.
+    prefix = 0
+    limit = min(len(ref), len(alt))
+    while prefix < limit and ref[prefix] == alt[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < limit - prefix and ref[-1 - suffix] == alt[-1 - suffix]:
+        suffix += 1
+    out["kind"] = "insertion" if len(alt) > len(ref) else "deletion"
+    out["substitutions"] = []
+    out["substitution_count"] = 0
+    out["shared_prefix_bp"] = prefix
+    out["shared_suffix_bp"] = suffix
+    out["changed_reference_bp"] = len(ref) - prefix - suffix
+    out["changed_alternate_bp"] = len(alt) - prefix - suffix
+    return out
 
 
 def normalize_organism(value: Any) -> str:
@@ -1157,6 +1228,28 @@ def _resolve_variant_scorers(
     return selected or list(rec_map.values())
 
 
+def _with_derived_scorers(variant_scorers: Any, derived_outputs: Sequence[str]) -> Any:
+    """Add scorers for derived outputs (Polyadenylation) to an explicit scorer list.
+
+    A blank / "recommended" / "all" value already resolves to scorers that match the requested
+    outputs, so only an explicit list needs the derived scorer appended.
+    """
+    if not derived_outputs or variant_scorers in (None, "", "recommended", "all"):
+        return variant_scorers
+    if isinstance(variant_scorers, str):
+        keys = [k.strip().upper().replace("-", "_") for k in re.split(r"[,;\s]+", variant_scorers) if k.strip()]
+    elif isinstance(variant_scorers, (list, tuple, set)):
+        keys = [str(k).strip().upper().replace("-", "_") for k in variant_scorers if str(k).strip()]
+    else:
+        return variant_scorers
+    if any(k in ("RECOMMENDED", "ALL") for k in keys):
+        return variant_scorers
+    for out in derived_outputs:
+        if out not in keys:
+            keys.append(out)
+    return keys
+
+
 def _tidy_anndata_scores(
     scores_obj: Any,
     variant_scorers_mod: Any,
@@ -1478,6 +1571,7 @@ def call_alphagenome_api(
     api_version: str = "auto",
     model_version: str = "",
     sequence: str = "",
+    alt_sequence: str = "",
     organism: str = "HOMO_SAPIENS",
     sequence_length: Any = 16384,
     requested_outputs: Any = None,
@@ -1525,6 +1619,14 @@ def call_alphagenome_api(
         observed_only=obs_only,
     )
     outputs = normalize_requested_outputs(requested_outputs, api_version=resolved_api_ver)
+    # Derived outputs (Polyadenylation) are scored from the RNA-seq track, so the model is asked
+    # for the predicted tracks only; the derived output stays in ``outputs`` to pick its scorer.
+    derived_outputs = [o for o in outputs if o in DERIVED_OUTPUT_TYPES]
+    track_outputs = [o for o in outputs if o not in DERIVED_OUTPUT_TYPES]
+    if derived_outputs and "RNA_SEQ" not in track_outputs:
+        track_outputs.append("RNA_SEQ")
+    track_outputs = track_outputs or ["RNA_SEQ", "DNASE"]
+    alt_sequence_clean = clean_dna_sequence(alt_sequence) if mode == "sequence" else ""
     try:
         zoom_window_bp = max(256, min(1048576, int(str(zoom_bp or 4096).strip())))
     except (TypeError, ValueError):
@@ -1541,8 +1643,15 @@ def call_alphagenome_api(
     ism_meta: Optional[Dict[str, Any]] = None
     clean_gene_id = str(gene_id or "").strip()
 
+    padded_alt_seq = ""
+    alt_seq_len = 0
     if mode == "sequence":
-        padded_seq, raw_seq_len, effective_len = pad_dna_sequence(sequence, sequence_length)
+        if alt_sequence_clean:
+            padded_seq, padded_alt_seq, raw_seq_len, alt_seq_len, effective_len = pad_dna_sequence_pair(
+                sequence, alt_sequence_clean, sequence_length
+            )
+        else:
+            padded_seq, raw_seq_len, effective_len = pad_dna_sequence(sequence, sequence_length)
         if (interval_str or "").strip():
             interval_meta = parse_interval_string(interval_str)
     elif mode == "interval":
@@ -1612,11 +1721,16 @@ def call_alphagenome_api(
                 f"Mode '{mode}' currently runs on the hosted Google DeepMind AlphaGenome API "
                 "(gdmscience.googleapis.com). Switch Endpoint back to Default or use sequence/interval/variant mode."
             )
+        if padded_alt_seq:
+            raise ValueError(
+                "REF vs ALT custom-sequence comparison currently runs on the hosted Google DeepMind AlphaGenome API "
+                "(gdmscience.googleapis.com). Switch Endpoint back to Default, or submit the reference sequence alone."
+            )
         payload: Dict[str, Any] = {
             "prediction_mode": mode,
             "organism": org,
             "sequence_length": effective_len,
-            "requested_outputs": [o for o in outputs if o in V1_OUTPUT_TYPES] or ["RNA_SEQ", "DNASE"],
+            "requested_outputs": [o for o in track_outputs if o in V1_OUTPUT_TYPES] or ["RNA_SEQ", "DNASE"],
             "strand": strand_filter,
             "zoom_bp": zoom_window_bp,
         }
@@ -1691,7 +1805,7 @@ def call_alphagenome_api(
 
     client = dna_client.create(**create_kwargs)
     org_enum = getattr(dna_client.Organism, org)
-    out_enums = [getattr(dna_client.OutputType, o) for o in outputs if hasattr(dna_client.OutputType, o)]
+    out_enums = [getattr(dna_client.OutputType, o) for o in track_outputs if hasattr(dna_client.OutputType, o)]
 
     # Resolve v2 condition vs v1 ontology_terms
     v2_condition: Optional[str] = None
@@ -1716,25 +1830,41 @@ def call_alphagenome_api(
     }
 
     if mode == "sequence":
-        if resolved_api_ver == "v2":
-            raw_out = client.predict_sequence(
-                sequence=padded_seq,
-                organism=org_enum,
-                requested_outputs=out_enums,
-                condition=v2_condition,
-            )
-        else:
-            raw_out = client.predict_sequence(
-                sequence=padded_seq,
-                organism=org_enum,
-                requested_outputs=out_enums,
-                ontology_terms=ontologies,
-            )
-        raw_out = _apply_output_filters(raw_out, strand=strand_filter, observed_only=obs_only)
+        def _predict_custom_sequence(seq_value: str) -> Any:
+            if resolved_api_ver == "v2":
+                out_obj = client.predict_sequence(
+                    sequence=seq_value,
+                    organism=org_enum,
+                    requested_outputs=out_enums,
+                    condition=v2_condition,
+                )
+            else:
+                out_obj = client.predict_sequence(
+                    sequence=seq_value,
+                    organism=org_enum,
+                    requested_outputs=out_enums,
+                    ontology_terms=ontologies,
+                )
+            return _apply_output_filters(out_obj, strand=strand_filter, observed_only=obs_only)
+
+        raw_out = _predict_custom_sequence(padded_seq)
         result["input_sequence_length"] = raw_seq_len
         if interval_meta:
             result["interval"] = interval_meta
-        result["tracks"] = _summarize_prediction_output(raw_out, outputs, interval_meta=interval_meta)
+        if padded_alt_seq:
+            # Paired REF vs ALT custom sequences (SNVs / indels that are not in a reference genome).
+            alt_out = _predict_custom_sequence(padded_alt_seq)
+            result["alt_sequence_length"] = alt_seq_len
+            result["sequence_comparison"] = summarize_sequence_pair_difference(sequence, alt_sequence_clean)
+            result["reference_tracks"] = _summarize_prediction_output(
+                raw_out, track_outputs, alt_output_obj=alt_out, interval_meta=interval_meta
+            )
+            result["alternate_tracks"] = _summarize_prediction_output(
+                alt_out, track_outputs, interval_meta=interval_meta
+            )
+            result["variant_effects"] = _summarize_variant_deltas(raw_out, alt_out, track_outputs)
+        else:
+            result["tracks"] = _summarize_prediction_output(raw_out, track_outputs, interval_meta=interval_meta)
 
     elif mode == "interval":
         assert interval_meta is not None
@@ -1760,7 +1890,7 @@ def call_alphagenome_api(
             )
         raw_out = _apply_output_filters(raw_out, strand=strand_filter, observed_only=obs_only)
         result["interval"] = interval_meta
-        result["tracks"] = _summarize_prediction_output(raw_out, outputs, interval_meta=interval_meta)
+        result["tracks"] = _summarize_prediction_output(raw_out, track_outputs, interval_meta=interval_meta)
 
         if _to_bool(run_interval_scorers, default=False) and is_mod is not None and hasattr(client, "score_interval"):
             try:
@@ -1817,7 +1947,7 @@ def call_alphagenome_api(
         result["variant"] = v0
         result["reference_tracks"] = _summarize_prediction_output(
             ref_out,
-            outputs,
+            track_outputs,
             alt_output_obj=alt_out,
             interval_meta=interval_meta,
             variant_pos=v0["position"],
@@ -1826,16 +1956,18 @@ def call_alphagenome_api(
         )
         result["alternate_tracks"] = _summarize_prediction_output(
             alt_out,
-            outputs,
+            track_outputs,
             interval_meta=interval_meta,
             variant_pos=v0["position"],
             zoom_bp=zoom_window_bp,
         )
-        result["variant_effects"] = _summarize_variant_deltas(ref_out, alt_out, outputs)
+        result["variant_effects"] = _summarize_variant_deltas(ref_out, alt_out, track_outputs)
 
         if _to_bool(run_variant_scorers, default=True) and vs_mod is not None and hasattr(client, "score_variant"):
             try:
-                scorers = _resolve_variant_scorers(vs_mod, org_enum, variant_scorers, requested_outputs=outputs)
+                scorers = _resolve_variant_scorers(
+                    vs_mod, org_enum, _with_derived_scorers(variant_scorers, derived_outputs), requested_outputs=outputs
+                )
                 if scorers:
                     if resolved_api_ver == "v2":
                         v_scores = client.score_variant(
@@ -1968,6 +2100,17 @@ def call_alphagenome_api(
         if grad_summary.get("interval"):
             result["interval"] = grad_summary["interval"]
         result["gradients"] = grad_summary
+
+    if derived_outputs:
+        result["derived_outputs"] = derived_outputs
+        if mode not in ("variant", "score_variant") or (
+            "variant_scores" not in result and "variant_scores_warning" not in result
+        ):
+            note = (
+                "Polyadenylation is a variant-effect score (paQTL, derived from RNA-seq): it is only computed in "
+                "Variant mode with quantitative scoring enabled, or in Batch Variant Scoring."
+            )
+            result["warning"] = f"{result['warning']} {note}" if result.get("warning") else note
 
     result["elapsed_seconds"] = round(time.monotonic() - t0, 3)
     return result
@@ -2240,6 +2383,7 @@ def process_alphagenome_job(job: Dict[str, Any], worker_id: str = "alphagenome-w
             api_version=params.get("api_version") or "auto",
             model_version=str(params.get("model_version") or ""),
             sequence=sequence,
+            alt_sequence=str(params.get("alt_sequence") or ""),
             organism=params.get("organism") or "HOMO_SAPIENS",
             sequence_length=params.get("sequence_length") or 16384,
             requested_outputs=params.get("requested_outputs"),

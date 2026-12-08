@@ -51407,8 +51407,12 @@ const Chat = {
         },
 
         // Map model id -> list of field definitions
+        // Models whose input form is built by FormBuilder. Every other model keeps its legacy
+        // per-model form, so wiring FormBuilder to App (see below) changes nothing for them.
+        STANDARDIZED_MODEL_IDS: ['alphagenome'],
+
         getSchema(model) {
-            if (!model) return [];
+            if (!model || !this.STANDARDIZED_MODEL_IDS.includes(model.id)) return [];
             if (this._cache[model.id]) return this._cache[model.id];
             const schema = this._buildSchema(model);
             this._cache[model.id] = schema;
@@ -51815,6 +51819,10 @@ const Chat = {
                   help: 'Custom or synthetic DNA sequence (A/C/G/T/N, FASTA accepted). Automatically center-padded with N to the selected context window.',
                   placeholder: 'GATTACA...',
                   showWhen: { field: 'prediction_mode', equals: 'sequence' }, group: 'input', preview: 'sequence' },
+                { name: 'alt_sequence', type: this.TYPE.SEQUENCE, label: 'Alternative (mutated) DNA sequence (optional)',
+                  help: 'Paste the mutated version of the sequence above (SNVs, insertions or deletions) to compare reference vs alternative tracks, as in a variant analysis for DNA that is not in a reference genome. Up to 1,048,576 bp. Leave blank for a single prediction.',
+                  placeholder: 'GATTACA... (same sequence with your mutation)',
+                  showWhen: { field: 'prediction_mode', equals: 'sequence' }, group: 'input' },
                 { name: 'gene_id', type: this.TYPE.TEXT, label: 'Target Ensembl gene ID (v2)',
                   help: 'Ensembl gene ID (e.g. ENSG00000188157). Interval is centered automatically on the gene median TSS.',
                   placeholder: 'ENSG00000188157',
@@ -51835,19 +51843,61 @@ const Chat = {
                       { value: '524288', label: '500 kb (524,288 bp — long-range)' },
                       { value: '1048576', label: '1 Mb (1,048,576 bp — maximum accuracy)' },
                   ] },
-                { name: 'requested_outputs', type: this.TYPE.TEXT, label: 'Output modalities (comma-separated)',
-                  help: 'v1: RNA_SEQ, DNASE, ATAC, CAGE, PROCAP, CHIP_HISTONE, CHIP_TF, SPLICE_SITES, SPLICE_SITE_USAGE, SPLICE_JUNCTIONS, CONTACT_MAPS. v2 adds: METHYLATION, SC_GENE_EXPRESSION, SC_ATAC.',
+                { name: 'requested_outputs', type: this.TYPE.TEXT, label: 'Output types (click to add / remove)',
+                  help: 'The 12 AlphaGenome output types, plus v2 modalities. Polyadenylation is a variant-effect score derived from RNA-seq, so it only produces results in Variant mode. You can also type comma-separated names.',
                   default: 'RNA_SEQ,DNASE,ATAC,CAGE', placeholder: 'RNA_SEQ,DNASE,ATAC,CAGE,SPLICE_JUNCTIONS,CONTACT_MAPS',
+                  suggestions: [
+                      { value: 'RNA_SEQ', label: 'RNA-seq', hint: 'Gene expression tracks (stranded, per biosample)' },
+                      { value: 'POLYADENYLATION', label: 'Polyadenylation', hint: 'Poly(A) site usage / paQTL effect, scored from RNA-seq. Variant modes only.' },
+                      { value: 'CAGE', label: 'CAGE', hint: 'Transcription start site activity' },
+                      { value: 'PROCAP', label: 'PRO-cap', hint: 'Nascent transcription initiation (API v1 only)' },
+                      { value: 'ATAC', label: 'ATAC-seq', hint: 'Chromatin accessibility' },
+                      { value: 'DNASE', label: 'DNase-seq', hint: 'DNase I hypersensitivity' },
+                      { value: 'CHIP_TF', label: 'ChIP-TF', hint: 'Transcription factor binding' },
+                      { value: 'CHIP_HISTONE', label: 'ChIP-histone', hint: 'Histone modifications' },
+                      { value: 'SPLICE_SITES', label: 'Splice sites', hint: 'Donor / acceptor probability' },
+                      { value: 'SPLICE_SITE_USAGE', label: 'Splice site usage', hint: 'Splice site utilization' },
+                      { value: 'SPLICE_JUNCTIONS', label: 'Splice junctions', hint: 'Exon-exon junction signal (Sashimi arcs)' },
+                      { value: 'CONTACT_MAPS', label: '3D genome contacts', hint: 'Hi-C / Micro-C contact maps' },
+                      { value: 'METHYLATION', label: 'Methylation (v2)', hint: 'DNA methylation (API v2)' },
+                      { value: 'SC_GENE_EXPRESSION', label: 'scRNA-seq (v2)', hint: 'Single-cell gene expression (API v2)' },
+                      { value: 'SC_ATAC', label: 'scATAC (v2)', hint: 'Single-cell ATAC (API v2)' },
+                  ],
                   showWhen: { field: 'prediction_mode', in: ['variant', 'interval', 'sequence'] }, group: 'options' },
                 { name: 'ontology_terms', type: this.TYPE.TEXT, label: 'Tissue / cell-type ontology CURIEs or v2 condition',
                   help: 'Examples: UBERON:0001157 (colon), UBERON:0002048 (lung), EFO:0002067 (K562), or v2 composite UBERON:0000178_CL:0001054 (blood CD14+ monocytes). Leave blank for all.',
-                  placeholder: 'UBERON:0001157, EFO:0002067', group: 'options' },
+                  placeholder: 'UBERON:0001157, EFO:0002067', group: 'options',
+                  suggestions: [
+                      { value: 'UBERON:0001157', label: 'Colon (transverse)' },
+                      { value: 'UBERON:0002048', label: 'Lung' },
+                      { value: 'UBERON:0002107', label: 'Liver' },
+                      { value: 'UBERON:0000955', label: 'Brain' },
+                      { value: 'UBERON:0000948', label: 'Heart' },
+                      { value: 'EFO:0002067', label: 'K562' },
+                      { value: 'EFO:0001187', label: 'HepG2' },
+                      { value: 'EFO:0002784', label: 'GM12878' },
+                  ] },
                 { name: 'run_variant_scorers', type: this.TYPE.BOOLEAN, label: 'Quantitative variant scoring',
                   checkboxLabel: 'Run official variant_scorers (tidy_scores table + downloadable TSV)',
                   default: true, showWhen: { field: 'prediction_mode', equals: 'variant' }, group: 'options' },
-                { name: 'variant_scorers', type: this.TYPE.TEXT, label: 'Variant scorers (optional)',
-                  help: 'Leave blank to use RECOMMENDED_VARIANT_SCORERS matching selected modalities, or enter "recommended" for all, or list e.g. RNA_SEQ,ATAC,DNASE,SPLICE_JUNCTIONS,CONTACT_MAPS.',
+                { name: 'variant_scorers', type: this.TYPE.TEXT, label: 'Variant scorers (optional, click to add / remove)',
+                  help: 'Leave blank to use RECOMMENDED_VARIANT_SCORERS matching the selected output types, or enter "recommended" for all. Polyadenylation scores paQTL effects on poly(A) site usage.',
                   placeholder: 'recommended',
+                  suggestions: [
+                      { value: 'recommended', label: 'Recommended set', hint: 'All recommended scorers for the organism' },
+                      { value: 'RNA_SEQ', label: 'RNA-seq' },
+                      { value: 'POLYADENYLATION', label: 'Polyadenylation', hint: 'paQTL: proximal vs distal poly(A) site usage' },
+                      { value: 'CAGE', label: 'CAGE' },
+                      { value: 'PROCAP', label: 'PRO-cap' },
+                      { value: 'ATAC', label: 'ATAC-seq' },
+                      { value: 'DNASE', label: 'DNase-seq' },
+                      { value: 'CHIP_TF', label: 'ChIP-TF' },
+                      { value: 'CHIP_HISTONE', label: 'ChIP-histone' },
+                      { value: 'SPLICE_SITES', label: 'Splice sites' },
+                      { value: 'SPLICE_SITE_USAGE', label: 'Splice site usage' },
+                      { value: 'SPLICE_JUNCTIONS', label: 'Splice junctions' },
+                      { value: 'CONTACT_MAPS', label: '3D genome contacts' },
+                  ],
                   showWhen: { field: 'prediction_mode', in: ['variant', 'score_variant'] }, group: 'options' },
                 { name: 'ism_interval', type: this.TYPE.TEXT, label: 'ISM target sub-interval (optional)',
                   help: 'Short genomic window (16–64 bp) to mutate every position to A/C/G/T. Leave blank to center around the variant or interval.',
@@ -51962,7 +52012,7 @@ const Chat = {
                             placeholder="${escapeHtml(field.placeholder || '')}"
                             value="${escapeHtml(defaultVal)}"
                             style="font-family:var(--font-mono);"
-                            oninput="App.FormBuilder._onFieldInput('${projectId}','${escapeHtml(field.name)}', this)">`;
+                            oninput="App.FormBuilder._onFieldInput('${projectId}','${escapeHtml(field.name)}', this)">${this._renderSuggestionChips(field, projectId, defaultVal)}`;
                     break;
                 }
                 case this.TYPE.TEXTAREA: {
@@ -52134,6 +52184,51 @@ const Chat = {
                 </div>`;
         },
 
+        // Clickable chips under a free-text field (field.suggestions = [{value,label,hint?}]).
+        // Clicking a chip adds/removes its value in the comma-separated text, so the field stays
+        // editable by hand and the submit code keeps reading the same string.
+        _splitTokens(text) {
+            return String(text || '').split(/[,;\s]+/).map(t => t.trim()).filter(Boolean);
+        },
+
+        _renderSuggestionChips(field, projectId, currentValue) {
+            const items = Array.isArray(field.suggestions) ? field.suggestions : [];
+            if (!items.length) return '';
+            const chosen = new Set(this._splitTokens(currentValue).map(t => t.toUpperCase()));
+            const chips = items.map(it => {
+                const value = String(it.value);
+                const active = chosen.has(value.toUpperCase());
+                const title = it.hint ? ` title="${escapeHtml(it.hint)}"` : '';
+                return `<button type="button" class="filter-chip${active ? ' active' : ''}" data-fb-chip="${escapeHtml(value)}"
+                    aria-pressed="${active ? 'true' : 'false'}"${title}
+                    onclick="App.FormBuilder._toggleSuggestion('${projectId}','${escapeHtml(field.name)}', this.getAttribute('data-fb-chip'))">${escapeHtml(it.label || value)}</button>`;
+            }).join('');
+            return `<div class="filter-chips" data-fb-chips-for="${escapeHtml(field.name)}" style="margin:8px 0 0 0;gap:6px;">${chips}</div>`;
+        },
+
+        _syncSuggestionChips(projectId, name) {
+            const input = document.getElementById(this._inputId(name, projectId));
+            const box = document.querySelector(`#inline-custom-params-${projectId} [data-fb-chips-for="${name}"]`)
+                || document.querySelector(`[data-fb-chips-for="${name}"]`);
+            if (!input || !box) return;
+            const chosen = new Set(this._splitTokens(input.value).map(t => t.toUpperCase()));
+            box.querySelectorAll('[data-fb-chip]').forEach(btn => {
+                const on = chosen.has(String(btn.getAttribute('data-fb-chip')).toUpperCase());
+                btn.classList.toggle('active', on);
+                btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+            });
+        },
+
+        _toggleSuggestion(projectId, name, value) {
+            const input = document.getElementById(this._inputId(name, projectId));
+            if (!input) return;
+            const tokens = this._splitTokens(input.value);
+            const idx = tokens.findIndex(t => t.toUpperCase() === String(value).toUpperCase());
+            if (idx >= 0) tokens.splice(idx, 1); else tokens.push(String(value));
+            input.value = tokens.join(',');
+            this._onFieldInput(projectId, name, input);
+        },
+
         // Live preview panel - one per group, or one master panel
         renderPreviewPanel(field, projectId) {
             if (!field.preview) return '';
@@ -52216,6 +52311,7 @@ const Chat = {
             window._inlineJobData[projectId] = window._inlineJobData[projectId] || {};
             window._inlineJobData[projectId].formValues = window._inlineJobData[projectId].formValues || {};
             window._inlineJobData[projectId].formValues[name] = value;
+            this._syncSuggestionChips(projectId, name);
             this._updatePreview(projectId, name, value);
             this._validateField(projectId, name);
             // Re-evaluate conditional visibility when mode changes
@@ -52562,6 +52658,12 @@ const Chat = {
 // Expose objects globally for inline onclick handlers
 window.App = App;
 window.app = App;  // Lowercase alias for onclick handlers
+
+// FormBuilder / FormReview are defined inside the Chat object but every caller (and every inline
+// handler they render) reaches them as App.FormBuilder / App.FormReview. Without this bridge those
+// were undefined and AlphaGenome, which has no legacy form, showed only a bare sequence box.
+App.FormBuilder = Chat.FormBuilder;
+App.FormReview = Chat.FormReview;
 window.Views = Views;
 
 // Delegate Views methods to App for onclick handlers

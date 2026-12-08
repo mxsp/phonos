@@ -588,7 +588,7 @@ class CollaborationTestCase(MainAppTestCase):
         self.assertEqual(response.status_code, 400)
         payload = response.get_json() or {}
         self.assertEqual(payload.get('status'), 'error')
-        self.assertIn('project_id and identifier are required', payload.get('message', ''))
+        self.assertIn('project_id and identifier (or identifiers) are required', payload.get('message', ''))
 
     def test_test_user_custom_model_worker_returns_dummy_pdb(self):
         with app.app_context():

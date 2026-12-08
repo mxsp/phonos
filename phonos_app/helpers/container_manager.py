@@ -642,6 +642,9 @@ def inspect(ref: str) -> Dict[str, Any]:
         "state": st.get("Status", ""),
         "started_at": st.get("StartedAt"),
         "exit_code": st.get("ExitCode"),
+        # Why it stopped, for crashes with a known meaning (132 = illegal CPU instruction, 137 = out of memory, ...)
+        "exit_reason": (resource_guard.explain_exit_code(st.get("ExitCode") or 0)
+                        if st.get("Status") in ("exited", "dead") else ""),
         "error": st.get("Error") or "",
         "restart_count": info.get("RestartCount", 0),
         "health": {

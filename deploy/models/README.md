@@ -53,6 +53,29 @@ reboot. Phonos now protects the host in four layers:
 …" instead of being killed. On CPU it now loads in **bfloat16** (about 18 GB instead of 34 GB in float32;
 `CELLGEMMA_CPU_DTYPE=float32` restores the old behaviour).
 
+## Hardware Safety (CPU instruction sets, GPU compute capability)
+
+A native library that runs an instruction the CPU does not have kills the whole container (exit 132, SIGILL) in the
+middle of a request. CellGemma did exactly that on a Xeon E5-2660 v2 (AVX only): Intel MKL picked its AVX-512 `sCos`
+kernel. Every model container now protects itself in `common/phonos_server.py`, before any weights are loaded:
+
+1. **Cap to the CPU.** CPUs below AVX2 get `MKL_ENABLE_INSTRUCTIONS=SSE4_2`; AVX2 and AVX-512 machines keep full speed.
+   An explicit `MKL_ENABLE_INSTRUCTIONS` set by the operator is never overridden.
+2. **Self-test in a child process.** Rotary cos/sin, softmax, norms, activations, bf16/fp32 matmul, attention,
+   sampling and FFT run at several sizes. If the child dies, the server retries with stricter settings (MKL, oneDNN and
+   ATen capped to the baseline) and runs in compatibility mode (slower, but stable). If nothing works, `/v1/health/ready`
+   returns a readable error ("deploy on a machine with AVX2 or on an NVIDIA GPU") instead of a crash on the first request.
+3. **GPU containers check their GPU.** A container started with `--gpus all` must see an NVIDIA GPU, and if the model
+   declares `min_compute_capability` in the catalog (Evo 2, OpenFold3 and AlphaFold 3: 8.0, Ampere or later) the best GPU
+   must reach it (`PHONOS_MIN_COMPUTE_CAPABILITY`). A local deploy is refused before the image is built; remote targets
+   are checked inside the container.
+4. **Tracebacks for native crashes.** `faulthandler` is on, so a crash leaves a Python traceback in `docker logs`.
+
+`GET /v1/health/ready` reports what the container found under `hardware` (`device`, `cpu.isa`, `cpu.canary`, `gpu[]`),
+the deploy log prints it, and a container that stopped with a known code (132 illegal CPU instruction, 137 out of
+memory, 139 segmentation fault, ...) shows the reason as `exit_reason` in the Containers view. Containers built before
+this change need a redeploy (rebuild) to pick it up.
+
 **A PC that already crashes at boot** (a model container from an older Phonos version starting automatically):
 
 ```bash

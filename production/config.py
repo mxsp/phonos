@@ -827,6 +827,14 @@ class Config:
                     'help': 'Intervals are automatically resized to this window; shorter DNA sequences are center-padded with N.',
                 },
                 {
+                    'name': 'alt_sequence',
+                    'label': 'Alternative (Mutated) DNA Sequence (Custom Sequence Mode)',
+                    'type': 'textarea',
+                    'required': False,
+                    'placeholder': 'Optional: paste the mutated version of your sequence (SNVs, insertions or deletions)',
+                    'help': 'Custom Sequence mode only. AlphaGenome compares the reference sequence (main input) with this alternative sequence and reports per-track differences. Up to 1,048,576 bp.',
+                },
+                {
                     'name': 'variant_str',
                     'label': 'Genetic Variant(s) (chr:pos:ref>alt)',
                     'type': 'textarea',
@@ -850,6 +858,7 @@ class Config:
                     'default': ['RNA_SEQ', 'DNASE', 'ATAC', 'CAGE'],
                     'options': [
                         {'value': 'RNA_SEQ', 'label': 'RNA-seq (gene expression tracks)'},
+                        {'value': 'POLYADENYLATION', 'label': 'Polyadenylation (PAS usage, scored from RNA-seq; variant modes)'},
                         {'value': 'CAGE', 'label': 'CAGE (TSS initiation)'},
                         {'value': 'PROCAP', 'label': 'PRO-cap (nascent transcription, v1)'},
                         {'value': 'DNASE', 'label': 'DNase-seq (chromatin accessibility)'},
@@ -901,8 +910,8 @@ class Config:
                     'label': 'Variant Scorers (Optional)',
                     'type': 'text',
                     'required': False,
-                    'placeholder': 'recommended (or comma-separated: RNA_SEQ,ATAC,DNASE,SPLICE_JUNCTIONS,CONTACT_MAPS)',
-                    'help': 'Leave blank for RECOMMENDED_VARIANT_SCORERS matching selected modalities (or type "recommended" for the full set).',
+                    'placeholder': 'recommended (or comma-separated: RNA_SEQ,POLYADENYLATION,ATAC,DNASE,SPLICE_JUNCTIONS,CONTACT_MAPS)',
+                    'help': 'Leave blank for RECOMMENDED_VARIANT_SCORERS matching selected modalities (or type "recommended" for the full set). POLYADENYLATION scores paQTL effects on poly(A) site usage.',
                 },
                 {
                     'name': 'observed_only',

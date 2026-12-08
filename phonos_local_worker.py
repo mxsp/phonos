@@ -186,10 +186,9 @@ def discover(ports=DISCOVERY_PORTS, timeout: float = 0.4, extra_hosts: Optional[
 # =========================================================================== certificates
 def _crypto():
     try:
-        from cryptography import x509  # noqa: F401
+        from cryptography import x509
     except ImportError:
         sys.exit("This worker needs the 'cryptography' package:  pip install cryptography")
-    from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -655,6 +654,15 @@ def choose_server(found: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def pair(state: State, server: Dict[str, Any], args, worker_ca_pem: str) -> None:
+    """Ask Phonos to pair until an admin approves (or rejects) it. Each request lives 10 minutes on the
+    server; when one expires unanswered the worker posts a new one, with a new code, and keeps waiting."""
+    while not _pair_attempt(state, server, args, worker_ca_pem):
+        print("Nobody approved the pairing request within 10 minutes. Asking again with a new code "
+              "(Ctrl-C to stop)…")
+
+
+def _pair_attempt(state: State, server: Dict[str, Any], args, worker_ca_pem: str) -> bool:
+    """One pairing request. True when approved; False when it expired; exits when rejected/refused."""
     base = server["url"]
     payload = {
         "name": args.name, "hostname": socket.gethostname()[:80], "os": f"{platform.system()} {platform.release()}"[:80],
@@ -670,7 +678,7 @@ def pair(state: State, server: Dict[str, Any], args, worker_ca_pem: str) -> None
     code = format_code(pairing_code(worker_ca_pem, server_ca, rid))
     print("\n" + "=" * 60)
     print(f"  Pairing code:  {code}")
-    print(f"  Open Phonos → Server Settings → Model Library → Machines in your network")
+    print("  Open Phonos → Server Settings → Model Library → Machines in your network")
     print(f"  and approve '{args.name}' only if it shows the same code.")
     print("=" * 60 + "\n")
     deadline = time.monotonic() + min(PAIR_TIMEOUT, int(res.get("expires_in") or PAIR_TIMEOUT))
@@ -687,10 +695,12 @@ def pair(state: State, server: Dict[str, Any], args, worker_ca_pem: str) -> None
                           "name": args.name, "port": args.port, "paired_at": _dt.datetime.now(_dt.timezone.utc).isoformat()}
             state.save()
             print(f"Paired with Phonos at {base}. This machine is now a deploy target in the Model Library.")
-            return
-        if s in ("rejected", "expired") or st == 404:
-            sys.exit(f"Pairing {s or 'failed'}. Run the worker again to retry.")
-    sys.exit("Pairing timed out (nobody approved it within 10 minutes). Run the worker again to retry.")
+            return True
+        if s == "rejected":
+            sys.exit("An admin rejected the pairing request in Phonos. Run the worker again to ask anew.")
+        if s == "expired" or st == 404:  # Phonos drops a request 10 minutes after it was made
+            return False
+    return False
 
 
 class Heartbeat(threading.Thread):

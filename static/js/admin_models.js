@@ -224,8 +224,10 @@ window.HubModels = function (util) {
         }).join('');
         if (document.activeElement !== $('ml-scanhosts')) $('ml-scanhosts').value = (lib.data.scan_hosts || []).join(', ');
         const origin = window.location.origin;
-        $('ml-worker-cmd').textContent = `curl -o phonos_local_worker.py ${origin}/api/remote-workers/v1/script\n`
-            + `pip install cryptography\npython3 phonos_local_worker.py --server ${origin}`;
+        $('ml-worker-cmd').textContent = `# Linux / macOS\n`
+            + `curl -fsSL ${origin}/api/remote-workers/v1/setup.sh -o phonos-worker.sh && sh phonos-worker.sh setup\n\n`
+            + `# Windows (PowerShell)\n`
+            + `iwr ${origin}/api/remote-workers/v1/setup.ps1 -OutFile phonos-worker.ps1; powershell -ExecutionPolicy Bypass -File .\\phonos-worker.ps1 setup`;
     }
 
     function renderWorkerRequests() {

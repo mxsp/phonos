@@ -640,6 +640,28 @@ class State:
             self.path.unlink()
 
 
+def status_info(state_dir: Path) -> Dict[str, Any]:
+    """Pairing state for scripts and humans. Never includes the token or private keys."""
+    st = State(state_dir) if state_dir.exists() else None
+    data = st.data if st else {}
+    info: Dict[str, Any] = {"paired": bool(st and st.paired), "state_dir": str(state_dir)}
+    for k in ("server_url", "server_name", "server_id", "worker_id", "name", "port", "paired_at"):
+        if data.get(k) is not None:
+            info[k] = data[k]
+    cert = state_dir / "server.pem"
+    if cert.exists():
+        try:
+            from cryptography import x509
+
+            c = x509.load_pem_x509_certificate(cert.read_bytes())
+            info["cert_valid_until"] = c.not_valid_after_utc.date().isoformat()
+            san = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            info["cert_ips"] = [str(a) for a in san.get_values_for_type(x509.IPAddress)]
+        except Exception:  # noqa: BLE001 - status must not fail on a bad file
+            pass
+    return info
+
+
 # =========================================================================== flows
 def choose_server(found: List[Dict[str, Any]]) -> Dict[str, Any]:
     if len(found) == 1:
@@ -795,10 +817,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--state-dir", default=os.path.join(os.path.expanduser("~"), ".phonos-worker"))
     p.add_argument("--reset", action="store_true", help="Forget the pairing and pair again")
     p.add_argument("--scan-only", action="store_true", help="List Phonos servers on the LAN and exit")
+    p.add_argument("--status", action="store_true", help="Show the pairing state (no secrets) and exit; exit code 1 when not paired")
+    p.add_argument("--json", action="store_true", help="With --status: print JSON")
+    p.add_argument("--pair-only", action="store_true", help="Pair if not paired yet, then exit (used by the setup script)")
+    p.add_argument("--log-file", help="Write all output to this file (for running in the background)")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    if args.log_file:
+        # Background mode: prints and log records both go to the file, line by line.
+        log_fh = open(args.log_file, "a", buffering=1, encoding="utf-8", errors="replace")
+        sys.stdout = sys.stderr = log_fh
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     if not 1024 <= args.port <= 65535:
         p.error("--port must be between 1024 and 65535")
     args.docker_host = args.docker_host or default_docker_host()
@@ -811,6 +841,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not found:
             print("  none found")
         return 0 if found else 1
+
+    if args.status:
+        info = status_info(Path(args.state_dir))
+        if args.json:
+            print(json.dumps(info, indent=2))
+        elif info["paired"]:
+            print(f"Paired with {info.get('server_name') or 'Phonos'} at {info['server_url']} as '{info.get('name')}'"
+                  f" (worker {info.get('worker_id')}, since {info.get('paired_at', '')[:19]})")
+            print(f"Listens on port {info.get('port')} · TLS certificate valid until {info.get('cert_valid_until') or 'not issued yet'}"
+                  f" for {', '.join(info.get('cert_ips') or []) or '-'}")
+        else:
+            print("Not paired. Run setup (or the worker without --status) to pair with Phonos.")
+        return 0 if info["paired"] else 1
 
     state_dir = Path(args.state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -849,8 +892,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args.server:
         state.data["server_url"] = args.server.rstrip("/")
         state.save()
+    if args.pair_only:
+        print(f"Paired with {state.data.get('server_url')}.")
+        return 0
 
     stop = threading.Event()
+    try:
+        import signal
+
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())  # `phonos-worker stop` / systemd stop: clean exit
+    except (ValueError, OSError, AttributeError):
+        pass
     try:
         asyncio.run(serve(args, state, stop))
     except KeyboardInterrupt:

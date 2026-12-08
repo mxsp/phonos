@@ -30,7 +30,7 @@
                             <ul class="hub-list" id="ml-targets"></ul>
                             <details class="hub-help" id="ml-addworker">
                                 <summary data-i18n="hub.models.addWorker">Add a Local Remote Worker (recommended)</summary>
-                                <p class="hub-muted" data-i18n="hub.models.workerHelp">On the machine that should run models (needs Docker and Python 3.9+), download and start the worker. It finds this server on your network and asks to pair; approve it here when the code matches.</p>
+                                <p class="hub-muted" data-i18n="hub.models.workerHelp">On the machine that should run models (needs Docker and Python 3.9+), run the setup script. It installs the worker, asks to pair (approve it here when the code matches) and keeps it running in the background. Afterwards the same script does start, stop, status, logs, autostart, update and uninstall.</p>
                                 <pre class="hub-mono ml-cmd" id="ml-worker-cmd"></pre>
                                 <p class="hub-muted" data-i18n="hub.models.workerSecurity">Phonos then reaches the machine over mutual TLS (port 2377) and may only build and manage its own model containers there, never get full control of the machine.</p>
                             </details>

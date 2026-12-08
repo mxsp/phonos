@@ -208,6 +208,31 @@ def test_same_worker_repairing_replaces_its_request(app, data_dir, worker_state)
     assert len(_client(app, 1).get("/api/admin/remote-workers").get_json()["pending"]) == 1
 
 
+def test_setup_scripts_know_the_server(app):
+    c = _client(app, None)
+    sh = c.get("/api/remote-workers/v1/setup.sh", base_url="http://192.168.1.10:5041")
+    assert sh.status_code == 200 and "phonos-worker.sh" in sh.headers["Content-Disposition"]
+    assert 'PHONOS_URL_DEFAULT="http://192.168.1.10:5041"' in sh.get_data(as_text=True)
+    ps = c.get("/api/remote-workers/v1/setup.ps1", base_url="http://192.168.1.10:5041").get_data(as_text=True)
+    assert '$PhonosUrlDefault = "http://192.168.1.10:5041"' in ps
+    # a forged Host header never lands inside the script
+    evil = c.get("/api/remote-workers/v1/setup.sh", headers={"Host": 'x";rm -rf ~;"'}).get_data(as_text=True)
+    assert "rm -rf ~" not in evil and 'PHONOS_URL_DEFAULT="__PHONOS_URL__"' in evil
+    assert c.get("/api/remote-workers/v1/setup.bat").status_code == 404
+
+
+def test_worker_status_never_shows_secrets(worker_state, data_dir):
+    st = worker.State(worker_state)
+    st.data = {"server_url": "http://p:5041", "server_ca_pem": "PEM", "token": "SECRET-TOKEN", "worker_id": "w-1",
+               "name": "box", "port": 2377}
+    st.save()
+    worker.ensure_server_cert(worker_state, ["192.168.1.20"])
+    info = worker.status_info(worker_state)
+    assert info["paired"] and info["server_url"] == "http://p:5041" and "192.168.1.20" in info["cert_ips"]
+    assert "SECRET-TOKEN" not in json.dumps(info) and "PEM" not in json.dumps(info)
+    assert worker.status_info(worker_state / "missing")["paired"] is False
+
+
 def test_script_download(app):
     r = _client(app, None).get("/api/remote-workers/v1/script")
     assert r.status_code == 200 and b"Phonos Local Remote Worker" in r.data

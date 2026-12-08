@@ -463,6 +463,24 @@ def script_path() -> Path:
     return Path(__file__).resolve().parents[2] / "phonos_local_worker.py"
 
 
+SETUP_SCRIPTS = {"setup.sh": "phonos-worker.sh", "setup.ps1": "phonos-worker.ps1"}
+_URL_SAFE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$|^https?://\[[0-9A-Fa-f:.]+\](:\d{1,5})?$")
+
+
+def setup_script(kind: str, server_url: str) -> Optional[str]:
+    """The setup/control script for ``kind`` (setup.sh | setup.ps1) with this server's URL filled in."""
+    name = SETUP_SCRIPTS.get(kind)
+    if not name:
+        return None
+    path = Path(__file__).resolve().parents[2] / "deploy" / "remote-worker" / name
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8")
+    url = (server_url or "").rstrip("/")
+    # the URL lands inside a script the user runs: only a plain scheme://host[:port] is written in
+    return text.replace("__PHONOS_URL__", url) if _URL_SAFE.match(url) else text
+
+
 def hello() -> Dict[str, Any]:
     from ..version import APP_NAME, APP_VERSION
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 
-from flask import jsonify, request, send_file
+from flask import Response, jsonify, request, send_file
 
 from ..app import app
 from ..helpers import admin_required, get_db
@@ -72,6 +72,17 @@ def api_remote_worker_script():
     if not path.is_file():
         return _err("Worker script not found on this server.", 404)
     return send_file(str(path), mimetype="text/x-python", as_attachment=True, download_name="phonos_local_worker.py")
+
+
+@app.route(f"{API}/<any('setup.sh', 'setup.ps1'):kind>", methods=["GET"])
+def api_remote_worker_setup_script(kind: str):
+    """Setup/control script (Linux/macOS sh or Windows PowerShell) that already knows this server's address."""
+    text = rw.setup_script(kind, request.host_url)
+    if text is None:
+        return _err("Setup script not found on this server.", 404)
+    resp = Response(text, mimetype="text/plain; charset=utf-8")
+    resp.headers["Content-Disposition"] = f"attachment; filename={rw.SETUP_SCRIPTS[kind]}"
+    return _no_store(resp)
 
 
 # --------------------------------------------------------------------------- admin

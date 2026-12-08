@@ -163,12 +163,90 @@ window.HubContainers = function (util) {
     }
 
     async function refresh(quiet) {
+        const remote = refreshRemote();  // remote workers answer more slowly: load them alongside
         try {
             st.data = await api('/api/admin/containers?stats=1');
             render();
         } catch (e) {
             if (!quiet) $('ct-sections').innerHTML = `<div class="hub-empty">${esc(e.message)}</div>`;
         }
+        await remote;
+    }
+
+    /* ---------- containers on paired Local Remote Workers ---------- */
+    function linkBadge(w) {
+        if (w.link !== 'tunnel') return `<span class="hub-badge none">${esc(T('hub.containers.linkLan', 'LAN'))}</span>`;
+        const mode = w.tunnel_mode === 'named' ? T('hub.containers.linkNamed', 'Named tunnel') : T('hub.containers.linkQuick', 'Quick tunnel');
+        const cls = w.link_state === 'up' ? 'env' : (w.link_state === 'blocked' ? 'error' : 'warn');
+        return `<span class="hub-badge ${cls}" title="${esc(T('hub.containers.linkTunnelHelp', 'Cloudflare Tunnel, end-to-end encrypted'))}">${esc(mode)}</span>`;
+    }
+
+    function remoteRow(w, c) {
+        const tid = esc(w.id); const name = esc(c.name);
+        const running = c.state === 'running';
+        const btn = (verb, label, cls) => `<button class="btn ${cls || 'btn-secondary'} btn-sm" data-ct-ract="${verb}" data-ct-tid="${tid}" data-ct-cname="${name}">${esc(label)}</button>`;
+        const acts = [
+            running ? btn('stop', T('hub.containers.stop', 'Stop')) + btn('restart', T('hub.containers.restart', 'Restart'))
+                : btn('start', T('hub.containers.start', 'Start'), 'btn-primary'),
+            btn('logs', T('hub.models.logs', 'Logs')),
+            `<button class="btn btn-danger btn-sm" data-ct-ract="remove" data-ct-tid="${tid}" data-ct-cname="${name}" aria-label="${esc(T('hub.containers.remove', 'Remove'))}">✕</button>`,
+        ].join('');
+        const status = running ? `<span class="hub-badge ok">${esc(T('hub.containers.running', 'Running'))}</span>`
+            : `<span class="hub-badge error">${esc(c.state || T('hub.containers.stopped', 'Stopped'))}</span>`;
+        const port = c.host_port ? (c.deployed && c.forward_port
+            ? `${esc(T('hub.containers.viaLink', 'via encrypted link'))} <small class="hub-mono">127.0.0.1:${esc(c.forward_port)}</small>`
+            : `<small class="hub-mono">${esc(c.host_port)}</small>`) : '';
+        return `<tr><td><b>${name}</b>${c.model_id ? `<br><small class="ml-muted">${esc(c.model_id)}</small>` : ''}</td>
+            <td>${status} <small class="ml-muted">${esc(c.status || '')}</small></td><td>${port}</td>
+            <td class="ct-actions">${acts}</td></tr>`;
+    }
+
+    function renderRemote() {
+        const box = $('ct-remote');
+        if (!box) return;
+        const workers = st.remote || [];
+        if (!workers.length) { box.innerHTML = ''; return; }
+        box.innerHTML = `<div class="card ct-section" data-ct-kind="remote">
+            <div class="card-header"><h2 class="card-title">${esc(T('hub.containers.remote', 'Remote workers'))}</h2></div>
+            <div class="card-body"><p class="hub-muted">${esc(T('hub.containers.remoteDesc', 'Model containers on paired Local Remote Workers. Phonos reaches them only through the encrypted link; deploy new ones in Model Library.'))}</p>
+            ${workers.map((w) => `<div class="ct-remote-worker">
+                <div class="ct-remote-head"><span class="hub-dot ${w.online ? 'ok' : 'error'}"></span> <b>${esc(w.name)}</b> ${linkBadge(w)}
+                    <small class="hub-mono">${esc(w.address || '')}</small>
+                    ${w.error ? `<small class="ml-bad">${esc(w.error)}</small>` : ''}</div>
+                ${(w.containers || []).length ? `<table class="table ct-table"><thead><tr><th>${esc(T('hub.containers.name', 'Name'))}</th><th>${esc(T('hub.containers.status', 'Status'))}</th><th>${esc(T('hub.containers.ports', 'Ports'))}</th><th></th></tr></thead>
+                    <tbody>${w.containers.map((c) => remoteRow(w, c)).join('')}</tbody></table>`
+                    : (w.error ? '' : `<div class="hub-empty">${esc(T('hub.containers.noneRemote', 'No model containers on this machine yet.'))}</div>`)}
+            </div>`).join('')}</div></div>`;
+    }
+
+    async function refreshRemote() {
+        try {
+            st.remote = (await api('/api/admin/remote-workers/containers', { cache: 'no-store' })).workers || [];
+        } catch (e) { st.remote = st.remote || []; }
+        renderRemote();
+    }
+
+    async function remoteAct(tid, name, verb, btn) {
+        if (verb === 'remove') {
+            const ok = await (window.hubConfirm ? window.hubConfirm(T('hub.containers.confirmRemoteRemove', 'Remove {name} from the remote worker? Its downloaded weights are deleted too.', { name }), { danger: true, ok: T('hub.containers.remove', 'Remove') }) : Promise.resolve(window.confirm(name)));
+            if (!ok) return;
+        }
+        if (btn) btn.disabled = true;
+        try {
+            const r = await post('/api/admin/remote-workers/' + encodeURIComponent(tid) + '/containers/' + encodeURIComponent(name) + '/' + verb);
+            if (verb === 'logs') {
+                st.logRef = null;
+                clearInterval(st.logTimer);
+                $('ct-log-title').textContent = name;
+                $('ct-log-health').innerHTML = '';
+                $('ct-log').textContent = r.logs || T('hub.containers.noLogs', '(no output yet)');
+                $('d-ctlog').hidden = false;
+            } else {
+                toast(r.detail || T('hub.containers.done', 'Done.'));
+            }
+        } catch (e) { toast(e.message, true); }
+        if (btn) btn.disabled = false;
+        if (verb !== 'logs') refreshRemote();
     }
 
     function schedule() {
@@ -488,7 +566,8 @@ window.HubContainers = function (util) {
             const t = e.target.closest('button');
             if (!t) return;
             const d = t.dataset;
-            if (d.ctAct) act(d.ctId, d.ctAct, t);
+            if (d.ctRact) remoteAct(d.ctTid, d.ctCname, d.ctRact, t);
+            else if (d.ctAct) act(d.ctId, d.ctAct, t);
             else if (d.ctAutostart) setAutostart(d.ctId, d.ctAutostart === '1', t);
             else if (d.ctLogs) openLog(d.ctLogs, d.ctName);
             else if (d.ctRemove) openRemove(d.ctRemove, d.ctName, d.ctBy);

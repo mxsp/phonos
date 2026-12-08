@@ -27,6 +27,11 @@
                         <div class="card-header"><h2 class="card-title" data-i18n="hub.models.machines">Machines in your network</h2></div>
                         <div class="card-body">
                             <div id="ml-wreqs" aria-live="polite"></div>
+                            <label class="hub-switch ml-internet">
+                                <input type="checkbox" id="ml-allow-internet">
+                                <span><strong data-i18n="hub.models.allowInternet">Allow remote workers over the internet</strong>
+                                <small class="ml-muted" data-i18n="hub.models.allowInternetHelp">Off: only machines in your local network can pair. On: workers may also link through a Cloudflare Tunnel (their owner must opt in too). The link stays end-to-end encrypted, but job data then leaves your network.</small></span>
+                            </label>
                             <ul class="hub-list" id="ml-targets"></ul>
                             <details class="hub-help" id="ml-addworker">
                                 <summary data-i18n="hub.models.addWorker">Add a Local Remote Worker (recommended)</summary>

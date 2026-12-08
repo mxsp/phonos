@@ -37,12 +37,61 @@ def _endpoint_ids(mid: str) -> list:
     return ids
 
 
-def _host_kind(url: str) -> str:
-    """'nvidia' | 'local' | 'lan' | 'remote' for an endpoint URL."""
+TUNNEL_LOCATION = {
+    "kind": "self-hosted",
+    "label": "Remote worker (Cloudflare Tunnel)",
+    "detail": "Self-hosted on a paired remote worker, reached over the internet through a Cloudflare Tunnel "
+              "(end-to-end encrypted). Inputs leave your network.",
+    "data_leaves": True,
+    "region": "",
+}
+
+
+def _worker_forward_kind(parsed) -> Optional[str]:
+    """'lan' | 'tunnel' when a localhost URL is Phonos's forwarder to a model on a Local Remote Worker."""
     try:
-        host = (urlparse(url).hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return None
+    if not port:
+        return None
+    try:
+        from . import remote_links
+
+        kind = remote_links.port_kind(port)
+        if kind:
+            return kind
+        from flask import has_app_context
+
+        if has_app_context():  # forwarders not started yet (e.g. right after a restart): ask the records
+            from .database import get_db
+            from . import model_deploy as dep
+            from . import remote_workers as rw
+
+            db = get_db()
+            workers = rw._get(db, rw.WORKERS_KEY, {})  # noqa: SLF001
+            for d in dep.list_deployments(db).values():
+                if int(d.get("forward_port") or 0) == port and d.get("target") in workers:
+                    return "tunnel" if workers[d["target"]].get("link") == "tunnel" else "lan"
+    except Exception:  # noqa: BLE001 - a label must never break a page
+        return None
+    return None
+
+
+def _host_kind(url: str) -> str:
+    """'nvidia' | 'local' | 'lan' | 'tunnel' | 'remote' for an endpoint URL.
+
+    'tunnel': a model on a Local Remote Worker reached over the internet through a Cloudflare Tunnel.
+    """
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
     except ValueError:
         return "remote"
+    if host in ("127.0.0.1", "localhost", "::1"):
+        fk = _worker_forward_kind(parsed)
+        if fk:
+            return fk
     if not host:
         return "remote"
     # Same rule as nim_endpoints.is_nvidia_url: "nvidia.com" or a subdomain. A bare endswith() would also
@@ -158,6 +207,8 @@ def resolve_custom_run_location(url: Optional[str], endpoint_mode: Optional[str]
             "data_leaves": False,
             "region": "",
         }
+    if hk == "tunnel":
+        return dict(TUNNEL_LOCATION)
     if hk == "nvidia":
         return {
             "kind": "cloud",
@@ -217,6 +268,8 @@ def resolve_run_location(model: Dict[str, Any], overrides: Optional[Dict[str, st
             return {"kind": "lan", "label": "Lab network",
                     "detail": "Self-hosted endpoint on your lab network. Data stays on your network.",
                     "data_leaves": False, "region": ""}
+        if kind == "tunnel":
+            return dict(TUNNEL_LOCATION)
         if kind == "remote":
             return {"kind": "self-hosted", "label": "Self-hosted endpoint",
                     "detail": "An endpoint your admin configured outside this network.",
@@ -274,6 +327,7 @@ ENDPOINT_SPECS: Dict[str, Dict[str, Any]] = {
 KIND_LABELS = {
     "local": ("local-container", "This server"),
     "lan": ("lan", "Lab network"),
+    "tunnel": ("self-hosted", "Remote worker (Cloudflare Tunnel)"),
     "remote": ("self-hosted", "External server"),
     "nvidia": ("cloud", "NVIDIA cloud"),
 }

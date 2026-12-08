@@ -206,23 +206,45 @@ window.HubModels = function (util) {
         return T('hub.models.hoursAgo', '{n} h ago', { n: Math.round(sec / 3600) });
     }
 
+    // How a worker is linked: LAN, or a Cloudflare Tunnel (quick / named) with its state.
+    function linkBadge(w) {
+        if (!w || w.link !== 'tunnel') return '';
+        const mode = w.tunnel_mode === 'named' ? T('hub.models.namedTunnel', 'Named tunnel') : T('hub.models.quickTunnel', 'Quick tunnel');
+        const cls = w.link_state === 'up' ? 'ml-badge' : 'ml-badge ml-badge-warn';
+        return ` <span class="${cls}" title="${esc(T('hub.models.tunnelHelp', 'Cloudflare Tunnel: end-to-end encrypted; job data leaves your network.'))}">${esc(mode)}</span>`;
+    }
+
+    function linkProblem(w) {
+        if (!w || w.link !== 'tunnel') return '';
+        if (w.link_state === 'blocked') return T('hub.models.tunnelBlocked', 'Offers a Cloudflare Tunnel, but remote workers over the internet are not allowed (switch below).');
+        if (w.link_state === 'waiting') return T('hub.models.tunnelWaiting', 'Waiting for the worker to report its tunnel address…');
+        if (w.link_state === 'down') return T('hub.models.tunnelDown', 'Tunnel link is not up yet.');
+        return '';
+    }
+
+    function usableWorker(w) {
+        return !!(w && w.online && (w.link !== 'tunnel' || w.link_state === 'up'));
+    }
+
     function renderTargets() {
         const targets = lib.data.targets || [];
         $('ml-targets').innerHTML = targets.map((t) => {
             const w = t.kind === 'worker' ? (t.worker || {}) : null;
-            const dot = w ? (w.online ? 'ok' : 'error') : '';
-            const host = w ? `${t.address}:${(t.docker_host || '').split(':').pop()} · mTLS` : (t.docker_host || T('hub.models.localDocker', 'local Docker'));
+            const dot = w ? (usableWorker(w) ? 'ok' : (w.online ? 'warn' : 'error')) : '';
+            const host = w ? (w.link === 'tunnel' ? `${w.tunnel_host || t.address} · mTLS` : `${t.address}:${(t.docker_host || '').split(':').pop()} · mTLS`)
+                : (t.docker_host || T('hub.models.localDocker', 'local Docker'));
             const state = w ? (w.online
-                ? workerSummary(w)
+                ? (linkProblem(w) || workerSummary(w))
                 : T('hub.models.workerOffline', 'Offline (last heartbeat {ago}). Start phonos_local_worker.py on it.', { ago: ago(w.last_seen_ago) })) : '';
             return `<li>
             <span class="hub-dot ${dot}" id="ml-tdot-${esc(t.id)}"></span>
-            <span style="flex:1"><b>${esc(t.name)}</b> ${w ? `<span class="ml-badge">${esc(T('hub.models.remoteWorker', 'Remote Worker'))}</span> ` : ''}<small class="hub-mono">${esc(host)}</small><br><small id="ml-tstate-${esc(t.id)}" class="ml-muted">${esc(state)}</small></span>
+            <span style="flex:1"><b>${esc(t.name)}</b> ${w ? `<span class="ml-badge">${esc(T('hub.models.remoteWorker', 'Remote Worker'))}</span>${linkBadge(w)} ` : ''}<small class="hub-mono">${esc(host)}</small><br><small id="ml-tstate-${esc(t.id)}" class="ml-muted">${esc(state)}</small></span>
             <button class="btn btn-secondary btn-sm" data-m-check="${esc(t.id)}">${esc(T('hub.models.check', 'Check'))}</button>
             ${t.id !== 'local' ? `<button class="btn btn-danger btn-sm" data-m-deltarget="${esc(t.id)}" aria-label="Remove">✕</button>` : ''}
         </li>`;
         }).join('');
         if (document.activeElement !== $('ml-scanhosts')) $('ml-scanhosts').value = (lib.data.scan_hosts || []).join(', ');
+        $('ml-allow-internet').checked = !!lib.data.remote_allow_internet;
         const origin = window.location.origin;
         $('ml-worker-cmd').textContent = `# Linux / macOS\n`
             + `curl -fsSL ${origin}/api/remote-workers/v1/setup.sh -o phonos-worker.sh && sh phonos-worker.sh setup\n\n`
@@ -237,13 +259,26 @@ window.HubModels = function (util) {
         box.innerHTML = reqs.length ? `<div class="ml-wreqs"><strong>${esc(T('hub.models.pairRequests', 'Pairing requests'))}</strong>
             <p class="hub-muted">${esc(T('hub.models.pairCompare', 'Approve only if the code is the same as the one the worker shows in its terminal.'))}</p>
             <ul class="hub-list">${reqs.map((r) => `<li>
-                <span style="flex:1"><b>${esc(r.name)}</b> <small class="hub-mono">${esc(r.address)}:${esc(r.port)}</small><br>
+                <span style="flex:1"><b>${esc(r.name)}</b>${r.link === 'tunnel' ? linkBadge({ link: 'tunnel', tunnel_mode: r.tunnel_mode, link_state: 'up' }) : ''} <small class="hub-mono">${esc(r.link === 'tunnel' ? T('hub.models.viaTunnel', 'via Cloudflare Tunnel') : r.address + ':' + r.port)}</small><br>
                 <small class="ml-muted">${esc(workerSummary(r))}</small></span>
                 <span class="ml-code" title="${esc(T('hub.models.pairCode', 'Pairing code'))}">${esc(String(r.code).slice(0, 3))} ${esc(String(r.code).slice(3))}</span>
                 <button class="btn btn-primary btn-sm" data-m-wapprove="${esc(r.id)}">${esc(T('hub.models.approve', 'Approve'))}</button>
                 <button class="btn btn-secondary btn-sm" data-m-wreject="${esc(r.id)}">${esc(T('hub.models.reject', 'Reject'))}</button>
             </li>`).join('')}</ul></div>` : '';
         if (reqs.length) $('ml-addworker').open = false;
+    }
+
+    async function setAllowInternet(on) {
+        const box = $('ml-allow-internet');
+        if (on && !(await hubConfirm(T('hub.models.allowInternetConfirm', 'Allow remote workers over the internet? Workers whose owner opted in can then link through a Cloudflare Tunnel; the link is end-to-end encrypted, but job data sent to their models leaves your network.'), { ok: T('hub.models.allow', 'Allow') }))) {
+            box.checked = false;
+            return;
+        }
+        try {
+            await api('/api/admin/remote-workers/allow-internet', { method: 'PUT', body: JSON.stringify({ allow: !!on }) });
+            toast(on ? T('hub.models.internetOn', 'Remote workers over the internet are allowed.') : T('hub.models.internetOff', 'Only local-network workers are allowed; tunnel links are closed.'));
+            await refresh();
+        } catch (err) { box.checked = !on; toast(err.message, true); }
     }
 
     async function workerRequest(id, action) {
@@ -499,13 +534,15 @@ window.HubModels = function (util) {
     }
 
     async function refresh(isAuto) {
-        lib.data = await api('/api/admin/models');
+        // no-store: GET API answers carry "max-age=30", and this view must show a change (approval, opt-in, deploy) at once
+        lib.data = await api('/api/admin/models', { cache: 'no-store' });
         renderDownloads();
         renderHardware();
         renderWorkerRequests();
         // Auto refresh re-draws the machine list only when it changed (a worker came online, paired, moved),
         // so a "Check" result someone is reading stays put.
-        const sig = JSON.stringify((lib.data.targets || []).map((t) => [t.id, t.name, t.docker_host, t.worker && t.worker.online]));
+        const sig = JSON.stringify([lib.data.remote_allow_internet, (lib.data.targets || []).map((t) => [t.id, t.name, t.docker_host,
+            t.worker && t.worker.online, t.worker && t.worker.link_state])]);
         if (!isAuto || sig !== lib.targetsSig) renderTargets();
         lib.targetsSig = sig;
         if (!isAuto) renderHf();
@@ -584,7 +621,12 @@ window.HubModels = function (util) {
                 const w = t.worker || {};
                 const d = w.docker || {};
                 const hw = [d.gpu_runtime ? 'GPU' : 'CPU', d.ram_gb ? d.ram_gb + ' GB' : ''].filter(Boolean).join(', ');
-                return opt(t, `${t.name} — ${t.address}${w.online ? (hw ? ` (${hw})` : '') : ' · ' + T('hub.models.offline', 'offline')}`, !w.online);
+                const via = w.link === 'tunnel' ? T('hub.models.viaTunnel', 'via Cloudflare Tunnel') : t.address;
+                let why = '';
+                if (!w.online) why = T('hub.models.offline', 'offline');
+                else if (w.link === 'tunnel' && w.link_state === 'blocked') why = T('hub.models.internetNotAllowed', 'internet workers not allowed');
+                else if (w.link === 'tunnel' && w.link_state !== 'up') why = T('hub.models.tunnelNotUp', 'tunnel not up');
+                return opt(t, `${t.name} — ${via}${why ? ' · ' + why : (hw ? ` (${hw})` : '')}`, !usableWorker(w));
             }).join('') + '</optgroup>';
         }
         if (others.length) {
@@ -642,7 +684,11 @@ window.HubModels = function (util) {
 
     function syncDeployForm() {
         const remote = $('md-target').value !== 'local';
-        if (remote) $('md-lan').checked = true;
+        const tgt = (lib.data.targets || []).find((t) => t.id === $('md-target').value) || {};
+        // Docker machines need the LAN port; a Local Remote Worker keeps the model on its localhost and Phonos
+        // reaches it through the encrypted link, so "Expose to LAN" does not apply there.
+        if (tgt.kind === 'worker') $('md-lan').checked = false;
+        else if (remote) $('md-lan').checked = true;
         $('md-lan').disabled = remote;
         const m = modelById($('md-model').value);
         const warn = !remote && m && (m.fit_local || {}).level !== 'good';
@@ -803,6 +849,7 @@ window.HubModels = function (util) {
             } catch (err) { toast(err.message, true); }
         });
         $('f-deploy').addEventListener('submit', submitDeploy);
+        $('ml-allow-internet').addEventListener('change', (e) => setAllowInternet(e.target.checked));
         $('md-target').addEventListener('change', syncDeployForm);
     }
 

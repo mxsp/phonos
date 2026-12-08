@@ -7,10 +7,13 @@ Phonos Local Remote Worker - setup and control (Windows, needs Docker Desktop an
   ... phonos-worker.ps1 logs [-Follow]
   ... phonos-worker.ps1 autostart on|off   start at logon (scheduled task)
   ... phonos-worker.ps1 update        fetch the latest worker from Phonos and restart
+  ... phonos-worker.ps1 tunnel on|off|status   link over the internet through a Cloudflare Tunnel
   ... phonos-worker.ps1 reset         forget the pairing (pair again with setup)
   ... phonos-worker.ps1 uninstall [-PurgeModels]
 
 Options: -Server URL  -Port N (default 2377)  -Name NAME  -Foreground  -Yes
+         -Tunnel quick|named  -TunnelHostname HOST  -TunnelToken TOKEN  -NoLan
+A tunnel needs your explicit, typed confirmation once, and Phonos must allow internet workers.
 Everything lives in %USERPROFILE%\.phonos-worker (override with PHONOS_WORKER_HOME).
 #>
 param(
@@ -19,6 +22,10 @@ param(
     [string]$Server = "",
     [int]$Port = 0,
     [string]$Name = "",
+    [ValidateSet("", "off", "quick", "named")][string]$Tunnel = "",
+    [string]$TunnelHostname = "",
+    [string]$TunnelToken = "",
+    [switch]$NoLan,
     [switch]$Foreground,
     [switch]$Follow,
     [switch]$Yes,
@@ -49,6 +56,10 @@ if (Test-Path $Conf) {
             "SERVER" { if (-not $Server) { $Server = $v } }
             "PORT" { if (-not $Port) { $Port = [int]$v } }
             "NAME" { if (-not $Name) { $Name = $v } }
+            "TUNNEL" { if (-not $Tunnel) { $Tunnel = $v } }
+            "TUNNEL_HOSTNAME" { if (-not $TunnelHostname) { $TunnelHostname = $v } }
+            "TUNNEL_TOKEN" { if (-not $TunnelToken) { $TunnelToken = $v } }
+            "NO_LAN" { if (-not $NoLan -and $v -eq "1") { $NoLan = [switch]$true } }
         }
     }
 }
@@ -58,14 +69,32 @@ if (-not $Port) { $Port = 2377 }
 if (-not $Name) { $Name = $env:COMPUTERNAME }
 $Name = ($Name -replace '["`$\r\n]', "")
 if ($Name.Length -gt 80) { $Name = $Name.Substring(0, 80) }
+if (-not $Tunnel) { $Tunnel = "off" }
+if ($TunnelHostname -and $TunnelHostname -notmatch '^[A-Za-z0-9.-]+$') { Write-Host "phonos-worker: -TunnelHostname must be a plain host name" -ForegroundColor Red; exit 1 }
 
 function Save-Conf {
-    Set-Content -Path $Conf -Encoding ASCII -Value @("SERVER=$Server", "PORT=$Port", "NAME=$Name")
+    # may hold the named tunnel's token: readable by this user only
+    Set-Content -Path $Conf -Encoding ASCII -Value @("SERVER=$Server", "PORT=$Port", "NAME=$Name", "TUNNEL=$Tunnel",
+        "TUNNEL_HOSTNAME=$TunnelHostname", "TUNNEL_TOKEN=$TunnelToken", "NO_LAN=$(if ($NoLan) { 1 } else { 0 })")
+    try { & icacls $Conf /inheritance:r /grant:r "${env:USERNAME}:(R,W)" *> $null } catch { }
+}
+
+function Tunnel-Args {
+    $a = @()
+    if ($Tunnel -ne "off") {
+        $a += @("--tunnel", $Tunnel, "--allow-internet")
+        if ($TunnelHostname) { $a += @("--tunnel-hostname", $TunnelHostname) }
+    }
+    if ($NoLan) { $a += "--no-lan" }
+    # the token travels in the environment (inherited by the worker), never on the command line
+    if ($TunnelToken) { $env:PHONOS_TUNNEL_TOKEN = $TunnelToken }
+    return $a
 }
 
 function Worker-Args([switch]$WithLog) {
     $a = @("-u", "`"$Worker`"", "--port", "$Port", "--name", "`"$Name`"", "--state-dir", "`"$WH`"")
     if ($Server) { $a += @("--server", $Server) }
+    $a += Tunnel-Args
     if ($WithLog) { $a += @("--log-file", "`"$Log`"") }
     return $a
 }
@@ -135,8 +164,77 @@ function Get-WorkerScript {
 function Invoke-PairOnly {
     $a = @($Worker, "--port", "$Port", "--name", $Name, "--state-dir", $WH, "--pair-only")
     if ($Server) { $a += @("--server", $Server) }
+    $a += Tunnel-Args
     & $Py -u @a
     return ($LASTEXITCODE -eq 0)
+}
+
+# ------------------------------------------------------------------ Cloudflare Tunnel
+function Test-TunnelSettings {
+    if ($Tunnel -eq "named") {
+        if (-not $TunnelHostname) { Fail "-Tunnel named needs -TunnelHostname (the public host routed to http://localhost:$($Port + 1))" }
+        if (-not $TunnelToken) {
+            $sec = Read-Host "Tunnel token (from the Cloudflare dashboard)" -AsSecureString
+            $script:TunnelToken = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+            if (-not $script:TunnelToken) { Fail "No token given." }
+        }
+    }
+}
+
+function Get-Cloudflared {
+    $local = Join-Path $WH "bin\cloudflared.exe"
+    if (Test-Path $local) { return $true }
+    if (Get-Command cloudflared -ErrorAction SilentlyContinue) { return $true }
+    $arch = if ([Environment]::Is64BitOperatingSystem) { "amd64" } else { "386" }
+    $url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-$arch.exe"
+    Confirm-Action "cloudflared is needed for the tunnel. Download the official Cloudflare release ($url) into $WH\bin?"
+    New-Item -ItemType Directory -Force -Path (Join-Path $WH "bin") | Out-Null
+    try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$local.new"; Move-Item "$local.new" $local -Force }
+    catch { Say "Downloading cloudflared failed: $($_.Exception.Message)"; return $false }
+    & $local --version *> $null
+    if ($LASTEXITCODE -ne 0) { Remove-Item $local -Force; Say "The downloaded cloudflared does not run on this machine."; return $false }
+    Say ("Installed " + ((& $local --version 2>&1) | Select-Object -First 1))
+    return $true
+}
+
+function Get-TunnelAddress {
+    if ($Tunnel -eq "named") { return "https://$TunnelHostname" }
+    if (-not (Test-Path $Log)) { return "" }
+    $m = Select-String -Path $Log -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches | Select-Object -Last 1
+    if ($m) { return $m.Matches[-1].Value }
+    return ""
+}
+
+function Cmd-Tunnel {
+    Require-Installed
+    $was = [bool](Get-RunningProcess)
+    switch ($Arg) {
+        "on" {
+            if ($Tunnel -eq "off") { $script:Tunnel = "quick" }
+            Test-TunnelSettings
+            if (-not (Get-Cloudflared)) { exit 1 }
+            Say "Opening an internet link needs your confirmation (asked once by the worker)."
+            if (-not (Invoke-PairOnly)) { Fail "The internet link was not confirmed; nothing changed." }
+            Save-Conf
+            Say "Tunnel: $Tunnel$(if ($Tunnel -eq 'named') { " ($TunnelHostname)" })."
+            Say "Phonos must allow it too: Model Library -> Machines in your network -> 'Allow remote workers over the internet'."
+            if ($was) { Cmd-Stop | Out-Null; Cmd-Start } else { Say "Start the worker with: phonos-worker.ps1 start" }
+        }
+        "off" {
+            $script:Tunnel = "off"; $script:TunnelHostname = ""; $script:TunnelToken = ""; $script:NoLan = [switch]$false
+            Remove-Item (Join-Path $WH "internet-consent.json") -ErrorAction SilentlyContinue
+            Save-Conf
+            Say "Tunnel off, the internet confirmation is withdrawn. The worker is reachable on your local network only."
+            if ($was) { Cmd-Stop | Out-Null; Cmd-Start }
+        }
+        default {
+            if ($Tunnel -eq "off") { Say "Tunnel: off (local network only)"; return }
+            Say "Tunnel: $Tunnel$(if ($TunnelHostname) { " · $TunnelHostname" })$(if ($NoLan) { ' · not listening on the LAN' })"
+            Say ("Internet link confirmed: " + $(if (Test-Path (Join-Path $WH "internet-consent.json")) { "yes" } else { "no (run: phonos-worker.ps1 tunnel on)" }))
+            $addr = Get-TunnelAddress
+            Say ("Address: " + $(if ($addr) { $addr } else { "not known yet" }))
+        }
+    }
 }
 
 function Require-Installed {
@@ -161,9 +259,14 @@ function Cmd-Setup {
     & $Py -m pip install --quiet --disable-pip-version-check --upgrade cryptography
     if ($LASTEXITCODE -ne 0) { Fail "Installing the 'cryptography' package failed (see the pip output above)." }
     if (-not (Get-WorkerScript)) { exit 1 }
+    if ($Tunnel -ne "off") {
+        Test-TunnelSettings
+        if (-not (Get-Cloudflared)) { exit 1 }
+    }
 
     if (Test-Paired) {
         Say "Already paired:"; & $Py $Worker --state-dir $WH --status
+        if ($Tunnel -ne "off" -and -not (Invoke-PairOnly)) { Fail "The internet link was not confirmed." }
     } else {
         Say ""
         Say "Pairing: confirm the code in Phonos -> Server Settings -> Model Library -> Machines in your network."
@@ -189,6 +292,7 @@ function Cmd-Start {
     if ($Foreground) {
         $a = @($Worker, "--port", "$Port", "--name", $Name, "--state-dir", $WH)
         if ($Server) { $a += @("--server", $Server) }
+        $a += Tunnel-Args
         & $Py -u @a
         return
     }
@@ -220,6 +324,10 @@ function Cmd-Status {
     $listen = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
     if ($listen) { Say "Port ${Port}: listening" }
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Say "Autostart: on (scheduled task at logon)" } else { Say "Autostart: off" }
+    if ($Tunnel -ne "off") {
+        $addr = Get-TunnelAddress
+        Say "Tunnel: $Tunnel · $(if ($addr) { $addr } else { 'address not known yet' })"
+    } else { Say "Tunnel: off (local network only)" }
     Say "Data: $WH"
     exit $paired
 }
@@ -293,7 +401,8 @@ switch ($Command.ToLower()) {
     { $_ -in "logs", "log" } { Cmd-Logs; break }
     "autostart" { Cmd-Autostart; break }
     "update" { Cmd-Update; break }
+    "tunnel" { Cmd-Tunnel; break }
     "reset" { Cmd-Reset; break }
     "uninstall" { Cmd-Uninstall; break }
-    default { (Get-Content $ScriptFile -TotalCount 15 | Select-Object -Skip 1) -join "`n" | Write-Host }
+    default { (Get-Content $ScriptFile -TotalCount 17 | Select-Object -Skip 1) -join "`n" | Write-Host }
 }

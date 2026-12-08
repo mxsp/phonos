@@ -32,12 +32,20 @@ def _overrides(db) -> dict:
     return out
 
 
+def _allow_internet(db) -> bool:
+    from ..helpers import remote_links
+
+    return remote_links.allow_internet(db)
+
+
 def _deployment_health(db, deployments: dict) -> dict:
     """Live /v1/health/ready of each running deployment: ready | loading | error | down."""
     from concurrent.futures import ThreadPoolExecutor
 
     targets = {t["id"]: t for t in dep.list_targets(db)}
-    items = [(mid, f"http://{targets[d.get('target') or 'local']['address']}:{d['port']}",
+    # Models on a Local Remote Worker are reached through Phonos's local forwarder (encrypted link).
+    items = [(mid, (f"http://127.0.0.1:{d['forward_port']}" if d.get("forward_port")
+                    else f"http://{targets[d.get('target') or 'local']['address']}:{d['port']}"),
               targets[d.get("target") or "local"])
              for mid, d in deployments.items()
              if targets.get(d.get("target") or "local") and d.get("status") == "running" and d.get("port")]
@@ -46,7 +54,7 @@ def _deployment_health(db, deployments: dict) -> dict:
 
     def one(item):
         mid, base, target = item
-        status, body = dep.probe_status(base, timeout=1.5)
+        status, body = dep.probe_status(base, timeout=6 if target.get("kind") == "worker" else 1.5)
         if status is not None and 200 <= status < 300:
             return mid, {"state": "ready", "device": body.get("device") or ""}
         if status == 503:
@@ -72,6 +80,12 @@ def api_model_library():
     hw = cat.detect_local_hardware()
     overrides = _overrides(db)
     custom_urls = dep.active_custom_urls(db)
+    try:
+        from ..helpers import remote_links
+
+        remote_links.ensure(db)  # link listeners / model forwarders for remote workers
+    except Exception:  # noqa: BLE001 - the library page must load regardless
+        pass
     deployments = dep.reconcile_deployments(db)
     health = _deployment_health(db, deployments)
     active_jobs = {j["model_id"]: j for j in dep.list_active_jobs()}
@@ -134,6 +148,7 @@ def api_model_library():
         "hardware": hw,
         "targets": rw.annotate_targets(db, dep.list_targets(db)),
         "remote_worker_requests": rw.pending_requests(db),
+        "remote_allow_internet": _allow_internet(db),
         "scan_hosts": dep.get_scan_hosts(db),
         "downloads": downloads,
         "models": models,

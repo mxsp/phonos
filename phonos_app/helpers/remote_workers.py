@@ -242,6 +242,38 @@ def pick_address(addresses: List[str], remote_addr: str) -> str:
     return addresses[0] if addresses else remote
 
 
+_TUNNEL_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?/?$")
+INTERNET_REFUSED = ("This Phonos server does not accept remote workers over the internet. An admin can allow it "
+                    "in Model Library → Machines in your network (\"Allow remote workers over the internet\").")
+
+
+def _clean_link(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """How the worker is reached: ``lan`` (Phonos dials its address) or ``tunnel`` (Cloudflare Tunnel)."""
+    if payload.get("link") != "tunnel":
+        return {"link": "lan", "tunnel_mode": "off", "tunnel_url": None, "lan": True}
+    url = str(payload.get("tunnel_url") or "").strip()
+    return {"link": "tunnel", "tunnel_mode": "named" if payload.get("tunnel_mode") == "named" else "quick",
+            "tunnel_url": url.rstrip("/") if _TUNNEL_URL_RE.match(url) else None,
+            "lan": payload.get("lan") is not False}
+
+
+def _is_private(addr: str) -> bool:
+    addr = (addr or "").strip()
+    if addr.startswith("::ffff:"):
+        addr = addr[7:]
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback
+
+
+def _tunnel_host(url: Optional[str]) -> str:
+    from urllib.parse import urlparse
+
+    return (urlparse(url).hostname or "") if url else ""
+
+
 # --------------------------------------------------------------------------- pairing requests
 def _requests(db) -> Dict[str, Dict[str, Any]]:
     reqs = _get(db, REQUESTS_KEY, {})
@@ -259,6 +291,12 @@ def create_request(db, payload: Dict[str, Any], remote_addr: str) -> Dict[str, A
         name = re.sub(r"[^\w .()@+-]", "", name)[:80] or "worker"
     port = _port(payload.get("port"))
     addresses = _clean_addresses(payload.get("addresses"))
+    link = _clean_link(payload)
+    if link["link"] == "tunnel" or not _is_private(remote_addr):
+        from . import remote_links
+
+        if not remote_links.allow_internet(db):  # Phonos-side opt-in for internet workers
+            raise PairingError(INTERNET_REFUSED)
     with _LOCK:
         reqs = _requests(db)
         # a worker that restarts pairing replaces its earlier request
@@ -274,7 +312,7 @@ def create_request(db, payload: Dict[str, Any], remote_addr: str) -> Dict[str, A
             "worker_version": _clean_text(payload.get("worker_version"), 20), "port": port,
             "addresses": addresses, "remote_addr": _clean_text(remote_addr, 64), "ca_pem": ca_pem,
             "docker": _clean_docker(payload.get("docker")), "code": pairing_code(ca_pem, sca, rid),
-            "created": _now(), "expires": _now() + REQUEST_TTL,
+            "created": _now(), "expires": _now() + REQUEST_TTL, **link,
         }
         _set(db, REQUESTS_KEY, reqs)
     return {"request_id": rid, "poll_secret": secret, "server_ca_pem": sca, "server_id": server_id(),
@@ -303,7 +341,7 @@ def pending_requests(db) -> List[Dict[str, Any]]:
         if r.get("state") != "pending":
             continue
         out.append({k: r.get(k) for k in ("id", "name", "hostname", "os", "port", "addresses", "remote_addr",
-                                          "docker", "code", "worker_version")}
+                                          "docker", "code", "worker_version", "link", "tunnel_mode")}
                    | {"address": pick_address(r.get("addresses") or [], r.get("remote_addr") or ""),
                       "created_at": _iso(r.get("created")), "expires_in": max(0, int(r["expires"] - now))})
     return sorted(out, key=lambda r: r["created_at"])
@@ -335,15 +373,27 @@ def approve_request(db, rid: str, name: Optional[str] = None) -> Dict[str, Any]:
         if not req or req.get("state") != "pending":
             raise PairingError("Unknown or expired pairing request.")
         tid = "w-" + uuid.uuid4().hex[:8]
+        tunnel = req.get("link") == "tunnel"
         address = pick_address(req.get("addresses") or [], req.get("remote_addr") or "")
-        if not address:
+        if not address and not tunnel:
             raise PairingError("The worker did not report an address Phonos can reach.")
+        if tunnel:
+            from . import remote_links
+
+            if not remote_links.allow_internet(db):
+                raise PairingError(INTERNET_REFUSED)
+            link_port = remote_links.free_port()
+            docker_host = f"tcp://127.0.0.1:{link_port}"  # the local link listener carries it into the tunnel
+            shown = _tunnel_host(req.get("tunnel_url")) or "Cloudflare Tunnel"
+        else:
+            link_port = None
+            docker_host = f"tcp://{dep._url_host(address)}:{req['port']}"  # noqa: SLF001
+            shown = address
         ca_path = worker_ca_path(tid)
         _write_private(ca_path, req["ca_pem"].encode())
         token = secrets.token_urlsafe(32)
         label = _clean_text(name) or req["name"]
-        target = {"id": tid, "name": label, "docker_host": f"tcp://{dep._url_host(address)}:{req['port']}",  # noqa: SLF001
-                  "address": address, "kind": "worker"}
+        target = {"id": tid, "name": label, "docker_host": docker_host, "address": shown, "kind": "worker"}
         targets = [t for t in dep._get_json(db, "model_targets", []) if isinstance(t, dict)]  # noqa: SLF001
         targets.append(target)
         dep._set_json(db, "model_targets", targets)  # noqa: SLF001
@@ -351,7 +401,9 @@ def approve_request(db, rid: str, name: Optional[str] = None) -> Dict[str, Any]:
         workers[tid] = {"token_hash": _sha(token), "hostname": req.get("hostname"), "os": req.get("os"),
                         "port": req["port"], "addresses": req.get("addresses") or [], "docker": req.get("docker") or {},
                         "worker_version": req.get("worker_version"), "paired_at": _now(), "last_seen": _now(),
-                        "remote_addr": req.get("remote_addr")}
+                        "remote_addr": req.get("remote_addr"), "lan_address": address,
+                        "link": req.get("link") or "lan", "tunnel_mode": req.get("tunnel_mode") or "off",
+                        "tunnel_url": req.get("tunnel_url"), "link_port": link_port}
         _set(db, WORKERS_KEY, workers)
         req.update(state="approved", target_id=tid, token=token, expires=_now() + REQUEST_TTL)
         _set(db, REQUESTS_KEY, reqs)
@@ -383,18 +435,29 @@ def heartbeat(db, token: str, payload: Dict[str, Any], remote_addr: str) -> Dict
             port = _port(payload.get("port", w.get("port")))
         except PairingError:
             port = int(w.get("port") or 2377)
+        link = _clean_link(payload)
+        address = pick_address(addresses, remote_addr)
         w.update(addresses=addresses, port=port, last_seen=_now(), remote_addr=_clean_text(remote_addr, 64),
                  docker=_clean_docker(payload.get("docker")) or w.get("docker") or {},
                  worker_version=_clean_text(payload.get("worker_version"), 20) or w.get("worker_version"),
-                 os=_clean_text(payload.get("os")) or w.get("os"))
+                 os=_clean_text(payload.get("os")) or w.get("os"), lan_address=address or w.get("lan_address"),
+                 **link)
+        if link["link"] == "tunnel":
+            from . import remote_links
+
+            if not w.get("link_port"):
+                w["link_port"] = remote_links.free_port()
+            docker_host = f"tcp://127.0.0.1:{w['link_port']}"
+            shown = _tunnel_host(link["tunnel_url"]) or target.get("address") or "Cloudflare Tunnel"
+        else:
+            docker_host = f"tcp://{dep._url_host(address)}:{port}"  # noqa: SLF001
+            shown = address
         _set(db, WORKERS_KEY, workers)
-        address = pick_address(addresses, remote_addr)
-        docker_host = f"tcp://{dep._url_host(address)}:{port}"  # noqa: SLF001
-        changed = address and (target.get("address") != address or target.get("docker_host") != docker_host)
+        changed = bool(shown) and (target.get("address") != shown or target.get("docker_host") != docker_host)
         if changed:
-            target.update(address=address, docker_host=docker_host)
+            target.update(address=shown, docker_host=docker_host)
             dep._set_json(db, "model_targets", targets)  # noqa: SLF001
-    return {"ok": True, "worker_id": tid, "address_changed": bool(changed)}
+    return {"ok": True, "worker_id": tid, "address_changed": bool(changed), "link": link["link"]}
 
 
 def forget_worker(db, target_id: str) -> None:
@@ -424,15 +487,30 @@ def docker_tls_args(target: Optional[Dict[str, Any]]) -> List[str]:
 
 def worker_status(db) -> Dict[str, Dict[str, Any]]:
     """Per worker target: online flag, last heartbeat and what it reported (no secrets)."""
+    from . import remote_links
+
     now = _now()
+    allowed = remote_links.allow_internet(db)
+    links = remote_links.status()["listeners"]
     out = {}
     for tid, w in _get(db, WORKERS_KEY, {}).items():
         last = float(w.get("last_seen") or 0)
+        tunnel = w.get("link") == "tunnel"
+        if not tunnel:
+            link_state = "lan"
+        elif not allowed:
+            link_state = "blocked"  # the worker offers a tunnel; Phonos has not allowed internet workers
+        elif not w.get("tunnel_url"):
+            link_state = "waiting"
+        else:
+            link_state = "up" if f"link:{tid}" in links else "down"
         out[tid] = {"online": now - last < ONLINE_WINDOW, "last_seen": _iso(last),
                     "last_seen_ago": int(now - last) if last else None, "paired_at": _iso(w.get("paired_at")),
                     "hostname": w.get("hostname") or "", "os": w.get("os") or "", "port": w.get("port"),
                     "addresses": w.get("addresses") or [], "docker": w.get("docker") or {},
-                    "worker_version": w.get("worker_version") or ""}
+                    "worker_version": w.get("worker_version") or "",
+                    "link": "tunnel" if tunnel else "lan", "tunnel_mode": w.get("tunnel_mode") or "off",
+                    "tunnel_host": _tunnel_host(w.get("tunnel_url")), "link_state": link_state}
     return out
 
 
@@ -456,7 +534,9 @@ def remote_machines(db) -> Dict[str, Any]:
                   for mid, d in sorted(deps.items()) if d.get("target") == t["id"]]
         machines.append({"id": t["id"], "name": t["name"], "address": t["address"], "docker_host": t["docker_host"],
                          **st, "models": models})
-    return {"machines": machines, "pending": pending_requests(db)}
+    from . import remote_links
+
+    return {"machines": machines, "pending": pending_requests(db), "allow_internet": remote_links.allow_internet(db)}
 
 
 def script_path() -> Path:

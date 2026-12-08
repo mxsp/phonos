@@ -523,6 +523,9 @@
     border-color: var(--ml-c);
 }
 .ml-bad { color: #fca5a5; }
+/* Containers → Remote workers */
+.ct-remote-worker { margin: 10px 0 16px; }
+.ct-remote-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
 /* Local Remote Workers (Machines card) */
 .ml-badge {
     display: inline-block;
@@ -534,6 +537,8 @@
     font-weight: 600;
     vertical-align: middle;
 }
+.ml-badge-warn { border-color: rgba(245, 158, 11, .55); background: rgba(245, 158, 11, .14); }
+.ml-internet { margin: 4px 0 12px; }
 .ml-wreqs {
     margin-bottom: 12px;
     padding: 10px 12px;

@@ -22,11 +22,19 @@ Security:
     * Phonos does not get full Docker access: a filter lets through only what deploying a
       model needs (build, run model containers, logs, start/stop/remove them). Privileged
       containers, host mounts, host networking, exec and everything else are refused.
+    * Model containers listen on this machine's 127.0.0.1 only; Phonos reaches them through
+      the same encrypted link (CONNECT), never over plain network ports.
+
+Internet link (optional, explicit opt-in):
+    python phonos_local_worker.py --server https://phonos.example.org --tunnel quick --allow-internet
+    Runs cloudflared and carries the mutual-TLS link through a Cloudflare Tunnel (Cloudflare only
+    sees encrypted data). Needs a typed confirmation once, and Phonos must allow internet workers.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import datetime as _dt
 import hashlib
 import ipaddress
@@ -37,6 +45,7 @@ import platform
 import re
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -467,6 +476,14 @@ def check_container_create(body: Dict[str, Any]) -> Optional[str]:
         return "Only the runc or nvidia runtime is allowed."
     if hc.get("Isolation") not in (None, "", "default"):
         return "Custom isolation is not allowed."
+    # Model ports stay private to this machine: Phonos reaches them through the encrypted link (CONNECT).
+    if hc.get("PublishAllPorts"):
+        return "Publishing all ports is not allowed."
+    for bindings in (hc.get("PortBindings") or {}).values():
+        for b in bindings or []:
+            if str((b or {}).get("HostIp") or "") != "127.0.0.1":
+                return ("Model ports must be published on 127.0.0.1 only; Phonos reaches them through the "
+                        "encrypted link.")
     return None
 
 
@@ -540,6 +557,42 @@ class DockerProxy:
         labels = ((info or {}).get("Config") or {}).get("Labels") or {}
         return bool(labels.get(MODEL_LABEL))
 
+    async def model_ports(self) -> set:
+        """Host ports published by running Phonos model containers (the only CONNECT targets)."""
+        flt = urllib.parse.quote(json.dumps({"label": [MODEL_LABEL], "status": ["running"]}))
+        status, rows = await docker_call(self.docker_host, "GET", f"/containers/json?filters={flt}")
+        ports = set()
+        for c in rows if status == 200 and isinstance(rows, list) else []:
+            for p in c.get("Ports") or []:
+                if p.get("PublicPort"):
+                    ports.add(int(p["PublicPort"]))
+        return ports
+
+    async def _connect(self, target: str, rest: bytes, creader, cwriter) -> None:
+        """``CONNECT 127.0.0.1:<port>``: Phonos's model traffic, tunnelled inside the mutual-TLS session."""
+        m = re.match(r"^(?:127\.0\.0\.1|localhost):(\d{1,5})$", target)
+        if not m:
+            await _send_error(cwriter, 403, "CONNECT only to 127.0.0.1:<model port>.")
+            return
+        port = int(m.group(1))
+        if port not in await self.model_ports():
+            log.warning("Refused CONNECT to port %s: not a running Phonos model container", port)
+            await _send_error(cwriter, 403, "Only ports of running Phonos model containers can be reached.")
+            return
+        try:
+            mreader, mwriter = await asyncio.open_connection("127.0.0.1", port)
+        except OSError as exc:
+            await _send_error(cwriter, 502, f"model port {port} is not answering ({exc}).")
+            return
+        cwriter.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        await cwriter.drain()
+        if rest:
+            mwriter.write(rest)
+        up = asyncio.ensure_future(_pipe(creader, mwriter, half_close=True))
+        await _pipe(mreader, cwriter, half_close=False)
+        up.cancel()
+        mwriter.close()
+
     async def handle(self, creader: asyncio.StreamReader, cwriter: asyncio.StreamWriter) -> None:
         peer = cwriter.get_extra_info("peername")
         try:
@@ -548,6 +601,9 @@ class DockerProxy:
                 return
             head_part, _, rest = head.partition(b"\r\n\r\n")
             method, target, version, headers = _parse_head(head_part)
+            if method.upper() == "CONNECT":
+                await self._connect(target, rest, creader, cwriter)
+                return
             decision = check_request(method, target)
             if decision.allowed and decision.container:
                 ok = await self._is_model_container(decision.container)
@@ -615,6 +671,252 @@ def make_server_ssl(cert: Path, key: Path, client_ca_pem: str) -> ssl.SSLContext
     return ctx
 
 
+# =========================================================================== tunnel: WebSocket bridge
+WS_PATH = "/phonos-link"
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_WS_FRAME = 16 * 1024 * 1024
+
+
+def _ws_mask(data: bytes, key: bytes) -> bytes:
+    if not data:
+        return data
+    k = (key * (len(data) // 4 + 1))[:len(data)]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(k, "big")).to_bytes(len(data), "big")
+
+
+def ws_frame(payload: bytes, opcode: int = 2, mask: bool = False) -> bytes:
+    """One final WebSocket frame (servers send unmasked, clients masked)."""
+    head = bytearray([0x80 | opcode])
+    n, mbit = len(payload), (0x80 if mask else 0)
+    if n < 126:
+        head.append(mbit | n)
+    elif n < 65536:
+        head += bytes([mbit | 126]) + n.to_bytes(2, "big")
+    else:
+        head += bytes([mbit | 127]) + n.to_bytes(8, "big")
+    if mask:
+        key = os.urandom(4)
+        return bytes(head) + key + _ws_mask(payload, key)
+    return bytes(head) + payload
+
+
+class _Buffered:
+    def __init__(self, reader: asyncio.StreamReader, initial: bytes = b""):
+        self.reader, self.buf = reader, bytearray(initial)
+
+    async def readexactly(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            chunk = await self.reader.read(max(65536, n - len(self.buf)))
+            if not chunk:
+                raise asyncio.IncompleteReadError(bytes(self.buf), n)
+            self.buf += chunk
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+
+async def ws_read_frame(src: "_Buffered") -> Tuple[int, bytes]:
+    b0, b1 = await src.readexactly(2)
+    opcode, masked, n = b0 & 0x0F, b1 & 0x80, b1 & 0x7F
+    if n == 126:
+        n = int.from_bytes(await src.readexactly(2), "big")
+    elif n == 127:
+        n = int.from_bytes(await src.readexactly(8), "big")
+    if n > MAX_WS_FRAME:
+        raise ValueError("WebSocket frame too large")
+    key = await src.readexactly(4) if masked else b""
+    payload = await src.readexactly(n) if n else b""
+    return opcode, (_ws_mask(payload, key) if masked else payload)
+
+
+class WSBridge:
+    """``GET /phonos-link`` (WebSocket) on 127.0.0.1 → the local mutual-TLS port.
+
+    cloudflared forwards the tunnel here. The bridge only moves bytes: the TLS session inside runs end to end
+    between Phonos and the worker, so neither Cloudflare nor this bridge can read or change it.
+    """
+
+    def __init__(self, tls_port: int):
+        self.tls_port = tls_port
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await _read_head(reader)
+            head_part, _, rest = head.partition(b"\r\n\r\n")
+            method, target, _version, headers = _parse_head(head_part)
+            key = _header(headers, "Sec-WebSocket-Key")
+            if (method != "GET" or target.split("?")[0] != WS_PATH or not key
+                    or "websocket" not in _header(headers, "Upgrade").lower()):
+                writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                return
+            accept = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
+            writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                          f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+            await writer.drain()
+            treader, twriter = await asyncio.open_connection("127.0.0.1", self.tls_port)
+            src = _Buffered(reader, rest)
+
+            async def ws_to_tcp():
+                try:
+                    while True:
+                        opcode, payload = await ws_read_frame(src)
+                        if opcode in (0, 1, 2):
+                            twriter.write(payload)
+                            await twriter.drain()
+                        elif opcode == 8:
+                            writer.write(ws_frame(b"", 8))
+                            break
+                        elif opcode == 9:
+                            writer.write(ws_frame(payload, 10))
+                except (asyncio.IncompleteReadError, ConnectionError, OSError, ValueError):
+                    pass
+                finally:
+                    if twriter.can_write_eof():
+                        try:
+                            twriter.write_eof()
+                        except (OSError, RuntimeError):
+                            pass
+
+            async def tcp_to_ws():
+                try:
+                    while True:
+                        chunk = await treader.read(65536)
+                        if not chunk:
+                            break
+                        writer.write(ws_frame(chunk))
+                        await writer.drain()
+                    writer.write(ws_frame(b"", 8))
+                    await writer.drain()
+                except (ConnectionError, OSError):
+                    pass
+
+            down = asyncio.ensure_future(ws_to_tcp())
+            await tcp_to_ws()
+            down.cancel()
+            twriter.close()
+        except (ValueError, IndexError, ConnectionError, OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            try:
+                writer.close()
+            except (OSError, RuntimeError):
+                pass
+
+
+# =========================================================================== tunnel: cloudflared + opt-in
+CONSENT_FILE = "internet-consent.json"
+_QUICK_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
+
+def find_cloudflared(state_dir: Path) -> Optional[str]:
+    import shutil
+
+    exe = "cloudflared.exe" if os.name == "nt" else "cloudflared"
+    local = state_dir / "bin" / exe
+    return str(local) if local.exists() else shutil.which("cloudflared")
+
+
+def ensure_internet_consent(args, state_dir: Path) -> None:
+    """Explicit, recorded opt-in before this machine is opened to the internet through a tunnel."""
+    if args.tunnel == "off":
+        return
+    if not args.allow_internet:
+        sys.exit("A tunnel makes this machine reachable from the internet. Add --allow-internet to confirm you want that.")
+    if args.tunnel == "named" and not (args.tunnel_hostname and args.tunnel_token):
+        sys.exit("--tunnel named needs --tunnel-hostname and --tunnel-token (or PHONOS_TUNNEL_TOKEN).")
+    want = {"mode": args.tunnel, "hostname": args.tunnel_hostname or ""}
+    f = state_dir / CONSENT_FILE
+    try:
+        have = json.loads(f.read_text())
+        if {k: have.get(k) for k in want} == want:
+            return
+    except (OSError, ValueError):
+        pass
+    if not sys.stdin or not sys.stdin.isatty():
+        sys.exit("The internet link needs a one-time confirmation in a terminal "
+                 "(phonos-worker.sh tunnel on / setup --tunnel …); no tunnel opened.")
+    where = "a random https://….trycloudflare.com address" if args.tunnel == "quick" else f"https://{args.tunnel_hostname}"
+    print("\n" + "!" * 64)
+    print("  Internet link through a Cloudflare Tunnel")
+    print(f"  cloudflared will open an OUTGOING connection to Cloudflare and publish this worker at {where}.")
+    print("  Anyone who learns that address can try to connect; only this Phonos server's client")
+    print("  certificate gets in (mutual TLS end to end; Cloudflare only sees encrypted data).")
+    print("  Phonos can then build and run model containers on this machine over the internet, and")
+    print("  Phonos itself must allow internet workers (admin setting, off by default).")
+    print("!" * 64)
+    if input("  Type ALLOW to open the tunnel: ").strip() != "ALLOW":
+        sys.exit("Not confirmed; no tunnel opened.")
+    _write_private(f, json.dumps(dict(want, at=_dt.datetime.now(_dt.timezone.utc).isoformat())).encode())
+    print("Recorded. Remove it with: phonos-worker.sh tunnel off\n")
+
+
+class Tunnel(threading.Thread):
+    """Runs and supervises cloudflared; reports the public URL (quick tunnels get a new one each start)."""
+
+    def __init__(self, args, state_dir: Path, on_url, stop: threading.Event):
+        super().__init__(daemon=True, name="tunnel")
+        self.args, self.state_dir, self.on_url, self.stop_event = args, state_dir, on_url, stop
+        self.proc: Optional[subprocess.Popen] = None
+        self.url: Optional[str] = None
+
+    def _set_url(self, url: Optional[str]) -> None:
+        if url != self.url:
+            self.url = url
+            self.on_url(url)
+
+    def run(self) -> None:
+        exe = find_cloudflared(self.state_dir)
+        if not exe:
+            log.error("cloudflared not found (PATH or %s/bin). Install it or run: phonos-worker.sh tunnel on", self.state_dir)
+            return
+        backoff = 5
+        while not self.stop_event.is_set():
+            env = dict(os.environ)
+            origin = f"http://127.0.0.1:{self.args.bridge_port}"
+            if self.args.tunnel == "quick":
+                cmd = [exe, "tunnel", "--no-autoupdate", "--url", origin]
+            else:
+                cmd = [exe, "tunnel", "--no-autoupdate", "run"]
+                env["TUNNEL_TOKEN"] = self.args.tunnel_token  # env, not argv: stays out of the process list
+            log.info("Starting cloudflared (%s tunnel → %s)", self.args.tunnel, origin)
+            started = time.monotonic()
+            try:
+                self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                             env=env, errors="replace")
+            except OSError as exc:
+                log.error("cloudflared could not start: %s", exc)
+                return
+            if self.args.tunnel == "named":
+                self._set_url(f"https://{self.args.tunnel_hostname}")
+            for line in self.proc.stdout:  # type: ignore[union-attr]
+                if self.args.tunnel == "quick":
+                    m = _QUICK_URL_RE.search(line)
+                    if m:
+                        log.info("Tunnel address: %s", m.group(0))
+                        self._set_url(m.group(0))
+                if " ERR " in line or "error=" in line:
+                    log.warning("cloudflared: %s", line.strip()[:240])
+            self.proc.wait()
+            self._set_url(None)
+            if self.stop_event.is_set():
+                break
+            if time.monotonic() - started > 300:
+                backoff = 5
+            log.warning("cloudflared exited (code %s); restarting in %s s", self.proc.returncode, backoff)
+            self.stop_event.wait(backoff)
+            backoff = min(backoff * 2, 120)
+
+    def terminate(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+
+def link_info(args, tunnel_url: Optional[str] = None) -> Dict[str, Any]:
+    return {"link": "tunnel" if args.tunnel != "off" else "lan", "tunnel_mode": args.tunnel,
+            "tunnel_url": tunnel_url, "lan": not args.no_lan}
+
+
 # =========================================================================== state
 class State:
     def __init__(self, state_dir: Path):
@@ -648,6 +950,12 @@ def status_info(state_dir: Path) -> Dict[str, Any]:
     for k in ("server_url", "server_name", "server_id", "worker_id", "name", "port", "paired_at"):
         if data.get(k) is not None:
             info[k] = data[k]
+    try:
+        consent = json.loads((state_dir / CONSENT_FILE).read_text())
+        info["internet_link"] = {"mode": consent.get("mode"), "hostname": consent.get("hostname"),
+                                 "confirmed_at": consent.get("at")}
+    except (OSError, ValueError):
+        info["internet_link"] = None
     cert = state_dir / "server.pem"
     if cert.exists():
         try:
@@ -689,7 +997,7 @@ def _pair_attempt(state: State, server: Dict[str, Any], args, worker_ca_pem: str
     payload = {
         "name": args.name, "hostname": socket.gethostname()[:80], "os": f"{platform.system()} {platform.release()}"[:80],
         "port": args.port, "addresses": local_ipv4s(), "ca_pem": worker_ca_pem,
-        "docker": docker_summary(args.docker_host), "worker_version": WORKER_VERSION,
+        "docker": docker_summary(args.docker_host), "worker_version": WORKER_VERSION, **link_info(args),
     }
     status, res = http_json("POST", base + API + "/pair", payload)
     if status not in (200, 201):
@@ -732,6 +1040,8 @@ class Heartbeat(threading.Thread):
         self.failures = 0
         self.revoked = False
         self.last_ips = local_ipv4s()
+        self.tunnel_url: Optional[str] = None
+        self.wake = threading.Event()  # set to send a heartbeat now (tunnel address changed, stopping)
 
     def beat(self) -> None:
         ips = local_ipv4s()
@@ -739,7 +1049,8 @@ class Heartbeat(threading.Thread):
             self.last_ips = ips
             self.on_ips_changed(ips)
         body = {"addresses": ips, "port": self.args.port, "docker": docker_summary(self.args.docker_host),
-                "worker_version": WORKER_VERSION, "os": f"{platform.system()} {platform.release()}"[:80]}
+                "worker_version": WORKER_VERSION, "os": f"{platform.system()} {platform.release()}"[:80],
+                **link_info(self.args, self.tunnel_url)}
         try:
             status, res = http_json("POST", self.state.data["server_url"] + API + "/heartbeat", body,
                                     headers={"Authorization": "Bearer " + self.state.data["token"]})
@@ -778,7 +1089,8 @@ class Heartbeat(threading.Thread):
                 self.beat()
             except Exception:  # noqa: BLE001 - keep beating
                 log.exception("Heartbeat error")
-            self.stop_event.wait(HEARTBEAT_INTERVAL)
+            self.wake.wait(HEARTBEAT_INTERVAL)
+            self.wake.clear()
 
 
 async def serve(args, state: State, stop: threading.Event) -> None:
@@ -790,19 +1102,41 @@ async def serve(args, state: State, stop: threading.Event) -> None:
         ctx.load_cert_chain(str(c), str(k))  # new connections use the re-issued certificate
 
     proxy = DockerProxy(args.docker_host)
+    bind = "127.0.0.1" if args.no_lan else args.bind
     try:
-        server = await asyncio.start_server(proxy.handle, host=args.bind, port=args.port, ssl=ctx)
+        server = await asyncio.start_server(proxy.handle, host=bind, port=args.port, ssl=ctx)
     except OSError as exc:
-        sys.exit(f"Cannot listen on {args.bind}:{args.port}: {exc}. Is another worker running? Try --port.")
+        sys.exit(f"Cannot listen on {bind}:{args.port}: {exc}. Is another worker running? Try --port.")
+    bridge = tunnel = None
+    if args.tunnel != "off":
+        try:
+            bridge = await asyncio.start_server(WSBridge(args.port).handle, host="127.0.0.1", port=args.bridge_port)
+        except OSError as exc:
+            sys.exit(f"Cannot listen on 127.0.0.1:{args.bridge_port} for the tunnel: {exc}. Try --bridge-port.")
     hb = Heartbeat(state, args, ips_changed, stop)
+
+    def tunnel_url_changed(url: Optional[str]) -> None:
+        hb.tunnel_url = url
+        hb.wake.set()  # tell Phonos the new address right away
+        if url:
+            print(f"Reachable through the Cloudflare Tunnel at {url}")
+
     hb.start()
-    addrs = ", ".join(local_ipv4s()) or "this machine"
-    print(f"Local Remote Worker '{state.data.get('name')}' ready on {addrs}:{args.port} (mutual TLS). "
-          f"Phonos: {state.data['server_url']}. Ctrl-C to stop.")
+    if bridge is not None:
+        tunnel = Tunnel(args, state.dir, tunnel_url_changed, stop)
+        tunnel.start()
+    where = "localhost only" if args.no_lan else (", ".join(local_ipv4s()) or "this machine")
+    print(f"Local Remote Worker '{state.data.get('name')}' ready on {where}:{args.port} (mutual TLS)"
+          + (f", tunnel: {args.tunnel}" if tunnel else "") + f". Phonos: {state.data['server_url']}. Ctrl-C to stop.")
     async with server:
         while not stop.is_set():
             await asyncio.sleep(0.5)
     server.close()
+    if bridge is not None:
+        bridge.close()
+    if tunnel is not None:
+        tunnel.terminate()
+    hb.wake.set()
     if hb.revoked:
         sys.exit(3)
 
@@ -821,8 +1155,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--json", action="store_true", help="With --status: print JSON")
     p.add_argument("--pair-only", action="store_true", help="Pair if not paired yet, then exit (used by the setup script)")
     p.add_argument("--log-file", help="Write all output to this file (for running in the background)")
+    t = p.add_argument_group("internet link (Cloudflare Tunnel, explicit opt-in)")
+    t.add_argument("--tunnel", choices=("off", "quick", "named"), default="off",
+                   help="quick: random trycloudflare.com address, no account; named: your own tunnel/hostname")
+    t.add_argument("--tunnel-hostname", help="named tunnel: public hostname routed to http://localhost:<bridge port>")
+    t.add_argument("--tunnel-token", default=os.environ.get("PHONOS_TUNNEL_TOKEN"),
+                   help="named tunnel: token from the Cloudflare dashboard (or PHONOS_TUNNEL_TOKEN)")
+    t.add_argument("--allow-internet", action="store_true", help="Required for any tunnel (plus a one-time typed confirmation)")
+    t.add_argument("--bridge-port", type=int, default=0, help="Local port cloudflared forwards to (default: --port + 1)")
+    t.add_argument("--no-lan", action="store_true", help="Do not listen on the network, only through the tunnel")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args(argv)
+    args.bridge_port = args.bridge_port or args.port + 1
     if args.log_file:
         # Background mode: prints and log records both go to the file, line by line.
         log_fh = open(args.log_file, "a", buffering=1, encoding="utf-8", errors="replace")
@@ -853,6 +1197,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                   f" for {', '.join(info.get('cert_ips') or []) or '-'}")
         else:
             print("Not paired. Run setup (or the worker without --status) to pair with Phonos.")
+        if not args.json and info.get("internet_link"):
+            il = info["internet_link"]
+            print(f"Internet link allowed: {il['mode']} tunnel{' ' + il['hostname'] if il.get('hostname') else ''}"
+                  f" (confirmed {str(il.get('confirmed_at') or '')[:19]})")
         return 0 if info["paired"] else 1
 
     state_dir = Path(args.state_dir)
@@ -864,6 +1212,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     state = State(state_dir)
     if args.reset:
         state.forget()
+    ensure_internet_consent(args, state_dir)
+    if args.tunnel != "off" and not find_cloudflared(state_dir):
+        print("cloudflared is not installed (needed for --tunnel). Get it with: phonos-worker.sh tunnel on, or from "
+              "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/")
+        return 2
 
     docker = docker_summary(args.docker_host)
     if not docker.get("available"):

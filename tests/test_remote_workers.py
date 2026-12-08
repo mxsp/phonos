@@ -283,7 +283,10 @@ def _create(**hc):
 
 
 @pytest.mark.parametrize("body, ok", [
-    (_create(Binds=["phonos-model-esm2-cache:/cache"], PortBindings={"8000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8101"}]},
+    (_create(PortBindings={"8000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8101"}]}), False),  # model ports stay local
+    (_create(PortBindings={"8000/tcp": [{"HostIp": "", "HostPort": "8101"}]}), False),
+    (_create(PublishAllPorts=True), False),
+    (_create(Binds=["phonos-model-esm2-cache:/cache"], PortBindings={"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8101"}]},
              Memory=1 << 30, ExtraHosts=["host.docker.internal:host-gateway"], RestartPolicy={"Name": "no"},
              DeviceRequests=[{"Driver": "", "Count": -1, "Capabilities": [["gpu"]]}]), True),
     ({"Image": "x", "Labels": {}, "HostConfig": {}}, False),

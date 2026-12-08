@@ -12029,7 +12029,9 @@ console.log(data);`
                                     return `
                                         <tr>
                                             <td><strong>${escapeHtml(m.name || '')}</strong>${m.hostname && m.hostname !== m.name ? `<div class="text-sm text-muted">${escapeHtml(m.hostname)}</div>` : ''}${m.os ? `<div class="text-sm text-muted">${escapeHtml(m.os)}</div>` : ''}</td>
-                                            <td><code>${escapeHtml(m.address || '')}:${escapeHtml(String(m.port || ''))}</code></td>
+                                            <td>${m.link === 'tunnel'
+                                                ? `<code>${escapeHtml(m.tunnel_host || m.address || '')}</code> <span class="badge badge-${m.link_state === 'up' ? 'info' : 'warning'}" title="Cloudflare Tunnel, end-to-end encrypted">${m.tunnel_mode === 'named' ? 'NAMED TUNNEL' : 'QUICK TUNNEL'}${m.link_state === 'blocked' ? ' · BLOCKED' : ''}</span>`
+                                                : `<code>${escapeHtml(m.address || '')}:${escapeHtml(String(m.port || ''))}</code> <span class="badge badge-secondary">LAN</span>`}</td>
                                             <td class="text-sm">${escapeHtml(hw)}</td>
                                             <td>${models || '<span class="text-muted">—</span>'}</td>
                                             <td><span class="badge badge-${m.online ? 'success' : 'danger'}">${m.online ? 'ONLINE' : 'OFFLINE'}</span></td>

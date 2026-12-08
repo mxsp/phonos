@@ -135,6 +135,9 @@ def delete_target(db, target_id: str) -> None:
         from . import remote_workers
 
         remote_workers.forget_worker(db, target_id)  # revokes it: its next heartbeat is refused and it stops
+        from . import remote_links
+
+        remote_links.ensure(db)  # close its link listener
 
 
 def list_deployments(db) -> Dict[str, Dict[str, Any]]:
@@ -416,7 +419,10 @@ def scan(db) -> List[Dict[str, Any]]:
     Returns ``[{model_id, base_url, source, running, state, error?}]``. ``model_id`` is
     ``None`` for a server on the shared port 8000 that does not name its model (e.g. NVIDIA NIM).
     """
-    hosts = ["127.0.0.1"] + [t["address"] for t in list_targets(db) if t["id"] != "local"] + get_scan_hosts(db)
+    # Remote workers are not port-probed: their models listen on the worker's localhost (reached through the
+    # encrypted link) and a tunnel worker's address is on the internet.
+    hosts = (["127.0.0.1"] + [t["address"] for t in list_targets(db) if t["id"] != "local" and t.get("kind") != "worker"]
+             + get_scan_hosts(db))
     hosts = list(dict.fromkeys(hosts))
     default_ports = {m["default_port"]: m["id"] for m in CATALOG}
     candidates = []
@@ -457,6 +463,8 @@ def scan(db) -> List[Dict[str, Any]]:
             found.append(entry)
 
     for t in list_targets(db):
+        if t.get("kind") == "worker":
+            continue  # their containers are listed in Containers → Remote workers
         for c in docker_ps(t):
             mid = c.get("model_id")
             if mid in CATALOG_BY_ID and c.get("host_port"):
@@ -964,7 +972,12 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
     target = get_target(db, target_id)
     if not target:
         raise ValueError("Unknown deploy target.")
-    if target["id"] != "local" and not expose_lan:
+    is_worker = target.get("kind") == "worker"
+    if is_worker:
+        # Local Remote Worker: the model listens on the worker's 127.0.0.1 only and Phonos reaches it through
+        # the encrypted link (a local forwarder), never on a network port.
+        expose_lan = False
+    elif target["id"] != "local" and not expose_lan:
         raise ValueError("Models on another machine must be exposed to the LAN so Phonos can reach them.")
     if active_job_for(model_id):
         raise ValueError("A deployment for this model is already running.")
@@ -992,6 +1005,16 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
     )
     if target_id == "local" and not reusing_same_port and _port_listening_local(port):
         raise ValueError(f"Port {port} is already in use on this server.")
+    forward_port = 0
+    if is_worker:
+        from . import remote_links
+
+        remote_links.ensure(db)
+        keep = int(same_model_dep.get("forward_port") or 0) if same_model_dep.get("target") == target_id else 0
+        try:
+            forward_port = remote_links.reserve_forward(target_id, model_id, port, keep)
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
     job_id = uuid.uuid4().hex[:12]
     with _JOBS_LOCK:
         _JOBS[job_id] = {"id": job_id, "model_id": model_id, "target": target_id, "port": port, "state": "queued",
@@ -999,7 +1022,7 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
     th = threading.Thread(
         target=_run_deploy, name=f"deploy-{model_id}",
         args=(app, job_id, model, target, expose_lan, use_gpu, port, actor_id, env_options, hf_token, options or {}),
-        kwargs={"autostart": bool(autostart), "memory_gb": memory_gb},
+        kwargs={"autostart": bool(autostart), "memory_gb": memory_gb, "forward_port": forward_port},
         daemon=True,
     )
     th.start()
@@ -1062,7 +1085,7 @@ def _tail_container_logs(target: Dict[str, Any], name: str, tail: int = 30) -> s
 
 def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                 env_options=None, hf_token="", options=None, *, autostart=False,
-                memory_gb=None) -> None:  # pragma: no cover - needs Docker
+                memory_gb=None, forward_port=0) -> None:  # pragma: no cover - needs Docker
     from . import resource_guard
     from .database import get_db
     from .model_catalog import detect_gpus
@@ -1124,7 +1147,9 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         if rc != 0:
             raise RuntimeError(f"docker run failed (exit {rc}).")
 
-        base = f"http://{_url_host(target['address'])}:{port}"
+        # Remote worker: the model listens on the worker's localhost; Phonos talks to it through its local
+        # forwarder (mutual TLS to the worker, then CONNECT to the model port).
+        base = f"http://127.0.0.1:{forward_port}" if forward_port else f"http://{_url_host(target['address'])}:{port}"
         _log(job_id, f"Waiting for {base}{HEALTH_PATH} (first start downloads the model weights — can take a while)",
              step="Downloading weights / warming up")
         deadline = time.monotonic() + 3 * 3600
@@ -1184,7 +1209,11 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             runnable = _register_custom_model(db, model, url, actor_id)
             _save_deployment(db, mid, {"target": target["id"], "port": port, "expose_lan": expose_lan, "device": device, "options": options or {},
                                        "autostart": bool(autostart), "status": "running", "live_state": "running", "container": name, "image": image,
-                                       "url": url, "error": ""})
+                                       "url": url, "error": "", **({"forward_port": forward_port} if forward_port else {})})
+        if forward_port:
+            from . import remote_links
+
+            remote_links.release_forward(target["id"], mid)  # the deployment record now keeps the forwarder
         with _JOBS_LOCK:
             _JOBS[job_id]["url"] = url
         if runnable:
@@ -1197,6 +1226,10 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         else:
             _log(job_id, f"Ready: {url}.", step="Ready", state="done")
     except Exception as exc:  # noqa: BLE001
+        if forward_port:
+            from . import remote_links
+
+            remote_links.release_forward(target["id"], mid)
         logger.warning("Deploy of %s failed: %s", mid, exc)
         try:
             with app.app_context():

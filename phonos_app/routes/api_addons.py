@@ -721,17 +721,68 @@ def addon_api_cellgemma_prompt():
         return _err("invalid_request", 400, str(exc))
 
 
-@app.route(f"{API_PREFIX}/cellgemma/predict", methods=["POST"])
+@app.route(f"{API_PREFIX}/cellgemma/start", methods=["POST"])
 @require_addon_token("jobs:write")
-def addon_api_cellgemma_predict():
-    from ..helpers import cellgemma_addon as CGA
+def addon_api_cellgemma_start():
+    from ..helpers import cellgemma_addon as CGA, get_safe_project_path
     from . import api_cellgemma as CG
+    ctx = _ctx()
+    body = request.get_json(silent=True) or {}
     try:
-        return jsonify(CGA.predict_for_addon(get_db(), request.get_json(silent=True) or {}))
+        started = CGA.start_run_for_addon(
+            app, get_db(), ctx["project_id"], ctx["user_id"], get_safe_project_path, body,
+        )
+        return jsonify(started), 202
     except ValueError as exc:
         return _err("invalid_request", 400, str(exc))
     except CG.CellGemmaError as exc:
         return _err("cellgemma_error", exc.status, str(exc))
+
+
+@app.route(f"{API_PREFIX}/cellgemma/run/<job_id>", methods=["GET"])
+@require_addon_token("models:read")
+def addon_api_cellgemma_run_status(job_id: str):
+    from ..helpers import cellgemma_addon as CGA
+    ctx = _ctx()
+    try:
+        return jsonify(CGA.get_run_status(get_db(), ctx["project_id"], job_id))
+    except ValueError as exc:
+        return _err("not_found", 404, str(exc))
+
+
+@app.route(f"{API_PREFIX}/cellgemma/runs", methods=["GET"])
+@require_addon_token("models:read")
+def addon_api_cellgemma_runs():
+    from ..helpers import cellgemma_addon as CGA
+    ctx = _ctx()
+    return jsonify({"runs": CGA.list_project_runs(get_db(), ctx["project_id"])})
+
+
+@app.route(f"{API_PREFIX}/cellgemma/predict", methods=["POST"])
+@require_addon_token("jobs:write")
+def addon_api_cellgemma_predict():
+    from ..helpers import cellgemma_addon as CGA, get_safe_project_path
+    from . import api_cellgemma as CG
+    body = request.get_json(silent=True) or {}
+    db = get_db()
+    try:
+        result = CGA.predict_for_addon(db, body)
+    except ValueError as exc:
+        return _err("invalid_request", 400, str(exc))
+    except CG.CellGemmaError as exc:
+        return _err("cellgemma_error", exc.status, str(exc))
+    ctx = _ctx()
+    if body.get("save_to_project", True) and ctx.get("project_id") and ctx.get("user_id"):
+        try:
+            job_name = f"{result.get('label') or 'CellGemma'} ({result.get('dataset') or 'tahoe'})"
+            saved = CGA.save_for_addon(
+                db, ctx["project_id"], ctx["user_id"], get_safe_project_path, job_name, result,
+            )
+            result["saved_job_id"] = saved["job_id"]
+            result["saved_view_url"] = saved["view_url"]
+        except Exception as exc:  # noqa: BLE001 - prediction still succeeds if auto-save fails
+            logger.warning("CellGemma Live auto-save to project %s failed: %s", ctx.get("project_id"), exc)
+    return jsonify(result)
 
 
 @app.route(f"{API_PREFIX}/cellgemma/save", methods=["POST"])

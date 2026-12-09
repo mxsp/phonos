@@ -64,7 +64,7 @@
                     <div class="cg-chip-row">
                         <span class="cg-chip-label">Tahoe doses</span>
                         <button type="button" class="cg-mini-chip" data-dose="0.05">0.05</button>
-                        <button type="button" class="cg-mini-chip" data-dose="0.5">0.5</button>
+                        <button type="button" class="cg-mini-chip is-active" data-dose="0.5">0.5</button>
                         <button type="button" class="cg-mini-chip" data-dose="5">5</button>
                         <span class="cg-chip-label">µM</span>
                     </div>
@@ -119,8 +119,24 @@
                 </div>
 
                 <div class="cg-preview-box" id="cg-preview-box">
-                    <canvas id="cg-preview-canvas" width="300" height="130" aria-label="Perturbation preview"></canvas>
-                    <div class="cg-preview-caption" id="cg-preview-caption">Drag to rotate</div>
+                    <div class="cg-preview-hud">
+                        <div class="cg-mol-elements" id="cg-mol-elements" aria-label="Elements present"></div>
+                        <div class="cg-mol-tools" id="cg-mol-tools" aria-label="Molecule view controls">
+                            <div class="cg-mol-style-seg" role="group" aria-label="Rendering style">
+                                <button type="button" class="cg-mol-btn is-active" data-mol-style="ball" title="Ball &amp; stick">Ball</button>
+                                <button type="button" class="cg-mol-btn" data-mol-style="stick" title="Licorice sticks">Stick</button>
+                                <button type="button" class="cg-mol-btn" data-mol-style="vdw" title="Spacefill (van der Waals)">VDW</button>
+                            </div>
+                            <button type="button" class="cg-mol-btn is-active" id="cg-mol-labels-btn" title="Toggle heteroatom labels">El</button>
+                            <button type="button" class="cg-mol-btn is-active" id="cg-mol-spin-btn" title="Toggle auto-rotation">⟳</button>
+                            <button type="button" class="cg-mol-btn" id="cg-mol-reset-btn" title="Reset camera &amp; zoom">↺</button>
+                        </div>
+                    </div>
+                    <canvas id="cg-preview-canvas" aria-label="Perturbation 3D preview"></canvas>
+                    <div class="cg-preview-footer">
+                        <span class="cg-preview-badge" id="cg-preview-badge"></span>
+                        <span class="cg-preview-caption" id="cg-preview-caption">Drag to rotate · Scroll to zoom</span>
+                    </div>
                 </div>
             </section>
 
@@ -165,7 +181,7 @@
             </section>
 
             <details class="cg-section cg-sampling">
-                <summary class="cg-section-head"><span class="cg-step">3</span> Sampling <span class="cg-summary-val" id="cg-sampling-summary">T 0.70 · 1024 tokens</span></summary>
+                <summary class="cg-section-head"><span class="cg-step">3</span> Sampling <span class="cg-summary-val" id="cg-sampling-summary">T 0.70 · 8192 tok</span></summary>
                 <div class="cg-field">
                     <label for="cg-temp">Temperature <span id="cg-temp-val">0.70</span></label>
                     <input type="range" id="cg-temp" min="0" max="1.5" step="0.05" value="0.7">
@@ -174,14 +190,20 @@
                 <div class="cg-field-row">
                     <div class="cg-field cg-field-grow">
                         <label for="cg-max-tokens">Max new tokens</label>
-                        <input type="number" id="cg-max-tokens" min="64" max="8192" step="64" value="1024">
+                        <input type="number" id="cg-max-tokens" min="64" max="8192" step="64" value="8192">
                     </div>
                     <div class="cg-field cg-field-sm">
                         <label for="cg-seed">Seed</label>
                         <input type="number" id="cg-seed" min="0" placeholder="random">
                     </div>
                 </div>
-                <div class="cg-field-hint">8192 tokens give the full ranked list (the card's setting); smaller budgets cut it, and the decoder then applies the Space's correction.</div>
+                <div class="cg-chip-row">
+                    <span class="cg-chip-label">Budget</span>
+                    <button type="button" class="cg-mini-chip" data-tokens="1024" title="Fast preview; list may stop early and apply the Space's cut-off correction">1024 fast</button>
+                    <button type="button" class="cg-mini-chip" data-tokens="4096">4096</button>
+                    <button type="button" class="cg-mini-chip is-active" data-tokens="8192" title="Full ranked gene list matching the model card's evaluation">8192 full</button>
+                </div>
+                <div class="cg-field-hint">8192 tokens give the full ranked list (matching the model card's evaluation); smaller budgets cut it short and apply the Space's correction.</div>
             </details>
 
             <div class="cg-panel-actions">
@@ -193,16 +215,26 @@
         <!-- Results -->
         <main class="cg-main">
             <div class="cg-stage" id="cg-stage">
-                <canvas id="cg-hero-canvas" aria-label="Untreated cell, CellGemma and the predicted cell"></canvas>
+                <div class="cg-stage-hud">
+                    <div class="cg-comp-pills" id="cg-comp-pills" aria-label="Highlight subcellular compartment">
+                        <span class="cg-comp-label">Zones</span>
+                        <button type="button" class="cg-comp-pill" data-loc="nucleus">Nucleus</button>
+                        <button type="button" class="cg-comp-pill" data-loc="mitochondrion">Mito</button>
+                        <button type="button" class="cg-comp-pill" data-loc="cytoplasm">Cytoplasm</button>
+                        <button type="button" class="cg-comp-pill" data-loc="surface">Surface</button>
+                        <button type="button" class="cg-comp-pill" data-loc="secreted">Secreted</button>
+                    </div>
+                    <div class="cg-legend" aria-hidden="true">
+                        <span class="cg-legend-item"><i class="cg-dot cg-dot-up"></i>Up</span>
+                        <span class="cg-legend-item"><i class="cg-dot cg-dot-down"></i>Down</span>
+                        <span class="cg-legend-sep"></span>
+                        <span class="cg-legend-item">Radial bar = % shift vs baseline</span>
+                    </div>
+                </div>
+                <canvas id="cg-hero-canvas" aria-label="Untreated cell, perturbation, and predicted cell"></canvas>
                 <div class="cg-stage-banner" id="cg-stage-banner" hidden>
                     <span class="cg-spinner" id="cg-stage-spinner" hidden></span>
                     <span id="cg-stage-banner-text"></span>
-                </div>
-                <div class="cg-legend" aria-hidden="true">
-                    <span class="cg-legend-item"><i class="cg-dot cg-dot-up"></i>up</span>
-                    <span class="cg-legend-item"><i class="cg-dot cg-dot-down"></i>down</span>
-                    <span class="cg-legend-sep"></span>
-                    <span class="cg-legend-item">size = |Δ log1p| · place = compartment (approx.)</span>
                 </div>
                 <aside class="cg-tooltip" id="cg-gene-tooltip" hidden>
                     <div class="cg-tooltip-head">

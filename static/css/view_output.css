@@ -1200,6 +1200,7 @@ body[data-page="view-user-model-output"] .dashboard-main > .dashboard-card > .vi
     padding: 6px;
     background: rgba(0, 0, 0, 0.2);
     border-bottom: 1px solid var(--border-color);
+    flex-shrink: 0;
 }
 
 .tab-btn {
@@ -1228,6 +1229,28 @@ body[data-page="view-user-model-output"] .dashboard-main > .dashboard-card > .vi
 .tab-content {
     display: none;
     padding: 24px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.tab-content::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+.tab-content::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.tab-content::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: var(--r-ui, 0px);
+}
+
+.tab-content::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.26);
 }
 
 .tab-content.active {

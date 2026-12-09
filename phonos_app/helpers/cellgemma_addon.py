@@ -135,7 +135,12 @@ def bootstrap_payload(db) -> dict[str, Any]:
 
 
 def molecule_3d(smiles: str) -> dict[str, Any]:
-    """Return normalized 3D atom/bond coordinates for a SMILES string."""
+    """Return normalized 3D atom/bond coordinates for a SMILES string (offloaded off eventlet hub)."""
+    return cg_routes._offload(_molecule_3d_sync, smiles)
+
+
+def _molecule_3d_sync(smiles: str) -> dict[str, Any]:
+    """Compute normalized 3D atom/bond coordinates for a SMILES string."""
     clean = (smiles or "").strip()
     if not clean:
         return {"smiles": "", "atoms": [], "bonds": [], "atom_count": 0}
@@ -408,17 +413,8 @@ def _gene_entry(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def predict_for_addon(db, data: dict[str, Any]) -> dict[str, Any]:
-    """Run live CellGemma inference through the Studio relay and shape it for the add-on UI."""
-    url = _url(db)
-    if not url:
-        raise cg_routes.CellGemmaError(cg_routes.server_status("")["detail"], 503)
-    req_in = _addon_to_studio(data)
-    t0 = time.perf_counter()
-    body = cg_routes.build_request(req_in)
-    raw = cg_routes.call_predict(url, body)
-    elapsed = round(time.perf_counter() - t0, 2)
-
+def _shape_prediction_result(body: dict[str, Any], raw: dict[str, Any], elapsed: float, data: dict[str, Any]) -> dict[str, Any]:
+    """Shape a raw CellGemma container prediction for the Live Studio add-on UI."""
     rows = raw.get("all_genes") or raw.get("changes") or []
     genes = [_gene_entry(r) for r in rows if isinstance(r, dict) and r.get("gene")]
     # The model's own order: up list then down list, each ranked by residual magnitude (earlier = larger).
@@ -474,6 +470,261 @@ def predict_for_addon(db, data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def predict_for_addon(db, data: dict[str, Any]) -> dict[str, Any]:
+    """Run live CellGemma inference through the Studio relay and shape it for the add-on UI."""
+    url = _url(db)
+    if not url:
+        raise cg_routes.CellGemmaError(cg_routes.server_status("")["detail"], 503)
+    req_in = _addon_to_studio(data)
+    t0 = time.perf_counter()
+    body = cg_routes.build_request(req_in)
+    raw = cg_routes.call_predict(url, body)
+    elapsed = round(time.perf_counter() - t0, 2)
+    return _shape_prediction_result(body, raw, elapsed, data)
+
+
+_ACTIVE_RUNS: dict[str, dict[str, Any]] = {}
+
+
+def _real_threading():
+    try:
+        import eventlet.patcher
+
+        return eventlet.patcher.original("threading")
+    except Exception:  # noqa: BLE001
+        import threading
+
+        return threading
+
+
+def _prune_active_runs() -> None:
+    if len(_ACTIVE_RUNS) <= 24:
+        return
+    done = sorted(
+        ((k, v.get("finished_at") or v.get("started_at") or 0.0) for k, v in _ACTIVE_RUNS.items() if v.get("status") != "processing"),
+        key=lambda item: item[1],
+    )
+    for k, _ in done[: max(0, len(_ACTIVE_RUNS) - 24)]:
+        _ACTIVE_RUNS.pop(k, None)
+
+
+def start_run_for_addon(app_obj, db, project_id: int, user_id: int, get_safe_project_path_fn, data: dict[str, Any]) -> dict[str, Any]:
+    """Validate and launch a CellGemma Live prediction in a background OS thread.
+
+    Inserts a ``processing`` job into ``jobs`` right away so the run is immediately visible in
+    Project/Dashboard job lists, and returns in milliseconds without holding an HTTP connection
+    open or blocking the eventlet hub.
+    """
+    url = _url(db)
+    if not url:
+        raise cg_routes.CellGemmaError(cg_routes.server_status("")["detail"], 503)
+    proj = db.execute("SELECT id, team_id FROM projects WHERE id = %s", (project_id,)).fetchone()
+    if not proj:
+        raise ValueError("Project not found")
+    team_id = proj["team_id"]
+    req_in = _addon_to_studio(data)
+    body = cg_routes.build_request(req_in)
+    base_label = cg_routes.label_for(body)
+    job_label = f"{base_label} ({body['dataset']})"
+    job_id = str(uuid.uuid4())
+    req_params = {k: v for k, v in data.items() if k != "control_expression"}
+    seq_summary = req_params.get("drug_smiles") or req_params.get("target_gene") or req_params.get("treatment") or base_label
+    init_policy = {"job_name": job_label, "custom_params": req_params}
+
+    db.execute(
+        """
+        INSERT INTO jobs (
+            job_id, project_id, creator_id, name, model, status, sequence,
+            message, policy
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            job_id, project_id, user_id, job_label[:160], "cellgemma", "processing",
+            str(seq_summary)[:4000],
+            "Running CellGemma prediction…",
+            json.dumps(init_policy),
+        ),
+    )
+    try:
+        db.execute("INSERT INTO job_logs (job_id, status) VALUES (%s, %s)", (job_id, "processing"))
+    except Exception:  # noqa: BLE001
+        pass
+    db.commit()
+
+    started_at = time.time()
+    _ACTIVE_RUNS[job_id] = {
+        "job_id": job_id,
+        "project_id": project_id,
+        "label": job_label,
+        "status": "processing",
+        "started_at": started_at,
+        "finished_at": None,
+        "result": None,
+        "error": None,
+    }
+    _prune_active_runs()
+
+    def _worker() -> None:
+        from .database import get_db as _get_db
+
+        t0 = time.perf_counter()
+        try:
+            raw = cg_routes.call_predict(url, body)
+            elapsed = round(time.perf_counter() - t0, 2)
+            result = _shape_prediction_result(body, raw, elapsed, data)
+            result["saved_job_id"] = job_id
+            result["saved_view_url"] = f"/view_output/{job_id}"
+
+            with app_obj.app_context():
+                wdb = _get_db()
+                project_dir = get_safe_project_path_fn(project_id, team_id)
+                if not project_dir:
+                    raise ValueError("Could not resolve project storage directory")
+                os.makedirs(project_dir, exist_ok=True)
+                json_filename = f"{job_id}_cellgemma.json"
+                json_path = os.path.join(project_dir, json_filename)
+                json_bytes = json.dumps(result, indent=2, ensure_ascii=False).encode("utf-8")
+                with open(json_path, "wb") as fh:
+                    fh.write(json_bytes)
+                csv_filename = f"{job_id}_degs.csv"
+                csv_path = os.path.join(project_dir, csv_filename)
+                csv_bytes = genes_csv(result).encode("utf-8")
+                with open(csv_path, "wb") as fh:
+                    fh.write(csv_bytes)
+                policy_meta = {
+                    "job_name": job_label,
+                    "custom_params": req_params,
+                    "cellgemma_output": result,
+                    "main_output": {"filename": json_filename, "size": len(json_bytes)},
+                    "artifacts": [
+                        {"filename": json_filename, "path": json_path, "size": len(json_bytes), "role": "main"},
+                        {"filename": csv_filename, "path": csv_path, "size": len(csv_bytes), "role": "degs_csv"},
+                    ],
+                }
+                wdb.execute(
+                    """
+                    UPDATE jobs
+                    SET status = %s, message = %s, execution_time = %s, policy = %s,
+                        output_file = %s, output_file_size = %s, output_display_name = %s,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE job_id = %s
+                    """,
+                    (
+                        "completed",
+                        f"Saved from CellGemma Live Add-on ({result.get('n_upregulated', 0)} up, {result.get('n_downregulated', 0)} down)",
+                        float(elapsed),
+                        json.dumps(policy_meta),
+                        json_path, len(json_bytes), f"{job_label}.json",
+                        job_id,
+                    ),
+                )
+                try:
+                    wdb.execute("INSERT INTO job_logs (job_id, status) VALUES (%s, %s)", (job_id, "completed"))
+                except Exception:  # noqa: BLE001
+                    pass
+                wdb.commit()
+
+            _ACTIVE_RUNS[job_id].update(status="completed", finished_at=time.time(), result=result, error=None)
+        except Exception as exc:  # noqa: BLE001
+            err_text = str(exc) or "CellGemma prediction failed."
+            elapsed = round(time.perf_counter() - t0, 2)
+            try:
+                with app_obj.app_context():
+                    wdb = _get_db()
+                    wdb.execute(
+                        "UPDATE jobs SET status = %s, message = %s, execution_time = %s, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
+                        ("failed", err_text[:1000], float(elapsed), job_id),
+                    )
+                    try:
+                        wdb.execute("INSERT INTO job_logs (job_id, status) VALUES (%s, %s)", (job_id, "failed"))
+                    except Exception:  # noqa: BLE001
+                        pass
+                    wdb.commit()
+            except Exception:  # noqa: BLE001
+                pass
+            _ACTIVE_RUNS[job_id].update(status="failed", finished_at=time.time(), error=err_text)
+
+    _real_threading().Thread(target=_worker, daemon=True, name=f"cg-live-{job_id[:8]}").start()
+    return {"status": "processing", "job_id": job_id, "run_id": job_id, "label": job_label}
+
+
+def get_run_status(db, project_id: int, job_id: str) -> dict[str, Any]:
+    """Fast status/result lookup for an async CellGemma Live run (in-memory first, DB fallback)."""
+    mem = _ACTIVE_RUNS.get(job_id)
+    if mem and int(mem.get("project_id") or 0) == int(project_id):
+        elapsed = round((mem["finished_at"] or time.time()) - mem["started_at"], 1)
+        out: dict[str, Any] = {
+            "status": mem["status"],
+            "job_id": job_id,
+            "label": mem.get("label") or "",
+            "elapsed_sec": elapsed,
+        }
+        if mem["status"] == "completed" and mem.get("result") is not None:
+            out["result"] = mem["result"]
+        elif mem["status"] == "failed":
+            out["error"] = mem.get("error") or "CellGemma prediction failed."
+        return out
+
+    row = db.execute(
+        "SELECT job_id, name, status, message, execution_time, output_file, policy FROM jobs WHERE job_id = %s AND project_id = %s AND model = %s",
+        (job_id, project_id, "cellgemma"),
+    ).fetchone()
+    if not row:
+        raise ValueError("Run not found")
+    status = str(row["status"] or "failed")
+    out = {
+        "status": status,
+        "job_id": job_id,
+        "label": row["name"] or "",
+        "elapsed_sec": float(row["execution_time"] or 0.0),
+    }
+    if status == "completed":
+        result = None
+        out_file = row["output_file"]
+        if out_file and os.path.isfile(out_file):
+            try:
+                with open(out_file, "r", encoding="utf-8") as fh:
+                    result = json.load(fh)
+            except Exception:  # noqa: BLE001
+                result = None
+        if result is None and row["policy"]:
+            try:
+                result = (json.loads(row["policy"]) or {}).get("cellgemma_output")
+            except Exception:  # noqa: BLE001
+                result = None
+        if isinstance(result, dict):
+            result.setdefault("saved_job_id", job_id)
+            result.setdefault("saved_view_url", f"/view_output/{job_id}")
+            out["result"] = result
+    elif status == "failed":
+        out["error"] = row["message"] or "CellGemma prediction failed."
+    return out
+
+
+def list_project_runs(db, project_id: int, limit: int = 8) -> list[dict[str, Any]]:
+    """Recent CellGemma jobs in this project (including active in-flight runs)."""
+    rows = db.execute(
+        "SELECT job_id, name, status, message, execution_time, created_at FROM jobs "
+        "WHERE project_id = %s AND model = %s ORDER BY id DESC LIMIT %s",
+        (project_id, "cellgemma", limit),
+    ).fetchall()
+    out = []
+    for r in rows:
+        jid = r["job_id"]
+        mem = _ACTIVE_RUNS.get(jid)
+        status = mem["status"] if mem else str(r["status"] or "")
+        elapsed = round((mem["finished_at"] or time.time()) - mem["started_at"], 1) if mem else float(r["execution_time"] or 0.0)
+        out.append({
+            "job_id": jid,
+            "label": r["name"] or (mem.get("label") if mem else ""),
+            "status": status,
+            "message": r["message"] or "",
+            "elapsed_sec": elapsed,
+            "created_at": str(r["created_at"] or ""),
+        })
+    return out
+
+
 CSV_COLUMNS = ["gene", "direction", "model_rank", "emit_rank", "control_log1p", "mean_shift_baseline_log1p",
                "mean_shift", "cellgemma_residual", "predicted_log1p", "delta_log1p", "fold_change_1p", "pct_change",
                "location_approx"]
@@ -503,6 +754,8 @@ def save_for_addon(db, project_id: int, user_id: int, get_safe_project_path_fn, 
 
     job_id = str(uuid.uuid4())
     project_dir = get_safe_project_path_fn(project_id, proj["team_id"])
+    if not project_dir:
+        raise ValueError("Could not resolve project storage directory")
     os.makedirs(project_dir, exist_ok=True)
 
     json_filename = f"{job_id}_cellgemma.json"
@@ -534,18 +787,22 @@ def save_for_addon(db, project_id: int, user_id: int, get_safe_project_path_fn, 
     db.execute(
         """
         INSERT INTO jobs (
-            job_id, project_id, creator_id, model, status, sequence,
+            job_id, project_id, creator_id, name, model, status, sequence,
             message, execution_time, policy,
             output_file, output_file_size, output_display_name
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
-            job_id, project_id, user_id, "cellgemma", "completed", str(seq_summary)[:4000],
+            job_id, project_id, user_id, label[:160], "cellgemma", "completed", str(seq_summary)[:4000],
             f"Saved from CellGemma Live Add-on ({result.get('n_upregulated', 0)} up, {result.get('n_downregulated', 0)} down)",
             float(result.get("elapsed_sec") or 0.0),
             json.dumps(policy_meta),
             json_path, len(json_bytes), f"{label}.json",
         ),
     )
+    try:
+        db.execute("INSERT INTO job_logs (job_id, status) VALUES (%s, %s)", (job_id, "completed"))
+    except Exception:  # noqa: BLE001 - optional table on minimal test DBs
+        pass
     db.commit()
     return {"status": "success", "job_id": job_id, "project_id": project_id, "view_url": f"/view_output/{job_id}"}

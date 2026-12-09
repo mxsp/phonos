@@ -36208,8 +36208,8 @@ const App = {
                     </div>
                     <div class="form-group">
                         <label class="form-label">Max new tokens</label>
-                        <input type="number" step="64" min="64" max="8192" class="form-input" id="inline-param-max_new_tokens-${pid}" name="max_new_tokens" value="1024">
-                        <div class="form-hint">8192 = full ranked list (slow on CPU).</div>
+                        <input type="number" step="64" min="64" max="8192" class="form-input" id="inline-param-max_new_tokens-${pid}" name="max_new_tokens" value="8192">
+                        <div class="form-hint">8192 = full ranked list (matches the model card).</div>
                     </div>
                     <div class="form-group">
                         <label class="form-label">Seed</label>

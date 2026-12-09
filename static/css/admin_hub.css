@@ -591,3 +591,47 @@
 .hub-dialog .hub-modal-box { max-width: 440px; }
 .hub-dialog-msg { margin: 0 0 16px; white-space: pre-wrap; line-height: 1.5; }
 .hub-dialog-input { width: 100%; margin-bottom: 16px; }
+/* Cloud GPUs (Model Library) */
+.ml-cloud-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ml-cloud-box { width: min(680px, calc(100vw - 24px)); max-height: calc(100vh - 32px); overflow-y: auto; }
+.ml-cloud-steps { margin: 4px 0 12px; padding-left: 20px; display: grid; gap: 14px; }
+.ml-cloud-steps > li > strong { display: block; margin-bottom: 6px; }
+.ml-copyrow { display: flex; align-items: center; gap: 8px; margin: 6px 0; flex-wrap: wrap; }
+.ml-copylabel { font-size: 12px; color: var(--text-secondary); min-width: 110px; }
+.ml-copyrow code { padding: 3px 8px; border-radius: 6px; background: rgba(0, 0, 0, .25); font-size: 12px; }
+.ml-copyrow-key code { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; user-select: all; }
+.ml-cloud-state { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
+.ml-cloud-log {
+    height: min(46vh, 380px);
+    overflow: auto;
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, .3);
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.ml-cloud-log .lv-step { color: var(--text-primary, #fff); font-weight: 700; }
+.ml-cloud-log .lv-warn { color: #fcd34d; }
+.ml-cloud-log .lv-error { color: #fca5a5; font-weight: 600; }
+.ml-cloud-item .ml-cloud-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.ml-cloud-empty { font-size: 13px; color: var(--text-secondary); padding: 6px 0; }
+@media (max-width: 600px) {
+    .ml-cloud-item { flex-wrap: wrap; }
+    .ml-cloud-item .ml-cloud-actions { width: 100%; }
+    .ml-copylabel { min-width: 0; width: 100%; }
+}
+/* FyreFly Cloud GPU card */
+.ml-ffc-status { font-size: 13px; margin: 6px 0; }
+.ml-ffc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 8px 0; }
+.ml-ffc-grid label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.ml-ffc-grid .form-input { padding: 6px 8px; font-size: 13px; }
+.ml-ffc-token { margin: 8px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(16, 185, 129, .5);
+    background: rgba(16, 185, 129, .1); font-size: 13px; }
+.ml-ffc-token code { display: block; margin: 6px 0; overflow-wrap: anywhere; user-select: all; }
+.ml-ffc-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 6px 0; }
+.ml-ffc-table th, .ml-ffc-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+@media (max-width: 600px) { .ml-ffc-table { display: block; overflow-x: auto; } }
+.ml-ffc-keycard { margin-bottom: 16px; }

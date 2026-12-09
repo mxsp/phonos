@@ -25,7 +25,7 @@ from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
 from . import approvals, jobtokens, locks, msgqueue, notes, page_context, routing
 from . import settings as agent_settings
-from . import project_scope, shell_exec, store, transcripts, viewer_context, workspace
+from . import project_scope, session_graph, shell_exec, store, transcripts, viewer_context, workspace
 from .db import ensure_schema, independent_db
 from .runner import run_stream
 from .tools import (
@@ -476,16 +476,34 @@ def _unclaim(chat_id: int) -> None:
     locks.release(chat_id)
 
 
-def _cancel_running(chat_id: int) -> bool:
-    """Ask the running turn of the chat (in any worker) to stop; ``False`` when nothing runs."""
+def _cancel_running(chat_id: int, *, db=None) -> bool:
+    """Ask the running turn of the chat (in any worker) to stop; ``False`` when nothing runs.
+
+    If a previous process left behind a stale Redis lock with no live run row, clear that lock
+    so the chat cannot stay wedged for 15 minutes.
+    """
+    from . import bgruns
+
     with _ACTIVE_LOCK:
         event = _ACTIVE.get(chat_id)
-    running = event is not None or locks.is_active(chat_id)
+    live = bgruns.get(chat_id)
+    if live is not None and not live.done:
+        live.stopping = True
     if event is not None:
         event.set()
-    if running:
         locks.cancel(chat_id)
-    return running
+        return True
+    if locks.is_active(chat_id):
+        if db is not None:
+            latest = bgruns.latest(db, chat_id)
+            if not latest or latest.get("status") != "running":
+                # Ghost Redis lock from a dead process — release it immediately.
+                locks.release(chat_id)
+                locks.clear_cancel(chat_id)
+                return False
+        locks.cancel(chat_id)
+        return True
+    return False
 
 
 def _begin_turn(flask_app, user: dict, chat: dict, prompt: str, context: dict | None, extras: dict,
@@ -651,12 +669,35 @@ def post_message(chat_id: int):
 @login_required
 @csrf_protect
 def cancel_chat(chat_id: int):
+    from . import bgruns
+
     db = get_db()
     user = _user(db)
     if not store.get_chat(db, user["id"], chat_id):
         return _error("Chat not found.", 404)
-    # Only a running turn is stopped: a stop flag left behind would end the next turn the moment it starts.
-    return _json({"status": "success", "cancelled": _cancel_running(chat_id)})
+    payload = request.get_json(silent=True) or {}
+    clear_queue = bool(payload.get("clear_queue"))
+    cancelled = _cancel_running(chat_id, db=db)
+    cleared = 0
+    if not cancelled:
+        # Clean up any ghost DB 'running' row that has no active worker/lock
+        latest = bgruns.latest(db, chat_id)
+        if latest and latest.get("status") == "running" and not bgruns.get(chat_id) and not locks.is_active(chat_id):
+            db.execute(
+                "UPDATE phonos_agent_runs SET status = 'stopped', finished_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s AND status = 'running'",
+                (latest["id"],),
+            )
+            db.commit()
+    if clear_queue or not cancelled:
+        # If no turn is running (or user asked to stop all), also clear stuck queued messages
+        cleared = msgqueue.clear(db, chat_id, user["id"])
+    return _json({
+        "status": "success",
+        "cancelled": cancelled,
+        "cleared_queue": cleared,
+        "queue": msgqueue.listing(db, chat_id, user_id=user["id"]),
+    })
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>/queue", methods=["GET"])
@@ -724,6 +765,14 @@ def rewind(chat_id: int):
     result = store.rewind(db, user["id"], chat_id, message_id)
     if not result.get("ok"):
         return _error(result.get("error") or "Rewind failed.", 404)
+    try:
+        chat = store.get_chat(db, user["id"], chat_id)
+        if chat:
+            session_graph.rebuild_graph(
+                db, chat, store.messages_for(db, chat_id), store.get_prefs(db, chat_id),
+            )
+    except Exception:  # noqa: BLE001
+        db.rollback()
     return _json({"status": "success", **result})
 
 
@@ -1295,8 +1344,129 @@ def update_chat_prefs(chat_id: int):
     if payload.get("clear_plan"):
         updates["plan"] = None
         updates["checkpoint"] = None
+    if "agent_graph" in payload:
+        updates["agent_graph"] = bool(payload.get("agent_graph"))
     prefs = store.set_prefs(db, user["id"], chat_id, updates)
     return _json({"status": "success", "prefs": _public_prefs(prefs), "chat": store.get_chat(db, user["id"], chat_id)})
+
+
+# ---------------------------------------------------------------------------
+# session agent graph database (opt-in interactive Agent Graph)
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph", methods=["GET"])
+@login_required
+def get_chat_session_graph(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    chat = store.get_chat(db, user["id"], chat_id)
+    if not chat:
+        return _error("Chat not found.", 404)
+    messages = store.messages_for(db, chat_id)
+    prefs = store.get_prefs(db, chat_id)
+    graph = session_graph.get_graph(db, chat, messages=messages, prefs=prefs)
+    return _json({"status": "success", "graph": graph})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph/rebuild", methods=["POST"])
+@login_required
+@csrf_protect
+def rebuild_chat_session_graph(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    chat = store.get_chat(db, user["id"], chat_id)
+    if not chat:
+        return _error("Chat not found.", 404)
+    messages = store.messages_for(db, chat_id)
+    prefs = store.get_prefs(db, chat_id)
+    graph = session_graph.rebuild_graph(db, chat, messages=messages, prefs=prefs)
+    return _json({"status": "success", "graph": graph})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph/nodes/<path:node_key>", methods=["PATCH"])
+@login_required
+@csrf_protect
+def patch_chat_session_graph_node(chat_id: int, node_key: str):
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    payload = request.get_json(silent=True) or {}
+    tags = payload.get("user_tags")
+    if tags is not None and not isinstance(tags, list):
+        return _error("user_tags must be a list of strings.", 422)
+    node = session_graph.annotate_node(
+        db, chat_id, node_key,
+        user_note=payload.get("user_note") if "user_note" in payload else None,
+        user_tags=tags,
+        pinned_pos=payload.get("pinned_pos") if "pinned_pos" in payload else None,
+        unpin=bool(payload.get("unpin")),
+        collapsed=payload.get("collapsed") if "collapsed" in payload else None,
+    )
+    if not node:
+        return _error("Graph node not found.", 404)
+    return _json({"status": "success", "node": node})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph/nodes", methods=["POST"])
+@login_required
+@csrf_protect
+def create_chat_session_graph_node(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    chat = store.get_chat(db, user["id"], chat_id)
+    if not chat:
+        return _error("Chat not found.", 404)
+    payload = request.get_json(silent=True) or {}
+    label = str(payload.get("label") or "").strip()
+    if not label:
+        return _error("label is required.", 422)
+    session_graph.ensure_session_node(db, chat, commit=False)
+    created = session_graph.add_custom_node(
+        db, chat_id, label=label,
+        note=str(payload.get("note") or ""),
+        connect_to=payload.get("connect_to") or None,
+        pos=payload.get("pos") if isinstance(payload.get("pos"), dict) else None,
+    )
+    return _json({"status": "success", **created}, 201)
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph/edges", methods=["POST"])
+@login_required
+@csrf_protect
+def create_chat_session_graph_edge(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    payload = request.get_json(silent=True) or {}
+    edge = session_graph.add_custom_edge(
+        db, chat_id,
+        source_key=str(payload.get("source_key") or "").strip(),
+        target_key=str(payload.get("target_key") or "").strip(),
+        label=str(payload.get("label") or "linked").strip(),
+    )
+    if not edge:
+        return _error("Both source_key and target_key must exist in this session graph.", 422)
+    return _json({"status": "success", "edge": edge}, 201)
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph/items", methods=["DELETE"])
+@login_required
+@csrf_protect
+def delete_chat_session_graph_item(chat_id: int):
+    db = get_db()
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    payload = request.get_json(silent=True) or {}
+    deleted = session_graph.delete_custom_item(
+        db, chat_id,
+        node_key=payload.get("node_key") or request.args.get("node_key"),
+        edge_key=payload.get("edge_key") or request.args.get("edge_key"),
+    )
+    if not deleted:
+        return _error("Only user-created notes and links can be deleted.", 404)
+    return _json({"status": "success", "deleted": True})
 
 
 @agent_bp.route("/api/agent/approvals/<approval_id>", methods=["POST"])

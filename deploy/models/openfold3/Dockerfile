@@ -3,9 +3,11 @@
 # Build from deploy/models:  docker build -f openfold3/Dockerfile --build-arg DEVICE=cuda -t phonos/model-openfold3 .
 FROM python:3.11-slim
 ARG DEVICE=cuda
+# cu124 by default; Phonos passes cu128 for Blackwell GPUs (compute capability 10+)
+ARG TORCH_CUDA=cu124
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 HF_HOME=/cache/huggingface
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/*
-RUN pip install torch --index-url https://download.pytorch.org/whl/cu124 && \
+RUN pip install torch --index-url https://download.pytorch.org/whl/${TORCH_CUDA} && \
     pip install "git+https://github.com/aqlaboratory/openfold-3.git" huggingface_hub "fastapi>=0.110" "uvicorn[standard]>=0.29"
 WORKDIR /app
 COPY common/phonos_server.py openfold3/server.py /app/

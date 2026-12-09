@@ -176,6 +176,35 @@ def test_addon_prediction_shape_and_prompt_fallback(env, monkeypatch):
         graph = cellgemma_addon.gene_graph("MYC", None)
         assert graph["source"] == "illustrative" and graph["nodes"][0]["is_target"]
 
+        # Default max_new_tokens matches the model card's full 8192-token budget.
+        assert cg.build_request({"kind": "drug", "smiles": "CCO"})["max_new_tokens"] == 8192
+
+        # Saved add-on runs carry a job name and appear in project and dashboard job lists.
+        from phonos_app.helpers.paths import get_safe_project_path
+        client, pid, _sent = env
+        uid = db.execute("SELECT id FROM users WHERE username = 'cgj'").fetchone()["id"]
+        saved = cellgemma_addon.save_for_addon(db, pid, uid, get_safe_project_path, "Panobinostat · 0.5 uM (tahoe)", out)
+        proj_jobs = client.get(f"/api/projects/{pid}/jobs").get_json()
+        assert any(j["job_id"] == saved["job_id"] and j["name"] == "Panobinostat · 0.5 uM (tahoe)" for j in proj_jobs)
+        all_jobs = client.get("/api/jobs").get_json()
+        assert any(j["job_id"] == saved["job_id"] and j["model"] == "cellgemma" for j in all_jobs)
+
+        # Async add-on run returns immediately, lists as processing/completed, and resolves via get_run_status.
+        import time as _time
+        started = cellgemma_addon.start_run_for_addon(
+            app, db, pid, uid, get_safe_project_path,
+            {"perturbation_type": "drug", "dataset": "tahoe", "drug_name": "Panobinostat", "drug_smiles": "CCO", "concentration_um": 0.5},
+        )
+        assert started["status"] == "processing" and started["job_id"]
+        for _ in range(50):
+            st = cellgemma_addon.get_run_status(db, pid, started["job_id"])
+            if st["status"] != "processing":
+                break
+            _time.sleep(0.05)
+        assert st["status"] == "completed" and st["result"]["saved_job_id"] == started["job_id"]
+        runs = cellgemma_addon.list_project_runs(db, pid)
+        assert any(r["job_id"] == started["job_id"] and r["status"] == "completed" for r in runs)
+
 
 def test_io_formats_match_the_model_card():
     kg = {"IFNG": "IFNG\nIFNG functional IFNGR1", "TNF": "TNF functional TNFRSF1A"}

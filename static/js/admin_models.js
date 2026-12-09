@@ -209,6 +209,10 @@ window.HubModels = function (util) {
 
     // How a worker is linked: LAN, or a Cloudflare Tunnel (quick / named) with its state.
     function linkBadge(w) {
+        if (w && w.link === 'ssh') {
+            const cls = w.link_state === 'up' ? 'ml-badge' : 'ml-badge ml-badge-warn';
+            return ` <span class="${cls}" title="${esc(T('hub.cloud.sshHelp', 'Cloud GPU set up by Phonos, reached through an SSH link: end-to-end encrypted; job data leaves your network.'))}">${esc(T('hub.cloud.badge', 'Cloud GPU · SSH'))}</span>`;
+        }
         if (!w || w.link !== 'tunnel') return '';
         const mode = w.tunnel_mode === 'named' ? T('hub.models.namedTunnel', 'Named tunnel') : T('hub.models.quickTunnel', 'Quick tunnel');
         const cls = w.link_state === 'up' ? 'ml-badge' : 'ml-badge ml-badge-warn';
@@ -216,6 +220,11 @@ window.HubModels = function (util) {
     }
 
     function linkProblem(w) {
+        if (w && w.link === 'ssh') {
+            if (w.link_state === 'blocked') return T('hub.cloud.blocked', 'Cloud GPU, but remote workers over the internet are not allowed (switch above).');
+            if (w.link_state !== 'up') return T('hub.cloud.linkDown', 'SSH link is down; Phonos reconnects by itself.');
+            return '';
+        }
         if (!w || w.link !== 'tunnel') return '';
         if (w.link_state === 'blocked') return T('hub.models.tunnelBlocked', 'Offers a Cloudflare Tunnel, but remote workers over the internet are not allowed (switch below).');
         if (w.link_state === 'waiting') return T('hub.models.tunnelWaiting', 'Waiting for the worker to report its tunnel address…');
@@ -224,15 +233,16 @@ window.HubModels = function (util) {
     }
 
     function usableWorker(w) {
-        return !!(w && w.online && (w.link !== 'tunnel' || w.link_state === 'up'));
+        return !!(w && w.online && ((w.link !== 'tunnel' && w.link !== 'ssh') || w.link_state === 'up'));
     }
 
     function renderTargets() {
-        const targets = lib.data.targets || [];
+        const targets = (lib.data.targets || []).filter((t) => t.kind !== 'fyrefly_cloud');  // shown in its own card
         $('ml-targets').innerHTML = targets.map((t) => {
             const w = t.kind === 'worker' ? (t.worker || {}) : null;
             const dot = w ? (usableWorker(w) ? 'ok' : (w.online ? 'warn' : 'error')) : '';
-            const host = w ? (w.link === 'tunnel' ? `${w.tunnel_host || t.address} · mTLS` : `${t.address}:${(t.docker_host || '').split(':').pop()} · mTLS`)
+            const host = w ? (w.link === 'tunnel' ? `${w.tunnel_host || t.address} · mTLS`
+                : (w.link === 'ssh' ? `${t.address} · mTLS` : `${t.address}:${(t.docker_host || '').split(':').pop()} · mTLS`))
                 : (t.docker_host || T('hub.models.localDocker', 'local Docker'));
             const state = w ? (w.online
                 ? (linkProblem(w) || workerSummary(w))
@@ -615,20 +625,28 @@ window.HubModels = function (util) {
         const opt = (t, label, disabled) => `<option value="${esc(t.id)}"${disabled ? ' disabled' : ''}>${esc(label)}</option>`;
         const local = targets.filter((t) => t.id === 'local');
         const workers = targets.filter((t) => t.kind === 'worker');
-        const others = targets.filter((t) => t.id !== 'local' && t.kind !== 'worker');
+        const others = targets.filter((t) => t.id !== 'local' && t.kind !== 'worker' && t.kind !== 'fyrefly_cloud');
         let html = local.map((t) => opt(t, t.name)).join('');
         if (workers.length) {
             html += `<optgroup label="${esc(T('hub.models.remoteWorkers', 'Local Remote Workers'))}">` + workers.map((t) => {
                 const w = t.worker || {};
                 const d = w.docker || {};
                 const hw = [d.gpu_runtime ? 'GPU' : 'CPU', d.ram_gb ? d.ram_gb + ' GB' : ''].filter(Boolean).join(', ');
-                const via = w.link === 'tunnel' ? T('hub.models.viaTunnel', 'via Cloudflare Tunnel') : t.address;
+                const via = w.link === 'tunnel' ? T('hub.models.viaTunnel', 'via Cloudflare Tunnel')
+                    : (w.link === 'ssh' ? T('hub.cloud.via', 'cloud GPU via SSH') : t.address);
                 let why = '';
                 if (!w.online) why = T('hub.models.offline', 'offline');
+                else if (w.link === 'ssh' && w.link_state === 'blocked') why = T('hub.models.internetNotAllowed', 'internet workers not allowed');
+                else if (w.link === 'ssh' && w.link_state !== 'up') why = T('hub.cloud.linkNotUp', 'SSH link not up');
                 else if (w.link === 'tunnel' && w.link_state === 'blocked') why = T('hub.models.internetNotAllowed', 'internet workers not allowed');
                 else if (w.link === 'tunnel' && w.link_state !== 'up') why = T('hub.models.tunnelNotUp', 'tunnel not up');
                 return opt(t, `${t.name} — ${via}${why ? ' · ' + why : (hw ? ` (${hw})` : '')}`, !usableWorker(w));
             }).join('') + '</optgroup>';
+        }
+        const cloudT = targets.filter((t) => t.kind === 'fyrefly_cloud');
+        if (cloudT.length) {
+            html += `<optgroup label="${esc(T('hub.ffc.title', 'FyreFly Cloud GPU'))}">` + cloudT.map((t) => opt(t,
+                `${t.name} — ${T('hub.ffc.onDemand', 'on demand, spot, ≤ {p} $/h', { p: ((t.cloud || {}).max_price_per_hour || 3) })}`)).join('') + '</optgroup>';
         }
         if (others.length) {
             html += `<optgroup label="${esc(T('hub.models.dockerMachines', 'Docker machines'))}">`
@@ -783,7 +801,421 @@ window.HubModels = function (util) {
         } catch (e) { state.textContent = e.message; }
     }
 
+    /* ---------------- Cloud GPUs: VMs Phonos sets up over SSH and pairs as Remote Workers ---------------- */
+    const cloud = { data: null, logCid: null, logNext: 0, logTimer: null };
+    const CLOUD_DOT = { ready: 'ok', error: 'error' };
+
+    async function loadCloud() {
+        const list = $('ml-cloud-list');
+        if (!list) return;
+        try {
+            cloud.data = await api('/api/admin/cloud-gpus');
+            renderCloud();
+        } catch (e) {
+            list.innerHTML = `<li class="ml-cloud-empty">${esc(e.message)}</li>`;
+        }
+    }
+
+    function cloudSummary(c) {
+        const sc = c.scan || {};
+        const gpus = (sc.gpus || []).map((g) => `${g.name}${g.vram_gb ? ' ' + g.vram_gb + ' GB' : ''}`);
+        const parts = [];
+        if (gpus.length) parts.push(gpus.join(', '));
+        else if ((sc.nvidia_pci || []).length) parts.push(T('hub.cloud.gpuNoDriver', 'NVIDIA GPU (driver not installed yet)'));
+        if (sc.os) parts.push(sc.os);
+        return parts.join(' · ');
+    }
+
+    function cloudStateText(c) {
+        if (c.state === 'ready') {
+            const w = c.worker || {};
+            if (!c.allow_internet) return T('hub.cloud.blocked', 'Cloud GPU, but remote workers over the internet are not allowed (switch above).');
+            if (!['up', 'elsewhere'].includes((c.link || {}).state)) return T('hub.cloud.linkDown', 'SSH link is down; Phonos reconnects by itself.') + ((c.link || {}).error ? ' (' + c.link.error + ')' : '');
+            if (!w.online) return T('hub.cloud.noHeartbeat', 'Worker not reporting (last heartbeat {ago}).', { ago: ago(w.last_seen_ago) });
+            return T('hub.cloud.readyText', 'Ready: pick it under "Run on" when you deploy a model.');
+        }
+        if (c.state === 'error') return c.error || c.state_label;
+        return c.busy ? `${c.state_label}…` : c.state_label;
+    }
+
+    function renderCloud() {
+        const list = $('ml-cloud-list');
+        if (!list || !cloud.data) return;
+        const items = cloud.data.items || [];
+        if (!items.length) {
+            list.innerHTML = `<li class="ml-cloud-empty">${esc(T('hub.cloud.none', 'No cloud GPU yet.'))}</li>`;
+            return;
+        }
+        list.innerHTML = items.map((c) => {
+            const linkUp = ['up', 'elsewhere'].includes((c.link || {}).state);
+            const dot = c.state === 'ready' ? (linkUp && (c.worker || {}).online ? 'ok' : 'warn') : (CLOUD_DOT[c.state] || 'warn');
+            const sum = cloudSummary(c);
+            return `<li class="ml-cloud-item">
+                <span class="hub-dot ${dot}"></span>
+                <span style="flex:1;min-width:0"><b>${esc(c.name)}</b> <small class="hub-mono">${esc(c.user)}@${esc(c.host)}${Number(c.port) !== 22 ? ':' + esc(c.port) : ''}</small>
+                ${sum ? `<br><small class="ml-muted">${esc(sum)}</small>` : ''}
+                <br><small class="${c.state === 'error' ? 'ml-bad' : 'ml-muted'}">${esc(cloudStateText(c))}</small></span>
+                <span class="ml-cloud-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" data-c-log="${esc(c.id)}">${esc(c.busy ? T('hub.cloud.progress', 'Progress') : T('hub.cloud.log', 'Log'))}</button>
+                    ${c.busy ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-c-setup="${esc(c.id)}">${esc(c.state === 'ready' ? T('hub.cloud.recheck', 'Check & update') : T('hub.cloud.retry', 'Run the setup again'))}</button>`}
+                    ${c.busy ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-c-edit="${esc(c.id)}">${esc(T('hub.cloud.edit', 'New address'))}</button>`}
+                    ${c.state === 'ready' && !linkUp && c.allow_internet ? `<button type="button" class="btn btn-secondary btn-sm" data-c-reconnect="${esc(c.id)}">${esc(T('hub.cloud.reconnect', 'Reconnect'))}</button>` : ''}
+                    ${c.busy ? '' : `<button type="button" class="btn btn-danger btn-sm" data-c-remove="${esc(c.id)}" aria-label="${esc(T('hub.models.remove', 'Remove'))} ${esc(c.name)}">✕</button>`}
+                </span>
+            </li>`;
+        }).join('');
+    }
+
+    function syncCloudInternet() {
+        const on = !!(cloud.data && cloud.data.allow_internet);
+        $('mc-internet').hidden = on;
+        $('mc-submit').disabled = !on;
+    }
+
+    function openCloudAdd() {
+        const id = (cloud.data && cloud.data.identity) || {};
+        if (id.ssh_available === false) { toast(T('hub.cloud.noSsh', 'The OpenSSH client (ssh) is not installed on the Phonos server.'), true); return; }
+        $('mc-pubkey').textContent = id.public_key || '';
+        $('mc-user-show').textContent = id.username || 'phonos';
+        $('mc-cloudinit').textContent = id.cloud_init || '';
+        $('mc-err').textContent = '';
+        $('f-cloud').reset();
+        $('mc-user').value = id.username || 'phonos';
+        syncCloudInternet();
+        window.Hub.openModal('m-cloud');
+        setTimeout(() => $('mc-host').focus(), 30);
+    }
+
+    async function submitCloud(e) {
+        e.preventDefault();
+        $('mc-err').textContent = '';
+        const btn = $('mc-submit');
+        btn.disabled = true;
+        try {
+            const r = await post('/api/admin/cloud-gpus', {
+                host: $('mc-host').value.trim(), name: $('mc-name').value.trim(),
+                user: $('mc-user').value.trim() || 'phonos', port: Number($('mc-port').value) || 22,
+            });
+            window.Hub.closeModal('m-cloud');
+            if (!r.started && r.message) toast(r.message, true);
+            await loadCloud();
+            openCloudLog(r.item.id);
+        } catch (err) {
+            $('mc-err').textContent = err.message;
+        } finally {
+            btn.disabled = false;
+            syncCloudInternet();
+        }
+    }
+
+    async function copyFrom(id, btn) {
+        const text = ($(id).textContent || '').trim();
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch (e) {
+            const r = document.createRange();
+            r.selectNodeContents($(id));
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(r);
+            document.execCommand('copy');
+        }
+        const old = btn.textContent;
+        btn.textContent = T('hub.cloud.copied', 'Copied');
+        setTimeout(() => { btn.textContent = old; }, 1400);
+    }
+
+    function stopCloudLog() { clearTimeout(cloud.logTimer); cloud.logTimer = null; }
+
+    function openCloudLog(cid) {
+        stopCloudLog();
+        cloud.logCid = cid;
+        cloud.logNext = 0;
+        $('mcl-log').innerHTML = '';
+        $('mcl-err').hidden = true;
+        $('mcl-trust').hidden = true;
+        $('mcl-retry').hidden = true;
+        window.Hub.openModal('m-cloudlog');
+        pollCloudLog();
+    }
+
+    async function pollCloudLog() {
+        const cid = cloud.logCid;
+        if (!cid || $('m-cloudlog').hidden) { stopCloudLog(); return; }
+        let r;
+        try {
+            r = await api('/api/admin/cloud-gpus/' + encodeURIComponent(cid) + '/log?since=' + cloud.logNext);
+        } catch (e) {
+            $('mcl-err').hidden = false;
+            $('mcl-err').textContent = e.message;
+            stopCloudLog();
+            return;
+        }
+        if (cid !== cloud.logCid) return;
+        const box = $('mcl-log');
+        const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+        for (const ln of r.lines || []) {
+            const div = document.createElement('div');
+            div.className = 'lv-' + (ln.level || 'info');
+            const t = new Date((ln.t || 0) * 1000);
+            div.textContent = `${t.toLocaleTimeString()}  ${ln.line}`;
+            box.appendChild(div);
+        }
+        cloud.logNext = r.next || cloud.logNext;
+        if (atEnd) box.scrollTop = box.scrollHeight;
+        const c = r.item || {};
+        $('mcl-name').textContent = c.name || '';
+        $('mcl-state').textContent = c.state_label || '';
+        $('mcl-step').textContent = c.busy && c.step && c.step !== c.state_label ? c.step : '';
+        $('mcl-dot').className = 'hub-dot ' + (c.state === 'ready' ? 'ok' : (c.state === 'error' ? 'error' : 'warn'));
+        $('mcl-fp').textContent = c.fingerprint ? T('hub.cloud.fingerprint', 'Host key: {fp}', { fp: c.fingerprint }) : '';
+        const failed = c.state === 'error';
+        $('mcl-err').hidden = !failed;
+        if (failed) $('mcl-err').textContent = c.error || '';
+        $('mcl-retry').hidden = c.busy || c.state === 'new';
+        $('mcl-trust').hidden = !(failed && /host key changed/i.test(c.error || ''));
+        if (c.busy || c.state === 'new') {
+            cloud.logTimer = setTimeout(pollCloudLog, 1500);
+        } else {
+            stopCloudLog();
+            loadCloud();
+            if (c.state === 'ready') refresh(true).catch(() => {});
+        }
+    }
+
+    async function cloudSetup(cid, trust) {
+        try {
+            await post('/api/admin/cloud-gpus/' + encodeURIComponent(cid) + '/setup', { trust_new_host_key: !!trust });
+            await loadCloud();
+            openCloudLog(cid);
+        } catch (e) { toast(e.message, true); }
+    }
+
+    function cloudById(cid) { return ((cloud.data && cloud.data.items) || []).find((c) => c.id === cid) || {}; }
+
+    async function cloudEdit(cid) {
+        const c = cloudById(cid);
+        const host = await hubPrompt(T('hub.cloud.editPrompt', 'New public IP address or host name of {name} (a spot VM may come back on a new address):', { name: c.name || '' }),
+            c.host || '', { ok: T('common.save', 'Save') });
+        if (!host || host.trim() === c.host) return;
+        try {
+            await api('/api/admin/cloud-gpus/' + encodeURIComponent(cid), { method: 'PATCH', body: JSON.stringify({ host: host.trim() }) });
+            toast(T('hub.cloud.edited', 'Address changed. Phonos reconnects to it now.'));
+            await loadCloud();
+        } catch (e) { toast(e.message, true); }
+    }
+
+    async function cloudRemove(cid) {
+        const c = cloudById(cid);
+        const ok = await hubConfirm(T('hub.cloud.removeConfirm', 'Remove {name}? Phonos uninstalls the worker on the VM, removes it as deploy target and closes the SSH link. The VM itself keeps running at your provider: stop or delete it there.', { name: c.name || '' }),
+            { danger: true, ok: T('hub.models.remove', 'Remove') });
+        if (!ok) return;
+        try {
+            const r = await api('/api/admin/cloud-gpus/' + encodeURIComponent(cid), { method: 'DELETE' });
+            toast(T('hub.cloud.removed', 'Cloud GPU removed.') + (r.note ? ' (' + r.note + ')' : ''));
+            await loadCloud();
+            await refresh(true);
+        } catch (e) { toast(e.message, true); }
+    }
+
+    async function cloudReconnect(cid) {
+        try {
+            await post('/api/admin/cloud-gpus/' + encodeURIComponent(cid) + '/reconnect');
+            toast(T('hub.cloud.reconnecting', 'Reconnecting the SSH link…'));
+            setTimeout(loadCloud, 5000);
+        } catch (e) { toast(e.message, true); }
+    }
+
+    function wireCloud() {
+        const add = $('ml-cloud-add');
+        if (add && !add.dataset.wired) {
+            add.dataset.wired = '1';
+            add.addEventListener('click', openCloudAdd);
+        }
+        const form = $('f-cloud');
+        if (form && !form.dataset.wired) {
+            form.dataset.wired = '1';
+            form.addEventListener('submit', submitCloud);
+            $('m-cloud').addEventListener('click', (e) => {
+                const b = e.target.closest('button[data-copy]');
+                if (b) copyFrom(b.dataset.copy, b);
+            });
+            $('mc-allow').addEventListener('click', async () => {
+                await setAllowInternet(true);
+                await loadCloud();
+                syncCloudInternet();
+            });
+        }
+        const logDlg = $('m-cloudlog');
+        if (logDlg && !logDlg.dataset.wired) {
+            logDlg.dataset.wired = '1';
+            $('mcl-retry').addEventListener('click', () => cloudSetup(cloud.logCid, false));
+            $('mcl-trust').addEventListener('click', async () => {
+                const ok = await hubConfirm(T('hub.cloud.trustConfirm', 'Only trust the new host key if you recreated or reinstalled this VM. Otherwise someone may be intercepting the connection.'),
+                    { danger: true, ok: T('hub.cloud.trust', 'Trust and retry') });
+                if (ok) cloudSetup(cloud.logCid, true);
+            });
+        }
+    }
+
+    /* ---------------- FyreFly Cloud GPU: use it (API key) and, on the relay, keys / GPUs / limits ---------------- */
+    const ffc = { conn: null, relay: null, token: '' };
+    const money = (v) => '$' + Number(v || 0).toFixed(2);
+
+    async function loadFfc() {
+        if (!$('ffc-status')) return;
+        try {
+            ffc.conn = await api('/api/admin/fyrefly-cloud/connection');
+            renderFfcConn();
+        } catch (e) { $('ffc-status').textContent = e.message; }
+        try {
+            ffc.relay = await api('/api/admin/fyrefly-cloud');
+            $('ffc-relay').hidden = false;
+            renderFfcRelay();
+        } catch (e) {
+            $('ffc-relay').hidden = true;  // not on the local network, or not the relay: nothing to show
+        }
+    }
+
+    // The connection form exists twice: Model Library card (prefix "ffc") and Settings → API Keys (prefix "kffc").
+    function renderFfcConn() {
+        const c = ffc.conn || {};
+        const a = c.account || {};
+        for (const p of ['ffc', 'kffc']) {
+            if (!$(p + '-status')) continue;
+            if (document.activeElement !== $(p + '-url')) $(p + '-url').value = c.url || 'https://cloud.fyreflysystems.de';
+            $(p + '-disconnect').hidden = !c.connected;
+            $(p + '-key').placeholder = c.connected ? (c.key_hint || 'ffc_…') + ' ' + T('hub.ffc.replace', '(enter a new key to replace it)') : 'ffc_…';
+            $(p + '-status').innerHTML = c.connected
+                ? `<span class="hub-dot ok"></span> ${esc(T('hub.ffc.connected', 'Connected as "{name}". Budget {spent} of {budget} used.', { name: a.name || '?', spent: money(a.spent_usd), budget: money(a.budget_usd) }))}`
+                : `<span class="hub-dot"></span> ${esc(T('hub.ffc.notConnected', 'Not connected.'))}`;
+        }
+    }
+
+    async function ffcConnect(e) {
+        e.preventDefault();
+        const p = e.target.id === 'f-kffc' ? 'kffc' : 'ffc';
+        const key = $(p + '-key').value.trim();
+        if (!key) { toast(T('hub.ffc.needKey', 'Enter your FyreFly Cloud API key.'), true); return; }
+        try {
+            ffc.conn = await api('/api/admin/fyrefly-cloud/connection', { method: 'PUT', body: JSON.stringify({ url: $(p + '-url').value.trim(), key }) });
+            $(p + '-key').value = '';
+            renderFfcConn();
+            toast(T('hub.ffc.ok', 'FyreFly Cloud connected. Pick "FyreFly Cloud GPU" under "Run on" when you deploy a model.'));
+            if (lib.data) await refresh(true);
+        } catch (err) { toast(err.message, true); }
+    }
+
+    async function ffcDisconnect() {
+        if (!(await hubConfirm(T('hub.ffc.disconnectConfirm', 'Disconnect FyreFly Cloud? Models deployed there go back to their default endpoint.'), { danger: true, ok: T('hub.ffc.disconnect', 'Disconnect') }))) return;
+        try {
+            await api('/api/admin/fyrefly-cloud/connection', { method: 'DELETE' });
+            ffc.conn = await api('/api/admin/fyrefly-cloud/connection');
+            renderFfcConn();
+            if (lib.data) await refresh(true);
+        } catch (err) { toast(err.message, true); }
+    }
+
+    async function loadFfcKeyCard() {
+        const f = $('f-kffc');
+        if (!f) return;
+        if (!f.dataset.wired) {
+            f.dataset.wired = '1';
+            f.addEventListener('submit', ffcConnect);
+            $('kffc-disconnect').addEventListener('click', ffcDisconnect);
+        }
+        try {
+            ffc.conn = await api('/api/admin/fyrefly-cloud/connection');
+            renderFfcConn();
+        } catch (e) { $('kffc-status').textContent = e.message; }
+    }
+
+    function renderFfcRelay() {
+        const r = ffc.relay || {};
+        const st = r.settings || {};
+        const vms = r.vms || [];
+        const keys = r.keys || [];
+        const num = (id, label, val, step) => `<label>${esc(label)}<input class="form-input" type="number" step="${step}" id="${id}" value="${esc(val)}"></label>`;
+        $('ffc-relay-body').innerHTML = `
+            ${r.nebius_problem ? `<p class="ml-bad">${esc(r.nebius_problem)}</p>` : `<p class="hub-muted">${esc(T('hub.ffc.regions', 'Nebius regions: {r}', { r: (r.regions || []).join(', ') }))} · ${esc(T('hub.ffc.spent', 'spent today {v}', { v: money(r.spend_today_usd) }))}</p>`}
+            <label class="hub-switch"><input type="checkbox" id="ffc-enabled"${st.enabled ? ' checked' : ''}>
+                <span><strong>${esc(T('hub.ffc.enabled', 'Rent GPUs for FyreFly Cloud keys'))}</strong>
+                <small class="ml-muted">${esc(T('hub.ffc.enabledHelp', 'Off: no new GPUs, and running pool GPUs are deleted.'))}</small></span></label>
+            <div class="ml-ffc-grid">
+                ${num('ffc-maxprice', T('hub.ffc.maxPrice', 'Max $ per GPU-hour'), st.max_price_per_hour, '0.1')}
+                ${num('ffc-idle', T('hub.ffc.idle', 'Delete after idle (min)'), st.idle_minutes, '1')}
+                ${num('ffc-cap', T('hub.ffc.cap', 'Daily cap ($)'), st.daily_cap_usd, '1')}
+                ${num('ffc-maxvms', T('hub.ffc.maxVms', 'Max GPUs at once'), st.max_vms, '1')}
+                ${num('ffc-mincc', T('hub.ffc.minCc', 'Min. GPU generation (9 = Hopper, 10+ = Blackwell)'), st.min_compute_capability, '0.1')}
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="ffc-save">${esc(T('common.save', 'Save'))}</button>
+            <button type="button" class="btn btn-danger btn-sm" id="ffc-stopall">${esc(T('hub.ffc.stopAll', 'Stop everything now'))}</button>
+            <h4 style="margin:14px 0 4px">${esc(T('hub.ffc.gpus', 'GPUs'))}</h4>
+            ${vms.length ? `<table class="ml-ffc-table"><tr><th>GPU</th><th>${esc(T('hub.ffc.region', 'Region'))}</th><th>$/h</th><th>${esc(T('hub.ffc.state', 'State'))}</th><th>${esc(T('hub.ffc.models', 'Models'))}</th><th>${esc(T('hub.ffc.cost', 'Cost'))}</th></tr>
+                ${vms.map((v) => `<tr><td>${esc(v.gpu)}</td><td>${esc(v.region)}</td><td>${esc(v.price_per_hour)}</td><td>${esc(v.state)}${v.error ? ' · ' + esc(v.error) : ''}</td><td>${esc((v.models || []).join(', '))}</td><td>${money(v.spent_usd)}</td></tr>`).join('')}</table>`
+                : `<p class="hub-muted">${esc(T('hub.ffc.noGpus', 'No GPU rented right now.'))}</p>`}
+            <h4 style="margin:14px 0 4px">${esc(T('hub.ffc.keys', 'API keys'))}</h4>
+            ${ffc.token ? `<div class="ml-ffc-token">${esc(T('hub.ffc.tokenOnce', 'New key, shown only now. Copy it into the customer’s Phonos (Model Library → FyreFly Cloud GPU):'))}<code id="ffc-token">${esc(ffc.token)}</code>
+                <button type="button" class="btn btn-secondary btn-sm" data-copy="ffc-token">${esc(T('hub.cloud.copy', 'Copy'))}</button></div>` : ''}
+            <form id="f-ffc-key" class="ml-form">
+                <input class="form-input" id="ffc-kname" placeholder="${esc(T('hub.ffc.keyName', 'Who is it for?'))}" maxlength="80" required>
+                <input class="form-input" id="ffc-kbudget" type="number" step="1" min="1" value="20" aria-label="Budget in USD" style="max-width:110px">
+                <button type="submit" class="btn btn-primary btn-sm">${esc(T('hub.ffc.createKey', 'Create key'))}</button>
+            </form>
+            ${keys.length ? `<table class="ml-ffc-table"><tr><th>${esc(T('hub.ffc.name', 'Name'))}</th><th>${esc(T('hub.ffc.key', 'Key'))}</th><th>${esc(T('hub.ffc.budget', 'Used / budget'))}</th><th>${esc(T('hub.ffc.status', 'Status'))}</th><th></th></tr>
+                ${keys.map((k) => `<tr><td>${esc(k.name)}</td><td class="hub-mono">${esc(k.prefix)}</td><td>${money(k.spent_usd)} / ${money(k.budget_usd)}</td><td>${esc(k.status)}</td>
+                <td>${k.revoked ? '' : `<button type="button" class="btn btn-danger btn-sm" data-ffc-revoke="${esc(k.id)}">${esc(T('hub.ffc.revoke', 'Revoke'))}</button>`}</td></tr>`).join('')}</table>`
+                : `<p class="hub-muted">${esc(T('hub.ffc.noKeys', 'No keys yet.'))}</p>`}`;
+    }
+
+    async function ffcRelayAction(e) {
+        const t = e.target.closest('button');
+        if (!t) return;
+        if (t.dataset.copy) { copyFrom(t.dataset.copy, t); return; }
+        try {
+            if (t.id === 'ffc-save') {
+                await api('/api/admin/fyrefly-cloud/pool', { method: 'PUT', body: JSON.stringify({
+                    enabled: $('ffc-enabled').checked, max_price_per_hour: Number($('ffc-maxprice').value),
+                    idle_minutes: Number($('ffc-idle').value), daily_cap_usd: Number($('ffc-cap').value), max_vms: Number($('ffc-maxvms').value),
+                    min_compute_capability: Number($('ffc-mincc').value) }) });
+                toast(T('hub.ffc.saved', 'Relay settings saved.'));
+            } else if (t.id === 'ffc-stopall') {
+                if (!(await hubConfirm(T('hub.ffc.stopAllConfirm', 'Stop everything? No new GPUs are rented and every pool GPU is deleted now; running jobs fail.'), { danger: true, ok: T('hub.ffc.stopAll', 'Stop everything now') }))) return;
+                await post('/api/admin/fyrefly-cloud/pool/stop-all');
+                toast(T('hub.ffc.stopped', 'Stopped. Pool GPUs are deleted within seconds.'));
+            } else if (t.dataset.ffcRevoke) {
+                if (!(await hubConfirm(T('hub.ffc.revokeConfirm', 'Revoke this key? Phonos instances using it stop working at once.'), { danger: true, ok: T('hub.ffc.revoke', 'Revoke') }))) return;
+                await api('/api/admin/fyrefly-cloud/keys/' + encodeURIComponent(t.dataset.ffcRevoke), { method: 'DELETE' });
+            } else return;
+            ffc.relay = await api('/api/admin/fyrefly-cloud');
+            renderFfcRelay();
+        } catch (err) { toast(err.message, true); }
+    }
+
+    async function ffcCreateKey(e) {
+        if (e.target.id !== 'f-ffc-key') return;
+        e.preventDefault();
+        try {
+            const r = await post('/api/admin/fyrefly-cloud/keys', { name: $('ffc-kname').value.trim(), budget_usd: Number($('ffc-kbudget').value) });
+            ffc.token = r.key;
+            ffc.relay = await api('/api/admin/fyrefly-cloud');
+            renderFfcRelay();
+        } catch (err) { toast(err.message, true); }
+    }
+
+    function wireFfc() {
+        const f = $('f-ffc');
+        if (!f || f.dataset.wired) return;
+        f.dataset.wired = '1';
+        f.addEventListener('submit', ffcConnect);
+        $('ffc-disconnect').addEventListener('click', ffcDisconnect);
+        $('ffc-relay-body').addEventListener('click', ffcRelayAction);
+        $('ffc-relay-body').addEventListener('submit', ffcCreateKey);
+    }
+
     function wire() {
+        wireCloud();
+        wireFfc();
         // Once per panel element: the main app inserts a fresh copy each time the view opens.
         const panel = document.querySelector('[data-panel="models"]');
         if (!panel || panel.dataset.wired) return;
@@ -809,6 +1241,11 @@ window.HubModels = function (util) {
             else if (d.mAction) containerAction(d.mId, d.mAction);
             else if (d.mAutostart) setModelAutostart(d.mId, d.mAutostart === '1');
             else if (d.mCheck) checkTarget(d.mCheck);
+            else if (d.cLog) openCloudLog(d.cLog);
+            else if (d.cSetup) cloudSetup(d.cSetup, false);
+            else if (d.cEdit) cloudEdit(d.cEdit);
+            else if (d.cRemove) cloudRemove(d.cRemove);
+            else if (d.cReconnect) cloudReconnect(d.cReconnect);
             else if (d.mWapprove) workerRequest(d.mWapprove, 'approve');
             else if (d.mWreject) workerRequest(d.mWreject, 'reject');
             else if (d.mDeltarget) {
@@ -862,6 +1299,7 @@ window.HubModels = function (util) {
             const panel = document.querySelector('[data-panel="models"]');
             if (panel && !panel.hidden && !document.hidden && !document.querySelector('#m-deploy:not([hidden])')) {
                 try { await refresh(true); } catch (e) { /* keep the last view */ }
+                if (!document.querySelector('#m-cloud:not([hidden])')) loadCloud();
             }
             if (panel && !panel.hidden) autoRefresh();
         }, delay);
@@ -871,12 +1309,15 @@ window.HubModels = function (util) {
         async loadModels() {
             wire();
             autoRefresh();
+            loadCloud();
+            loadFfc();
             try {
                 await refresh();
                 scan();  // auto-detect every time the tab is opened
             } catch (e) { $('ml-grid').innerHTML = `<div class="hub-empty">${esc(e.message)}</div>`; }
         },
         scanModels: scan,
+        loadFfcKeyCard,
         closeModelLog() { stopWatching(); $('d-modellog').hidden = true; },
     };
 };

@@ -13,13 +13,18 @@
 .cgv-warn { border: 1px solid rgba(245,158,11,.4); background: rgba(245,158,11,.08); padding: 8px 10px; font-size: 12px; color: var(--text-secondary); }
 .cgv-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 760px) { .cgv-cols { grid-template-columns: 1fr; } }
-.cgv-col h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
-.cgv-bar { display: grid; grid-template-columns: 78px 1fr 64px; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
+.cgv-col { border: 1px solid var(--border-color, rgba(148,163,184,.2)); border-radius: 10px; padding: 10px 12px; background: rgba(15,23,42,.35); }
+.cgv-col h4 { margin: 0 0 8px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+.cgv-bar { display: grid; grid-template-columns: 84px 1fr 68px 54px; align-items: center; gap: 8px; font-size: 12px; padding: 3px 0; }
 .cgv-bar code { font-weight: 700; color: var(--text-primary); }
-.cgv-track { height: 10px; background: rgba(148,163,184,.14); position: relative; }
-.cgv-fill { position: absolute; top: 0; bottom: 0; left: 0; }
-.cgv-fill.is-up { background: #10b981; } .cgv-fill.is-down { background: #ec4899; }
-.cgv-num { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.cgv-track { height: 12px; border-radius: 999px; background: rgba(148,163,184,.12); border: 1px solid rgba(148,163,184,.18); position: relative; overflow: hidden; }
+.cgv-fill { position: absolute; top: 1px; bottom: 1px; left: 1px; border-radius: 999px; }
+.cgv-fill.is-up { background: linear-gradient(90deg, #059669, #10b981 55%, #34d399); box-shadow: 0 0 8px rgba(16,185,129,.45); }
+.cgv-fill.is-down { background: linear-gradient(90deg, #be123c, #f43f5e 55%, #fb7185); box-shadow: 0 0 8px rgba(244,63,94,.45); }
+.cgv-pct { text-align: right; font-size: 11px; font-weight: 700; font-family: ui-monospace, monospace; padding: 1px 6px; border-radius: 999px; }
+.cgv-pct.is-up { color: #34d399; background: rgba(16,185,129,.14); border: 1px solid rgba(16,185,129,.35); }
+.cgv-pct.is-down { color: #fb7185; background: rgba(244,63,94,.14); border: 1px solid rgba(244,63,94,.35); }
+.cgv-num { text-align: right; font-variant-numeric: tabular-nums; font-size: 11px; color: var(--text-secondary); }
 .cgv-table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--border-color, rgba(148,163,184,.25)); }
 .cgv-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 .cgv-table th { position: sticky; top: 0; background: var(--bg-secondary, #111827); text-align: right; padding: 6px 8px; font-weight: 600; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
@@ -63,8 +68,9 @@
             {% if rows %}
             {% for r in rows %}
             <div class="cgv-bar" title="untreated {{ '%.3f'|format(r.control) if r.control is not none else '?' }} → mean shift {{ '%.3f'|format(r.mean_baseline) if r.mean_baseline is not none else '?' }} → predicted {{ '%.3f'|format(r.predicted) if r.predicted is not none else '?' }} (log1p)">
-                <code>{{ r.gene }}</code>
-                <div class="cgv-track"><div class="cgv-fill is-{{ cls }}" style="width: {{ [4, (100 * (r.lfc|abs) / v.max_abs)|round(1)]|max }}%"></div></div>
+                <code>{{ '↑ ' if cls == 'up' else '↓ ' }}{{ r.gene }}</code>
+                <div class="cgv-track"><div class="cgv-fill is-{{ cls }}" style="width: {{ [6, (100 * (r.lfc|abs) / v.max_abs)|round(1)]|max }}%"></div></div>
+                <span class="cgv-pct is-{{ cls }}">{{ '%+.1f%%'|format(r.pct_change) if r.pct_change is not none else '' }}</span>
                 <span class="cgv-num">{{ '%+.2f'|format(r.lfc) }}</span>
             </div>
             {% endfor %}

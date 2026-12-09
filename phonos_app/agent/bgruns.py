@@ -40,6 +40,7 @@ class Run:
         self.id = run_id
         self.events: list[dict] = []
         self.done = False
+        self.stopping = False
         self.status = "running"
         self.error = ""
         self.finished_at: float | None = None
@@ -60,6 +61,7 @@ class Run:
     def finish(self, status: str) -> None:
         with self._cond:
             self.done = True
+            self.stopping = False
             self.status = status
             self.finished_at = time.monotonic()
             self._cond.notify_all()
@@ -217,4 +219,5 @@ def latest(db, chat_id: int) -> dict | None:
     return {"id": row["id"], "status": status, "events": int(row.get("event_count") or 0), "recent": recent,
             "error": row.get("error") or "", "started_at": str(row.get("started_at") or "")[:19],
             "finished_at": str(row.get("finished_at") or "")[:19] or None,
-            "attached": bool(live and not live.done and live.readers)}
+            "attached": bool(live and not live.done and live.readers),
+            "stopping": bool(live and not live.done and live.stopping)}

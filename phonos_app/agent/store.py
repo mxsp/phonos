@@ -292,6 +292,65 @@ def trim_result(result: dict) -> str:
         return text
     # Try shrinking large string/list fields first so key metadata (ok, summary, error, ids) stays intact.
     if isinstance(result, dict):
+        # Preserve delegate_task / delegate_parallel subagent results as valid structured JSON
+        if isinstance(result.get("results"), list) and any(
+            isinstance(x, dict) and ("sub_id" in x or "codename" in x) for x in result["results"]
+        ):
+            compact_rows = []
+            per_answer = max(800, (MAX_TOOL_CHARS - 3500) // max(1, len(result["results"])))
+            for row in result["results"]:
+                if not isinstance(row, dict):
+                    continue
+                compact_traces = []
+                for tr in (row.get("tool_traces") or [])[:30]:
+                    if isinstance(tr, dict):
+                        compact_traces.append({
+                            "tool_index": tr.get("tool_index"),
+                            "name": tr.get("name"),
+                            "ok": bool(tr.get("ok", True)),
+                            "summary": str(tr.get("summary") or "")[:140],
+                            "duration_s": tr.get("duration_s"),
+                        })
+                ans = str(row.get("answer") or "")
+                if len(ans) > per_answer:
+                    ans = ans[:per_answer] + f"\n… (truncated {len(ans) - per_answer} chars)"
+                compact_rows.append({
+                    "sub_id": row.get("sub_id"),
+                    "codename": row.get("codename"),
+                    "role": row.get("role"),
+                    "task": str(row.get("task") or "")[:360],
+                    "ok": bool(row.get("ok", True)),
+                    "error": str(row.get("error") or "")[:400],
+                    "answer": ans,
+                    "tools_used": list(row.get("tools_used") or [])[:40],
+                    "tool_traces": compact_traces,
+                    "steps": row.get("steps"),
+                    "duration_s": row.get("duration_s"),
+                    "model": row.get("model"),
+                })
+            shrunk_sub = {
+                "ok": bool(result.get("ok", True)),
+                "summary": str(result.get("summary") or "")[:1000],
+                "results": compact_rows,
+                "_truncated": True,
+            }
+            for k in ("artifacts", "error"):
+                if result.get(k):
+                    shrunk_sub[k] = result[k]
+            try:
+                cand = json.dumps(shrunk_sub, ensure_ascii=False, default=str)
+                if len(cand) <= MAX_TOOL_CHARS:
+                    return cand
+                # Still over limit? Drop tool_traces summaries and keep tools_used + answers
+                for r in shrunk_sub["results"]:
+                    r.pop("tool_traces", None)
+                    if len(r["answer"]) > 1200:
+                        r["answer"] = r["answer"][:1200] + "\n… (truncated)"
+                cand = json.dumps(shrunk_sub, ensure_ascii=False, default=str)
+                if len(cand) <= MAX_TOOL_CHARS:
+                    return cand
+            except Exception:  # noqa: BLE001
+                pass
         shrunk = {}
         for key, value in result.items():
             if key in ("ok", "summary", "error", "job_id", "file_id", "path", "model", "status", "count"):
@@ -451,7 +510,7 @@ def auto_title(chat: dict, prompt: str) -> str:
 # profile, the latest plan.  Kept in their own table so the chat table stays
 # as it was.
 # ---------------------------------------------------------------------------
-PREF_KEYS = ("permission", "effort", "profile", "plan", "transcript", "checkpoint", "tools_loaded")
+PREF_KEYS = ("permission", "effort", "profile", "plan", "transcript", "checkpoint", "tools_loaded", "agent_graph")
 
 
 def get_prefs(db, chat_id: int) -> dict:

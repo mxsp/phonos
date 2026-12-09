@@ -468,6 +468,43 @@ scheduler.add_job(
     replace_existing=True
 )
 
+# Cloud GPUs (Remote Workers set up over SSH): bring their SSH links up at start and keep them up
+def periodic_cloud_links():
+    if app.config.get("TESTING"):  # tests drive the links themselves; never act on a shared test database
+        return
+    from .helpers.cloud_workers import tick
+    tick(app)
+
+
+import datetime as _dt_cloud  # noqa: E402
+
+scheduler.add_job(
+    func=periodic_cloud_links,
+    trigger=IntervalTrigger(seconds=60),
+    id='cloud_gpu_links_job',
+    name='Cloud GPU SSH links',
+    next_run_time=_dt_cloud.datetime.now() + _dt_cloud.timedelta(seconds=15),
+    replace_existing=True
+)
+
+# FyreFly Cloud GPU pool (relay on kali2): rent / set up / deploy / delete idle spot VMs
+def periodic_cloud_pool():
+    if app.config.get("TESTING"):  # a background tick must never rent, deploy or cancel during tests
+        return
+    from .helpers.cloud_pool import tick
+    tick(app)
+
+
+scheduler.add_job(
+    func=periodic_cloud_pool,
+    trigger=IntervalTrigger(seconds=10),
+    id='cloud_gpu_pool_job',
+    name='FyreFly Cloud GPU pool',
+    max_instances=1,
+    coalesce=True,
+    replace_existing=True
+)
+
 # Start the scheduler
 scheduler.start()
 logger.info("Background scheduler started with periodic jobs:")

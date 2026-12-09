@@ -112,7 +112,7 @@
             const loaders = {
                 overview: () => { this.loadHealth(); this.healthTimer = setInterval(() => this.loadHealth(true), 15000); },
                 users: () => this.loadUsers(),
-                keys: () => this.loadProviders(),
+                keys: () => { this.loadProviders(); if (this.loadFfcKeyCard) this.loadFfcKeyCard(); },
                 models: () => this.loadModels(),
                 containers: () => this.loadContainers(),
                 endpoints: () => this.loadEndpoints(),

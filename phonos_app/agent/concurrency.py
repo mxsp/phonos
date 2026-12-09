@@ -9,6 +9,7 @@ thread pool under eventlet and inline otherwise.
 
 from __future__ import annotations
 
+import threading
 import time
 
 
@@ -24,7 +25,7 @@ def _eventlet_mode() -> bool:
 def pause(seconds: float) -> None:
     """Sleep cooperatively (eventlet) or normally (threading / tests)."""
     seconds = max(0.0, float(seconds))
-    if _eventlet_mode():
+    if _eventlet_mode() and threading.current_thread() is threading.main_thread():
         try:
             import eventlet
 
@@ -36,8 +37,8 @@ def pause(seconds: float) -> None:
 
 
 def offload(fn, *args, **kwargs):
-    """Run blocking I/O off the eventlet hub; call it directly elsewhere."""
-    if _eventlet_mode():
+    """Run blocking I/O off the eventlet hub; call it directly elsewhere or from OS worker threads."""
+    if _eventlet_mode() and threading.current_thread() is threading.main_thread():
         try:
             from eventlet import tpool
 

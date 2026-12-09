@@ -33,9 +33,9 @@ MAX_ITEMS = 60
 # work (they appear under "Other" as soon as the graph contains them).
 LAYERS: dict[str, dict] = {
     "phonos": {"title": "Phonos project data",
-               "labels": ["Project", "Job", "File", "Model", "Pipeline", "Flow"]},
+               "labels": ["Project", "Job", "File", "Model", "Pipeline", "Flow", "Artifact", "Notebook"]},
     "proteins": {"title": "Proteins & genomics",
-                 "labels": ["Protein", "Structure", "Gene", "Organism", "Pocket"]},
+                 "labels": ["Protein", "Structure", "Gene", "Organism", "Pocket", "Pathway", "Disease"]},
     "molecules": {"title": "Small molecules",
                   "labels": ["Compound", "Target", "Assay"]},
     "literature": {"title": "Literature",

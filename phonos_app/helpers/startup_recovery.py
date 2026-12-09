@@ -88,6 +88,7 @@ def recover_jobs(app) -> list[str]:
 
 
 def recover_agent_runs(app) -> list[int]:
+    from ..agent import locks
     from ..agent.db import ensure_schema
     from .database import get_db
 
@@ -95,20 +96,35 @@ def recover_agent_runs(app) -> list[int]:
         db = get_db()
         ensure_schema(db)
         open_claims = process_claims.claims(db, RUN_KIND)
-        rows = db.execute("SELECT id FROM phonos_agent_runs WHERE status = 'running'").fetchall()
+        rows = db.execute("SELECT id, chat_id FROM phonos_agent_runs WHERE status = 'running'").fetchall()
         run_ids = []
+        chat_ids = set()
         for row in rows:
             owner = open_claims.get(str(row["id"]))
             if owner is None or not process_claims.owner_alive(owner):
                 run_ids.append(int(row["id"]))
+                if row["chat_id"] is not None:
+                    chat_ids.add(int(row["chat_id"]))
         for run_id in run_ids:
             db.execute("UPDATE phonos_agent_runs SET status = 'interrupted', error = %s, "
                        "finished_at = CURRENT_TIMESTAMP WHERE id = %s AND status = 'running'",
                        (RUN_MESSAGE, run_id))
+        for cid in chat_ids:
+            try:
+                db.execute(
+                    "UPDATE phonos_agent_session_graph_nodes SET status = 'error', updated_at = CURRENT_TIMESTAMP "
+                    "WHERE chat_id = %s AND status IN ('running', 'pending')",
+                    (cid,),
+                )
+            except Exception:  # noqa: BLE001
+                pass
         db.commit()
         for run_id in run_ids:
             if str(run_id) in open_claims:
                 process_claims.release(db, RUN_KIND, run_id)
+        for cid in chat_ids:
+            locks.release(cid)
+            locks.clear_cancel(cid)
     if run_ids:
         logger.warning("Startup recovery: %d Copilot run(s) interrupted by a restart: %s",
                        len(run_ids), ", ".join(map(str, run_ids)))

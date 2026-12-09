@@ -776,6 +776,7 @@ def run_single(
         bind, source = resolve_bind_host(requested)
         os.environ["PHONOS_BIND_HOST_EFFECTIVE"] = bind
         os.environ["PHONOS_BIND_SOURCE"] = source
+        os.environ["PHONOS_PORT_EFFECTIVE"] = str(port)  # cloud GPUs reach the worker API here (SSH -R)
         ips = local_lan_ips() if bind in ANY_HOSTS else []
         local = LOOPBACK_HOST if bind in ANY_HOSTS else bind
         ssl = ensure_self_signed_cert(data_dir, ips) if use_https else None

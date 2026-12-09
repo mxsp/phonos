@@ -2,9 +2,11 @@
 #   docker build -f omegafold/Dockerfile --build-arg DEVICE=cpu -t phonos/model-omegafold .
 FROM python:3.11-slim
 ARG DEVICE=cpu
+# cu124 by default; Phonos passes cu128 for Blackwell GPUs (compute capability 10+)
+ARG TORCH_CUDA=cu124
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/cu124; else IDX=https://download.pytorch.org/whl/cpu; fi && \
+RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
     pip install torch --index-url "$IDX"
 # Its setup.py pins torch wheels for Python <= 3.10 and refuses 3.11, so run main.py from a clone instead.
 RUN git clone --depth 1 https://github.com/HeliXonProtein/OmegaFold.git /opt/OmegaFold

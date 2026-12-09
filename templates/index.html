@@ -9,7 +9,9 @@
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pdbe-molstar@3.11.0/build/pdbe-molstar.css">
     {% include '_i18n_scripts.html' %}
+    <script src="https://cdn.jsdelivr.net/npm/pdbe-molstar@3.11.0/build/pdbe-molstar-plugin.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         html, body {
@@ -173,135 +175,138 @@
             display: flex;
             flex-direction: column;
             justify-content: space-between;
-            padding: 1.5rem 1.75rem 3.25rem;
+            padding: 1.5rem 1.75rem 2.75rem;
             overflow: hidden;
-        }
-        .hud-bar {
-            position: relative;
-            z-index: 3;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-            padding-bottom: 12px;
-            border-bottom: 1px solid rgba(250, 250, 250, 0.22);
-        }
-        .hud-title {
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 11px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: #d4d4d8;
-        }
-        .hud-controls {
-            display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-        }
-        .hud-btn {
-            background: #09090b;
-            border: 1px solid rgba(250, 250, 250, 0.35);
-            color: #fafafa;
-            padding: 5px 10px;
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 10px;
-            letter-spacing: 0.1em;
-            text-transform: uppercase;
-            cursor: pointer;
-        }
-        .hud-btn:hover {
-            border-color: #10B981;
-            color: #10B981;
+            height: calc(100vh - 64px);
+            min-height: 520px;
+            max-height: 980px;
         }
         .viewport-frame {
             position: relative;
             flex: 1;
-            min-height: 330px;
-            margin: 14px 0;
+            min-height: 0;
+            margin: 0;
             border: 1px solid rgba(250, 250, 250, 0.35);
-            background: rgba(9, 9, 11, 0.85);
+            background: #09090b;
             display: flex;
             flex-direction: column;
-            cursor: grab;
+            overflow: hidden;
         }
-        .viewport-frame:active { cursor: grabbing; }
         .viewport-legend {
             display: flex;
             justify-content: space-between;
             align-items: center;
             gap: 10px;
             flex-wrap: wrap;
-            padding: 7px 10px;
+            padding: 8px 12px;
             border-bottom: 1px solid rgba(250, 250, 250, 0.18);
+            background: #09090b;
             font-family: 'IBM Plex Mono', ui-monospace, monospace;
             font-size: 10px;
-            letter-spacing: 0.08em;
-            color: #a1a1aa;
+            letter-spacing: 0.1em;
+            color: #d4d4d8;
             text-transform: uppercase;
+            position: relative;
+            z-index: 4;
+            flex-shrink: 0;
         }
-        .legend-items {
+        .legend-title {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            min-width: 0;
+        }
+        .legend-title span.meta-muted {
+            color: #71717a;
+        }
+        .rainbow-swatch {
+            display: inline-flex;
+            width: 34px;
+            height: 8px;
+            flex-shrink: 0;
+            background: linear-gradient(90deg, #a855f7 0%, #3b82f6 16%, #06b6d4 33%, #22c55e 50%, #facc15 67%, #f97316 83%, #f43f5e 100%);
+            border: 1px solid rgba(250, 250, 250, 0.25);
+        }
+        .hud-controls {
             display: flex;
-            gap: 10px;
+            gap: 6px;
             flex-wrap: wrap;
             align-items: center;
         }
-        .plddt-dot {
-            width: 8px;
-            height: 8px;
-            display: inline-block;
-            margin-right: 4px;
-            vertical-align: -1px;
-        }
-        #mol-hero-canvas {
-            width: 100%;
-            flex: 1;
-            min-height: 290px;
-            max-height: 56vh;
-            display: block;
-        }
-        .model-dock {
-            position: relative;
-            z-index: 3;
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            border-top: 1px solid rgba(250, 250, 250, 0.22);
-            border-left: 1px solid rgba(250, 250, 250, 0.22);
-            background: rgba(9, 9, 11, 0.9);
-        }
-        .m-item {
-            padding: 10px 12px;
-            border-right: 1px solid rgba(250, 250, 250, 0.22);
-            border-bottom: 1px solid rgba(250, 250, 250, 0.22);
-            font-size: 12px;
-        }
-        .m-item b {
-            display: block;
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 10px;
-            letter-spacing: 0.12em;
-            text-transform: uppercase;
+        .hud-btn {
+            background: #09090b;
+            border: 1px solid rgba(250, 250, 250, 0.32);
             color: #fafafa;
-            margin-bottom: 3px;
-        }
-        .m-item span {
-            display: block;
-            color: #d4d4d8;
-            font-size: 12px;
-        }
-        .m-item em {
-            display: block;
-            font-style: normal;
+            padding: 3px 8px;
             font-family: 'IBM Plex Mono', ui-monospace, monospace;
             font-size: 10px;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+            cursor: pointer;
+            line-height: 1.4;
+        }
+        .hud-btn:hover {
+            border-color: #10B981;
             color: #10B981;
-            margin-top: 2px;
+        }
+        .hud-btn[aria-pressed="false"] {
+            color: #a1a1aa;
+            border-color: rgba(250, 250, 250, 0.2);
+        }
+        #mol-hero-stage {
+            position: relative;
+            flex: 1;
+            width: 100%;
+            min-height: 0;
+            background: #09090b;
+            cursor: grab;
+            overflow: hidden;
+        }
+        #mol-hero-stage:active { cursor: grabbing; }
+        .mol-hero-loader {
+            position: absolute;
+            inset: 0;
+            z-index: 6;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            background: #09090b;
+            font-family: 'IBM Plex Mono', ui-monospace, monospace;
+            font-size: 11px;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: #a1a1aa;
+            transition: opacity 0.35s ease;
+            pointer-events: none;
+        }
+        .mol-hero-loader.is-ready {
+            opacity: 0;
+        }
+        .mol-hero-loader__bar {
+            width: 140px;
+            height: 3px;
+            background: rgba(250, 250, 250, 0.12);
+            overflow: hidden;
+            position: relative;
+        }
+        .mol-hero-loader__bar::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            width: 55%;
+            background: linear-gradient(90deg, #a855f7, #3b82f6, #06b6d4, #22c55e, #facc15, #f97316, #f43f5e);
+            animation: molHeroSlide 1.1s ease-in-out infinite alternate;
+        }
+        @keyframes molHeroSlide {
+            from { transform: translateX(-15%); }
+            to { transform: translateX(95%); }
         }
 
         @media (max-width: 1024px) {
             .split-layout { grid-template-columns: 1fr; }
-            .visual-side { min-height: 460px; }
-            .model-dock { grid-template-columns: repeat(2, 1fr); }
+            .visual-side { height: 520px; min-height: 460px; }
         }
         @media (max-width: 560px) {
             .spec-grid { grid-template-columns: 1fr; }
@@ -310,6 +315,39 @@
         .hero-copy .cta-row .btn { min-width: 180px; justify-content: center; }
     </style>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
+    <style>
+        /* Keep Mol* hero viewport seamless and chromeless inside the brutalist frame */
+        #mol-hero-stage .msp-plugin {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            --msp-layout-background: #09090b !important;
+            background: #09090b !important;
+        }
+        #mol-hero-stage .msp-layout-expanded,
+        #mol-hero-stage .msp-layout-standard,
+        #mol-hero-stage .msp-layout-region-main,
+        #mol-hero-stage .msp-viewport {
+            border: none !important;
+            background: #09090b !important;
+        }
+        #mol-hero-stage .msp-viewport-controls,
+        #mol-hero-stage .msp-controls-overlay,
+        #mol-hero-stage .msp-viewport-top-left-controls,
+        #mol-hero-stage .msp-layout-region-top,
+        #mol-hero-stage .msp-layout-region-left,
+        #mol-hero-stage .msp-layout-region-right,
+        #mol-hero-stage .msp-layout-region-bottom,
+        #mol-hero-stage .msp-log,
+        #mol-hero-stage .msp-toast-container,
+        #mol-hero-stage .msp-highlight-info {
+            display: none !important;
+        }
+        #mol-hero-stage canvas {
+            outline: none !important;
+        }
+    </style>
 </head>
 <body>
     {% include '_beta_banner.html' %}
@@ -353,7 +391,22 @@
         <section class="visual-side" aria-label="Interactive 3D Molecular Preview">
 
             <div class="viewport-frame" id="canvas-stage">
-                <canvas id="mol-hero-canvas" role="img" aria-label="Interactive 3D molecular structure preview">Interactive 3D molecular structure preview</canvas>
+                <div class="viewport-legend">
+                    <div class="legend-title">
+                        <span class="rainbow-swatch" aria-hidden="true"></span>
+                        <span>PDB 8H9T &middot; HUMAN ATP SYNTHASE <span class="meta-muted">&middot; 27 CHAINS &middot; 5,334 AA</span></span>
+                    </div>
+                    <div class="hud-controls">
+                        <button type="button" class="hud-btn" id="btn-hero-spin" aria-pressed="true">PAUSE</button>
+                        <button type="button" class="hud-btn" id="btn-hero-reset">RESET</button>
+                    </div>
+                </div>
+                <div id="mol-hero-stage" role="img" aria-label="Interactive 3D Mol* preview of Human ATP Synthase (PDB 8H9T)">
+                    <div class="mol-hero-loader" id="mol-hero-loader">
+                        <span>LOADING PDB 8H9T &middot; MOL*</span>
+                        <div class="mol-hero-loader__bar"></div>
+                    </div>
+                </div>
             </div>
 
         </section>
@@ -371,152 +424,359 @@
                 window.addEventListener('i18n:change', updateLangToggle);
             });
 
-            var canvas = document.getElementById('mol-hero-canvas');
-            if (!canvas) return;
-            var ctx = canvas.getContext('2d');
-            var nodes = [];
-            var bonds = [];
-            for (var i = 0; i < 68; i++) {
-                var x, y, z, col, rad;
-                if (i < 28) {
-                    var a1 = i * 1.02;
-                    x = -58 + i * 2.1;
-                    y = Math.cos(a1) * 34 - 22;
-                    z = Math.sin(a1) * 34;
-                    col = i > 4 && i < 25 ? '#0053d6' : '#65cbf3';
-                    rad = 5.4;
-                } else if (i < 40) {
-                    var lt = (i - 28) / 12;
-                    x = 2 + Math.sin(lt * Math.PI) * 42;
-                    y = -22 + lt * 52;
-                    z = Math.cos(lt * Math.PI) * 28;
-                    col = (i >= 32 && i <= 36) ? '#ffdb13' : '#65cbf3';
-                    rad = 4.6;
-                } else {
-                    var j = i - 40;
-                    var a2 = j * 1.02;
-                    x = 18 - j * 2.4;
-                    y = Math.sin(a2) * 32 + 28;
-                    z = Math.cos(a2) * 32;
-                    col = j < 22 ? '#0053d6' : '#65cbf3';
-                    rad = 5.4;
-                }
-                nodes.push({ x: x, y: y, z: z, color: col, r: rad, kind: 'ca' });
-                if (i > 0) bonds.push([i - 1, i, 'backbone']);
-                if (i >= 4 && i < 28) bonds.push([i - 4, i, 'hbond']);
-                if (i >= 44) bonds.push([i - 4, i, 'hbond']);
-            }
-            var ligBase = nodes.length;
-            for (var k = 0; k < 8; k++) {
-                var la = (k / 8) * Math.PI * 2;
-                var lr = k < 6 ? 15 : 26;
-                nodes.push({
-                    x: -8 + Math.cos(la) * lr,
-                    y: 4 + Math.sin(la) * (k < 6 ? 13 : 6),
-                    z: Math.sin(la * 2) * 8,
-                    color: k === 6 ? '#f43f5e' : (k === 7 ? '#38bdf8' : '#10b981'),
-                    r: 6.4,
-                    kind: 'lig'
-                });
-                if (k > 0 && k < 6) bonds.push([ligBase + k - 1, ligBase + k, 'lig']);
-            }
-            bonds.push([ligBase + 5, ligBase, 'lig']);
-            bonds.push([ligBase + 2, ligBase + 6, 'lig']);
-            bonds.push([ligBase + 5, ligBase + 7, 'lig']);
-            bonds.push([14, ligBase + 6, 'pocket']);
-            bonds.push([51, ligBase + 7, 'pocket']);
-
-            var rotY = 0.4, rotX = 0.22, zoomMul = 1.0, autoSpin = true, dragging = false, lx = 0, ly = 0;
+            var stage = document.getElementById('mol-hero-stage');
+            var loader = document.getElementById('mol-hero-loader');
             var spinBtn = document.getElementById('btn-hero-spin');
-            var pocketBtn = document.getElementById('btn-hero-pocket');
             var resetBtn = document.getElementById('btn-hero-reset');
-            if (spinBtn) spinBtn.addEventListener('click', function () {
-                autoSpin = !autoSpin;
-                spinBtn.textContent = autoSpin ? 'PAUSE SPIN' : 'AUTO SPIN';
-            });
-            if (pocketBtn) pocketBtn.addEventListener('click', function () {
-                zoomMul = zoomMul > 1.2 ? 1.0 : 1.55;
-                rotX = 0.12;
-                pocketBtn.textContent = zoomMul > 1.2 ? 'FULL COMPLEX' : 'POCKET ZOOM';
-            });
-            if (resetBtn) resetBtn.addEventListener('click', function () {
-                rotY = 0.4; rotX = 0.22; zoomMul = 1.0; autoSpin = true;
-                if (spinBtn) spinBtn.textContent = 'PAUSE SPIN';
-                if (pocketBtn) pocketBtn.textContent = 'POCKET ZOOM';
-            });
-            function resize() {
-                var rect = canvas.getBoundingClientRect();
-                var dpr = Math.min(window.devicePixelRatio || 1, 2);
-                canvas.width = Math.max(300, rect.width) * dpr;
-                canvas.height = Math.max(280, rect.height) * dpr;
-                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            }
-            window.addEventListener('resize', resize);
-            resize();
+            if (!stage) return;
 
-            canvas.addEventListener('pointerdown', function (e) { dragging = true; lx = e.clientX; ly = e.clientY; });
-            window.addEventListener('pointerup', function () { dragging = false; });
-            window.addEventListener('pointermove', function (e) {
-                if (!dragging) return;
-                rotY += (e.clientX - lx) * 0.008;
-                rotX = Math.max(-1.1, Math.min(1.1, rotX + (e.clientY - ly) * 0.008));
-                lx = e.clientX; ly = e.clientY;
-            });
-
-            function project(n, w, h, cy, sy, cx, sx) {
-                var x1 = n.x * cy - n.z * sy;
-                var z1 = n.x * sy + n.z * cy;
-                var y2 = n.y * cx - z1 * sx;
-                var z2 = n.y * sx + z1 * cx;
-                var scale = 290 / (290 + z2 + 120);
-                var zoom = (Math.min(w, h) / 215) * zoomMul;
-                return { sx: w / 2 + x1 * scale * zoom, sy: h / 2 + y2 * scale * zoom, z: z2, s: scale * zoom };
+            function failLoader(msg) {
+                if (!loader) return;
+                loader.classList.remove('is-ready');
+                loader.innerHTML = '<span>' + msg + '</span>';
             }
 
-            function draw() {
-                if (!dragging && autoSpin) rotY += 0.0045;
-                var w = canvas.clientWidth || 500, h = canvas.clientHeight || 360;
-                ctx.clearRect(0, 0, w, h);
-                var cy = Math.cos(rotY), sy = Math.sin(rotY), cx = Math.cos(rotX), sx = Math.sin(rotX);
-                var pts = nodes.map(function (n) { return project(n, w, h, cy, sy, cx, sx); });
+            if (typeof window.PDBeMolstarPlugin !== 'function') {
+                failLoader('MOL* ENGINE UNAVAILABLE');
+                return;
+            }
 
-                bonds.forEach(function (b) {
-                    var p1 = pts[b[0]], p2 = pts[b[1]], kind = b[2];
-                    ctx.beginPath();
-                    ctx.moveTo(p1.sx, p1.sy);
-                    ctx.lineTo(p2.sx, p2.sy);
-                    if (kind === 'backbone') {
-                        ctx.strokeStyle = 'rgba(148, 197, 255, 0.55)';
-                        ctx.lineWidth = 3.0 * ((p1.s + p2.s) * 0.35);
-                        ctx.setLineDash([]);
-                    } else if (kind === 'lig') {
-                        ctx.strokeStyle = 'rgba(52, 211, 153, 0.92)';
-                        ctx.lineWidth = 3.2;
-                        ctx.setLineDash([]);
+            var STRUCTURE_URL = "{{ url_for('static', filename='structures/8H9T.bcif') }}";
+            // Luminous 7-color rainbow spectrum (violet -> blue -> cyan -> green -> yellow -> orange -> red)
+            var RAINBOW_7 = [
+                0xc084fc,
+                0x60a5fa,
+                0x22d3ee,
+                0x34d399,
+                0xfde047,
+                0xfb923c,
+                0xfb7185
+            ];
+
+            var viewer = new window.PDBeMolstarPlugin();
+            var styledOnce = false;
+            var animRunning = true;
+            var interacting = false;
+            var resumeAt = 0;
+            var needSyncFromCamera = false;
+            var rafId = null;
+
+            // Orbital frame around the structure's longest axis
+            var center = [0, 0, 0];
+            var upAxis = [0, 1, 0];
+            var uAxis = [1, 0, 0];
+            var vAxis = [0, 0, 1];
+            var heroRadius = 110;
+            var az = 0.55;
+            var baseElev = 0.16;
+            var baseDist = 240;
+            var phase = 0;
+            var lastTime = 0;
+
+            function dot3(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+            function len3(a) { return Math.sqrt(dot3(a, a)) || 1; }
+            function norm3(a) { var l = len3(a); return [a[0] / l, a[1] / l, a[2] / l]; }
+
+            function computeStructureFrame(plugin) {
+                var c3d = plugin && plugin.canvas3d;
+                var structs = (plugin && plugin.managers && plugin.managers.structure &&
+                    plugin.managers.structure.hierarchy.current.structures) || [];
+                var sphere = null;
+                var box = null;
+                if (structs.length && structs[0].cell && structs[0].cell.obj && structs[0].cell.obj.data) {
+                    var b = structs[0].cell.obj.data.boundary;
+                    if (b && b.sphere) sphere = b.sphere;
+                    if (b && b.box) box = b.box;
+                }
+                if (!sphere && c3d && c3d.boundingSphereVisible) {
+                    sphere = c3d.boundingSphereVisible;
+                }
+                if (sphere && sphere.center) {
+                    center = [sphere.center[0], sphere.center[1], sphere.center[2]];
+                    heroRadius = Math.max(20, sphere.radius || 110);
+                }
+                if (box && box.min && box.max) {
+                    var dx = Math.abs(box.max[0] - box.min[0]);
+                    var dy = Math.abs(box.max[1] - box.min[1]);
+                    var dz = Math.abs(box.max[2] - box.min[2]);
+                    if (dz >= dx && dz >= dy) {
+                        // Orient Human ATP Synthase upright: F1 catalytic crown on top, Fo rotor ring at base
+                        upAxis = [0, 0, -1]; uAxis = [1, 0, 0]; vAxis = [0, -1, 0];
+                    } else if (dx >= dy && dx >= dz) {
+                        upAxis = [1, 0, 0]; uAxis = [0, 1, 0]; vAxis = [0, 0, 1];
                     } else {
-                        ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
-                        ctx.lineWidth = 1.25;
-                        ctx.setLineDash([4, 4]);
+                        upAxis = [0, 1, 0]; uAxis = [1, 0, 0]; vAxis = [0, 0, 1];
                     }
-                    ctx.stroke();
-                });
-                ctx.setLineDash([]);
-
-                var order = nodes.map(function (_, idx) { return idx; }).sort(function (a, b) { return pts[b].z - pts[a].z; });
-                order.forEach(function (idx) {
-                    var n = nodes[idx], p = pts[idx];
-                    var r = Math.max(2.5, n.r * p.s * 0.72);
-                    ctx.beginPath();
-                    ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
-                    ctx.fillStyle = n.color;
-                    ctx.fill();
-                    ctx.strokeStyle = 'rgba(9,9,11,0.75)';
-                    ctx.lineWidth = 1;
-                    ctx.stroke();
-                });
-                requestAnimationFrame(draw);
+                }
+                baseDist = heroRadius * 2.38;
+                az = 0.72;
+                baseElev = 0.14;
+                phase = 0;
             }
-            requestAnimationFrame(draw);
+
+            function applyCameraOrbit(plugin, azimuth, elevation, distance) {
+                var c3d = plugin && plugin.canvas3d;
+                if (!c3d || !c3d.camera) return;
+                var snap = c3d.camera.getSnapshot();
+                var ce = Math.cos(elevation);
+                var se = Math.sin(elevation);
+                var ca = Math.cos(azimuth);
+                var sa = Math.sin(azimuth);
+                var dir = [
+                    ce * (ca * uAxis[0] + sa * vAxis[0]) + se * upAxis[0],
+                    ce * (ca * uAxis[1] + sa * vAxis[1]) + se * upAxis[1],
+                    ce * (ca * uAxis[2] + sa * vAxis[2]) + se * upAxis[2]
+                ];
+                var nextSnap = Object.assign({}, snap, {
+                    target: [center[0], center[1], center[2]],
+                    position: [
+                        center[0] + dir[0] * distance,
+                        center[1] + dir[1] * distance,
+                        center[2] + dir[2] * distance
+                    ],
+                    up: [upAxis[0], upAxis[1], upAxis[2]],
+                    radius: heroRadius,
+                    radiusMax: heroRadius * 2.2
+                });
+                c3d.camera.setState(nextSnap, 0);
+                if (c3d.requestDraw) c3d.requestDraw();
+            }
+
+            function syncOrbitFromCamera(plugin) {
+                var c3d = plugin && plugin.canvas3d;
+                if (!c3d || !c3d.camera) return;
+                var snap = c3d.camera.getSnapshot();
+                if (!snap || !snap.position) return;
+                var t = snap.target || center;
+                var off = [snap.position[0] - t[0], snap.position[1] - t[1], snap.position[2] - t[2]];
+                var dist = len3(off);
+                if (!isFinite(dist) || dist < 1) return;
+                var dir = norm3(off);
+                var sinE = Math.max(-0.85, Math.min(0.85, dot3(dir, upAxis)));
+                var cu = dot3(dir, uAxis);
+                var cv = dot3(dir, vAxis);
+                baseDist = dist;
+                baseElev = Math.asin(sinE);
+                az = Math.atan2(cv, cu);
+                phase = 0;
+            }
+
+            async function applyRainbowCartoonStyle(plugin) {
+                if (!plugin) return;
+                var structs = (plugin.managers && plugin.managers.structure &&
+                    plugin.managers.structure.hierarchy.current.structures) || [];
+                var build = plugin.build();
+                var touched = 0;
+
+                structs.forEach(function (s) {
+                    (s.components || []).forEach(function (comp) {
+                        (comp.representations || []).forEach(function (rep) {
+                            if (!rep || !rep.cell || !rep.cell.transform) return;
+                            var ref = rep.cell.transform.ref;
+                            var cell = plugin.state.data.cells.get(ref);
+                            if (!cell || !cell.transform || !cell.transform.transformer) return;
+                            touched++;
+                            build.to(ref).update(cell.transform.transformer, function (old) {
+                                if (!old || !old.type) return old;
+                                var isCartoon = old.type.name === 'cartoon';
+                                var nextTypeParams = Object.assign({}, old.type.params, {
+                                    ignoreLight: true,
+                                    celShaded: false
+                                });
+                                if (isCartoon) {
+                                    nextTypeParams.sizeFactor = 0.34;
+                                    nextTypeParams.aspectRatio = 4.6;
+                                    nextTypeParams.arrowFactor = 2.0;
+                                    nextTypeParams.helixProfile = 'rounded';
+                                    return Object.assign({}, old, {
+                                        type: Object.assign({}, old.type, { params: nextTypeParams }),
+                                        colorTheme: {
+                                            name: 'sequence-id',
+                                            params: {
+                                                list: {
+                                                    kind: 'interpolate',
+                                                    colors: RAINBOW_7
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+                                return Object.assign({}, old, {
+                                    type: Object.assign({}, old.type, { params: nextTypeParams })
+                                });
+                            });
+                        });
+                    });
+                });
+
+                if (touched > 0) {
+                    await build.commit();
+                }
+
+                // Mol* Illustrative cartoonish look: crisp black ink outlines + soft ambient occlusion, no axes gizmo
+                var c3d = plugin.canvas3d;
+                if (c3d && c3d.setProps) {
+                    var curPP = c3d.props && c3d.props.postprocessing;
+                    var pp = {};
+                    if (!curPP || curPP.outline !== undefined) {
+                        pp.outline = {
+                            name: 'on',
+                            params: {
+                                scale: 1.25,
+                                color: 0x050508,
+                                threshold: 0.32,
+                                includeTransparent: true
+                            }
+                        };
+                    }
+                    if (!curPP || curPP.occlusion !== undefined) {
+                        pp.occlusion = {
+                            name: 'on',
+                            params: {
+                                multiScale: { name: 'off', params: {} },
+                                radius: 4.5,
+                                bias: 0.65,
+                                blurKernelSize: 15,
+                                blurDepthBias: 0.5,
+                                samples: 32,
+                                resolutionScale: 1,
+                                color: 0x0a0a16,
+                                transparentThreshold: 0.4
+                            }
+                        };
+                    }
+                    if (curPP && curPP.shadow !== undefined) {
+                        pp.shadow = { name: 'off', params: {} };
+                    }
+                    var nextCanvasProps = {
+                        postprocessing: pp,
+                        camera: { helper: { axes: { name: 'off', params: {} } } },
+                        renderer: Object.assign({}, c3d.props && c3d.props.renderer, {
+                            backgroundColor: 0x09090b,
+                            style: { name: 'flat' }
+                        })
+                    };
+                    try {
+                        c3d.setProps(nextCanvasProps);
+                    } catch (err) {
+                        c3d.setProps({ postprocessing: pp });
+                    }
+                    try {
+                        c3d.setProps({ camera: { helper: { axes: { name: 'off', params: {} } } } });
+                    } catch (err2) {}
+                }
+            }
+
+            function startOrbitLoop(plugin) {
+                if (rafId) cancelAnimationFrame(rafId);
+                lastTime = performance.now();
+
+                function tick(now) {
+                    rafId = requestAnimationFrame(tick);
+                    var dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+                    lastTime = now;
+                    if (document.hidden || !animRunning || interacting) return;
+                    if (now < resumeAt) return;
+                    if (needSyncFromCamera) {
+                        syncOrbitFromCamera(plugin);
+                        needSyncFromCamera = false;
+                    }
+                    az += dt * 0.38;
+                    phase += dt;
+                    var elev = Math.max(-1.05, Math.min(1.05, baseElev + Math.sin(phase * 0.55) * 0.22));
+                    var dist = baseDist * (1 + Math.sin(phase * 0.40) * 0.04);
+                    applyCameraOrbit(plugin, az, elev, dist);
+                }
+
+                rafId = requestAnimationFrame(tick);
+            }
+
+            stage.addEventListener('pointerdown', function () {
+                interacting = true;
+                needSyncFromCamera = true;
+            }, true);
+            window.addEventListener('pointerup', function () {
+                if (!interacting) return;
+                interacting = false;
+                resumeAt = performance.now() + 3200;
+            });
+            stage.addEventListener('wheel', function () {
+                needSyncFromCamera = true;
+                resumeAt = performance.now() + 2200;
+            }, { passive: true, capture: true });
+
+            if (spinBtn) {
+                spinBtn.addEventListener('click', function () {
+                    animRunning = !animRunning;
+                    spinBtn.textContent = animRunning ? 'PAUSE' : 'SPIN';
+                    spinBtn.setAttribute('aria-pressed', animRunning ? 'true' : 'false');
+                    if (animRunning) {
+                        needSyncFromCamera = true;
+                        resumeAt = 0;
+                    }
+                });
+            }
+            if (resetBtn) {
+                resetBtn.addEventListener('click', function () {
+                    var plugin = viewer && viewer.plugin;
+                    if (!plugin) return;
+                    computeStructureFrame(plugin);
+                    applyCameraOrbit(plugin, az, baseElev, baseDist);
+                    animRunning = true;
+                    needSyncFromCamera = false;
+                    resumeAt = 0;
+                    if (spinBtn) {
+                        spinBtn.textContent = 'PAUSE';
+                        spinBtn.setAttribute('aria-pressed', 'true');
+                    }
+                });
+            }
+
+            viewer.render(stage, {
+                customData: {
+                    url: STRUCTURE_URL,
+                    format: 'cif',
+                    binary: true
+                },
+                visualStyle: 'cartoon',
+                bgColor: { r: 9, g: 9, b: 11 },
+                lighting: 'flat',
+                hideControls: true,
+                hideCanvasControls: ['animation', 'controlToggle', 'controlInfo', 'expand', 'screenshot', 'selection'],
+                sequencePanel: false,
+                leftPanel: false,
+                rightPanel: false,
+                pdbeLink: false,
+                selectInteraction: false,
+                landscape: true,
+                subscribeEvents: true
+            }).catch(function (err) {
+                console.error('[PhonosHero] Mol* render failed:', err);
+                failLoader('3D PREVIEW FAILED TO INITIALIZE');
+            });
+
+            if (viewer.events && viewer.events.loadComplete) {
+                viewer.events.loadComplete.subscribe(function () {
+                    if (styledOnce) return;
+                    styledOnce = true;
+                    var plugin = viewer.plugin;
+                    Promise.resolve()
+                        .then(function () { return applyRainbowCartoonStyle(plugin); })
+                        .then(function () {
+                            computeStructureFrame(plugin);
+                            applyCameraOrbit(plugin, az, baseElev, baseDist);
+                            if (loader) {
+                                loader.classList.add('is-ready');
+                                setTimeout(function () { if (loader && loader.parentNode) loader.parentNode.removeChild(loader); }, 400);
+                            }
+                            startOrbitLoop(plugin);
+                        })
+                        .catch(function (err) {
+                            console.error('[PhonosHero] Styling error:', err);
+                            if (loader) loader.classList.add('is-ready');
+                        });
+                });
+            }
         })();
     </script>
 </body>

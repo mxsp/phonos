@@ -2,10 +2,12 @@
 #   docker build -f ligandmpnn/Dockerfile --build-arg DEVICE=cpu -t phonos/model-ligandmpnn .
 FROM python:3.11-slim
 ARG DEVICE=cpu
+# cu124 by default; Phonos passes cu128 for Blackwell GPUs (compute capability 10+)
+ARG TORCH_CUDA=cu124
 # The upstream checkpoints are plain tensors and dicts; newer PyTorch refuses non-"weights only" files by default.
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/cu124; else IDX=https://download.pytorch.org/whl/cpu; fi && \
+RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
     pip install torch --index-url "$IDX"
 # Upstream pins numpy 1.23 / ProDy 2.4; stay on numpy 1.x so ProDy's compiled parts load.
 RUN pip install "numpy<2" scipy biopython ProDy ml-collections dm-tree "fastapi>=0.110" "uvicorn[standard]>=0.29"

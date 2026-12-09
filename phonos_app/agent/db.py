@@ -374,6 +374,41 @@ def _migrations() -> list[tuple[int, str, list[str]]]:
             """,
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_queue_chat ON phonos_agent_queue(chat_id, id)",
         ]),
+        (7, "session agent graph", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_session_graph_nodes (
+                id {pk},
+                chat_id INTEGER NOT NULL,
+                node_key TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                label TEXT NOT NULL,
+                subtitle TEXT,
+                status TEXT NOT NULL DEFAULT 'done',
+                turn_index INTEGER NOT NULL DEFAULT 0,
+                parent_key TEXT,
+                data TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(chat_id, node_key)
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_session_graph_edges (
+                id {pk},
+                chat_id INTEGER NOT NULL,
+                edge_key TEXT NOT NULL,
+                source_key TEXT NOT NULL,
+                target_key TEXT NOT NULL,
+                relation TEXT NOT NULL,
+                label TEXT,
+                data TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(chat_id, edge_key)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_sg_nodes_chat ON phonos_agent_session_graph_nodes(chat_id, id)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_sg_edges_chat ON phonos_agent_session_graph_edges(chat_id, id)",
+        ]),
     ]
 
 
@@ -386,7 +421,7 @@ _MIGRATION_COLUMNS = [
     (5, "phonos_agent_chat_prefs", "summary", "TEXT"),
 ]
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def schema_version(conn) -> int:

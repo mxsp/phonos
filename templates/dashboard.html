@@ -46,6 +46,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/phonos_graph.css') }}">
 {% set _copilot_state = copilot_nav() if copilot_nav is defined else '' %}
 {% if _copilot_state %}    <link rel="stylesheet" href="{{ url_for('static', filename='css/agent.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/agent-graph.css') }}">
 {% endif %}    <link rel="stylesheet" href="{{ url_for('static', filename='css/oversight.css') }}">
     {% include '_i18n_scripts.html' %}
     <script defer src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
@@ -565,6 +566,7 @@
     <script defer src="{{ url_for('static', filename='js/addons.js') }}"></script>
     <!-- Knowledge graph view: the Project page's Graph tab (and Copilot's) mount it. Needs no Copilot. -->
     <script defer src="{{ url_for('static', filename='js/phonos_graph.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/agent-graph.js') }}"></script>
 {% if _copilot_state %}
     <!-- Phonos Copilot: the sidebar entry and header button open the full page /agent; Ctrl+Shift+A toggles the right-hand panel. -->
     <div id="phonos-agent-root"></div>

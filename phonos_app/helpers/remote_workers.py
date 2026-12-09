@@ -120,7 +120,9 @@ def ensure_client_identity() -> Dict[str, Path]:
 
         now = _dt.datetime.now(_dt.timezone.utc)
         ca_key = ec.generate_private_key(ec.SECP256R1())
-        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Phonos Remote Worker Client CA ({socket.gethostname()[:40]})")])
+        prefix = "Phonos Remote Worker Client CA"
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,
+                                                f"{prefix} ({socket.gethostname()[:64 - len(prefix) - 3]})")])
         ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
               .serial_number(x509.random_serial_number())
               .not_valid_before(now - _dt.timedelta(minutes=5)).not_valid_after(now + _dt.timedelta(days=3650))
@@ -214,6 +216,16 @@ def _clean_docker(raw) -> Dict[str, Any]:
         except (KeyError, TypeError, ValueError):
             pass
     out["gpu_runtime"] = bool(raw.get("gpu_runtime"))
+    gpus = []
+    for g in (raw.get("gpus") or [])[:8] if isinstance(raw.get("gpus"), list) else []:
+        if isinstance(g, dict) and re.match(r"^\d{1,2}\.\d{1,2}$", str(g.get("cc") or "")):
+            try:
+                vram = float(g.get("vram_gb") or 0)
+            except (TypeError, ValueError):
+                vram = 0.0
+            gpus.append({"name": _clean_text(g.get("name"), 80), "cc": str(g["cc"]), "vram_gb": vram})
+    if gpus:
+        out["gpus"] = gpus
     return out
 
 
@@ -292,7 +304,15 @@ def create_request(db, payload: Dict[str, Any], remote_addr: str) -> Dict[str, A
     port = _port(payload.get("port"))
     addresses = _clean_addresses(payload.get("addresses"))
     link = _clean_link(payload)
-    if link["link"] == "tunnel" or not _is_private(remote_addr):
+    cloud = None
+    if payload.get("enrol_token"):
+        from . import cloud_workers
+
+        cloud = cloud_workers.take_enrol_token(db, payload.get("enrol_token"))
+        if not cloud:
+            raise PairingError("This enrol token is unknown, used or expired. Run the cloud GPU setup again in Phonos.")
+        link = {"link": "ssh", "tunnel_mode": "off", "tunnel_url": None, "lan": False}
+    if link["link"] in ("tunnel", "ssh") or not _is_private(remote_addr):
         from . import remote_links
 
         if not remote_links.allow_internet(db):  # Phonos-side opt-in for internet workers
@@ -314,9 +334,15 @@ def create_request(db, payload: Dict[str, Any], remote_addr: str) -> Dict[str, A
             "docker": _clean_docker(payload.get("docker")), "code": pairing_code(ca_pem, sca, rid),
             "created": _now(), "expires": _now() + REQUEST_TTL, **link,
         }
+        if cloud:
+            reqs[rid]["cloud_id"] = cloud["id"]
         _set(db, REQUESTS_KEY, reqs)
+    if cloud:
+        # Phonos itself installed this worker over an SSH session to a host key it pinned, and handed it the
+        # one-time token there: that authenticates the request, so it is approved without comparing a code.
+        approve_request(db, rid, cloud.get("name"))
     return {"request_id": rid, "poll_secret": secret, "server_ca_pem": sca, "server_id": server_id(),
-            "expires_in": REQUEST_TTL}
+            "expires_in": REQUEST_TTL, "auto_approved": bool(cloud)}
 
 
 def poll_request(db, rid: str, secret: str) -> Dict[str, Any]:
@@ -374,10 +400,21 @@ def approve_request(db, rid: str, name: Optional[str] = None) -> Dict[str, Any]:
             raise PairingError("Unknown or expired pairing request.")
         tid = "w-" + uuid.uuid4().hex[:8]
         tunnel = req.get("link") == "tunnel"
+        ssh_link = req.get("link") == "ssh"
+        cloud = None
         address = pick_address(req.get("addresses") or [], req.get("remote_addr") or "")
-        if not address and not tunnel:
+        if not address and not tunnel and not ssh_link:
             raise PairingError("The worker did not report an address Phonos can reach.")
-        if tunnel:
+        if ssh_link:
+            from . import cloud_workers
+
+            cloud = cloud_workers.get_record(db, req.get("cloud_id") or "")
+            if not cloud:
+                raise PairingError("The cloud GPU this worker belongs to was removed.")
+            link_port = int(cloud["link_port"])
+            docker_host = f"tcp://127.0.0.1:{link_port}"  # the SSH link's local end (-L) carries it to the VM
+            shown = f"{cloud['host']} (SSH)"
+        elif tunnel:
             from . import remote_links
 
             if not remote_links.allow_internet(db):
@@ -404,9 +441,15 @@ def approve_request(db, rid: str, name: Optional[str] = None) -> Dict[str, Any]:
                         "remote_addr": req.get("remote_addr"), "lan_address": address,
                         "link": req.get("link") or "lan", "tunnel_mode": req.get("tunnel_mode") or "off",
                         "tunnel_url": req.get("tunnel_url"), "link_port": link_port}
+        if cloud:
+            workers[tid].update(cloud_id=cloud["id"], cloud_host=cloud["host"])
         _set(db, WORKERS_KEY, workers)
         req.update(state="approved", target_id=tid, token=token, expires=_now() + REQUEST_TTL)
         _set(db, REQUESTS_KEY, reqs)
+    if cloud:
+        from . import cloud_workers
+
+        cloud_workers.attach_target(db, cloud["id"], tid)
     return target
 
 
@@ -436,13 +479,18 @@ def heartbeat(db, token: str, payload: Dict[str, Any], remote_addr: str) -> Dict
         except PairingError:
             port = int(w.get("port") or 2377)
         link = _clean_link(payload)
+        if w.get("link") == "ssh":  # set up by Phonos over SSH; the worker itself only sees loopback
+            link = {"link": "ssh", "tunnel_mode": "off", "tunnel_url": None, "lan": False}
         address = pick_address(addresses, remote_addr)
         w.update(addresses=addresses, port=port, last_seen=_now(), remote_addr=_clean_text(remote_addr, 64),
                  docker=_clean_docker(payload.get("docker")) or w.get("docker") or {},
                  worker_version=_clean_text(payload.get("worker_version"), 20) or w.get("worker_version"),
                  os=_clean_text(payload.get("os")) or w.get("os"), lan_address=address or w.get("lan_address"),
                  **link)
-        if link["link"] == "tunnel":
+        if link["link"] == "ssh":
+            docker_host = f"tcp://127.0.0.1:{int(w.get('link_port') or 0)}"
+            shown = target.get("address") or f"{w.get('cloud_host') or 'cloud'} (SSH)"
+        elif link["link"] == "tunnel":
             from . import remote_links
 
             if not w.get("link_port"):
@@ -466,6 +514,12 @@ def forget_worker(db, target_id: str) -> None:
         workers = _get(db, WORKERS_KEY, {})
         if workers.pop(target_id, None) is not None:
             _set(db, WORKERS_KEY, workers)
+    try:
+        from . import cloud_workers
+
+        cloud_workers.on_worker_removed(db, target_id)
+    except Exception:  # noqa: BLE001 - removing the worker must not fail on the cloud record
+        pass
     try:
         shutil.rmtree(worker_ca_path(target_id).parent, ignore_errors=True)
     except ValueError:
@@ -496,7 +550,13 @@ def worker_status(db) -> Dict[str, Dict[str, Any]]:
     for tid, w in _get(db, WORKERS_KEY, {}).items():
         last = float(w.get("last_seen") or 0)
         tunnel = w.get("link") == "tunnel"
-        if not tunnel:
+        ssh_link = w.get("link") == "ssh"
+        if ssh_link:
+            from . import cloud_workers
+
+            st = cloud_workers.link_state(w.get("cloud_id") or "")["state"]
+            link_state = "blocked" if not allowed else ("up" if st in ("up", "elsewhere") else "down")
+        elif not tunnel:
             link_state = "lan"
         elif not allowed:
             link_state = "blocked"  # the worker offers a tunnel; Phonos has not allowed internet workers
@@ -509,7 +569,8 @@ def worker_status(db) -> Dict[str, Dict[str, Any]]:
                     "hostname": w.get("hostname") or "", "os": w.get("os") or "", "port": w.get("port"),
                     "addresses": w.get("addresses") or [], "docker": w.get("docker") or {},
                     "worker_version": w.get("worker_version") or "",
-                    "link": "tunnel" if tunnel else "lan", "tunnel_mode": w.get("tunnel_mode") or "off",
+                    "link": "ssh" if ssh_link else ("tunnel" if tunnel else "lan"),
+                    "cloud_id": w.get("cloud_id") or None, "tunnel_mode": w.get("tunnel_mode") or "off",
                     "tunnel_host": _tunnel_host(w.get("tunnel_url")), "link_state": link_state}
     return out
 

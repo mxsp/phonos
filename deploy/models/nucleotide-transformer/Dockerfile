@@ -2,9 +2,11 @@
 #   docker build -f nucleotide-transformer/Dockerfile --build-arg DEVICE=cpu -t phonos/model-nucleotide-transformer .
 FROM python:3.11-slim
 ARG DEVICE=cpu
+# cu124 by default; Phonos passes cu128 for Blackwell GPUs (compute capability 10+)
+ARG TORCH_CUDA=cu124
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 HF_HOME=/cache/huggingface
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/cu124; else IDX=https://download.pytorch.org/whl/cpu; fi && \
+RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
     pip install torch --index-url "$IDX"
 RUN pip install "transformers>=4.44,<5" "fastapi>=0.110" "uvicorn[standard]>=0.29"
 WORKDIR /app

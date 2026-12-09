@@ -58,7 +58,7 @@ def set_allow_internet(db, on: bool) -> bool:
     set_lab_setting(db, ALLOW_KEY, "1" if on else "0")
     db.commit()
     _ALLOW["value"] = bool(on)
-    if not on:  # cut tunnel links at once
+    if not on:  # cut tunnel links (and, through ensure, the cloud GPUs' SSH links) at once
         with _LOCK:
             for key in [k for k in _LISTENERS if k.startswith("link:")]:
                 _LISTENERS.pop(key).close()
@@ -218,6 +218,12 @@ def open_tls(tid: str) -> ssl.SSLSocket:
         if not lst:
             raise ConnectionError("tunnel link is not available (internet links not allowed, or no address yet)")
         raw = socket.create_connection(("127.0.0.1", lst.port), timeout=CONNECT_TIMEOUT)
+    elif cfg["link"] == "ssh":
+        if not _ALLOW["value"]:
+            raise ConnectionError("internet links are not allowed on this server")
+        if not cfg.get("link_port"):
+            raise ConnectionError("the cloud GPU's SSH link has no local port")
+        raw = socket.create_connection(("127.0.0.1", int(cfg["link_port"])), timeout=CONNECT_TIMEOUT)
     else:
         raw = socket.create_connection((cfg["address"], int(cfg["port"])), timeout=CONNECT_TIMEOUT)
     p = rw.ensure_client_identity()
@@ -286,9 +292,10 @@ def ensure(db) -> Dict[str, Any]:
         _PORT_KIND.clear()
         for tid, t in targets.items():
             w = workers.get(tid) or {}
-            link = "tunnel" if w.get("link") == "tunnel" else "lan"
+            link = w.get("link") if w.get("link") in ("tunnel", "ssh") else "lan"
             _WORKERS[tid] = {"link": link, "address": w.get("lan_address") or t.get("address"),
-                             "port": int(w.get("port") or 2377), "tunnel_url": w.get("tunnel_url")}
+                             "port": int(w.get("port") or 2377), "tunnel_url": w.get("tunnel_url"),
+                             "link_port": int(w.get("link_port") or 0)}
             if link == "tunnel" and allowed and w.get("link_port"):
                 want[f"link:{tid}"] = (int(w["link_port"]), _link_handler(tid))
         fwds = [(d.get("target"), mid, d) for mid, d in deployments.items() if d.get("target") in targets]
@@ -304,6 +311,18 @@ def ensure(db) -> Dict[str, Any]:
                 _start(key, port, handler)
             else:  # keep the socket, use the current config (new tunnel URL, moved model port)
                 _LISTENERS[key].handler = handler
+    try:  # SSH links of cloud GPUs (their -L ports are what "ssh" workers dial)
+        from . import cloud_workers
+
+        cloud_workers.sync(db, allowed)
+    except Exception as exc:  # noqa: BLE001 - never fail the caller
+        logger.warning("Cloud GPU links could not be updated: %s", exc)
+    try:  # models deployed to FyreFly Cloud keep their local forwarder across restarts
+        from . import fyrefly_cloud_client
+
+        fyrefly_cloud_client.ensure_forwarders(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("FyreFly Cloud forwarders could not be updated: %s", exc)
     return status()
 
 
@@ -334,7 +353,7 @@ def release_forward(tid: str, model_id: str) -> None:
 
 
 def port_kind(port: Optional[int]) -> Optional[str]:
-    """'lan' | 'tunnel' when ``port`` is a forwarder to a remote worker (for data-location labels)."""
+    """'lan' | 'tunnel' | 'ssh' when ``port`` is a forwarder to a remote worker (for data-location labels)."""
     if not port:
         return None
     hit = _PORT_KIND.get(int(port))
@@ -351,6 +370,8 @@ def status() -> Dict[str, Any]:
 
 def link_state(tid: str) -> Dict[str, Any]:
     cfg = _WORKERS.get(tid) or {}
+    if cfg.get("link") == "ssh":
+        return {"link": "ssh", "state": "blocked" if not _ALLOW["value"] else "managed"}
     if cfg.get("link") != "tunnel":
         return {"link": "lan"}
     if not _ALLOW["value"]:
@@ -362,6 +383,12 @@ def link_state(tid: str) -> Dict[str, Any]:
 
 
 def shutdown() -> None:
+    try:
+        from . import cloud_workers
+
+        cloud_workers.shutdown()
+    except Exception:  # noqa: BLE001
+        pass
     with _LOCK:
         for key in list(_LISTENERS):
             _LISTENERS.pop(key).close()

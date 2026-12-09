@@ -206,7 +206,110 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "next": ["type-9", "diffdock-re"],
         "example": {"custom_params": {"smiles": "<template>", "num_molecules": 20, "scoring": "QED"}},
     },
+    "alphagenome": {
+        "role": "regulatory genomics predictor",
+        "summary": "AlphaGenome (Google DeepMind): predicts functional genomic tracks (RNA-seq, DNase, ATAC, CAGE, "
+                   "ChIP-histone, TF binding, splicing, contact maps) and variant effects across 16 kb to 1 Mb DNA windows.",
+        "use_for": ["predicting regulatory tracks over a promoter, enhancer, or locus",
+                    "scoring non-coding or splice-altering genetic variants (ref vs alt delta)",
+                    "comparing candidate synthetic regulatory sequences"],
+        "not_for": ["protein 3D folding or small-molecule docking"],
+        "inputs": "DNA sequence (sequence mode) or genomic interval/variant coordinates (interval/variant mode); check "
+                  "exact fields below.",
+        "outputs": "alphagenome_<job>.json (track arrays/summaries) and alphagenome_<job>_summary.png (multi-track "
+                   "figure — open directly in the side frame with artifact_from_job!).",
+        "next": ["evo2", "cellgemma"],
+        "example": {"custom_params": {"mode": "sequence", "organism": "human"}},
+    },
+    "evo2": {
+        "role": "DNA/RNA foundation model",
+        "summary": "Evo 2 (Arc Institute): long-context DNA/RNA generative and likelihood-scoring foundation model.",
+        "use_for": ["generating novel regulatory or coding DNA sequences from a prompt",
+                    "zero-shot variant effect / evolutionary fitness scoring",
+                    "designing promoters, operons, or CRISPR-adjacent sequence contexts"],
+        "not_for": ["protein 3D structure prediction (translate and fold with ESMFold/Boltz-2/OpenFold3 instead)"],
+        "inputs": "DNA sequence prompt (ACGT) and generation/scoring parameters (num_tokens, temperature).",
+        "outputs": "Generated FASTA/JSON sequences and log-likelihood scores; turn tables/plots into artifacts.",
+        "next": ["alphagenome", "esmfold-re"],
+        "example": {"sequence": "ATGCGATCG...", "custom_params": {"num_tokens": 256, "temperature": 0.7}},
+    },
+    "cellgemma": {
+        "role": "single-cell perturbation predictor",
+        "summary": "CellGemma: predicts transcriptional / gene-expression responses to genetic or chemical perturbations "
+                   "across cell types.",
+        "use_for": ["predicting differentially expressed genes after CRISPR knockout/activation or drug treatment",
+                    "comparing perturbation signatures across cell contexts before wet-lab validation"],
+        "not_for": ["structural binding affinity or experimental measurements (always label outputs as predictions)"],
+        "inputs": "Prefer the direct `cellgemma_predict` tool for fast predictions, or submit via `run_model` with "
+                  "perturbation + cell context parameters.",
+        "outputs": "Predicted gene expression changes (logFC / top perturbed genes); summarize with make_chart / CSV artifact.",
+        "next": ["alphagenome"],
+        "example": {"custom_params": {"perturbation": "TP53", "cell_type": "K562"}},
+    },
+    "alphafold2-re": {
+        "role": "MSA-backed monomer structure predictor",
+        "summary": "AlphaFold2: high-accuracy single-chain protein structure prediction using evolutionary MSAs.",
+        "use_for": ["high-accuracy monomer folding when evolutionary homologs exist",
+                    "cross-checking Boltz-2 / OpenFold3 / ESMFold predictions"],
+        "not_for": ["small-molecule ligand complexes (use Boltz-2 or OpenFold3)"],
+        "inputs": "Protein amino-acid sequence.",
+        "outputs": "Ranked PDB structures with per-residue pLDDT in B-factor and PAE metrics; open top PDB via artifact_from_job.",
+        "next": ["diffdock-re", "type-6"],
+        "example": {"sequence": "<protein sequence>"},
+    },
+    "alphafold2-re-multimer": {
+        "role": "protein-protein complex predictor",
+        "summary": "AlphaFold2-Multimer: predicts 3D structures of multi-chain protein complexes with ipTM/pTM interface confidence.",
+        "use_for": ["validating protein-protein binder interfaces alongside Boltz-2 / OpenFold3"],
+        "not_for": ["small-molecule ligands (use Boltz-2 / OpenFold3)"],
+        "inputs": "Multi-chain sequences (chains=[...]).",
+        "outputs": "Complex PDB structures + ipTM/pTM scores; open best PDB via artifact_from_job.",
+        "next": ["type-12", "proteinmpnn-re"],
+        "example": {"chains": [{"sequence": "<target>", "molecule_type": "protein"}, {"sequence": "<binder>", "molecule_type": "protein"}]},
+    },
+    "boltz2-enhanced": {
+        "role": "advanced co-folding & affinity predictor",
+        "summary": "Boltz-2 Enhanced: extended Boltz-2 workflow for protein/nucleic-acid/ligand complexes and binding affinity.",
+        "use_for": ["high-accuracy complex prediction and affinity ranking"],
+        "inputs": "sequence or chains=[...] + optional ligand_smiles / ligand_ccd.",
+        "outputs": "mmCIF structures, ligand SDFs, confidence/ipTM/affinity metadata.",
+        "next": ["diffdock-re"],
+        "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>", "custom_params": {"predict_affinity": True}},
+    },
+    "type-6": {
+        "role": "metal binding site predictor",
+        "summary": "Metal3D: predicts 3D metal-ion binding sites and coordination probabilities on a protein structure.",
+        "use_for": ["locating Zn/Fe/Mg/Ca/Cu coordination pockets on natural or designed proteins"],
+        "inputs": "Protein PDB structure (file_id, workspace_path, source_job_id+source_artifact, or pdb_id).",
+        "outputs": "Predicted metal coordinates/cube density and annotated PDB.",
+        "next": ["proteinmpnn-re"],
+        "example": {"pdb_id": "1CA2"},
+    },
+    "msa-search": {
+        "role": "multiple sequence alignment generator",
+        "summary": "MSA Search: builds deep multiple sequence alignments (A3M) for downstream structure predictors.",
+        "use_for": ["generating reusable MSAs before AlphaFold2, Boltz-2, or OpenFold3 runs"],
+        "inputs": "Protein sequence.",
+        "outputs": "A3M alignment file usable as msa_input in downstream jobs.",
+        "next": ["openfold3", "type-9", "alphafold2-re"],
+        "example": {"sequence": "<protein sequence>"},
+    },
+    "type-5": {
+        "role": "integrated fold + dock pipeline",
+        "summary": "Fold+Dock Pipeline: chains structure prediction directly into DiffDock ligand docking.",
+        "use_for": ["one-shot structure prediction + blind docking when no experimental PDB exists"],
+        "inputs": "Protein sequence + ligand SMILES.",
+        "outputs": "Predicted protein PDB + ranked docked ligand SDF poses.",
+        "next": ["type-9"],
+        "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>"},
+    },
 }
+# Legacy/alias model ids share curated playbooks
+PLAYBOOKS["type-0"] = PLAYBOOKS["esmfold-re"]
+PLAYBOOKS["type-2"] = PLAYBOOKS["alphafold2-re"]
+PLAYBOOKS["type-3"] = PLAYBOOKS["diffdock-re"]
+PLAYBOOKS["type-4"] = PLAYBOOKS["proteinmpnn-re"]
+PLAYBOOKS["type-8"] = PLAYBOOKS["evo2"]
 
 # What to run when a recipe's model is switched off on this installation.
 FALLBACKS: dict[str, tuple[str, ...]] = {
@@ -316,6 +419,42 @@ RECIPES: dict[str, dict[str, Any]] = {
             {"id": "cofold", "model": "type-9", "do": "Boltz-2 (with the ligand if there is one)."},
             {"id": "second", "model": "openfold3", "do": "Independent second prediction."},
             {"id": "compare", "do": "structure_compare between the predictions; agreement within 2 A is a good sign."},
+            {"id": "visualize", "do": "Open the best structure in the side frame with artifact_from_job and record scores in journal_add / graph_upsert."},
+        ],
+    },
+    "genomic_variant_effect": {
+        "title": "Regulatory genomics & variant effect analysis",
+        "when": "Evaluating a promoter, enhancer, non-coding variant, or splice site across functional genomics modalities.",
+        "stages": [
+            {"id": "context", "do": "Delegate parallel subagents: ensembl_lookup / clinvar_search for locus & variant records + paper_search for prior functional studies.",
+             "tools": ["delegate_parallel", "ensembl_lookup", "clinvar_search", "paper_search"]},
+            {"id": "predict", "model": "alphagenome",
+             "do": "check_model_run then run_model on alphagenome (sequence, interval, or variant mode). Wait with wait_for_job."},
+            {"id": "visualize", "do": "Open alphagenome_<job>_summary.png directly with artifact_from_job and summarize peak modalities/deltas in a Markdown/CSV artifact."},
+            {"id": "persist", "do": "Record locus/variant relationships in graph_upsert and conclusions in journal_add."},
+        ],
+    },
+    "perturbation_analysis": {
+        "title": "Single-cell perturbation & pathway response",
+        "when": "Predicting transcriptional responses to a gene knockout/activation or compound perturbation.",
+        "stages": [
+            {"id": "background", "do": "Delegate parallel subagents: opentargets_search / reactome_lookup / string_interactions for pathway context + literature.",
+             "tools": ["delegate_parallel", "opentargets_search", "reactome_lookup", "string_interactions"]},
+            {"id": "predict", "model": "cellgemma",
+             "do": "Run cellgemma_predict (or run_model cellgemma) for the target perturbation and cell context."},
+            {"id": "visualize", "do": "Turn top up/down-regulated genes into a CSV artifact + SVG bar chart via make_chart."},
+            {"id": "persist", "do": "Link perturbation -> target genes/pathways in graph_upsert with prediction caveats, and log in journal_add."},
+        ],
+    },
+    "dna_sequence_design": {
+        "title": "Generative DNA / regulatory sequence design",
+        "when": "Generating or optimizing DNA sequences with Evo 2 and verifying regulatory activity.",
+        "stages": [
+            {"id": "generate", "model": "evo2",
+             "do": "check_model_run then run_model on evo2 with the seed DNA sequence; wait with wait_for_job."},
+            {"id": "screen", "model": "alphagenome",
+             "do": "Evaluate top generated candidates on alphagenome to inspect predicted RNA-seq/DNase/ATAC/CAGE tracks."},
+            {"id": "visualize", "do": "Create a comparison table + open summary plots via artifact_from_job / make_chart; persist candidates via graph_upsert."},
         ],
     },
 }
@@ -440,7 +579,7 @@ def fleet_rows(ctx: ToolContext) -> list[dict]:
 
 
 def fleet_block(ctx: ToolContext) -> str:
-    """A compact "Model fleet" section for the system prompt."""
+    """A compact "Model fleet" section for the system prompt (built-in/cloud + local Model Library + BYOM)."""
     try:
         rows = fleet_rows(ctx)
     except Exception:  # noqa: BLE001
@@ -456,6 +595,42 @@ def fleet_block(ctx: ToolContext) -> str:
         flag = "ready" if state["ready"] else "NOT READY"
         lines.append(f"- {item.get('id')} {item.get('short_name') or item.get('name')}: {role}; "
                      f"{flag} ({state['mode']}{', ' + state['endpoint'] if state['ready'] else ''})")
+
+    # Also surface deployed local Model Library containers & total catalog availability
+    try:
+        from ..helpers import model_catalog as cat
+        from ..helpers import model_deploy as dep
+
+        entries = cat.public_catalog()
+        deployments = dep.list_deployments(ctx.db)
+        deployed_names: list[str] = []
+        other_local_ids: list[str] = []
+        for entry in entries:
+            eid = str(entry.get("id") or "")
+            rec = deployments.get(eid)
+            if rec and rec.get("status") not in ("failed", "missing"):
+                deployed_names.append(f"{eid} ({entry.get('name')}: {rec.get('status')})")
+            elif entry.get("deployable") and not (entry.get("builtin_ids") or []):
+                other_local_ids.append(eid)
+        if deployed_names:
+            lines.append("Deployed local Model Library containers: " + ", ".join(deployed_names[:20]) + ".")
+        if other_local_ids:
+            lines.append(f"Self-hosted Model Library ({len(entries)} catalog models; deployable local-only models "
+                         f"include: {', '.join(other_local_ids[:16])}). Inspect with list_model_library / model_guide.")
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Also surface accessible Custom / BYOM models
+    try:
+        from . import model_tools
+
+        customs = model_tools.accessible_custom_models(ctx, include_inactive=False)
+        if customs:
+            summary = ", ".join(f"{m.get('slug') or m.get('id')} ({m.get('name')})" for m in customs[:12])
+            lines.append(f"Custom / BYOM models (run via propose_custom_model_job): {summary}.")
+    except Exception:  # noqa: BLE001
+        pass
+
     return "\n".join(lines) + "\n" if len(lines) > 1 else ""
 
 
@@ -477,14 +652,82 @@ def model_guide(ctx: ToolContext, args: dict) -> dict:
     query = str(args.get("model_id") or "").strip()
     if not query:
         rows = fleet_rows(ctx)
-        return _ok("Model fleet. Call model_guide with a model_id for the playbook.", models=[
+        lib_models = []
+        try:
+            from ..helpers import model_catalog as cat
+            from ..helpers import model_deploy as dep
+
+            deployments = dep.list_deployments(ctx.db)
+            for entry in cat.public_catalog():
+                eid = str(entry.get("id") or "")
+                rec = deployments.get(eid)
+                lib_models.append({
+                    "id": eid,
+                    "name": entry.get("name"),
+                    "category": entry.get("category"),
+                    "task": entry.get("task"),
+                    "deployable": bool(entry.get("deployable")),
+                    "deployed": bool(rec and rec.get("status") not in ("failed", "missing")),
+                    "deployment_status": (rec or {}).get("status"),
+                    "builtin_ids": entry.get("builtin_ids") or [],
+                })
+        except Exception:  # noqa: BLE001
+            pass
+        return _ok("Model fleet (built-in/cloud + self-hosted Model Library). Call model_guide with a model_id for the playbook.", models=[
             {"id": r["model"].get("id"), "name": r["model"].get("short_name") or r["model"].get("name"),
              "task": r["model"].get("task"), "role": PLAYBOOKS.get(str(r["model"].get("id")), {}).get("role"),
              "ready": r["exec"]["ready"], "mode": r["exec"]["mode"], "note": r["exec"]["note"]}
             for r in rows if r["model"].get("is_active") is not False or r["exec"]["ready"]
-        ], recipes=sorted(RECIPES))
+        ], model_library=lib_models, recipes=sorted(RECIPES))
     model = _model_def(query)
     if not model:
+        # Check the self-hosted Model Library catalog (all 29 local/cloud catalog models)
+        try:
+            from ..helpers import model_catalog as cat
+            from ..helpers import model_deploy as dep
+
+            qlow = query.lower()
+            entry = next(
+                (e for e in cat.public_catalog()
+                 if str(e.get("id") or "").lower() == qlow or str(e.get("name") or "").lower() == qlow),
+                None,
+            )
+            if entry:
+                eid = str(entry.get("id") or "")
+                rec = dep.list_deployments(ctx.db).get(eid)
+                spec = cat.RUN_SPECS.get(eid) or {}
+                is_deployed = bool(rec and rec.get("status") not in ("failed", "missing"))
+                return _ok(
+                    f"Model Library guide for {entry.get('name')} ({eid}): "
+                    + (f"deployed ({rec.get('status')})" if is_deployed else ("deployable locally" if entry.get("deployable") else "cloud / catalog entry")),
+                    model={"id": eid, "name": entry.get("name"), "category": entry.get("category"),
+                           "task": entry.get("task"), "builtin_ids": entry.get("builtin_ids") or [],
+                           "deployable": bool(entry.get("deployable")), "gpu": entry.get("gpu"),
+                           "vram_gb": entry.get("vram_gb"), "commercial_use": entry.get("commercial_use")},
+                    readiness={"deployed": is_deployed, "status": (rec or {}).get("status"),
+                               "note": entry.get("status_note") or ""},
+                    playbook={"summary": entry.get("description") or entry.get("task") or entry.get("name"),
+                              "inputs": spec.get("inputs") or spec.get("input"),
+                              "output": spec.get("output"),
+                              "notes": entry.get("status_note") or ""},
+                    run_with=("list_custom_models / propose_custom_model_job (or run_model if linked to a builtin_id)"
+                              if is_deployed else "Admin can deploy locally with deploy_library_model (check get_library_model first)"),
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        # Check accessible Custom / BYOM models
+        try:
+            from . import model_tools
+
+            custom = model_tools.find_custom_model(ctx, query)
+            if custom:
+                return _ok(
+                    f"Custom BYOM model guide for {custom.get('name')} ({custom.get('slug') or custom.get('id')}).",
+                    model=custom,
+                    run_with="get_custom_model to inspect exact input schema, then propose_custom_model_job",
+                )
+        except Exception:  # noqa: BLE001
+            pass
         raise ToolError(unknown_model(query))
     from ..helpers.worker_runtime import apply_runtime_status_to_models
 

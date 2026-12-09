@@ -92,6 +92,81 @@
         </form>
     </div>
 
+    <div class="hub-modal" id="m-cloud" hidden role="dialog" aria-modal="true" aria-labelledby="mc-title">
+        <form class="hub-modal-box ml-cloud-box" id="f-cloud">
+            <h3 id="mc-title" data-i18n="hub.cloud.add">Add cloud GPU</h3>
+            <ol class="ml-cloud-steps">
+                <li>
+                    <strong data-i18n="hub.cloud.step1">Create the VM at your cloud provider with this user and key</strong>
+                    <div class="ml-copyrow">
+                        <span class="ml-copylabel" data-i18n="hub.cloud.user">User name</span>
+                        <code class="hub-mono" id="mc-user-show">phonos</code>
+                        <button type="button" class="btn btn-secondary btn-sm" data-copy="mc-user-show" data-i18n="hub.cloud.copy">Copy</button>
+                    </div>
+                    <div class="ml-copyrow ml-copyrow-key">
+                        <span class="ml-copylabel" data-i18n="hub.cloud.pubkey">Public SSH key</span>
+                        <code class="hub-mono ml-keytext" id="mc-pubkey"></code>
+                        <button type="button" class="btn btn-secondary btn-sm" data-copy="mc-pubkey" data-i18n="hub.cloud.copy">Copy</button>
+                    </div>
+                    <details class="hub-help">
+                        <summary data-i18n="hub.cloud.cloudInit">Or paste this into the provider's "user data" (cloud-init) field</summary>
+                        <pre class="hub-mono ml-cmd" id="mc-cloudinit"></pre>
+                        <button type="button" class="btn btn-secondary btn-sm" data-copy="mc-cloudinit" data-i18n="hub.cloud.copy">Copy</button>
+                    </details>
+                    <small class="ml-muted" data-i18n="hub.cloud.vmHint">Pick an Ubuntu image (a GPU image with the NVIDIA driver saves a reboot) and allow SSH (TCP 22) from this network in the VM's firewall. Nothing else has to be open.</small>
+                </li>
+                <li>
+                    <strong data-i18n="hub.cloud.step2">When it runs, enter its address</strong>
+                    <div class="hub-grid-2 tight">
+                        <div class="aa-field hub-field">
+                            <label class="form-label" for="mc-host" data-i18n="hub.cloud.host">Public IP address or host name</label>
+                            <input type="text" class="form-input hub-mono" id="mc-host" placeholder="203.0.113.10" required autocomplete="off" spellcheck="false">
+                        </div>
+                        <div class="aa-field hub-field">
+                            <label class="form-label" for="mc-name" data-i18n="hub.cloud.name">Name in Phonos</label>
+                            <input type="text" class="form-input" id="mc-name" placeholder="Nebius RTX 6000" maxlength="80">
+                        </div>
+                    </div>
+                    <details class="hub-help">
+                        <summary data-i18n="hub.cloud.advanced">SSH user and port</summary>
+                        <div class="hub-grid-2 tight">
+                            <div class="aa-field hub-field">
+                                <label class="form-label" for="mc-user" data-i18n="hub.cloud.user">User name</label>
+                                <input type="text" class="form-input hub-mono" id="mc-user" value="phonos" maxlength="32" autocomplete="off" spellcheck="false">
+                            </div>
+                            <div class="aa-field hub-field">
+                                <label class="form-label" for="mc-port" data-i18n="hub.cloud.port">SSH port</label>
+                                <input type="number" class="form-input" id="mc-port" value="22" min="1" max="65535">
+                            </div>
+                        </div>
+                    </details>
+                </li>
+            </ol>
+            <div class="hub-test-out error" id="mc-internet" hidden>
+                <span data-i18n="hub.cloud.needInternet">Cloud GPUs are reached over the internet, so "Allow remote workers over the internet" must be on. Job data sent to models on the cloud GPU leaves your network.</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="mc-allow" data-i18n="hub.cloud.allowNow">Allow</button>
+            </div>
+            <div class="hub-modal-err" id="mc-err"></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="Hub.closeModal('m-cloud')" data-i18n="common.cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="mc-submit" data-i18n="hub.cloud.connect">Connect and set up</button>
+            </div>
+        </form>
+    </div>
+    <div class="hub-modal" id="m-cloudlog" hidden role="dialog" aria-modal="true" aria-labelledby="mcl-title">
+        <div class="hub-modal-box ml-cloud-box">
+            <h3 id="mcl-title"><span data-i18n="hub.cloud.setupOf">Setup</span>: <span id="mcl-name"></span></h3>
+            <p class="ml-cloud-state"><span class="hub-dot" id="mcl-dot"></span> <strong id="mcl-state"></strong> <span class="ml-muted" id="mcl-step"></span></p>
+            <p class="ml-muted" id="mcl-fp"></p>
+            <pre class="hub-mono ml-cloud-log" id="mcl-log" tabindex="0" aria-live="polite" aria-label="Setup log"></pre>
+            <div class="hub-test-out error" id="mcl-err" hidden></div>
+            <div class="hub-modal-actions">
+                <button type="button" class="btn btn-secondary" id="mcl-trust" hidden data-i18n="hub.cloud.trustRetry">Trust the new host key and retry</button>
+                <button type="button" class="btn btn-secondary" id="mcl-retry" hidden data-i18n="hub.cloud.retry">Run the setup again</button>
+                <button type="button" class="btn btn-primary" onclick="Hub.closeModal('m-cloudlog')" data-i18n="common.close">Close</button>
+            </div>
+        </div>
+    </div>
     <div class="hub-modal" id="m-deploy" hidden role="dialog" aria-modal="true" aria-labelledby="md-title">
         <form class="hub-modal-box" id="f-deploy">
             <h3 id="md-title"><span data-i18n="hub.models.deploy">Download &amp; deploy</span>: <span id="md-title-name"></span></h3>

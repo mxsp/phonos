@@ -51,6 +51,9 @@
         pendingPrefs: {},
         subCards: {},
         approvalCards: {},
+        agentGraphOpen: false,
+        graphCtrl: null,
+        graphStats: { totalNodes: 0, totalEdges: 0, running: 0 },
         wsPath: localStorage.getItem('phonos-agent-ws-path') || '',
         wsFile: null,
         wsDirty: false,
@@ -257,6 +260,7 @@
             shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'],
             pin: ['M12 17v5', 'M9 10.76V6h6v4.76l2 3.24H7z', 'M8 2h8'],
             save: ['M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z', 'M17 21v-8H7v8', 'M7 3v5h8'],
+            graph: ['M6 6m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M18 6m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M12 18m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M8.5 7.5L15.5 7.5', 'M7.5 8.6L10.8 15.4', 'M16.5 8.6L13.2 15.4'],
             gear: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'],
             sidebar: ['M3 3h18v18H3z', 'M9 3v18'],
             expand: ['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7'],
@@ -1061,6 +1065,11 @@
         renderModelPicker();
         renderAutoRun();
         renderPrefControls();
+        if (state.prefs && typeof state.prefs.agent_graph === 'boolean') {
+            setAgentGraphOpen(state.prefs.agent_graph, { persist: false });
+        } else {
+            syncAgentGraphForChat();
+        }
         if (previousProfile !== activeProfile()) loadModels();
         if (!options || options.focus !== false) focusComposer();
         watchBackgroundRun(chatId);
@@ -1073,8 +1082,8 @@
         if (event.type === 'tool_call') return 'running ' + (event.name || 'a tool');
         if (event.type === 'tool_result') return (event.name || 'tool') + (event.summary ? ': ' + event.summary : ' finished');
         if (event.type === 'approval') return 'waiting for approval: ' + (event.name || 'a tool');
-        if (event.type === 'subagent_start') return 'subagent started' + (event.title ? ': ' + event.title : '');
-        if (event.type === 'subagent_done') return 'subagent finished';
+        if (event.type === 'subagent_start') return 'subagent started' + (event.codename ? ': ' + event.codename : (event.title ? ': ' + event.title : ''));
+        if (event.type === 'subagent_done') return 'subagent finished' + (event.codename ? ': ' + event.codename : '');
         if (event.type === 'plan') return 'updated the plan';
         if (event.type === 'artifact') return 'artifact ' + (event.title || '');
         return '';
@@ -1083,8 +1092,15 @@
     function clearRunBanner() {
         if (state.runTimer) { clearTimeout(state.runTimer); state.runTimer = null; }
         if (state.runFold) { state.runFold.stop(); state.runFold = null; }
+        state.bgRunActive = false;
+        state.bgStopping = null;
+        state.bgPollNow = null;
         const old = document.querySelector('.pa-run-banner');
         if (old) old.remove();
+        if (!state.busy && state.stageEls && state.stageEls.stop) {
+            state.stageEls.stop.hidden = true;
+            state.stageEls.stop.disabled = false;
+        }
     }
 
     function showRunBanner(run) {
@@ -1095,28 +1111,56 @@
             banner = h('div', { class: 'pa-run-banner', role: 'status' });
             list.appendChild(banner);
         }
-        clear(banner);
         const recent = (run.recent || []).slice().reverse();
         let detail = '';
         for (let i = 0; i < recent.length && !detail; i += 1) detail = describeRunEvent(recent[i]);
         if (run.status === 'running') {
+            state.bgRunActive = true;
+            const isStopping = !!(run.stopping || (state.chat && state.bgStopping === state.chat.id));
             banner.classList.remove('is-ended');
             if (!state.runFold) {   // one animation for the banner's lifetime; re-renders keep it running
                 const canvas = h('canvas', { class: 'pa-fold pa-fold-sm', 'aria-hidden': 'true', width: 56, height: 24 });
                 state.runFold = { canvas: canvas, stop: foldAnimation(canvas) };
             }
-            banner.appendChild(state.runFold.canvas);
-            banner.appendChild(h('span', { class: 'pa-run-label' }, ['Working in the background']));
-            if (detail) banner.appendChild(h('span', { class: 'pa-run-detail' }, [detail]));
-            const stopRun = button('Stop', 'pa-btn pa-btn-sm pa-run-stop', function () { stopBackgroundRun(); }, 'stop');
-            stopRun.title = 'Stop this answer. Messages waiting in the queue still run.';
-            banner.appendChild(stopRun);
+            // Update banner elements in-place so the Stop button is never recreated mid-click!
+            let labelEl = banner.querySelector('.pa-run-label');
+            let detailEl = banner.querySelector('.pa-run-detail');
+            let stopRun = banner.querySelector('.pa-run-stop');
+            if (!stopRun || !labelEl) {
+                clear(banner);
+                banner.appendChild(state.runFold.canvas);
+                labelEl = h('span', { class: 'pa-run-label' }, ['Working in the background']);
+                detailEl = h('span', { class: 'pa-run-detail' }, []);
+                stopRun = button('Stop', 'pa-btn pa-btn-sm pa-run-stop', function () { stopBackgroundRun(); }, 'stop');
+                stopRun.title = 'Stop this background run';
+                banner.appendChild(labelEl);
+                banner.appendChild(detailEl);
+                banner.appendChild(stopRun);
+            }
+            labelEl.textContent = isStopping ? 'Stopping background run…' : 'Working in the background';
+            const detailText = isStopping ? 'Waiting for the current step to exit…' : detail;
+            detailEl.textContent = detailText;
+            detailEl.hidden = !detailText;
+            stopRun.disabled = isStopping;
+            const stopTxt = stopRun.querySelector('span:last-child');
+            if (stopTxt) stopTxt.textContent = isStopping ? 'Stopping…' : 'Stop';
+            else stopRun.textContent = isStopping ? 'Stopping…' : 'Stop';
+            if (!state.busy && state.stageEls && state.stageEls.stop) {
+                state.stageEls.stop.hidden = false;
+                state.stageEls.stop.disabled = isStopping;
+            }
         } else {
+            state.bgRunActive = false;
             if (state.runFold) { state.runFold.stop(); state.runFold = null; }
+            clear(banner);
             banner.classList.add('is-ended');
             banner.appendChild(h('span', { class: 'pa-run-label' }, ['Interrupted']));
             banner.appendChild(h('span', { class: 'pa-run-detail' }, [
                 'The last turn stopped before it finished (the server restarted). Ask again to continue.']));
+            if (!state.busy && state.stageEls && state.stageEls.stop) {
+                state.stageEls.stop.hidden = true;
+                state.stageEls.stop.disabled = false;
+            }
         }
         list.scrollTop = list.scrollHeight;
     }
@@ -1141,6 +1185,7 @@
         if (run && run.status === 'interrupted' && !running) { showRunBanner(run); return; }
         if (!running) return;
         showRunBanner(run && run.status === 'running' ? run : { status: 'running', recent: [] });
+        if (state.agentGraphOpen) syncAgentGraphForChat({ merge: true });
         let seen = run ? run.events : -1;
         const poll = async function () {
             state.runTimer = null;
@@ -1156,14 +1201,22 @@
                     seen = next.run.events;
                     await refreshChatQuiet(chatId);
                 }
+                if (state.agentGraphOpen) {
+                    syncAgentGraphForChat({ merge: true });
+                }
                 showRunBanner(next.run && next.run.status === 'running' ? next.run : { status: 'running', recent: [] });
-                state.runTimer = setTimeout(poll, 2500);
+                const delay = state.bgStopping === chatId ? 500 : (state.agentGraphOpen ? 1500 : 2500);
+                state.runTimer = setTimeout(poll, delay);
                 return;
             }
             clearRunBanner();
             openChat(chatId, { focus: false });
         };
-        state.runTimer = setTimeout(poll, 2500);
+        state.bgPollNow = function () {
+            if (state.runTimer) { clearTimeout(state.runTimer); state.runTimer = null; }
+            state.runTimer = setTimeout(poll, 220);
+        };
+        state.runTimer = setTimeout(poll, state.agentGraphOpen ? 1500 : 2500);
     }
 
     async function refreshChatQuiet(chatId) {
@@ -1181,7 +1234,25 @@
 
     async function stopBackgroundRun() {
         if (!state.chat) return;
-        try { await api('POST', '/chats/' + state.chat.id + '/cancel', {}); } catch (err) { showError(err.message); }
+        const chatId = state.chat.id;
+        state.bgStopping = chatId;
+        showRunBanner({ status: 'running', stopping: true, recent: [] });
+        try {
+            const res = await api('POST', '/chats/' + chatId + '/cancel', {});
+            if (res && Array.isArray(res.queue)) {
+                state.queue = res.queue;
+                renderQueue();
+            }
+            if (res && !res.cancelled && (!res.queue || !res.queue.length)) {
+                clearRunBanner();
+                openChat(chatId, { focus: false });
+                return;
+            }
+            if (state.bgPollNow) state.bgPollNow();
+        } catch (err) {
+            state.bgStopping = null;
+            showError(err.message);
+        }
     }
 
     function renderQueue() {
@@ -1301,6 +1372,7 @@
         renderMessages();
         renderModelPicker();
         renderAutoRun();
+        syncAgentGraphForChat();
         focusComposer();
     }
 
@@ -1322,6 +1394,7 @@
             state.chat = null;
             state.messages = [];
             renderMessages();
+            syncAgentGraphForChat();
         }
         renderChatLists();
     }
@@ -1333,6 +1406,7 @@
         const data = await api('GET', '/chats/' + state.chat.id);
         state.messages = data.messages || [];
         renderMessages();
+        syncAgentGraphForChat();
     }
 
     // ---------------------------------------------------------------------
@@ -2195,6 +2269,10 @@
         const streamTools = assistantWrap.querySelector('.pa-stream-tools');
 
         const runChatId = state.chat.id;
+        if (state.agentGraphOpen) {
+            const ctrl = ensureAgentGraphMounted();
+            if (ctrl) ctrl.setChat(state.chat);
+        }
         let interrupted = false;
         let queuedInstead = false;
         state.abort = new AbortController();
@@ -2267,6 +2345,7 @@
                 if (data.prefs) state.prefs = data.prefs;
                 state.streamExtras = null;
                 renderMessages();
+                if (state.agentGraphOpen) syncAgentGraphForChat({ merge: true });
                 loadChats().catch(function () { /* ignore */ });
             } catch (err) { /* keep the streamed text visible */ }
             if (interrupted && state.chat && state.chat.id === runChatId) {
@@ -2373,6 +2452,10 @@
     }
 
     async function stopStream() {
+        if (!state.busy && state.bgRunActive) {
+            await stopBackgroundRun();
+            return;
+        }
         if (state.abort) {
             try { state.abort.abort(); } catch (err) { /* ignore */ }
         }
@@ -2873,12 +2956,15 @@
         if (state.autoSpeak) loadVoiceInfo();
         const autoBtn = button('Auto-run', 'pa-mini-btn' + (state.chat && state.chat.write_mode ? ' is-active' : ''), function () { toggleAutoRun(); }, 'bolt');
         autoBtn.title = 'Let Copilot submit bio-model jobs without a second confirmation.';
+        const graphBtn = button('Agent Graph', 'pa-mini-btn' + (state.agentGraphOpen ? ' is-active' : ''), function () { toggleAgentGraph(); }, 'graph');
+        graphBtn.title = 'Open the interactive session Agent Graph (tools, subagents, databases, inputs and outputs).';
         state.stageEls.liveBtn = liveBtn;
         state.stageEls.speakBtn = speakBtn;
         state.stageEls.autoBtn = autoBtn;
+        state.stageEls.graphBtn = graphBtn;
 
         const controls = h('div', { class: 'pa-composer-controls' }, [
-            profilePicker, modelPicker, effortPicker, permBtn, autoBtn, liveBtn, speakBtn,
+            profilePicker, modelPicker, effortPicker, permBtn, autoBtn, graphBtn, liveBtn, speakBtn,
         ]);
         const inlineBar = h('div', { class: 'pa-composer-tools' });
         const pop = makePopover('pa-composer-pop');
@@ -3124,11 +3210,15 @@
         const chips = h('div', { class: 'pa-sub-chips' });
         const meta = h('span', { class: 'pa-sub-meta', text: 'working…' });
         const model = h('span', { class: 'pa-sub-meta pa-sub-model', text: event.model || '', title: event.endpoint || '' });
-        card.appendChild(h('div', { class: 'pa-sub-head' }, [
-            h('span', { class: 'pa-sub-role', text: event.role_label || event.role || 'Helper' }),
-            model,
-            meta,
-        ]));
+        const roleLabel = event.role_label || event.role || 'Helper';
+        const headKids = [
+            h('span', { class: 'pa-sub-role', text: event.codename || roleLabel }),
+        ];
+        if (event.codename) {
+            headKids.push(h('span', { class: 'pa-sub-meta', text: roleLabel }));
+        }
+        headKids.push(model, meta);
+        card.appendChild(h('div', { class: 'pa-sub-head' }, headKids));
         card.appendChild(h('div', { class: 'pa-sub-task', text: event.task || '' }));
         card.appendChild(chips);
         card.appendChild(text);
@@ -3139,6 +3229,22 @@
 
     function handleCoworkEvent(event) {
         const extras = streamExtras();
+        if (event.type === 'graph_update') {
+            if (event.chat_id && state.chat && Number(event.chat_id) !== Number(state.chat.id)) {
+                return true;
+            }
+            if (!state.graphCtrl && state.agentGraphOpen) {
+                const ctrl = ensureAgentGraphMounted();
+                if (ctrl && state.chat) ctrl.setChat(state.chat);
+            }
+            if (state.graphCtrl) {
+                state.graphCtrl.applyDelta(event.nodes || [], event.edges || [], {
+                    replaceNodes: event.replace_nodes || null,
+                    removeNodes: event.remove_nodes || null,
+                });
+            }
+            return true;
+        }
         if (event.type === 'approval') {
             const card = renderApprovalCard(event);
             state.approvalCards[event.approval_id] = card;
@@ -3223,8 +3329,16 @@
         }
         if (event.type === 'graph_changed') {
             state.graphStale = true;
+            const kTab = state.stageEls.tabs && state.stageEls.tabs.knowledge;
+            if (kTab && state.tab !== 'knowledge') kTab.classList.add('has-news');
             if (knowledgeShowing('graph') && state.stageEls.panels && state.stageEls.panels.knowledge) {
-                renderKnowledgePanel(state.stageEls.panels.knowledge);
+                if (state.kgRefreshTimer) clearTimeout(state.kgRefreshTimer);
+                state.kgRefreshTimer = setTimeout(function () {
+                    state.kgRefreshTimer = null;
+                    if (knowledgeShowing('graph') && state.stageEls.panels && state.stageEls.panels.knowledge) {
+                        renderKnowledgePanel(state.stageEls.panels.knowledge);
+                    }
+                }, 700);
             }
             return true;
         }
@@ -3585,9 +3699,14 @@
         const grid = h('div', { class: 'pa-sub-grid is-history' });
         rows.forEach(function (row) {
             const card = h('details', { class: 'pa-sub-card role-' + (row.role || 'general') + (row.ok ? ' is-done' : ' is-error') });
+            const roleText = row.role || 'helper';
+            const metaText = (row.codename ? roleText + ' · ' : '')
+                + (row.ok ? 'done' : 'failed')
+                + (row.duration_s != null ? ' · ' + row.duration_s + 's' : '')
+                + ((row.tools_used || []).length ? ' · ' + row.tools_used.length + ' tools' : '');
             card.appendChild(h('summary', { class: 'pa-sub-head' }, [
-                h('span', { class: 'pa-sub-role', text: (row.role || 'helper') }),
-                h('span', { class: 'pa-sub-meta', text: (row.ok ? 'done' : 'failed') + (row.duration_s != null ? ' · ' + row.duration_s + 's' : '') + ((row.tools_used || []).length ? ' · ' + row.tools_used.length + ' tools' : '') }),
+                h('span', { class: 'pa-sub-role', text: row.codename || roleText }),
+                h('span', { class: 'pa-sub-meta', text: metaText }),
             ]));
             card.appendChild(h('div', { class: 'pa-sub-task', text: row.task || '' }));
             const body = h('div', { class: 'pa-sub-text' });
@@ -3664,17 +3783,193 @@
         bar.appendChild(button('Context', 'pa-link-btn', function () { goToTab('context'); }));
     }
 
+    function renderAgentGraphToggle() {
+        const on = !!state.agentGraphOpen;
+        const btn = state.stageEls.graphBtn;
+        if (btn) {
+            btn.classList.toggle('is-active', on);
+            btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+            const label = btn.querySelector('span');
+            if (label) label.textContent = on ? 'Agent Graph on' : 'Agent Graph';
+        }
+        const topToggle = state.stageEls.graphToggle;
+        if (topToggle) {
+            const stats = state.graphStats || { totalNodes: 0, running: 0 };
+            paintDockToggle(
+                topToggle,
+                on,
+                stats.totalNodes ? String(stats.totalNodes) : '',
+                stats.running > 0 && !on
+            );
+            topToggle.title = on ? 'Close the Session Agent Graph (Ctrl+Shift+G)' : 'Open the Session Agent Graph (Ctrl+Shift+G)';
+        }
+    }
+
+    function toggleAgentGraph() {
+        const pop = state.stageEls.composerPop;
+        if (pop && !state.agentGraphOpen && pop.close) pop.close();
+        setAgentGraphOpen(!state.agentGraphOpen, { persist: true });
+    }
+
+    function ensureAgentGraphMounted() {
+        if (state.graphCtrl) return state.graphCtrl;
+        const dock = state.stageEls.graphDock;
+        if (!dock || !window.PhonosAgentGraph) return null;
+        state.graphCtrl = window.PhonosAgentGraph.mount(dock, {
+            api: api,
+            onClose: function () {
+                setAgentGraphOpen(false, { persist: true });
+            },
+            onToggleFullscreen: function (isFull) {
+                if (state.stageEls.graphDock) {
+                    state.stageEls.graphDock.classList.toggle('is-fullscreen', !!isFull);
+                }
+            },
+            onStatsChange: function (stats) {
+                state.graphStats = stats || { totalNodes: 0, totalEdges: 0, running: 0 };
+                renderAgentGraphToggle();
+            },
+            onError: function (msg) {
+                showError(msg);
+            },
+            onAskAboutNode: function (node) {
+                if (!node) return;
+                const d = node.data || {};
+                let prompt = 'Explain and follow up on ';
+                if (node.kind === 'subagent') {
+                    prompt = 'Based on the ' + (d.role_label || d.role || '') + ' subagent ("' + (d.task || node.label) + '"), ';
+                } else if (node.kind === 'database') {
+                    prompt = 'Using the ' + node.label + ' database results' + (d.last_query ? ' for "' + d.last_query + '"' : '') + ', ';
+                } else if (node.kind === 'tool') {
+                    prompt = 'Regarding the ' + (d.tool_name || node.label) + ' tool output (' + (d.summary || node.subtitle || '') + '), ';
+                } else if (node.kind === 'artifact') {
+                    prompt = 'Regarding artifact "' + (d.path || d.name || node.label) + '", ';
+                } else {
+                    prompt = 'Regarding "' + node.label + '", ';
+                }
+                if (state.stageEls.graphDock && state.stageEls.graphDock.classList.contains('is-fullscreen')) {
+                    state.stageEls.graphDock.classList.remove('is-fullscreen');
+                    if (state.graphCtrl) {
+                        state.graphCtrl.fullscreen = false;
+                        if (state.graphCtrl.expandBtn) {
+                            state.graphCtrl.expandBtn.textContent = 'Expand';
+                            state.graphCtrl.expandBtn.classList.remove('is-active');
+                        }
+                        setTimeout(function () { state.graphCtrl.resize(); }, 60);
+                    }
+                }
+                if (state.stageEls.input) {
+                    state.stageEls.input.value = prompt;
+                    setTab('chat');
+                    focusComposer();
+                }
+            },
+            onRerunTool: async function (toolName, args) {
+                const payload = { arguments: args || {}, context: currentContext() };
+                if (state.projectId) payload.project_id = state.projectId;
+                const response = await api('POST', '/tools/' + encodeURIComponent(toolName) + '/run', payload);
+                return response.result || response;
+            },
+            onApprovalDecision: async function (approvalId, decision) {
+                if (!state.chat) return;
+                try {
+                    await api('POST', '/approvals/' + encodeURIComponent(approvalId), {
+                        chat_id: state.chat.id,
+                        decision: decision,
+                    });
+                } catch (err) {
+                    showError(err.message);
+                }
+            },
+            onOpenWorkspaceFile: function (path) {
+                if (typeof openWorkspaceFile === 'function') openWorkspaceFile(path);
+            },
+            onOpenArtifact: function (uid) {
+                if (uid && typeof frameOpen === 'function') frameOpen(String(uid), null, { flash: true });
+            },
+            onOpenJob: function (jobId) {
+                if (jobId) window.open('/job/' + encodeURIComponent(String(jobId)), '_blank', 'noopener');
+            },
+        });
+        return state.graphCtrl;
+    }
+
+    async function syncAgentGraphForChat(options) {
+        if (!state.agentGraphOpen) return;
+        const ctrl = ensureAgentGraphMounted();
+        if (!ctrl) return;
+        const targetChatId = state.chat ? state.chat.id : null;
+        const sameChat = targetChatId != null && ctrl.chatId === targetChatId;
+        ctrl.setChat(state.chat);
+        if (!state.chat) {
+            ctrl.clearGraph();
+            return;
+        }
+        try {
+            const data = await api('GET', '/chats/' + targetChatId + '/session-graph');
+            if (!state.chat || state.chat.id !== targetChatId) return;
+            if (data.graph) {
+                if (options && options.merge && sameChat && typeof ctrl.mergeGraph === 'function') {
+                    ctrl.mergeGraph(data.graph);
+                } else {
+                    ctrl.setGraph(data.graph);
+                }
+            }
+        } catch (err) {
+            if (!(options && options.merge)) showError(err.message);
+        }
+    }
+
+    function setAgentGraphOpen(open, options) {
+        const next = !!open;
+        state.agentGraphOpen = next;
+        const dock = state.stageEls.graphDock;
+        if (dock) {
+            dock.hidden = !next;
+            if (!next) dock.classList.remove('is-fullscreen');
+        }
+        renderAgentGraphToggle();
+        if (next) {
+            setTab('chat');
+            const ctrl = ensureAgentGraphMounted();
+            if (ctrl) {
+                ctrl.resize();
+                syncAgentGraphForChat({ merge: true });
+            }
+        }
+        if (options && options.persist) {
+            if (state.chat) {
+                api('PUT', '/chats/' + state.chat.id + '/prefs', { agent_graph: next })
+                    .then(function (data) { if (data && data.prefs) state.prefs = data.prefs; })
+                    .catch(function () { /* non-blocking */ });
+            } else {
+                state.pendingPrefs = Object.assign({}, state.pendingPrefs || {}, { agent_graph: next });
+            }
+        }
+    }
+
     function buildChatPanel() {
         const host = h('div', { class: 'pa-chat' });
+        const workspace = h('div', { class: 'pa-chat-workspace' });
+        const chatColumn = h('div', { class: 'pa-chat-column' });
         state.stageEls.messages = h('div', { class: 'pa-messages', role: 'log', 'aria-live': 'polite' });
         state.stageEls.error = h('div', { class: 'pa-error-host' });
-        host.appendChild(state.stageEls.error);
+        chatColumn.appendChild(state.stageEls.error);
         state.stageEls.contextBar = h('div', { class: 'pa-context-bar' });
-        host.appendChild(state.stageEls.contextBar);
+        chatColumn.appendChild(state.stageEls.contextBar);
         state.stageEls.planHost = h('div', { class: 'pa-plan-host', hidden: true });
-        host.appendChild(state.stageEls.planHost);
-        host.appendChild(state.stageEls.messages);
-        host.appendChild(buildComposer());
+        chatColumn.appendChild(state.stageEls.planHost);
+        chatColumn.appendChild(state.stageEls.messages);
+        chatColumn.appendChild(buildComposer());
+        const graphDock = h('section', {
+            class: 'pa-graph-dock',
+            hidden: true,
+            'aria-label': 'Interactive Agent Graph',
+        });
+        state.stageEls.graphDock = graphDock;
+        workspace.appendChild(chatColumn);
+        workspace.appendChild(graphDock);
+        host.appendChild(workspace);
         return host;
     }
 
@@ -6200,7 +6495,11 @@
             else if (tab === 'settings') renderSettingsPanel(panel);
             else if (tab === 'context') renderContextPanel(panel);
             else if (tab === 'workspace') renderWorkspacePanel(panel);
-            else if (tab === 'knowledge') renderKnowledgePanel(panel);
+            else if (tab === 'knowledge') {
+                const kTab = state.stageEls.tabs && state.stageEls.tabs.knowledge;
+                if (kTab) kTab.classList.remove('has-news');
+                renderKnowledgePanel(panel);
+            }
             else if (tab === 'artifacts') renderArtifactsPanel(panel);
             else if (tab === 'workflows') renderWorkflowsPanel(panel);
             else if (tab === 'chat') focusComposer();
@@ -6610,6 +6909,7 @@
             applyUi();
             renderModelPicker();
             renderAutoRun();
+            renderAgentGraphToggle();
             renderPrefControls();
             renderDisabledBanner();
             loadModels();
@@ -6764,14 +7064,22 @@
         const dock = buildDock();
         const planToggle = dockToggle('list', 'Plan', 'Show or hide the plan', function () { toggleDockSection('plan'); });
         const toolsToggle = dockToggle('tools', 'Tools', 'Show or hide the tool calls of this chat', function () { toggleDockSection('tools'); });
+        const graphToggle = dockToggle('graph', 'Graph', 'Open or close the Session Agent Graph (Ctrl+Shift+G)', function () { toggleAgentGraph(); });
         state.stageEls.planToggle = planToggle;
         state.stageEls.toolsToggle = toolsToggle;
+        state.stageEls.graphToggle = graphToggle;
         const topbar = h('header', { class: 'pa-topbar' }, [
             sideToggle,
             h('div', { class: 'pa-topbar-title' }, [h('h1', { text: 'Copilot' })]),
             topNav,
-            h('div', { class: 'pa-topbar-actions' }, [h('div', { class: 'pa-dock-toggles', role: 'group', 'aria-label': 'Sidebar' }, [planToggle, toolsToggle]), reopen, gear]),
+            h('div', { class: 'pa-topbar-actions' }, [h('div', { class: 'pa-dock-toggles', role: 'group', 'aria-label': 'Sidebar' }, [planToggle, toolsToggle, graphToggle]), reopen, gear]),
         ]);
+        document.addEventListener('keydown', function (ev) {
+            if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && String(ev.key || '').toLowerCase() === 'g') {
+                ev.preventDefault();
+                toggleAgentGraph();
+            }
+        });
         state.stageEls.topbar = topbar;
         state.stageEls.banner = h('div', { class: 'pa-disabled-banner', hidden: true });
         const main = h('main', { class: 'pa-main' }, [topbar, state.stageEls.banner,
@@ -6792,6 +7100,7 @@
             applyUi();
             renderModelPicker();
             renderAutoRun();
+            renderAgentGraphToggle();
             renderPrefControls();
             renderDisabledBanner();
             loadModels();

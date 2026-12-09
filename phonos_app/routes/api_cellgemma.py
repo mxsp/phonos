@@ -43,7 +43,7 @@ API_PATH = "/biology/google/cellgemma/predict"
 PROMPT_PATH = "/biology/google/cellgemma/prompt"
 PREDICT_TIMEOUT_S = int(os.environ.get("PHONOS_CELLGEMMA_TIMEOUT", "900"))
 DEFAULT_TEMPERATURE = 0.7      # model card "Sampling Parameters"
-DEFAULT_MAX_NEW_TOKENS = 1024  # like the Space; 8192 gives the full list the card evaluates
+DEFAULT_MAX_NEW_TOKENS = 8192  # full ranked list matching the model card's evaluation (avoids 1024-token truncation)
 KINDS = ("drug", "crispr", "cytokine", "clinical", "other")
 _KIND_ALIASES = {"knockdown": "crispr", "crispri": "crispr", "gene_knockdown": "crispr", "custom": "other"}
 
@@ -130,6 +130,15 @@ def _base(url: str) -> str:
     return url[: -len(API_PATH)] if url.endswith(API_PATH) else url.rsplit("/biology/", 1)[0]
 
 
+def _offload(fn, *args, **kwargs):
+    """Run blocking I/O off the eventlet hub so long CellGemma runs never freeze Phonos."""
+    if app.config.get("TESTING"):
+        return fn(*args, **kwargs)
+    from ..agent.concurrency import offload
+
+    return offload(fn, *args, **kwargs)
+
+
 def server_status(url: str) -> dict:
     if not url:
         return {"connected": False, "state": "missing",
@@ -137,7 +146,7 @@ def server_status(url: str) -> dict:
     try:
         from ..helpers.model_deploy import probe_status
 
-        code, info = probe_status(_base(url), timeout=2.0)
+        code, info = _offload(probe_status, _base(url), timeout=2.0)
     except Exception as exc:  # noqa: BLE001
         return {"connected": False, "state": "unreachable", "detail": str(exc)[:200]}
     if code == 200:
@@ -164,6 +173,13 @@ def is_running(db) -> bool:
     url = endpoint_url(db)
     if not url:
         return False
+    try:  # deployed to FyreFly Cloud GPU: the relay starts a GPU for the first job, so offer the model
+        from ..helpers.model_deploy import list_deployments
+
+        if (list_deployments(db).get(MODEL_ID) or {}).get("target") == "fyrefly-cloud":
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     now = time.monotonic()
     if _READY_CACHE["url"] == url and now - _READY_CACHE["at"] < READY_CACHE_S:
         return _READY_CACHE["ready"]
@@ -393,7 +409,7 @@ class CellGemmaError(Exception):
         self.status = status
 
 
-def _post(url: str, body: dict, timeout: int) -> dict:
+def _post_sync(url: str, body: dict, timeout: int) -> dict:
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"Content-Type": "application/json", "Accept": "application/json"})
@@ -413,6 +429,10 @@ def _post(url: str, body: dict, timeout: int) -> dict:
     if not isinstance(result, dict):
         raise CellGemmaError("The CellGemma server returned an unexpected answer.", 502)
     return result
+
+
+def _post(url: str, body: dict, timeout: int) -> dict:
+    return _offload(_post_sync, url, body, timeout)
 
 
 def call_predict(url: str, body: dict, *, timeout: int | None = None) -> dict:

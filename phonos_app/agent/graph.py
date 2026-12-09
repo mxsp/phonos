@@ -678,6 +678,418 @@ def build_from_project(db, project_id: int, *, limit: int = 500) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Live on-the-go project database updater (auto-sync from tools & subagents)
+# ---------------------------------------------------------------------------
+def _kg_slug(value: object, limit: int = 120) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.:/-]+", "_", str(value or "").strip()).strip("_.")
+    return cleaned[:limit]
+
+
+def ensure_project_seeded(db, project_id: int | None) -> dict | None:
+    """Seed the project knowledge graph once if it currently has zero nodes."""
+    if not project_id:
+        return None
+    ensure_schema(db)
+    scope = scope_key(project_id=int(project_id), user_id=0)
+    if _count(db, "phonos_agent_graph_nodes", scope) > 0:
+        return None
+    try:
+        return build_from_project(db, int(project_id))
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        return None
+
+
+def sync_from_tool_result(
+    db,
+    *,
+    scope: str,
+    chat_id: int | None = None,
+    project_id: int | None = None,
+    project_name: str = "",
+    tool_name: str,
+    arguments: dict | None = None,
+    result: dict | None = None,
+    subagent_codename: str = "",
+) -> dict | None:
+    """Incrementally update the project knowledge graph database on the go from a tool result.
+
+    Extracts concrete project entities (jobs, models, files, artifacts, notebooks) and scientific
+    entities (proteins, structures, compounds, genes, pathways, diseases, papers, interactions)
+    using Phonos's canonical ``<type>:<id>`` keys so repeated writes merge cleanly.
+    """
+    if not scope or not tool_name:
+        return None
+    args = arguments if isinstance(arguments, dict) else {}
+    res = result if isinstance(result, dict) else {}
+    if res.get("ok") is False:
+        return None
+    if tool_name in ("graph_upsert", "graph_merge", "graph_delete", "graph_import_project",
+                     "graph_query", "graph_search", "graph_cypher", "graph_enrich"):
+        return None
+
+    pkey = f"project:{int(project_id)}" if project_id else None
+    nodes_by_key: dict[str, dict] = {}
+    edges: list[dict] = []
+    evidence = (f"subagent:{subagent_codename}:{tool_name}" if subagent_codename else f"tool:{tool_name}")[:240]
+
+    def _add_node(key: str, label: str, name: str, props: dict | None = None) -> str | None:
+        if not key or not _KEY_RE.match(key):
+            return None
+        clean_props = {k: v for k, v in (props or {}).items() if v not in (None, "", [], {})}
+        if key in nodes_by_key:
+            nodes_by_key[key]["props"].update(clean_props)
+            if name and len(name) > len(nodes_by_key[key]["name"]):
+                nodes_by_key[key]["name"] = name[:200]
+        else:
+            nodes_by_key[key] = {
+                "key": key,
+                "label": label,
+                "name": " ".join(str(name or key.split(":", 1)[-1]).split())[:200],
+                "props": clean_props,
+            }
+        return key
+
+    def _add_edge(src: str | None, dst: str | None, rel: str, *, confidence: float | None = None,
+                  props: dict | None = None) -> None:
+        if not src or not dst or src == dst:
+            return
+        if not _KEY_RE.match(src) or not _KEY_RE.match(dst):
+            return
+        edges.append({
+            "src": src,
+            "dst": dst,
+            "rel": rel,
+            "props": props or {},
+            "confidence": confidence,
+            "evidence": evidence,
+        })
+
+    def _ensure_project() -> None:
+        if pkey and pkey not in nodes_by_key:
+            _add_node(pkey, "Project", project_name or pkey, {"project_id": int(project_id)})
+
+    source_kind = "copilot"
+
+    # 1. Bio-model jobs & campaign chaining (source_job_id -> job_id -> model)
+    job_id = res.get("job_id") or args.get("job_id")
+    job_ids_list = res.get("job_ids") or args.get("job_ids")
+    source_job_id = args.get("source_job_id") or res.get("source_job_id")
+    job_refs: list[str] = []
+    if job_id:
+        job_refs.append(str(job_id))
+    if isinstance(job_ids_list, list):
+        for jid in job_ids_list[:8]:
+            if jid and str(jid) not in job_refs:
+                job_refs.append(str(jid))
+    jmodel = str(res.get("model") or args.get("model") or args.get("model_id") or "").strip()
+    created_jkeys: list[str] = []
+    if job_refs:
+        source_kind = "phonos"
+        _ensure_project()
+        mkey = None
+        if jmodel:
+            mslug = _kg_slug(jmodel, 80)
+            if mslug:
+                mkey = _add_node(f"model:{mslug}", "Model", jmodel)
+        for jref in job_refs:
+            jslug = _kg_slug(jref, 100)
+            if not jslug:
+                continue
+            jkey = _add_node(
+                f"job:{jslug}", "Job",
+                str(res.get("name") or args.get("name") or f"Job {jref}"),
+                {"status": res.get("status"), "model": jmodel or None, "job_id": jref},
+            )
+            if jkey:
+                created_jkeys.append(jkey)
+                _add_edge(pkey, jkey, "HAS_JOB")
+                _add_edge(jkey, mkey, "RAN_ON")
+    if source_job_id:
+        source_kind = "phonos"
+        _ensure_project()
+        s_slug = _kg_slug(source_job_id, 100)
+        s_jkey = _add_node(f"job:{s_slug}", "Job", f"Job {source_job_id}", {"job_id": str(source_job_id)}) if s_slug else None
+        _add_edge(pkey, s_jkey, "HAS_JOB")
+        for dst_jkey in created_jkeys:
+            _add_edge(s_jkey, dst_jkey, "NEXT_STAGE")
+
+    # 2. Project files & workspace files
+    file_id = res.get("file_id") or args.get("file_id")
+    if file_id:
+        source_kind = "phonos"
+        _ensure_project()
+        fslug = _kg_slug(file_id, 80)
+        fname = str(res.get("name") or res.get("filename") or args.get("filename") or f"File {file_id}")
+        fkey = _add_node(
+            f"file:{fslug}", "File", fname,
+            {"file_id": file_id, "bytes": res.get("bytes"), "folder": res.get("folder")},
+        ) if fslug else None
+        _add_edge(pkey, fkey, "HAS_FILE")
+        for jk in created_jkeys:
+            _add_edge(jk, fkey, "USED_INPUT")
+    ws_path = res.get("workspace_path") or args.get("workspace_path") or (
+        (res.get("path") or args.get("path"))
+        if tool_name in ("ws_write", "ws_edit", "ws_import_project_file", "ws_import_job_output", "fasta_patch")
+        else None
+    )
+    if ws_path:
+        _ensure_project()
+        wslug = _kg_slug(ws_path, 110)
+        if wslug:
+            wname = str(ws_path).rsplit("/", 1)[-1] or str(ws_path)
+            wkey = _add_node(f"file:ws_{wslug}", "File", wname, {"workspace_path": str(ws_path), "bytes": res.get("bytes")})
+            _add_edge(pkey, wkey, "HAS_FILE")
+            for jk in created_jkeys:
+                _add_edge(jk, wkey, "USED_INPUT")
+
+    # 3. Copilot artifacts
+    if tool_name in ("create_artifact", "update_artifact", "artifact_from_job", "artifact_from_workspace",
+                     "make_chart", "research_report"):
+        art = res.get("artifact") if isinstance(res.get("artifact"), dict) else {}
+        aid = art.get("uid") or art.get("id") or res.get("uid") or res.get("artifact_id") or args.get("artifact_id")
+        atitle = art.get("title") or res.get("title") or args.get("title")
+        if aid or atitle:
+            _ensure_project()
+            aslug = _kg_slug(aid or atitle, 90)
+            if aslug:
+                akey = _add_node(
+                    f"artifact:{aslug}", "Artifact", str(atitle or f"Artifact {aid}"),
+                    {"kind": art.get("kind") or res.get("kind") or args.get("kind"), "artifact_id": aid},
+                )
+                _add_edge(pkey, akey, "HAS_ARTIFACT")
+                for jk in created_jkeys:
+                    _add_edge(jk, akey, "PRODUCED")
+
+    # 4. Notebooks
+    nb_id = res.get("notebook_id") or args.get("notebook_id")
+    if nb_id:
+        source_kind = "phonos"
+        _ensure_project()
+        nslug = _kg_slug(nb_id, 80)
+        if nslug:
+            nkey = _add_node(f"notebook:{nslug}", "Notebook", str(res.get("title") or res.get("name") or f"Notebook {nb_id}"),
+                             {"notebook_id": nb_id})
+            _add_edge(pkey, nkey, "HAS_NOTEBOOK")
+
+    # 5. Structures (PDB)
+    pdb_candidates: list[str] = []
+    for raw_pdb in (res.get("pdb_id"), args.get("pdb_id")):
+        if isinstance(raw_pdb, str) and 3 <= len(raw_pdb.strip()) <= 8:
+            pdb_candidates.append(raw_pdb.strip().upper())
+    if tool_name in ("pdb_entry", "pdb_search") and isinstance(res.get("results"), list):
+        for item in res["results"][:4]:
+            if isinstance(item, dict) and item.get("pdb_id"):
+                pdb_candidates.append(str(item["pdb_id"]).strip().upper())
+    elif tool_name in ("database_search", "database_import") and str(args.get("database") or res.get("database") or "").lower() in ("pdb", "rcsb"):
+        for item in (res.get("results") or [])[:4]:
+            if isinstance(item, dict) and (item.get("id") or item.get("pdb_id")):
+                pdb_candidates.append(str(item.get("pdb_id") or item.get("id")).strip().upper())
+        if args.get("identifier"):
+            pdb_candidates.append(str(args["identifier"]).strip().upper())
+    for pcode in dict.fromkeys(p for p in pdb_candidates if re.match(r"^[A-Z0-9]{4,8}$", p)):
+        source_kind = "enrich"
+        _ensure_project()
+        skey = _add_node(
+            f"structure:{pcode}", "Structure", f"PDB {pcode}",
+            {"pdb_id": pcode, "title": res.get("title") if pcode == str(res.get("pdb_id") or "").upper() else None,
+             "resolution": res.get("resolution") if pcode == str(res.get("pdb_id") or "").upper() else None},
+        )
+        _add_edge(pkey, skey, "USES_STRUCTURE")
+        for jk in created_jkeys:
+            _add_edge(jk, skey, "USED_INPUT")
+
+    # 6. Proteins (UniProt / AlphaFold)
+    prot_items: list[dict] = []
+    if tool_name in ("uniprot_entry", "alphafold_entry"):
+        acc = res.get("accession") or res.get("primaryAccession") or args.get("accession") or args.get("uniprot_id")
+        if acc:
+            prot_items.append({
+                "acc": str(acc).strip(),
+                "name": res.get("protein_name") or res.get("name") or str(acc),
+                "gene": res.get("gene") or (res.get("genes")[0] if isinstance(res.get("genes"), list) and res.get("genes") else None),
+                "organism": res.get("organism"),
+                "length": res.get("length"),
+            })
+    elif tool_name == "uniprot_search" or (
+        tool_name in ("database_search", "database_import")
+        and str(args.get("database") or res.get("database") or "").lower() in ("uniprot", "alphafold")
+    ):
+        for item in (res.get("results") or [])[:4]:
+            if isinstance(item, dict):
+                acc = item.get("accession") or item.get("primaryAccession") or item.get("id")
+                if acc:
+                    prot_items.append({
+                        "acc": str(acc).strip(),
+                        "name": item.get("protein_name") or item.get("name") or item.get("title") or str(acc),
+                        "gene": item.get("gene"),
+                        "organism": item.get("organism"),
+                    })
+    for pitem in prot_items:
+        acc_slug = _kg_slug(pitem["acc"], 60)
+        if not acc_slug:
+            continue
+        source_kind = "enrich"
+        _ensure_project()
+        pr_key = _add_node(
+            f"protein:{acc_slug}", "Protein", str(pitem["name"]),
+            {"accession": pitem["acc"], "gene": pitem.get("gene"), "organism": pitem.get("organism"),
+             "length": pitem.get("length")},
+        )
+        _add_edge(pkey, pr_key, "STUDIES")
+        if pitem.get("gene"):
+            gslug = _kg_slug(pitem["gene"], 50)
+            if gslug:
+                gkey = _add_node(f"gene:{gslug}", "Gene", str(pitem["gene"]))
+                _add_edge(gkey, pr_key, "ENCODES")
+
+    # 7. Compounds / Small molecules (PubChem / ChEMBL)
+    comp_items: list[dict] = []
+    if tool_name == "pubchem_compound":
+        cid = res.get("cid") or args.get("cid")
+        if cid:
+            comp_items.append({
+                "key": f"compound:CID{_kg_slug(cid, 30)}",
+                "name": res.get("name") or res.get("iupac_name") or args.get("name") or f"CID {cid}",
+                "props": {"cid": cid, "smiles": res.get("canonical_smiles") or res.get("smiles"),
+                          "formula": res.get("molecular_formula"), "mw": res.get("molecular_weight")},
+            })
+    elif tool_name in ("chembl_search", "chembl_target", "chembl_activities") or (
+        tool_name in ("database_search", "database_import")
+        and str(args.get("database") or res.get("database") or "").lower() in ("pubchem", "chembl")
+    ):
+        for item in (res.get("results") or res.get("molecules") or res.get("activities") or [])[:4]:
+            if not isinstance(item, dict):
+                continue
+            chembl_id = item.get("molecule_chembl_id") or item.get("chembl_id")
+            cid = item.get("cid")
+            if chembl_id:
+                comp_items.append({
+                    "key": f"compound:{_kg_slug(chembl_id, 40)}",
+                    "name": item.get("pref_name") or item.get("name") or str(chembl_id),
+                    "props": {"chembl_id": chembl_id, "smiles": item.get("smiles"),
+                              "standard_type": item.get("standard_type"), "standard_value": item.get("standard_value"),
+                              "standard_units": item.get("standard_units")},
+                })
+            elif cid:
+                comp_items.append({
+                    "key": f"compound:CID{_kg_slug(cid, 30)}",
+                    "name": item.get("name") or f"CID {cid}",
+                    "props": {"cid": cid, "smiles": item.get("smiles")},
+                })
+    for citem in comp_items:
+        source_kind = "enrich"
+        _ensure_project()
+        ckey = _add_node(citem["key"], "Compound", str(citem["name"]), citem.get("props"))
+        _add_edge(pkey, ckey, "STUDIES")
+
+    # 8. Genes, pathways, diseases, and STRING protein-protein interactions
+    if tool_name in ("ensembl_lookup", "ncbi_gene", "crispr_design_sgrna", "crispr_safety_check"):
+        gsym = res.get("symbol") or res.get("display_name") or res.get("gene") or args.get("symbol") or args.get("gene")
+        gid = res.get("gene_id") or res.get("ensembl_id") or res.get("id")
+        if gsym or gid:
+            source_kind = "enrich"
+            _ensure_project()
+            gslug = _kg_slug(gsym or gid, 60)
+            if gslug:
+                gkey = _add_node(f"gene:{gslug}", "Gene", str(gsym or gid),
+                                 {"ensembl_id": res.get("ensembl_id"), "gene_id": gid, "organism": res.get("organism")})
+                _add_edge(pkey, gkey, "STUDIES")
+    if tool_name == "string_interactions":
+        partners = res.get("interactions") or res.get("results") or []
+        if isinstance(partners, list) and partners:
+            source_kind = "enrich"
+            _ensure_project()
+            for row in partners[:6]:
+                if not isinstance(row, dict):
+                    continue
+                pa = row.get("preferredName_A") or row.get("protein_a") or row.get("source")
+                pb = row.get("preferredName_B") or row.get("protein_b") or row.get("target")
+                if pa and pb:
+                    ka = _add_node(f"protein:{_kg_slug(pa, 50)}", "Protein", str(pa))
+                    kb = _add_node(f"protein:{_kg_slug(pb, 50)}", "Protein", str(pb))
+                    score = row.get("score")
+                    conf = float(score) if isinstance(score, (int, float)) and 0 <= float(score) <= 1 else None
+                    _add_edge(ka, kb, "INTERACTS_WITH", confidence=conf)
+                    _add_edge(pkey, ka, "STUDIES")
+    if tool_name in ("kegg_lookup", "reactome_lookup"):
+        for item in (res.get("results") or ([res] if res.get("id") else []))[:4]:
+            if isinstance(item, dict) and (item.get("id") or item.get("stId")):
+                pid_val = str(item.get("stId") or item.get("id"))
+                pslug = _kg_slug(pid_val, 60)
+                if pslug:
+                    source_kind = "enrich"
+                    _ensure_project()
+                    pw_key = _add_node(f"pathway:{pslug}", "Pathway", str(item.get("name") or item.get("displayName") or pid_val),
+                                       {"pathway_id": pid_val, "source_db": tool_name})
+                    _add_edge(pkey, pw_key, "STUDIES")
+    if tool_name in ("clinvar_search", "opentargets_search"):
+        for item in (res.get("results") or res.get("diseases") or [])[:4]:
+            if isinstance(item, dict):
+                dname = item.get("disease") or item.get("disease_name") or item.get("name") or item.get("condition")
+                did = item.get("disease_id") or item.get("efo_id") or item.get("id") or dname
+                if did:
+                    dslug = _kg_slug(did, 60)
+                    if dslug:
+                        source_kind = "enrich"
+                        _ensure_project()
+                        dkey = _add_node(f"disease:{dslug}", "Disease", str(dname or did), {"disease_id": str(did)})
+                        _add_edge(pkey, dkey, "STUDIES")
+
+    # 9. Literature / Papers (PubMed, Europe PMC, arXiv, bioRxiv, Library)
+    paper_rows: list[dict] = []
+    if tool_name in ("pubmed_abstract", "paper_details", "library_add", "library_read", "paper_ingest"):
+        if isinstance(res.get("paper"), dict):
+            paper_rows.append(res["paper"])
+        elif isinstance(res.get("papers"), list):
+            paper_rows.extend([p for p in res["papers"][:4] if isinstance(p, dict)])
+        elif res.get("pmid") or res.get("doi") or res.get("arxiv_id") or res.get("title"):
+            paper_rows.append(res)
+    elif tool_name in ("pubmed_search", "europepmc_search", "paper_search", "arxiv_search", "biorxiv_search",
+                       "semantic_scholar_search"):
+        for item in (res.get("results") or res.get("papers") or [])[:3]:
+            if isinstance(item, dict):
+                paper_rows.append(item)
+    for prow in paper_rows:
+        pmid = prow.get("pmid")
+        doi = prow.get("doi")
+        arxiv = prow.get("arxiv_id") or prow.get("arxiv")
+        pkey_val = None
+        if pmid:
+            pkey_val = f"paper:PMID{_kg_slug(pmid, 30)}"
+        elif arxiv:
+            pkey_val = f"paper:ARXIV_{_kg_slug(arxiv, 40)}"
+        elif doi:
+            pkey_val = f"paper:DOI_{_kg_slug(doi, 90)}"
+        if pkey_val:
+            source_kind = "enrich"
+            _ensure_project()
+            ptitle = prow.get("title") or pkey_val.split(":", 1)[1]
+            pp_key = _add_node(
+                pkey_val, "Paper", str(ptitle),
+                {"pmid": pmid, "doi": doi, "arxiv": arxiv, "year": prow.get("year"), "journal": prow.get("journal")},
+            )
+            _add_edge(pkey, pp_key, "CITES")
+
+    # Don't write a bare project node alone when no entity was extracted
+    meaningful_nodes = [n for k, n in nodes_by_key.items() if k != pkey]
+    if not meaningful_nodes and not edges:
+        return None
+
+    try:
+        out = upsert(
+            db, scope, list(nodes_by_key.values()), edges,
+            source=source_kind, mirror=True, chat_id=chat_id,
+        )
+        changed = int(out.get("nodes_created") or 0) + int(out.get("nodes_updated") or 0) + \
+            int(out.get("edges_created") or 0) + int(out.get("edges_updated") or 0)
+        return out if changed > 0 else None
+    except Exception:  # noqa: BLE001 - auto project DB sync must never interrupt a turn
+        db.rollback()
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Neo4j (optional)
 # ---------------------------------------------------------------------------
 def _rows(db) -> dict:

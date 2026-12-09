@@ -46,9 +46,27 @@ TUNNEL_LOCATION = {
     "region": "",
 }
 
+CLOUD_SSH_LOCATION = {
+    "kind": "self-hosted",
+    "label": "Cloud GPU (SSH link)",
+    "detail": "Self-hosted on a rented cloud GPU set up by Phonos, reached through an SSH link (end-to-end "
+              "encrypted). Inputs leave your network and are processed at the cloud provider.",
+    "data_leaves": True,
+    "region": "",
+}
+
+FYREFLY_CLOUD_LOCATION = {
+    "kind": "cloud",
+    "label": "FyreFly Cloud GPU",
+    "detail": "Runs on a spot GPU rented by FyreFly Systems at Nebius (non-US regions), started on demand and deleted "
+              "when idle. Inputs leave your network to FyreFly and Nebius.",
+    "data_leaves": True,
+    "region": "",
+}
+
 
 def _worker_forward_kind(parsed) -> Optional[str]:
-    """'lan' | 'tunnel' when a localhost URL is Phonos's forwarder to a model on a Local Remote Worker."""
+    """'lan' | 'tunnel' | 'ssh' when a localhost URL is Phonos's forwarder to a model on a Local Remote Worker."""
     try:
         port = parsed.port
     except ValueError:
@@ -61,6 +79,10 @@ def _worker_forward_kind(parsed) -> Optional[str]:
         kind = remote_links.port_kind(port)
         if kind:
             return kind
+        from . import fyrefly_cloud_client
+
+        if any(c["listener"].port == port for c in list(fyrefly_cloud_client._FWD.values())):  # noqa: SLF001
+            return "fyrefly"
         from flask import has_app_context
 
         if has_app_context():  # forwarders not started yet (e.g. right after a restart): ask the records
@@ -71,15 +93,18 @@ def _worker_forward_kind(parsed) -> Optional[str]:
             db = get_db()
             workers = rw._get(db, rw.WORKERS_KEY, {})  # noqa: SLF001
             for d in dep.list_deployments(db).values():
+                if int(d.get("forward_port") or 0) == port and d.get("target") == "fyrefly-cloud":
+                    return "fyrefly"
                 if int(d.get("forward_port") or 0) == port and d.get("target") in workers:
-                    return "tunnel" if workers[d["target"]].get("link") == "tunnel" else "lan"
+                    link = workers[d["target"]].get("link")
+                    return link if link in ("tunnel", "ssh") else "lan"
     except Exception:  # noqa: BLE001 - a label must never break a page
         return None
     return None
 
 
 def _host_kind(url: str) -> str:
-    """'nvidia' | 'google' | 'local' | 'lan' | 'tunnel' | 'remote' for an endpoint URL.
+    """'nvidia' | 'google' | 'local' | 'lan' | 'tunnel' | 'ssh' | 'remote' for an endpoint URL.
 
     'tunnel': a model on a Local Remote Worker reached over the internet through a Cloudflare Tunnel.
     """
@@ -211,6 +236,10 @@ def resolve_custom_run_location(url: Optional[str], endpoint_mode: Optional[str]
         }
     if hk == "tunnel":
         return dict(TUNNEL_LOCATION)
+    if hk == "ssh":
+        return dict(CLOUD_SSH_LOCATION)
+    if hk == "fyrefly":
+        return dict(FYREFLY_CLOUD_LOCATION)
     if hk == "nvidia":
         return {
             "kind": "cloud",
@@ -282,6 +311,10 @@ def resolve_run_location(model: Dict[str, Any], overrides: Optional[Dict[str, st
                     "data_leaves": False, "region": ""}
         if kind == "tunnel":
             return dict(TUNNEL_LOCATION)
+        if kind == "ssh":
+            return dict(CLOUD_SSH_LOCATION)
+        if kind == "fyrefly":
+            return dict(FYREFLY_CLOUD_LOCATION)
         if kind == "remote":
             return {"kind": "self-hosted", "label": "Self-hosted endpoint",
                     "detail": "An endpoint your admin configured outside this network.",

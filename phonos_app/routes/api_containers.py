@@ -54,14 +54,15 @@ def _guarded(fn):
 @app.route("/api/admin/containers", methods=["GET"])
 @admin_required
 def api_containers_list():
-    docker = cm.status()
+    from ..helpers import model_deploy as _dep
+    docker = _dep._offload_io(cm.status)
     out = {"status": "success", "docker": docker, "templates": cm.public_templates(),
            "jobs": cm.active_jobs(), "containers": {k: [] for k in cm.KINDS},
            "guard": {"enabled": resource_guard.enabled(), "events": list(resource_guard.EVENTS)[:10]}}
     if not docker["available"]:
         return jsonify(out)
     try:
-        out.update(cm.list_containers(with_stats=request.args.get("stats") == "1"))
+        out.update(_dep._offload_io(cm.list_containers, with_stats=request.args.get("stats") == "1"))
     except cm.DockerUnavailable as exc:
         out["docker"] = {"available": False, "detail": str(exc)}
     except cm.DockerError as exc:

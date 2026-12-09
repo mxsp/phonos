@@ -21,7 +21,7 @@ POST /biology/google/cellgemma/predict
    # baseline cell, one of:
    "cell_index": 0,                                     # a control cell from controls_sample.json (tahoe, k562)
    "control_expression": {"GAPDH": 5.1, ...} or "GAPDH 5.1\\nACTB 4.8",   # log1p-normalised pseudobulk values
-   "temperature": 0.7, "max_new_tokens": 1024, "seed": 42, "decode": true, "top_n": 50,
+   "temperature": 0.7, "max_new_tokens": 8192, "seed": 42, "decode": true, "top_n": 50,
    "return_prompt": true, "all_genes": true}
 -> {"up_genes": [...], "down_genes": [...], "raw_output": "+GENE -GENE ...", "truncated": false,
     "changes": [{"gene": "MYC", "direction": "down", "rank": 0, "emit_rank": 1, "control": 3.2, "mean_baseline": 3.0,
@@ -33,7 +33,7 @@ POST /biology/google/cellgemma/prompt   same body -> {"prompt": ..., "gemma4_tur
 
 The preamble, section order, top-1000 ranking and decoder features follow the model card word for word (the card
 warns that changing them degrades predictions). Sampling follows the card (temperature 0.7); the token budget
-defaults to 1024 like the Space, and a list cut off at that budget is decoded with the Space's correction.
+defaults to 8192 for the full ranked list, and smaller budgets that cut the list short are decoded with the Space's correction.
 """
 import json
 import os
@@ -66,7 +66,7 @@ PREAMBLE = ("Examine how the single-cell sample, captured in 'Source:', responds
             "'Mean Global prediction:' and you need to predict the residual from that mean to the true final expression.")
 TOP_K = 1000
 MAX_NEW_TOKENS = 8192
-DEFAULT_NEW_TOKENS = 1024
+DEFAULT_NEW_TOKENS = 8192
 TRUNCATED_LIST_FLOOR = 550  # official Space: list lengths fed to the decoder when generation hit the budget
 TASK_ONE_HOT = [0.0] * 7 + [1.0]  # mean_global residual task
 MODEL = {}

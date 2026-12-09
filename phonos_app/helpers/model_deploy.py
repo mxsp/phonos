@@ -403,7 +403,19 @@ def sync_managed_custom_model_schemas(db) -> None:
 
 
 # --------------------------------------------------------------------------- health / detection
-def probe_status(url_base: str, timeout: float = 1.5) -> tuple[Optional[int], Dict[str, Any]]:
+def _offload_io(fn, *args, **kwargs):
+    try:
+        from ..app import app
+        if app.config.get("TESTING"):
+            return fn(*args, **kwargs)
+    except Exception:  # noqa: BLE001
+        pass
+    from ..agent.concurrency import offload
+
+    return offload(fn, *args, **kwargs)
+
+
+def _probe_status_sync(url_base: str, timeout: float = 1.5) -> tuple[Optional[int], Dict[str, Any]]:
     """Probe ``/v1/health/ready`` returning ``(http_status, json_body)`` (including 503 JSON)."""
     url = url_base.rstrip("/") + HEALTH_PATH
     try:
@@ -422,6 +434,11 @@ def probe_status(url_base: str, timeout: float = 1.5) -> tuple[Optional[int], Di
         return exc.code, (body if isinstance(body, dict) else {})
     except Exception:  # noqa: BLE001
         return None, {}
+
+
+def probe_status(url_base: str, timeout: float = 1.5) -> tuple[Optional[int], Dict[str, Any]]:
+    """Probe ``/v1/health/ready`` off the eventlet hub."""
+    return _offload_io(_probe_status_sync, url_base, timeout=timeout)
 
 
 def probe_info(url_base: str, timeout: float = 1.5) -> Optional[Dict[str, Any]]:
@@ -463,8 +480,11 @@ def scan(db) -> List[Dict[str, Any]]:
     for h in hosts:
         host = f"[{h}]" if ":" in h and not h.startswith("[") else h
         candidates.extend((f"http://{host}:{port}", port) for port in [*default_ports, CONTAINER_PORT])
-    with ThreadPoolExecutor(max_workers=32) as pool:
-        results = list(pool.map(lambda c: (c, probe_status(c[0])), candidates))
+    def _scan_batch():
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            return list(pool.map(lambda c: (c, probe_status(c[0])), candidates))
+
+    results = _offload_io(_scan_batch)
 
     found: List[Dict[str, Any]] = []
     for (base, port), (status, info) in results:
@@ -525,18 +545,59 @@ def _docker(target: Dict[str, Any], *args: str) -> List[str]:
 
 def target_docker_info(target: Dict[str, Any]) -> Dict[str, Any]:
     """``docker info`` of a deploy target, over mutual TLS for Local Remote Workers."""
-    info = docker_info(target.get("docker_host", ""), _tls_args(target))
+    info = _offload_io(docker_info, target.get("docker_host", ""), _tls_args(target))
     if target.get("kind") == "worker" and not info.get("available"):
         info = dict(info, detail=f"Local Remote Worker '{target.get('name')}' is not reachable. Make sure "
                                  f"phonos_local_worker.py is running on {target.get('address')}. ({info.get('detail')})")
     return info
 
 
+def _cc_value(raw: Any) -> Optional[float]:
+    try:
+        major, _, minor = str(raw).strip().partition(".")
+        return int(major) + int(minor or 0) / 10
+    except (TypeError, ValueError):
+        return None
+
+
+def target_compute_capability(app, target: Dict[str, Any]) -> Optional[float]:
+    """Best NVIDIA compute capability on a deploy target, when Phonos knows it (local GPUs, workers that
+    report their GPUs, cloud GPUs from their setup scan); None otherwise."""
+    ccs: List[float] = []
+    try:
+        if target.get("id") == "local":
+            from .model_catalog import detect_gpus
+
+            ccs = [c for c in (_cc_value(g.get("compute_capability")) for g in detect_gpus()) if c]
+        elif target.get("kind") == "worker":
+            from . import cloud_workers, remote_workers
+
+            with app.app_context():
+                from .database import get_db
+
+                db = get_db()
+                w = remote_workers._get(db, remote_workers.WORKERS_KEY, {}).get(target["id"]) or {}  # noqa: SLF001
+                gpus = list((w.get("docker") or {}).get("gpus") or [])
+                rec = cloud_workers.record_for_target(db, target["id"])
+                gpus += list(((rec or {}).get("scan") or {}).get("gpus") or [])
+            ccs = [c for c in (_cc_value(g.get("cc")) for g in gpus) if c]
+    except Exception:  # noqa: BLE001 - unknown is fine: the default build is used
+        return None
+    return max(ccs) if ccs else None
+
+
+def torch_cuda_for(cc: Optional[float]) -> str:
+    """PyTorch wheel index for a GPU: Blackwell (compute capability 10+) needs CUDA 12.8 builds (sm_100/sm_120);
+    everything older keeps cu124, which also runs on older drivers."""
+    return "cu128" if cc is not None and cc >= 10 else "cu124"
+
+
 def docker_ps(target: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not shutil.which("docker"):
         return []
     try:
-        out = subprocess.run(
+        out = _offload_io(
+            subprocess.run,
             _docker(target, "ps", "-a", "--filter", "label=phonos.model", "--format", "{{json .}}"),
             capture_output=True, text=True, timeout=15, check=False,
         )
@@ -765,6 +826,15 @@ def _check_start_budget(target: Dict[str, Any], name: str, model_id: str) -> Non
 
 def container_action(db, model_id: str, action: str, keep_cache: bool = False) -> str:
     dep = list_deployments(db).get(model_id)
+    if dep and dep.get("target") == "fyrefly-cloud":
+        from . import fyrefly_cloud_client as fcc
+
+        if action == "remove":
+            fcc.remove_model(db, model_id)
+            return "Removed from FyreFly Cloud. The built-in model uses its default endpoint again."
+        if action == "logs":
+            return "This model runs on FyreFly Cloud GPUs; their logs stay with the relay."
+        raise ValueError("FyreFly Cloud starts and stops its GPUs by itself.")
     cancelled = None
     if action == "remove":
         # First stop a deploy that is still running, or it creates the container (and its record) again
@@ -997,6 +1067,10 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
     model = CATALOG_BY_ID.get(model_id)
     if not model or not model.get("deployable"):
         raise ValueError("This model cannot be deployed automatically yet.")
+    from . import fyrefly_cloud_client as fcc
+
+    if target_id == fcc.TARGET_ID:  # runs on the FyreFly Cloud relay's GPUs: nothing is built here
+        return fcc.deploy_model(app, db, model, actor_id)
     memory_gb = _parse_memory_gb(memory_gb)
     from .model_catalog import validate_options
 
@@ -1210,8 +1284,12 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         if plan.get("warning"):
             _log(job_id, f"Warning: {plan['warning']}")
 
+        torch_cuda = torch_cuda_for(target_compute_capability(app, target)) if gpu else "cu124"
+        if gpu and torch_cuda != "cu124":
+            _log(job_id, f"Blackwell-class GPU: building with PyTorch for CUDA {torch_cuda[2:4]}.{torch_cuda[4:]}")
         _log(job_id, "", step="Building container (downloads code and libraries)")
         rc = _stream(job_id, _docker(target, "build", "--pull", "-t", image, "--build-arg", f"DEVICE={device}",
+                                     "--build-arg", f"TORCH_CUDA={torch_cuda}",
                                      "-f", recipe_dockerfile(mid), recipes_root()), 3 * 3600)
         if rc != 0:
             raise RuntimeError(f"docker build failed (exit {rc}).")

@@ -2,9 +2,11 @@
 #   docker build -f cellgemma/Dockerfile --build-arg DEVICE=cuda -t phonos/model-cellgemma .
 FROM python:3.12-slim
 ARG DEVICE=cuda
+# cu124 by default; Phonos passes cu128 for Blackwell GPUs (compute capability 10+)
+ARG TORCH_CUDA=cu124
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 HF_HOME=/cache/huggingface MALLOC_ARENA_MAX=2 CELLGEMMA_CPU_DTYPE=bfloat16
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/cu124; else IDX=https://download.pytorch.org/whl/cpu; fi && \
+RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
     pip install "torch>=2.5" --index-url "$IDX"
 # Gemma 4 (Gemma4ForCausalLM) needs transformers 5.20 or newer, as in the upstream Space.
 RUN pip install "transformers>=5.20.0" "accelerate>=1.2.0" "safetensors>=0.5.0" "huggingface-hub>=1.0.0" \

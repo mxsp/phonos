@@ -433,7 +433,7 @@ def test_harness_encourages_subagents():
         assert phrase in text
     # The rule survives an administrator's custom harness and states the helpers' budget.
     rules = harness.rules_block(web_enabled=True, shell_ready=False, mode="ask")
-    assert "delegate_parallel" in rules and f"up to {subagents.SUB_MAX_STEPS} tool steps" in rules
+    assert "delegate_parallel" in rules and f"up to {subagents.SUB_MAX_STEPS} read-only tool steps" in rules
 
 
 def test_argument_repair():

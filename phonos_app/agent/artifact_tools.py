@@ -44,13 +44,15 @@ EXT_KIND = {
     ".csv": "csv", ".tsv": "csv", ".json": "json", ".sdf": "sdf", ".mol": "sdf",
     ".smi": "smiles", ".smiles": "smiles", ".md": "markdown", ".markdown": "markdown",
     ".svg": "svg", ".html": "html", ".htm": "html", ".mmd": "mermaid", ".mermaid": "mermaid",
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image",
     ".txt": "text", ".log": "text", ".yaml": "code", ".yml": "code", ".xml": "text",
 }
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 CODE_LANG = {".py": "python", ".r": "r", ".sh": "bash", ".js": "javascript", ".ts": "typescript",
              ".sql": "sql", ".jl": "julia", ".yaml": "yaml", ".yml": "yaml", ".toml": "toml"}
 # Preference when the caller does not name a job output.
-JOB_PREFERENCE = (".pdb", ".cif", ".mmcif", ".fasta", ".fa", ".faa", ".csv", ".tsv", ".json", ".sdf", ".smi",
-                  ".txt", ".log")
+JOB_PREFERENCE = (".pdb", ".cif", ".mmcif", ".png", ".svg", ".sdf", ".fasta", ".fa", ".faa",
+                  ".csv", ".tsv", ".json", ".smi", ".txt", ".log")
 MAX_DIFF_LINES = 600
 MAX_QUERY_ROWS = 200
 MAX_SAVED_ROWS = 20000
@@ -134,19 +136,39 @@ def artifact_from_job(ctx: ToolContext, args: dict) -> dict:
         if not chosen:
             raise ToolError(f"No output named {name}. Available: {', '.join(o['name'] for o in outputs[:25])}")
     else:
-        ranked = sorted((o for o in outputs if os.path.splitext(o["name"])[1].lower() in TEXT_EXTENSIONS),
+        supported_ext = set(TEXT_EXTENSIONS) | IMAGE_EXTENSIONS
+        ranked = sorted((o for o in outputs if os.path.splitext(o["name"])[1].lower() in supported_ext),
                         key=lambda o: (JOB_PREFERENCE.index(os.path.splitext(o["name"])[1].lower())
                                        if os.path.splitext(o["name"])[1].lower() in JOB_PREFERENCE else 99))
         if not ranked:
-            raise ToolError("No text output is available. Name one: " + ", ".join(o["name"] for o in outputs[:25]))
+            raise ToolError("No supported text or image output is available. Name one: "
+                            + ", ".join(o["name"] for o in outputs[:25]))
         chosen = ranked[0]
-    if int(chosen.get("size") or 0) > artifacts.MAX_CONTENT:
-        raise _too_big(chosen["name"])
-    content, truncated = _read_text(chosen["path"], artifacts.MAX_CONTENT)
-    if truncated:
-        raise _too_big(chosen["name"])
-    _check_size(content, chosen["name"])
-    kind, language = kind_for(chosen["name"])
+    ext = os.path.splitext(chosen["name"])[1].lower()
+    if ext in IMAGE_EXTENSIONS:
+        max_raw = int(artifacts.MAX_CONTENT * 0.72)
+        if int(chosen.get("size") or 0) > max_raw:
+            raise _too_big(chosen["name"])
+        try:
+            with open(chosen["path"], "rb") as fh:
+                raw_bytes = fh.read(max_raw + 1)
+        except OSError as exc:
+            raise ToolError(f"Could not read {chosen['name']}: {exc}") from exc
+        if len(raw_bytes) > max_raw:
+            raise _too_big(chosen["name"])
+        try:
+            content = artifacts.image_data_url(raw_bytes)
+        except artifacts.ArtifactError as exc:
+            raise ToolError(str(exc)) from exc
+        kind, language = "image", ""
+    else:
+        if int(chosen.get("size") or 0) > artifacts.MAX_CONTENT:
+            raise _too_big(chosen["name"])
+        content, truncated = _read_text(chosen["path"], artifacts.MAX_CONTENT)
+        if truncated:
+            raise _too_big(chosen["name"])
+        _check_size(content, chosen["name"])
+        kind, language = kind_for(chosen["name"])
     if args.get("kind"):
         kind = str(args["kind"])
     job_id = str(job.get("job_id"))
@@ -171,11 +193,22 @@ def artifact_from_workspace(ctx: ToolContext, args: dict) -> dict:
         data, clean = workspace.read_bytes(_owner(ctx), path)
     except workspace.WorkspaceError as exc:
         raise ToolError(str(exc)) from exc
-    if b"\x00" in data[:8192]:
-        raise ToolError(f"{clean} is a binary file; artifacts hold text only.")
-    content = data.decode("utf-8", "replace")
-    _check_size(content, clean)
-    kind, language = kind_for(clean)
+    ext = os.path.splitext(clean)[1].lower()
+    if ext in IMAGE_EXTENSIONS:
+        max_raw = int(artifacts.MAX_CONTENT * 0.72)
+        if len(data) > max_raw:
+            raise _too_big(clean)
+        try:
+            content = artifacts.image_data_url(data)
+        except artifacts.ArtifactError as exc:
+            raise ToolError(str(exc)) from exc
+        kind, language = "image", ""
+    else:
+        if b"\x00" in data[:8192]:
+            raise ToolError(f"{clean} is a binary file; artifacts support text and PNG/JPEG/WebP images.")
+        content = data.decode("utf-8", "replace")
+        _check_size(content, clean)
+        kind, language = kind_for(clean)
     if args.get("kind"):
         kind = str(args["kind"])
     title = _text(args.get("title"), 160) or os.path.basename(clean)

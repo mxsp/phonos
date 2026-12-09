@@ -21,7 +21,8 @@ def test_playbook_follows_the_graph_pack():
     short, full = _rules(), _rules(graph_detail=True)
     assert PLAYBOOK not in short and PLAYBOOK in full
     # The short rule still carries the first moves; the playbook replaces it instead of repeating it.
-    assert "Read it before you write to it" in short and "Read it before you write to it" not in full
+    assert "Actively enrich it on the go with graph_upsert" in short
+    assert "Actively enrich it on the go with graph_upsert" not in full
     for needle in ("Look before you write", "A key is the identity", "skipped", "never store a prediction as a "
                    "measurement", "graph_delete only when the user asks", "scope = $scope"):
         assert needle in full

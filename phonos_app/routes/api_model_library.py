@@ -69,15 +69,18 @@ def _deployment_health(db, deployments: dict) -> dict:
             return mid, out
         return mid, {"state": "down", "error": f"No answer on {base}" if status is None else f"HTTP {status}"}
 
-    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
-        return dict(pool.map(one, items))
+    def _run_pool():
+        with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+            return dict(pool.map(one, items))
+
+    return dep._offload_io(_run_pool)
 
 
 @app.route("/api/admin/models", methods=["GET"])
 @admin_required
 def api_model_library():
     db = get_db()
-    hw = cat.detect_local_hardware()
+    hw = dep._offload_io(cat.detect_local_hardware)
     overrides = _overrides(db)
     custom_urls = dep.active_custom_urls(db)
     try:
@@ -146,7 +149,7 @@ def api_model_library():
         "hf": hf_access.status(models, db),
         "terms_version": lic.TERMS_VERSION,
         "hardware": hw,
-        "targets": rw.annotate_targets(db, dep.list_targets(db)),
+        "targets": rw.annotate_targets(db, dep.list_targets(db)) + _cloud_target(db),
         "remote_worker_requests": rw.pending_requests(db),
         "remote_allow_internet": _allow_internet(db),
         "scan_hosts": dep.get_scan_hosts(db),
@@ -160,6 +163,16 @@ def api_model_library():
 @csrf_protect
 def api_model_scan():
     return jsonify({"status": "success", "found": dep.scan(get_db())})
+
+
+def _cloud_target(db) -> list:
+    try:
+        from ..helpers import fyrefly_cloud_client as fcc
+
+        t = fcc.virtual_target(db)
+        return [t] if t else []
+    except Exception:  # noqa: BLE001 - the picker must load without it
+        return []
 
 
 @app.route("/api/admin/models/<model_id>/deploy", methods=["POST"])

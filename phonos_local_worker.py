@@ -56,7 +56,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-WORKER_VERSION = "1.0.0"
+WORKER_VERSION = "1.1.0"
 API = "/api/remote-workers/v1"
 SERVICE_ID = "phonos-remote-workers"
 DEFAULT_PORT = 2377
@@ -74,6 +74,13 @@ _VOLUME_RE = re.compile(r"^phonos-model-[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 _CONTAINER_NAME_RE = re.compile(r"^/?phonos-model-[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 
 log = logging.getLogger("phonos_local_worker")
+
+
+def cert_cn(prefix: str, host: str) -> str:
+    """Certificate common name "<prefix> (<host>)", cut to X.509's 64-character limit. Cloud VMs have long
+    host names (computeinstance-e05…), which made the CA creation fail before pairing."""
+    room = 64 - len(prefix) - 3
+    return f"{prefix} ({host[:room]})" if room > 0 else prefix[:64]
 
 
 # =========================================================================== pairing code
@@ -219,7 +226,7 @@ def ensure_ca(state_dir: Path) -> str:
     if ca_pem.exists() and ca_key.exists():
         return ca_pem.read_text()
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Phonos Local Remote Worker CA ({socket.gethostname()[:40]})")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cert_cn("Phonos Local Remote Worker CA", socket.gethostname()))])
     now = _dt.datetime.now(_dt.timezone.utc)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
             .serial_number(x509.random_serial_number())
@@ -356,7 +363,25 @@ def docker_summary(docker_host: str) -> Dict[str, Any]:
     gpu = "nvidia" in {str(k).lower() for k in runtimes} or "nvidia" in str(info.get("DefaultRuntime", "")).lower()
     return {"available": True, "version": info.get("ServerVersion"), "cpus": info.get("NCPU"),
             "ram_gb": round((info.get("MemTotal") or 0) / 1024 ** 3, 1), "gpu_runtime": gpu,
-            "os": info.get("OperatingSystem")}
+            "os": info.get("OperatingSystem"), "gpus": local_gpus() if gpu else []}
+
+
+def local_gpus() -> List[Dict[str, Any]]:
+    """NVIDIA GPUs of this machine (name, compute capability, memory), so Phonos builds the right CUDA images."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,compute_cap,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    gpus = []
+    for line in (out.stdout or "").splitlines()[:8]:
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) >= 3:
+            try:
+                gpus.append({"name": parts[0][:80], "cc": parts[1][:8], "vram_gb": round(float(parts[2]) / 1024, 1)})
+            except ValueError:
+                continue
+    return gpus
 
 
 # =========================================================================== Docker API policy
@@ -999,6 +1024,9 @@ def _pair_attempt(state: State, server: Dict[str, Any], args, worker_ca_pem: str
         "port": args.port, "addresses": local_ipv4s(), "ca_pem": worker_ca_pem,
         "docker": docker_summary(args.docker_host), "worker_version": WORKER_VERSION, **link_info(args),
     }
+    enrol = os.environ.get("PHONOS_WORKER_ENROL_TOKEN", "").strip()
+    if enrol:  # set by Phonos when it installs this worker over SSH (cloud GPU): approved without a code
+        payload["enrol_token"] = enrol
     status, res = http_json("POST", base + API + "/pair", payload)
     if status not in (200, 201):
         sys.exit(f"Phonos refused the pairing request: {res.get('message') or 'HTTP %s' % status}")
@@ -1006,11 +1034,14 @@ def _pair_attempt(state: State, server: Dict[str, Any], args, worker_ca_pem: str
     if res.get("server_id") != server.get("server_id"):
         sys.exit("The server answered with a different identity than during the scan; not pairing.")
     code = format_code(pairing_code(worker_ca_pem, server_ca, rid))
-    print("\n" + "=" * 60)
-    print(f"  Pairing code:  {code}")
-    print("  Open Phonos → Server Settings → Model Library → Machines in your network")
-    print(f"  and approve '{args.name}' only if it shows the same code.")
-    print("=" * 60 + "\n")
+    if res.get("auto_approved"):
+        print(f"Enrolled by Phonos (set up over SSH), pairing code {code}.")
+    else:
+        print("\n" + "=" * 60)
+        print(f"  Pairing code:  {code}")
+        print("  Open Phonos → Server Settings → Model Library → Machines in your network")
+        print(f"  and approve '{args.name}' only if it shows the same code.")
+        print("=" * 60 + "\n")
     deadline = time.monotonic() + min(PAIR_TIMEOUT, int(res.get("expires_in") or PAIR_TIMEOUT))
     while time.monotonic() < deadline:
         time.sleep(2)
@@ -1073,6 +1104,11 @@ class Heartbeat(threading.Thread):
             self.rediscover()
 
     def rediscover(self) -> None:
+        host = (urllib.parse.urlparse(self.state.data.get("server_url") or "").hostname or "").lower()
+        if host in ("127.0.0.1", "localhost", "::1"):
+            # Phonos on this machine, or reached through an SSH link Phonos keeps up: nothing to scan for
+            self.failures = 0
+            return
         log.info("Looking for the Phonos server again (its address may have changed)…")
         for s in discover():
             if s["server_id"] == self.state.data.get("server_id"):

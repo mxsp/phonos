@@ -58,6 +58,33 @@
                         </div>
                     </div>
                 </div>
+                <div class="card" id="ml-ffc-card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.ffc.title">FyreFly Cloud GPU</h2></div>
+                    <div class="card-body">
+                        <p class="hub-muted" data-i18n="hub.ffc.intro">Run models on GPUs FyreFly rents for you on demand (cheapest spot GPU outside the US, deleted after a few idle minutes). Enter your FyreFly Cloud API key; then pick "FyreFly Cloud GPU" under "Run on" when you deploy a model. The first job after a pause waits a few minutes while a GPU starts.</p>
+                        <div id="ffc-status" class="ml-ffc-status" aria-live="polite"></div>
+                        <form id="f-ffc" class="ml-form" autocomplete="off">
+                            <input type="url" class="form-input hub-mono" id="ffc-url" placeholder="https://cloud.fyreflysystems.de" aria-label="Relay address">
+                            <input type="password" class="form-input hub-mono" id="ffc-key" placeholder="ffc_…" aria-label="FyreFly Cloud API key" spellcheck="false">
+                            <button type="submit" class="btn btn-primary btn-sm" data-i18n="hub.ffc.connect">Connect</button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="ffc-disconnect" hidden data-i18n="hub.ffc.disconnect">Disconnect</button>
+                        </form>
+                        <details class="hub-help" id="ffc-relay" hidden>
+                            <summary data-i18n="hub.ffc.relay">Relay: API keys, GPUs and limits (this server rents the GPUs)</summary>
+                            <div id="ffc-relay-body"></div>
+                        </details>
+                    </div>
+                </div>
+                <div class="card" id="ml-cloud-card">
+                    <div class="card-header ml-cloud-head">
+                        <h2 class="card-title" data-i18n="hub.cloud.title">Cloud GPUs</h2>
+                        <button type="button" class="btn btn-primary btn-sm" id="ml-cloud-add" data-i18n="hub.cloud.add">Add cloud GPU</button>
+                    </div>
+                    <div class="card-body">
+                        <p class="hub-muted" data-i18n="hub.cloud.intro">Rent a GPU VM at a cloud provider and let Phonos set it up: it signs in over SSH, installs what is missing (NVIDIA driver, Docker, GPU support for Docker) and pairs it as a Remote Worker. It then appears under "Run on" when you deploy a model.</p>
+                        <ul class="hub-list" id="ml-cloud-list" aria-live="polite"></ul>
+                    </div>
+                </div>
                 <div class="card" id="ml-hf-card">
                     <div class="card-header"><h2 class="card-title" data-i18n="hub.models.hfTitle">Hugging Face access</h2></div>
                     <div class="card-body" id="ml-hf"></div>

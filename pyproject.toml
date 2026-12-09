@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phonos"
-version = "1.9.200"
+version = "1.9.201"
 description = "Self-hosted computational biology, 3D molecular structure, Python notebook, and Bio-AI discovery workbench"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -66,6 +66,10 @@ quantum = [
 ]
 docker = [
   "docker>=7.0",
+]
+# FyreFly Cloud GPU pool (relay only): rents Nebius spot GPUs, see phonos_app/helpers/nebius_cloud.py
+cloud = [
+  "nebius>=0.6.50",
 ]
 models = [
   # Local model tooling (container servers, tests of their input handling). The CPU wheel is installed by

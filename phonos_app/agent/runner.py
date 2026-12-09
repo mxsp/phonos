@@ -74,7 +74,7 @@ from datetime import datetime, timezone
 # cowork and science catalogs at its end.
 from . import chat_summary  # noqa: E402
 from .tools import TOOLS, ToolContext, ToolError, execute_tool, schemas_for  # isort: skip
-from . import approvals, feedback, harness, routing, settings as agent_settings, store, subagents, toolcalls
+from . import approvals, feedback, harness, routing, session_graph, settings as agent_settings, store, subagents, toolcalls
 from . import tools as tool_registry
 from .concurrency import pause
 from .context_budget import compact_history, compact_turn, total_size
@@ -428,6 +428,38 @@ def run_stream(
     user_message = store.add_message(db, chat["id"], "user", stored_prompt)
     store.touch(db, chat["id"])
     db.commit()
+
+    def _graph_event(delta: dict | None) -> dict | None:
+        if not isinstance(delta, dict):
+            return None
+        nodes = delta.get("nodes") or []
+        edges = delta.get("edges") or []
+        replace_nodes = delta.get("replace_nodes") or None
+        remove_nodes = delta.get("remove_nodes") or None
+        if not nodes and not edges and not replace_nodes and not remove_nodes:
+            return None
+        ev = {"type": "graph_update", "chat_id": chat["id"], "nodes": nodes, "edges": edges}
+        if replace_nodes:
+            ev["replace_nodes"] = replace_nodes
+        if remove_nodes:
+            ev["remove_nodes"] = remove_nodes
+        return ev
+
+    graph_turn_index = 1
+    graph_source_key = f"input:{user_message['id']}"
+    turn_graph_delta = None
+    try:
+        fresh_chat = dict(chat)
+        fresh_chat["title"] = title
+        fresh_chat["model"] = model
+        turn_graph_delta = session_graph.record_turn_start(
+            db, fresh_chat, user_message, context, model=model,
+        )
+        graph_turn_index = int(turn_graph_delta.get("turn_index") or 1)
+        graph_source_key = str(turn_graph_delta.get("input_key") or graph_source_key)
+    except Exception:  # noqa: BLE001 - session graph must never break a turn
+        db.rollback()
+
     yield {
         "type": "start",
         "chat_id": chat["id"],
@@ -438,6 +470,18 @@ def run_stream(
         "permission": mode,
         "effort": effort,
     }
+    ge = _graph_event(turn_graph_delta)
+    if ge:
+        yield ge
+    if scope is not None and getattr(scope, "writable", False):
+        try:
+            from . import graph as project_graph
+
+            seeded = project_graph.ensure_project_seeded(db, getattr(scope, "project_id", None))
+            if seeded:
+                yield {"type": "graph_changed", "tool": "project_seed", "auto": True}
+        except Exception:  # noqa: BLE001
+            db.rollback()
 
     if not model:
         detail = "No model is selected. Pick one in the composer, or an administrator can set one in Copilot settings."
@@ -616,6 +660,8 @@ def run_stream(
         messages[0] = {"role": "system", "content": build_system()}
         return added
 
+    live_model_key: str | None = None
+    graph_fed_from: list[str] = []
     try:
         while True:
             if cancel_event.is_set():
@@ -657,6 +703,18 @@ def run_stream(
             hold = StreamFilter()
             context_retried = False
             model_calls += 1
+            live_model_key = None
+            try:
+                ms_delta = session_graph.record_model_step_start(
+                    db, chat["id"], source_key=graph_source_key,
+                    model=model, turn_index=graph_turn_index, step=model_calls,
+                )
+                live_model_key = str(ms_delta.get("model_key") or "") or None
+                ms_ge = _graph_event(ms_delta)
+                if ms_ge:
+                    yield ms_ge
+            except Exception:  # noqa: BLE001
+                db.rollback()
             # -- one model call, with in-place recovery for a few provider errors --------------
             while True:
                 content_parts, calls, usage, raw_blocks, finish_reason = [], [], {}, None, ""
@@ -853,6 +911,21 @@ def run_stream(
                 tool_calls=calls, model=model, usage=usage,
             )
             last_assistant = assistant
+            model_node_key = f"model:{assistant['id']}"
+            try:
+                mdelta = session_graph.record_model_step(
+                    db, chat["id"], message_id=assistant["id"], source_key=graph_source_key,
+                    model=model, content=content, tool_calls=calls, usage=usage,
+                    turn_index=graph_turn_index, step=step + 1, status="done",
+                    live_key=live_model_key, fed_from=graph_fed_from,
+                )
+                live_model_key = None
+                graph_fed_from = []
+                model_node_key = str(mdelta.get("model_key") or model_node_key)
+                mge = _graph_event(mdelta)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                mge = None
             yield {
                 "type": "assistant",
                 "message_id": assistant["id"],
@@ -860,6 +933,8 @@ def run_stream(
                 "tool_calls": calls,
                 "usage": usage,
             }
+            if mge:
+                yield mge
             if not calls:
                 if continue_cut:
                     # Cut off mid-answer (output limit or a dropped stream): continue where it stopped.
@@ -903,6 +978,8 @@ def run_stream(
                 break
 
             step += 1
+            graph_source_key = model_node_key
+            graph_fed_from = []
             entry = {"role": "assistant", "content": content or "", "tool_calls": calls}
             if raw_blocks:
                 entry["_raw"] = raw_blocks
@@ -961,30 +1038,61 @@ def run_stream(
                 elif problem:
                     yield {"type": "tool_call", "id": call_id, "name": name, "arguments": parsed,
                            "write": False, "approval": False}
+                    try:
+                        tc_ge = _graph_event(session_graph.record_tool_call(
+                            db, chat["id"], parent_key=model_node_key, call_id=call_id,
+                            name=name, arguments=parsed, turn_index=graph_turn_index,
+                        ))
+                        if tc_ge:
+                            yield tc_ge
+                    except Exception:  # noqa: BLE001
+                        db.rollback()
                     result, ok = {"ok": False, "error": problem}, False
                 else:
+                    needs_approval = bool(spec and spec.approval and mode != "auto")
                     yield {
                         "type": "tool_call",
                         "id": call_id,
                         "name": name,
                         "arguments": parsed,
                         "write": bool(spec and spec.mutates),
-                        "approval": bool(spec and spec.approval and mode != "auto"),
+                        "approval": needs_approval,
                         "parallel": call_id in prefetched,
                     }
+                    try:
+                        tc_ge = _graph_event(session_graph.record_tool_call(
+                            db, chat["id"], parent_key=model_node_key, call_id=call_id,
+                            name=name, arguments=parsed, turn_index=graph_turn_index,
+                            write=bool(spec and spec.mutates), approval=needs_approval,
+                        ))
+                        if tc_ge:
+                            yield tc_ge
+                    except Exception:  # noqa: BLE001
+                        db.rollback()
                     result = None
                     ok = True
                     # -- approval gate ------------------------------------------------
                     if spec is not None and spec.approval and mode != "auto":
                         approval_id = approvals.create(chat["id"])
+                        approval_summary = _approval_summary(name, parsed)
                         yield {
                             "type": "approval",
                             "approval_id": approval_id,
                             "id": call_id,
                             "name": name,
-                            "summary": _approval_summary(name, parsed),
+                            "summary": approval_summary,
                             "arguments": parsed,
                         }
+                        try:
+                            ap_ge = _graph_event(session_graph.record_approval(
+                                db, chat["id"], call_id=call_id, approval_id=approval_id,
+                                name=name, summary=approval_summary, decision=None,
+                                turn_index=graph_turn_index,
+                            ))
+                            if ap_ge:
+                                yield ap_ge
+                        except Exception:  # noqa: BLE001
+                            db.rollback()
                         decision = None
                         waited = 0.0
                         last_ping = time.monotonic()
@@ -999,8 +1107,19 @@ def run_stream(
                                     last_ping = time.monotonic()
                                     yield {"type": "ping"}
                         approvals.discard(approval_id)
+                        final_decision = decision or ("stopped" if cancel_event.is_set() else "timeout")
                         yield {"type": "approval_result", "approval_id": approval_id, "id": call_id,
-                               "decision": decision or ("stopped" if cancel_event.is_set() else "timeout")}
+                               "decision": final_decision}
+                        try:
+                            ap_ge2 = _graph_event(session_graph.record_approval(
+                                db, chat["id"], call_id=call_id, approval_id=approval_id,
+                                name=name, summary=approval_summary, decision=final_decision,
+                                turn_index=graph_turn_index,
+                            ))
+                            if ap_ge2:
+                                yield ap_ge2
+                        except Exception:  # noqa: BLE001
+                            db.rollback()
                         if decision != "approve":
                             reason = {
                                 "deny": "The user denied this action. Do not retry it; ask what to do instead.",
@@ -1020,18 +1139,72 @@ def run_stream(
                             error_kind = "invalid_args"
                         else:
                             results: list[dict] = []
+                            try:
+                                avoid_names = session_graph.used_subagent_codenames(db, chat["id"])
+                            except Exception:  # noqa: BLE001
+                                avoid_names = set()
                             for event in subagents.run_many(
                                 app=app, user=user, tasks=tasks, profile_id=sub_profile_arg, model=sub_model,
                                 web_enabled=web_enabled, reasoning_effort=None,
                                 should_stop=cancel_event.is_set, page_context=context,
                                 id_prefix=f"{call_id}", max_tokens=max_tokens, scope=scope, chat_id=chat["id"],
                                 routes=extras.get("sub_routes"), fallback=extras.get("sub_fallback"),
-                                tool_mode=tool_mode,
+                                tool_mode=tool_mode, avoid_codenames=avoid_names,
                             ):
                                 if event.get("type") == "_results":
                                     results = event["results"]
                                 else:
                                     yield {**event, "call_id": call_id}
+                                    try:
+                                        etype = event.get("type")
+                                        sge = None
+                                        if etype == "subagent_start":
+                                            sge = _graph_event(session_graph.record_subagent_start(
+                                                db, chat["id"], parent_call_id=call_id,
+                                                sub_id=str(event.get("sub_id") or ""),
+                                                role=str(event.get("role") or "general"),
+                                                role_label=str(event.get("role_label") or event.get("role") or "Helper"),
+                                                task=str(event.get("task") or ""),
+                                                model=str(event.get("model") or sub_model),
+                                                codename=str(event.get("codename") or ""),
+                                                turn_index=graph_turn_index,
+                                            ))
+                                        elif etype == "subagent_tool":
+                                            sge = _graph_event(session_graph.record_subagent_tool(
+                                                db, chat["id"],
+                                                sub_id=str(event.get("sub_id") or ""),
+                                                tool_index=int(event.get("tool_index") or 1),
+                                                name=str(event.get("name") or "tool"),
+                                                arguments=event.get("arguments") if isinstance(event.get("arguments"), dict) else {},
+                                                result={"summary": event.get("summary") or ""},
+                                                ok=bool(event.get("ok", True)),
+                                                summary=str(event.get("summary") or ""),
+                                                preview=str(event.get("preview") or ""),
+                                                duration_s=event.get("duration_s"),
+                                                turn_index=graph_turn_index,
+                                            ))
+                                        elif etype == "subagent_done":
+                                            sid_done = str(event.get("sub_id") or "")
+                                            if sid_done:
+                                                graph_fed_from.append(f"subagent:{sid_done}")
+                                            sge = _graph_event(session_graph.record_subagent_done(
+                                                db, chat["id"],
+                                                sub_id=str(event.get("sub_id") or ""),
+                                                ok=bool(event.get("ok", True)),
+                                                answer=str(event.get("answer") or ""),
+                                                error=str(event.get("error") or ""),
+                                                duration_s=event.get("duration_s"),
+                                                steps=int(event.get("steps") or 0),
+                                                tools_used=event.get("tools_list") if isinstance(event.get("tools_list"), list) else event.get("tools_used"),
+                                                turn_index=graph_turn_index,
+                                            ))
+                                        if sge:
+                                            yield sge
+                                        if etype == "subagent_tool" and event.get("graph_changed"):
+                                            yield {"type": "graph_changed", "tool": str(event.get("name") or "subagent"),
+                                                   "subagent": str(event.get("codename") or ""), "auto": True}
+                                    except Exception:  # noqa: BLE001
+                                        db.rollback()
                             result = delegate_result(results, ctx=tool_ctx,
                                                      save=bool(parsed.get("save_as_artifacts")))
                             ok = bool(result.get("ok"))
@@ -1148,29 +1321,72 @@ def run_stream(
                 if isinstance(action, dict) and action.get("type") == "plan":
                     prefs = store.set_prefs(db, user["id"], chat["id"], {"plan": action.get("steps")})
                     yield {"type": "plan", "steps": action.get("steps") or []}
+                    try:
+                        pl_ge = _graph_event(session_graph.record_plan(
+                            db, chat["id"], action.get("steps") or [], turn_index=graph_turn_index,
+                        ))
+                        if pl_ge:
+                            yield pl_ge
+                    except Exception:  # noqa: BLE001
+                        db.rollback()
                     action = None
                 if result.get("change_id") or result.get("files_changed") or result.get("files_deleted"):
                     yield {"type": "workspace_changed", "tool": name}
                 if result.get("graph_changed"):
                     yield {"type": "graph_changed", "tool": name}
+                elif ok and (scope is None or getattr(scope, "writable", False)):
+                    try:
+                        from . import graph as project_graph
+
+                        kg_scope = project_graph.scope_key(
+                            project_id=getattr(scope, "project_id", None),
+                            user_id=int(user["id"]),
+                        )
+                        kg_out = project_graph.sync_from_tool_result(
+                            db,
+                            scope=kg_scope,
+                            chat_id=chat["id"],
+                            project_id=getattr(scope, "project_id", None),
+                            project_name=getattr(scope, "name", "") or "",
+                            tool_name=name,
+                            arguments=parsed,
+                            result=result,
+                        )
+                        if kg_out:
+                            yield {"type": "graph_changed", "tool": name, "auto": True}
+                    except Exception:  # noqa: BLE001
+                        db.rollback()
                 if ok and result.get("journal_changed"):
                     yield {"type": "journal_changed", "tool": name}
                 if ok and spec is not None and spec.category == "Literature" and spec.mutates:
                     yield {"type": "library_changed", "tool": name}
                 for artifact_event in artifact_events:
                     yield {**artifact_event, "call_id": call_id}
+                dur_s = elapsed_s if elapsed_s is not None else (time.monotonic() - started)
+                res_preview = store.preview(result)
                 yield {
                     "type": "tool_result",
                     "id": call_id,
                     "name": name,
                     "ok": ok,
                     "summary": summary,
-                    "preview": store.preview(result),
+                    "preview": res_preview,
                     "client_action": action,
                     "message_id": tool_message["id"],
-                    "duration_ms": int((elapsed_s if elapsed_s is not None else time.monotonic() - started) * 1000),
+                    "duration_ms": int(dur_s * 1000),
                     "parallel": ran_parallel,
                 }
+                graph_fed_from.append(f"tool:{call_id}")
+                try:
+                    tr_ge = _graph_event(session_graph.record_tool_result(
+                        db, chat["id"], call_id=call_id, name=name, arguments=parsed,
+                        result=result, ok=ok, summary=str(summary or ""), preview=res_preview,
+                        duration_s=round(dur_s, 2), turn_index=graph_turn_index,
+                    ))
+                    if tr_ge:
+                        yield tr_ge
+                except Exception:  # noqa: BLE001
+                    db.rollback()
                 if new_packs:
                     added = load_packs(new_packs)
                     if added:
@@ -1208,6 +1424,11 @@ def run_stream(
             "stats": {**totals, "duration_s": round(time.monotonic() - turn_started, 1)},
         }
     finally:
+        if live_model_key:
+            try:
+                session_graph.clear_live_model_step(db, chat["id"], live_model_key)
+            except Exception:  # noqa: BLE001
+                db.rollback()
         if stopped:
             if full_text and last_assistant is None:
                 store.add_message(

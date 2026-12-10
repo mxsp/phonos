@@ -13,8 +13,8 @@ Phonos is an integration and execution workbench, not a substitute for experimen
 - **Unified project and pipeline workbench** — Organize sequences, PDB/mmCIF/SDF/MOL2 files, discovery jobs, project data, and batch runs.
 - **Interactive 3D molecular viewer** — Inspect structures with Mol\*, confidence or confidence-like coloring, ligand and pocket focus, distance/contact analysis, side-by-side comparison, and publication-style renders.
 - **Python notebook IDE** — Run Python, Biopython, RDKit, NumPy, pandas, SciPy, and Phonos SDK workflows. The local kernel is available without Docker, or work can run in an isolated container kernel.
-- **Discovery Copilot** — Use local or cloud language models together with scientific tools for analysis, report generation, model execution, and project-context workflows.
-- **Laboratory collaboration** — Assign lab and project roles, invite local users, share projects and data, and separate administrator, scientist, operator, and viewer permissions.
+- **Discovery Copilot & Project Knowledge Graph Auto-Map** — Use local or cloud language models together with scientific tools for analysis, report generation, model execution, and project-context workflows; click **Auto-Map** in any project's Graph tab to automatically map structures, ligands, sequences, compounds, papers, jobs, notebooks, and team members.
+- **Laboratory collaboration & Direct Project Chat** — Assign lab and project roles, invite local users, share projects and data, and collaborate in real-time project channels supporting reference image uploads/paste/drop with fullscreen lightbox, project file links, `@copilot` AI mentions, an inside-project `Chat | Copilot` switch, and a dedicated `Full Window` Team Chat workspace.
 - **Execution oversight** — Monitor jobs, worker heartbeats, model health, running containers, and failures from the admin dashboard.
 - **Local and LAN operation** — Run a sandbox playground or a production lab, with SQLite or PostgreSQL/Redis-backed Docker deployment options.
 

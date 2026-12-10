@@ -878,3 +878,27 @@ browser containers stop with Phonos. Details: `deploy/models/README.md` → *Exp
 ### Tests
 
 `tests/test_agent_notebook.py`, `tests/test_agent_vision.py`, `tests/test_autostart.py`.
+
+
+---
+
+## Project Coworking (`v1.9.220`): Direct Project Chat `@copilot` & Graph Auto-Map
+
+### Direct Project Chat (`@copilot` & Reference Images)
+Project members can collaborate in real time inside each project's **Chat** tab (with an inside-project `[ Chat | Copilot ]` toggle and a `Full Window` dedicated Team Chat view at `/dashboard#chat/project/<id>`):
+
+- **Endpoints (`phonos_app/routes/api_messages.py`)**:
+  - `GET /api/projects/<project_id>/chat/context` — Returns project members (for `@member` autocomplete), project files (for `Project File` references), and `@copilot` readiness status.
+  - `POST /api/projects/<project_id>/messages/upload` — Uploads reference images/files into project-scoped attachment storage, returning safe tokens and preview URLs without exposing server filesystem paths.
+  - `GET /api/projects/<project_id>/messages/uploads/<filename>` & `GET /api/projects/<project_id>/messages/attachments/<attachment_id>` (`?thumb=1`, `?download=1`) — Authenticated project-member serving with `X-Content-Type-Options: nosniff`.
+  - `POST /api/projects/<project_id>/messages` — Stores member messages with optional `attachments`, `file_id` project file references, `parent_message_id` replies, and triggers `_generate_project_copilot_reply` whenever `@copilot` is mentioned (or `invoke_copilot=True`). Attached reference images are forwarded as multimodal vision inputs when the configured Copilot LLM supports vision; if no LLM key is configured, a project-grounded fallback reply is posted.
+- **Real-Time SocketIO (`phonos_app/socket_handlers.py`)**: Authenticated `join_project`, `leave_project`, and `project_chat_typing` events broadcast new messages, Copilot replies, reactions, and typing indicators to `project_<id>`.
+
+### Project Knowledge Graph Auto-Map
+- **Endpoint**: `POST /api/agent/graph/auto-map` (`phonos_app/agent/router_extra.py` → `auto_map_project` in `phonos_app/agent/graph.py`).
+- **Deterministic Extraction + Optional LLM Enrichment**:
+  - Imports core Phonos project entities (`Project`, `File`, `Job`, `Model`) plus `Member` and `Notebook` nodes (`source="auto_map"` in `phonos_app/agent/graph_policy.py`).
+  - Parses PDB/mmCIF headers, chains, resolution, non-solvent `HETATM` ligands, and `REMARK` literature IDs; FASTA UniProt accessions, proteins, genes (`GN=`), and organisms (`OS=`); SMILES/ChEMBL/PubChem compounds; PMID/DOI/arXiv citations across files, jobs, journal entries, and Project Chat messages; and job input/output/chaining edges.
+  - Optionally runs an LLM semantic pass (`use_ai=true`) when a Copilot provider is configured.
+- **UI**: Triggered via the **Auto-Map** button in `static/js/phonos_graph.js` (Project → **Graph** tab).
+- **Tests**: Covered by `tests/test_project_coworking.py` and `tests/test_graph_policy.py`.

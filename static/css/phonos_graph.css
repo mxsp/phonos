@@ -1,25 +1,26 @@
 /* Phonos knowledge graph view (js/phonos_graph.js). Self-contained: it is used on the Project page,
    which does not load Copilot's stylesheet. Colours come from css/variables.css with fallbacks. */
-.pg-btn { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 11px;
-    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.24)); border-radius: var(--radius-sm, 4px);
-    background: var(--bg-card, #30404D); color: var(--text-primary, #F5F8FA); font: inherit; font-size: 0.76rem; cursor: pointer; text-decoration: none; }
-.pg-btn:hover { background: var(--bg-hover, #3D4F5D); border-color: var(--border-color-light, rgba(255, 255, 255, 0.4)); }
+.pg-btn { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 9px;
+    background: #242426; color: #F5F5F7; font: inherit; font-size: 0.78rem; font-weight: 500; cursor: pointer; text-decoration: none;
+    transition: background-color 150ms ease, border-color 150ms ease; }
+.pg-btn:hover { background: #2C2C2E; border-color: rgba(255, 255, 255, 0.22); }
 .pg-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.pg-btn-primary { background: var(--accent-primary, #0F9960); border-color: var(--accent-primary, #0F9960); color: #fff; }
-.pg-btn-primary:hover { background: var(--accent-primary-light, #34d399); border-color: var(--accent-primary-light, #34d399); color: #082a1d; }
-.pg-btn-sm { padding: 5px 9px; font-size: 0.7rem; }
-.pg-icon-btn { appearance: none; width: 28px; height: 28px; display: inline-grid; place-items: center; border: 1px solid transparent;
-    border-radius: var(--radius-sm, 4px); background: transparent; color: var(--text-tertiary, #AFBDCC); cursor: pointer; }
-.pg-icon-btn:hover { background: var(--bg-hover, #3D4F5D); color: var(--text-primary, #F5F8FA); }
-.pg-link-btn { appearance: none; border: 0; background: none; padding: 0; font: inherit; font-size: 0.7rem; color: var(--accent-primary-light, #34d399); cursor: pointer; }
+.pg-btn-primary { background: #0A84FF; border-color: #0A84FF; color: #FFFFFF; font-weight: 600; }
+.pg-btn-primary:hover { background: #2997FF; border-color: #2997FF; color: #FFFFFF; }
+.pg-btn-sm { padding: 6px 11px; font-size: 0.75rem; }
+.pg-icon-btn { appearance: none; width: 30px; height: 30px; display: inline-grid; place-items: center; border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 8px; background: rgba(255, 255, 255, 0.04); color: #AEAEB2; cursor: pointer; }
+.pg-icon-btn:hover { background: rgba(255, 255, 255, 0.10); color: #F5F5F7; }
+.pg-link-btn { appearance: none; border: 0; background: none; padding: 0; font: inherit; font-size: 0.75rem; color: #409CFF; cursor: pointer; }
 .pg-link-btn:hover { text-decoration: underline; }
-.pg-input { box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--border-color, rgba(255, 255, 255, 0.24));
-    border-radius: var(--radius-sm, 4px); background: var(--bg-body, #293742); color: var(--text-primary, #F5F8FA); font: inherit; font-size: 0.78rem; }
-.pg-input:focus { outline: none; border-color: var(--accent-primary, #0F9960); }
-.pg-input::placeholder { color: var(--text-muted, #A3B3C5); }
-.pg-muted { color: var(--text-tertiary, #AFBDCC); font-size: 0.76rem; line-height: 1.5; }
-.pg-error { margin: 0 14px 8px; padding: 7px 10px; border-radius: var(--radius-sm, 4px); font-size: 0.78rem; color: #ffd7d7;
-    background: rgba(219, 55, 55, 0.15); border: 1px solid rgba(219, 55, 55, 0.5); }
+.pg-input { box-sizing: border-box; padding: 7px 10px; border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 9px; background: rgba(255, 255, 255, 0.05); color: #F5F5F7; font: inherit; font-size: 0.8rem; }
+.pg-input:focus { outline: none; border-color: #0A84FF; box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.28); }
+.pg-input::placeholder { color: #8E8E93; }
+.pg-muted { color: #AEAEB2; font-size: 0.78rem; line-height: 1.5; }
+.pg-error { margin: 0 14px 8px; padding: 8px 12px; border-radius: 9px; font-size: 0.78rem; color: #FFB4AE;
+    background: rgba(255, 69, 58, 0.14); border: 1px solid rgba(255, 69, 58, 0.35); }
 .pg-error[hidden], .pg-dd-menu[hidden], .pg-dd-badge[hidden] { display: none; }
 .pg-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 12px 14px 8px; }
 .pg-panel-head h2 { margin: 0; font-size: 0.98rem; }

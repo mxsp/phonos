@@ -678,6 +678,561 @@ def build_from_project(db, project_id: int, *, limit: int = 500) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Auto-Map: deep project knowledge graph builder (files, jobs, structures,
+# sequences, compounds, members, notebooks, literature, chat + optional AI)
+# ---------------------------------------------------------------------------
+_AUTOMAP_PDB_TEXT_RE = re.compile(r"\b(?:PDB(?:\s*ID)?[:\s#-]+)([0-9][A-Za-z0-9]{3})\b", re.I)
+_AUTOMAP_PDB_FILE_RE = re.compile(r"(?:^|[^A-Za-z0-9])([0-9][A-Za-z0-9]{3})(?:\.pdb|\.cif|\.mmcif)$", re.I)
+_AUTOMAP_UNIPROT_FASTA_RE = re.compile(r"(?:sp|tr)\|([A-Z0-9]{6,10})\|([A-Za-z0-9_]+)\s*([^\n]*)")
+_AUTOMAP_UNIPROT_TEXT_RE = re.compile(r"\b(?:UniProt[:\s#-]+)([A-Z][0-9][A-Z0-9]{3}[0-9](?:[A-Z0-9]{4})?)\b", re.I)
+_AUTOMAP_CHEMBL_RE = re.compile(r"\b(CHEMBL\d{2,9})\b", re.I)
+_AUTOMAP_CID_RE = re.compile(r"\b(?:PubChem\s*)?CID[:\s#-]+(\d{1,10})\b", re.I)
+_AUTOMAP_PMID_RE = re.compile(r"\bPMID[:\s#-]+(\d{5,9})\b", re.I)
+_AUTOMAP_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[A-Za-z0-9._;()/:+-]{3,90})\b")
+_AUTOMAP_ARXIV_RE = re.compile(r"\barXiv[:\s#-]*(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.I)
+_AUTOMAP_SKIP_HETATM = {
+    "HOH", "WAT", "DOD", "NA", "CL", "MG", "ZN", "CA", "K", "SO4", "PO4",
+    "GOL", "EDO", "PEG", "DMS", "ACE", "NME", "MSE", "TRS", "ACT", "FMT",
+}
+
+
+def _safe_read_file_text(path: str | None, max_bytes: int = 128 * 1024) -> str:
+    import os
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(max_bytes)
+    except Exception:
+        return ""
+
+
+def _parse_pdb_metadata(text: str, filename: str) -> dict:
+    """Extract PDB code, title, resolution, chains, and non-solvent ligands from PDB/mmCIF text."""
+    pdb_id = ""
+    title_parts: list[str] = []
+    resolution = None
+    chains: set[str] = set()
+    ligands: set[str] = set()
+
+    for line in text.splitlines()[:2500]:
+        if line.startswith("HEADER") and len(line) >= 66:
+            cand = line[62:66].strip().upper()
+            if re.match(r"^[0-9][A-Z0-9]{3}$", cand):
+                pdb_id = cand
+        elif line.startswith("TITLE"):
+            part = line[10:].strip()
+            if part:
+                title_parts.append(part)
+        elif line.startswith("REMARK   2 RESOLUTION."):
+            m = re.search(r"(\d+\.\d+)\s*ANGSTROM", line, re.I)
+            if m:
+                resolution = m.group(1)
+        elif line.startswith("ATOM  ") and len(line) >= 22:
+            ch = line[21].strip()
+            if ch:
+                chains.add(ch)
+        elif line.startswith("HETATM") and len(line) >= 20:
+            res = line[17:20].strip().upper()
+            if res and len(res) >= 2 and res not in _AUTOMAP_SKIP_HETATM and re.match(r"^[A-Z0-9]{2,4}$", res):
+                ligands.add(res)
+        elif line.startswith("_entry.id"):
+            parts = line.split()
+            if len(parts) >= 2 and re.match(r"^[0-9][A-Za-z0-9]{3}$", parts[1]):
+                pdb_id = parts[1].upper()
+        elif line.startswith("_struct.title"):
+            t = line[len("_struct.title"):].strip().strip("'\"")
+            if t and not title_parts:
+                title_parts.append(t)
+
+    if not pdb_id:
+        m = _AUTOMAP_PDB_FILE_RE.search(filename or "")
+        if m:
+            pdb_id = m.group(1).upper()
+
+    return {
+        "pdb_id": pdb_id,
+        "title": " ".join(title_parts)[:180],
+        "resolution": resolution,
+        "chains": sorted(chains)[:12],
+        "ligands": sorted(ligands)[:10],
+    }
+
+
+def _parse_fasta_entries(text: str) -> list[dict]:
+    """Parse FASTA entries, detecting UniProt headers, genes, organisms, and sequence types."""
+    entries: list[dict] = []
+    header = None
+    seq_parts: list[str] = []
+
+    def _flush():
+        if header is None:
+            return
+        seq = re.sub(r"[^A-Za-z]", "", "".join(seq_parts)).upper()
+        if not seq:
+            return
+        acgt = sum(1 for c in seq if c in "ACGTUN")
+        is_nucl = len(seq) >= 12 and (acgt / max(1, len(seq))) > 0.92
+        entry = {"header": header, "length": len(seq), "kind": "Gene" if is_nucl else "Protein"}
+        m_uni = _AUTOMAP_UNIPROT_FASTA_RE.search(header)
+        if m_uni:
+            entry["accession"] = m_uni.group(1).upper()
+            entry["entry_name"] = m_uni.group(2)
+            rest = m_uni.group(3)
+            m_os = re.search(r"OS=([^=]+?)(?:\s+OX=|\s+GN=|\s+PE=|$)", rest)
+            m_gn = re.search(r"GN=([A-Za-z0-9_.-]+)", rest)
+            clean_desc = re.split(r"\s+(?:OS|OX|GN|PE|SV)=", rest)[0].strip()
+            entry["name"] = clean_desc or entry["entry_name"]
+            if m_os:
+                entry["organism"] = m_os.group(1).strip()
+            if m_gn:
+                entry["gene"] = m_gn.group(1).strip()
+        else:
+            first_token = header.split()[0][:60]
+            entry["name"] = header[:120]
+            entry["id"] = first_token
+        entries.append(entry)
+
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            _flush()
+            header = line[1:].strip()
+            seq_parts = []
+            if len(entries) >= 12:
+                break
+        elif header is not None:
+            seq_parts.append(line)
+    _flush()
+    return entries
+
+
+def _ai_enrich_automap(db, project_name: str, project_id: int, digest: str) -> tuple[list[dict], list[dict], bool]:
+    """Optional LLM pass proposing high-value semantic scientific nodes & relationships."""
+    from . import llm as agent_llm
+    from . import settings as agent_settings
+
+    try:
+        info = agent_settings.provider(db)
+        if not (info.get("base_url") and (info.get("keyless") or info.get("api_key"))):
+            return [], [], False
+    except Exception:
+        return [], [], False
+
+    prompt = (
+        f"You are building a scientific knowledge graph for Phonos project '{project_name}' (project:{project_id}).\n"
+        "From the project digest below, extract up to 12 concise, factual scientific entities (Protein, Structure, "
+        "Compound, Target, Gene, Pathway, Disease, Finding) and relationships connecting them to each other or to "
+        f"project:{project_id}. Return STRICT JSON only with keys 'nodes' and 'edges':\n"
+        '{"nodes": [{"key": "protein:ID", "label": "Protein", "name": "Readable name", "props": {}}], '
+        '"edges": [{"src": "project:' + str(project_id) + '", "dst": "protein:ID", "rel": "STUDIES", "confidence": 0.9}]}\n'
+        "Only emit entities clearly supported by the digest. Never fabricate experimental metrics.\n\n"
+        f"Project digest:\n{digest[:6000]}"
+    )
+    try:
+        chunks: list[str] = []
+        done_text = ""
+        for ev in agent_llm.stream_completion(
+            info,
+            model=info.get("model") or "",
+            messages=[{"role": "user", "content": prompt}],
+            tools=None,
+            temperature=0.1,
+            timeout=25,
+            max_tokens=1200,
+        ):
+            if ev.get("type") == "text" and ev.get("text"):
+                chunks.append(ev["text"])
+            elif ev.get("type") == "done":
+                done_text = ev.get("content") or ""
+        raw_text = (done_text or "".join(chunks)).strip()
+        m = re.search(r"\{[\s\S]*\}", raw_text)
+        if not m:
+            return [], [], False
+        parsed = json.loads(m.group(0))
+        out_nodes = [n for n in (parsed.get("nodes") or []) if isinstance(n, dict) and n.get("key")][:15]
+        out_edges = [e for e in (parsed.get("edges") or []) if isinstance(e, dict) and e.get("src") and e.get("dst")][:25]
+        return out_nodes, out_edges, bool(out_nodes or out_edges)
+    except Exception:
+        return [], [], False
+
+
+def auto_map_project(db, project_id: int, *, use_ai: bool = True, limit: int = 500) -> dict:
+    """Automatically map a project's full scientific & collaboration graph.
+
+    1. Imports core Phonos entities (Project, Jobs, Models, Files, Pipelines, Flows).
+    2. Extracts rich scientific & coworking links:
+       - Project members, Notebooks, Copilot artifacts, Paper library, Research journal
+       - Job input/output file links and campaign chaining
+       - PDB/mmCIF structures & ligands, FASTA proteins/genes/organisms, SMILES/ChEMBL/PubChem compounds
+       - Scientific identifiers (PDB, UniProt, PMID, DOI, arXiv, ChEMBL, CID) across notes & project chat
+    3. Optionally enriches with semantic relationships via Copilot's configured LLM.
+    """
+    ensure_schema(db)
+    base = build_from_project(db, project_id, limit=limit)
+    scope = base["scope"]
+    pkey = f"project:{int(project_id)}"
+
+    project = as_dict(db.execute(
+        "SELECT id, name, description, notes FROM projects WHERE id = %s", (project_id,)
+    ).fetchone()) or {}
+    project_name = project.get("name") or pkey
+
+    nodes_by_key: dict[str, dict] = {}
+    edges: list[dict] = []
+    counts = {"structures": 0, "proteins": 0, "compounds": 0, "papers": 0, "members": 0, "notebooks": 0, "findings": 0}
+
+    def add_node(key: str, label: str, name: str, props: dict | None = None) -> str | None:
+        if not key or not _KEY_RE.match(key):
+            return None
+        clean_props = {k: v for k, v in (props or {}).items() if v not in (None, "", [], {})}
+        if key in nodes_by_key:
+            nodes_by_key[key]["props"].update(clean_props)
+            if name and len(name) > len(nodes_by_key[key]["name"]):
+                nodes_by_key[key]["name"] = name[:200]
+        else:
+            nodes_by_key[key] = {
+                "key": key,
+                "label": label,
+                "name": " ".join(str(name or key.split(":", 1)[-1]).split())[:200],
+                "props": clean_props,
+            }
+        return key
+
+    def add_edge(src: str | None, dst: str | None, rel: str, *, evidence: str = "auto_map",
+                 confidence: float | None = None, props: dict | None = None) -> None:
+        if not src or not dst or src == dst:
+            return
+        if not _KEY_RE.match(src) or not _KEY_RE.match(dst):
+            return
+        edges.append({
+            "src": src,
+            "dst": dst,
+            "rel": rel,
+            "props": props or {},
+            "confidence": confidence,
+            "evidence": evidence[:240] if evidence else "auto_map",
+        })
+
+    def scan_text_entities(text: str, origin_key: str, origin_label: str) -> None:
+        if not text:
+            return
+        for m in _AUTOMAP_PDB_TEXT_RE.finditer(text):
+            code = m.group(1).upper()
+            skey = add_node(f"structure:{code}", "Structure", f"PDB {code}", {"pdb_id": code})
+            if skey:
+                add_edge(origin_key, skey, "REFERENCES_STRUCTURE", evidence=origin_label, confidence=0.92)
+                if origin_key != pkey:
+                    add_edge(pkey, skey, "STUDIES", evidence=origin_label, confidence=0.85)
+        for m in _AUTOMAP_UNIPROT_TEXT_RE.finditer(text):
+            acc = m.group(1).upper()
+            pr_key = add_node(f"protein:{acc}", "Protein", f"UniProt {acc}", {"accession": acc})
+            if pr_key:
+                add_edge(origin_key, pr_key, "REFERENCES_PROTEIN", evidence=origin_label, confidence=0.92)
+                if origin_key != pkey:
+                    add_edge(pkey, pr_key, "STUDIES", evidence=origin_label, confidence=0.85)
+        for m in _AUTOMAP_CHEMBL_RE.finditer(text):
+            cid = m.group(1).upper()
+            ckey = add_node(f"compound:{cid}", "Compound", cid, {"chembl_id": cid})
+            if ckey:
+                add_edge(origin_key, ckey, "REFERENCES_COMPOUND", evidence=origin_label, confidence=0.92)
+                if origin_key != pkey:
+                    add_edge(pkey, ckey, "STUDIES", evidence=origin_label, confidence=0.85)
+        for m in _AUTOMAP_CID_RE.finditer(text):
+            cid = m.group(1)
+            ckey = add_node(f"compound:CID{cid}", "Compound", f"PubChem CID {cid}", {"cid": cid})
+            if ckey:
+                add_edge(origin_key, ckey, "REFERENCES_COMPOUND", evidence=origin_label, confidence=0.90)
+                if origin_key != pkey:
+                    add_edge(pkey, ckey, "STUDIES", evidence=origin_label, confidence=0.85)
+        for m in _AUTOMAP_PMID_RE.finditer(text):
+            pmid = m.group(1)
+            pk = add_node(f"paper:PMID_{pmid}", "Paper", f"PMID:{pmid}", {"pmid": pmid})
+            if pk:
+                add_edge(origin_key, pk, "CITES", evidence=origin_label, confidence=0.95)
+        for m in _AUTOMAP_DOI_RE.finditer(text):
+            doi = m.group(1).rstrip(".")
+            slug = _kg_slug(doi, 80)
+            pk = add_node(f"paper:doi_{slug}", "Paper", f"DOI {doi}", {"doi": doi})
+            if pk:
+                add_edge(origin_key, pk, "CITES", evidence=origin_label, confidence=0.95)
+        for m in _AUTOMAP_ARXIV_RE.finditer(text):
+            ax = m.group(1)
+            pk = add_node(f"paper:arxiv_{_kg_slug(ax, 40)}", "Paper", f"arXiv:{ax}", {"arxiv_id": ax})
+            if pk:
+                add_edge(origin_key, pk, "CITES", evidence=origin_label, confidence=0.95)
+
+    # 1. Project description & notes
+    scan_text_entities(
+        "\n".join(filter(None, [project.get("name"), project.get("description"), project.get("notes")])),
+        pkey,
+        "project:metadata",
+    )
+
+    # 2. Members / collaborators
+    member_by_uid: dict[int, str] = {}
+    try:
+        members = as_dicts(db.execute(
+            "SELECT u.id, u.username, pa.role FROM project_assignments pa "
+            "JOIN users u ON pa.user_id = u.id WHERE pa.project_id = %s LIMIT 100",
+            (project_id,),
+        ).fetchall())
+        for m in members:
+            mslug = _kg_slug(m.get("username") or m["id"], 60)
+            mkey = add_node(f"member:{mslug}", "Member", m.get("username") or f"User {m['id']}",
+                            {"role": m.get("role"), "user_id": m["id"]})
+            if mkey:
+                member_by_uid[int(m["id"])] = mkey
+                add_edge(pkey, mkey, "HAS_MEMBER", evidence="project:team")
+                counts["members"] += 1
+    except Exception:
+        db.rollback()
+
+    # 3. Notebooks
+    try:
+        nbs = as_dicts(db.execute(
+            "SELECT id, name, description, kernel_type FROM notebooks "
+            "WHERE project_id = %s AND COALESCE(is_deleted, 0) = 0 LIMIT 100",
+            (project_id,),
+        ).fetchall())
+        for nb in nbs:
+            nkey = add_node(f"notebook:{nb['id']}", "Notebook", nb.get("name") or f"Notebook {nb['id']}",
+                            {"kernel": nb.get("kernel_type"), "description": (nb.get("description") or "")[:240]})
+            if nkey:
+                add_edge(pkey, nkey, "HAS_NOTEBOOK", evidence="project:notebooks")
+                scan_text_entities(f"{nb.get('name') or ''} {nb.get('description') or ''}", nkey, f"notebook:{nb['id']}")
+                counts["notebooks"] += 1
+    except Exception:
+        db.rollback()
+
+    # 4. Project Files — deep scientific content inspection
+    files = as_dicts(db.execute(
+        "SELECT id, name, path, size, notes, creator_id FROM files WHERE project_id = %s ORDER BY created_at DESC LIMIT %s",
+        (project_id, min(limit, 200)),
+    ).fetchall())
+    file_by_name: dict[str, str] = {}
+    digest_lines: list[str] = [f"Project: {project_name}", f"Description: {str(project.get('description') or '')[:300]}"]
+
+    for item in files:
+        fid = item["id"]
+        fname = str(item.get("name") or f"file_{fid}")
+        fkey = f"file:{fid}"
+        file_by_name[fname.lower()] = fkey
+        ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+        if item.get("creator_id") in member_by_uid:
+            add_edge(member_by_uid[int(item["creator_id"])], fkey, "UPLOADED", evidence=f"file:{fid}")
+        scan_text_entities(f"{fname}\n{item.get('notes') or ''}", fkey, f"file:{fid}")
+
+        content = ""
+        if ext in ("pdb", "cif", "mmcif", "fasta", "fa", "faa", "fna", "smi", "smiles", "txt", "md", "csv", "tsv", "json"):
+            content = _safe_read_file_text(item.get("path"), max_bytes=96 * 1024)
+
+        if ext in ("pdb", "cif", "mmcif"):
+            meta = _parse_pdb_metadata(content, fname)
+            s_id = meta["pdb_id"] or _kg_slug(fname.rsplit(".", 1)[0], 60)
+            s_name = f"PDB {meta['pdb_id']}" if meta["pdb_id"] else fname.rsplit(".", 1)[0]
+            if meta["title"]:
+                s_name = f"{s_name} — {meta['title'][:80]}"
+            skey = add_node(
+                f"structure:{s_id}", "Structure", s_name,
+                {"pdb_id": meta["pdb_id"] or None, "resolution": meta["resolution"],
+                 "chains": ", ".join(meta["chains"]) if meta["chains"] else None, "source_file": fname},
+            )
+            if skey:
+                add_edge(fkey, skey, "CONTAINS_STRUCTURE", evidence=f"file:{fid}", confidence=1.0)
+                add_edge(pkey, skey, "STUDIES", evidence=f"file:{fid}", confidence=0.95)
+                digest_lines.append(f"Structure file {fname}: {s_name} (chains={meta['chains']}, ligands={meta['ligands']})")
+            for lig in meta["ligands"]:
+                ckey = add_node(f"compound:lig_{_kg_slug(lig, 24)}", "Compound", f"Ligand {lig}", {"het_code": lig})
+                if ckey and skey:
+                    add_edge(skey, ckey, "HAS_LIGAND", evidence=f"file:{fid}", confidence=0.95)
+            if content:
+                scan_text_entities(content[:16000], skey or fkey, f"file:{fid}")
+        elif ext in ("fasta", "fa", "faa", "fna") and content:
+            entries = _parse_fasta_entries(content)
+            for idx, ent in enumerate(entries):
+                ent_label = ent["kind"]
+                ent_id = ent.get("accession") or _kg_slug(ent.get("id") or f"{fname}_{idx + 1}", 60)
+                ekey = add_node(
+                    f"{ent_label.lower()}:{ent_id}", ent_label, ent["name"],
+                    {"accession": ent.get("accession"), "gene": ent.get("gene"),
+                     "organism": ent.get("organism"), "length": ent["length"], "source_file": fname},
+                )
+                if ekey:
+                    add_edge(fkey, ekey, "CONTAINS_SEQUENCE", evidence=f"file:{fid}", confidence=1.0)
+                    add_edge(pkey, ekey, "STUDIES", evidence=f"file:{fid}", confidence=0.95)
+                    if ent.get("gene") and ent_label == "Protein":
+                        gkey = add_node(f"gene:{_kg_slug(ent['gene'], 50)}", "Gene", ent["gene"])
+                        add_edge(gkey, ekey, "ENCODES", evidence=f"file:{fid}", confidence=0.98)
+                    if ent.get("organism"):
+                        okey = add_node(f"organism:{_kg_slug(ent['organism'], 60)}", "Organism", ent["organism"])
+                        add_edge(ekey, okey, "FROM_ORGANISM", evidence=f"file:{fid}", confidence=0.95)
+            if entries:
+                digest_lines.append(f"FASTA {fname}: " + ", ".join(e["name"][:50] for e in entries[:5]))
+        elif ext in ("smi", "smiles") and content:
+            for idx, raw_line in enumerate(content.splitlines()[:15]):
+                parts = raw_line.strip().split()
+                if not parts:
+                    continue
+                smi = parts[0]
+                cname = " ".join(parts[1:])[:80] if len(parts) > 1 else f"Compound {idx + 1}"
+                ckey = add_node(f"compound:{_kg_slug(cname or f'smi_{fid}_{idx}', 60)}", "Compound", cname,
+                                {"smiles": smi[:240], "source_file": fname})
+                if ckey:
+                    add_edge(fkey, ckey, "CONTAINS_COMPOUND", evidence=f"file:{fid}", confidence=0.95)
+                    add_edge(pkey, ckey, "STUDIES", evidence=f"file:{fid}", confidence=0.9)
+        elif content:
+            scan_text_entities(content[:24000], fkey, f"file:{fid}")
+
+    # 5. Jobs — link input files, output files, sequences, parameters & chaining
+    jobs = as_dicts(db.execute(
+        "SELECT job_id, name, model, status, sequence, input_file_id, output_display_name, creator_id, metadata, job_data "
+        "FROM jobs WHERE project_id = %s ORDER BY created_at DESC LIMIT %s",
+        (project_id, min(limit, 200)),
+    ).fetchall())
+    for job in jobs:
+        jid = str(job["job_id"])
+        jkey = f"job:{jid}"
+        if job.get("input_file_id"):
+            add_edge(jkey, f"file:{job['input_file_id']}", "USED_INPUT", evidence=f"job:{jid}", confidence=1.0)
+        if job.get("creator_id") in member_by_uid:
+            add_edge(member_by_uid[int(job["creator_id"])], jkey, "LAUNCHED", evidence=f"job:{jid}")
+        out_name = str(job.get("output_display_name") or "").strip().lower()
+        if out_name and out_name in file_by_name:
+            add_edge(jkey, file_by_name[out_name], "PRODUCED", evidence=f"job:{jid}", confidence=1.0)
+
+        meta = load_json(job.get("metadata"), {}) or {}
+        jdata = load_json(job.get("job_data"), {}) or {}
+        if isinstance(jdata, dict) and jdata.get("source_job_id"):
+            add_edge(f"job:{jdata['source_job_id']}", jkey, "NEXT_STAGE", evidence=f"job:{jid}", confidence=1.0)
+        blob = " ".join(filter(None, [
+            str(job.get("name") or ""),
+            json.dumps(meta, default=str)[:1500] if meta else "",
+            json.dumps(jdata, default=str)[:1500] if jdata else "",
+        ]))
+        scan_text_entities(blob, jkey, f"job:{jid}")
+        digest_lines.append(f"Job {job.get('name') or jid} ({job.get('model')}, {job.get('status')})")
+
+    # 6. Project Chat discussions (extract shared scientific references & link Copilot findings)
+    try:
+        chat_rows = as_dicts(db.execute(
+            "SELECT id, content, message_type, file_id FROM project_messages "
+            "WHERE project_id = %s ORDER BY created_at DESC LIMIT 60",
+            (project_id,),
+        ).fetchall())
+        for crow in chat_rows:
+            ctext = str(crow.get("content") or "")
+            origin = f"file:{crow['file_id']}" if crow.get("file_id") else pkey
+            scan_text_entities(ctext, origin, f"chat:{crow['id']}")
+            if len(digest_lines) < 35 and len(ctext) > 15:
+                digest_lines.append(f"Chat: {ctext[:220]}")
+    except Exception:
+        db.rollback()
+
+    # 7. Paper library & Research journal entries in this scope
+    try:
+        papers = as_dicts(db.execute(
+            "SELECT id, paper_key, title, doi, pmid, year FROM phonos_agent_papers WHERE scope_key = %s LIMIT 100",
+            (scope,),
+        ).fetchall())
+        for p in papers:
+            pk = add_node(f"paper:{_kg_slug(p.get('paper_key') or p['id'], 80)}", "Paper",
+                          p.get("title") or p.get("paper_key") or f"Paper {p['id']}",
+                          {"doi": p.get("doi"), "pmid": p.get("pmid"), "year": p.get("year")})
+            if pk:
+                add_edge(pkey, pk, "CITES", evidence="library")
+    except Exception:
+        db.rollback()
+
+    try:
+        jentries = as_dicts(db.execute(
+            "SELECT id, kind, title, body FROM phonos_agent_journal WHERE scope_key = %s LIMIT 60",
+            (scope,),
+        ).fetchall())
+        for je in jentries:
+            title = je.get("title") or f"Journal #{je['id']}"
+            label = "Finding" if je.get("kind") in ("result", "decision", "hypothesis") else "Artifact"
+            jk = add_node(f"{label.lower()}:journal_{je['id']}", label, title, {"kind": je.get("kind")})
+            if jk:
+                add_edge(pkey, jk, "HAS_FINDING", evidence=f"journal:{je['id']}")
+                scan_text_entities(f"{title}\n{je.get('body') or ''}", jk, f"journal:{je['id']}")
+                counts["findings"] += 1
+    except Exception:
+        db.rollback()
+
+    # 8. Optional AI semantic enrichment
+    ai_enriched = False
+    if use_ai and len(digest_lines) > 1:
+        ai_nodes, ai_edges, ai_enriched = _ai_enrich_automap(db, project_name, project_id, "\n".join(digest_lines))
+        for raw_n in ai_nodes:
+            try:
+                add_node(
+                    _clean_key(raw_n.get("key")),
+                    _clean_label(raw_n.get("label"), str(raw_n.get("key") or "")),
+                    str(raw_n.get("name") or raw_n.get("key")),
+                    raw_n.get("props") if isinstance(raw_n.get("props"), dict) else {},
+                )
+            except GraphError:
+                continue
+        for raw_e in ai_edges:
+            try:
+                add_edge(
+                    _clean_key(raw_e.get("src")),
+                    _clean_key(raw_e.get("dst")),
+                    _clean_rel(raw_e.get("rel") or "RELATED_TO"),
+                    evidence="auto_map:ai",
+                    confidence=_confidence(raw_e.get("confidence")) if raw_e.get("confidence") is not None else 0.78,
+                )
+            except GraphError:
+                continue
+
+    # Count newly discovered entity classes
+    for n in nodes_by_key.values():
+        lbl = n.get("label")
+        if lbl == "Structure":
+            counts["structures"] += 1
+        elif lbl == "Protein":
+            counts["proteins"] += 1
+        elif lbl == "Compound":
+            counts["compounds"] += 1
+        elif lbl == "Paper":
+            counts["papers"] += 1
+
+    # Batch upsert all auto-mapped nodes & edges
+    batch_nodes = list(nodes_by_key.values())
+    totals = {
+        "nodes_created": int(base.get("nodes_created") or 0),
+        "nodes_updated": int(base.get("nodes_updated") or 0),
+        "edges_created": int(base.get("edges_created") or 0),
+        "edges_updated": int(base.get("edges_updated") or 0),
+        "skipped_nodes": int(base.get("skipped_nodes") or 0),
+        "skipped_edges": int(base.get("skipped_edges") or 0),
+    }
+    if batch_nodes or edges:
+        for start in range(0, max(len(batch_nodes), len(edges)), MAX_UPSERT // 2):
+            res = upsert(
+                db, scope,
+                batch_nodes[start:start + MAX_UPSERT // 2],
+                edges[start:start + MAX_UPSERT // 2],
+                source="auto_map",
+            )
+            for k in totals:
+                totals[k] += int(res.get(k) or 0)
+
+    return {
+        "scope": scope,
+        "jobs": int(base.get("jobs") or 0),
+        "files": int(base.get("files") or 0),
+        "models": int(base.get("models") or 0),
+        "summary": counts,
+        "ai_enriched": ai_enriched,
+        **totals,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Live on-the-go project database updater (auto-sync from tools & subagents)
 # ---------------------------------------------------------------------------
 def _kg_slug(value: object, limit: int = 120) -> str:

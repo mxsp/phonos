@@ -4011,3 +4011,48 @@ details.pa-tool-summary > summary {
         grid-template-columns: 1fr;
     }
 }
+
+/* =========================================================================
+   Copilot / Team Chat Segmented Mode Switch (Apple HIG)
+   ========================================================================= */
+.pa-mode-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.pa-mode-switch__seg {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 11px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: rgba(235, 235, 245, 0.66);
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.pa-mode-switch__seg:hover:not(.is-active) {
+    color: #f5f5f7;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.pa-mode-switch__seg.is-active {
+    background: #2c2c2e;
+    color: #f5f5f7;
+    cursor: default;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}

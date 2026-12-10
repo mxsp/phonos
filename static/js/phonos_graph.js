@@ -295,7 +295,8 @@
         if (!allNodes.length) {
             host.appendChild(h('div', { class: 'pg-graph-empty' }, [
                 h('p', { text: 'The graph is empty.' }),
-                h('p', { class: 'pg-muted', text: 'Import the project\'s jobs, models and files, or ask Copilot to record what it finds (proteins, compounds, targets, papers).' }),
+                h('p', { class: 'pg-muted', text: 'Run Auto-Map to scan this project\'s files, structures, sequences, jobs, team members and chat — or ask Copilot to add scientific findings.' }),
+                opts.onAutoMap ? button('Auto-Map project', 'pg-btn pg-btn-primary', opts.onAutoMap, 'spark') : null,
             ]));
             return null;
         }
@@ -938,11 +939,55 @@
         const given = function (fn) { return typeof fn === 'function' ? fn : null; };
         clear(host);
         const project = opts.projectId ? { id: opts.projectId, name: opts.projectName || ('Project ' + opts.projectId) } : null;
+        let autoMapBtn = null;
+        const runAutoMap = async function () {
+            if (!project) return;
+            if (autoMapBtn) {
+                autoMapBtn.disabled = true;
+                const sp = autoMapBtn.querySelector('span');
+                if (sp) sp.textContent = 'Auto-mapping…';
+            }
+            status.textContent = 'Auto-mapping project files, structures, jobs, members & chat…';
+            errorLine.setAttribute('hidden', '');
+            try {
+                const data = await api('POST', '/graph/auto-map' + projectQuery('?'), projectPayload({ use_ai: true }));
+                // Reset memoized coordinates so newly mapped clusters arrange cleanly
+                memo.pos = {};
+                await load();
+                const sum = data.summary || {};
+                const parts = [];
+                if (sum.structures) parts.push(sum.structures + ' structure' + (sum.structures === 1 ? '' : 's'));
+                if (sum.proteins) parts.push(sum.proteins + ' protein' + (sum.proteins === 1 ? '' : 's'));
+                if (sum.compounds) parts.push(sum.compounds + ' compound' + (sum.compounds === 1 ? '' : 's'));
+                if (sum.papers) parts.push(sum.papers + ' paper' + (sum.papers === 1 ? '' : 's'));
+                if (sum.members) parts.push(sum.members + ' member' + (sum.members === 1 ? '' : 's'));
+                if (data.jobs) parts.push(data.jobs + ' job' + (data.jobs === 1 ? '' : 's'));
+                if (data.files) parts.push(data.files + ' file' + (data.files === 1 ? '' : 's'));
+                const detail = parts.length ? (' (' + parts.join(', ') + ')') : '';
+                const aiTag = data.ai_enriched ? ' · AI enriched' : '';
+                status.textContent = 'Auto-mapped ' + (data.nodes_created + data.nodes_updated) + ' nodes, '
+                    + (data.edges_created + data.edges_updated) + ' links' + detail + aiTag + '.';
+            } catch (err) {
+                showError(err.message);
+            } finally {
+                if (autoMapBtn) {
+                    autoMapBtn.disabled = false;
+                    const sp = autoMapBtn.querySelector('span');
+                    if (sp) sp.textContent = 'Auto-Map';
+                }
+            }
+        };
+        if (project) {
+            autoMapBtn = button('Auto-Map', 'pg-btn pg-btn-sm pg-btn-primary', runAutoMap, 'spark');
+            autoMapBtn.title = 'Automatically scan project files (PDB, FASTA, SMILES), jobs, members, notebooks and chat to map relationships';
+        }
+
         host.appendChild(h('div', { class: 'pg-panel-head' }, [
             h('div', {}, [h('h2', { text: 'Knowledge graph' }),
                 h('p', { class: 'pg-muted', text: project ? ('Project "' + project.name + '": proteins, compounds, targets, papers, jobs and how they relate.') : 'Your personal graph. Pick a project to see its graph.' })]),
             h('div', { class: 'pg-panel-actions' }, [
-                project ? button('Import project data', 'pg-btn pg-btn-sm', async function () {
+                autoMapBtn,
+                project ? button('Import data', 'pg-btn pg-btn-sm', async function () {
                     try {
                         const data = await api('POST', '/graph/import' + projectQuery('?'), projectPayload({}));
                         status.textContent = 'Imported ' + data.jobs + ' jobs, ' + data.files + ' files, ' + data.models + ' models.';
@@ -1169,7 +1214,12 @@
         };
 
         const draw = function () {
-            graph = renderGraphCanvas(canvas, current, { onSelect: showNode, memo: memo, rebuild: function () { draw(); } });
+            graph = renderGraphCanvas(canvas, current, {
+                onSelect: showNode,
+                memo: memo,
+                rebuild: function () { draw(); },
+                onAutoMap: project ? runAutoMap : null,
+            });
             lastQuery = null;
             if (!graph) sideHint();
             if (search.value.trim()) find(false);

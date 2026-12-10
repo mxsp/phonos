@@ -810,6 +810,78 @@ def default_error_handler(e):
 
 
 # ============================================================================
+# PROJECT CHAT ROOMS - REAL-TIME COLLABORATION
+# ============================================================================
+def _can_join_project_room(project_id: int, user_id: int) -> bool:
+    try:
+        from .helpers import get_db, get_project_assignment
+        db = get_db()
+        if session.get('is_admin'):
+            row = db.execute('SELECT id FROM projects WHERE id = %s', (project_id,)).fetchone()
+            return row is not None
+        if get_project_assignment(db, project_id, user_id):
+            return True
+        row = db.execute('SELECT creator_id FROM projects WHERE id = %s', (project_id,)).fetchone()
+        return bool(row and row['creator_id'] == user_id)
+    except Exception:
+        return False
+
+
+@socketio.on('join_project')
+def handle_join_project(data):
+    """Join a project's real-time coworking & chat room."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return
+    try:
+        project_id = int((data or {}).get('project_id') or 0)
+    except (TypeError, ValueError):
+        return
+    if project_id <= 0 or not _can_join_project_room(project_id, int(user_id)):
+        return
+    room = f'project_{project_id}'
+    join_room(room)
+    emit('joined_project', {'project_id': project_id, 'room': room})
+
+
+@socketio.on('leave_project')
+def handle_leave_project(data):
+    """Leave a project's real-time room."""
+    try:
+        project_id = int((data or {}).get('project_id') or 0)
+    except (TypeError, ValueError):
+        return
+    if project_id > 0:
+        leave_room(f'project_{project_id}')
+
+
+@socketio.on('project_chat_typing')
+def handle_project_chat_typing(data):
+    """Broadcast lightweight typing status to other project members."""
+    user_id = session.get('user_id')
+    username = session.get('username') or 'Member'
+    if not user_id:
+        return
+    try:
+        project_id = int((data or {}).get('project_id') or 0)
+    except (TypeError, ValueError):
+        return
+    if project_id <= 0 or not _can_join_project_room(project_id, int(user_id)):
+        return
+    emit(
+        'project_chat_typing',
+        {
+            'project_id': project_id,
+            'user_id': int(user_id),
+            'username': username,
+            'typing': bool((data or {}).get('typing')),
+        },
+        room=f'project_{project_id}',
+        include_self=False,
+    )
+
+
+# ============================================================================
 # IOT DEVICE BRIDGE - REAL-TIME EVENTS
 # ============================================================================
 

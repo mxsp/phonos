@@ -7,6 +7,119 @@ from typing import Optional
 from .database import get_db
 from .security import sanitize_html
 
+_IMAGE_EXTS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'}
+_STRUCTURE_EXTS = {'pdb', 'cif', 'mmcif', 'sdf', 'mol', 'mol2', 'xyz'}
+
+
+def _ext_of(name: str | None) -> str:
+    if not name or '.' not in name:
+        return ''
+    return name.rsplit('.', 1)[-1].lower().strip()
+
+
+def _serialize_attachment_row(project_id: int, att: dict) -> dict:
+    att_id = att.get('id')
+    file_name = att.get('file_name') or 'attachment'
+    file_type = (att.get('file_type') or _ext_of(file_name) or 'file').lower()
+    is_img = file_type in _IMAGE_EXTS
+    has_thumb = bool(att.get('thumbnail_path'))
+    url = f'/api/projects/{project_id}/messages/attachments/{att_id}' if att_id else ''
+    return {
+        'id': att_id,
+        'file_name': file_name,
+        'file_type': file_type,
+        'file_size': att.get('file_size') or 0,
+        'is_image': is_img,
+        'url': url,
+        'thumbnail_url': f'{url}?thumb=1' if (url and has_thumb) else (url if is_img else ''),
+        'uploaded_at': serialize_datetime(att.get('uploaded_at')),
+    }
+
+
+def _enrich_message(db, message: dict) -> dict:
+    message_id = message['id']
+    project_id = message['project_id']
+    message['created_at'] = serialize_datetime(message.get('created_at'))
+    if 'pinned_at' in message:
+        message['pinned_at'] = serialize_datetime(message.get('pinned_at'))
+
+    is_copilot = (message.get('message_type') == 'copilot')
+    message['is_copilot'] = is_copilot
+    message['sender_display'] = 'Phonos Copilot' if is_copilot else (message.get('sender_username') or 'Unknown')
+
+    # Referenced project file metadata
+    if message.get('file_id') and message.get('file_name'):
+        ext = _ext_of(message.get('file_name'))
+        message['referenced_file'] = {
+            'id': message['file_id'],
+            'name': message['file_name'],
+            'size': message.get('file_size'),
+            'notes': message.get('file_notes') or '',
+            'ext': ext,
+            'is_image': ext in _IMAGE_EXTS,
+            'is_structure': ext in _STRUCTURE_EXTS,
+        }
+    else:
+        message['referenced_file'] = None
+
+    # Reply-to snippet (lightweight parent preview)
+    parent_id = message.get('parent_message_id')
+    if parent_id:
+        prow = db.execute(
+            """
+            SELECT pm.id, pm.content, pm.message_type, u.username as sender_username
+            FROM project_messages pm
+            JOIN users u ON pm.sender_id = u.id
+            WHERE pm.id = %s AND pm.project_id = %s
+            """,
+            (parent_id, project_id),
+        ).fetchone()
+        if prow:
+            pdict = dict(prow)
+            p_is_copilot = pdict.get('message_type') == 'copilot'
+            excerpt = ' '.join(str(pdict.get('content') or '').split())
+            if len(excerpt) > 120:
+                excerpt = excerpt[:117] + '…'
+            message['reply_to'] = {
+                'id': pdict['id'],
+                'is_copilot': p_is_copilot,
+                'sender_display': 'Phonos Copilot' if p_is_copilot else (pdict.get('sender_username') or 'Member'),
+                'excerpt': excerpt,
+            }
+        else:
+            message['reply_to'] = None
+    else:
+        message['reply_to'] = None
+
+    # Attachments (safe API URLs; never expose raw server filesystem paths)
+    att_result = db.execute(
+        """
+        SELECT id, file_name, file_path, file_type, file_size, thumbnail_path, uploaded_at
+        FROM message_attachments
+        WHERE message_id = %s
+        ORDER BY uploaded_at ASC
+        """,
+        (message_id,),
+    )
+    message['attachments'] = [
+        _serialize_attachment_row(project_id, dict(att)) for att in att_result.fetchall()
+    ]
+
+    # Reactions
+    react_result = db.execute(
+        """
+        SELECT mr.reaction, COUNT(*) as count,
+               STRING_AGG(u.username, ',') as users
+        FROM message_reactions mr
+        JOIN users u ON mr.user_id = u.id
+        WHERE mr.message_id = %s
+        GROUP BY mr.reaction
+        """,
+        (message_id,),
+    )
+    message['reactions'] = [dict(r) for r in react_result.fetchall()]
+    return message
+
 
 def serialize_datetime(value):
     """Convert datetime to ISO format string for JSON serialization."""
@@ -67,7 +180,9 @@ def get_project_message(message_id: int) -> dict:
             pm.parent_message_id, pm.created_at,
             u.username as sender_username,
             u.profile_picture_url as sender_picture,
-            f.name as file_name
+            f.name as file_name,
+            f.size as file_size,
+            f.notes as file_notes
         FROM project_messages pm
         JOIN users u ON pm.sender_id = u.id
         LEFT JOIN files f ON pm.file_id = f.id
@@ -80,45 +195,7 @@ def get_project_message(message_id: int) -> dict:
     if not row:
         return None
 
-    message = dict(row)
-
-    # Serialize datetime fields for JSON compatibility
-    message['created_at'] = serialize_datetime(message.get('created_at'))
-
-    # Get attachments
-    result = db.execute(
-        """
-        SELECT id, file_name, file_path, file_type, file_size, thumbnail_path, uploaded_at
-        FROM message_attachments
-        WHERE message_id = %s
-        ORDER BY uploaded_at ASC
-        """,
-        (message_id,),
-    )
-
-    attachments = []
-    for att in result.fetchall():
-        att_dict = dict(att)
-        att_dict['uploaded_at'] = serialize_datetime(att_dict.get('uploaded_at'))
-        attachments.append(att_dict)
-    message['attachments'] = attachments
-
-    # Get reactions
-    result = db.execute(
-        """
-        SELECT mr.reaction, COUNT(*) as count,
-               STRING_AGG(u.username, ',') as users
-        FROM message_reactions mr
-        JOIN users u ON mr.user_id = u.id
-        WHERE mr.message_id = %s
-        GROUP BY mr.reaction
-        """,
-        (message_id,),
-    )
-
-    message['reactions'] = [dict(r) for r in result.fetchall()]
-
-    return message
+    return _enrich_message(db, dict(row))
 
 
 def get_project_messages(
@@ -136,12 +213,14 @@ def get_project_messages(
                 pm.parent_message_id, pm.created_at,
                 u.username as sender_username,
                 u.profile_picture_url as sender_picture,
-                f.name as file_name
+                f.name as file_name,
+                f.size as file_size,
+                f.notes as file_notes
             FROM project_messages pm
             JOIN users u ON pm.sender_id = u.id
             LEFT JOIN files f ON pm.file_id = f.id
             WHERE pm.project_id = %s AND pm.id < %s
-            ORDER BY pm.created_at DESC
+            ORDER BY pm.created_at DESC, pm.id DESC
             LIMIT %s
             """,
             (project_id, before_id, limit),
@@ -155,57 +234,20 @@ def get_project_messages(
                 pm.parent_message_id, pm.created_at,
                 u.username as sender_username,
                 u.profile_picture_url as sender_picture,
-                f.name as file_name
+                f.name as file_name,
+                f.size as file_size,
+                f.notes as file_notes
             FROM project_messages pm
             JOIN users u ON pm.sender_id = u.id
             LEFT JOIN files f ON pm.file_id = f.id
             WHERE pm.project_id = %s
-            ORDER BY pm.created_at DESC
+            ORDER BY pm.created_at DESC, pm.id DESC
             LIMIT %s
             """,
             (project_id, limit),
         )
 
-    messages = []
-    for row in result.fetchall():
-        message = dict(row)
-        message_id = message['id']
-
-        # Serialize datetime fields for JSON compatibility
-        message['created_at'] = serialize_datetime(message.get('created_at'))
-
-        # Get attachments for this message
-        att_result = db.execute(
-            """
-            SELECT id, file_name, file_path, file_type, file_size, thumbnail_path, uploaded_at
-            FROM message_attachments
-            WHERE message_id = %s
-            ORDER BY uploaded_at ASC
-            """,
-            (message_id,),
-        )
-        attachments = []
-        for att in att_result.fetchall():
-            att_dict = dict(att)
-            att_dict['uploaded_at'] = serialize_datetime(att_dict.get('uploaded_at'))
-            attachments.append(att_dict)
-        message['attachments'] = attachments
-
-        # Get reactions for this message
-        react_result = db.execute(
-            """
-            SELECT mr.reaction, COUNT(*) as count,
-                   STRING_AGG(u.username, ',') as users
-            FROM message_reactions mr
-            JOIN users u ON mr.user_id = u.id
-            WHERE mr.message_id = %s
-            GROUP BY mr.reaction
-            """,
-            (message_id,),
-        )
-        message['reactions'] = [dict(r) for r in react_result.fetchall()]
-
-        messages.append(message)
+    messages = [_enrich_message(db, dict(row)) for row in result.fetchall()]
 
     # Reverse to get chronological order
     return list(reversed(messages))
@@ -290,7 +332,7 @@ def get_message_reactions(message_id: int) -> dict:
         """
         SELECT mr.reaction, COUNT(*) as count,
                STRING_AGG(u.username, ',') as users,
-               STRING_AGG(mr.user_id::text, ',') as user_ids
+               STRING_AGG(CAST(mr.user_id AS TEXT), ',') as user_ids
         FROM message_reactions mr
         JOIN users u ON mr.user_id = u.id
         WHERE mr.message_id = %s
@@ -388,6 +430,8 @@ def get_pinned_messages(project_id: int) -> list[dict]:
                u.username as sender_username,
                u.profile_picture_url as sender_picture,
                f.name as file_name,
+               f.size as file_size,
+               f.notes as file_notes,
                pn.pinned_at
         FROM pinned_messages pn
         JOIN project_messages pm ON pn.message_id = pm.id
@@ -399,45 +443,4 @@ def get_pinned_messages(project_id: int) -> list[dict]:
         (project_id,),
     )
 
-    messages = []
-    for row in result.fetchall():
-        message = dict(row)
-        message_id = message['id']
-
-        # Serialize datetime fields for JSON compatibility
-        message['created_at'] = serialize_datetime(message.get('created_at'))
-        message['pinned_at'] = serialize_datetime(message.get('pinned_at'))
-
-        # Get attachments
-        att_result = db.execute(
-            """
-            SELECT id, file_name, file_path, file_type, file_size, thumbnail_path, uploaded_at
-            FROM message_attachments
-            WHERE message_id = %s
-            """,
-            (message_id,),
-        )
-        attachments = []
-        for att in att_result.fetchall():
-            att_dict = dict(att)
-            att_dict['uploaded_at'] = serialize_datetime(att_dict.get('uploaded_at'))
-            attachments.append(att_dict)
-        message['attachments'] = attachments
-
-        # Get reactions
-        react_result = db.execute(
-            """
-            SELECT mr.reaction, COUNT(*) as count,
-                   STRING_AGG(u.username, ',') as users
-            FROM message_reactions mr
-            JOIN users u ON mr.user_id = u.id
-            WHERE mr.message_id = %s
-            GROUP BY mr.reaction
-            """,
-            (message_id,),
-        )
-        message['reactions'] = [dict(r) for r in react_result.fetchall()]
-
-        messages.append(message)
-
-    return messages
+    return [_enrich_message(db, dict(row)) for row in result.fetchall()]

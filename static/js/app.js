@@ -427,6 +427,7 @@ const BreadcrumbManager = {
         'dashboard': 'Dashboard',
         'projects': 'Projects',
         'project': 'Project',
+        'chat': 'Team Chat',
         'files': 'Files',
         'jobs': 'Jobs',
         'submit-job': 'New Job',
@@ -631,6 +632,9 @@ const BreadcrumbManager = {
                 context.fileId = parseInt(parts[i + 1]);
             } else if (parts[i] === 'job' && parts[i + 1]) {
                 context.jobId = parseInt(parts[i + 1]);
+            } else if (i === 1 && viewName === 'chat' && /^\d+$/.test(parts[i])) {
+                context.projectId = parseInt(parts[i]);
+                break;
             }
         }
 
@@ -3356,6 +3360,7 @@ const Views = {
         if (this.contentArea) {
             this.contentArea.classList.remove('fm-fullframe');
             this.contentArea.classList.remove('dash-fullframe');
+            this.contentArea.classList.remove('chat-fullframe');
         }
         this.current = viewName;
         this.updateNavigation();
@@ -3382,7 +3387,10 @@ const Views = {
                         await this.renderProjects();
                         break;
                     case 'project':
-                        await this.renderProject();
+                        await this.renderProject(options);
+                        break;
+                    case 'chat':
+                        await this.renderDedicatedChat(options);
                         break;
                     case 'files':
                         await this.renderFiles();
@@ -3503,6 +3511,7 @@ const Views = {
             'dashboard': 'Dashboard',
             'projects': 'Projects',
             'project': 'Project',
+            'chat': 'Team Chat',
             'files': 'Files',
             'jobs': 'Jobs',
             'submit-job': 'New Job',
@@ -5278,9 +5287,216 @@ const Views = {
         `;
     },
 
-    // Project Workspace View
-    async renderProject() {
+    // Shared Project Chat markup (used in both Project Chat tab and Dedicated Chat Window)
+    buildProjectChatMarkup(projectId, opts = {}) {
+        const dedicated = Boolean(opts.dedicated);
+        const projectName = (opts.project && opts.project.name) ? opts.project.name : 'Project Chat';
+        const showCopilotTab = Boolean(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot);
+        return `
+            <div class="pchat-shell${dedicated ? ' pchat-shell--dedicated' : ''}" id="pchat-shell-${projectId}"
+                 ondragover="App.handleProjectChatDragOver(event, ${projectId})"
+                 ondragleave="App.handleProjectChatDragLeave(event, ${projectId})"
+                 ondrop="App.handleProjectChatDrop(event, ${projectId})">
+                <div class="pchat-header">
+                    <div class="pchat-header__left">
+                        <div class="pchat-header__icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transform: rotate(180deg);">
+                                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                            </svg>
+                        </div>
+                        <div class="pchat-header__meta">
+                            <h3 class="pchat-header__title">${escapeHtml(dedicated ? projectName : 'Project Chat')}</h3>
+                            <p class="pchat-header__sub" id="pchat-subtitle-${projectId}">Direct team channel · Share reference images &amp; tag @copilot</p>
+                        </div>
+                    </div>
+                    <div class="pchat-header__right">
+                        <div class="pchat-members-stack" id="pchat-members-${projectId}" title="Project members"></div>
+                        <span class="pchat-copilot-status-pill" id="pchat-copilot-pill-${projectId}" title="Tag @copilot in any message to invoke AI with project context">
+                            <span class="pchat-copilot-dot"></span>@copilot
+                        </span>
+                        <input type="search" class="pchat-search-input" id="pchat-search-${projectId}"
+                               placeholder="Filter messages…" aria-label="Filter project chat messages"
+                               oninput="App.filterProjectChatMessages(${projectId}, this.value)">
+                        ${dedicated ? `
+                            <button type="button" class="pchat-header-btn" onclick="App.openProjectFromChat(${projectId})" title="Open project workspace (Files, Jobs, Graph)">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                                <span>Open Project</span>
+                            </button>
+                        ` : `
+                            ${showCopilotTab ? `
+                            <div class="pchat-mode-switch" role="group" aria-label="Switch between Project Chat and Copilot">
+                                <span class="pchat-mode-switch__seg is-active">Chat</span>
+                                <button type="button" class="pchat-mode-switch__seg" onclick="App.switchProjectTabToCopilot(${projectId})" title="Switch to Project Copilot">Copilot</button>
+                            </div>` : ''}
+                            <button type="button" class="pchat-header-btn" onclick="App.openDedicatedChat(${projectId})" title="Open in dedicated full-window Team Chat">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                                <span>Full Window</span>
+                            </button>
+                        `}
+                    </div>
+                </div>
+
+                <div class="pchat-messages" id="project-chat-messages" data-project-id="${projectId}">
+                    <div class="pchat-empty">
+                        <p>Loading conversation…</p>
+                    </div>
+                </div>
+
+                <div class="pchat-drop-overlay" id="pchat-drop-${projectId}" hidden>
+                    <span>Drop reference images or files to attach</span>
+                </div>
+
+                <div class="pchat-composer-wrap">
+                    <div class="pchat-reply-bar" id="pchat-reply-bar-${projectId}" hidden></div>
+                    <div class="pchat-pending" id="pchat-pending-${projectId}" hidden></div>
+                    <div class="pchat-mention-pop" id="pchat-mention-pop-${projectId}" role="listbox" hidden></div>
+                    <div class="pchat-file-pop" id="pchat-file-pop-${projectId}" hidden></div>
+
+                    <div class="pchat-composer">
+                        <input type="file" id="pchat-file-input-${projectId}" multiple
+                               accept="image/*,.pdf,.pdb,.cif,.sdf,.mol,.fasta,.fa,.csv,.tsv,.json,.txt,.md,.py,.zip"
+                               style="display:none;"
+                               onchange="App.handleProjectChatFilePick(event, ${projectId})">
+                        <div class="pchat-composer-tools">
+                            <button type="button" class="pchat-tool-btn" onclick="document.getElementById('pchat-file-input-${projectId}').click()" title="Attach reference image or file (or paste / drop)">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+                                </svg>
+                                <span>Image / File</span>
+                            </button>
+                            <button type="button" class="pchat-tool-btn" onclick="App.toggleProjectFileRefPicker(${projectId})" title="Reference an existing project file">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+                                </svg>
+                                <span>Project File</span>
+                            </button>
+                            <button type="button" class="pchat-tool-btn pchat-tool-btn--copilot" onclick="App.insertProjectChatCopilotMention(${projectId})" title="Ask Phonos Copilot in this shared chat">
+                                <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
+                                <span>@copilot</span>
+                            </button>
+                        </div>
+                        <div class="pchat-composer-row">
+                            <textarea class="pchat-input" id="project-chat-input-${projectId}" rows="1"
+                                      placeholder="Message teammates, paste an image, or type @copilot to ask AI…"
+                                      onkeydown="App.handleProjectChatKeyDown(event, ${projectId})"
+                                      oninput="App.handleProjectChatInput(event, ${projectId})"
+                                      onpaste="App.handleProjectChatPaste(event, ${projectId})"></textarea>
+                            <button type="button" id="project-chat-send-btn-${projectId}" class="pchat-send-btn"
+                                    onclick="App.sendProjectChatMessage(${projectId})" title="Send message (Enter)" aria-label="Send message">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+    },
+
+    // Dedicated Full-Window Team Chat Workspace (#chat / #chat/project/<id>)
+    async renderDedicatedChat(options = {}) {
         const seq = this._loadSeq;
+        if (this.contentArea) {
+            this.contentArea.classList.add('chat-fullframe');
+        }
+        let projects = [];
+        try {
+            const resp = await API.get('/api/projects');
+            projects = Array.isArray(resp) ? resp : ((resp && Array.isArray(resp.projects)) ? resp.projects : []);
+        } catch (e) {
+            projects = [];
+        }
+        if (this.isStaleLoad(seq)) return;
+
+        App._dedicatedChatProjects = projects;
+        const requestedId = Number(options && options.projectId) || 0;
+        const storedId = Number(localStorage.getItem('phonosLastChatProjectId') || 0);
+        const activeProject =
+            projects.find(p => Number(p.id) === requestedId) ||
+            projects.find(p => Number(p.id) === storedId) ||
+            projects[0] || null;
+
+        const activeId = activeProject ? Number(activeProject.id) : 0;
+        if (activeId) {
+            try { localStorage.setItem('phonosLastChatProjectId', String(activeId)); } catch (e) {}
+            App._dedicatedChatProjectId = activeId;
+        }
+
+        const showCopilot = Boolean(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot);
+        const copilotHref = activeId ? `/agent?project=${encodeURIComponent(activeId)}` : '/agent';
+
+        const renderChannelItems = (list) => {
+            if (!list.length) {
+                return `<div class="pchat-channels-empty">No projects yet. Create a project to start a team channel.</div>`;
+            }
+            return list.map(p => {
+                const pid = Number(p.id);
+                const isActive = pid === activeId;
+                const initial = (p.name || 'P').trim().charAt(0).toUpperCase();
+                const metaParts = [];
+                if (p.member_count != null) metaParts.push(`${p.member_count} member${p.member_count === 1 ? '' : 's'}`);
+                if (p.file_count != null) metaParts.push(`${p.file_count} file${p.file_count === 1 ? '' : 's'}`);
+                const meta = metaParts.join(' · ') || 'Project channel';
+                return `
+                    <button type="button" class="pchat-channel-item${isActive ? ' is-active' : ''}"
+                            data-channel-project="${pid}"
+                            onclick="App.selectDedicatedChatProject(${pid})">
+                        <span class="pchat-channel-avatar">${escapeHtml(initial)}</span>
+                        <span class="pchat-channel-meta">
+                            <span class="pchat-channel-name">${escapeHtml(p.name || ('Project #' + pid))}</span>
+                            <span class="pchat-channel-sub">${escapeHtml(meta)}</span>
+                        </span>
+                    </button>`;
+            }).join('');
+        };
+
+        this.contentArea.innerHTML = `
+            <div class="pchat-workspace" id="pchat-workspace">
+                <aside class="pchat-channels" aria-label="Project chat channels">
+                    <div class="pchat-channels__top">
+                        ${showCopilot ? `
+                        <div class="pchat-mode-switch pchat-mode-switch--full" role="group" aria-label="Switch between Copilot and Team Chat">
+                            <a class="pchat-mode-switch__seg" id="pchat-switch-copilot-link" href="${copilotHref}" title="Switch to Phonos Copilot">
+                                <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
+                                <span>Copilot</span>
+                            </a>
+                            <span class="pchat-mode-switch__seg is-active" aria-current="page">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transform: rotate(180deg);"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                <span>Team Chat</span>
+                            </span>
+                        </div>` : `<div class="pchat-channels__heading">Project Channels</div>`}
+                        <input type="search" class="pchat-channels__search" id="pchat-channel-search"
+                               placeholder="Filter projects…" aria-label="Filter project channels"
+                               oninput="App.filterDedicatedChatChannels(this.value)">
+                    </div>
+                    <div class="pchat-channels__list" id="pchat-channel-list">
+                        ${renderChannelItems(projects)}
+                    </div>
+                </aside>
+                <section class="pchat-stage" id="pchat-stage">
+                    ${activeProject
+                        ? this.buildProjectChatMarkup(activeId, { dedicated: true, project: activeProject })
+                        : `<div class="pchat-stage-empty">
+                               <h3>No project channels yet</h3>
+                               <p>Create or join a project to chat with teammates, share reference images, and invoke <code>@copilot</code>.</p>
+                               <button type="button" class="btn btn-primary" onclick="Views.load('projects')">Go to Projects</button>
+                           </div>`
+                    }
+                </section>
+            </div>
+        `;
+
+        if (activeId) {
+            App.loadProjectChatMessages(activeId);
+        }
+    },
+
+    // Project Workspace View
+    async renderProject(options = {}) {
+        const seq = this._loadSeq;
+        if (options && options.projectId) {
+            sessionStorage.setItem('selectedProject', String(options.projectId));
+        }
         const projectId = sessionStorage.getItem('selectedProject');
         if (!projectId) {
             Views.load('projects');
@@ -5467,20 +5683,17 @@ const Views = {
                         Team
                         <span class="tab-v2-count">${memberCount || 1}${pendingInvitations.length > 0 ? '+' + pendingInvitations.length : ''}</span>
                     </div>
-                    <!-- Chat tab hidden from UI for now — uncomment to restore
-                    <div class="tab-v2" data-tab="chat" style="--tab-accent: #667eea;">
-                        <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #667eea;">
+                    <div class="tab-v2" data-tab="chat" style="--tab-accent: #0A84FF;">
+                        <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #0A84FF; transform: rotate(180deg);">
                             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                         </svg>
                         Chat
+                        <span class="tab-v2-count pchat-tab-unread" id="pchat-tab-unread-${projectId}" style="display:none;background:#0A84FF;color:#fff;">0</span>
                     </div>
-                    -->
                     ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
                     <div class="tab-v2" data-tab="copilot" style="--tab-accent: #22d3ee;"
                          onclick="(function(){var f=document.getElementById('project-copilot-frame-${projectId}'); if(f && !f.getAttribute('src')) f.setAttribute('src', f.dataset.src);})()">
-                        <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #22d3ee;">
-                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                        </svg>
+                        <img src="/static/img/copilot-protein.svg" class="tab-v2-icon pchat-protein-tab-icon" alt="" aria-hidden="true">
                         Copilot
                     </div>` : ''}
                     <div class="tab-v2" data-tab="history" style="--tab-accent: #f59e0b;">
@@ -5890,13 +6103,35 @@ const Views = {
                     <!-- Team Tab -->
                     ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
                     <div class="tab-pane" data-pane="copilot" style="display: none;">
-                        <div class="project-copilot-frame-wrap" style="height: calc(100vh - 230px); min-height: 560px; border: 1px solid var(--color-border, rgba(255,255,255,.15)); border-radius: 10px; overflow: hidden;">
+                        <div class="project-copilot-bar">
+                            <div class="project-copilot-bar__left">
+                                <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
+                                <span class="project-copilot-bar__title">Project Copilot</span>
+                            </div>
+                            <div class="project-copilot-bar__right">
+                                <div class="pchat-mode-switch" role="group" aria-label="Switch between Project Chat and Copilot">
+                                    <button type="button" class="pchat-mode-switch__seg" onclick="App.switchProjectTabToChat(${projectId})" title="Switch to Project Team Chat">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transform: rotate(180deg);"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                        <span>Chat</span>
+                                    </button>
+                                    <span class="pchat-mode-switch__seg is-active">
+                                        <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
+                                        <span>Copilot</span>
+                                    </span>
+                                </div>
+                                <button type="button" class="pchat-header-btn" onclick="App.openDedicatedChat(${projectId})" title="Open dedicated Team Chat window">
+                                    <span>Full Chat Window</span>
+                                </button>
+                                <a class="pchat-header-btn" href="/agent?project=${projectId}" target="_blank" rel="noopener" style="text-decoration:none;">Open Tab ↗</a>
+                            </div>
+                        </div>
+                        <div class="project-copilot-frame-wrap" style="height: calc(100vh - 268px); min-height: 540px; border: 1px solid var(--color-border, rgba(255,255,255,.15)); border-radius: 12px; overflow: hidden;">
                             <iframe id="project-copilot-frame-${projectId}" title="Phonos Copilot for this project"
                                 data-src="/agent?project=${projectId}&embed=1"
                                 style="width: 100%; height: 100%; border: 0; display: block;"
                                 allow="microphone; clipboard-write"></iframe>
                         </div>
-                        <p class="text-xs text-muted" style="margin-top: 6px;">Copilot works inside this project: its chats are saved to <code>chat/*.mxt</code>, its files to <code>copilot/</code>, database imports to <code>database-imports/</code>. <a href="/agent?project=${projectId}" target="_blank" rel="noopener">Open in its own tab</a></p>
+                        <p class="text-xs text-muted" style="margin-top: 6px;">Copilot works inside this project: its chats are saved to <code>chat/*.mxt</code>, its files to <code>copilot/</code>, database imports to <code>database-imports/</code>.</p>
                     </div>` : ''}
                     <div class="tab-pane" data-pane="team" style="display: none;">
                         <div class="grid grid-2" style="gap: var(--space-4);">
@@ -6089,46 +6324,7 @@ const Views = {
 
                     <!-- Chat Tab -->
                     <div class="tab-pane" data-pane="chat" style="display: none;">
-                        <div class="card" style="height: 600px; display: flex; flex-direction: column; overflow:hidden;">
-                            <div class="card-header" style="display: flex; align-items: center; gap: 12px; background: linear-gradient(135deg, rgba(102, 126, 234, 0.1), rgba(118, 75, 162, 0.05));">
-                                <div style="width: 36px; height: 36px; background: linear-gradient(135deg, #667eea, #764ba2); border-radius: var(--r-ui, 0px); display: flex; align-items: center; justify-content: center;">
-                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">
-                                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                                    </svg>
-                                </div>
-                                <div style="flex:1;min-width:0;">
-                                    <h3 class="card-title" style="margin: 0; font-size: 15px;">Project Chat</h3>
-                                    <p style="margin: 0; font-size: 12px; color: var(--color-text-muted);">Team collaboration</p>
-                                </div>
-                            </div>
-                            <div class="card-body project-chat-messages" id="project-chat-messages" style="flex: 1; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column;">
-                                <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; text-align: center;">
-                                    <div style="width: 64px; height: 64px; background: var(--color-bg-secondary); border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-bottom: 12px;">
-                                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--color-text-muted)" stroke-width="1.5">
-                                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                                        </svg>
-                                    </div>
-                                    <p style="color: var(--color-text-muted); font-size: 14px; margin: 0;">No messages yet. Start the conversation!</p>
-                                </div>
-                            </div>
-                            <div style="padding: 12px 16px; border-top: 1px solid var(--color-border); background: var(--color-bg);">
-                                <div style="display: flex; gap: 10px; align-items: flex-end;">
-                                    <textarea class="form-textarea project-chat-input" id="project-chat-input-${projectId}" placeholder="Type a message... Enter to send, Shift+Enter for newline" style="flex: 1; min-height: 40px; max-height: 120px; resize: none; border-radius: var(--r-ui, 0px); padding: 10px 14px; line-height:1.4;" onkeydown="App.handleProjectChatKeyDown(event, ${projectId})" oninput="this.style.height = 'auto'; this.style.height = Math.min(this.scrollHeight, 120) + 'px';"></textarea>
-                                    <button id="project-chat-send-btn-${projectId}" class="btn btn-primary" onclick="App.sendProjectChatMessage(${projectId})" title="Send (Enter)" style="height: 40px; width: 40px; border-radius: var(--r-ui, 0px); padding: 0; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #667eea, #764ba2);">
-                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                            <line x1="22" y1="2" x2="11" y2="13"/>
-                                            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-                                        </svg>
-                                    </button>
-                                </div>
-                                <p style="margin: 8px 0 0 0; font-size: 11px; color: var(--color-text-muted); display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>
-                                    </svg>
-                                    <span style="opacity:0.7;">Markdown: **bold** *italic* \`code\` [link](https://...)</span>
-                                </p>
-                            </div>
-                        </div>
+                        ${this.buildProjectChatMarkup(projectId, { dedicated: false, project })}
                     </div>
 
                     <!-- Settings Tab -->
@@ -6306,6 +6502,12 @@ const Views = {
                     pane.style.display = pane.dataset.pane === tabName ? 'block' : 'none';
                 });
 
+                // Keep the bottom-right quick-action FAB out of the way in Chat/Copilot tabs
+                const quickFab = document.getElementById('quick-action-fab');
+                if (quickFab) {
+                    quickFab.style.display = (tabName === 'chat' || tabName === 'copilot') ? 'none' : '';
+                }
+
                 // Initialize IoT devices if switching to iot-devices tab
                 if (tabName === 'iot-devices') {
                     App.loadProjectIoTDevices(projectId);
@@ -6355,6 +6557,7 @@ const Views = {
             let overlay = null;
 
             projectWorkspace.addEventListener('dragenter', (e) => {
+                if (e.target && e.target.closest && e.target.closest('.pchat-shell')) return;
                 e.preventDefault();
                 dragCounter++;
                 if (dragCounter === 1) {
@@ -6402,6 +6605,11 @@ const Views = {
             });
 
             projectWorkspace.addEventListener('drop', (e) => {
+                if (e.target && e.target.closest && e.target.closest('.pchat-shell')) {
+                    dragCounter = 0;
+                    if (overlay) { overlay.remove(); overlay = null; }
+                    return;
+                }
                 e.preventDefault();
                 dragCounter = 0;
                 if (overlay) { overlay.remove(); overlay = null; }
@@ -43319,38 +43527,179 @@ const App = {
     },
 
     // ========================================================================
-    // Project Chat Functions
+    // Project Chat (Direct Member Coworking + Reference Images + @copilot)
     // ========================================================================
     _projectChatMessages: {},
+    _projectChatContext: {},
+    _projectChatPending: {},
+    _projectChatReplyTo: {},
+    _projectChatFilter: {},
+    _projectChatMentionIdx: 0,
+    _projectChatSocketBound: false,
+    _chatUnread: {},
+
+    _ensureProjectChatSocket(projectId) {
+        const sock = (typeof Socket !== 'undefined' && Socket.socket) ? Socket.socket : null;
+        if (!sock) return;
+        sock.emit('join_project', { project_id: Number(projectId) });
+        if (this._projectChatSocketBound) return;
+        this._projectChatSocketBound = true;
+
+        sock.on('new_project_message', (data) => {
+            const pid = Number(data && data.project_id);
+            const msg = data && data.message;
+            if (!pid || !msg) return;
+            this._projectChatMessages[pid] = this._projectChatMessages[pid] || [];
+            if (!this._projectChatMessages[pid].some(m => m.id === msg.id)) {
+                this._projectChatMessages[pid].push(msg);
+            }
+            const messagesEl = document.getElementById('project-chat-messages');
+            const viewingThis = messagesEl && Number(messagesEl.dataset.projectId) === pid && this._isChatTabActive(pid);
+            if (viewingThis) {
+                this.renderProjectChatMessages(pid);
+                this._clearChatUnread(pid);
+            } else if (msg.sender_id !== this._projectChatCurrentUserId || msg.is_copilot) {
+                this._incrementChatUnread(pid);
+            }
+        });
+
+        sock.on('project_message_deleted', (data) => {
+            const pid = Number(data && data.project_id);
+            const mid = Number(data && data.message_id);
+            if (!pid || !mid || !this._projectChatMessages[pid]) return;
+            this._projectChatMessages[pid] = this._projectChatMessages[pid].filter(m => m.id !== mid);
+            const messagesEl = document.getElementById('project-chat-messages');
+            if (messagesEl && Number(messagesEl.dataset.projectId) === pid) {
+                this.renderProjectChatMessages(pid);
+            }
+        });
+
+        const handleReactionEvent = (data) => {
+            const pid = Number(data && data.project_id);
+            const mid = Number(data && data.message_id);
+            if (!pid || !mid || !this._projectChatMessages[pid]) return;
+            const target = this._projectChatMessages[pid].find(m => m.id === mid);
+            if (target && Array.isArray(data.reactions)) {
+                target.reactions = data.reactions;
+                const messagesEl = document.getElementById('project-chat-messages');
+                if (messagesEl && Number(messagesEl.dataset.projectId) === pid) {
+                    this.renderProjectChatMessages(pid);
+                }
+            }
+        };
+        sock.on('message_reaction_added', handleReactionEvent);
+        sock.on('message_reaction_removed', handleReactionEvent);
+
+        sock.on('project_copilot_status', (data) => {
+            const pid = Number(data && data.project_id);
+            const messagesEl = document.getElementById('project-chat-messages');
+            if (!messagesEl || Number(messagesEl.dataset.projectId) !== pid) return;
+            if (data.status === 'thinking') {
+                this._renderChatTyping(true, 'Phonos Copilot is analyzing project context…');
+            } else {
+                this._renderChatTyping(false);
+            }
+        });
+
+        sock.on('project_chat_typing', (data) => {
+            const pid = Number(data && data.project_id);
+            const messagesEl = document.getElementById('project-chat-messages');
+            if (!messagesEl || Number(messagesEl.dataset.projectId) !== pid) return;
+            if (data.typing && data.username) {
+                this._renderChatTyping(true, `${data.username} is typing…`);
+                clearTimeout(this._pchatTypingClearTimer);
+                this._pchatTypingClearTimer = setTimeout(() => this._renderChatTyping(false), 3500);
+            } else {
+                this._renderChatTyping(false);
+            }
+        });
+    },
 
     async loadProjectChatMessages(projectId) {
         const messagesEl = document.getElementById('project-chat-messages');
         if (!messagesEl) return;
+        messagesEl.dataset.projectId = String(projectId);
+        this._projectChatCurrentUserId = window.PHONOS_CONFIG?.userId || null;
+        this._ensureProjectChatSocket(projectId);
 
-        messagesEl.innerHTML = '<div style="display: flex; align-items: center; justify-content: center; height: 100%; gap: 8px;"><div class="chat-loading-dots" style="display: flex; gap: 4px;"><span style="width: 8px; height: 8px; background: var(--color-primary); border-radius: 50%; animation: chatPulse 1.4s infinite;"></span><span style="width: 8px; height: 8px; background: var(--color-primary); border-radius: 50%; animation: chatPulse 1.4s infinite 0.2s;"></span><span style="width: 8px; height: 8px; background: var(--color-primary); border-radius: 50%; animation: chatPulse 1.4s infinite 0.4s;"></span></div><span style="color: var(--color-text-muted);">Loading...</span></div>';
+        messagesEl.innerHTML = '<div class="pchat-empty"><p>Loading messages…</p></div>';
 
         try {
-            const response = await API.get('/api/projects/' + projectId + '/messages');
-            this._projectChatMessages[projectId] = response.messages || [];
-            this._projectChatCurrentUserId = window.PHONOS_CONFIG?.userId || null;
+            const [msgResp, ctxResp] = await Promise.all([
+                API.get('/api/projects/' + projectId + '/messages', { skipCache: true }),
+                API.get('/api/projects/' + projectId + '/chat/context', { skipCache: true }).catch(() => null),
+            ]);
+            this._projectChatMessages[projectId] = msgResp.messages || [];
+            if (ctxResp && ctxResp.status === 'success') {
+                this._projectChatContext[projectId] = ctxResp;
+                this._renderProjectChatHeaderMeta(projectId, ctxResp);
+            }
             this.renderProjectChatMessages(projectId);
-            // Reading the chat clears the unread badge
+            this._renderProjectChatPending(projectId);
+            this._renderProjectChatReplyBar(projectId);
             this._clearChatUnread(projectId);
         } catch (error) {
             console.error('Failed to load chat messages:', error);
-            messagesEl.innerHTML = '<div style="text-align: center; color: var(--color-danger);">Failed to load messages</div>';
+            messagesEl.innerHTML = '<div class="pchat-empty"><p style="color:#FF6961;">Failed to load project chat.</p></div>';
         }
+    },
+
+    _renderProjectChatHeaderMeta(projectId, ctx) {
+        const stack = document.getElementById('pchat-members-' + projectId);
+        const sub = document.getElementById('pchat-subtitle-' + projectId);
+        const pill = document.getElementById('pchat-copilot-pill-' + projectId);
+        const members = (ctx && ctx.members) || [];
+        if (stack) {
+            const shown = members.slice(0, 5);
+            const extra = members.length - shown.length;
+            stack.innerHTML = shown.map(m => {
+                const init = (m.username || 'U').charAt(0).toUpperCase();
+                return `<span class="pchat-member-dot" title="${escapeHtml(m.username)} (${escapeHtml(m.role || 'Member')})">${escapeHtml(init)}</span>`;
+            }).join('') + (extra > 0 ? `<span class="pchat-member-dot pchat-member-dot--more">+${extra}</span>` : '');
+        }
+        if (sub) {
+            const countText = members.length === 1 ? '1 member' : `${members.length} members`;
+            sub.textContent = `${countText} · Share reference images, project files, or tag @copilot`;
+        }
+        if (pill && ctx && ctx.copilot) {
+            pill.classList.toggle('is-ready', !!ctx.copilot.configured);
+            pill.title = ctx.copilot.configured
+                ? `Copilot ready (${ctx.copilot.model || ctx.copilot.provider_label}) — tag @copilot in any message`
+                : 'Tag @copilot for project summaries (add an LLM key in Copilot Settings for full AI & vision)';
+        }
+    },
+
+    filterProjectChatMessages(projectId, query) {
+        this._projectChatFilter[projectId] = String(query || '').trim().toLowerCase();
+        this.renderProjectChatMessages(projectId);
     },
 
     renderProjectChatMessages(projectId) {
         const messagesEl = document.getElementById('project-chat-messages');
         if (!messagesEl) return;
 
-        const messages = this._projectChatMessages[projectId] || [];
+        const allMessages = this._projectChatMessages[projectId] || [];
+        const filter = this._projectChatFilter[projectId] || '';
+        const messages = filter
+            ? allMessages.filter(m =>
+                String(m.content || '').toLowerCase().includes(filter) ||
+                String(m.sender_display || m.sender_username || '').toLowerCase().includes(filter) ||
+                (m.attachments || []).some(a => String(a.file_name || '').toLowerCase().includes(filter)) ||
+                (m.referenced_file && String(m.referenced_file.name || '').toLowerCase().includes(filter))
+            )
+            : allMessages;
         const currentUserId = this._projectChatCurrentUserId;
 
         if (messages.length === 0) {
-            messagesEl.innerHTML = '<div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; text-align: center; padding: 32px 16px;"><div style="width: 64px; height: 64px; background: var(--bg-elevated); border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-bottom: 12px;"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--text-tertiary)" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div><p style="color: var(--text-tertiary); font-size: 14px; margin: 0 0 4px 0; font-weight: 600;">No messages yet</p><p style="color: var(--text-muted); font-size: 12px; margin: 0;">Start the conversation.</p></div>';
+            messagesEl.innerHTML = filter
+                ? `<div class="pchat-empty"><p>No messages match “${escapeHtml(filter)}”.</p></div>`
+                : `<div class="pchat-empty">
+                        <div class="pchat-empty__icon" aria-hidden="true">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                        </div>
+                        <h4>Start the project conversation</h4>
+                        <p>Collaborate with project members, attach reference images or project files, or mention <code>@copilot</code> to analyze results together.</p>
+                   </div>`;
             return;
         }
 
@@ -43361,56 +43710,20 @@ const App = {
             if (self._shouldShowDateDivider(prevIso, msg.created_at)) {
                 parts.push(self._renderDateDivider(msg.created_at));
             }
-            parts.push(self._renderChatMessage(msg, currentUserId));
+            parts.push(self._renderChatMessage(msg, currentUserId, projectId));
             prevIso = msg.created_at;
         });
         messagesEl.innerHTML = parts.join('');
-        // Re-append the typing indicator slot if needed
         const typing = document.getElementById('project-chat-typing');
         if (typing) messagesEl.appendChild(typing);
-        messagesEl.scrollTop = messagesEl.scrollHeight;
-    },
-
-    _renderDateDivider(iso) {
-        return `<div style="display:flex;align-items:center;gap:12px;margin:14px 0 10px 0;">
-            <div style="flex:1;height:1px;background:var(--border-color);"></div>
-            <span style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-tertiary);padding:3px 10px;background:var(--bg-elevated);border:1px solid var(--border-color);border-radius:999px;">${escapeHtml(this._formatDateDivider(iso))}</span>
-            <div style="flex:1;height:1px;background:var(--border-color);"></div>
-        </div>`;
-    },
-
-    renderProjectChatMessage(msg) {
-        var avatarStyle = 'background: var(--color-primary);';
-        var avatarContent = (msg.sender_username || 'U').charAt(0).toUpperCase();
-        var senderName = msg.sender_username || 'Unknown';
-        var timeStr = msg.created_at ? new Date(msg.created_at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : '';
-        var contentHtml = escapeHtml(msg.content || '').replace(/\n/g, '<br>');
-
-        return '<div class="project-chat-msg" style="display: flex; gap: 10px; animation: chatFadeIn 0.3s ease;">' +
-            '<div style="width: 32px; height: 32px; border-radius: 50%; ' + avatarStyle + ' color: white; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex-shrink: 0;">' + avatarContent + '</div>' +
-            '<div style="flex: 1; min-width: 0;">' +
-            '<div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">' +
-            '<span style="font-weight: 600; font-size: 13px;">' + escapeHtml(senderName) + '</span>' +
-            '<span style="font-size: 11px; color: var(--color-text-muted);">' + timeStr + '</span>' +
-            '</div>' +
-            '<div style="font-size: 14px; line-height: 1.5; word-wrap: break-word;">' + contentHtml + '</div>' +
-            '</div>' +
-            '</div>';
-    },
-
-    handleProjectChatKeyDown(event, projectId) {
-        if (event.key === 'Enter' && !event.shiftKey) {
-            event.preventDefault();
-            this.sendProjectChatMessage(projectId);
+        if (!filter) {
+            messagesEl.scrollTop = messagesEl.scrollHeight;
         }
     },
 
-    // ========================================================================
-    // Project Chat - Reworked (v2)
-    // Modern bubbles, date dividers, humanized timestamps, typing indicator,
-    // unread badge, light markdown, reactions, attachments.
-    // ========================================================================
-    _chatUnread: {},
+    _renderDateDivider(iso) {
+        return `<div class="pchat-date-divider"><span>${escapeHtml(this._formatDateDivider(iso))}</span></div>`;
+    },
 
     _formatChatTime(iso) {
         if (!iso) return '';
@@ -43421,18 +43734,11 @@ const App = {
         const sameDay = d.toDateString() === now.toDateString();
         if (diffMin < 1) return 'Just now';
         if (diffMin < 60 && sameDay) return diffMin + 'm ago';
-        if (sameDay) {
-            return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-        }
+        if (sameDay) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         const yesterday = new Date(now);
         yesterday.setDate(now.getDate() - 1);
         if (d.toDateString() === yesterday.toDateString()) {
             return 'Yesterday ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-        }
-        const diffDays = Math.floor(diffMs / 86400000);
-        if (diffDays < 7) {
-            return d.toLocaleDateString([], { weekday: 'short' }) + ' ' +
-                d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         }
         return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' +
             d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -43456,70 +43762,544 @@ const App = {
         return a.toDateString() !== b.toDateString();
     },
 
-    // Lightweight safe markdown: **bold**, *italic*, `code`, [text](url), @mentions, line breaks.
-    // Always escapes HTML first, then applies controlled replacements.
     _renderChatMarkdown(text) {
         if (!text) return '';
-        let s = escapeHtml(String(text));
-        // code blocks
-        s = s.replace(/`([^`\n]+)`/g, '<code style="background:var(--bg-elevated);padding:1px 5px;border-radius: var(--r-ui, 0px);font-family:var(--font-mono);font-size:0.9em;">$1</code>');
+        // Decode server-side sanitize_html entities once before re-escaping so
+        // markdown blockquotes (`>`) and `&` never render double-escaped.
+        const decoded = String(text)
+            .replace(/&amp;/g, '&')
+            .replace(/&gt;/g, '>')
+            .replace(/&lt;/g, '<')
+            .replace(/&quot;/g, '"')
+            .replace(/&#(?:x27|39);/gi, "'");
+        let s = escapeHtml(decoded);
+        // fenced code blocks ```...```
+        s = s.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, '<pre class="pchat-code-block"><code>$2</code></pre>');
+        // inline code
+        s = s.replace(/`([^`\n]+)`/g, '<code class="pchat-inline-code">$1</code>');
         // bold
         s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
         // italic
         s = s.replace(/(^|[^\*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
         // links [text](url)
         s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-            '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary);text-decoration:underline;">$1</a>');
-        // @mentions
-        s = s.replace(/(^|\s)@([a-zA-Z0-9_.-]+)/g,
-            '$1<span style="color:var(--accent-primary);font-weight:600;background:var(--accent-primary-10);padding:1px 5px;border-radius: var(--r-ui, 0px);">@$2</span>');
+            '<a href="$2" target="_blank" rel="noopener noreferrer" class="pchat-link">$1</a>');
+        // @copilot special mention pill
+        s = s.replace(/(^|[\s(>])@(copilot)\b/gi,
+            '$1<span class="pchat-mention pchat-mention--copilot">@$2</span>');
+        // @member mentions
+        s = s.replace(/(^|[\s(>])@([a-zA-Z0-9_.-]+)/g,
+            '$1<span class="pchat-mention">@$2</span>');
+        // blockquotes
+        s = s.replace(/(^|\n)&gt;\s?([^\n]+)/g, '$1<div class="pchat-quote">$2</div>');
         // newlines
         s = s.replace(/\n/g, '<br>');
         return s;
     },
 
-    _renderChatMessage(msg, currentUserId) {
-        const isOwn = msg.sender_id === currentUserId;
-        const senderName = msg.sender_username || 'Unknown';
-        const initial = senderName.charAt(0).toUpperCase();
-        const avatarBg = isOwn
-            ? 'background:linear-gradient(135deg,#0F9960,#0A6B43);'
-            : 'background:linear-gradient(135deg,#667eea,#764ba2);';
+    _renderChatMessage(msg, currentUserId, projectId) {
+        const isCopilot = Boolean(msg.is_copilot || msg.message_type === 'copilot');
+        const isOwn = !isCopilot && msg.sender_id === currentUserId;
+        const senderName = isCopilot ? 'Phonos Copilot' : (msg.sender_display || msg.sender_username || 'Unknown');
+        const avatarInner = isCopilot
+            ? '<img src="/static/img/copilot-protein.svg" class="pchat-copilot-avatar-img" alt="Phonos Copilot">'
+            : escapeHtml(senderName.charAt(0).toUpperCase());
         const timeStr = this._formatChatTime(msg.created_at);
         const fullTime = msg.created_at ? new Date(msg.created_at).toLocaleString() : '';
         const contentHtml = this._renderChatMarkdown(msg.content);
-        const bubbleBg = isOwn
-            ? 'background:linear-gradient(135deg,rgba(15,153,96,0.18),rgba(10,107,67,0.18));border:1px solid rgba(15,153,96,0.3);'
-            : 'background:var(--bg-card);border:1px solid var(--border-color);';
-        const bubbleColor = 'color:var(--text-primary);';
-        const wrapperAlign = isOwn ? 'justify-content:flex-end;' : 'justify-content:flex-start;';
-        const nameColor = isOwn ? '#0F9960' : 'var(--text-secondary)';
-        const avatarHtml = `<div style="width:32px;height:32px;border-radius:50%;${avatarBg}color:white;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0;${isOwn ? 'order:2;margin-left:8px;' : 'margin-right:8px;'}">${escapeHtml(initial)}</div>`;
+
+        const replyHtml = msg.reply_to
+            ? `<div class="pchat-reply-snippet">
+                   <span class="pchat-reply-who">${escapeHtml(msg.reply_to.sender_display || 'Member')}</span>
+                   <span class="pchat-reply-text">${escapeHtml(msg.reply_to.excerpt || '')}</span>
+               </div>`
+            : '';
+
+        const refFileHtml = msg.referenced_file
+            ? `<div class="pchat-ref-file" onclick="App.openReferencedProjectFile(${projectId}, ${msg.referenced_file.id})" title="Open project file">
+                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                   <span class="pchat-ref-file__name">${escapeHtml(msg.referenced_file.name)}</span>
+                   ${msg.referenced_file.ext ? `<span class="pchat-ref-file__ext">${escapeHtml(msg.referenced_file.ext.toUpperCase())}</span>` : ''}
+               </div>`
+            : '';
+
+        const attachments = msg.attachments || [];
+        const imageAtts = attachments.filter(a => a.is_image && a.url);
+        const fileAtts = attachments.filter(a => !a.is_image || !a.url);
+
+        const imagesHtml = imageAtts.length
+            ? `<div class="pchat-img-grid">${imageAtts.map(a => `
+                <button type="button" class="pchat-img-card" onclick="App.openChatImageLightbox('${escapeJs(a.url)}', '${escapeJs(a.file_name || 'image')}')" title="${escapeHtml(a.file_name || 'View reference image')}">
+                    <img src="${escapeHtml(a.thumbnail_url || a.url)}" alt="${escapeHtml(a.file_name || 'Reference image')}" loading="lazy">
+                    <span class="pchat-img-caption">${escapeHtml(a.file_name || 'image')}</span>
+                </button>`).join('')}</div>`
+            : '';
+
+        const filesHtml = fileAtts.length
+            ? `<div class="pchat-file-chips">${fileAtts.map(a => `
+                <a class="pchat-file-chip" href="${escapeHtml((a.url || '#') + (a.url ? '?download=1' : ''))}" target="_blank" rel="noopener">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                    <span>${escapeHtml(a.file_name || 'attachment')}</span>
+                </a>`).join('')}</div>`
+            : '';
+
         const reactionsHtml = (msg.reactions && msg.reactions.length)
-            ? '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">' + msg.reactions.map(r =>
-                `<span style="font-size:11px;padding:2px 7px;background:var(--bg-elevated);border:1px solid var(--border-color);border-radius:999px;color:var(--text-secondary);">${escapeHtml(r.reaction)} ${r.count}</span>`
-            ).join('') + '</div>'
+            ? `<div class="pchat-reactions">${msg.reactions.map(r => `
+                <button type="button" class="pchat-reaction-pill" onclick="App.toggleProjectChatReaction(${projectId}, ${msg.id}, '${escapeJs(r.reaction)}')" title="${escapeHtml(r.users || '')}">
+                    <span>${escapeHtml(r.reaction)}</span><span>${r.count}</span>
+                </button>`).join('')}</div>`
             : '';
-        const attachmentHtml = (msg.attachments && msg.attachments.length)
-            ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">' + msg.attachments.map(a =>
-                `<span style="font-size:11px;padding:3px 8px;background:var(--bg-elevated);border:1px solid var(--border-color);border-radius: var(--r-ui, 0px);color:var(--text-secondary);display:inline-flex;align-items:center;gap:4px;">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                    ${escapeHtml(a.file_name || 'attachment')}
-                </span>`
-            ).join('') + '</div>'
-            : '';
-        return `<div class="project-chat-msg" style="display:flex;${wrapperAlign}margin-bottom:14px;animation:chatFadeIn 0.25s ease;">
-            ${avatarHtml}
-            <div style="max-width:75%;min-width:0;${isOwn ? 'order:1;text-align:right;' : ''}">
-                <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;${isOwn ? 'justify-content:flex-end;' : ''}">
-                    <span style="font-weight:600;font-size:12px;color:${nameColor};">${escapeHtml(senderName)}</span>
-                    <span style="font-size:10px;color:var(--text-tertiary);" title="${escapeHtml(fullTime)}">${escapeHtml(timeStr)}</span>
+
+        const quickReacts = ['👍', '🔬', '✅'].map(emoji =>
+            `<button type="button" class="pchat-act-btn" onclick="App.toggleProjectChatReaction(${projectId}, ${msg.id}, '${emoji}')" title="React ${emoji}">${emoji}</button>`
+        ).join('');
+
+        const cls = 'pchat-msg' + (isOwn ? ' is-own' : '') + (isCopilot ? ' is-copilot' : '');
+        return `<div class="${cls}" data-message-id="${msg.id}">
+            <div class="pchat-avatar">${avatarInner}</div>
+            <div class="pchat-msg-col">
+                <div class="pchat-msg-head">
+                    <span class="pchat-sender">${escapeHtml(senderName)}</span>
+                    ${isCopilot ? '<span class="pchat-ai-badge">AI</span>' : ''}
+                    <span class="pchat-time" title="${escapeHtml(fullTime)}">${escapeHtml(timeStr)}</span>
+                    <div class="pchat-msg-actions">
+                        ${quickReacts}
+                        <button type="button" class="pchat-act-btn" onclick="App.setProjectChatReply(${projectId}, ${msg.id})" title="Reply">↩</button>
+                        ${isOwn ? `<button type="button" class="pchat-act-btn is-danger" onclick="App.deleteProjectChatMessage(${projectId}, ${msg.id})" title="Delete">×</button>` : ''}
+                    </div>
                 </div>
-                <div style="display:inline-block;text-align:left;padding:9px 13px;border-radius:${isOwn ? '14px 14px 4px 14px' : '14px 14px 14px 4px'};${bubbleBg}${bubbleColor}font-size:13.5px;line-height:1.5;word-wrap:break-word;overflow-wrap:break-word;max-width:100%;">${contentHtml}</div>
+                <div class="pchat-bubble">
+                    ${replyHtml}
+                    <div class="pchat-content">${contentHtml}</div>
+                    ${refFileHtml}
+                    ${imagesHtml}
+                    ${filesHtml}
+                </div>
                 ${reactionsHtml}
-                ${attachmentHtml}
             </div>
         </div>`;
+    },
+
+    openChatImageLightbox(url, name) {
+        this.closeChatImageLightbox();
+        const box = document.createElement('div');
+        box.id = 'pchat-lightbox';
+        box.className = 'pchat-lightbox';
+        box.innerHTML = `
+            <div class="pchat-lightbox__inner" onclick="event.stopPropagation()">
+                <div class="pchat-lightbox__bar">
+                    <span>${escapeHtml(name || 'Reference image')}</span>
+                    <div style="display:flex;gap:8px;align-items:center;">
+                        <a class="btn btn-secondary btn-sm" href="${escapeHtml(url + '?download=1')}" download>Download</a>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="App.closeChatImageLightbox()">Close</button>
+                    </div>
+                </div>
+                <img src="${escapeHtml(url)}" alt="${escapeHtml(name || 'Reference image')}">
+            </div>`;
+        box.addEventListener('click', () => this.closeChatImageLightbox());
+        this._lightboxEscHandler = (e) => {
+            if (e.key === 'Escape') this.closeChatImageLightbox();
+        };
+        document.addEventListener('keydown', this._lightboxEscHandler);
+        document.body.appendChild(box);
+    },
+
+    closeChatImageLightbox() {
+        const existing = document.getElementById('pchat-lightbox');
+        if (existing) existing.remove();
+        if (this._lightboxEscHandler) {
+            document.removeEventListener('keydown', this._lightboxEscHandler);
+            this._lightboxEscHandler = null;
+        }
+    },
+
+    openDedicatedChat(projectId) {
+        if (projectId) {
+            try { localStorage.setItem('phonosLastChatProjectId', String(projectId)); } catch (e) {}
+            Views.load('chat', { projectId: Number(projectId) });
+        } else {
+            Views.load('chat');
+        }
+    },
+
+    switchProjectTabToCopilot(projectId) {
+        const copilotTab = document.querySelector('.tabs-v2 .tab-v2[data-tab="copilot"]');
+        if (copilotTab) {
+            copilotTab.click();
+        } else {
+            window.location.href = projectId ? `/agent?project=${encodeURIComponent(projectId)}` : '/agent';
+        }
+    },
+
+    switchProjectTabToChat(projectId) {
+        const chatTab = document.querySelector('.tabs-v2 .tab-v2[data-tab="chat"]');
+        if (chatTab) {
+            chatTab.click();
+        } else {
+            this.openDedicatedChat(projectId);
+        }
+    },
+
+    openProjectFromChat(projectId) {
+        sessionStorage.setItem('selectedProject', String(projectId));
+        Views.load('project', { projectId: Number(projectId) });
+    },
+
+    selectDedicatedChatProject(projectId) {
+        const pid = Number(projectId);
+        if (!pid) return;
+        this._dedicatedChatProjectId = pid;
+        try { localStorage.setItem('phonosLastChatProjectId', String(pid)); } catch (e) {}
+        document.querySelectorAll('.pchat-channel-item').forEach(btn => {
+            btn.classList.toggle('is-active', Number(btn.dataset.channelProject) === pid);
+        });
+        const copLink = document.getElementById('pchat-switch-copilot-link');
+        if (copLink) copLink.setAttribute('href', `/agent?project=${encodeURIComponent(pid)}`);
+        const project = (this._dedicatedChatProjects || []).find(p => Number(p.id) === pid) || { id: pid, name: `Project #${pid}` };
+        const stage = document.getElementById('pchat-stage');
+        if (stage) {
+            stage.innerHTML = Views.buildProjectChatMarkup(pid, { dedicated: true, project });
+            this.loadProjectChatMessages(pid);
+        }
+        try {
+            window.history.replaceState(window.history.state, '', `${window.location.pathname}#chat/project/${pid}`);
+        } catch (e) {}
+    },
+
+    filterDedicatedChatChannels(query) {
+        const q = String(query || '').trim().toLowerCase();
+        document.querySelectorAll('.pchat-channel-item').forEach(btn => {
+            const name = (btn.querySelector('.pchat-channel-name')?.textContent || '').toLowerCase();
+            btn.style.display = (!q || name.includes(q)) ? '' : 'none';
+        });
+    },
+
+    openReferencedProjectFile(projectId, fileId) {
+        const filesTab = document.querySelector('.tabs-v2 .tab-v2[data-tab="files"]');
+        if (filesTab) {
+            filesTab.click();
+        } else if (projectId) {
+            sessionStorage.setItem('selectedProject', String(projectId));
+            Views.load('project', { projectId: Number(projectId) });
+        }
+    },
+
+    async toggleProjectChatReaction(projectId, messageId, reaction) {
+        try {
+            const resp = await API.post(`/api/projects/${projectId}/messages/${messageId}/reactions`, { reaction });
+            const target = (this._projectChatMessages[projectId] || []).find(m => m.id === messageId);
+            if (target && resp && resp.data && Array.isArray(resp.data.reactions)) {
+                target.reactions = resp.data.reactions;
+                this.renderProjectChatMessages(projectId);
+            }
+        } catch (err) {
+            Toast.error(err.message || 'Could not update reaction');
+        }
+    },
+
+    async deleteProjectChatMessage(projectId, messageId) {
+        if (!window.confirm('Delete this message?')) return;
+        try {
+            await API.delete(`/api/projects/${projectId}/messages/${messageId}`);
+            this._projectChatMessages[projectId] = (this._projectChatMessages[projectId] || []).filter(m => m.id !== messageId);
+            this.renderProjectChatMessages(projectId);
+        } catch (err) {
+            Toast.error(err.message || 'Failed to delete message');
+        }
+    },
+
+    setProjectChatReply(projectId, messageId) {
+        const msg = (this._projectChatMessages[projectId] || []).find(m => m.id === messageId);
+        this._projectChatReplyTo[projectId] = msg || null;
+        this._renderProjectChatReplyBar(projectId);
+        document.getElementById('project-chat-input-' + projectId)?.focus();
+    },
+
+    clearProjectChatReply(projectId) {
+        this._projectChatReplyTo[projectId] = null;
+        this._renderProjectChatReplyBar(projectId);
+    },
+
+    _renderProjectChatReplyBar(projectId) {
+        const bar = document.getElementById('pchat-reply-bar-' + projectId);
+        if (!bar) return;
+        const msg = this._projectChatReplyTo[projectId];
+        if (!msg) {
+            bar.hidden = true;
+            bar.innerHTML = '';
+            return;
+        }
+        const who = msg.is_copilot ? 'Phonos Copilot' : (msg.sender_display || msg.sender_username || 'Member');
+        const excerpt = String(msg.content || '').slice(0, 90);
+        bar.hidden = false;
+        bar.innerHTML = `<span>Replying to <strong>${escapeHtml(who)}</strong>: ${escapeHtml(excerpt)}</span>
+            <button type="button" onclick="App.clearProjectChatReply(${projectId})" aria-label="Cancel reply">×</button>`;
+    },
+
+    _getPendingChatState(projectId) {
+        if (!this._projectChatPending[projectId]) {
+            this._projectChatPending[projectId] = { attachments: [], referencedFile: null };
+        }
+        return this._projectChatPending[projectId];
+    },
+
+    _renderProjectChatPending(projectId) {
+        const host = document.getElementById('pchat-pending-' + projectId);
+        if (!host) return;
+        const st = this._getPendingChatState(projectId);
+        const items = [];
+        if (st.referencedFile) {
+            items.push(`<div class="pchat-pending-chip pchat-pending-chip--ref">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                <span>${escapeHtml(st.referencedFile.name)}</span>
+                <button type="button" onclick="App.removeProjectChatRefFile(${projectId})" aria-label="Remove file reference">×</button>
+            </div>`);
+        }
+        st.attachments.forEach((att, idx) => {
+            items.push(`<div class="pchat-pending-chip${att.is_image ? ' pchat-pending-chip--img' : ''}">
+                ${att.is_image && att.preview_url ? `<img src="${escapeHtml(att.preview_url)}" alt="">` : ''}
+                <span>${escapeHtml(att.name)}</span>
+                <button type="button" onclick="App.removeProjectChatAttachment(${projectId}, ${idx})" aria-label="Remove attachment">×</button>
+            </div>`);
+        });
+        host.hidden = items.length === 0;
+        host.innerHTML = items.join('');
+    },
+
+    removeProjectChatAttachment(projectId, idx) {
+        const st = this._getPendingChatState(projectId);
+        st.attachments.splice(idx, 1);
+        this._renderProjectChatPending(projectId);
+    },
+
+    removeProjectChatRefFile(projectId) {
+        const st = this._getPendingChatState(projectId);
+        st.referencedFile = null;
+        this._renderProjectChatPending(projectId);
+    },
+
+    async _uploadProjectChatFiles(projectId, fileList) {
+        const files = Array.from(fileList || []).slice(0, 6);
+        if (!files.length) return;
+        const csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || window.PHONOS_CONFIG?.csrfToken || '';
+        const st = this._getPendingChatState(projectId);
+        for (const f of files) {
+            const fd = new FormData();
+            fd.append('file', f);
+            try {
+                const resp = await fetch(`/api/projects/${projectId}/messages/upload`, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'X-CSRF-Token': csrf },
+                    body: fd,
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok || data.status !== 'success') {
+                    throw new Error(data.message || `Upload failed (${resp.status})`);
+                }
+                st.attachments.push(data.file);
+                this._renderProjectChatPending(projectId);
+            } catch (err) {
+                Toast.error(err.message || `Failed to attach ${f.name}`);
+            }
+        }
+    },
+
+    handleProjectChatFilePick(event, projectId) {
+        const input = event.target;
+        if (input && input.files && input.files.length) {
+            this._uploadProjectChatFiles(projectId, input.files);
+            input.value = '';
+        }
+    },
+
+    handleProjectChatPaste(event, projectId) {
+        const items = event.clipboardData && event.clipboardData.items;
+        if (!items) return;
+        const files = [];
+        for (let i = 0; i < items.length; i++) {
+            if (items[i].kind === 'file') {
+                const f = items[i].getAsFile();
+                if (f) files.push(f);
+            }
+        }
+        if (files.length) {
+            event.preventDefault();
+            this._uploadProjectChatFiles(projectId, files);
+        }
+    },
+
+    handleProjectChatDragOver(event, projectId) {
+        if (!event.dataTransfer || !event.dataTransfer.types || !Array.from(event.dataTransfer.types).includes('Files')) return;
+        event.preventDefault();
+        const drop = document.getElementById('pchat-drop-' + projectId);
+        if (drop) drop.hidden = false;
+    },
+
+    handleProjectChatDragLeave(event, projectId) {
+        const shell = document.getElementById('pchat-shell-' + projectId);
+        if (shell && event.relatedTarget && shell.contains(event.relatedTarget)) return;
+        const drop = document.getElementById('pchat-drop-' + projectId);
+        if (drop) drop.hidden = true;
+    },
+
+    handleProjectChatDrop(event, projectId) {
+        const drop = document.getElementById('pchat-drop-' + projectId);
+        if (drop) drop.hidden = true;
+        if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length) {
+            event.preventDefault();
+            this._uploadProjectChatFiles(projectId, event.dataTransfer.files);
+        }
+    },
+
+    toggleProjectFileRefPicker(projectId) {
+        const pop = document.getElementById('pchat-file-pop-' + projectId);
+        if (!pop) return;
+        if (!pop.hidden) {
+            pop.hidden = true;
+            return;
+        }
+        const ctx = this._projectChatContext[projectId] || {};
+        const files = ctx.files || [];
+        if (!files.length) {
+            pop.innerHTML = '<div class="pchat-file-pop__empty">No project files uploaded yet.</div>';
+        } else {
+            pop.innerHTML = `<div class="pchat-file-pop__head"><span>Reference a project file</span><button type="button" onclick="document.getElementById('pchat-file-pop-${projectId}').hidden=true">×</button></div>` +
+                `<div class="pchat-file-pop__list">${files.slice(0, 25).map(f => `
+                    <button type="button" class="pchat-file-pop__item" onclick="App.selectProjectChatRefFile(${projectId}, ${f.id})">
+                        <span class="pchat-file-pop__name">${escapeHtml(f.name)}</span>
+                        ${f.ext ? `<span class="pchat-ref-file__ext">${escapeHtml(f.ext.toUpperCase())}</span>` : ''}
+                    </button>`).join('')}</div>`;
+        }
+        pop.hidden = false;
+    },
+
+    selectProjectChatRefFile(projectId, fileId) {
+        const ctx = this._projectChatContext[projectId] || {};
+        const file = (ctx.files || []).find(f => Number(f.id) === Number(fileId));
+        if (file) {
+            this._getPendingChatState(projectId).referencedFile = file;
+            this._renderProjectChatPending(projectId);
+        }
+        const pop = document.getElementById('pchat-file-pop-' + projectId);
+        if (pop) pop.hidden = true;
+        document.getElementById('project-chat-input-' + projectId)?.focus();
+    },
+
+    insertProjectChatCopilotMention(projectId) {
+        const input = document.getElementById('project-chat-input-' + projectId);
+        if (!input) return;
+        const val = input.value;
+        if (!/(^|\s)@copilot\b/i.test(val)) {
+            input.value = val.trim() ? `@copilot ${val}` : '@copilot ';
+        }
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+        this._hideProjectChatMentions(projectId);
+    },
+
+    _getMentionCandidates(projectId, query) {
+        const q = String(query || '').toLowerCase();
+        const ctx = this._projectChatContext[projectId] || {};
+        const candidates = [
+            { handle: 'copilot', label: 'Phonos Copilot', meta: 'AI assistant · project files, jobs & reference images', isCopilot: true },
+        ];
+        (ctx.members || []).forEach(m => {
+            if (!m.username) return;
+            candidates.push({ handle: m.username, label: m.username, meta: m.role || 'Member', isCopilot: false });
+        });
+        return candidates.filter(c => !q || c.handle.toLowerCase().includes(q) || c.label.toLowerCase().includes(q));
+    },
+
+    _hideProjectChatMentions(projectId) {
+        const pop = document.getElementById('pchat-mention-pop-' + projectId);
+        if (pop) {
+            pop.hidden = true;
+            pop.innerHTML = '';
+        }
+    },
+
+    _applyProjectChatMention(projectId, handle) {
+        const input = document.getElementById('project-chat-input-' + projectId);
+        if (!input) return;
+        const pos = input.selectionStart || input.value.length;
+        const before = input.value.slice(0, pos);
+        const after = input.value.slice(pos);
+        const replaced = before.replace(/(^|\s)@([a-zA-Z0-9_.-]*)$/, `$1@${handle} `);
+        input.value = replaced + after;
+        const caret = replaced.length;
+        input.focus();
+        input.setSelectionRange(caret, caret);
+        this._hideProjectChatMentions(projectId);
+    },
+
+    handleProjectChatInput(event, projectId) {
+        const input = event.target;
+        input.style.height = 'auto';
+        input.style.height = Math.min(input.scrollHeight, 128) + 'px';
+
+        // Lightweight typing broadcast
+        if (typeof Socket !== 'undefined' && Socket.socket) {
+            const now = Date.now();
+            if (!this._lastChatTypingEmit || now - this._lastChatTypingEmit > 2000) {
+                this._lastChatTypingEmit = now;
+                Socket.socket.emit('project_chat_typing', { project_id: Number(projectId), typing: true });
+            }
+        }
+
+        // @mention autocomplete detection
+        const pos = input.selectionStart || input.value.length;
+        const before = input.value.slice(0, pos);
+        const match = before.match(/(?:^|\s)@([a-zA-Z0-9_.-]*)$/);
+        const pop = document.getElementById('pchat-mention-pop-' + projectId);
+        if (!match || !pop) {
+            this._hideProjectChatMentions(projectId);
+            return;
+        }
+        const items = this._getMentionCandidates(projectId, match[1]);
+        if (!items.length) {
+            this._hideProjectChatMentions(projectId);
+            return;
+        }
+        this._projectChatMentionIdx = 0;
+        pop.innerHTML = items.map((c, i) => `
+            <button type="button" class="pchat-mention-item${i === 0 ? ' is-active' : ''}${c.isCopilot ? ' is-copilot' : ''}"
+                    data-handle="${escapeHtml(c.handle)}"
+                    onmousedown="event.preventDefault(); App._applyProjectChatMention(${projectId}, '${escapeJs(c.handle)}')">
+                <span class="pchat-mention-item__handle">@${escapeHtml(c.handle)}</span>
+                <span class="pchat-mention-item__meta">${escapeHtml(c.meta)}</span>
+            </button>`).join('');
+        pop.hidden = false;
+    },
+
+    handleProjectChatKeyDown(event, projectId) {
+        const pop = document.getElementById('pchat-mention-pop-' + projectId);
+        if (pop && !pop.hidden) {
+            const btns = Array.from(pop.querySelectorAll('.pchat-mention-item'));
+            if (btns.length) {
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    this._projectChatMentionIdx = (this._projectChatMentionIdx + (event.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length;
+                    btns.forEach((b, i) => b.classList.toggle('is-active', i === this._projectChatMentionIdx));
+                    return;
+                }
+                if (event.key === 'Enter' || event.key === 'Tab') {
+                    event.preventDefault();
+                    const picked = btns[this._projectChatMentionIdx] || btns[0];
+                    if (picked) this._applyProjectChatMention(projectId, picked.dataset.handle);
+                    return;
+                }
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    this._hideProjectChatMentions(projectId);
+                    return;
+                }
+            }
+        }
+        if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault();
+            this.sendProjectChatMessage(projectId);
+        }
     },
 
     _renderChatTyping(visible, label) {
@@ -43534,20 +44314,15 @@ const App = {
             if (!messagesEl) return;
             el = document.createElement('div');
             el.id = id;
-            el.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 12px;margin:0 0 8px 0;font-size:12px;color:var(--text-tertiary);';
-            el.innerHTML = `
-                <div style="display:inline-flex;gap:3px;align-items:center;padding:8px 12px;background:var(--bg-card);border:1px solid var(--border-color);border-radius:14px 14px 14px 4px;">
-                    <span style="width:6px;height:6px;background:var(--accent-primary);border-radius:50%;animation:chatPulse 1.4s infinite;"></span>
-                    <span style="width:6px;height:6px;background:var(--accent-primary);border-radius:50%;animation:chatPulse 1.4s infinite 0.2s;"></span>
-                    <span style="width:6px;height:6px;background:var(--accent-primary);border-radius:50%;animation:chatPulse 1.4s infinite 0.4s;"></span>
-                </div>
-                <span class="project-chat-typing-label"></span>
-            `;
+            el.className = 'pchat-typing';
+            el.innerHTML = `<span class="pchat-typing-dots"><i></i><i></i><i></i></span><span class="project-chat-typing-label"></span>`;
             messagesEl.appendChild(el);
         }
         el.style.display = '';
         const labelEl = el.querySelector('.project-chat-typing-label');
-        if (labelEl) labelEl.textContent = label || 'typing...';
+        if (labelEl) labelEl.textContent = label || 'typing…';
+        const messagesEl = document.getElementById('project-chat-messages');
+        if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
     },
 
     _getChatUnread(projectId) {
@@ -43562,8 +44337,7 @@ const App = {
 
     _incrementChatUnread(projectId) {
         this._chatUnread = this._chatUnread || {};
-        const cur = this._chatUnread[projectId] || 0;
-        this._chatUnread[projectId] = cur + 1;
+        this._chatUnread[projectId] = (this._chatUnread[projectId] || 0) + 1;
         this._updateChatTabBadge(projectId);
     },
 
@@ -43583,7 +44357,7 @@ const App = {
         if (!badge) {
             badge = document.createElement('span');
             badge.className = 'chat-unread-badge';
-            badge.style.cssText = 'margin-left:6px;min-width:18px;height:18px;padding:0 5px;background:var(--color-danger,#DB3737);color:white;border-radius: var(--r-ui, 0px);font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;';
+            badge.style.cssText = 'margin-left:6px;min-width:18px;height:18px;padding:0 5px;background:#FF453A;color:white;border-radius:999px;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;';
             tab.appendChild(badge);
         }
         badge.textContent = count > 99 ? '99+' : String(count);
@@ -43595,38 +44369,72 @@ const App = {
     },
 
     async sendProjectChatMessage(projectId) {
-        var input = document.getElementById('project-chat-input-' + projectId);
+        const input = document.getElementById('project-chat-input-' + projectId);
         if (!input) return;
 
-        var content = input.value.trim();
-        if (!content) return;
+        const content = input.value.trim();
+        const pending = this._getPendingChatState(projectId);
+        const replyMsg = this._projectChatReplyTo[projectId];
+        if (!content && !pending.attachments.length && !pending.referencedFile) return;
+
+        this._hideProjectChatMentions(projectId);
+        const payload = {
+            content: content,
+            message_type: 'text',
+            attachments: pending.attachments.map(a => ({
+                name: a.name,
+                token: a.token,
+                thumbnail_token: a.thumbnail_token,
+                type: a.type,
+            })),
+            file_id: pending.referencedFile ? pending.referencedFile.id : null,
+            parent_message_id: replyMsg ? replyMsg.id : null,
+        };
 
         input.value = '';
         input.style.height = 'auto';
-        // Disable the send button while in-flight
-        var sendBtn = document.getElementById('project-chat-send-btn-' + projectId);
+        const sendBtn = document.getElementById('project-chat-send-btn-' + projectId);
         if (sendBtn) sendBtn.disabled = true;
 
         try {
-            var response = await API.post('/api/projects/' + projectId + '/messages', {
-                content: content,
-                message_type: 'text'
-            });
-
-            if (!this._projectChatMessages[projectId]) {
-                this._projectChatMessages[projectId] = [];
-            }
-
-            if (response.message) {
+            const response = await API.post('/api/projects/' + projectId + '/messages', payload);
+            this._projectChatMessages[projectId] = this._projectChatMessages[projectId] || [];
+            if (response.message && !this._projectChatMessages[projectId].some(m => m.id === response.message.id)) {
                 this._projectChatMessages[projectId].push(response.message);
             }
-
+            if (response.copilot_message && !this._projectChatMessages[projectId].some(m => m.id === response.copilot_message.id)) {
+                this._projectChatMessages[projectId].push(response.copilot_message);
+            }
+            pending.attachments = [];
+            pending.referencedFile = null;
+            this._projectChatReplyTo[projectId] = null;
+            this._renderProjectChatPending(projectId);
+            this._renderProjectChatReplyBar(projectId);
             this.renderProjectChatMessages(projectId);
+
+            if (response.copilot_triggered && !response.copilot_message) {
+                this._renderChatTyping(true, 'Phonos Copilot is analyzing project context…');
+                // Lightweight fallback poll in case WebSocket isn't active
+                const sentId = response.message && response.message.id;
+                setTimeout(async () => {
+                    const msgs = this._projectChatMessages[projectId] || [];
+                    if (sentId && msgs.some(m => m.is_copilot && m.parent_message_id === sentId)) return;
+                    try {
+                        const fresh = await API.get('/api/projects/' + projectId + '/messages', { skipCache: true });
+                        if (fresh && Array.isArray(fresh.messages)) {
+                            this._projectChatMessages[projectId] = fresh.messages;
+                            this.renderProjectChatMessages(projectId);
+                            if (fresh.messages.some(m => m.is_copilot && m.parent_message_id === sentId)) {
+                                this._renderChatTyping(false);
+                            }
+                        }
+                    } catch (_) {}
+                }, 2500);
+            }
         } catch (error) {
             Toast.error(error.message || 'Failed to send message');
-            input.value = content; // Restore message
+            input.value = content;
         } finally {
-            this._renderChatTyping(false);
             if (sendBtn) sendBtn.disabled = false;
             input.focus();
         }

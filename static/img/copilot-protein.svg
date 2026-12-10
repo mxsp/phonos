@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <line x1="39.94" y1="36.52" x2="44.25" y2="37.46" stroke="hsl(171, 88%, 63%)" stroke-opacity="0.89" stroke-width="4.92" stroke-linecap="round"/>
+  <line x1="26.34" y1="41.20" x2="30.56" y2="41.86" stroke="hsl(206, 88%, 63%)" stroke-opacity="0.89" stroke-width="4.93" stroke-linecap="round"/>
+  <line x1="17.12" y1="45.77" x2="20.72" y2="46.86" stroke="hsl(231, 88%, 63%)" stroke-opacity="0.89" stroke-width="4.93" stroke-linecap="round"/>
+  <line x1="12.85" y1="45.63" x2="17.12" y2="45.77" stroke="hsl(240, 88%, 63%)" stroke-opacity="0.90" stroke-width="4.96" stroke-linecap="round"/>
+  <line x1="30.56" y1="41.86" x2="34.14" y2="41.39" stroke="hsl(197, 88%, 63%)" stroke-opacity="0.91" stroke-width="4.99" stroke-linecap="round"/>
+  <line x1="36.68" y1="37.70" x2="39.94" y2="36.52" stroke="hsl(180, 88%, 63%)" stroke-opacity="0.91" stroke-width="4.99" stroke-linecap="round"/>
+  <line x1="23.15" y1="44.15" x2="26.34" y2="41.20" stroke="hsl(214, 88%, 63%)" stroke-opacity="0.92" stroke-width="5.05" stroke-linecap="round"/>
+  <line x1="44.25" y1="37.46" x2="47.69" y2="35.20" stroke="hsl(163, 88%, 63%)" stroke-opacity="0.92" stroke-width="5.05" stroke-linecap="round"/>
+  <line x1="49.45" y1="31.31" x2="53.07" y2="28.76" stroke="hsl(146, 88%, 63%)" stroke-opacity="0.92" stroke-width="5.06" stroke-linecap="round"/>
+  <line x1="20.72" y1="46.86" x2="23.15" y2="44.15" stroke="hsl(223, 88%, 63%)" stroke-opacity="0.92" stroke-width="5.07" stroke-linecap="round"/>
+  <line x1="34.14" y1="41.39" x2="36.68" y2="37.70" stroke="hsl(189, 88%, 63%)" stroke-opacity="0.92" stroke-width="5.09" stroke-linecap="round"/>
+  <line x1="47.69" y1="35.20" x2="49.45" y2="31.31" stroke="hsl(154, 88%, 63%)" stroke-opacity="0.93" stroke-width="5.11" stroke-linecap="round"/>
+  <line x1="53.07" y1="28.76" x2="54.79" y2="24.97" stroke="hsl(137, 88%, 63%)" stroke-opacity="0.93" stroke-width="5.14" stroke-linecap="round"/>
+  <line x1="54.79" y1="24.97" x2="54.71" y2="21.87" stroke="hsl(129, 88%, 64%)" stroke-opacity="0.98" stroke-width="5.37" stroke-linecap="round"/>
+  <line x1="54.71" y1="21.87" x2="51.59" y2="18.89" stroke="hsl(120, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.61" stroke-linecap="round"/>
+  <line x1="47.05" y1="16.69" x2="44.23" y2="20.81" stroke="hsl(103, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.64" stroke-linecap="round"/>
+  <line x1="10.26" y1="30.75" x2="8.00" y2="35.27" stroke="hsl(9, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.66" stroke-linecap="round"/>
+  <line x1="51.59" y1="18.89" x2="47.05" y2="16.69" stroke="hsl(111, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.67" stroke-linecap="round"/>
+  <line x1="22.89" y1="24.63" x2="20.97" y2="28.99" stroke="hsl(43, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.67" stroke-linecap="round"/>
+  <line x1="33.51" y1="22.41" x2="31.26" y2="26.18" stroke="hsl(69, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.68" stroke-linecap="round"/>
+  <line x1="36.55" y1="19.20" x2="33.51" y2="22.41" stroke="hsl(77, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.75" stroke-linecap="round"/>
+  <line x1="20.97" y1="28.99" x2="17.20" y2="31.08" stroke="hsl(34, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.77" stroke-linecap="round"/>
+  <line x1="12.29" y1="29.03" x2="10.26" y2="30.75" stroke="hsl(17, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.79" stroke-linecap="round"/>
+  <line x1="44.23" y1="20.81" x2="41.41" y2="21.04" stroke="hsl(94, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.81" stroke-linecap="round"/>
+  <line x1="8.00" y1="35.27" x2="2.93" y2="35.87" stroke="hsl(0, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.89" stroke-linecap="round"/>
+  <line x1="26.76" y1="24.91" x2="22.89" y2="24.63" stroke="hsl(51, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.89" stroke-linecap="round"/>
+  <line x1="31.26" y1="26.18" x2="26.76" y2="24.91" stroke="hsl(60, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.91" stroke-linecap="round"/>
+  <line x1="41.41" y1="21.04" x2="36.55" y2="19.20" stroke="hsl(86, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.94" stroke-linecap="round"/>
+  <line x1="17.20" y1="31.08" x2="12.29" y2="29.03" stroke="hsl(26, 88%, 65%)" stroke-opacity="1.00" stroke-width="5.95" stroke-linecap="round"/>
+</svg>

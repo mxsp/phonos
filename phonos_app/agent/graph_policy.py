@@ -33,7 +33,7 @@ MAX_ITEMS = 60
 # work (they appear under "Other" as soon as the graph contains them).
 LAYERS: dict[str, dict] = {
     "phonos": {"title": "Phonos project data",
-               "labels": ["Project", "Job", "File", "Model", "Pipeline", "Flow", "Artifact", "Notebook"]},
+               "labels": ["Project", "Job", "File", "Model", "Pipeline", "Flow", "Artifact", "Notebook", "Member"]},
     "proteins": {"title": "Proteins & genomics",
                  "labels": ["Protein", "Structure", "Gene", "Organism", "Pocket", "Pathway", "Disease"]},
     "molecules": {"title": "Small molecules",
@@ -45,6 +45,7 @@ LAYERS: dict[str, dict] = {
 # ``source`` column of nodes and edges: who wrote them.
 SOURCES: dict[str, str] = {
     "phonos": "Imported from Phonos (jobs, files, models, pipelines)",
+    "auto_map": "Auto-mapped from project files, jobs, chat & entities",
     "enrich": "Fetched from public databases (UniProt, PubChem, ...)",
     "copilot": "Added by Copilot",
 }

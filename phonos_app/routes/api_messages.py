@@ -1,10 +1,13 @@
 """API routes for project messages."""
 from __future__ import annotations
 
+import base64
 import gzip
 import json
 import math
+import mimetypes
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -24,6 +27,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_file,
     send_from_directory,
     session,
     url_for,
@@ -100,20 +104,397 @@ from ..helpers.file_scanner import scan_upload
 IMAGE_ALLOWED_EXTENSIONS = Config.IMAGE_ALLOWED_EXTENSIONS
 PROJECT_ALLOWED_EXTENSIONS = Config.PROJECT_ALLOWED_EXTENSIONS
 
+_COPILOT_MENTION_RE = re.compile(r"(?:^|[\s(\[.,;:!?])@copilot\b", re.IGNORECASE)
+_CHAT_IMAGE_EXTS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'}
+_CHAT_VISION_MIME = {
+    'png': 'image/png',
+    'jpg': 'image/jpeg',
+    'jpeg': 'image/jpeg',
+    'gif': 'image/gif',
+    'webp': 'image/webp',
+}
+_CHAT_TEXT_EXTS = {'txt', 'md', 'csv', 'tsv', 'json', 'fasta', 'fa', 'fna', 'faa', 'pdb', 'cif', 'smi', 'sdf', 'py', 'yml', 'yaml'}
+_CHAT_STRUCTURE_EXTS = {'pdb', 'cif', 'mmcif', 'sdf', 'mol', 'mol2', 'xyz'}
+
+
+def _project_attachments_dir(project_id: int) -> str:
+    upload_folder = os.path.realpath(os.path.join(os.path.dirname(__file__), '..', '..', 'uploads'))
+    folder = os.path.realpath(os.path.join(upload_folder, 'attachments', str(int(project_id))))
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _resolve_attachment_in_project(project_id: int, token_or_path: str | None) -> Optional[str]:
+    """Validate that an uploaded filename/path lives strictly inside the project's attachment dir."""
+    if not token_or_path:
+        return None
+    folder = _project_attachments_dir(project_id)
+    base = os.path.basename(str(token_or_path).strip())
+    if not base or base in ('.', '..'):
+        return None
+    candidate = os.path.realpath(os.path.join(folder, base))
+    if not (candidate == folder or candidate.startswith(folder + os.sep)):
+        return None
+    return candidate if os.path.isfile(candidate) else None
+
+
+def _read_text_snippet(path: str | None, limit: int = 3500) -> str:
+    if not path or not os.path.isfile(path):
+        return ''
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+            text = fh.read(limit + 1)
+        if len(text) > limit:
+            text = text[:limit] + '\n… (truncated)'
+        return text.strip()
+    except Exception:
+        return ''
+
+
+def _collect_project_chat_context(db, project_id: int, prompt_message: dict) -> tuple[str, list[dict]]:
+    """Build concise scientific project context + vision image parts for @copilot in project chat."""
+    from ..agent import graph as agent_graph
+    from ..agent.db import as_dict, as_dicts
+
+    project = as_dict(db.execute(
+        'SELECT id, name, description, notes FROM projects WHERE id = %s',
+        (project_id,),
+    ).fetchone()) or {}
+
+    files = as_dicts(db.execute(
+        'SELECT id, name, path, size, notes FROM files WHERE project_id = %s ORDER BY created_at DESC LIMIT 20',
+        (project_id,),
+    ).fetchall())
+    jobs = as_dicts(db.execute(
+        'SELECT job_id, name, model, status, message, created_at FROM jobs WHERE project_id = %s ORDER BY created_at DESC LIMIT 15',
+        (project_id,),
+    ).fetchall())
+    members = as_dicts(db.execute(
+        """
+        SELECT u.username, pa.role
+        FROM project_assignments pa
+        JOIN users u ON pa.user_id = u.id
+        WHERE pa.project_id = %s
+        ORDER BY u.username ASC
+        LIMIT 25
+        """,
+        (project_id,),
+    ).fetchall())
+
+    # Knowledge graph stats + top entities
+    graph_lines: list[str] = []
+    try:
+        scope = agent_graph.scope_key(project_id=project_id, user_id=0)
+        gstats = agent_graph.stats(db, scope)
+        if gstats.get('nodes'):
+            snap = agent_graph.snapshot(db, scope, limit=25)
+            top_nodes = [f"{n.get('label')}:{n.get('name')}" for n in (snap.get('nodes') or [])[:15]]
+            graph_lines.append(
+                f"Knowledge graph: {gstats.get('nodes', 0)} nodes, {gstats.get('edges', 0)} edges "
+                f"(key entities: {', '.join(top_nodes)})"
+            )
+    except Exception:
+        pass
+
+    # Recent project chat history for coworking continuity
+    recent = as_dicts(db.execute(
+        """
+        SELECT pm.id, pm.content, pm.message_type, u.username
+        FROM project_messages pm
+        JOIN users u ON pm.sender_id = u.id
+        WHERE pm.project_id = %s
+        ORDER BY pm.created_at DESC, pm.id DESC
+        LIMIT 14
+        """,
+        (project_id,),
+    ).fetchall())
+    recent.reverse()
+
+    lines = [
+        f"Project: {project.get('name') or f'Project #{project_id}'} (id={project_id})",
+    ]
+    if project.get('description'):
+        lines.append(f"Description: {str(project['description'])[:400]}")
+    if members:
+        lines.append("Members: " + ", ".join(f"{m['username']} ({m['role']})" for m in members))
+    if files:
+        file_bits = [f"#{f['id']} {f['name']}" + (f" ({f['notes'][:60]})" if f.get('notes') else '') for f in files[:15]]
+        lines.append("Project files: " + "; ".join(file_bits))
+    else:
+        lines.append("Project files: none uploaded yet")
+    if jobs:
+        job_bits = [f"{j.get('name') or j['job_id']} [{j.get('model') or 'model'}: {j.get('status')}]" for j in jobs[:12]]
+        lines.append("Recent jobs: " + "; ".join(job_bits))
+    else:
+        lines.append("Recent jobs: none yet")
+    lines.extend(graph_lines)
+
+    # Referenced project file snippet (if attached via file_id)
+    ref_file_id = prompt_message.get('file_id')
+    if ref_file_id:
+        frow = as_dict(db.execute(
+            'SELECT id, name, path, notes FROM files WHERE id = %s AND project_id = %s',
+            (ref_file_id, project_id),
+        ).fetchone())
+        if frow:
+            ext = (frow['name'].rsplit('.', 1)[-1].lower() if '.' in (frow.get('name') or '') else '')
+            lines.append(f"\nReferenced project file: {frow['name']} (file_id={frow['id']})")
+            if ext in _CHAT_TEXT_EXTS and frow.get('path'):
+                snippet = _read_text_snippet(frow['path'], limit=2600)
+                if snippet:
+                    lines.append(f"--- Content excerpt of {frow['name']} ---\n{snippet}\n---")
+
+    # Attached images & files from the triggering message
+    vision_images: list[dict] = []
+    att_rows = as_dicts(db.execute(
+        'SELECT id, file_name, file_path, file_type, file_size FROM message_attachments WHERE message_id = %s ORDER BY id ASC',
+        (prompt_message['id'],),
+    ).fetchall())
+    if att_rows:
+        att_names = [f"{a['file_name']} ({a.get('file_type') or 'file'})" for a in att_rows]
+        lines.append("Attached to this message: " + ", ".join(att_names))
+        for a in att_rows[:4]:
+            ftype = (a.get('file_type') or '').lower()
+            apath = a.get('file_path') or ''
+            if ftype in _CHAT_VISION_MIME and apath and os.path.isfile(apath):
+                try:
+                    raw = open(apath, 'rb').read(6 * 1024 * 1024)
+                    if len(raw) <= 5 * 1024 * 1024:
+                        vision_images.append({
+                            'mime': _CHAT_VISION_MIME[ftype],
+                            'data_b64': base64.b64encode(raw).decode('ascii'),
+                            'name': a['file_name'],
+                        })
+                except Exception:
+                    pass
+            elif ftype in _CHAT_TEXT_EXTS and apath and os.path.isfile(apath):
+                snippet = _read_text_snippet(apath, limit=2200)
+                if snippet:
+                    lines.append(f"--- Excerpt of attached file {a['file_name']} ---\n{snippet}\n---")
+
+    if recent:
+        lines.append("\nRecent team chat:")
+        for r in recent:
+            who = 'Phonos Copilot' if r.get('message_type') == 'copilot' else (r.get('username') or 'Member')
+            lines.append(f"- {who}: {str(r.get('content') or '')[:450]}")
+
+    return "\n".join(lines), vision_images
+
+
+def _build_local_copilot_fallback(db, project_id: int, prompt_message: dict, reason: str = "") -> str:
+    """Helpful project-grounded answer when no LLM provider/key is configured yet."""
+    from ..agent.db import as_dict, as_dicts
+
+    project = as_dict(db.execute('SELECT name, description FROM projects WHERE id = %s', (project_id,)).fetchone()) or {}
+    file_count = int((as_dict(db.execute('SELECT COUNT(*) AS n FROM files WHERE project_id = %s', (project_id,)).fetchone()) or {}).get('n') or 0)
+    job_count = int((as_dict(db.execute('SELECT COUNT(*) AS n FROM jobs WHERE project_id = %s', (project_id,)).fetchone()) or {}).get('n') or 0)
+    att_names = [a.get('file_name') for a in (prompt_message.get('attachments') or []) if a.get('file_name')]
+    ref_file = prompt_message.get('referenced_file')
+
+    bits = [
+        f"I received your `@copilot` request in **{project.get('name') or f'Project #{project_id}'}** "
+        f"({file_count} file{'s' if file_count != 1 else ''}, {job_count} job{'s' if job_count != 1 else ''}).",
+    ]
+    if att_names:
+        bits.append("Attached reference files seen: " + ", ".join(f"`{n}`" for n in att_names) + ".")
+    if ref_file and ref_file.get('name'):
+        bits.append(f"Referenced project file: `{ref_file['name']}`.")
+    if reason:
+        bits.append(f"\n> **Copilot LLM is not ready yet:** {reason}")
+    bits.append(
+        "\nConfigure an LLM provider and API key (or local Ollama/vLLM endpoint) under **Copilot → Settings** "
+        "to enable live AI & vision responses right inside Project Chat."
+    )
+    return "\n".join(bits)
+
+
+def _generate_project_copilot_reply(project_id: int, user_id: int, prompt_message: dict) -> dict:
+    """Invoke Phonos Copilot with project + reference image context and save its reply into project_messages."""
+    from ..helpers.messages import create_project_message
+    from ..agent import llm as agent_llm
+    from ..agent import settings as agent_settings
+
+    db = get_db()
+    socketio.emit(
+        'project_copilot_status',
+        {'project_id': project_id, 'status': 'thinking', 'parent_message_id': prompt_message['id']},
+        room=f'project_{project_id}',
+    )
+
+    reply_text = ""
+    try:
+        info = agent_settings.provider(db)
+        has_provider = bool(info.get('base_url')) and bool(info.get('keyless') or info.get('api_key'))
+        if not has_provider:
+            reply_text = _build_local_copilot_fallback(
+                db, project_id, prompt_message,
+                reason="No active Copilot provider key or local model endpoint is configured.",
+            )
+        else:
+            context_text, vision_images = _collect_project_chat_context(db, project_id, prompt_message)
+            raw_prompt = str(prompt_message.get('content') or '').strip()
+            cleaned_prompt = _COPILOT_MENTION_RE.sub(' ', raw_prompt).strip() or 'Please help with the attached references and recent discussion.'
+            sender_name = prompt_message.get('sender_username') or 'A team member'
+
+            system_prompt = (
+                "You are Phonos Copilot participating directly inside a shared scientific Project Chat with multiple team members. "
+                "Be concise, scientifically accurate, and actionable. Reference the project's actual files, jobs, structures, "
+                "reference images, and knowledge graph when relevant. Use clean Markdown formatting."
+            )
+            user_msg: dict[str, Any] = {
+                'role': 'user',
+                'content': (
+                    f"Project workspace context:\n{context_text}\n\n"
+                    f"Message from @{sender_name}:\n{cleaned_prompt}"
+                ),
+            }
+            if vision_images and info.get('vision', 'auto') != 'off':
+                user_msg['images'] = vision_images
+
+            messages = [
+                {'role': 'system', 'content': system_prompt},
+                user_msg,
+            ]
+
+            def _run_stream(msgs):
+                chunks: list[str] = []
+                done_content = ""
+                for ev in agent_llm.stream_completion(
+                    info,
+                    model=info.get('model') or '',
+                    messages=msgs,
+                    tools=None,
+                    temperature=float(info.get('temperature') or 0.2),
+                    timeout=min(int(info.get('timeout_s') or 90), 90),
+                    max_tokens=min(int(info.get('max_tokens') or 2048), 2048),
+                ):
+                    if ev.get('type') == 'text' and ev.get('text'):
+                        chunks.append(ev['text'])
+                    elif ev.get('type') == 'done':
+                        done_content = ev.get('content') or ''
+                return (done_content or ''.join(chunks)).strip()
+
+            try:
+                reply_text = _run_stream(messages)
+            except agent_llm.ProviderError as exc:
+                if vision_images:
+                    # Retry without images if the selected model does not support multimodal inputs
+                    user_msg.pop('images', None)
+                    try:
+                        reply_text = _run_stream(messages)
+                    except Exception as exc2:
+                        reply_text = _build_local_copilot_fallback(db, project_id, prompt_message, reason=str(exc2)[:220])
+                else:
+                    reply_text = _build_local_copilot_fallback(db, project_id, prompt_message, reason=str(exc)[:220])
+            except Exception as exc:
+                reply_text = _build_local_copilot_fallback(db, project_id, prompt_message, reason=str(exc)[:220])
+
+            if not reply_text:
+                reply_text = _build_local_copilot_fallback(db, project_id, prompt_message, reason="The model returned an empty response.")
+    finally:
+        socketio.emit(
+            'project_copilot_status',
+            {'project_id': project_id, 'status': 'idle', 'parent_message_id': prompt_message['id']},
+            room=f'project_{project_id}',
+        )
+
+    copilot_message = create_project_message(
+        project_id=project_id,
+        sender_id=user_id,
+        content=reply_text,
+        message_type='copilot',
+        parent_message_id=prompt_message['id'],
+    )
+    socketio.emit('new_project_message', {
+        'project_id': project_id,
+        'message': copilot_message,
+    }, room=f'project_{project_id}')
+    return copilot_message
+
+
+def _run_project_copilot_bg(project_id: int, user_id: int, prompt_message: dict) -> None:
+    with app.app_context():
+        try:
+            _generate_project_copilot_reply(project_id, user_id, prompt_message)
+        except Exception as exc:
+            logger.warning("Project chat @copilot background task failed: %s", exc)
+            socketio.emit(
+                'project_copilot_status',
+                {'project_id': project_id, 'status': 'idle', 'parent_message_id': prompt_message.get('id')},
+                room=f'project_{project_id}',
+            )
+
+
+@app.route('/api/projects/<int:project_id>/chat/context', methods=['GET'])
+@login_required
+@project_role_required({PROJECT_ROLE_MANAGER, PROJECT_ROLE_CONTRIBUTOR, PROJECT_ROLE_VIEWER})
+def get_project_chat_context(project_id):
+    """Return members (for @mentions), project files (for referencing), and @copilot status."""
+    from ..agent import settings as agent_settings
+
+    db = get_db()
+    members_rows = db.execute(
+        """
+        SELECT u.id as user_id, u.username, u.profile_picture_url, pa.role
+        FROM project_assignments pa
+        JOIN users u ON pa.user_id = u.id
+        WHERE pa.project_id = %s
+        ORDER BY u.username ASC
+        """,
+        (project_id,),
+    ).fetchall()
+    members = [dict(r) for r in members_rows]
+
+    file_rows = db.execute(
+        """
+        SELECT id, name, size, notes, created_at
+        FROM files
+        WHERE project_id = %s
+        ORDER BY created_at DESC
+        LIMIT 80
+        """,
+        (project_id,),
+    ).fetchall()
+    files = []
+    for row in file_rows:
+        item = dict(row)
+        ext = item['name'].rsplit('.', 1)[-1].lower() if '.' in (item.get('name') or '') else ''
+        item['ext'] = ext
+        item['is_image'] = ext in _CHAT_IMAGE_EXTS
+        item['is_structure'] = ext in _CHAT_STRUCTURE_EXTS
+        item['created_at'] = serialize_datetime(item.get('created_at'))
+        files.append(item)
+
+    copilot_info = {'available': True, 'configured': False, 'provider_label': '', 'model': ''}
+    try:
+        p = agent_settings.provider(db)
+        copilot_info['configured'] = bool(p.get('base_url')) and bool(p.get('keyless') or p.get('api_key'))
+        copilot_info['provider_label'] = p.get('provider_label') or ''
+        copilot_info['model'] = p.get('model') or ''
+    except Exception:
+        pass
+
+    return jsonify({
+        'status': 'success',
+        'members': members,
+        'files': files,
+        'copilot': copilot_info,
+    })
+
 
 @app.route('/api/projects/<int:project_id>/messages', methods=['GET', 'POST'])
 @login_required
 @project_role_required({PROJECT_ROLE_MANAGER, PROJECT_ROLE_CONTRIBUTOR, PROJECT_ROLE_VIEWER})
 @csrf_protect
 def handle_project_messages(project_id):
-    """Get or send messages in a project chat."""
-    from ..helpers.messages import create_project_message, get_project_messages, get_message_count
+    """Get or send messages in a project chat (supports attachments, file references, replies, and @copilot)."""
+    from ..helpers.messages import create_project_message, get_project_message, get_project_messages, get_message_count
+    from ..helpers.attachments import create_attachment
 
     db = get_db()
     user_id = session['user_id']
 
     if request.method == 'GET':
-        # Get messages for this project
         limit = request.args.get('limit', 50, type=int)
         before_id = request.args.get('before_id', None, type=int)
 
@@ -127,14 +508,68 @@ def handle_project_messages(project_id):
         })
 
     elif request.method == 'POST':
-        # Send a new message
         data = request.json or {}
-        content = data.get('content', '').strip()
-        message_type = data.get('message_type', 'text')
-        file_id = data.get('file_id')
+        content = str(data.get('content') or '').strip()
+        message_type = str(data.get('message_type') or 'text').strip()
+        if message_type not in ('text', 'file', 'image', 'system'):
+            message_type = 'text'
+        raw_file_id = data.get('file_id')
+        file_id = None
+        if raw_file_id not in (None, '', 0):
+            try:
+                candidate_fid = int(raw_file_id)
+                row = db.execute(
+                    'SELECT id FROM files WHERE id = %s AND project_id = %s',
+                    (candidate_fid, project_id),
+                ).fetchone()
+                if row:
+                    file_id = candidate_fid
+            except (TypeError, ValueError):
+                file_id = None
+
+        raw_parent_id = data.get('parent_message_id')
+        parent_message_id = None
+        if raw_parent_id not in (None, '', 0):
+            try:
+                candidate_pid = int(raw_parent_id)
+                prow = db.execute(
+                    'SELECT id FROM project_messages WHERE id = %s AND project_id = %s',
+                    (candidate_pid, project_id),
+                ).fetchone()
+                if prow:
+                    parent_message_id = candidate_pid
+            except (TypeError, ValueError):
+                parent_message_id = None
+
+        raw_attachments = data.get('attachments') if isinstance(data.get('attachments'), list) else []
+        valid_attachments: list[dict] = []
+        for item in raw_attachments[:10]:
+            if not isinstance(item, dict):
+                continue
+            token = item.get('token') or item.get('path')
+            resolved = _resolve_attachment_in_project(project_id, token)
+            if not resolved:
+                continue
+            thumb_resolved = _resolve_attachment_in_project(project_id, item.get('thumbnail_token') or item.get('thumbnail'))
+            name = str(item.get('name') or os.path.basename(resolved))[:200]
+            ftype = (str(item.get('type') or '').lower() or (name.rsplit('.', 1)[-1].lower() if '.' in name else 'file'))[:20]
+            fsize = os.path.getsize(resolved)
+            valid_attachments.append({
+                'name': name,
+                'path': resolved,
+                'type': ftype,
+                'size': fsize,
+                'thumbnail': thumb_resolved,
+            })
+
+        if not content and not valid_attachments and not file_id:
+            return jsonify({'status': 'error', 'message': 'Message content or an attachment is required.'}), 400
 
         if not content:
-            return jsonify({'status': 'error', 'message': 'Message content is required.'}), 400
+            if valid_attachments:
+                content = f"Shared {len(valid_attachments)} reference attachment{'s' if len(valid_attachments) != 1 else ''}"
+            elif file_id:
+                content = "Shared a project file reference"
 
         # Create the user message
         user_message = create_project_message(
@@ -142,8 +577,23 @@ def handle_project_messages(project_id):
             sender_id=user_id,
             content=content,
             message_type=message_type,
-            file_id=file_id
+            file_id=file_id,
+            parent_message_id=parent_message_id,
         )
+
+        # Link any uploaded attachments
+        if user_message and valid_attachments:
+            for att in valid_attachments:
+                create_attachment(
+                    Config.DATABASE_FILE,
+                    user_message['id'],
+                    att['name'],
+                    att['path'],
+                    att['type'],
+                    att['size'],
+                    att['thumbnail'],
+                )
+            user_message = get_project_message(user_message['id'])
 
         # Emit real-time update via SocketIO
         socketio.emit('new_project_message', {
@@ -151,9 +601,20 @@ def handle_project_messages(project_id):
             'message': user_message
         }, room=f'project_{project_id}')
 
+        # Trigger @copilot if mentioned or explicitly requested
+        copilot_triggered = bool(data.get('invoke_copilot')) or bool(_COPILOT_MENTION_RE.search(content))
+        copilot_message = None
+        if copilot_triggered and user_message:
+            if data.get('sync_copilot'):
+                copilot_message = _generate_project_copilot_reply(project_id, user_id, user_message)
+            else:
+                socketio.start_background_task(_run_project_copilot_bg, project_id, user_id, dict(user_message))
+
         return jsonify({
             'status': 'success',
-            'message': user_message
+            'message': user_message,
+            'copilot_triggered': copilot_triggered,
+            **({'copilot_message': copilot_message} if copilot_message else {}),
         }), 201
 
 
@@ -293,18 +754,81 @@ def upload_message_attachment(project_id):
     except Exception as e:
         logger.warning(f"Failed to update storage for attachment upload: {e}")
 
-    # Return file info (will be attached to message when sent)
+    # Return safe attachment metadata (no raw filesystem paths leaked to browser)
+    thumb_basename = os.path.basename(thumbnail_path) if thumbnail_path else None
+    is_img = is_image(filename)
+    preview_url = (
+        f'/api/projects/{project_id}/messages/uploads/{thumb_basename}'
+        if thumb_basename else (f'/api/projects/{project_id}/messages/uploads/{unique_name}' if is_img else '')
+    )
     return jsonify({
         'status': 'success',
         'file': {
             'name': file.filename,
-            'path': file_path,
+            'token': unique_name,
+            'thumbnail_token': thumb_basename,
             'type': file_type,
             'size': file_size,
-            'thumbnail': thumbnail_path,
+            'is_image': is_img,
+            'preview_url': preview_url,
             'uploader_id': user_id
         }
     }), 201
+
+
+@app.route('/api/projects/<int:project_id>/messages/uploads/<path:filename>', methods=['GET'])
+@login_required
+@project_role_required({PROJECT_ROLE_MANAGER, PROJECT_ROLE_CONTRIBUTOR, PROJECT_ROLE_VIEWER})
+def serve_pending_message_upload(project_id, filename):
+    """Serve a newly uploaded pending attachment preview inside the project."""
+    resolved = _resolve_attachment_in_project(project_id, filename)
+    if not resolved:
+        return jsonify({'status': 'error', 'message': 'Attachment not found.'}), 404
+    mime, _ = mimetypes.guess_type(resolved)
+    ext = resolved.rsplit('.', 1)[-1].lower() if '.' in resolved else ''
+    as_att = ext not in {'png', 'jpg', 'jpeg', 'gif', 'webp'}
+    resp = send_file(resolved, mimetype=mime or 'application/octet-stream', as_attachment=as_att)
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['Cache-Control'] = 'private, max-age=3600'
+    return resp
+
+
+@app.route('/api/projects/<int:project_id>/messages/attachments/<int:attachment_id>', methods=['GET'])
+@login_required
+@project_role_required({PROJECT_ROLE_MANAGER, PROJECT_ROLE_CONTRIBUTOR, PROJECT_ROLE_VIEWER})
+def serve_message_attachment(project_id, attachment_id):
+    """Serve a persisted message attachment (or its ?thumb=1 thumbnail) to project members."""
+    db = get_db()
+    row = db.execute(
+        """
+        SELECT ma.id, ma.file_name, ma.file_path, ma.file_type, ma.thumbnail_path
+        FROM message_attachments ma
+        JOIN project_messages pm ON ma.message_id = pm.id
+        WHERE ma.id = %s AND pm.project_id = %s
+        """,
+        (attachment_id, project_id),
+    ).fetchone()
+    if not row:
+        return jsonify({'status': 'error', 'message': 'Attachment not found.'}), 404
+    att = dict(row)
+    want_thumb = request.args.get('thumb') in ('1', 'true')
+    want_download = request.args.get('download') in ('1', 'true')
+    target_path = att.get('thumbnail_path') if (want_thumb and att.get('thumbnail_path')) else att.get('file_path')
+    resolved = _resolve_attachment_in_project(project_id, target_path)
+    if not resolved:
+        return jsonify({'status': 'error', 'message': 'Attachment file is missing.'}), 404
+    mime, _ = mimetypes.guess_type(resolved)
+    ext = (att.get('file_type') or '').lower()
+    inline_safe = (ext in {'png', 'jpg', 'jpeg', 'gif', 'webp'}) or want_thumb
+    resp = send_file(
+        resolved,
+        mimetype=mime or 'application/octet-stream',
+        as_attachment=(want_download or not inline_safe),
+        download_name=att.get('file_name') or os.path.basename(resolved),
+    )
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['Cache-Control'] = 'private, max-age=86400'
+    return resp
 
 
 @app.route('/api/projects/<int:project_id>/messages/<int:message_id>/attachments', methods=['GET'])
@@ -313,8 +837,12 @@ def upload_message_attachment(project_id):
 def get_message_attachments(project_id, message_id):
     """Get attachments for a specific message"""
     from ..helpers.attachments import get_message_attachments as get_attachments
+    from ..helpers.messages import _serialize_attachment_row
 
-    attachments = get_attachments(Config.DATABASE_FILE, message_id)
+    attachments = [
+        _serialize_attachment_row(project_id, a)
+        for a in get_attachments(Config.DATABASE_FILE, message_id)
+    ]
 
     return jsonify({
         'status': 'success',

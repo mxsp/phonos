@@ -234,6 +234,25 @@ def graph_import():
     return _json({"status": "success", **result})
 
 
+@agent_bp.route("/api/agent/graph/auto-map", methods=["POST"])
+@login_required
+@csrf_protect
+def graph_auto_map():
+    """Auto-map a project's files, structures, sequences, compounds, jobs, members, notebooks, and chat."""
+    db = get_db()
+    user = _user(db)
+    payload = request.get_json(silent=True) or {}
+    use_ai = payload.get("use_ai", True) is not False
+    try:
+        _key, scope = _scope_for(db, user, write=True)
+        if scope is None:
+            return _error("Choose a project to auto-map.", 400)
+        result = graph.auto_map_project(db, scope.project_id, use_ai=use_ai)
+    except (project_scope.ScopeError, graph.GraphError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", **result})
+
+
 @agent_bp.route("/api/agent/graph", methods=["DELETE"])
 @login_required
 @csrf_protect

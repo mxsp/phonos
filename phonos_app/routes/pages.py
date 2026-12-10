@@ -1306,11 +1306,12 @@ def profile_settings():
     return render_template('profile_settings.html')
 
 
+@app.route('/model-library/custom-models')
 @app.route('/custom_models')
 @app.route('/custom-models')
 @login_required
 def custom_models():
-    """Custom user models management page"""
+    """Custom Models (BYOM) subpage accessible via Model Library."""
     return render_template('custom_models.html')
 
 

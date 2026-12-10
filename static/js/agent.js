@@ -7237,6 +7237,10 @@
         state.chatListEls.push(document.getElementById('pa-chat-list'));
         const params = new URLSearchParams(window.location.search);
         if (params.get('tab')) state.tab = params.get('tab');
+        if (params.get('project')) {
+            const urlPid = Number(params.get('project'));
+            if (urlPid > 0) state.projectId = urlPid;
+        }
         renderTopTabs();
 
         Promise.all([loadConfig(), loadUi(), loadProjects().then(loadChats), loadTools()]).then(function () {

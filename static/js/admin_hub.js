@@ -41,11 +41,26 @@
     async function api(url, opts) {
         opts = opts || {};
         const headers = Object.assign({ 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() }, opts.headers || {});
-        const res = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
+        let res;
+        try {
+            res = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
+        } catch (netErr) {
+            const err = new Error(T('hub.err.serverOffline', 'Cannot reach the Phonos server. It may have been shut down or restarted.'));
+            err.offline = true;
+            err.cause = netErr;
+            throw err;
+        }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-            const err = new Error(data.message || data.error || data.detail || ('HTTP ' + res.status));
+            const isGatewayDown = (res.status === 502 || res.status === 503 || res.status === 504)
+                && !data.message && !data.error && !data.detail;
+            const msg = isGatewayDown
+                ? T('hub.err.serverUnavailable', 'The Phonos server is temporarily unavailable (HTTP {code}). It may be shutting down or restarting.', { code: res.status })
+                : (data.message || data.error || data.detail || ('HTTP ' + res.status));
+            const err = new Error(msg);
             err.data = data;
+            err.status = res.status;
+            if (isGatewayDown) err.offline = true;
             throw err;
         }
         return data;

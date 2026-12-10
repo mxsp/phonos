@@ -366,3 +366,93 @@ console.log(JSON.stringify({
     assert res['xrayRawB0'] == 90.0
     assert res['afHasScores'] is True, 'Predicted model pLDDT scores must be recognized'
     assert res['afScore0'] == 95.4
+
+
+def test_ligand_diagram_css_does_not_override_theme_svg_fills():
+    css = _read('static/css/ligand_diagram.css')
+    # Ensure dark-mode CSS rules do not override Maestro light SVG presentation fills
+    assert '.lid-atom-bg {\n    fill:' not in css
+    assert '.lid-residue-name {\n    font-size: 11px;\n    font-weight: 700;\n    fill:' not in css
+    assert '.lid-toolbar-btn.active' in css
+    assert '.lid-svg.has-hover-focus' in css
+
+
+def test_ligand_diagram_kekulized_depiction_and_geometric_triple_bond():
+    rdkit = pytest.importorskip('rdkit')
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    ld = _load_module('ligand_diagram_test', 'phonos_app/helpers/ligand_diagram.py')
+
+    # 1. Aromatic benzene + terminal alkyne depicted with Kekule alternating bonds and triple bond
+    mol = Chem.MolFromSmiles('C#Cc1ccccc1')
+    AllChem.EmbedMolecule(mol, randomSeed=42)
+    dep = ld._build_2d_depiction(mol)
+    orders = [b['order'] for b in dep['bonds']]
+    assert orders.count(3) == 1, f'Expected 1 triple bond, got {orders}'
+    assert orders.count(2) == 3, f'Expected 3 Kekule double bonds in phenyl ring, got {orders}'
+    assert any(b.get('kekulized') for b in dep['bonds'])
+    assert len(dep['aromatic_rings']) == 1
+    # Horizontal PCA orientation: span X >= span Y
+    b = dep['bounds']
+    assert (b['max_x'] - b['min_x']) >= (b['max_y'] - b['min_y'])
+
+    # 2. Offline geometric perception recovers planar aromatic ring + linear triple bond
+    # Build a single-bond-only copy retaining the 3D conformer
+    rw = Chem.RWMol(mol)
+    for bond in rw.GetBonds():
+        bond.SetIsAromatic(False)
+        bond.SetBondType(Chem.BondType.SINGLE)
+    for atom in rw.GetAtoms():
+        atom.SetIsAromatic(False)
+    single_sdf = Chem.MolToMolBlock(rw.GetMol(), kekulize=False) + '$$$$\n'
+    perceived_sdf, n_rings = ld.perceive_aromatic_rings(single_sdf)
+    assert n_rings == 1
+    pmol = Chem.MolFromMolBlock(perceived_sdf, sanitize=True, removeHs=False)
+    assert pmol is not None
+    assert sum(1 for bd in pmol.GetBonds() if bd.GetBondType() == Chem.BondType.TRIPLE) == 1
+    assert sum(1 for bd in pmol.GetBonds() if bd.GetIsAromatic()) == 6
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node executable not available')
+def test_ligand_diagram_collision_solver_and_exports():
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const code = fs.readFileSync(path.join(process.argv[1], 'static/js/ligand_diagram.js'), 'utf8');
+const ctx = {
+  document: { createElementNS() { return { setAttribute() {}, appendChild() {}, querySelectorAll() { return []; } }; } },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  console, Math, Array, Object, Number, String, RegExp, Date, JSON, Error,
+  parseInt, parseFloat, isFinite, isNaN, setTimeout, clearTimeout
+};
+ctx.window = ctx;
+vm.runInNewContext(code, ctx);
+
+const LD = ctx.PhonosLigandDiagram;
+if (!LD || !LD.THEMES || !LD.THEMES.maestro || !LD.THEMES.dark) throw new Error('Themes missing');
+const inst = LD.create(null, { theme: 'maestro' });
+
+// Verify collision solver separates overlapping pills and pushes off atom obstacles
+const pills = [
+  { x: 0, y: 0, anchorX: 0, anchorY: 0, w: 30, h: 13 },
+  { x: 1, y: 1, anchorX: 1, anchorY: 1, w: 30, h: 13 }
+];
+const obstacles = [{ x: 0, y: 0, r: 16 }];
+inst._resolveLabelCollisions(pills, obstacles);
+const distBetween = Math.hypot(pills[1].x - pills[0].x, pills[1].y - pills[0].y);
+const dist0 = Math.hypot(pills[0].x, pills[0].y);
+const dist1 = Math.hypot(pills[1].x, pills[1].y);
+console.log(JSON.stringify({ distBetween, dist0, dist1 }));
+"""
+    proc = subprocess.run(
+        ['node', '-e', node_script, ROOT],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    res = json.loads(proc.stdout.strip())
+    assert res['distBetween'] >= 13.0, f"Overlapping pills not separated: {res}"
+    assert max(res['dist0'], res['dist1']) >= 12.0, f"Pills stayed on top of atom obstacle: {res}"

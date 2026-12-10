@@ -829,10 +829,14 @@
                             </section>
 
                             <!-- SPLIT 2D LIGAND INTERACTION MAP PANE -->
+                            <div class="mv-diagram-resize" id="mol-vis-diagram-resize" hidden title="Drag to resize 2D Protein–Ligand Map"></div>
                             <aside id="mol-vis-diagram-split" class="mol-vis-diagram-split" hidden>
                                 <div class="mol-vis-diagram-split-head">
                                     <span style="font-family:var(--font-mono);font-size:10px;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;color:#34d399;">2D Protein–Ligand Map</span>
-                                    <button type="button" class="mv-btn mv-btn-sm" id="mol-vis-undock-diagram-btn" title="Dock back into 2D Map tab">Dock</button>
+                                    <div style="display:flex;align-items:center;gap:5px;">
+                                        <button type="button" class="mv-btn mv-btn-sm" id="mol-vis-split-focus-pocket-btn" title="Zoom 3D viewport onto the active ligand binding pocket">Focus Pocket</button>
+                                        <button type="button" class="mv-btn mv-btn-sm" id="mol-vis-undock-diagram-btn" title="Dock back into 2D Map tab">Dock</button>
+                                    </div>
                                 </div>
                                 <div class="mol-vis-diagram-split-body" id="mol-vis-diagram-split-body"></div>
                             </aside>
@@ -1136,16 +1140,16 @@
                                                     <input type="range" id="mol-vis-interaction-cutoff" min="3.5" max="6" step="0.5" value="4" style="width:100%;accent-color:#10b981;">
                                                 </div>
                                             </div>
-                                            <details id="mol-vis-int-filters">
-                                                <summary class="mv-label" style="cursor:pointer;user-select:none;margin:0;">Filter interaction types ▾</summary>
+                                            <details id="mol-vis-int-filters" class="lid-filter-details">
+                                                <summary class="lid-filter-summary">Filter interaction types ▾</summary>
                                                 <div class="mol-vis-int-typetoggles" style="margin-top:6px;">
-                                                    <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrogen_bond" checked><i style="background:#34d399;"></i>H-bond</label>
-                                                    <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrophobic" checked><i style="background:#fbbf24;"></i>Hydrophobic</label>
+                                                    <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrogen_bond" checked><i style="background:#c084fc;"></i>H-bond</label>
+                                                    <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrophobic" checked><i style="background:#4ade80;"></i>Hydrophobic</label>
                                                     <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="salt_bridge" checked><i style="background:#f472b6;"></i>Salt bridge</label>
-                                                    <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="pi_stacking" checked><i style="background:#818cf8;"></i>π-stacking</label>
+                                                    <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="pi_stacking" checked><i style="background:#34d399;"></i>π-stacking</label>
                                                     <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="cation_pi" checked><i style="background:#f87171;"></i>Cation-π</label>
                                                     <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="halogen_bond" checked><i style="background:#22d3ee;"></i>Halogen</label>
-                                                    <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="metal_coordination" checked><i style="background:#c084fc;"></i>Metal</label>
+                                                    <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="metal_coordination" checked><i style="background:#a78bfa;"></i>Metal</label>
                                                     <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="water_bridge" checked><i style="background:#60a5fa;"></i>Water</label>
                                                     <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="contact" checked><i style="background:#94a3b8;"></i>Contact</label>
                                                 </div>
@@ -1155,14 +1159,14 @@
                                                 <button type="button" class="lid-toolbar-btn" data-lid-act="zoom-out" title="Zoom out">−</button>
                                                 <button type="button" class="lid-toolbar-btn" data-lid-act="reset" title="Fit diagram">Fit</button>
                                                 <button type="button" class="lid-toolbar-btn" data-lid-act="reset-layout" title="Reset dragged residues">Re-layout</button>
-                                                <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-theme" id="mol-vis-lid-theme-btn">Maestro</button>
-                                                <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-pocket" id="mol-vis-lid-pocket-btn">Pocket</button>
-                                                <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-solvent" id="mol-vis-lid-solvent-btn">Solvent</button>
-                                                <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-dist" id="mol-vis-lid-dist-btn">Å</button>
-                                                <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-3d-sync-btn">3D Bonds</button>
+                                                <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-theme" id="mol-vis-lid-theme-btn" title="Switch Maestro Light / Dark Lab theme">Maestro</button>
+                                                <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-pocket" id="mol-vis-lid-pocket-btn" title="Toggle pocket contour band">Pocket</button>
+                                                <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-solvent" id="mol-vis-lid-solvent-btn" title="Toggle solvent exposure halos">Solvent</button>
+                                                <button type="button" class="lid-toolbar-btn active" data-lid-act="toggle-dist" id="mol-vis-lid-dist-btn" title="Toggle Å distance labels">Å</button>
+                                                <button type="button" class="lid-toolbar-btn" id="mol-vis-diagram-3d-sync-btn" title="Toggle 3D dashed interaction bonds">3D Bonds</button>
                                                 <span class="lid-toolbar-spacer"></span>
-                                                <button type="button" class="lid-toolbar-btn" data-lid-act="export-svg">SVG</button>
-                                                <button type="button" class="lid-toolbar-btn" data-lid-act="export-png">PNG</button>
+                                                <button type="button" class="lid-toolbar-btn" data-lid-act="export-svg" title="Download vector SVG">SVG</button>
+                                                <button type="button" class="lid-toolbar-btn" data-lid-act="export-png" title="Download hi-res PNG">PNG</button>
                                             </div>
                                             <div id="mol-vis-interaction-diagram" class="mol-vis-interaction-diagram lid-container">
                                                 <div class="lid-empty">Load a protein–ligand complex to map interactions.</div>
@@ -1560,6 +1564,45 @@
             document.getElementById('mol-vis-hud-add-file')?.addEventListener('click', () => views.openMolVisAddStructureModal('project'));
             document.getElementById('mol-vis-dock-diagram-btn')?.addEventListener('click', () => views.toggleMolVisDiagramDock());
             document.getElementById('mol-vis-3d-bonds-btn')?.addEventListener('click', () => views.toggleMolVis3DBonds());
+            document.getElementById('mol-vis-split-focus-pocket-btn')?.addEventListener('click', () => {
+                if (typeof views.focusMolVisActiveLigandPocket === 'function') {
+                    views.focusMolVisActiveLigandPocket();
+                }
+            });
+
+            // Draggable resize handle for the 2D Protein–Ligand Map split pane
+            const diagResize = document.getElementById('mol-vis-diagram-resize');
+            const diagSplit = document.getElementById('mol-vis-diagram-split');
+            if (diagResize && diagSplit) {
+                let draggingDiag = false;
+                let startX = 0;
+                let startW = 0;
+                diagResize.addEventListener('pointerdown', (e) => {
+                    draggingDiag = true;
+                    startX = e.clientX;
+                    startW = diagSplit.getBoundingClientRect().width;
+                    diagResize.classList.add('is-dragging');
+                    try { diagResize.setPointerCapture(e.pointerId); } catch (err) {}
+                    e.preventDefault();
+                });
+                diagResize.addEventListener('pointermove', (e) => {
+                    if (!draggingDiag) return;
+                    const maxW = Math.min(640, Math.max(360, window.innerWidth * 0.54));
+                    const nextW = Math.max(290, Math.min(maxW, startW - (e.clientX - startX)));
+                    diagSplit.style.width = nextW + 'px';
+                    diagSplit.style.flex = '0 0 ' + nextW + 'px';
+                    diagSplit.style.maxWidth = 'none';
+                });
+                const endDiagResize = (e) => {
+                    if (!draggingDiag) return;
+                    draggingDiag = false;
+                    diagResize.classList.remove('is-dragging');
+                    try { diagResize.releasePointerCapture(e.pointerId); } catch (err) {}
+                    window.dispatchEvent(new Event('resize'));
+                };
+                diagResize.addEventListener('pointerup', endDiagResize);
+                diagResize.addEventListener('pointercancel', endDiagResize);
+            }
 
             // --- Left Tool Rail & Measurement Mode Buttons ---
             root.querySelectorAll('[data-mv-tool]').forEach((btn) => {
@@ -2984,18 +3027,40 @@
             if (btn) btn.classList.toggle('active', next);
             document.getElementById('mv-workbench')?.classList.toggle('is-split-3d', next);
 
-            const nudgePrimaryCanvas = () => {
+            const nudgeCanvases = () => {
                 window.dispatchEvent(new Event('resize'));
-                try {
-                    const c3d = this._views?.molecularVisualizerState?.viewer?.instance?.plugin?.canvas3d;
-                    if (c3d) {
-                        if (typeof c3d.handleResize === 'function') c3d.handleResize();
-                        if (typeof c3d.requestDraw === 'function') c3d.requestDraw();
-                    }
-                } catch (e) {}
+                [
+                    this._views?.molecularVisualizerState?.viewer?.instance?.plugin?.canvas3d,
+                    this._splitViewer?.instance?.plugin?.canvas3d
+                ].forEach((c3d) => {
+                    try {
+                        if (c3d) {
+                            if (typeof c3d.handleResize === 'function') c3d.handleResize();
+                            if (typeof c3d.requestDraw === 'function') c3d.requestDraw();
+                        }
+                    } catch (e) {}
+                });
             };
 
+            const insp = document.getElementById('mol-vis-sidebar');
+            const handle = document.getElementById('mol-vis-resize-handle');
+            const inspBtn = document.getElementById('mv-toggle-inspector-btn');
+            const wb = document.getElementById('mv-workbench');
+
             if (next) {
+                // Close competing side split panes so dual 3D viewports stay wide and legible
+                if (this._views?.molecularVisualizerState?.diagramDockedSplit && typeof this._views.toggleMolVisDiagramDock === 'function') {
+                    try { this._views.toggleMolVisDiagramDock(false); } catch (e) {}
+                }
+                if (this._plotsDockedSplit) {
+                    try { this.togglePlotsSplit(false); } catch (e) {}
+                }
+                if (insp && wb && wb.clientWidth < 1260 && !insp.classList.contains('is-collapsed')) {
+                    insp.classList.add('is-collapsed');
+                    if (handle) handle.hidden = true;
+                    if (inspBtn) inspBtn.classList.remove('active');
+                    this._autoCollapsedForSplit3D = true;
+                }
                 if (!this._splitViewer && typeof global.PhonosViewer !== 'undefined') {
                     this._splitViewer = global.PhonosViewer.create('mol-vis-viewport-2', {
                         hideControls: true,
@@ -3007,9 +3072,15 @@
                 toast('info', 'Split 3D Compare ON — load a second structure in the right viewport');
             } else {
                 this._stopSplitCameraSync();
+                if (insp && this._autoCollapsedForSplit3D) {
+                    insp.classList.remove('is-collapsed');
+                    if (handle) handle.hidden = false;
+                    if (inspBtn) inspBtn.classList.add('active');
+                    this._autoCollapsedForSplit3D = false;
+                }
             }
-            setTimeout(nudgePrimaryCanvas, 60);
-            setTimeout(nudgePrimaryCanvas, 220);
+            setTimeout(nudgeCanvases, 60);
+            setTimeout(nudgeCanvases, 220);
         },
 
         async loadSplitRightPdb(pdbId) {
@@ -4216,6 +4287,8 @@
                 const r = origDock.apply(this, arguments);
                 if (document.getElementById('mv-workbench')) {
                     const splitOpen = !!this.molecularVisualizerState?.diagramDockedSplit;
+                    const diagResize = document.getElementById('mol-vis-diagram-resize');
+                    if (diagResize) diagResize.hidden = !splitOpen;
                     const insp = document.getElementById('mol-vis-sidebar');
                     const handle = document.getElementById('mol-vis-resize-handle');
                     const btn = document.getElementById('mv-toggle-inspector-btn');
@@ -4236,7 +4309,12 @@
                             PhonosVisualizerWorkbench._autoCollapsedFor2D = false;
                         }
                     }
-                    setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+                    setTimeout(() => {
+                        window.dispatchEvent(new Event('resize'));
+                        if (splitOpen && typeof this.focusMolVisActiveLigandPocket === 'function') {
+                            this.focusMolVisActiveLigandPocket({ silent: true });
+                        }
+                    }, 80);
                 }
                 return r;
             };

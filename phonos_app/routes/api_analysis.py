@@ -544,10 +544,11 @@ def register_analysis_routes(app: Flask):
             try:
                 from phonos_app.helpers import ligand_split
                 from phonos_app.helpers.ligand_diagram import (
-                    build_ligand_diagram, perceive_aromatic_rings,
+                    assign_ccd_bond_orders, build_ligand_diagram, perceive_aromatic_rings,
                 )
 
                 available = ligand_split.list_ligand_residues(structure_text, structure_format)
+                ccd_chem_name = None
 
                 if not ligand_text:
                     selector = data.get('ligand_selector') or None
@@ -565,12 +566,23 @@ def register_analysis_routes(app: Flask):
                                           else '.')),
                             'available_ligands': available,
                         }), 400
-                    # HETATM records carry no bond orders, so nothing comes back
-                    # aromatic; recovering that from ring geometry is what makes
-                    # pi-stacking and cation-pi detectable on an extracted ligand.
-                    ligand_text, aromatic_rings = perceive_aromatic_rings(ligand_text)
-                    if aromatic_rings:
-                        ligand_source = 'extracted_aromaticity_perceived'
+
+                    comp_id = None
+                    if isinstance(selector, dict) and selector.get('resname'):
+                        comp_id = str(selector.get('resname')).strip().upper()
+                    elif available:
+                        comp_id = str(available[0].get('resname') or '').strip().upper()
+
+                    ccd_sdf, ccd_chem_name = assign_ccd_bond_orders(ligand_text, comp_id) if comp_id else (None, None)
+                    if ccd_sdf:
+                        ligand_text = ccd_sdf
+                        ligand_source = 'extracted_ccd_template'
+                    else:
+                        # Fallback when offline or for custom ligands without a CCD entry:
+                        # recover planar aromatic rings and unmistakable 3D multiple bonds.
+                        ligand_text, aromatic_rings = perceive_aromatic_rings(ligand_text)
+                        if aromatic_rings:
+                            ligand_source = 'extracted_aromaticity_perceived'
 
                 result = build_ligand_diagram(
                     protein_text=structure_text,
@@ -579,6 +591,8 @@ def register_analysis_routes(app: Flask):
                     ligand_format=ligand_format,
                     distance_cutoff=distance_cutoff,
                 )
+                if ccd_chem_name and isinstance(result.get('ligand'), dict):
+                    result['ligand']['chemical_name'] = ccd_chem_name
             except ImportError as exc:
                 logger.warning("Ligand diagram dependencies unavailable: %s", exc, exc_info=True)
                 return jsonify({

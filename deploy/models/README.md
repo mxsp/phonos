@@ -120,7 +120,9 @@ Nothing of Phonos runs unless someone started it or put it in autostart:
 | `alphafold2` | **AlphaFold2 (ColabFold)** | `8108` | `/biology/deepmind/alphafold2` | Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback. Several chains (`sequences`, up to 6) run AlphaFold-Multimer; not with the local DB yet |
 | `alphafold3` | **AlphaFold 3** | `8111` | `/biology/deepmind/alphafold3/predict` | CC-BY-NC-SA-4.0 code / DeepMind weights terms (non-commercial; terms must be accepted) | Required (40 GB / 64 GB) | Deployable from **Model Library** (runtime download of authorized GCS / custom URL / private HF weights after terms acceptance) OR bind-mount weights & DBs under **Containers** |
 | `chai1` | **Chai-1** | `8112` | `/biology/chaidiscovery/chai1/predict` | Apache-2.0 | Required (24 GB / 32 GB) | Biomolecular complex prediction (proteins, nucleic acids, ligands) |
+| `bioemu2` | **BioEmu-2** | `8135` | `/biology/microsoft/bioemu2/sample` | MIT | Required (24 GB / 32 GB, CC 7.5+) | All-atom biomolecular conformational ensembles & co-folding (proteins, complexes, DNA/RNA, ligands); single-sequence local by default, optional local ColabFold DB or public MSA server |
 | `esm2` | **ESM-2** | `8113` | `/biology/meta/esm2/embeddings` | MIT | Optional (0 GB / 8 GB) | Variants `8M` to `3B` (default `esm2_t33_650M_UR50D`) |
+| `amplify` | **AMPLIFY** | `8133` | `/biology/chandar/amplify/predict` | MIT | Optional (0 GB / 4 GB) | Modern pLM (`120M` / `350M`): embeddings, zero-shot mutation scoring & pseudo-log-likelihood; native PyTorch SDPA on CPU/CUDA |
 | `gnina` | **GNINA** | `8122` | `/biology/gnina/dock` | Apache-2.0 OR GPL-2.0 (GPL OpenBabel in image; weights unstated, verify) | Recommended (4 GB / 8 GB) | CNN-scored docking; requires 3D `.sdf`/`.mol` ligand input |
 | `dnabert2` | **DNABERT-2** | `8125` | `/biology/magics/dnabert2/embeddings` | Apache-2.0 | Optional (0 GB / 8 GB) | Triton disabled so it runs cleanly on CPU as well |
 | `nucleotide-transformer` | **Nucleotide Transformer v2** | `8126` | `/biology/instadeep/nucleotide-transformer/embeddings` | CC-BY-NC-SA-4.0 (terms must be accepted) | Optional (0 GB / 8 GB) | Non-commercial; `50M`, `100M`, `250M`, or `500M` variants |
@@ -129,7 +131,10 @@ Nothing of Phonos runs unless someone started it or put it in autostart:
 | `p2rank` | **P2Rank** | `8129` | `/biology/rdk/p2rank/predict` | MIT | None (0 GB / 4 GB CPU) | Java random-forest binding-pocket predictor |
 | `prott5` | **ProtT5-XL** | `8130` | `/biology/rostlab/prott5/embeddings` | MIT code / AFL-3.0 weights | Recommended (8 GB / 16 GB) | Half-precision protein language-model encoder embeddings |
 | `chemberta` | **ChemBERTa-2** | `8131` | `/biology/deepchem/chemberta/embeddings` | MIT | Optional (0 GB / 4 GB) | Molecule SMILES embeddings |
+| `admet-ai` | **ADMET-AI** | `8124` | `/biology/swansonk14/admet-ai/predict` | MIT | Optional (0 GB / 4 GB) | Predicts 41 ADMET & 11 RDKit physicochemical properties + DrugBank percentiles from SMILES or SDF/MOL files |
+| `reinvent4` | **REINVENT 4** | `8134` | `/biology/astrazeneca/reinvent4/generate` | Apache-2.0 | Optional (0 GB / 4 GB) | De novo molecule generation, Mol2Mol analog optimization, LibInvent R-group decoration & LinkInvent linker design (Zenodo Apache-2.0 priors) |
 | `ligandmpnn` | **LigandMPNN** | `8114` | `/biology/ipd/ligandmpnn/predict` | MIT | Optional (0 GB / 4 GB) | Ligand-, metal- and nucleic-acid-aware sequence design; three checkpoints (~25 MB) fetched on first start |
+| `thermompnn` | **ThermoMPNN** | `8132` | `/biology/kuhlman/thermompnn/predict` | MIT | Optional (0 GB / 4 GB) | Structure-based protein stability (ΔΔG) & site-saturation mutagenesis from PDB or mmCIF structures; bundled weights (~46 MB) |
 | `prostt5` | **ProstT5** | `8116` | `/biology/rostlab/prostt5/translate` | MIT | Recommended (8 GB / 24 GB) | Sequence to 3Di tokens, inverse folding, embeddings; ~11 GB checkpoint |
 | `protgpt2` | **ProtGPT2** | `8118` | `/biology/nferruz/protgpt2/generate` | MIT / Apache-2.0 (upstream inconsistent, verify) | Optional (0 GB / 12 GB) | Generates novel protein sequences; ~3.1 GB weights |
 | `cellgemma` | **CellGemma** | `8119` | `/biology/google/cellgemma/predict` | Apache-2.0 | Recommended (20 GB VRAM; CPU needs ~32 GB RAM) | Predicts single-cell transcriptional responses to drugs, CRISPR knockdowns and cytokines (Gemma 4 E4B + per-dataset decoders, ~16 GB download). Interactive page: **CellGemma Studio** (`/cellgemma`, app switcher); without the Model Library it uses `PHONOS_CELLGEMMA_URL` |
@@ -150,8 +155,12 @@ Every image carries OCI labels (`org.opencontainers.image.licenses`, `.source`, 
 | `esmfold` | Trunk chunk size | `PHONOS_ESMFOLD_CHUNK` | `64` | Choices: `16`, `32`, `64`, `128` (lower = less VRAM, slower) |
 | `esmfold` | Max sequence length | `PHONOS_ESMFOLD_MAXLEN` | `1024` | Range: `100–2048` residues |
 | `boltz2` | Public ColabFold MSA server | `PHONOS_BOLTZ_MSA_SERVER` | `0` (`False`) | **Sends protein sequences to `api.colabfold.com` when `1`** |
+| `bioemu2` | Local ColabFold DB URL | `PHONOS_MSA_URL` | `""` | Optional local MMseqs2 DB (`http://host.docker.internal:8120`); keeps sequences local |
+| `bioemu2` | Public ColabFold MSA server | `PHONOS_BIOEMU2_MSA_SERVER` | `0` (`False`) | Ignored when `PHONOS_MSA_URL` or custom `a3m_file` is set; **sends sequences to `api.colabfold.com` when `1`** |
+| `bioemu2` | Inference precision | `PHONOS_BIOEMU2_PRECISION` | `bf16-mixed` | Choices: `bf16-mixed`, `32-true` |
 | `evo2` | Model size | `PHONOS_EVO2_MODEL` | `evo2_7b` | Choices: `evo2_7b`, `evo2_1b_base` |
 | `esm2` | Model size | `PHONOS_ESM2_MODEL` | `esm2_t33_650M_UR50D` | `esm2_t6_8M`, `t12_35M`, `t30_150M`, `t33_650M`, `t36_3B` |
+| `amplify` | Model size | `PHONOS_AMPLIFY_MODEL` | `chandar-lab/AMPLIFY_120M` | `chandar-lab/AMPLIFY_120M` (~480 MB) or `chandar-lab/AMPLIFY_350M` (~1.4 GB) |
 | `alphafold2` | Local ColabFold DB URL | `PHONOS_MSA_URL` | `""` | e.g. `http://host.docker.internal:8120` or `http://<host>:8120` |
 | `alphafold2` | Public ColabFold MSA server | `PHONOS_COLABFOLD_MSA_SERVER` | `0` (`False`) | Ignored when `PHONOS_MSA_URL` is set; **sends sequences out** |
 | `alphafold2` | Models / Recycles | `PHONOS_AF2_MODELS` / `PHONOS_AF2_RECYCLES` | `1` / `3` | `1–5` models, `0–12` recycles |
@@ -173,6 +182,11 @@ When Phonos activates a self-hosted container via **Use**, the custom model form
 - **`foldseek`**: `structure` (PDB), `max_hits` (`1–100`, default `25`).
 - **`alphagenome`**: `prediction_mode` (`sequence` | `interval` | `variant`), `sequence` (auto-padded to `16384`/`131072`/`524288`/`1048576` bp), `organism` (`HOMO_SAPIENS` | `MUS_MUSCULUS`), `sequence_length`, `requested_outputs` (`RNA_SEQ`, `CAGE`, `PROCAP`, `DNASE`, `ATAC`, `CHIP_HISTONE`, `CHIP_TF`, `SPLICE_SITES`, `SPLICE_SITE_USAGE`, `SPLICE_JUNCTIONS`, `CONTACT_MAPS`), optional `ontology_terms`, and genomic coordinates (`chromosome`, `interval_start`, `interval_end`, `variant_position`, `reference_bases`, `alternate_bases`).
 - **`alphafold3`**: `sequence`, optional `ligand_smiles`, optional `ligand_ccd` (e.g. `ATP`, `HEM`), `model_seeds`, `run_data_pipeline` (boolean; requires mounted genetic databases when enabled).
+- **`admet-ai`**: `smiles` (one `SMILES` or `SMILES name` per line, up to 128), optional `ligand_file` (`.sdf`/`.mol`/`.smi`, overrides `smiles` when selected), `include_physchem` (bool, default `true`), `include_drugbank_percentiles` (bool, default `true`), optional `atc_code` (WHO ATC class), `property_group` (`all` | `physchem` | `absorption` | `distribution` | `metabolism` | `excretion` | `toxicity`).
+- **`thermompnn`**: `input_pdb` (PDB or mmCIF structure), optional `chain`, optional `mutations` (e.g. `A15V, K42E`; blank = full SSM), optional `positions` (e.g. `12, 15-20, 42`), `exclude_cysteine` (bool), `top_k` (`1–200`, default `20`), `include_all_mutations` (bool).
+- **`amplify`**: `sequence`, optional batch `sequences` (up to 32), `mode` (`embeddings` | `mutate` | `score`), optional 1-based `mutations` (`M1V, K2R`; blank = full zero-shot scan), `top_k` (`1–100`, default `10`).
+- **`reinvent4`**: `mode` (`de_novo` | `mol2mol` | `libinvent` | `linkinvent`), optional `smiles` seeds (required for conditioned modes), `num_molecules` (`1–200`, default `20`), `sample_strategy` (`multinomial` | `beamsearch`), `temperature` (`0.1–2.5`), `unique_molecules` (bool), `randomize_smiles` (bool), `seed`.
+- **`bioemu2`**: `sequence` (`:`-delimited multi-chain proteins), optional `additional_chains` (`protein:`, `dna:`, `rna:` lines), optional `ligand_smiles` & `ligand_ccd` (e.g. `ATP, MG`), `mode` (`equilibrium` | `structure`), `num_samples` (`1–64`, default `8`), `num_steps` (`10–200`, default `50`), `sampler` (`edm` | `edm_gd` | `edm_fk` | `edm_fkc`), `physicality_filter` (`high_quality` | `high_quality_per_residue` | `no_violations` | `no_filter`), optional `a3m_file`, `seed`.
 
 ---
 
@@ -192,6 +206,7 @@ When Phonos activates a self-hosted container via **Use**, the custom model form
 | `alphafold2` | MSAs (single-sequence accuracy drops sharply — crambin ~42 mean pLDDT without MSAs) | Build **Containers → ColabFold / MMseqs2 databases** (`deploy/databases/`, `:8120`), tick **Expose to LAN**, and set `PHONOS_MSA_URL` to `http://host.docker.internal:8120` (same machine) or `http://<host>:8120`. |
 | `alphafold3` | Google DeepMind weights + optional ~630 GB databases | Deploy via **Model Library** (`gcs_official`, `custom_url`, or private `huggingface` repo after DeepMind authorization at https://forms.gle/svvpY4u2jsHEwWYS6) or mount `/root/models` (`af3.bin.zst`) and `/root/public_databases` read-only in **Server Settings → Containers → AlphaFold 3**. |
 | `boltz2` | Optional MSAs | Enable `PHONOS_BOLTZ_MSA_SERVER=1` during deploy (**note:** sends protein sequences to `api.colabfold.com`). |
+| `bioemu2` | Optional MSAs | Runs local single-sequence or uploaded `a3m_file` by default; point `PHONOS_MSA_URL` at a local ColabFold DB (`:8120`) or enable `PHONOS_BIOEMU2_MSA_SERVER=1` (**note:** sends protein sequences to `api.colabfold.com`). |
 | `foldseek` | PDB search index | Downloaded automatically into `/cache` on first container start (~1 GB). |
 
 > **Container networking reminder:** Inside a container, `127.0.0.1` refers to the container itself. Use `host.docker.internal` (or the host's LAN IP) to reach another service or database container on the same machine.
@@ -204,6 +219,6 @@ Request/response translation across every `server.py` is tested with models stub
 
 | Built & Verified on CPU with Real Requests | Untested Live Builds (GPU / Large Checkpoints Needed Locally) |
 |---|---|
-| ChemBERTa-2, P2Rank, OmegaFold, AlphaFold2 (ColabFold, no-MSA mode), Foldseek, DNABERT-2, GNINA, ESMFold, Boltz-2, ProteinMPNN (CI) | Chai-1, RFdiffusion, OpenFold3, Evo 2, DiffDock, ProtT5, Nucleotide Transformer, ESM-2 (shares ProtT5/DNABERT-2 adapter pattern) |
+| ChemBERTa-2, ADMET-AI, ThermoMPNN, AMPLIFY, REINVENT 4, BioEmu-2 (short peptides/complexes via PyTorch TriMul fallback; GPU CC 7.5+ for full proteins), P2Rank, OmegaFold, AlphaFold2 (ColabFold, no-MSA mode), Foldseek, DNABERT-2, GNINA, ESMFold, Boltz-2, ProteinMPNN (CI) | Chai-1, RFdiffusion, OpenFold3, Evo 2, DiffDock, ProtT5, Nucleotide Transformer, ESM-2 (shares ProtT5/DNABERT-2 adapter pattern) |
 
 If a GPU model fails to boot on its first build, inspect live container output under **Server Settings → Model Library → Logs** (`docker logs`).

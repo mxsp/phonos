@@ -72,6 +72,14 @@ INFO: Dict[str, Dict[str, Any]] = {
          "paper": "https://doi.org/10.1126/science.ade2574"},
         "Lin Z. et al. Science 379, 1123 (2023).",
         "Hugging Face card declares MIT. ESM3 / ESM C are different models with other terms. " + HF_NOTE),
+    "amplify": _i(
+        "MIT", "MIT", "yes",
+        {"code": _GH + "chandar-lab/AMPLIFY", "code_license": _GH + "chandar-lab/AMPLIFY/blob/main/LICENSE",
+         "weights": _HF + "chandar-lab/AMPLIFY_120M", "weights_license": _HF + "chandar-lab/AMPLIFY_120M",
+         "paper": "https://doi.org/10.1101/2024.09.23.614603"},
+        "Fournier Q. et al. Protein Language Models: Is Scaling Necessary? bioRxiv (2024).",
+        "GitHub repository and Hugging Face model cards (AMPLIFY_120M, AMPLIFY_350M) declare MIT license, free for academic and commercial use. "
+        + HF_NOTE),
     "proteinmpnn": _i(
         "MIT", "MIT (weights ship inside the MIT repository)", "yes",
         {"code": _GH + "dauparas/ProteinMPNN", "code_license": _GH + "dauparas/ProteinMPNN/blob/main/LICENSE",
@@ -88,6 +96,15 @@ INFO: Dict[str, Dict[str, Any]] = {
         "Passaro S. et al. Boltz-2: Towards Accurate and Efficient Binding Affinity Prediction. bioRxiv (2025); Wohlwend J. et al. Boltz-1 (2024).",
         "Upstream: 'all the code and weights are provided under MIT license', academic and commercial use. The optional MSA-server "
         "setting sends sequences to api.colabfold.com (see the ColabFold server terms in this table)."),
+    "bioemu2": _i(
+        "MIT", "MIT", "yes",
+        {"code": _GH + "microsoft/bioemu2", "code_license": _GH + "microsoft/bioemu2/blob/main/LICENSE",
+         "weights": _HF + "microsoft/bioemu2", "weights_license": _HF + "microsoft/bioemu2",
+         "paper": "https://arxiv.org/abs/2611.27924"},
+        "Gastegger M., Foster A.E., Noé F. et al. BioEmu2: Scalable Emulation of Biomolecular Dynamics. arXiv:2611.27924 (2026).",
+        "Code (Microsoft Research) and preview weights on Hugging Face (microsoft/bioemu2, ungated) are MIT licensed, "
+        "free for academic and commercial use. Runs single-sequence locally by default; the optional public MSA-server "
+        "setting sends sequences to api.colabfold.com (see the ColabFold server terms in this table). " + DUAL_USE + " " + HF_NOTE),
     "diffdock": _i(
         "MIT", "MIT", "yes",
         {"code": _GH + "gcorso/DiffDock", "code_license": _GH + "gcorso/DiffDock/blob/main/LICENSE",
@@ -229,6 +246,26 @@ INFO: Dict[str, Dict[str, Any]] = {
         "Ahmad W. et al. ChemBERTa-2: Towards Chemical Foundation Models. arXiv:2209.01712 (2022).",
         "Code (ChemBERTa repository and DeepChem) is MIT; the DeepChem checkpoint page declares no license, so the weights are treated as unclear. "
         + HF_NOTE, accept=True, verify=True),
+    "admet-ai": _i(
+        "MIT", "MIT (Chemprop v2 ensembles and DrugBank reference bundled in package)", "yes",
+        {"code": _GH + "swansonk14/admet_ai",
+         "code_license": _GH + "swansonk14/admet_ai/blob/main/LICENSE.txt",
+         "weights": _GH + "swansonk14/admet_ai/tree/main/admet_ai/resources/models",
+         "weights_license": _GH + "swansonk14/admet_ai/blob/main/LICENSE.txt",
+         "paper": "https://doi.org/10.1093/bioinformatics/btae416"},
+        "Swanson K. et al. ADMET-AI: A machine learning ADMET platform for evaluation of large-scale chemical libraries. Bioinformatics 40, btae416 (2024).",
+        "Code and bundled Chemprop v2 ADMET ensembles (trained on Therapeutics Data Commons datasets) are MIT licensed (Copyright Kyle Swanson). "
+        "Predictions are probabilistic estimates for research triage, not clinical or regulatory safety determinations."),
+    "reinvent4": _i(
+        "Apache-2.0", "Apache-2.0 (Zenodo record 15641296 public priors)", "yes",
+        {"code": _GH + "MolecularAI/REINVENT4",
+         "code_license": _GH + "MolecularAI/REINVENT4/blob/main/LICENSE",
+         "weights": "https://doi.org/10.5281/zenodo.15641296",
+         "weights_license": "https://zenodo.org/records/15641296",
+         "paper": "https://doi.org/10.1186/s13321-024-00812-5"},
+        "Loeffler H.H. et al. Reinvent 4: Modern AI-driven generative molecule design. J. Cheminformatics 16, 20 (2024).",
+        "Both REINVENT 4 code (AstraZeneca) and the public Zenodo prior checkpoints (DOI 10.5281/zenodo.15641296) are Apache-2.0 licensed, "
+        "free for academic and commercial use. " + DUAL_USE),
     "dnabert2": _i(
         "Apache-2.0", "not declared on the Hugging Face page", "unknown",
         {"code": _GH + "MAGICS-LAB/DNABERT_2", "code_license": _GH + "MAGICS-LAB/DNABERT_2/blob/main/LICENSE",
@@ -282,6 +319,16 @@ INFO: Dict[str, Dict[str, Any]] = {
         "Dauparas J. et al. ProteinMPNN. Science 378, 49-56 (2022).",
         "README: 'The code and model parameters are available under the MIT license.' The checkpoints are downloaded from "
         "files.ipd.uw.edu on first start. " + DUAL_USE),
+    "thermompnn": _i(
+        "MIT", "MIT (weights ship inside the MIT repository)", "yes",
+        {"code": _GH + "Kuhlman-Lab/ThermoMPNN", "code_license": _GH + "Kuhlman-Lab/ThermoMPNN/blob/main/LICENSE",
+         "weights": _GH + "Kuhlman-Lab/ThermoMPNN/tree/main/models",
+         "weights_license": _GH + "Kuhlman-Lab/ThermoMPNN/blob/main/LICENSE",
+         "paper": "https://doi.org/10.1073/pnas.2314853121"},
+        "Dieckhaus H., Brocidiacono M., Randolph N.Z., Kuhlman B. Transfer learning to leverage larger datasets for "
+        "improved prediction of protein stability changes. PNAS 121(6), e2314853121 (2024).",
+        "Code and bundled ThermoMPNN / ProteinMPNN weights ship in the MIT-licensed repository (Copyright Kuhlman-Lab). "
+        "Negative ddG (kcal/mol) indicates predicted stabilization. " + DUAL_USE),
     "prostt5": _i(
         "MIT", "MIT", "yes",
         {"code": _GH + "mheinzinger/ProstT5", "code_license": _GH + "mheinzinger/ProstT5/blob/main/LICENSE",

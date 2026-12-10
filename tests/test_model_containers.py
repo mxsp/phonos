@@ -257,6 +257,260 @@ def test_chemberta_splits_smiles_and_rejects_text():
         server.collect({})
 
 
+def test_admet_ai_parses_smiles_and_validates_options(monkeypatch):
+    server = load_server("admet-ai")
+    monkeypatch.setattr(server, "_canonicalize", lambda smi: smi)
+
+    spec = server.parse({
+        "smiles": "# comment\nCC(=O)Oc1ccccc1C(=O)O aspirin\nc1ccccc1\n",
+        "include_physchem": "true",
+        "include_drugbank_percentiles": True,
+        "atc_code": "Nervous System",
+        "property_group": "Toxicity",
+    })
+    assert [(m["name"], m["smiles"]) for m in spec["molecules"]] == [
+        ("aspirin", "CC(=O)Oc1ccccc1C(=O)O"),
+        ("molecule_2", "c1ccccc1"),
+    ]
+    assert spec["atc_code"] == "nervous system"
+    assert spec["property_group"] == "toxicity" and spec["group_filter"] == "Toxicity"
+
+    # molecules list shape (e.g. piped from REINVENT4 / MolMIM) and ligand_file override
+    piped = server.parse({"molecules": [{"smiles": "CCO", "name": "ethanol"}]})
+    assert piped["molecules"][0]["name"] == "ethanol" and piped["molecules"][0]["smiles"] == "CCO"
+    overridden = server.parse({"smiles": "CC(=O)O", "ligand_file": "c1ccccc1 benzene\n"})
+    assert overridden["molecules"] == [{"name": "benzene", "smiles": "c1ccccc1", "canonical_smiles": "c1ccccc1"}]
+
+    for bad in (
+        {},
+        {"smiles": "bad!smiles"},
+        {"smiles": "C" * (server.MAX_SMILES_LEN + 1)},
+        {"smiles": "CCO", "property_group": "bogus"},
+        {"smiles": "CCO", "include_drugbank_percentiles": False, "atc_code": "nervous system"},
+        {"smiles": "CCO", "atc_code": "bad; rm -rf /"},
+        {"smiles_list": ["CCO"] * (server.MAX_MOLS + 1)},
+    ):
+        with pytest.raises(ValueError):
+            server.parse(bad)
+
+
+def test_admet_ai_formats_groups_summary_and_restores_model_state(monkeypatch):
+    server = load_server("admet-ai")
+    monkeypatch.setattr(server, "_canonicalize", lambda smi: smi)
+
+    class FakeModel:
+        def __init__(self):
+            self.include_physchem = True
+            self.drugbank = "REF"
+            self.atc_code = None
+            self.calls = []
+
+        def predict(self, smiles):
+            self.calls.append((list(smiles), self.include_physchem, self.drugbank, self.atc_code))
+            rows = []
+            for _ in smiles:
+                row = {
+                    "molecular_weight": 180.15899,
+                    "QED": 0.55012,
+                    "BBB_Martins": 0.91234,
+                    "hERG": 0.04123,
+                    "DILI": float("nan"),
+                }
+                if self.drugbank is not None:
+                    row["molecular_weight_drugbank_approved_percentile"] = 22.56789
+                    row["hERG_drugbank_approved_percentile"] = 12.34567
+                rows.append(row)
+            return rows
+
+    fake = FakeModel()
+    monkeypatch.setitem(server.STATE, "model", fake)
+    monkeypatch.setitem(server.STATE, "version", "2.0.1")
+
+    out = server.infer({"smiles": "CC(=O)Oc1ccccc1C(=O)O aspirin", "property_group": "toxicity"})
+    assert out["model"] == "admet-ai" and out["count"] == 1
+    mol = out["molecules"][0]
+    assert mol["name"] == "aspirin" and mol["smiles"] == "CC(=O)Oc1ccccc1C(=O)O"
+    assert mol["summary"]["molecular_weight"] == 180.159
+    assert mol["summary"]["DILI"] is None  # NaN sanitized for JSON safety
+    assert set(mol["groups"]) == {"Toxicity"}
+    assert mol["predictions"] == {"hERG": 0.0412, "DILI": None}
+    assert mol["drugbank_percentiles"] == {"hERG": 12.3457}
+
+    # Disabling DrugBank percentiles skips percentile computation and restores model.drugbank afterwards.
+    no_pct = server.infer({"smiles": "CCO", "include_drugbank_percentiles": False})
+    assert "drugbank_percentiles" not in no_pct["molecules"][0]
+    assert fake.calls[-1][2] is None and fake.drugbank == "REF" and fake.atc_code is None
+
+
+def test_thermompnn_parses_inputs_and_residue_map():
+    server = load_server("thermompnn")
+    gapped_pdb = (
+        "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      2  CA  LYS A  11       3.800   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      3  CA  GLY A  13       7.600   0.000   0.000  1.00  0.00           C\n"
+    )
+    chain, idx_to_res, res_to_idx = server.extract_chain_residue_map(gapped_pdb)
+    assert chain == "A"
+    # Position 12 is missing (gap at seq_index 2), so residue 13 maps to seq_index 3.
+    assert idx_to_res == {0: ("10", "A"), 1: ("11", "K"), 3: ("13", "G")}
+    assert res_to_idx["13"] == (3, "G")
+
+    spec = server.parse({"input_pdb": gapped_pdb, "mutations": "A:A10V, G13W", "top_k": "5", "exclude_cysteine": True})
+    assert spec["chain"] == "A" and len(spec["mutations"]) == 2
+    assert spec["top_k"] == 5 and spec["exclude_cysteine"] is True
+
+    pos_spec = server.parse({"input_pdb": gapped_pdb, "positions": "10-11, 13"})
+    assert pos_spec["positions"] == {"10", "11", "13"}
+
+    for bad in (
+        {},
+        {"input_pdb": "not a pdb"},
+        {"input_pdb": gapped_pdb, "chain": "A;rm"},
+        {"input_pdb": gapped_pdb, "mutations": "BADMUT"},
+        {"input_pdb": gapped_pdb, "chain": "B", "mutations": "A:A10V"},
+        {"input_pdb": gapped_pdb, "positions": "20-10"},
+        {"input_pdb": gapped_pdb, "top_k": 500},
+    ):
+        with pytest.raises(ValueError):
+            server.parse(bad)
+
+
+def test_thermompnn_scores_targeted_and_ssm_with_mutant_sequences(monkeypatch):
+    server = load_server("thermompnn")
+    gapped_pdb = (
+        "ATOM      1  CA  ALA A  10       0.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      2  CA  LYS A  11       3.800   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      3  CA  GLY A  13       7.600   0.000   0.000  1.00  0.00           C\n"
+    )
+
+    def fake_parse(_path, chains):
+        return [{"name": "test", "seq": "AK-G", "num_of_chains": 1}]
+
+    def fake_model(_pdb, muts):
+        scores = {("A", "C"): -2.5, ("A", "V"): -1.2, ("K", "E"): 0.8, ("G", "W"): -0.6}
+        return [{"ddG": scores.get((m.wildtype, m.mutation), 0.5)} for m in muts], None
+
+    monkeypatch.setitem(server.STATE, "alt_parse_pdb", fake_parse)
+    monkeypatch.setitem(server.STATE, "model", fake_model)
+
+    # Targeted mode
+    out = server.infer({"input_pdb": gapped_pdb, "mutations": "A10V, K11E, G13W"})
+    assert out["mode"] == "targeted" and out["num_mutations_scored"] == 3
+    assert out["wildtype_sequence"] == "AKG"
+    assert out["top_stabilizing"][0]["mutation"] == "A10V"
+    assert out["top_stabilizing"][0]["ddg"] == -1.2
+    assert out["top_stabilizing"][0]["sequence"] == "VKG"
+    assert len(out["mutations"]) == 3
+
+    # Wildtype mismatch is rejected clearly
+    with pytest.raises(ValueError, match="Wildtype mismatch"):
+        server.infer({"input_pdb": gapped_pdb, "mutations": "M10V"})
+
+    # SSM mode with exclude_cysteine skips A10C (-2.5) in top picks and highlights A10V (-1.2)
+    ssm = server.infer({"input_pdb": gapped_pdb, "exclude_cysteine": True, "top_k": 2})
+    assert ssm["mode"] == "ssm" and ssm["num_mutations_scored"] == 3 * 19
+    assert ssm["top_stabilizing"][0]["mutation"] == "A10V"
+    assert len(ssm["per_position"]) == 3 and ssm["per_position"][0]["best_mutation"] == "A10V"
+    assert "mutations" not in ssm
+
+
+def test_amplify_parses_modes_and_validates_mutations():
+    server = load_server("amplify")
+    emb = server.parse({"sequence": ">demo\nMKTAY\n"})
+    assert emb == {"mode": "embeddings", "sequences": ["MKTAY"], "mutations": [], "top_k": 10}
+
+    batch = server.parse({"sequences": "MKT\n>hdr\nACDE\n", "mode": "score"})
+    assert batch["mode"] == "score" and batch["sequences"] == ["MKT", "ACDE"]
+
+    mut = server.parse({"sequence": "MKTAY", "mode": "mutate", "mutations": "M1V, K2R", "top_k": "5"})
+    assert [(m["mutation"], m["position"]) for m in mut["mutations"]] == [("M1V", 1), ("K2R", 2)]
+    assert mut["top_k"] == 5
+
+    for bad in (
+        {},
+        {"sequence": "MK123"},
+        {"sequence": "MKT", "mode": "invalid"},
+        {"sequence": "MKT", "mode": "mutate", "mutations": "A1V"},  # wildtype mismatch
+        {"sequence": "MKT", "mode": "mutate", "mutations": "M99V"},  # out of range
+        {"sequence": "MKT", "mode": "mutate", "mutations": "BAD!"},
+        {"sequences": ["MKT"] * (server.MAX_SEQS + 1)},
+    ):
+        with pytest.raises(ValueError):
+            server.parse(bad)
+
+
+def test_amplify_dispatches_embeddings_mutate_and_score(monkeypatch):
+    server = load_server("amplify")
+    monkeypatch.setitem(server.MODEL, "model", "stub_model")
+    monkeypatch.setitem(server.MODEL, "tok", "stub_tok")
+    monkeypatch.setattr(server, "_embed", lambda m, t, seqs: {"model": server.NAME, "mode": "embeddings", "dim": 2,
+                                                              "embeddings": [{"length": len(s), "mean": [0.1, 0.2]} for s in seqs]})
+    monkeypatch.setattr(server, "_mutate", lambda m, t, seq, muts, k: {
+        "model": server.NAME, "mode": "mutate", "wildtype_sequence": seq,
+        "top_suggestions": [{"rank": 1, "mutation": "M1V", "log_likelihood_ratio": 0.42, "sequence": "V" + seq[1:]}],
+    })
+    monkeypatch.setattr(server, "_score", lambda m, t, seqs: {
+        "model": server.NAME, "mode": "score", "scores": [{"length": len(s), "pseudo_perplexity": 4.2} for s in seqs],
+    })
+
+    assert server.infer({"sequence": "MKT"})["dim"] == 2
+    assert server.infer({"sequence": "MKT", "mode": "mutate"})["top_suggestions"][0]["sequence"] == "VKT"
+    assert server.infer({"sequence": "MKT", "mode": "score"})["scores"][0]["pseudo_perplexity"] == 4.2
+
+
+def test_reinvent4_parses_modes_seeds_and_csv(monkeypatch, tmp_path):
+    server = load_server("reinvent4")
+    base = server.parse({})
+    assert base["mode"] == "de_novo" and base["num_molecules"] == 20 and base["seeds"] == []
+
+    m2m = server.parse({"mode": "mol2mol", "smiles": "CC(=O)Oc1ccccc1C(=O)O aspirin\n",
+                        "sample_strategy": "beamsearch", "num_molecules": "10", "seed": "7"})
+    assert m2m["seeds"] == ["CC(=O)Oc1ccccc1C(=O)O"] and m2m["sample_strategy"] == "beamsearch" and m2m["seed"] == 7
+
+    lib = server.parse({"mode": "libinvent", "smiles": "[*:0]c1ccc([*:1])cc1"})
+    assert lib["seeds"] == ["[*:0]c1ccc([*:1])cc1"]
+    lnk = server.parse({"mode": "linkinvent", "smiles": "Oc1cncc(*)c1|*c1ccoc1"})
+    assert lnk["seeds"] == ["Oc1cncc(*)c1|*c1ccoc1"]
+
+    for bad in (
+        {"mode": "bogus"},
+        {"mode": "mol2mol"},  # needs seed
+        {"mode": "libinvent", "smiles": "c1ccccc1"},  # missing '*'
+        {"mode": "linkinvent", "smiles": "Oc1cncc(*)c1"},  # missing '|'
+        {"mode": "de_novo", "sample_strategy": "beamsearch"},  # beamsearch is mol2mol-only
+        {"mode": "de_novo", "num_molecules": 999},
+        {"mode": "de_novo", "temperature": 9.0},
+    ):
+        with pytest.raises(ValueError):
+            server.parse(bad)
+
+    csv_text = (
+        "SMILES,SMILES_state,Input_SMILES,Tanimoto,NLL\n"
+        "CC(=O)Oc1ccccc1C(=O)O,1,CCO,0.62,14.5\n"
+        "INVALID_ROW,0,CCO,0.0,99.0\n"
+        "c1ccccc1,1,CCO,0.41,10.2\n"
+    )
+    rows = server.parse_output_csv(csv_text)
+    assert [r["smiles"] for r in rows] == ["c1ccccc1", "CC(=O)Oc1ccccc1C(=O)O"]  # invalid dropped, sorted by NLL
+    assert rows[1]["tanimoto"] == 0.62 and rows[1]["input_smiles"] == "CCO"
+
+    seen = {}
+
+    def fake_run(cmd, **_):
+        seen["cmd"] = cmd
+        import json as _json
+        cfg = _json.loads(Path(cmd[-1]).read_text())
+        seen["cfg"] = cfg
+        Path(cfg["parameters"]["output_file"]).write_text(csv_text)
+        return completed()
+
+    monkeypatch.setattr(server, "ensure_prior", lambda mode: str(tmp_path / f"{mode}.prior"))
+    monkeypatch.setattr(server.subprocess, "run", fake_run)
+    out = server.infer({"mode": "mol2mol", "smiles": "CCO", "num_molecules": 5, "seed": 11})
+    assert out["count"] == 2 and out["smiles_list"] == ["c1ccccc1", "CC(=O)Oc1ccccc1C(=O)O"]
+    assert seen["cfg"]["parameters"]["num_smiles"] == 5 and "-s" in seen["cmd"]
+
+
 def test_dnabert2_build_removes_triton():
     assert "pip uninstall -y triton" in (MODELS / "dnabert2" / "Dockerfile").read_text()
 
@@ -663,3 +917,164 @@ def test_cellgemma_parses_genes_and_runs_the_decoder():
     assert myc["lfc"] == -1.0 and myc["mean_shift"] == 0.0 and myc["residual"] == -1.0 and myc["direction"] == "down"
     cdk = next(r for r in out if r["gene"] == "CDKN1A")
     assert cdk["predicted"] == 1.7 and cdk["mean_shift"] == 0.5 and cdk["control"] == cdk["baseline"] == 1.0
+
+
+def test_bioemu2_parses_multichain_complexes_and_rejects_bad_inputs():
+    server = load_server("bioemu2")
+    spec = server.parse({
+        "sequence": ">trpcage\nNLYIQWLKDGGPSSGRPPPS:MKTAY",
+        "additional_chains": "protein:ACDEF\ndna:acgt\nrna:augu\n# comment\nGGGGG",
+        "ligand_smiles": "CCO, CC(=O)O",
+        "ligand_ccd": "atp; mg",
+        "mode": "structure",
+        "num_samples": "4",
+        "num_steps": "30",
+        "sampler": "edm_fk",
+        "physicality_filter": "no_violations",
+        "seed": "7",
+    })
+    assert spec["proteins"] == ["NLYIQWLKDGGPSSGRPPPS", "MKTAY", "ACDEF", "GGGGG"]
+    assert spec["dna"] == ["ACGT"] and spec["rna"] == ["AUGU"]
+    assert spec["ligand_smiles"] == ["CCO", "CC(=O)O"] and spec["ligand_ccd"] == ["ATP", "MG"]
+    assert (spec["mode"], spec["num_samples"], spec["num_steps"], spec["sampler"]) == ("structure", 4, 30, "edm_fk")
+    assert spec["physicality_filter"] == "no_violations" and spec["seed"] == 7
+
+    # Homomer with single A3M is allowed; heteromer with single A3M is rejected.
+    hom = server.parse({"sequence": "MKTAY:MKTAY", "a3m_file": ">q\nMKTAY\n"})
+    assert hom["proteins"] == ["MKTAY", "MKTAY"] and hom["a3m_file"].startswith(">q")
+
+    for bad in (
+        "not a dict",
+        {},
+        {"sequence": "MK123"},
+        {"additional_chains": "lipid:ACGT"},
+        {"additional_chains": "dna:AUGC"},
+        {"additional_chains": "rna:ACGT"},
+        {"sequence": "MKT", "ligand_smiles": "bad!smiles"},
+        {"sequence": "MKT", "ligand_ccd": "TOOLONGCODE"},
+        {"sequence": "MKT", "mode": "md"},
+        {"sequence": "MKT", "num_samples": 0},
+        {"sequence": "MKT", "num_samples": 65},
+        {"sequence": "MKT", "num_steps": 5},
+        {"sequence": "MKT", "sampler": "euler"},
+        {"sequence": "MKT", "physicality_filter": "strict"},
+        {"sequence": "MKT", "a3m_file": "MKT\n"},
+        {"sequence": "MKT:GGG", "a3m_file": ">q\nMKT\n"},
+        {"sequence": "A" * (server.MAX_TOTAL_RESIDUES + 1)},
+    ):
+        with pytest.raises(ValueError):
+            server.parse(bad)
+
+
+def test_bioemu2_msa_defaults_local_and_supports_all_modes(monkeypatch):
+    import types
+
+    server = load_server("bioemu2")
+    fake_bioemu2 = types.ModuleType("bioemu2")
+    fake_bioemu2.MSA = lambda mapping: ("MSA", dict(mapping))
+    monkeypatch.setitem(sys.modules, "bioemu2", fake_bioemu2)
+
+    ent = types.SimpleNamespace(entity_type="protein", sequence="MKTAY", asym_ids=["A", "B"])
+    system = types.SimpleNamespace(entities=[ent])
+
+    # Default: privacy-preserving local single-sequence MSA (never contacts api.colabfold.com).
+    monkeypatch.setattr(server, "MSA_URL", "")
+    monkeypatch.setattr(server, "USE_MSA_SERVER", False)
+    msa, mode = server.resolve_msa(system, "")
+    assert mode == "single_sequence"
+    assert msa == ("MSA", {"A": ">query_A\nMKTAY\n", "B": ">query_B\nMKTAY\n"})
+
+    # Custom uploaded A3M overrides everything.
+    msa, mode = server.resolve_msa(system, ">q\nMKTAY\n>h1\nMKTAV")
+    assert mode == "custom_a3m" and msa[1]["A"].endswith("\n") and msa[1]["B"] == msa[1]["A"]
+
+    # Local ColabFold DB URL caches per unique sequence.
+    fetched = []
+    monkeypatch.setattr(server, "MSA_URL", "http://host.docker.internal:8120")
+    monkeypatch.setattr(server, "_fetch_local_a3m", lambda s: fetched.append(s) or f">db\n{s}\n")
+    msa, mode = server.resolve_msa(system, "")
+    assert mode == "local_msa_db" and fetched == ["MKTAY"] and msa[1]["A"] == ">db\nMKTAY\n"
+
+    # Opt-in public ColabFold server returns msa=None (BioEmu2 handles remote lookup).
+    monkeypatch.setattr(server, "MSA_URL", "")
+    monkeypatch.setattr(server, "USE_MSA_SERVER", True)
+    msa, mode = server.resolve_msa(system, "")
+    assert mode == "colabfold_server" and msa is None
+
+    # Nucleic-acid-only system needs no protein MSA.
+    na_only = types.SimpleNamespace(entities=[types.SimpleNamespace(entity_type="dna", sequence="ACGT", asym_ids=["A"])])
+    assert server.resolve_msa(na_only, "") == (None, "none")
+
+
+def test_bioemu2_infer_filters_physicality_and_falls_back(monkeypatch):
+    import types
+
+    server = load_server("bioemu2")
+    server.STATE["model"] = object()
+    monkeypatch.setattr(server, "MSA_URL", "")
+    monkeypatch.setattr(server, "USE_MSA_SERVER", False)
+
+    class FakeTraj:
+        def __init__(self, frames):
+            self.frames = list(frames)
+            self.n_atoms = 10
+            self.n_residues = 5
+            self.topology = types.SimpleNamespace(select=lambda _: [])
+
+        def __len__(self):
+            return len(self.frames)
+
+        def __getitem__(self, idxs):
+            return FakeTraj([self.frames[i] for i in idxs])
+
+        def save_pdb(self, path):
+            lines = []
+            for idx, f in enumerate(self.frames, 1):
+                lines.append(f"MODEL        {idx}\n{PDB}ENDMDL\n")
+            Path(path).write_text("".join(lines), encoding="utf-8")
+
+    seen = {}
+
+    class FakeSystem:
+        @staticmethod
+        def from_description(**kwargs):
+            seen["system_kwargs"] = kwargs
+            ent = types.SimpleNamespace(entity_type="protein", sequence="NLYIQ", asym_ids=["A"])
+            return types.SimpleNamespace(entities=[ent])
+
+    class FakeSession:
+        def __init__(self, system, model=None, mode=None, msa=None):
+            seen["session"] = (mode, msa)
+
+        def sample(self, num_samples=8, sampler=None, seed=None, progress=False):
+            seen["sample"] = (num_samples, sampler, seed, progress)
+            return FakeTraj(range(num_samples))
+
+    phys_state = {"passed": [True, False, True], "reasons": [None, "clash", None], "checked": True}
+
+    fake_bioemu2 = types.ModuleType("bioemu2")
+    fake_bioemu2.System = FakeSystem
+    fake_bioemu2.EmuSession = FakeSession
+    fake_bioemu2.MSA = lambda m: ("MSA", m)
+    fake_bioemu2.check_physicality = lambda traj, mode=None, system=None: types.SimpleNamespace(**phys_state)
+    fake_sampling = types.ModuleType("bioemu2.sampling")
+    fake_sampling.sampler_from_preset = lambda preset, mode=None, num_steps=None: (preset, mode, num_steps)
+    fake_mdtraj = types.ModuleType("mdtraj")
+
+    monkeypatch.setitem(sys.modules, "bioemu2", fake_bioemu2)
+    monkeypatch.setitem(sys.modules, "bioemu2.sampling", fake_sampling)
+    monkeypatch.setitem(sys.modules, "mdtraj", fake_mdtraj)
+
+    out = server.infer({"sequence": "NLYIQ", "num_samples": 3, "num_steps": 25, "seed": 11})
+    assert out["model"] == "bioemu2" and out["msa_mode"] == "single_sequence"
+    assert out["num_samples"] == 3 and out["num_passed"] == 2 and out["all_frames_failed_physicality"] is False
+    assert out["physicality"][1] == {"frame": 1, "status": "rejected", "reason": "clash"}
+    assert out["ensemble_stats"]["num_frames"] == 2
+    assert out["pdbs"][0].count("MODEL        ") == 2
+    assert seen["sample"] == (3, ("edm", "equilibrium", 25), 11, False)
+
+    # When every frame fails physicality, return all frames and set all_frames_failed_physicality=True.
+    phys_state.update(passed=[False, False], reasons=["clash", "bond"], checked=True)
+    fallback = server.infer({"sequence": "NLYIQ", "num_samples": 2})
+    assert fallback["num_passed"] == 0 and fallback["all_frames_failed_physicality"] is True
+    assert fallback["ensemble_stats"]["num_frames"] == 2 and fallback["pdbs"][0].count("MODEL        ") == 2

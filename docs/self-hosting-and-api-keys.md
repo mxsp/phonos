@@ -18,7 +18,7 @@ Phonos ships with two completely isolated environments managed by [`phonos_app/l
 
 ### Four Execution Planes in Phonos
 
-1. **Self-Hosted Model Containers (`deploy/models/*`)**: HTTP services built and started by [`phonos_app/helpers/model_deploy.py`](../phonos_app/helpers/model_deploy.py) (ports `8101–8131`). Expose `/v1/health/ready` and NVIDIA BioNeMo-compatible API paths directly inside the server or over LAN.
+1. **Self-Hosted Model Containers (`deploy/models/*`)**: HTTP services built and started by [`phonos_app/helpers/model_deploy.py`](../phonos_app/helpers/model_deploy.py) (ports `8101–8140`). Expose `/v1/health/ready` and NVIDIA BioNeMo-compatible API paths directly inside the server or over LAN.
 2. **Custom BYOM Endpoints (`/custom-models`)**: Executed via [`phonos_app/helpers/custom_endpoint_runner.py`](../phonos_app/helpers/custom_endpoint_runner.py) over `direct_http`, `nvidia_nim`, `openai_compat`, `huggingface`, or `webhook_bridge`.
 3. **External GPU Bridge (`external_job_queue`)**: Asynchronous pull-based queues for firewalled HPC or cloud GPU nodes authenticating outbound HTTPS requests with `wk_` keys ([`api_external_bridge.py`](../phonos_app/routes/api_external_bridge.py), [`api_bridge.py`](../phonos_app/routes/api_bridge.py)).
 4. **Redis + ZeroMQ MRS Workers (`deploy/workers/`)**: Classic distributed queue workers with Redis health heartbeats monitored in **Admin → Worker & Execution Oversight (`/admin`)**.
@@ -70,7 +70,7 @@ Managed through `/api/admin/models*` ([`phonos_app/routes/api_model_library.py`]
 - **Targets**: Defaults to `local` (`This server`), and accepts remote Docker daemons registered via `POST /api/admin/model-targets` as either:
   - `ssh://user@host` (uses the Phonos service user's SSH keys; streams build context over Docker CLI, zero repo clone required on remote GPU machine)
   - `tcp://host:2375`
-- **LAN Port Scan (`POST /api/admin/models/scan`)**: Probes configured LAN hosts (`set_scan_hosts`) across model ports (`8101–8131`) for `/v1/health/ready` servers — automatically detecting both Phonos containers and upstream NVIDIA NIM containers.
+- **LAN Port Scan (`POST /api/admin/models/scan`)**: Probes configured LAN hosts (`set_scan_hosts`) across model ports (`8101–8140`) for `/v1/health/ready` servers — automatically detecting both Phonos containers and upstream NVIDIA NIM containers.
 - **State Reconciliation (`reconcile_deployments`)**: Inspects Docker containers (`docker inspect`) on refresh to clear stale `"failed"` markers once containers recover to `"running"`, or mark deleted containers `"missing"`.
 
 ### How `Use` Wires Both Built-In Routes & Custom Models

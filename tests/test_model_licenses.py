@@ -64,7 +64,7 @@ def test_models_without_stated_weights_terms_are_gated_conservatively():
 
 
 def test_msa_server_terms_are_shown_next_to_the_option():
-    for mid in ("boltz2", "alphafold2"):
+    for mid in ("boltz2", "alphafold2", "bioemu2"):
         opt = next(o for o in cat.CATALOG_BY_ID[mid]["options"] if o["key"] == "msa_server")
         assert "single IP" in opt["help"] and "api.colabfold.com" in opt["help"], mid
 
@@ -114,7 +114,7 @@ def test_non_commercial_weights_are_flagged_and_gated():
 
 
 def test_permissive_models_need_no_gate():
-    for mid in ("esmfold", "esm2", "proteinmpnn", "boltz2", "evo2", "chai1", "rfdiffusion", "alphafold2", "p2rank"):
+    for mid in ("esmfold", "esm2", "proteinmpnn", "boltz2", "bioemu2", "evo2", "chai1", "rfdiffusion", "alphafold2", "p2rank"):
         m = cat.CATALOG_BY_ID[mid]
         assert m["requires_acceptance"] is False, mid
         assert m["commercial_use"] == "yes", mid

@@ -209,6 +209,51 @@ def test_classify_json_molecule_list():
     assert model_io.KIND_SMILES in result['kinds']
 
 
+def test_admet_ai_json_output_chains_as_smiles_and_accepts_smiles_and_ligands():
+    payload = (
+        '{"model": "admet-ai", "count": 1, "molecules": ['
+        '{"name": "aspirin", "smiles": "CC(=O)Oc1ccccc1C(=O)O", "summary": {"hERG": 0.04}}'
+        ']}'
+    )
+    result = model_io.classify_payload('admet_out.json', payload)
+    assert model_io.KIND_SMILES in result['kinds']
+    assert result['smiles'][0]['smiles'] == 'CC(=O)Oc1ccccc1C(=O)O'
+    assert set(model_io.MODEL_INPUT_KINDS['admet-ai']) == {model_io.KIND_SMILES, model_io.KIND_LIGAND}
+
+
+def test_thermompnn_json_output_chains_as_protein_and_accepts_structure():
+    payload = (
+        '{"model": "thermompnn", "chain": "A", "wildtype_sequence": "MKTAYIAK", '
+        '"top_stabilizing": [{"rank": 1, "mutation": "M1V", "ddg": -1.1, "sequence": "VKTAYIAK"}]}'
+    )
+    result = model_io.classify_payload('thermompnn_out.json', payload)
+    assert model_io.KIND_PROTEIN in result['kinds']
+    assert [s['sequence'] for s in result['sequences']] == ['VKTAYIAK']
+    assert model_io.MODEL_INPUT_KINDS['thermompnn'] == (model_io.KIND_STRUCTURE,)
+
+
+def test_amplify_mutate_output_chains_as_protein_and_accepts_protein():
+    payload = (
+        '{"model": "chandar-lab/AMPLIFY_120M", "mode": "mutate", "wildtype_sequence": "MKTAYIAK", '
+        '"top_suggestions": [{"rank": 1, "mutation": "M1V", "log_likelihood_ratio": 0.8, "sequence": "VKTAYIAK"}]}'
+    )
+    result = model_io.classify_payload('amplify_mut.json', payload)
+    assert model_io.KIND_PROTEIN in result['kinds']
+    assert [s['sequence'] for s in result['sequences']] == ['VKTAYIAK']
+    assert model_io.MODEL_INPUT_KINDS['amplify'] == (model_io.KIND_PROTEIN,)
+
+
+def test_reinvent4_output_chains_as_smiles_into_admet_and_docking():
+    payload = (
+        '{"model": "reinvent4", "mode": "de_novo", "count": 1, '
+        '"molecules": [{"smiles": "CC(=O)Oc1ccccc1C(=O)O", "nll": 12.1}]}'
+    )
+    result = model_io.classify_payload('reinvent4_out.json', payload)
+    assert model_io.KIND_SMILES in result['kinds']
+    assert result['smiles'][0]['smiles'] == 'CC(=O)Oc1ccccc1C(=O)O'
+    assert model_io.MODEL_INPUT_KINDS['reinvent4'] == (model_io.KIND_SMILES,)
+
+
 def test_classify_unknown_binary_extension_is_inert():
     result = model_io.classify_payload('checkpoint.bin', None)
     assert result['kinds'] == []
@@ -282,3 +327,15 @@ def test_every_model_kind_is_a_known_kind():
         for kind in kinds:
             assert kind in model_io.ALL_KINDS, f'{model_id} declares unknown kind {kind}'
             assert kind in model_io.KIND_DELIVERY, f'{kind} has no delivery channel'
+
+
+def test_bioemu2_io_inputs_and_multimodel_ensemble_chaining():
+    assert set(model_io.MODEL_INPUT_KINDS['bioemu2']) == {
+        model_io.KIND_PROTEIN, model_io.KIND_NUCLEOTIDE, model_io.KIND_SMILES, model_io.KIND_MSA,
+    }
+    ensemble_pdb = f"MODEL        1\n{PDB}ENDMDL\nMODEL        2\n{PDB}ENDMDL\n"
+    classified = model_io.classify_payload('bioemu2_ensemble.pdb', ensemble_pdb)
+    assert model_io.KIND_STRUCTURE in classified['kinds']
+    assert model_io.KIND_PROTEIN in classified['kinds']
+    targets = {t['id'] for t in model_io.compatible_models(classified['kinds'], MODELS)}
+    assert {'proteinmpnn-re', 'diffdock-re', 'esmfold-re'} <= targets

@@ -62,6 +62,7 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
     'type-9':                 (KIND_PROTEIN, KIND_SMILES),      # Boltz2 (optional ligand)
     'boltz2-enhanced':        (KIND_PROTEIN, KIND_SMILES),
     'openfold3':              (KIND_PROTEIN, KIND_SMILES),
+    'bioemu2':                (KIND_PROTEIN, KIND_NUCLEOTIDE, KIND_SMILES, KIND_MSA),
     'type-5':                 (KIND_PROTEIN, KIND_SMILES),      # fold & dock
     'type-6':                 (KIND_PROTEIN,),                  # metal binding
 
@@ -69,6 +70,7 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
     'proteinmpnn-re':         (KIND_STRUCTURE,),
     'type-4':                 (KIND_STRUCTURE,),
     'type-12':                (KIND_STRUCTURE,),                # RFDiffusion
+    'thermompnn':             (KIND_STRUCTURE,),                # ThermoMPNN ddG / SSM
 
     # --- Docking: receptor structure + ligand ---
     'type-3':                 (KIND_STRUCTURE, KIND_LIGAND, KIND_SMILES),
@@ -77,12 +79,15 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
     # --- Small molecules ---
     'molmim':                 (KIND_SMILES, KIND_LIGAND),
     'genmol':                 (KIND_SMILES, KIND_LIGAND),
+    'admet-ai':               (KIND_SMILES, KIND_LIGAND),
+    'reinvent4':              (KIND_SMILES,),
 
     # --- Nucleotides & alignments ---
     'type-8':                 (KIND_NUCLEOTIDE,),               # Evo2 (legacy id)
     'evo2':                   (KIND_NUCLEOTIDE,),
     'alphagenome':            (KIND_NUCLEOTIDE,),
     'msa-search':             (KIND_PROTEIN,),
+    'amplify':                (KIND_PROTEIN,),
 }
 
 # How a payload reaches the target model's form. 'sequence' fills the sequence

@@ -673,6 +673,48 @@ def _adopt_containers(db, deps: Dict[str, Dict[str, Any]]) -> bool:
     return added
 
 
+class TargetUnreachableError(RuntimeError):
+    """Raised when a model's Docker host or remote server is shut down or unreachable."""
+
+
+_UNREACHABLE_MARKERS = (
+    "cannot connect to the docker daemon",
+    "is the docker daemon running",
+    "connection refused",
+    "connection reset",
+    "connection timed out",
+    "timed out",
+    "no route to host",
+    "host is down",
+    "network is unreachable",
+    "broken pipe",
+    "could not resolve hostname",
+    "name or service not known",
+    "worker is offline",
+    "tunnel is not up",
+    "ssh link is down",
+    "not reachable",
+    "error during connect",
+)
+
+
+def _is_unreachable_error(err_msg: str) -> bool:
+    low = (err_msg or "").lower()
+    return any(m in low for m in _UNREACHABLE_MARKERS)
+
+
+def _friendly_docker_error(err_msg: str, target: Dict[str, Any], action: str) -> str:
+    tname = (target or {}).get("name") or (target or {}).get("id") or "local server"
+    low = (err_msg or "").lower()
+    if "cannot connect to the docker daemon" in low or "is the docker daemon running" in low:
+        return f"Docker on {tname} is not running or was shut down. Start Docker and try again."
+    if "timed out" in low:
+        return f"Timed out waiting for {tname} while running '{action}'. The server may have been shut down or become unresponsive."
+    if _is_unreachable_error(err_msg):
+        return f"Cannot reach {tname} — the server may have been shut down or disconnected. ({err_msg[:180]})"
+    return err_msg
+
+
 def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
     """Merge live Docker container states into saved deployment records."""
     deps = list_deployments(db)
@@ -684,13 +726,21 @@ def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
     targets = {t["id"]: t for t in list_targets(db)}
     by_target: Dict[str, Dict[str, Dict[str, Any]]] = {}
     reachable_targets: set[str] = set()
+    unreachable_targets: Dict[str, str] = {}
     for tid in {d.get("target") for d in deps.values() if d.get("target")}:
+        if tid == "fyrefly-cloud":
+            continue
         t = targets.get(tid)
         if not t:
+            unreachable_targets[tid] = "Deploy target no longer exists."
             continue
-        if tid == "local" and not docker_info("").get("available"):
-            continue
-        if tid != "local" and not target_docker_info(t).get("available"):
+        info = docker_info("") if tid == "local" else target_docker_info(t)
+        if not info.get("available"):
+            detail = (info.get("detail") or "").strip()
+            unreachable_targets[tid] = (
+                _friendly_docker_error(detail, t, "status")
+                if detail else f"{t.get('name') or tid} is shut down or unreachable."
+            )
             continue
         reachable_targets.add(tid)
         ps_rows = docker_ps(t)
@@ -698,7 +748,7 @@ def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
             row["name"]: row for row in ps_rows if row.get("name")
         }
 
-    if not reachable_targets:
+    if not reachable_targets and not unreachable_targets:
         return deps
 
     updated = False
@@ -706,7 +756,12 @@ def reconcile_deployments(db) -> Dict[str, Dict[str, Any]]:
     for mid, raw_dep in deps.items():
         d = dict(raw_dep)
         tid = d.get("target")
-        if tid in reachable_targets:
+        if tid in unreachable_targets:
+            d["target_unreachable"] = True
+            d["target_error"] = unreachable_targets[tid]
+        elif tid in reachable_targets:
+            d.pop("target_unreachable", None)
+            d.pop("target_error", None)
             cname = d.get("container") or f"phonos-model-{mid}"
             live = by_target.get(tid, {}).get(cname)
             if d.get("status") == "failed":
@@ -824,7 +879,7 @@ def _check_start_budget(target: Dict[str, Any], name: str, model_id: str) -> Non
             f"{limit / resource_guard.GIB:.1f} GB more. Stop another model first.")
 
 
-def container_action(db, model_id: str, action: str, keep_cache: bool = False) -> str:
+def container_action(db, model_id: str, action: str, keep_cache: bool = False, force: bool = False) -> str:
     dep = list_deployments(db).get(model_id)
     if dep and dep.get("target") == "fyrefly-cloud":
         from . import fyrefly_cloud_client as fcc
@@ -846,29 +901,68 @@ def container_action(db, model_id: str, action: str, keep_cache: bool = False) -
         raise ValueError("This model is not deployed.")
     target = get_target(db, dep["target"])
     if not target:
-        raise ValueError("Deploy target no longer exists.")
+        if action == "remove" and force:
+            with _STORE_LOCK:
+                stop_using(db, model_id)
+                _save_deployment(db, model_id, None)
+            return "Removed from Phonos. The deploy target no longer existed."
+        raise TargetUnreachableError("Deploy target no longer exists or was removed.")
     name = dep.get("container") or f"phonos-model-{model_id}"
     if action == "logs":
-        out = subprocess.run(_docker(target, "logs", "--tail", "200", name), capture_output=True, text=True, timeout=30, check=False)
-        if out.returncode != 0 and "no such container" in (out.stderr or "").lower():
-            _save_deployment(db, model_id, {"status": "missing", "error": "Container not found on Docker host."})
-            raise RuntimeError("Container no longer exists. Remove or redeploy it.")
+        try:
+            out = subprocess.run(_docker(target, "logs", "--tail", "200", name), capture_output=True, text=True, timeout=30, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise TargetUnreachableError(_friendly_docker_error("timed out", target, action)) from exc
+        except OSError as exc:
+            raise TargetUnreachableError(_friendly_docker_error(str(exc), target, action)) from exc
+        if out.returncode != 0:
+            err_msg = (out.stderr or out.stdout or "").strip()
+            if "no such container" in err_msg.lower():
+                _save_deployment(db, model_id, {"status": "missing", "error": "Container not found on Docker host."})
+                raise RuntimeError("Container no longer exists. Remove or redeploy it.")
+            if _is_unreachable_error(err_msg):
+                raise TargetUnreachableError(_friendly_docker_error(err_msg, target, action))
         return (out.stdout + out.stderr)[-20000:]
     if action not in ("start", "stop", "restart", "remove"):
         raise ValueError("Unknown action.")
     if action == "start":
         _check_start_budget(target, name, model_id)
     cmd = _docker(target, "rm", "-f", name) if action == "remove" else _docker(target, action, name)
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+    except subprocess.TimeoutExpired as exc:
+        if action == "remove" and force:
+            with _STORE_LOCK:
+                stop_using(db, model_id)
+                _save_deployment(db, model_id, None)
+            return "Removed from Phonos (the server timed out; remove the container manually if it comes back online)."
+        raise TargetUnreachableError(_friendly_docker_error("timed out", target, action)) from exc
+    except OSError as exc:
+        if action == "remove" and force:
+            with _STORE_LOCK:
+                stop_using(db, model_id)
+                _save_deployment(db, model_id, None)
+            return "Removed from Phonos (the server was unreachable; remove the container manually if it comes back online)."
+        raise TargetUnreachableError(_friendly_docker_error(str(exc), target, action)) from exc
     if action == "remove" and out.returncode != 0:
         err_msg = (out.stderr or out.stdout or "docker rm failed").strip()[:400]
         # Already gone is fine; anything else would leave a container that shows up again as "found running".
         if "no such container" not in err_msg.lower():
+            if _is_unreachable_error(err_msg):
+                if force:
+                    with _STORE_LOCK:
+                        stop_using(db, model_id)
+                        _save_deployment(db, model_id, None)
+                    return "Removed from Phonos (the server was shut down or unreachable; remove the container manually if it comes back online)."
+                raise TargetUnreachableError(f"Could not remove the container: {_friendly_docker_error(err_msg, target, action)}")
             raise RuntimeError(f"Could not remove the container: {err_msg}")
     if out.returncode != 0 and action != "remove":
         err_msg = (out.stderr or out.stdout or "docker failed").strip()[:400]
         if "no such container" in err_msg.lower():
             _save_deployment(db, model_id, {"status": "missing", "error": "Container not found on Docker host."})
+            raise RuntimeError("Container no longer exists on the server. Remove or redeploy it.")
+        if _is_unreachable_error(err_msg):
+            raise TargetUnreachableError(_friendly_docker_error(err_msg, target, action))
         raise RuntimeError(err_msg)
     if action == "remove":
         with _STORE_LOCK:  # pairs with the final write of a deploy job (see _run_deploy)
@@ -888,6 +982,7 @@ EXPECTED_WEIGHT_BYTES: Dict[str, int] = {
     "omegafold": 3_180_000_000,
     "esmfold": 2_700_000_000,
     "boltz2": 6_000_000_000,
+    "bioemu2": 2_050_000_000,
     "chai1": 5_000_000_000,
     "diffdock": 1_000_000_000,
     "evo2": 15_000_000_000,
@@ -895,8 +990,10 @@ EXPECTED_WEIGHT_BYTES: Dict[str, int] = {
     "openfold3": 5_000_000_000,
     "alphafold2": 5_000_000_000,
     "esm2": 2_500_000_000,
+    "amplify": 480_000_000,
     "prott5": 5_000_000_000,
     "chemberta": 350_000_000,
+    "reinvent4": 24_000_000,
     "dnabert2": 470_000_000,
     "nucleotide-transformer": 400_000_000,
     "alphagenome": 2_500_000_000,

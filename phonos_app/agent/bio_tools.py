@@ -1006,6 +1006,12 @@ def propose_pipeline(ctx: ToolContext, args: dict) -> dict:
                 stages.append(candidates[0])
             elif "gnina" in custom_by_lib:
                 stages.append(_custom_stage(custom_by_lib["gnina"]))
+    elif any(word in goal for word in ("stability", "ddg", "thermompnn", "mutagenesis", "ssm", "stabiliz")):
+        if "thermompnn" in custom_by_lib:
+            stages.append(_custom_stage(custom_by_lib["thermompnn"]))
+    elif any(word in goal for word in ("ensemble", "dynamics", "conformation", "conformational", "equilibrium", "bioemu")):
+        if "bioemu2" in custom_by_lib:
+            stages.append(_custom_stage(custom_by_lib["bioemu2"]))
     elif any(word in goal for word in ("design", "backbone", "sequence design", "binder")):
         if "backbone" in goal or "binder" in goal or "rfdiffusion" in goal:
             rfd = [m for m in by_task.get("protein_design", []) if "rfdiffusion" in str(m.get("id")) or m.get("id") == "type-12"]
@@ -1027,14 +1033,22 @@ def propose_pipeline(ctx: ToolContext, args: dict) -> dict:
         if "foldseek" in custom_by_lib:
             stages.append(_custom_stage(custom_by_lib["foldseek"]))
     elif any(word in goal for word in ("embed", "embedding", "vector")):
-        for lib_id in ("esm2", "prott5", "chemberta", "dnabert2", "nucleotide-transformer"):
+        for lib_id in ("amplify", "esm2", "prott5", "chemberta", "dnabert2", "nucleotide-transformer"):
             if lib_id in custom_by_lib:
                 stages.append(_custom_stage(custom_by_lib[lib_id]))
                 break
     elif any(word in goal for word in ("dna", "gene", "genome")):
         stages.extend((by_task.get("dna_generation") or by_task.get("dna_sequence_generation") or [])[:1])
-    elif any(word in goal for word in ("molecule", "smiles", "compound", "ligand generation")):
-        stages.extend((by_task.get("molecule_generation") or [])[:2])
+    elif any(word in goal for word in ("admet", "toxicity", "tox", "physchem", "druglike", "drug-like", "herg", "dili", "ames", "bbb")):
+        if "admet-ai" in custom_by_lib:
+            stages.append(_custom_stage(custom_by_lib["admet-ai"]))
+    elif any(word in goal for word in ("molecule", "smiles", "compound", "ligand generation", "reinvent", "linker", "r-group", "mol2mol")):
+        if "reinvent4" in custom_by_lib:
+            stages.append(_custom_stage(custom_by_lib["reinvent4"]))
+        else:
+            stages.extend((by_task.get("molecule_generation") or [])[:2])
+        if "admet-ai" in custom_by_lib:
+            stages.append(_custom_stage(custom_by_lib["admet-ai"]))
     else:
         folding = by_task.get("protein_folding") or by_task.get("structure_prediction") or by_task.get("protein_complex_folding") or []
         if folding:

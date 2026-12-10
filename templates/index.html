@@ -496,9 +496,15 @@
                     heroRadius = Math.max(20, sphere.radius || 110);
                 }
                 if (box && box.min && box.max) {
+                    center = [
+                        (box.min[0] + box.max[0]) * 0.5,
+                        (box.min[1] + box.max[1]) * 0.5,
+                        (box.min[2] + box.max[2]) * 0.5
+                    ];
                     var dx = Math.abs(box.max[0] - box.min[0]);
                     var dy = Math.abs(box.max[1] - box.min[1]);
                     var dz = Math.abs(box.max[2] - box.min[2]);
+                    heroRadius = Math.max(20, Math.sqrt(dx * dx + dy * dy + dz * dz) * 0.5);
                     if (dz >= dx && dz >= dy) {
                         // Orient Human ATP Synthase upright: F1 catalytic crown on top, Fo rotor ring at base
                         upAxis = [0, 0, -1]; uAxis = [1, 0, 0]; vAxis = [0, -1, 0];
@@ -508,7 +514,12 @@
                         upAxis = [0, 1, 0]; uAxis = [1, 0, 0]; vAxis = [0, 0, 1];
                     }
                 }
-                baseDist = heroRadius * 2.38;
+                if (c3d && c3d.camera && typeof c3d.camera.getTargetDistance === 'function') {
+                    var fovDist = c3d.camera.getTargetDistance(heroRadius * 1.16);
+                    baseDist = (isFinite(fovDist) && fovDist > heroRadius) ? fovDist : (heroRadius * 2.55);
+                } else {
+                    baseDist = heroRadius * 2.55;
+                }
                 az = 0.72;
                 baseElev = 0.14;
                 phase = 0;
@@ -765,6 +776,21 @@
                         .then(function () {
                             computeStructureFrame(plugin);
                             applyCameraOrbit(plugin, az, baseElev, baseDist);
+                            if (typeof ResizeObserver === 'function') {
+                                var ro = new ResizeObserver(function () {
+                                    var c3d = plugin && plugin.canvas3d;
+                                    if (!c3d) return;
+                                    try {
+                                        if (typeof c3d.handleResize === 'function') c3d.handleResize();
+                                        if (c3d.camera && typeof c3d.camera.getTargetDistance === 'function' && !interacting) {
+                                            var d = c3d.camera.getTargetDistance(heroRadius * 1.16);
+                                            if (isFinite(d) && d > heroRadius) baseDist = d;
+                                        }
+                                        applyCameraOrbit(plugin, az, baseElev, baseDist);
+                                    } catch (e) {}
+                                });
+                                ro.observe(stage);
+                            }
                             if (loader) {
                                 loader.classList.add('is-ready');
                                 setTimeout(function () { if (loader && loader.parentNode) loader.parentNode.removeChild(loader); }, 400);

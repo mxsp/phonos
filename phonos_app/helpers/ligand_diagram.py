@@ -25,11 +25,21 @@ that mapping.
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
+import re
+import urllib.request
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+# In-memory cache of RCSB Chemical Component Dictionary (CCD) templates keyed
+# by uppercase 3-letter comp_id (e.g. 'AQ4' -> (smiles, name)). None values are
+# cached too so offline or custom ligands do not retry on every cutoff drag.
+_CCD_CACHE: dict[str, tuple[Optional[str], Optional[str]]] = {}
+_CCD_GENERIC_NAMES = frozenset({'LIG', 'UNL', 'UNK', 'MOL', 'DRG', 'INH', 'SUB', 'CMP'})
+_CCD_ID_RE = re.compile(r'^[A-Z0-9]{1,5}$')
 
 # Maestro groups binding-site residues into a handful of chemically meaningful
 # classes and colours the diagram by them. Anything unlisted falls back to
@@ -151,8 +161,43 @@ def _compute_solvent_exposure(lig_coords, lig_radii, protein_coords, protein_rad
     return results
 
 
+def _orient_2d_horizontal(flat):
+    """Rotate 2D conformer coordinates so the ligand's principal axis is horizontal."""
+    conf = flat.GetConformer()
+    pts = []
+    for atom in flat.GetAtoms():
+        if atom.GetAtomicNum() == 1:
+            continue
+        p = conf.GetAtomPosition(atom.GetIdx())
+        pts.append((p.x, p.y))
+    if len(pts) < 3:
+        return
+    cx = sum(p[0] for p in pts) / len(pts)
+    cy = sum(p[1] for p in pts) / len(pts)
+    sxx = sum((p[0] - cx) ** 2 for p in pts)
+    syy = sum((p[1] - cy) ** 2 for p in pts)
+    sxy = sum((p[0] - cx) * (p[1] - cy) for p in pts)
+    # Principal axis angle via 2x2 symmetric covariance eigendecomposition
+    theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+    # Check whether theta aligns with the major axis (if minor, rotate 90 deg)
+    cos_t, sin_t = math.cos(-theta), math.sin(-theta)
+    rx = [((p[0] - cx) * cos_t - (p[1] - cy) * sin_t) for p in pts]
+    ry = [((p[0] - cx) * sin_t + (p[1] - cy) * cos_t) for p in pts]
+    if (max(ry) - min(ry)) > (max(rx) - min(rx)) * 1.05:
+        theta += math.pi / 2.0
+        cos_t, sin_t = math.cos(-theta), math.sin(-theta)
+    if abs(theta) < 1e-3:
+        return
+    from rdkit.Geometry import Point3D
+    for atom in flat.GetAtoms():
+        idx = atom.GetIdx()
+        p = conf.GetAtomPosition(idx)
+        dx, dy = p.x - cx, p.y - cy
+        conf.SetAtomPosition(idx, Point3D(dx * cos_t - dy * sin_t, dx * sin_t + dy * cos_t, 0.0))
+
+
 def _build_2d_depiction(mol) -> dict:
-    """2D coordinates, bonds and per-atom drawing metadata for the ligand."""
+    """2D coordinates, Kekulé/stereo bonds and per-atom drawing metadata for the ligand."""
     from rdkit import Chem
     from rdkit.Chem import AllChem, rdDepictor
 
@@ -166,9 +211,31 @@ def _build_2d_depiction(mol) -> dict:
         pass
     try:
         AllChem.Compute2DCoords(flat)
+        _orient_2d_horizontal(flat)
     except Exception as exc:
         logger.warning('2D coordinate generation failed: %s', exc, exc_info=True)
-        return {'atoms': [], 'bonds': [], 'bounds': None}
+        return {'atoms': [], 'bonds': [], 'rings': [], 'aromatic_rings': [], 'bounds': None}
+
+    # Compute 2D stereo wedges/dashes for chiral centers when stereochemistry is known
+    try:
+        Chem.AssignStereochemistryFrom3D(mol)
+        for atom in mol.GetAtoms():
+            chiral = atom.GetChiralTag()
+            if chiral != Chem.ChiralType.CHI_UNSPECIFIED:
+                flat.GetAtomWithIdx(atom.GetIdx()).SetChiralTag(chiral)
+        Chem.WedgeMolBonds(flat, flat.GetConformer())
+    except Exception:
+        pass
+
+    # Produce Kekulé alternating single/double bond orders on a copy so aromatic
+    # rings render cleanly in Maestro / ChemDraw style instead of double-lined on every edge.
+    kek = Chem.Mol(flat)
+    kekulized = False
+    try:
+        Chem.Kekulize(kek, clearAromaticFlags=False)
+        kekulized = True
+    except Exception:
+        kek = flat
 
     conf = flat.GetConformer()
     periodic_table = Chem.GetPeriodicTable()
@@ -200,14 +267,40 @@ def _build_2d_depiction(mol) -> dict:
 
     bonds = []
     for bond in flat.GetBonds():
+        b_idx = bond.GetIdx()
+        k_bond = kek.GetBondWithIdx(b_idx)
+        b_type = k_bond.GetBondType()
+        if b_type == Chem.BondType.TRIPLE:
+            order = 3
+        elif b_type == Chem.BondType.DOUBLE:
+            order = 2
+        elif b_type == Chem.BondType.SINGLE:
+            order = 1
+        else:
+            order = int(round(k_bond.GetBondTypeAsDouble())) or 1
+
+        b_dir = bond.GetBondDir()
+        wedge = None
+        if b_dir == Chem.BondDir.BEGINWEDGE:
+            wedge = 'up'
+        elif b_dir == Chem.BondDir.BEGINDASH:
+            wedge = 'down'
+
         bonds.append({
             'begin': bond.GetBeginAtomIdx(),
             'end': bond.GetEndAtomIdx(),
-            'order': int(round(bond.GetBondTypeAsDouble())),
+            'order': order,
             'aromatic': bool(bond.GetIsAromatic()),
+            'kekulized': bool(kekulized and b_type in (Chem.BondType.SINGLE, Chem.BondType.DOUBLE)),
+            'wedge': wedge,
         })
 
-    rings = [list(r) for r in flat.GetRingInfo().AtomRings()]
+    ring_info = flat.GetRingInfo()
+    rings = [list(r) for r in ring_info.AtomRings()]
+    aromatic_rings = [
+        list(r) for r in ring_info.AtomRings()
+        if all(flat.GetAtomWithIdx(i).GetIsAromatic() for i in r)
+    ]
 
     bounds = None
     if xs and ys:
@@ -216,7 +309,13 @@ def _build_2d_depiction(mol) -> dict:
             'min_y': round(min(ys), 4), 'max_y': round(max(ys), 4),
         }
 
-    return {'atoms': atoms, 'bonds': bonds, 'rings': rings, 'bounds': bounds}
+    return {
+        'atoms': atoms,
+        'bonds': bonds,
+        'rings': rings,
+        'aromatic_rings': aromatic_rings,
+        'bounds': bounds,
+    }
 
 
 def _ligand_properties(mol) -> dict:
@@ -326,23 +425,174 @@ def _ring_is_planar_aromatic(mol, ring) -> bool:
     return True
 
 
+def _fetch_ccd_template(comp_id: str) -> tuple[Optional[str], Optional[str]]:
+    """Fetch canonical SMILES and chemical name for a PDB Chemical Component ID from RCSB.
+
+    Results (including misses) are cached in memory for the process lifetime so
+    repeated cutoff adjustments never hit the network again. Fails silently
+    when offline or for non-standard ligand codes.
+    """
+    code = (comp_id or '').strip().upper()
+    if not code or code in _CCD_GENERIC_NAMES or not _CCD_ID_RE.match(code):
+        return None, None
+    if code in _CCD_CACHE:
+        return _CCD_CACHE[code]
+
+    smiles, chem_name = None, None
+    try:
+        req = urllib.request.Request(
+            f'https://data.rcsb.org/rest/v1/core/chemcomp/{code}',
+            headers={'User-Agent': 'Phonos/1.9', 'Accept': 'application/json'},
+        )
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            if resp.status == 200:
+                payload = json.loads(resp.read().decode('utf-8'))
+                descs = payload.get('rcsb_chem_comp_descriptor') or {}
+                smiles = descs.get('SMILES_stereo') or descs.get('SMILES') or None
+                if not smiles:
+                    for item in (payload.get('pdbx_chem_comp_descriptor') or []):
+                        if isinstance(item, dict) and 'SMILES' in str(item.get('type') or '').upper():
+                            smiles = item.get('descriptor')
+                            if smiles:
+                                break
+                comp = payload.get('chem_comp') or {}
+                raw_name = (comp.get('name') or '').strip()
+                if raw_name:
+                    chem_name = raw_name
+    except Exception:
+        smiles, chem_name = None, None
+
+    if len(_CCD_CACHE) > 512:
+        _CCD_CACHE.clear()
+    _CCD_CACHE[code] = (smiles, chem_name)
+    return smiles, chem_name
+
+
+def assign_ccd_bond_orders(sdf_text: str, comp_id: str) -> tuple[Optional[str], Optional[str]]:
+    """Recover exact bond orders, aromaticity, and formal charges for a PDB HETATM ligand
+    using the official RCSB Chemical Component Dictionary (CCD) template via RDKit's
+    ``AssignBondOrdersFromTemplate``.
+
+    Preserves the exact 3D conformer and atom indices from the crystal structure.
+    Returns ``(updated_sdf_text, chemical_name)`` on success, or ``(None, None)``
+    if the CCD entry is unavailable or does not match the extracted connectivity.
+    """
+    smiles, chem_name = _fetch_ccd_template(comp_id)
+    if not smiles:
+        return None, None
+
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+    except ImportError:
+        return None, None
+
+    try:
+        mol = Chem.MolFromMolBlock(sdf_text, sanitize=False, removeHs=False)
+        if mol is None or mol.GetNumConformers() == 0:
+            return None, None
+        tmpl = Chem.MolFromSmiles(smiles)
+        if tmpl is None:
+            return None, None
+
+        # Strip hydrogens on template to match heavy-atom HETATM extractions cleanly
+        tmpl_heavy = Chem.RemoveHs(tmpl)
+        has_explicit_h = any(a.GetAtomicNum() == 1 for a in mol.GetAtoms())
+        target = Chem.RemoveHs(mol, sanitize=False) if has_explicit_h else mol
+
+        matched = AllChem.AssignBondOrdersFromTemplate(tmpl_heavy, target)
+        Chem.SanitizeMol(matched)
+        if comp_id:
+            matched.SetProp('_Name', str(comp_id).strip().upper()[:16])
+        try:
+            block = Chem.MolToMolBlock(matched, kekulize=True)
+        except Exception:
+            block = Chem.MolToMolBlock(matched, kekulize=False)
+        if not block or not block.strip():
+            return None, None
+        return block + '$$$$\n', chem_name
+    except Exception as exc:
+        logger.debug('CCD template bond-order assignment skipped for %s: %s', comp_id, exc)
+        return None, None
+
+
+def _perceive_geometric_multiple_bonds(mol) -> int:
+    """Infer unmistakable 3D multiple bonds (alkynes C#C, carbonyls C=O) on a
+    connectivity-only ligand when CCD templates are unavailable (offline/novel ligands)."""
+    import numpy as np
+    from rdkit import Chem
+
+    conf = mol.GetConformer()
+    changed = 0
+
+    def _pos(idx):
+        p = conf.GetAtomPosition(idx)
+        return np.array([p.x, p.y, p.z], dtype=float)
+
+    for bond in mol.GetBonds():
+        if bond.GetIsAromatic() or bond.GetBondType() != Chem.BondType.SINGLE:
+            continue
+        a = bond.GetBeginAtom()
+        b = bond.GetEndAtom()
+        sa, sb = a.GetSymbol().upper(), b.GetSymbol().upper()
+        pa, pb = _pos(a.GetIdx()), _pos(b.GetIdx())
+        length = float(np.linalg.norm(pa - pb))
+
+        # Terminal or internal alkyne C#C: very short (<1.24 A) and linear (>=162 deg)
+        if sa == 'C' and sb == 'C' and length <= 1.24:
+            na = [n.GetIdx() for n in a.GetNeighbors() if n.GetIdx() != b.GetIdx() and n.GetAtomicNum() > 1]
+            nb = [n.GetIdx() for n in b.GetNeighbors() if n.GetIdx() != a.GetIdx() and n.GetAtomicNum() > 1]
+            if len(na) <= 1 and len(nb) <= 1 and (na or nb):
+                linear = True
+                for n_idx, center_p, other_p in (
+                    [(na[0], pa, pb)] if na else []
+                ) + (
+                    [(nb[0], pb, pa)] if nb else []
+                ):
+                    v1 = _pos(n_idx) - center_p
+                    v2 = other_p - center_p
+                    n1, n2 = np.linalg.norm(v1), np.linalg.norm(v2)
+                    if n1 > 1e-4 and n2 > 1e-4:
+                        cos_a = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+                        if math.degrees(math.acos(cos_a)) < 162.0:
+                            linear = False
+                if linear:
+                    bond.SetBondType(Chem.BondType.TRIPLE)
+                    changed += 1
+                    continue
+
+        # Terminal carbonyl C=O: degree-1 O bonded to C at <=1.28 A
+        if {sa, sb} == {'C', 'O'} and length <= 1.28:
+            c_atom, o_atom = (a, b) if sa == 'C' else (b, a)
+            o_heavy = [n for n in o_atom.GetNeighbors() if n.GetAtomicNum() > 1]
+            c_heavy = [n for n in c_atom.GetNeighbors() if n.GetAtomicNum() > 1]
+            if len(o_heavy) == 1 and len(c_heavy) <= 3:
+                # Avoid converting both oxygens of a carboxylate into C=O
+                other_short_o = False
+                for nb in c_heavy:
+                    if nb.GetIdx() == o_atom.GetIdx():
+                        continue
+                    if nb.GetSymbol().upper() == 'O':
+                        nb_bond = mol.GetBondBetweenAtoms(c_atom.GetIdx(), nb.GetIdx())
+                        if nb_bond and nb_bond.GetBondType() == Chem.BondType.DOUBLE:
+                            other_short_o = True
+                            break
+                if not other_short_o:
+                    bond.SetBondType(Chem.BondType.DOUBLE)
+                    changed += 1
+                    continue
+
+    return changed
+
+
 def perceive_aromatic_rings(sdf_text: str) -> tuple:
-    """Flag geometrically aromatic rings on a connectivity-only ligand SDF.
+    """Flag geometrically aromatic rings and unmistakable multiple bonds on a
+    connectivity-only ligand SDF.
 
     ``ligand_split.extract_ligand_sdf`` rebuilds a ligand from HETATM records,
     which carry coordinates but no bonds, so every bond comes back single and
     nothing is aromatic. That silently disables pi-stacking and cation-pi
     detection for any ligand taken straight out of a complex.
-
-    Full bond-order inference (``rdDetermineBonds``) is deliberately NOT used
-    here: it assumes explicit hydrogens, which HETATM ligands do not have, and
-    without them it compensates by inventing formal charges - producing a
-    molecule that is wrong in ways that also break donor/acceptor typing.
-    Perceiving *only* aromaticity, from ring planarity and bond lengths, adds
-    the missing signal without asserting anything about protonation.
-
-    Aromatic bonds are written back as mol-block bond type 4, which RDKit reads
-    back as aromatic, so the flag survives the round-trip to the analysis pass.
 
     Returns ``(sdf_text, ring_count)``.
     """
@@ -374,7 +624,9 @@ def perceive_aromatic_rings(sdf_text: str) -> tuple:
                     bond.SetIsAromatic(True)
                     bond.SetBondType(Chem.BondType.AROMATIC)
 
-        if not aromatic_rings:
+        extra_multi = _perceive_geometric_multiple_bonds(mol)
+
+        if not aromatic_rings and not extra_multi:
             return sdf_text, 0
 
         # Ensure implicit hydrogens and standard valences survive the round-trip
@@ -520,6 +772,7 @@ def build_ligand_diagram(protein_text: str, protein_format: str,
             'atoms': depiction['atoms'],
             'bonds': depiction['bonds'],
             'rings': depiction.get('rings', []),
+            'aromatic_rings': depiction.get('aromatic_rings', []),
             'bounds': depiction['bounds'],
             'solvent_exposure': exposure,
         },

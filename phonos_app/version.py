@@ -2,5 +2,5 @@
 from __future__ import annotations
 
 APP_NAME = "Phonos"
-APP_VERSION = "1.9.201"
+APP_VERSION = "1.9.202"
 DEFAULT_UPDATE_REPO = "mxsp/phonos"

@@ -43,14 +43,24 @@ def _deployment_health(db, deployments: dict) -> dict:
     from concurrent.futures import ThreadPoolExecutor
 
     targets = {t["id"]: t for t in dep.list_targets(db)}
-    # Models on a Local Remote Worker are reached through Phonos's local forwarder (encrypted link).
-    items = [(mid, (f"http://127.0.0.1:{d['forward_port']}" if d.get("forward_port")
-                    else f"http://{targets[d.get('target') or 'local']['address']}:{d['port']}"),
-              targets[d.get("target") or "local"])
-             for mid, d in deployments.items()
-             if targets.get(d.get("target") or "local") and d.get("status") == "running" and d.get("port")]
+    out: dict = {}
+    items = []
+    for mid, d in deployments.items():
+        if d.get("target_unreachable"):
+            out[mid] = {
+                "state": "down",
+                "reason": "server_offline",
+                "error": d.get("target_error") or "Target server is shut down or unreachable.",
+            }
+            continue
+        tid = d.get("target") or "local"
+        if targets.get(tid) and d.get("status") == "running" and d.get("port"):
+            # Models on a Local Remote Worker are reached through Phonos's local forwarder (encrypted link).
+            base = (f"http://127.0.0.1:{d['forward_port']}" if d.get("forward_port")
+                    else f"http://{targets[tid]['address']}:{d['port']}")
+            items.append((mid, base, targets[tid]))
     if not items:
-        return {}
+        return out
 
     def one(item):
         mid, base, target = item
@@ -59,21 +69,27 @@ def _deployment_health(db, deployments: dict) -> dict:
             return mid, {"state": "ready", "device": body.get("device") or ""}
         if status == 503:
             err = str(body.get("error") or "")[:300]
-            out = {"state": "error" if err else "loading", "error": err}
+            res = {"state": "error" if err else "loading", "error": err}
             if not err:
                 prog = body.get("progress") if isinstance(body.get("progress"), dict) else None
                 if not prog:
                     prog = dep.cache_download_progress(target, mid)
                 if prog:
-                    out["progress"] = prog
-            return mid, out
-        return mid, {"state": "down", "error": f"No answer on {base}" if status is None else f"HTTP {status}"}
+                    res["progress"] = prog
+            return mid, res
+        return mid, {
+            "state": "down",
+            "reason": "not_answering" if status is None else "http_error",
+            "error": (f"Model server on {base} is not answering (it may have been shut down or crashed)."
+                      if status is None else f"Model server returned HTTP {status}."),
+        }
 
     def _run_pool():
         with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
             return dict(pool.map(one, items))
 
-    return dep._offload_io(_run_pool)
+    out.update(dep._offload_io(_run_pool))
+    return out
 
 
 @app.route("/api/admin/models", methods=["GET"])
@@ -234,7 +250,20 @@ def api_model_action(model_id: str):
     body = request.get_json(silent=True) or {}
     action = str(body.get("action") or "")
     try:
-        result = dep.container_action(get_db(), model_id, action, keep_cache=bool(body.get("keep_cache")))
+        result = dep.container_action(
+            get_db(),
+            model_id,
+            action,
+            keep_cache=bool(body.get("keep_cache")),
+            force=bool(body.get("force")),
+        )
+    except dep.TargetUnreachableError as exc:
+        return jsonify({
+            "status": "error",
+            "code": "server_unreachable",
+            "can_force_remove": action == "remove",
+            "message": str(exc),
+        }), 503
     except (ValueError, RuntimeError) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001 - docker unreachable etc.

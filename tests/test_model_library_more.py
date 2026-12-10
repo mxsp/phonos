@@ -297,6 +297,8 @@ RESPONSES = {
     "rfdiffusion": ({"pdbs": ["REMARK PDBinfo-LINE    1 design\n" + PDB_TEXT]}, "pdb"),
     "proteinmpnn": ({"mfasta": ">input, score=1.5\nAAAA\n>T=0.1, sample=1\nACDE\n", "scores": [1.5]}, "fasta"),
     "boltz2": ({"structures": [{"structure": CIF_TEXT, "format": "mmcif"}]}, "cif"),
+    "bioemu2": ({"model": "bioemu2", "num_samples": 2, "num_passed": 2,
+                 "pdbs": ["MODEL        1\n" + PDB_TEXT + "ENDMDL\nMODEL        2\n" + PDB_TEXT + "ENDMDL\n"]}, "pdb"),
     "chai1": ({"structures": [{"structure": CIF_TEXT, "format": "cif"}]}, "cif"),
     "openfold3": ({"structures": [{"structure": CIF_TEXT, "format": "cif"}]}, "cif"),
     "alphafold3": ({"structures": [{"structure": CIF_TEXT, "format": "cif"}]}, "cif"),
@@ -304,14 +306,51 @@ RESPONSES = {
     "gnina": ({"sdf": SDF_TEXT + SDF_TEXT, "ligand_positions": [SDF_TEXT], "scores": []}, "sdf"),
     "evo2": ({"sequence": "ACGTACGTACGTACGT", "sampled_probs": []}, "fasta"),
     "esm2": ({"model": "m", "dim": 2, "embeddings": [{"length": 3, "mean": [0.1, 0.2]}]}, "json"),
+    "amplify": ({"model": "chandar-lab/AMPLIFY_120M", "mode": "embeddings", "dim": 640,
+                 "embeddings": [{"length": 3, "mean": [0.1, 0.2]}]}, "json"),
     "prott5": ({"model": "m", "dim": 2, "embeddings": [{"length": 3, "mean": [0.1, 0.2]}]}, "json"),
     "chemberta": ({"model": "m", "dim": 2, "embeddings": [{"smiles": "CCO", "mean": [0.1, 0.2]}]}, "json"),
+    "admet-ai": ({
+        "model": "admet-ai",
+        "version": "2.0.1",
+        "count": 1,
+        "molecules": [{
+            "name": "aspirin",
+            "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+            "canonical_smiles": "CC(=O)Oc1ccccc1C(=O)O",
+            "summary": {"molecular_weight": 180.159, "QED": 0.5501, "hERG": 0.04},
+            "groups": {"Physicochemical": {"molecular_weight": 180.159}, "Toxicity": {"hERG": 0.04}},
+            "predictions": {"molecular_weight": 180.159, "hERG": 0.04},
+            "drugbank_percentiles": {"molecular_weight": 22.5, "hERG": 12.3},
+        }],
+    }, "json"),
+    "reinvent4": ({
+        "model": "reinvent4",
+        "mode": "de_novo",
+        "prior": "reinvent_pubchem.prior",
+        "count": 1,
+        "smiles_list": ["CC(=O)Oc1ccccc1C(=O)O"],
+        "molecules": [{"smiles": "CC(=O)Oc1ccccc1C(=O)O", "nll": 12.3, "mw": 180.16, "qed": 0.55}],
+    }, "json"),
     "dnabert2": ({"model": "m", "dim": 2, "embeddings": [{"length": 4, "mean": [0.1, 0.2]}]}, "json"),
     "nucleotide-transformer": ({"model": "m", "dim": 2, "embeddings": [{"length": 4, "mean": [0.1, 0.2]}]}, "json"),
     "p2rank": ({"pockets": [{"rank": 1, "score": 9.0, "probability": 0.8, "center": [1, 2, 3], "residues": ["A_1"]}]}, "json"),
     "foldseek": ({"database": "pdb", "hits": [{"target": "1abc_A", "identity": 0.9, "length": 50, "evalue": 1e-9, "bits": 99.0}]}, "json"),
     "ligandmpnn": ({"mfasta": ">input, T=0.1\nAAAA\n>input, id=1, overall_confidence=0.4\nACDE\n", "scores": [0.4],
                     "model_type": "ligand_mpnn"}, "fasta"),
+    "thermompnn": ({
+        "model": "thermompnn",
+        "checkpoint": "thermoMPNN_default.pt",
+        "chain": "A",
+        "mode": "ssm",
+        "units": "kcal/mol",
+        "ddg_sign_convention": "negative_is_stabilizing",
+        "sequence_length": 3,
+        "wildtype_sequence": "AKG",
+        "num_mutations_scored": 57,
+        "top_stabilizing": [{"rank": 1, "mutation": "A1V", "ddg": -1.2, "sequence": "VKG"}],
+        "per_position": [{"pdb_resnum": "1", "seq_index": 0, "wildtype": "A", "best_mutation": "A1V", "best_ddg": -1.2, "ddg_by_aa": {"V": -1.2}}],
+    }, "json"),
     "prostt5": ({"mode": "aa2fold", "three_di": "dvvlq", "length": 5}, "json"),
     "protgpt2": ({"sequences": ["MGEAAKL"], "mfasta": ">protgpt2_1\nMGEAAKL\n", "model": "nferruz/ProtGPT2"}, "fasta"),
     "cellgemma": ({"up_genes": ["CDKN1A"], "down_genes": ["MYC"], "raw_output": "+CDKN1A -MYC", "dataset": "tahoe",
@@ -825,11 +864,22 @@ def test_new_library_models_are_wired_end_to_end():
         # no builtin card to duplicate, so Phonos registers a runnable custom card for it
         assert m["builtin_ids"] == [] and not dep.has_live_builtin(m), mid
     # Model Library docs promise this range; new models pick free ports inside it
-    assert all(8101 <= m["default_port"] <= 8131 for m in cat.CATALOG)
+    assert all(8101 <= m["default_port"] <= 8140 for m in cat.CATALOG)
     assert cat.CATALOG_BY_ID["prostt5"]["hf_url"].endswith("Rostlab/ProstT5")
     assert cat.CATALOG_BY_ID["protgpt2"]["hf_url"].endswith("nferruz/ProtGPT2")
     # ProtGPT2: the card says Apache-2.0, the repository file says MIT. Both permissive, flagged for a human to confirm.
     assert cat.CATALOG_BY_ID["protgpt2"]["license_verify"] is True and cat.CATALOG_BY_ID["ligandmpnn"]["license_verify"] is False
+    # BioEmu-2: GPU CC 7.5+ ensemble model with privacy-preserving MSA options
+    b2 = cat.CATALOG_BY_ID["bioemu2"]
+    assert b2["deployable"] and b2["category"] == "dynamics" and b2["default_port"] == 8135
+    assert b2["min_compute_capability"] == "7.5" and b2["hf_url"].endswith("microsoft/bioemu2")
+    assert not b2.get("hf_gated")
+    assert cat.validate_options("bioemu2", {}) == {
+        "PHONOS_MSA_URL": "", "PHONOS_BIOEMU2_MSA_SERVER": "0", "PHONOS_BIOEMU2_PRECISION": "bf16-mixed",
+    }
+    assert cat.validate_options("bioemu2", {"msa_url": "http://host.docker.internal:8120", "precision": "32-true"}) == {
+        "PHONOS_MSA_URL": "http://host.docker.internal:8120", "PHONOS_BIOEMU2_MSA_SERVER": "0", "PHONOS_BIOEMU2_PRECISION": "32-true",
+    }
 
 
 def test_target_address_is_taken_from_the_docker_host_even_for_ipv6(monkeypatch):

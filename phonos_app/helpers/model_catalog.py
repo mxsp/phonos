@@ -276,7 +276,7 @@ _extend(CATALOG, RUN_SPECS)
 
 # Lowest NVIDIA compute capability the model's GPU kernels run on (flash-attention, bf16 and fused kernels need
 # Ampere, 8.0). Checked before a local deploy, and again inside the container (PHONOS_MIN_COMPUTE_CAPABILITY).
-MIN_COMPUTE_CAPABILITY = {"evo2": "8.0", "openfold3": "8.0", "alphafold3": "8.0"}
+MIN_COMPUTE_CAPABILITY = {"evo2": "8.0", "openfold3": "8.0", "alphafold3": "8.0", "bioemu2": "7.5"}
 for _m in CATALOG:
     if _m["id"] in MIN_COMPUTE_CAPABILITY:
         _m.setdefault("min_compute_capability", MIN_COMPUTE_CAPABILITY[_m["id"]])

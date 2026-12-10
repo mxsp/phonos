@@ -6,12 +6,19 @@
                         <p data-i18n="hub.models.desc">Open-source, downloadable models. Download and deploy them with Docker on this server or another machine in your network, or connect servers that already run.</p>
                     </div>
                     <div class="hub-head-actions">
-                        <button class="btn btn-secondary" onclick="Hub.scanModels()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg><span data-i18n="hub.models.rescan">Scan again</span></button>
+                        <button class="btn btn-secondary" id="ml-scan-btn" onclick="Hub.scanModels(this)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg><span data-i18n="hub.models.rescan">Scan again</span></button>
                     </div>
                 </div>
                 <div class="hub-restart-note" id="ml-restart" hidden>
                     <span data-i18n="hub.models.restartNeeded">Built-in model pages use the change after a server restart. Custom Models can run it right away.</span>
                     <button class="btn btn-primary btn-sm" onclick="Hub.restartServer()" data-i18n="hub.restartNow">Restart now</button>
+                </div>
+                <div class="ml-conn-banner" id="ml-conn-err" role="alert" hidden>
+                    <div class="ml-conn-banner-text">
+                        <strong data-i18n="hub.models.serverOfflineTitle">Server connection lost</strong>
+                        <span id="ml-conn-err-msg"></span>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ml-conn-retry" data-i18n="common.retry">Retry now</button>
                 </div>
                 <section class="ml-downloads" id="ml-downloads" aria-live="polite" hidden></section>
                 <div class="card">
@@ -21,7 +28,7 @@
                 <div class="hub-grid-2">
                     <div class="card">
                         <div class="card-header"><h2 class="card-title" data-i18n="hub.models.hardware">This server</h2></div>
-                        <div class="card-body" id="ml-hw"><div class="hub-empty" data-i18n="common.loading">Loading...</div></div>
+                        <div class="card-body" id="ml-hw"><div class="ml-loading ml-loading--inline" role="status" aria-live="polite"><span class="ml-bars ml-bars--sm" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="ml-loading-label" data-i18n="common.loading">Loading...</span></div></div>
                     </div>
                     <div class="card">
                         <div class="card-header"><h2 class="card-title" data-i18n="hub.models.machines">Machines in your network</h2></div>
@@ -95,5 +102,10 @@
                     <input type="search" class="form-input ml-search" id="ml-search" data-i18n-placeholder="hub.models.search" placeholder="Search models" aria-label="Search models">
                     <span class="ml-muted" id="ml-count" aria-live="polite"></span>
                 </div>
-                <div class="ml-grid" id="ml-grid"></div>
+                <div class="ml-grid" id="ml-grid">
+                    <div class="ml-loading" role="status" aria-live="polite">
+                        <span class="ml-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                        <span class="ml-loading-label" data-i18n="hub.models.loading">Loading models…</span>
+                    </div>
+                </div>
             </div>

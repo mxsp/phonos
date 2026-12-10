@@ -4,7 +4,88 @@ window.HubModels = function (util) {
     const { api, esc, toast, T, $ } = util;
     const post = (url, body) => api(url, { method: 'POST', body: JSON.stringify(body || {}) });
 
-    const lib = { data: null, found: null, jobTimer: null, cat: 'all', q: '' };
+    const lib = { data: null, found: null, jobTimer: null, cat: 'all', q: '', busyActions: new Set(), serverOffline: false };
+
+    const BAR_CHART_HTML = '<span class="ml-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>';
+    const BAR_CHART_SM_HTML = '<span class="ml-bars ml-bars--sm" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>';
+
+    function setServerOffline(err) {
+        lib.serverOffline = true;
+        const banner = $('ml-conn-err');
+        const msgEl = $('ml-conn-err-msg');
+        const detail = (err && err.message) || T('hub.err.serverOffline', 'Cannot reach the Phonos server. It may have been shut down or restarted.');
+        if (msgEl) msgEl.textContent = detail + ' ' + T('hub.models.retryingAuto', 'Retrying automatically…');
+        if (banner) banner.hidden = false;
+    }
+
+    function clearServerOffline() {
+        const wasOffline = lib.serverOffline;
+        lib.serverOffline = false;
+        const banner = $('ml-conn-err');
+        if (banner) banner.hidden = true;
+        if (wasOffline) toast(T('hub.models.reconnected', 'Reconnected to the Phonos server.'));
+    }
+
+    function renderModelsError(err) {
+        const grid = $('ml-grid');
+        if (!grid) return;
+        const msg = (err && err.message) || T('hub.err.serverOffline', 'Cannot reach the Phonos server. It may have been shut down or restarted.');
+        grid.innerHTML = `<div class="ml-error-card" role="alert">
+            <strong>${esc(T('hub.models.loadFailed', 'Could not load Model Library'))}</strong>
+            <p>${esc(msg)}</p>
+            <p>${esc(T('hub.models.loadFailedHint', 'If the local server was shut down or restarted, start it again and click Retry — this page also retries automatically.'))}</p>
+            <button type="button" class="btn btn-primary btn-sm" data-m-retry="1">${esc(T('common.retry', 'Retry now'))}</button>
+        </div>`;
+    }
+
+    function modelsLoadingHtml(label) {
+        return `<div class="ml-loading" role="status" aria-live="polite">${BAR_CHART_HTML}<span class="ml-loading-label">${esc(label || T('hub.models.loading', 'Loading models…'))}</span></div>`;
+    }
+
+    function renderModelsLoading() {
+        const grid = $('ml-grid');
+        if (grid) grid.innerHTML = modelsLoadingHtml();
+    }
+
+    function withButtonLoading(btn, fn, busyKey) {
+        if (busyKey && lib.busyActions.has(busyKey)) return Promise.resolve();
+        if (btn && btn.dataset.mlBusy === '1') return Promise.resolve();
+        if (busyKey) lib.busyActions.add(busyKey);
+        let prevHtml = '';
+        let prevDisabled = false;
+        if (btn) {
+            prevHtml = btn.innerHTML;
+            prevDisabled = btn.disabled;
+            const prevWidth = btn.offsetWidth;
+            btn.dataset.mlBusy = '1';
+            btn.disabled = true;
+            btn.classList.add('ml-btn--loading');
+            btn.setAttribute('aria-busy', 'true');
+            if (prevWidth) btn.style.minWidth = prevWidth + 'px';
+            btn.innerHTML = `${BAR_CHART_SM_HTML}<span class="ml-btn-label">${prevHtml}</span>`;
+        }
+        return Promise.resolve()
+            .then(fn)
+            .finally(() => {
+                if (busyKey) lib.busyActions.delete(busyKey);
+                if (btn && btn.isConnected) {
+                    btn.disabled = prevDisabled;
+                    btn.classList.remove('ml-btn--loading');
+                    btn.removeAttribute('aria-busy');
+                    btn.style.minWidth = '';
+                    btn.innerHTML = prevHtml;
+                    delete btn.dataset.mlBusy;
+                }
+            });
+    }
+
+    function actionBtnHtml(cls, attrs, label, busyKey) {
+        const busy = !!(busyKey && lib.busyActions.has(busyKey));
+        const busyCls = busy ? ' ml-btn--loading' : '';
+        const busyAttrs = busy ? ' disabled aria-busy="true" data-ml-busy="1"' : '';
+        const inner = busy ? `${BAR_CHART_SM_HTML}<span class="ml-btn-label">${esc(label)}</span>` : esc(label);
+        return `<button class="${cls}${busyCls}" ${attrs}${busyAttrs}>${inner}</button>`;
+    }
 
     const FIT = {
         good: ['ok', () => T('hub.models.fitGood', 'Runs on this server')],
@@ -61,8 +142,10 @@ window.HubModels = function (util) {
         openfold3: ['OF3', 'teal', 'hex'],
         alphafold3: ['AF3', 'teal', 'hex'],
         chai1: ['CHAI-1', 'cyan', 'hex'],
+        bioemu2: ['BIOEMU2', 'cyan', 'fold'],
         protenix: ['PRTX', 'indigo', 'hex'],
         proteinmpnn: ['MPNN', 'orange', 'design'],
+        thermompnn: ['THMPNN', 'orange', 'design'],
         rfdiffusion: ['RFDIFF', 'purple', 'design'],
         diffdock: ['DOCK', 'purple', 'dock'],
         vina: ['VINA', 'indigo', 'dock'],
@@ -72,11 +155,14 @@ window.HubModels = function (util) {
         genmol: ['GENMOL', 'pink', 'molecule'],
         molmim: ['MOLMIM', 'pink', 'molecule'],
         chemberta: ['CHEMB', 'pink', 'molecule'],
+        'admet-ai': ['ADMET', 'pink', 'molecule'],
+        reinvent4: ['RINV4', 'pink', 'molecule'],
         evo2: ['EVO2', 'orange', 'dna'],
         alphagenome: ['AGENOME', 'blue', 'dna'],
         dnabert2: ['DNAB2', 'orange', 'dna'],
         'nucleotide-transformer': ['NT-V2', 'red', 'dna'],
         esm2: ['ESM-2', 'indigo', 'align'],
+        amplify: ['AMPLIFY', 'indigo', 'align'],
         prott5: ['PROTT5', 'blue', 'align'],
         foldseek: ['FSEEK', 'teal', 'align'],
         cellgemma: ['CGEMMA', 'teal', 'dna'],
@@ -84,6 +170,7 @@ window.HubModels = function (util) {
     const CAT_THEME = {
         structure: ['blue', 'fold'],
         complex: ['cyan', 'hex'],
+        dynamics: ['cyan', 'fold'],
         design: ['purple', 'design'],
         docking: ['purple', 'dock'],
         molecules: ['pink', 'molecule'],
@@ -292,20 +379,26 @@ window.HubModels = function (util) {
         } catch (err) { box.checked = !on; toast(err.message, true); }
     }
 
-    async function workerRequest(id, action) {
-        try {
-            const r = await post('/api/admin/remote-workers/requests/' + encodeURIComponent(id) + '/' + action);
-            toast(action === 'approve'
-                ? T('hub.models.workerPaired', '{name} is paired. You can now pick it as deploy target.', { name: r.target.name })
-                : T('hub.models.workerRejected', 'Pairing request rejected.'));
-            await refresh();
-        } catch (err) { toast(err.message, true); }
+    async function workerRequest(id, action, btn) {
+        await withButtonLoading(btn, async () => {
+            try {
+                const r = await post('/api/admin/remote-workers/requests/' + encodeURIComponent(id) + '/' + action);
+                toast(action === 'approve'
+                    ? T('hub.models.workerPaired', '{name} is paired. You can now pick it as deploy target.', { name: r.target.name })
+                    : T('hub.models.workerRejected', 'Pairing request rejected.'));
+                await refresh();
+            } catch (err) { toast(err.message, true); }
+        });
     }
 
     function statusBlock(m) {
         const d = m.deployment;
         const parts = [];
         if (m.job_id) parts.push(`<span class="hub-badge env">${esc(T('hub.models.deploying', 'Deploying…'))}</span>`);
+        else if (d && d.target_unreachable) {
+            parts.push(`<span class="hub-badge error">${esc(T('hub.models.serverUnreachable', 'Server unreachable / shut down'))}</span>`);
+            if (d.port) parts.push(`<small>:${esc(d.port)}</small>`);
+        }
         else if (d && d.status === 'failed') parts.push(`<span class="hub-badge error">${esc(T('hub.models.failed', 'Deploy failed'))}</span>`);
         else if (d && d.status === 'missing') parts.push(`<span class="hub-badge error">${esc(T('hub.models.missing', 'Container missing'))}</span>`);
         else if (d) {
@@ -331,14 +424,20 @@ window.HubModels = function (util) {
         }
         if (m.active_url) {
             // Only "In use" when the server behind the URL is actually up; otherwise jobs would fail.
-            const down = d && (d.status === 'stopped' || d.status === 'missing' || d.status === 'failed'
+            const down = d && (d.target_unreachable || d.status === 'stopped' || d.status === 'missing' || d.status === 'failed'
                 || (m.health && (m.health.state === 'down' || m.health.state === 'error')));
             parts.push(down
                 ? `<span class="hub-badge error" title="${esc(T('hub.models.endpointDownHelp', 'Jobs for this model are sent here and will fail until the server runs again. Start it, or switch back to the cloud.'))}">${esc(T('hub.models.endpointDown', 'Set as endpoint, but not running'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`
                 : `<span class="hub-badge ok">${esc(T('hub.models.inUse', 'In use'))}</span> <code class="ml-url">${esc(m.active_url)}</code>`);
         }
         if (!parts.length) parts.push(`<span class="hub-badge none">${esc(m.has_builtin === false ? T('hub.models.notConnected', 'Custom model (not connected)') : T('hub.models.cloud', 'Using cloud default'))}</span>`);
-        if (d && (d.status === 'failed' || d.status === 'missing') && d.error) parts.push(`<div class="hub-test-out error">${esc(d.error)}</div>`);
+        if (d && d.target_unreachable) {
+            parts.push(`<div class="hub-test-out error">${esc(d.target_error || T('hub.models.serverUnreachableDetail', 'The server running this model is shut down or unreachable. Start it again, or remove this entry.'))}</div>`);
+        } else if (d && (d.status === 'failed' || d.status === 'missing') && d.error) {
+            parts.push(`<div class="hub-test-out error">${esc(d.error)}</div>`);
+        } else if (d && d.status !== 'stopped' && m.health && (m.health.state === 'down' || m.health.state === 'error') && m.health.error) {
+            parts.push(`<div class="hub-test-out error">${esc(m.health.error)}</div>`);
+        }
         return parts.join(' ');
     }
 
@@ -394,25 +493,30 @@ window.HubModels = function (util) {
             ${gated ? `<small class="ml-muted">${esc(T('hub.models.hfGatedCount', '{n} model(s) in the library need this.', { n: gated }))}</small>` : ''}`;
     }
 
-    async function hfAction(kind) {
+    async function hfAction(kind, btn) {
         const out = $('ml-hf-out');
         const show = (ok, msg) => { out.hidden = false; out.className = 'hub-test-out ' + (ok ? 'ok' : 'error'); out.textContent = msg; };
-        try {
-            if (kind === 'save') {
-                const tok = $('ml-hf-token').value.trim();
-                if (!tok) { show(false, T('hub.models.hfEnter', 'Paste your Hugging Face token first.')); return; }
-                await post('/api/model-providers/huggingface', { api_key: tok });
-            } else if (kind === 'clear') {
-                if (!(await hubConfirm(T('hub.models.hfConfirmUnlink', 'Remove the stored Hugging Face token?'), { danger: true, ok: T('hub.models.hfUnlink', 'Unlink') }))) return;
-                await post('/api/model-providers/huggingface', { clear_key: true });
-            }
-            const r = await api('/api/admin/hf/status?fresh=1');
-            lib.data.hf = r;
-            renderHf(); renderModels();
-            if (kind !== 'clear') {
-                $('ml-hf-out') && ((o) => { o.hidden = false; o.className = 'hub-test-out ' + (r.error || !r.token ? 'error' : 'ok'); o.textContent = r.error || (r.token ? T('hub.models.hfOk', 'Hugging Face accepted the token.') : T('hub.models.hfEnter', 'Paste your Hugging Face token first.')); })($('ml-hf-out'));
-            }
-        } catch (e) { show(false, e.message); }
+        if (kind === 'save') {
+            const tok = $('ml-hf-token').value.trim();
+            if (!tok) { show(false, T('hub.models.hfEnter', 'Paste your Hugging Face token first.')); return; }
+        } else if (kind === 'clear') {
+            if (!(await hubConfirm(T('hub.models.hfConfirmUnlink', 'Remove the stored Hugging Face token?'), { danger: true, ok: T('hub.models.hfUnlink', 'Unlink') }))) return;
+        }
+        await withButtonLoading(btn, async () => {
+            try {
+                if (kind === 'save') {
+                    await post('/api/model-providers/huggingface', { api_key: $('ml-hf-token').value.trim() });
+                } else if (kind === 'clear') {
+                    await post('/api/model-providers/huggingface', { clear_key: true });
+                }
+                const r = await api('/api/admin/hf/status?fresh=1');
+                lib.data.hf = r;
+                renderHf(); renderModels();
+                if (kind !== 'clear') {
+                    $('ml-hf-out') && ((o) => { o.hidden = false; o.className = 'hub-test-out ' + (r.error || !r.token ? 'error' : 'ok'); o.textContent = r.error || (r.token ? T('hub.models.hfOk', 'Hugging Face accepted the token.') : T('hub.models.hfEnter', 'Paste your Hugging Face token first.')); })($('ml-hf-out'));
+                }
+            } catch (e) { show(false, e.message); }
+        });
     }
 
     function renderCats() {
@@ -426,6 +530,12 @@ window.HubModels = function (util) {
     }
 
     function renderModels() {
+        const allModels = (lib.data && lib.data.models) || [];
+        if (!allModels.length) {
+            $('ml-count').textContent = '';
+            renderModelsLoading();
+            return;
+        }
         const onlyOpen = $('ml-only-open').checked;
         const q = (lib.q || '').toLowerCase();
         const modelRank = (m) => {
@@ -434,11 +544,11 @@ window.HubModels = function (util) {
             if ((m.fit_local || {}).level === 'good') return 2;
             return 3;
         };
-        const list = (lib.data.models || []).filter((m) => (!onlyOpen || m.open)
+        const list = allModels.filter((m) => (!onlyOpen || m.open)
             && (lib.cat === 'all' || m.category === lib.cat)
             && (!q || (m.name + ' ' + m.task + ' ' + m.id).toLowerCase().includes(q)))
             .sort((a, b) => modelRank(a) - modelRank(b));
-        $('ml-count').textContent = T('hub.models.shown', '{n} of {total} models', { n: list.length, total: (lib.data.models || []).length });
+        $('ml-count').textContent = T('hub.models.shown', '{n} of {total} models', { n: list.length, total: allModels.length });
         $('ml-grid').innerHTML = list.map((m) => {
             const [cls, label] = FIT[(m.fit_local || {}).level] || FIT.no;
             const d = m.deployment;
@@ -453,20 +563,20 @@ window.HubModels = function (util) {
             }
             if (d && !m.job_id) {
                 if (d.status !== 'missing') {
-                    buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="logs" data-m-id="${esc(m.id)}">${esc(T('hub.models.logs', 'Logs'))}</button>`);
+                    buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-action="logs" data-m-id="${esc(m.id)}"`, T('hub.models.logs', 'Logs'), 'model:' + m.id + ':logs'));
                 }
                 if (d.status !== 'failed' && d.status !== 'missing') {
                     const verb = d.status === 'stopped' ? 'start' : 'stop';
-                    buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="${verb}" data-m-id="${esc(m.id)}">${esc(verb === 'start' ? T('hub.models.start', 'Start') : T('hub.models.stop', 'Stop'))}</button>`);
-                    if (verb === 'stop') buttons.push(`<button class="btn btn-secondary btn-sm" data-m-action="restart" data-m-id="${esc(m.id)}">${esc(T('hub.models.restart', 'Restart'))}</button>`);
+                    buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-action="${verb}" data-m-id="${esc(m.id)}"`, verb === 'start' ? T('hub.models.start', 'Start') : T('hub.models.stop', 'Stop'), 'model:' + m.id + ':' + verb));
+                    if (verb === 'stop') buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-action="restart" data-m-id="${esc(m.id)}"`, T('hub.models.restart', 'Restart'), 'model:' + m.id + ':restart'));
                 }
                 if (d.status !== 'missing') {
-                    buttons.push(`<button class="btn btn-secondary btn-sm" data-m-autostart="${d.autostart ? '0' : '1'}" data-m-id="${esc(m.id)}" aria-pressed="${d.autostart ? 'true' : 'false'}" title="${esc(T('hub.models.autostartHelp', 'Off by default: a heavy model then only runs when you start it.'))}">${esc(d.autostart ? T('hub.containers.autostartOn', 'Autostart: on') : T('hub.containers.autostartOff', 'Autostart: off'))}</button>`);
+                    buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-autostart="${d.autostart ? '0' : '1'}" data-m-id="${esc(m.id)}" aria-pressed="${d.autostart ? 'true' : 'false'}" title="${esc(T('hub.models.autostartHelp', 'Off by default: a heavy model then only runs when you start it.'))}"`, d.autostart ? T('hub.containers.autostartOn', 'Autostart: on') : T('hub.containers.autostartOff', 'Autostart: off'), 'model:' + m.id + ':autostart'));
                 }
-                buttons.push(`<button class="btn btn-danger btn-sm" data-m-action="remove" data-m-id="${esc(m.id)}">${esc(T('hub.models.remove', 'Remove'))}</button>`);
+                buttons.push(actionBtnHtml('btn btn-danger btn-sm', `data-m-action="remove" data-m-id="${esc(m.id)}"`, T('hub.models.remove', 'Remove'), 'model:' + m.id + ':remove'));
             }
-            if (m.connectable) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-connect="${esc(m.id)}">${esc(T('hub.models.connect', 'Use existing server…'))}</button>`);
-            if (m.active_url) buttons.push(`<button class="btn btn-secondary btn-sm" data-m-unuse="${esc(m.id)}">${esc(m.has_builtin === false ? T('hub.models.disconnect', 'Disconnect') : T('hub.models.useCloud', 'Back to cloud'))}</button>`);
+            if (m.connectable) buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-connect="${esc(m.id)}"`, T('hub.models.connect', 'Use existing server…'), 'model:' + m.id + ':use'));
+            if (m.active_url) buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-unuse="${esc(m.id)}"`, m.has_builtin === false ? T('hub.models.disconnect', 'Disconnect') : T('hub.models.useCloud', 'Back to cloud'), 'model:' + m.id + ':unuse'));
             const theme = cardTheme(m);
             const isLive = !!(m.active_url || (d && d.status === 'running'));
             const catLabel = T('hub.models.cat.' + m.category, (lib.data.categories || {})[m.category] || '');
@@ -523,7 +633,7 @@ window.HubModels = function (util) {
 
     function renderFound() {
         const box = $('ml-found');
-        if (lib.found === null) { box.innerHTML = `<p class="hub-muted">${esc(T('hub.models.scanning', 'Looking for running model servers…'))}</p>`; return; }
+        if (lib.found === null) { box.innerHTML = `<div class="ml-loading ml-loading--inline" role="status" aria-live="polite">${BAR_CHART_SM_HTML}<span class="ml-loading-label">${esc(T('hub.models.scanning', 'Looking for running model servers…'))}</span></div>`; return; }
         if (!lib.found.length) { box.innerHTML = `<p class="hub-muted">${esc(T('hub.models.noneFound', 'No running model servers found on the known machines.'))}</p>`; return; }
         const options = (lib.data.models || []).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
         box.innerHTML = '<ul class="hub-list">' + lib.found.map((f, i) => {
@@ -547,6 +657,7 @@ window.HubModels = function (util) {
     async function refresh(isAuto) {
         // no-store: GET API answers carry "max-age=30", and this view must show a change (approval, opt-in, deploy) at once
         lib.data = await api('/api/admin/models', { cache: 'no-store' });
+        clearServerOffline();
         renderDownloads();
         renderHardware();
         renderWorkerRequests();
@@ -561,26 +672,31 @@ window.HubModels = function (util) {
         renderModels();
     }
 
-    async function scan() {
-        lib.found = null;
-        renderFound();
-        try { lib.found = (await post('/api/admin/models/scan')).found || []; } catch (e) { lib.found = []; toast(e.message, true); }
-        renderFound();
+    async function scan(btn) {
+        const targetBtn = btn && btn.nodeType === 1 ? btn : $('ml-scan-btn');
+        await withButtonLoading(targetBtn, async () => {
+            lib.found = null;
+            renderFound();
+            try { lib.found = (await post('/api/admin/models/scan')).found || []; } catch (e) { lib.found = []; toast(e.message, true); }
+            renderFound();
+        });
     }
 
-    async function useServer(modelId, baseUrl) {
+    async function useServer(modelId, baseUrl, btn) {
         const m = modelById(modelId);
         if (!(await hubConfirm(T('hub.models.confirmUse', 'Send {model} job data (sequences, structures) to {url}?', { model: m ? m.name : modelId, url: baseUrl }), { ok: T('hub.models.use', 'Use') }))) return;
-        try {
-            const res = await post('/api/admin/models/' + encodeURIComponent(modelId) + '/use', { base_url: baseUrl });
-            const restart = !!(res && res.restart_required);
-            toast(restart
-                ? T('hub.models.nowUsed', 'Connected. Runnable now under Custom Models; built-in pages switch after a restart.')
-                : T('hub.models.nowUsedCustom', 'Connected. Ready to run under Custom Models.'));
-            $('ml-restart').hidden = !restart;
-            await refresh();
-            renderFound();
-        } catch (e) { toast(e.message, true); }
+        await withButtonLoading(btn, async () => {
+            try {
+                const res = await post('/api/admin/models/' + encodeURIComponent(modelId) + '/use', { base_url: baseUrl });
+                const restart = !!(res && res.restart_required);
+                toast(restart
+                    ? T('hub.models.nowUsed', 'Connected. Runnable now under Custom Models; built-in pages switch after a restart.')
+                    : T('hub.models.nowUsedCustom', 'Connected. Ready to run under Custom Models.'));
+                $('ml-restart').hidden = !restart;
+                await refresh();
+                renderFound();
+            } catch (e) { toast(e.message, true); }
+        }, 'model:' + modelId + ':use');
     }
 
     function licenseBadges(m) {
@@ -726,24 +842,27 @@ window.HubModels = function (util) {
             $('mdeploy-err').classList.add('show');
             return;
         }
-        try {
-            const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/deploy', {
-                target: $('md-target').value,
-                expose_lan: $('md-lan').checked,
-                port: Number($('md-port').value),
-                gpu: device === 'auto' ? 'auto' : device === 'gpu',
-                options: readOptions(),
-                accept_license: accept,
-                memory_gb: $('md-memory') && $('md-memory').value ? Number($('md-memory').value) : null,
-                autostart: !!($('md-autostart') && $('md-autostart').checked),
-            });
-            $('m-deploy').hidden = true;
-            await refresh();
-            watchJob(r.job_id);
-        } catch (err) {
-            $('mdeploy-err').textContent = err.message;
-            $('mdeploy-err').classList.add('show');
-        }
+        const submitBtn = e.target && e.target.querySelector('button[type="submit"]');
+        await withButtonLoading(submitBtn, async () => {
+            try {
+                const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/deploy', {
+                    target: $('md-target').value,
+                    expose_lan: $('md-lan').checked,
+                    port: Number($('md-port').value),
+                    gpu: device === 'auto' ? 'auto' : device === 'gpu',
+                    options: readOptions(),
+                    accept_license: accept,
+                    memory_gb: $('md-memory') && $('md-memory').value ? Number($('md-memory').value) : null,
+                    autostart: !!($('md-autostart') && $('md-autostart').checked),
+                });
+                $('m-deploy').hidden = true;
+                await refresh();
+                watchJob(r.job_id);
+            } catch (err) {
+                $('mdeploy-err').textContent = err.message;
+                $('mdeploy-err').classList.add('show');
+            }
+        });
     }
 
     function showLog(title, text) {
@@ -761,6 +880,7 @@ window.HubModels = function (util) {
         stopWatching();
         try {
             const { job } = await api('/api/admin/models/jobs/' + encodeURIComponent(jobId));
+            clearServerOffline();
             showLog(job.model_id + ' · ' + job.step, (job.log || []).join('\n'));
             if (job.state === 'running' || job.state === 'queued') {
                 lib.jobTimer = setTimeout(() => watchJob(jobId), 2500);
@@ -769,36 +889,92 @@ window.HubModels = function (util) {
                 else toast(T('hub.models.failed', 'Deploy failed'), true);
                 refresh();
             }
-        } catch (e) { toast(e.message, true); }
+        } catch (e) {
+            if (e && e.offline) {
+                setServerOffline(e);
+                const pre = $('ml-log');
+                const prev = pre ? pre.textContent : '';
+                const note = T('hub.models.watchReconnecting', 'Connection to Phonos server lost (it may be restarting or shut down). Retrying…');
+                showLog(T('hub.models.reconnecting', 'Reconnecting…'), prev ? (prev.includes(note) ? prev : prev + '\n\n' + note) : note);
+                lib.jobTimer = setTimeout(() => watchJob(jobId), 4000);
+                return;
+            }
+            toast(e.message, true);
+            if (e && e.status === 404) refresh().catch(() => {});
+        }
     }
 
-    async function containerAction(id, action) {
+    async function containerAction(id, action, btn) {
         if (action === 'remove' && !(await hubConfirm(T('hub.models.confirmRemove', 'Remove this model container and delete its downloaded weights? A redeploy downloads them again.'), { danger: true, ok: T('hub.models.remove', 'Remove') }))) return;
-        try {
-            const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/action', { action });
-            if (action === 'logs') showLog(id + ' · ' + T('hub.models.logs', 'Logs'), r.logs || '—');
-            else { toast(r.detail || 'OK'); if (action === 'remove') $('ml-restart').hidden = false; await refresh(); }
-        } catch (e) { toast(e.message, true); }
+        const liveBtn = () => (btn && btn.isConnected ? btn : document.querySelector(`#ml-grid button[data-m-action="${CSS.escape(action)}"][data-m-id="${CSS.escape(id)}"]`));
+        let forceRemovePrompt = null;
+        await withButtonLoading(liveBtn(), async () => {
+            try {
+                const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/action', { action });
+                if (action === 'logs') showLog(id + ' · ' + T('hub.models.logs', 'Logs'), r.logs || '—');
+                else { toast(r.detail || 'OK'); if (action === 'remove') $('ml-restart').hidden = false; await refresh(); }
+            } catch (e) {
+                if (e && e.offline) setServerOffline(e);
+                if (action === 'remove' && e && e.data && e.data.can_force_remove) {
+                    forceRemovePrompt = e.message;
+                } else {
+                    toast(e.message, true);
+                }
+            }
+        }, 'model:' + id + ':' + action);
+        if (forceRemovePrompt) {
+            const forceOk = await hubConfirm(
+                forceRemovePrompt + '\n\n' + T('hub.models.forceRemoveAsk', 'The server running this model appears to be shut down or unreachable. Remove this model from Phonos anyway? (If the container still exists when that server comes back online, remove it manually.)'),
+                { danger: true, ok: T('hub.models.forceRemoveOk', 'Remove from Phonos anyway') }
+            );
+            if (!forceOk) return;
+            await withButtonLoading(liveBtn(), async () => {
+                try {
+                    const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/action', { action: 'remove', force: true });
+                    toast(r.detail || T('hub.models.removed', 'Removed.'));
+                    $('ml-restart').hidden = false;
+                    await refresh();
+                } catch (err) {
+                    if (err && err.offline) setServerOffline(err);
+                    toast(err.message, true);
+                }
+            }, 'model:' + id + ':remove');
+        }
     }
 
-    async function setModelAutostart(id, on) {
-        try {
-            await api('/api/admin/models/' + encodeURIComponent(id) + '/autostart', { method: 'PUT', body: JSON.stringify({ autostart: on }) });
-            toast(on ? T('hub.containers.autostartSet', 'Phonos starts it when Phonos starts.') : T('hub.containers.autostartCleared', 'It only runs when you start it.'));
-            await refresh();
-        } catch (e) { toast(e.message, true); }
+    async function setModelAutostart(id, on, btn) {
+        await withButtonLoading(btn, async () => {
+            try {
+                await api('/api/admin/models/' + encodeURIComponent(id) + '/autostart', { method: 'PUT', body: JSON.stringify({ autostart: on }) });
+                toast(on ? T('hub.containers.autostartSet', 'Phonos starts it when Phonos starts.') : T('hub.containers.autostartCleared', 'It only runs when you start it.'));
+                await refresh();
+            } catch (e) { toast(e.message, true); }
+        }, 'model:' + id + ':autostart');
     }
 
-    async function checkTarget(id) {
-        const state = $('ml-tstate-' + id);
-        state.textContent = T('hub.keys.testing', 'Testing…');
-        try {
-            const d = (await post('/api/admin/model-targets/' + encodeURIComponent(id) + '/check')).docker;
-            $('ml-tdot-' + id).className = 'hub-dot ' + (d.available ? 'ok' : 'error');
-            state.textContent = d.available
-                ? `Docker ${d.server_version} · ${d.cpus} CPUs · ${d.ram_gb} GB RAM · ${d.gpu_runtime ? 'NVIDIA GPU runtime' : T('hub.models.cpuOnly', 'CPU only')}`
-                : d.detail;
-        } catch (e) { state.textContent = e.message; }
+    async function unuseServer(id, btn) {
+        await withButtonLoading(btn, async () => {
+            try {
+                const res = await post('/api/admin/models/' + encodeURIComponent(id) + '/unuse');
+                $('ml-restart').hidden = !(res && res.restart_required);
+                await refresh();
+                renderFound();
+            } catch (err) { toast(err.message, true); }
+        }, 'model:' + id + ':unuse');
+    }
+
+    async function checkTarget(id, btn) {
+        await withButtonLoading(btn, async () => {
+            const state = $('ml-tstate-' + id);
+            state.textContent = T('hub.keys.testing', 'Testing…');
+            try {
+                const d = (await post('/api/admin/model-targets/' + encodeURIComponent(id) + '/check')).docker;
+                $('ml-tdot-' + id).className = 'hub-dot ' + (d.available ? 'ok' : 'error');
+                state.textContent = d.available
+                    ? `Docker ${d.server_version} · ${d.cpus} CPUs · ${d.ram_gb} GB RAM · ${d.gpu_runtime ? 'NVIDIA GPU runtime' : T('hub.models.cpuOnly', 'CPU only')}`
+                    : d.detail;
+            } catch (e) { state.textContent = e.message; }
+        });
     }
 
     /* ---------------- Cloud GPUs: VMs Phonos sets up over SSH and pairs as Remote Workers ---------------- */
@@ -983,12 +1159,14 @@ window.HubModels = function (util) {
         }
     }
 
-    async function cloudSetup(cid, trust) {
-        try {
-            await post('/api/admin/cloud-gpus/' + encodeURIComponent(cid) + '/setup', { trust_new_host_key: !!trust });
-            await loadCloud();
-            openCloudLog(cid);
-        } catch (e) { toast(e.message, true); }
+    async function cloudSetup(cid, trust, btn) {
+        await withButtonLoading(btn, async () => {
+            try {
+                await post('/api/admin/cloud-gpus/' + encodeURIComponent(cid) + '/setup', { trust_new_host_key: !!trust });
+                await loadCloud();
+                openCloudLog(cid);
+            } catch (e) { toast(e.message, true); }
+        });
     }
 
     function cloudById(cid) { return ((cloud.data && cloud.data.items) || []).find((c) => c.id === cid) || {}; }
@@ -1005,25 +1183,29 @@ window.HubModels = function (util) {
         } catch (e) { toast(e.message, true); }
     }
 
-    async function cloudRemove(cid) {
+    async function cloudRemove(cid, btn) {
         const c = cloudById(cid);
         const ok = await hubConfirm(T('hub.cloud.removeConfirm', 'Remove {name}? Phonos uninstalls the worker on the VM, removes it as deploy target and closes the SSH link. The VM itself keeps running at your provider: stop or delete it there.', { name: c.name || '' }),
             { danger: true, ok: T('hub.models.remove', 'Remove') });
         if (!ok) return;
-        try {
-            const r = await api('/api/admin/cloud-gpus/' + encodeURIComponent(cid), { method: 'DELETE' });
-            toast(T('hub.cloud.removed', 'Cloud GPU removed.') + (r.note ? ' (' + r.note + ')' : ''));
-            await loadCloud();
-            await refresh(true);
-        } catch (e) { toast(e.message, true); }
+        await withButtonLoading(btn, async () => {
+            try {
+                const r = await api('/api/admin/cloud-gpus/' + encodeURIComponent(cid), { method: 'DELETE' });
+                toast(T('hub.cloud.removed', 'Cloud GPU removed.') + (r.note ? ' (' + r.note + ')' : ''));
+                await loadCloud();
+                await refresh(true);
+            } catch (e) { toast(e.message, true); }
+        });
     }
 
-    async function cloudReconnect(cid) {
-        try {
-            await post('/api/admin/cloud-gpus/' + encodeURIComponent(cid) + '/reconnect');
-            toast(T('hub.cloud.reconnecting', 'Reconnecting the SSH link…'));
-            setTimeout(loadCloud, 5000);
-        } catch (e) { toast(e.message, true); }
+    async function cloudReconnect(cid, btn) {
+        await withButtonLoading(btn, async () => {
+            try {
+                await post('/api/admin/cloud-gpus/' + encodeURIComponent(cid) + '/reconnect');
+                toast(T('hub.cloud.reconnecting', 'Reconnecting the SSH link…'));
+                setTimeout(loadCloud, 5000);
+            } catch (e) { toast(e.message, true); }
+        });
     }
 
     function wireCloud() {
@@ -1097,23 +1279,29 @@ window.HubModels = function (util) {
         const p = e.target.id === 'f-kffc' ? 'kffc' : 'ffc';
         const key = $(p + '-key').value.trim();
         if (!key) { toast(T('hub.ffc.needKey', 'Enter your FyreFly Cloud API key.'), true); return; }
-        try {
-            ffc.conn = await api('/api/admin/fyrefly-cloud/connection', { method: 'PUT', body: JSON.stringify({ url: $(p + '-url').value.trim(), key }) });
-            $(p + '-key').value = '';
-            renderFfcConn();
-            toast(T('hub.ffc.ok', 'FyreFly Cloud connected. Pick "FyreFly Cloud GPU" under "Run on" when you deploy a model.'));
-            if (lib.data) await refresh(true);
-        } catch (err) { toast(err.message, true); }
+        const btn = e.target.querySelector('button[type="submit"]');
+        await withButtonLoading(btn, async () => {
+            try {
+                ffc.conn = await api('/api/admin/fyrefly-cloud/connection', { method: 'PUT', body: JSON.stringify({ url: $(p + '-url').value.trim(), key }) });
+                $(p + '-key').value = '';
+                renderFfcConn();
+                toast(T('hub.ffc.ok', 'FyreFly Cloud connected. Pick "FyreFly Cloud GPU" under "Run on" when you deploy a model.'));
+                if (lib.data) await refresh(true);
+            } catch (err) { toast(err.message, true); }
+        });
     }
 
-    async function ffcDisconnect() {
+    async function ffcDisconnect(e) {
         if (!(await hubConfirm(T('hub.ffc.disconnectConfirm', 'Disconnect FyreFly Cloud? Models deployed there go back to their default endpoint.'), { danger: true, ok: T('hub.ffc.disconnect', 'Disconnect') }))) return;
-        try {
-            await api('/api/admin/fyrefly-cloud/connection', { method: 'DELETE' });
-            ffc.conn = await api('/api/admin/fyrefly-cloud/connection');
-            renderFfcConn();
-            if (lib.data) await refresh(true);
-        } catch (err) { toast(err.message, true); }
+        const btn = e && e.currentTarget && e.currentTarget.nodeType === 1 ? e.currentTarget : null;
+        await withButtonLoading(btn, async () => {
+            try {
+                await api('/api/admin/fyrefly-cloud/connection', { method: 'DELETE' });
+                ffc.conn = await api('/api/admin/fyrefly-cloud/connection');
+                renderFfcConn();
+                if (lib.data) await refresh(true);
+            } catch (err) { toast(err.message, true); }
+        });
     }
 
     async function loadFfcKeyCard() {
@@ -1172,24 +1360,31 @@ window.HubModels = function (util) {
         const t = e.target.closest('button');
         if (!t) return;
         if (t.dataset.copy) { copyFrom(t.dataset.copy, t); return; }
-        try {
-            if (t.id === 'ffc-save') {
-                await api('/api/admin/fyrefly-cloud/pool', { method: 'PUT', body: JSON.stringify({
-                    enabled: $('ffc-enabled').checked, max_price_per_hour: Number($('ffc-maxprice').value),
-                    idle_minutes: Number($('ffc-idle').value), daily_cap_usd: Number($('ffc-cap').value), max_vms: Number($('ffc-maxvms').value),
-                    min_compute_capability: Number($('ffc-mincc').value) }) });
-                toast(T('hub.ffc.saved', 'Relay settings saved.'));
-            } else if (t.id === 'ffc-stopall') {
-                if (!(await hubConfirm(T('hub.ffc.stopAllConfirm', 'Stop everything? No new GPUs are rented and every pool GPU is deleted now; running jobs fail.'), { danger: true, ok: T('hub.ffc.stopAll', 'Stop everything now') }))) return;
-                await post('/api/admin/fyrefly-cloud/pool/stop-all');
-                toast(T('hub.ffc.stopped', 'Stopped. Pool GPUs are deleted within seconds.'));
-            } else if (t.dataset.ffcRevoke) {
-                if (!(await hubConfirm(T('hub.ffc.revokeConfirm', 'Revoke this key? Phonos instances using it stop working at once.'), { danger: true, ok: T('hub.ffc.revoke', 'Revoke') }))) return;
-                await api('/api/admin/fyrefly-cloud/keys/' + encodeURIComponent(t.dataset.ffcRevoke), { method: 'DELETE' });
-            } else return;
-            ffc.relay = await api('/api/admin/fyrefly-cloud');
-            renderFfcRelay();
-        } catch (err) { toast(err.message, true); }
+        if (t.id === 'ffc-stopall') {
+            if (!(await hubConfirm(T('hub.ffc.stopAllConfirm', 'Stop everything? No new GPUs are rented and every pool GPU is deleted now; running jobs fail.'), { danger: true, ok: T('hub.ffc.stopAll', 'Stop everything now') }))) return;
+        } else if (t.dataset.ffcRevoke) {
+            if (!(await hubConfirm(T('hub.ffc.revokeConfirm', 'Revoke this key? Phonos instances using it stop working at once.'), { danger: true, ok: T('hub.ffc.revoke', 'Revoke') }))) return;
+        } else if (t.id !== 'ffc-save') {
+            return;
+        }
+        await withButtonLoading(t, async () => {
+            try {
+                if (t.id === 'ffc-save') {
+                    await api('/api/admin/fyrefly-cloud/pool', { method: 'PUT', body: JSON.stringify({
+                        enabled: $('ffc-enabled').checked, max_price_per_hour: Number($('ffc-maxprice').value),
+                        idle_minutes: Number($('ffc-idle').value), daily_cap_usd: Number($('ffc-cap').value), max_vms: Number($('ffc-maxvms').value),
+                        min_compute_capability: Number($('ffc-mincc').value) }) });
+                    toast(T('hub.ffc.saved', 'Relay settings saved.'));
+                } else if (t.id === 'ffc-stopall') {
+                    await post('/api/admin/fyrefly-cloud/pool/stop-all');
+                    toast(T('hub.ffc.stopped', 'Stopped. Pool GPUs are deleted within seconds.'));
+                } else if (t.dataset.ffcRevoke) {
+                    await api('/api/admin/fyrefly-cloud/keys/' + encodeURIComponent(t.dataset.ffcRevoke), { method: 'DELETE' });
+                }
+                ffc.relay = await api('/api/admin/fyrefly-cloud');
+                renderFfcRelay();
+            } catch (err) { toast(err.message, true); }
+        });
     }
 
     async function ffcCreateKey(e) {
@@ -1234,35 +1429,36 @@ window.HubModels = function (util) {
             const t = e.target.closest('button');
             if (!t) return;
             const d = t.dataset;
-            if (d.mHf) hfAction(d.mHf);
+            if (d.mHf) hfAction(d.mHf, t);
+            else if (d.mRetry) retryLoad(t);
             else if (d.mContainers) window.Hub.openContainerCreate(d.mContainers);
             else if (d.mDeploy) openDeploy(d.mDeploy);
             else if (d.mJob) watchJob(d.mJob);
-            else if (d.mAction) containerAction(d.mId, d.mAction);
-            else if (d.mAutostart) setModelAutostart(d.mId, d.mAutostart === '1');
-            else if (d.mCheck) checkTarget(d.mCheck);
+            else if (d.mAction) containerAction(d.mId, d.mAction, t);
+            else if (d.mAutostart) setModelAutostart(d.mId, d.mAutostart === '1', t);
+            else if (d.mCheck) checkTarget(d.mCheck, t);
             else if (d.cLog) openCloudLog(d.cLog);
-            else if (d.cSetup) cloudSetup(d.cSetup, false);
+            else if (d.cSetup) cloudSetup(d.cSetup, false, t);
             else if (d.cEdit) cloudEdit(d.cEdit);
-            else if (d.cRemove) cloudRemove(d.cRemove);
-            else if (d.cReconnect) cloudReconnect(d.cReconnect);
-            else if (d.mWapprove) workerRequest(d.mWapprove, 'approve');
-            else if (d.mWreject) workerRequest(d.mWreject, 'reject');
+            else if (d.cRemove) cloudRemove(d.cRemove, t);
+            else if (d.cReconnect) cloudReconnect(d.cReconnect, t);
+            else if (d.mWapprove) workerRequest(d.mWapprove, 'approve', t);
+            else if (d.mWreject) workerRequest(d.mWreject, 'reject', t);
             else if (d.mDeltarget) {
                 hubConfirm(T('hub.models.confirmDelTarget', 'Remove this machine from the list?'), { danger: true, ok: T('hub.models.remove', 'Remove') }).then((ok) => {
-                    if (ok) api('/api/admin/model-targets/' + encodeURIComponent(d.mDeltarget), { method: 'DELETE' }).then(refresh).catch((err) => toast(err.message, true));
+                    if (ok) withButtonLoading(t, () => api('/api/admin/model-targets/' + encodeURIComponent(d.mDeltarget), { method: 'DELETE' }).then(refresh).catch((err) => toast(err.message, true)));
                 });
             } else if (d.mConnect) {
                 const m = modelById(d.mConnect);
                 hubPrompt(T('hub.models.connectPrompt', 'Address of the running {model} server (without path):', { model: m.name }), 'http://192.168.1.50:' + m.default_port,
                     { ok: T('hub.models.connectOk', 'Connect') }).then((url) => {
-                    if (url && url.trim()) useServer(d.mConnect, url.trim().replace(/\/+$/, ''));
+                    if (url && url.trim()) useServer(d.mConnect, url.trim().replace(/\/+$/, ''), t);
                 });
             } else if (d.mUse !== undefined) {
                 const f = lib.found[Number(d.mUse)];
-                useServer(f.model_id || $('ml-pick-' + d.mUse).value, f.base_url);
+                useServer(f.model_id || $('ml-pick-' + d.mUse).value, f.base_url, t);
             } else if (d.mUnuse) {
-                post('/api/admin/models/' + encodeURIComponent(d.mUnuse) + '/unuse').then((res) => { $('ml-restart').hidden = !(res && res.restart_required); return refresh(); }).then(renderFound).catch((err) => toast(err.message, true));
+                unuseServer(d.mUnuse, t);
             }
         });
         $('ml-only-open').addEventListener('change', renderModels);
@@ -1270,36 +1466,64 @@ window.HubModels = function (util) {
         $('ml-search').addEventListener('input', () => { lib.q = $('ml-search').value.trim(); renderModels(); });
         $('f-target').addEventListener('submit', async (e) => {
             e.preventDefault();
-            try {
-                const r = await post('/api/admin/model-targets', { name: $('mt-name').value.trim(), docker_host: $('mt-host').value.trim() });
-                $('f-target').reset();
-                toast(r.docker.available ? T('hub.models.targetAdded', 'Machine added. Docker is reachable.') : T('hub.models.targetUnreachable', 'Machine added, but Docker is not reachable: ') + r.docker.detail, !r.docker.available);
-                await refresh();
-                scan();
-            } catch (err) { toast(err.message, true); }
+            const btn = e.target.querySelector('button[type="submit"]');
+            await withButtonLoading(btn, async () => {
+                try {
+                    const r = await post('/api/admin/model-targets', { name: $('mt-name').value.trim(), docker_host: $('mt-host').value.trim() });
+                    $('f-target').reset();
+                    toast(r.docker.available ? T('hub.models.targetAdded', 'Machine added. Docker is reachable.') : T('hub.models.targetUnreachable', 'Machine added, but Docker is not reachable: ') + r.docker.detail, !r.docker.available);
+                    await refresh();
+                    scan();
+                } catch (err) { toast(err.message, true); }
+            });
         });
         $('f-scanhosts').addEventListener('submit', async (e) => {
             e.preventDefault();
-            try {
-                const r = await post('/api/admin/model-scan-hosts', { hosts: $('ml-scanhosts').value });
-                $('ml-scanhosts').value = r.hosts.join(', ');
-                scan();
-            } catch (err) { toast(err.message, true); }
+            const btn = e.target.querySelector('button[type="submit"]');
+            await withButtonLoading(btn, async () => {
+                try {
+                    const r = await post('/api/admin/model-scan-hosts', { hosts: $('ml-scanhosts').value });
+                    $('ml-scanhosts').value = r.hosts.join(', ');
+                    scan();
+                } catch (err) { toast(err.message, true); }
+            });
         });
         $('f-deploy').addEventListener('submit', submitDeploy);
         $('ml-allow-internet').addEventListener('change', (e) => setAllowInternet(e.target.checked));
         $('md-target').addEventListener('change', syncDeployForm);
+        const connRetry = $('ml-conn-retry');
+        if (connRetry) connRetry.addEventListener('click', () => retryLoad(connRetry));
+    }
+
+    async function retryLoad(btn) {
+        await withButtonLoading(btn, async () => {
+            if (!lib.data || !(lib.data.models || []).length) renderModelsLoading();
+            try {
+                await refresh();
+                scan();
+            } catch (e) {
+                setServerOffline(e);
+                if (!lib.data || !(lib.data.models || []).length) renderModelsError(e);
+            }
+        });
     }
 
     function autoRefresh() {
         clearTimeout(lib.autoTimer);
         const activeDownloads = ((lib.data && lib.data.downloads) || []).length > 0;
-        const delay = activeDownloads ? 3000 : 8000;
+        const delay = activeDownloads ? 3000 : (lib.serverOffline ? 5000 : 8000);
         lib.autoTimer = setTimeout(async () => {
             const panel = document.querySelector('[data-panel="models"]');
-            if (panel && !panel.hidden && !document.hidden && !document.querySelector('#m-deploy:not([hidden])')) {
-                try { await refresh(true); } catch (e) { /* keep the last view */ }
-                if (!document.querySelector('#m-cloud:not([hidden])')) loadCloud();
+            if (panel && !panel.hidden && !document.hidden && !document.querySelector('#m-deploy:not([hidden]), .hub-dialog:not([hidden])')) {
+                try {
+                    await refresh(true);
+                } catch (e) {
+                    if (e && e.offline) {
+                        setServerOffline(e);
+                        if (!lib.data || !(lib.data.models || []).length) renderModelsError(e);
+                    }
+                }
+                if (!lib.serverOffline && !document.querySelector('#m-cloud:not([hidden])')) loadCloud();
             }
             if (panel && !panel.hidden) autoRefresh();
         }, delay);
@@ -1308,13 +1532,18 @@ window.HubModels = function (util) {
     return {
         async loadModels() {
             wire();
+            const grid = $('ml-grid');
+            if (grid && !grid.querySelector('.ml-card')) renderModelsLoading();
             autoRefresh();
             loadCloud();
             loadFfc();
             try {
                 await refresh();
                 scan();  // auto-detect every time the tab is opened
-            } catch (e) { $('ml-grid').innerHTML = `<div class="hub-empty">${esc(e.message)}</div>`; }
+            } catch (e) {
+                setServerOffline(e);
+                renderModelsError(e);
+            }
         },
         scanModels: scan,
         loadFfcKeyCard,

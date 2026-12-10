@@ -22273,13 +22273,13 @@ if signature == expected:
                                     <details id="mol-vis-int-filters" open>
                                         <summary class="mol-vis-field-label" style="cursor:pointer;user-select:none;">Show interaction types</summary>
                                         <div class="mol-vis-int-typetoggles">
-                                            <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrogen_bond" checked><i style="background:#34d399;"></i>H-bond</label>
-                                            <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrophobic" checked><i style="background:#fbbf24;"></i>Hydrophobic</label>
+                                            <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrogen_bond" checked><i style="background:#c084fc;"></i>H-bond</label>
+                                            <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="hydrophobic" checked><i style="background:#4ade80;"></i>Hydrophobic</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="salt_bridge" checked><i style="background:#f472b6;"></i>Salt bridge</label>
-                                            <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="pi_stacking" checked><i style="background:#818cf8;"></i>π-stacking</label>
+                                            <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="pi_stacking" checked><i style="background:#34d399;"></i>π-stacking</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="cation_pi" checked><i style="background:#f87171;"></i>Cation-π</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="halogen_bond" checked><i style="background:#22d3ee;"></i>Halogen bond</label>
-                                            <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="metal_coordination" checked><i style="background:#c084fc;"></i>Metal</label>
+                                            <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="metal_coordination" checked><i style="background:#a78bfa;"></i>Metal</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="water_bridge" checked><i style="background:#60a5fa;"></i>Water bridge</label>
                                             <label class="mol-vis-int-typetoggle"><input type="checkbox" data-int-type="contact" checked><i style="background:#94a3b8;"></i>Contact</label>
                                         </div>
@@ -23781,9 +23781,12 @@ if signature == expected:
             if (!row || !row.dataset.chain) return;
             this.onMolVisInteractionResidueClick(row.dataset.chain, parseInt(row.dataset.resi, 10));
         });
-        document.getElementById('mol-vis-residue-search')?.addEventListener('input', () => {
-            this._renderMolVisAnalyticsTableRows();
-        });
+        const resSearchEl = document.getElementById('mol-vis-residue-search');
+        if (resSearchEl) {
+            const onResSearch = () => this._renderMolVisAnalyticsTableRows();
+            resSearchEl.addEventListener('input', onResSearch);
+            resSearchEl.addEventListener('search', onResSearch);
+        }
         document.getElementById('mol-vis-residue-sort')?.addEventListener('change', () => {
             this._renderMolVisAnalyticsTableRows();
         });
@@ -29506,7 +29509,51 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             },
             onResidueHoverEnd: () => this.clearMolVisInteractionHighlight()
         });
+        // Keep toolbar button labels & active states synced with persisted diagram preferences
+        const themeBtn = document.getElementById('mol-vis-lid-theme-btn');
+        if (themeBtn) {
+            themeBtn.textContent = state._ligandDiagram.theme === 'maestro' ? 'Maestro' : 'Dark';
+            themeBtn.classList.toggle('active', state._ligandDiagram.theme === 'maestro');
+        }
+        document.getElementById('mol-vis-lid-pocket-btn')?.classList.toggle('active', !!state._ligandDiagram.showPocketContour);
+        document.getElementById('mol-vis-lid-solvent-btn')?.classList.toggle('active', !!state._ligandDiagram.showSolventExposure);
+        document.getElementById('mol-vis-lid-dist-btn')?.classList.toggle('active', !!state._ligandDiagram.showDistances);
         return state._ligandDiagram;
+    },
+
+    // Zoom the 3D Mol* viewport cleanly onto the active ligand binding pocket.
+    focusMolVisActiveLigandPocket(opts) {
+        const state = this.molecularVisualizerState;
+        const v = state && state.viewer;
+        if (!v) return false;
+        const key = state.interactionLigandKey;
+        if (key) {
+            const parts = String(key).split(':');
+            if (parts.length >= 3 && parts[0] !== 'Z' && typeof v.focusLigandResidue === 'function') {
+                try {
+                    v.focusLigandResidue(parts[0], parts[1], parts[2]);
+                    return true;
+                } catch (e) {}
+            }
+        }
+        const ligs = state.structureLigands || [];
+        if (ligs.length) {
+            try {
+                if (typeof v.focusLigandResidue === 'function') {
+                    const l0 = ligs[0];
+                    v.focusLigandResidue(l0.chain, l0.num != null ? l0.num : l0.resi, l0.name || l0.resName);
+                    return true;
+                }
+                if (typeof v.zoomToLigands === 'function') {
+                    v.zoomToLigands(ligs);
+                    return true;
+                }
+            } catch (e) {}
+        }
+        if (!(opts && opts.silent) && typeof Toast !== 'undefined') {
+            Toast.info('No bound ligand detected to focus');
+        }
+        return false;
     },
 
     /**
@@ -29696,20 +29743,24 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
 
         if (sourceNote) {
-            // Be explicit about which typing path produced this diagram: a
-            // ligand pulled out of the complex has no real bond orders, so its
-            // donor/acceptor typing is weaker than an uploaded ligand file's.
             sourceNote.className = 'lid-source-note';
+            sourceNote.removeAttribute('title');
+            const ligName = (payload.ligand && payload.ligand.name) || '';
+            const chemName = (payload.ligand && payload.ligand.chemical_name) || '';
             if (payload.ligand_source === 'uploaded') {
-                sourceNote.textContent = 'Typed from the uploaded ligand file (full bond-order chemistry).';
+                sourceNote.classList.add('is-good');
+                sourceNote.textContent = 'Full bond-order chemistry from uploaded ligand file.';
+            } else if (payload.ligand_source === 'extracted_ccd_template') {
+                sourceNote.classList.add('is-good');
+                sourceNote.textContent = `Bond orders & aromaticity resolved via PDB CCD (${ligName || 'template'}).`;
+                if (chemName) sourceNote.title = chemName;
             } else {
-                sourceNote.className = 'lid-source-note is-warning';
+                sourceNote.classList.add('is-warning');
                 const perceived = payload.ligand_source === 'extracted_aromaticity_perceived';
-                sourceNote.textContent = 'Ligand extracted from the structure’s HETATM records'
-                    + (perceived ? ', with aromatic rings perceived from geometry. ' : '. ')
-                    + 'Bond orders and protonation are not known, so hydrogen-bond and '
-                    + 'salt-bridge typing may be incomplete — upload the ligand as SDF/MOL '
-                    + 'in the Ligands panel for full chemistry.';
+                sourceNote.textContent = perceived
+                    ? 'HETATM geometry (aromatic & multiple bonds perceived) · upload SDF for exact protonation.'
+                    : 'Extracted from HETATM records · upload SDF/MOL in Ligands for full bond-order chemistry.';
+                sourceNote.title = 'PDB/mmCIF HETATM records omit explicit bond orders and protonation states. Upload the ligand as SDF/MOL in the Ligands panel for exact chemistry.';
             }
         }
     },
@@ -29765,6 +29816,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     },
 
     renderMolVisDiagramLegend(diagram) {
+        const state = this.molecularVisualizerState;
         const legend = document.getElementById('mol-vis-interaction-legend');
         if (!legend || !diagram) return;
         legend.textContent = '';

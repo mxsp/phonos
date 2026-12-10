@@ -41,7 +41,11 @@
 </head>
 <body class="nb-app" data-theme="dark">
     
-    <!-- Main Layout -->
+    <!-- Foldable Phonos Sidebar + Notebook Layout -->
+    <div class="phonos-rail-frame is-viewport">
+    {% set sidebar_active = 'notebook' %}
+    {% set sidebar_default_collapsed = True %}
+    {% include 'partials/_app_sidebar.html' %}
     <div class="nb-layout">
         
         <!-- Activity Bar (Leftmost vertical strip) -->
@@ -1116,6 +1120,7 @@
         </aside>
 
      </div>
+    </div>
 
     <!-- Modals -->
     <!-- New Notebook Modal -->

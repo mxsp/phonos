@@ -12502,7 +12502,7 @@ console.log(data);`
         const headerProjects = (userInfo.project_count !== null && userInfo.project_count !== undefined) ? Number(userInfo.project_count).toLocaleString() : '—';
         const headerActiveJobs = (userInfo.active_job_count !== null && userInfo.active_job_count !== undefined) ? Number(userInfo.active_job_count).toLocaleString() : '—';
         const headerCompletedJobs = (userInfo.completed_job_count !== null && userInfo.completed_job_count !== undefined) ? Number(userInfo.completed_job_count).toLocaleString() : null;
-        const storageBarColor = userInfo.storage_over_quota ? '#f87171' : (storagePercent >= 90 ? '#fbbf24' : 'var(--color-text-primary, #f5f8fa)');
+        const storageBarColor = userInfo.storage_over_quota ? '#FF453A' : (storagePercent >= 90 ? '#FF9F0A' : '#409CFF');
         const isAdminUser = Boolean(window.PHONOS_CONFIG?.isAdmin || userInfo.is_admin);
         const settingsSubtitleParts = [
             userInfo.username || '',
@@ -12511,6 +12511,7 @@ console.log(data);`
         ].filter(Boolean);
 
         this.contentArea.innerHTML = `
+            <div class="settings-shell">
             <div class="settings-headbar">
                 <div class="settings-headbar__top">
                     <div class="settings-headbar__identity">
@@ -12619,6 +12620,7 @@ console.log(data);`
                         </div>
                     </div>
 
+                    <div class="settings-col-stack">
                     <div class="card">
                         <div class="card-header">
                             <h3 class="card-title" data-i18n="settings.planAndStorage">Plan & Storage</h3>
@@ -12627,12 +12629,12 @@ console.log(data);`
                             <div style="margin-bottom: var(--space-4);">
                                 <div class="flex justify-between items-center" style="margin-bottom: var(--space-2);">
                                     <span class="text-sm" data-i18n="settings.currentPlan">Current Plan</span>
-                                    <span style="font-size: 0.75rem; padding: 2px 8px; border-radius: var(--r-ui, 0px); background: rgba(99, 102, 241, 0.1); color: var(--color-primary);">${userInfo.plan}</span>
+                                    <span class="settings-plan-pill">${escapeHtml(userInfo.plan || 'Standard')}</span>
                                 </div>
                                 ${userInfo.subscription_status ? `
                                     <div class="flex justify-between items-center" style="margin-top: var(--space-2);">
                                         <span class="text-sm" data-i18n="settings.status">Status</span>
-                                        <span class="text-xs text-muted">${userInfo.subscription_status}</span>
+                                        <span class="text-xs text-muted">${escapeHtml(userInfo.subscription_status)}</span>
                                     </div>
                                 ` : ''}
                                 ${userInfo.subscription_end_date ? `
@@ -12646,12 +12648,12 @@ console.log(data);`
                             <div style="margin-bottom: var(--space-4);">
                                 <div class="flex justify-between items-center" style="margin-bottom: var(--space-2);">
                                     <span class="text-sm" data-i18n="settings.storage">Storage</span>
-                                    <span class="text-sm font-semibold" style="color: ${storagePercent > 80 ? '#f59e0b' : 'inherit'}">${storagePercent.toFixed(0)}%</span>
+                                    <span class="text-sm font-semibold" style="color: ${storagePercent > 80 ? '#FF9F0A' : 'inherit'}">${storagePercent.toFixed(0)}%</span>
                                 </div>
                                 <div class="progress" title="${storageSummary}">
-                                    <div class="progress-bar" style="width: ${storagePercent}%; background: ${storagePercent > 80 ? 'linear-gradient(90deg, #f59e0b, #f97316)' : ''}"></div>
+                                    <div class="progress-bar" style="width: ${storagePercent}%; background: ${storagePercent > 80 ? '#FF9F0A' : '#0A84FF'}"></div>
                                 </div>
-                                <p class="text-xs text-muted" style="margin-top: 4px;">${storageSummary}</p>
+                                <p class="text-xs text-muted" style="margin-top: 6px;">${storageSummary}</p>
                             </div>
 
                             <p class="settings-plan-note">
@@ -12659,7 +12661,7 @@ console.log(data);`
                             </p>
                         </div>
                     </div>
-                    <div class="card card-span-2" id="settings-software-updates-card">
+                    <div class="card" id="settings-software-updates-card">
                         <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
                             <h3 class="card-title">Software Updates</h3>
                             <span class="badge badge-secondary" id="settings-upd-badge">Checking...</span>
@@ -12680,6 +12682,7 @@ console.log(data);`
                             </div>
                         </div>
                     </div>
+                    </div>
                 </div>
             </section>
 
@@ -12692,9 +12695,9 @@ console.log(data);`
                     <span class="settings-section-heading-count">${window.PHONOS_CONFIG?.enable2FA ? '3' : '2'}</span>
                 </h2>
                 <div class="settings-section-cards">
-                    <div class="card">
+                    <div class="card${window.PHONOS_CONFIG?.enable2FA ? '' : ' card-span-2'}">
                         <div class="card-header">
-                            <h3 class="card-title" data-i18n="settings.security">Security</h3>
+                            <h3 class="card-title" data-i18n="settings.security">Password &amp; Session</h3>
                         </div>
                         <div class="card-body">
                             <form id="password-form">
@@ -12711,12 +12714,12 @@ console.log(data);`
                                 <button type="submit" class="btn btn-secondary" data-i18n="settings.changePassword">Change Password</button>
                             </form>
 
-                            <div class="flex items-center justify-between" style="padding: var(--space-3); margin-top: var(--space-4); background: var(--color-bg-secondary); border-radius: var(--radius-md); border: 1px solid var(--color-border);">
-                                <div style="padding-right: var(--space-3);">
+                            <div class="settings-toggle-row" style="margin-top: var(--space-4);">
+                                <div>
                                     <div class="text-sm font-medium" data-i18n="settings.rememberMe">Keep me signed in</div>
                                     <div class="text-xs text-muted" data-i18n="settings.rememberMeDesc">Stay signed in across browser restarts when you tick "Keep me signed in" at login. Turning this off signs out all remembered devices now.</div>
                                 </div>
-                                <label class="toggle-switch" style="flex-shrink: 0;">
+                                <label class="toggle-switch">
                                     <input type="checkbox" id="setting-remember-me" ${rememberMeEnabled ? 'checked' : ''} onchange="App.toggleRememberMe(this.checked)">
                                     <span class="toggle-slider"></span>
                                 </label>
@@ -12822,7 +12825,7 @@ console.log(data);`
                             <div class="flex gap-3 flex-wrap">
                                 <button class="btn btn-primary" onclick="App.saveDeveloperOptions()" disabled aria-disabled="true" data-i18n="settings.saveEncryptedOptions">Save Encrypted Options</button>
                                 <button class="btn btn-secondary" onclick="App.loadDeveloperOptions()" disabled aria-disabled="true" data-i18n="settings.loadEncryptedOptions">Load Encrypted Options</button>
-                                <button class="btn btn-ghost" onclick="App.clearDeveloperOptions()" disabled aria-disabled="true" data-i18n="settings.clearStoredOptions">Clear Stored Options</button>
+                                <button class="btn btn-secondary" onclick="App.clearDeveloperOptions()" disabled aria-disabled="true" data-i18n="settings.clearStoredOptions">Clear Stored Options</button>
                             </div>
                         </div>
                     </div>
@@ -12842,37 +12845,41 @@ console.log(data);`
                         <div class="card-header">
                             <h3 class="card-title" data-i18n="settings.display">Display</h3>
                         </div>
-                        <div class="card-body">
-                            <div class="form-group" style="margin-bottom: var(--space-4);">
-                                <label class="flex items-center gap-3" style="cursor: pointer;">
+                        <div class="card-body settings-toggle-stack">
+                            <div class="settings-toggle-row">
+                                <div>
+                                    <div class="text-sm font-medium" data-i18n="settings.compactMode">Compact Mode</div>
+                                    <div class="text-xs text-muted" data-i18n="settings.compactModeDesc">Reduce spacing for denser information display</div>
+                                </div>
+                                <label class="toggle-switch">
                                     <input type="checkbox" id="compact-mode" ${localStorage.getItem('compact-mode') === 'true' ? 'checked' : ''} onchange="App.toggleCompactMode(this.checked)">
-                                    <div>
-                                        <div class="text-sm font-medium" data-i18n="settings.compactMode">Compact Mode</div>
-                                        <div class="text-xs text-muted" data-i18n="settings.compactModeDesc">Reduce spacing for denser information display</div>
-                                    </div>
+                                    <span class="toggle-slider"></span>
                                 </label>
                             </div>
-                            <div class="form-group">
-                                <label class="flex items-center gap-3" style="cursor: pointer;">
+                            <div class="settings-toggle-row">
+                                <div>
+                                    <div class="text-sm font-medium" data-i18n="settings.reduceMotion">Reduce Motion</div>
+                                    <div class="text-xs text-muted" data-i18n="settings.reduceMotionDesc">Minimize animations for accessibility</div>
+                                </div>
+                                <label class="toggle-switch">
                                     <input type="checkbox" id="reduce-motion" ${localStorage.getItem('reduce-motion') === 'true' ? 'checked' : ''} onchange="App.toggleReduceMotion(this.checked)">
-                                    <div>
-                                        <div class="text-sm font-medium" data-i18n="settings.reduceMotion">Reduce Motion</div>
-                                        <div class="text-xs text-muted" data-i18n="settings.reduceMotionDesc">Minimize animations for accessibility</div>
-                                    </div>
+                                    <span class="toggle-slider"></span>
                                 </label>
                             </div>
-                            <div class="form-group" style="margin-top: var(--space-4);">
-                                <label class="flex items-center gap-3" style="cursor: pointer;">
+                            <div class="settings-toggle-row">
+                                <div>
+                                    <div class="text-sm font-medium">Experimental Features</div>
+                                    <div class="text-xs text-muted">Show experimental sidebar navigation items</div>
+                                </div>
+                                <label class="toggle-switch">
                                     <input type="checkbox" id="experimental-features" ${localStorage.getItem('phonos_experimental_mode') === 'true' ? 'checked' : ''} onchange="App.toggleExperimentalFeatures(this.checked)">
-                                    <div>
-                                        <div class="text-sm font-medium">Experimental Features</div>
-                                        <div class="text-xs text-muted">Show experimental sidebar navigation items</div>
-                                    </div>
+                                    <span class="toggle-slider"></span>
                                 </label>
                             </div>
                         </div>
                     </div>
 
+                    <div class="settings-col-stack">
                     <div class="card">
                         <div class="card-header">
                             <h3 class="card-title" data-i18n="settings.defaultPreferences">Default Preferences</h3>
@@ -12885,15 +12892,16 @@ console.log(data);`
                                     <option value="projects" ${localStorage.getItem('default-view') === 'projects' ? 'selected' : ''} data-i18n="nav.projects">Projects</option>
                                     <option value="jobs" ${localStorage.getItem('default-view') === 'jobs' ? 'selected' : ''} data-i18n="nav.jobs">Jobs</option>
                                 </select>
-                                <p class="text-xs text-muted" style="margin-top: 4px;" data-i18n="settings.defaultViewDesc">Choose which view to show when you log in</p>
+                                <p class="text-xs text-muted" style="margin-top: 6px;" data-i18n="settings.defaultViewDesc">Choose which view to show when you log in</p>
                             </div>
-                            <div class="form-group">
-                                <label class="flex items-center gap-3" style="cursor: pointer;">
+                            <div class="settings-toggle-row">
+                                <div>
+                                    <div class="text-sm font-medium" data-i18n="settings.autoRefresh">Auto-refresh Job Status</div>
+                                    <div class="text-xs text-muted" data-i18n="settings.autoRefreshDesc">Automatically update job status every 30 seconds</div>
+                                </div>
+                                <label class="toggle-switch">
                                     <input type="checkbox" id="auto-refresh" ${localStorage.getItem('auto-refresh') !== 'false' ? 'checked' : ''} onchange="App.toggleAutoRefresh(this.checked)">
-                                    <div>
-                                        <div class="text-sm font-medium" data-i18n="settings.autoRefresh">Auto-refresh Job Status</div>
-                                        <div class="text-xs text-muted" data-i18n="settings.autoRefreshDesc">Automatically update job status every 30 seconds</div>
-                                    </div>
+                                    <span class="toggle-slider"></span>
                                 </label>
                             </div>
                         </div>
@@ -12904,15 +12912,16 @@ console.log(data);`
                             <h3 class="card-title" data-i18n="settings.language">Language</h3>
                         </div>
                         <div class="card-body">
-                            <div class="form-group">
+                            <div class="form-group" style="margin-bottom: 0;">
                                 <label class="form-label" for="settings-lang-select" data-i18n="language.interfaceLanguage">Interface Language</label>
                                 <select class="form-select" id="settings-lang-select" onchange="App.setLanguage(this.value)">
                                     <option value="en" data-i18n="language.english" ${settingsLang === 'en' ? 'selected' : ''}>English</option>
                                     <option value="de" data-i18n="language.german" ${settingsLang === 'de' ? 'selected' : ''}>Deutsch</option>
                                 </select>
-                                <p class="text-xs text-muted" style="margin-top: 4px;" data-i18n="language.description">Choose the language for the interface. Your choice is saved on this device.</p>
+                                <p class="text-xs text-muted" style="margin-top: 6px;" data-i18n="language.description">Choose the language for the interface. Your choice is saved on this device.</p>
                             </div>
                         </div>
+                    </div>
                     </div>
                 </div>
             </section>
@@ -12939,16 +12948,14 @@ console.log(data);`
                         <div class="card-header">
                             <h3 class="card-title" data-i18n="settings.privacyDataRights">Privacy & Data Rights</h3>
                         </div>
-                        <div class="card-body">
-                            <p class="text-sm text-muted" style="margin-bottom: var(--space-4);" data-i18n="settings.yourGdprRights">
-                                Your GDPR Rights
-                            </p>
-
-                            <div style="margin-bottom: var(--space-4); padding: var(--space-3); background: var(--color-bg-secondary); border-radius: var(--radius-md); border: 1px solid var(--color-border);">
-                                <div style="margin-bottom: var(--space-3);">
-                                    <div class="text-sm font-medium" style="margin-bottom: var(--space-1);" data-i18n="settings.rightToDataPortability">📥 Right to Data Portability</div>
-                                    <div class="text-xs text-muted" style="margin-bottom: var(--space-2);" data-i18n="settings.dataPortabilityDesc">
-                                        Download all your stored data in JSON format (Art. 20 GDPR).
+                        <div class="card-body settings-toggle-stack">
+                            <div class="settings-inset-box">
+                                <div class="settings-inset-row">
+                                    <div>
+                                        <div class="text-sm font-medium" style="margin-bottom: 3px;" data-i18n="settings.rightToDataPortability">Right to Data Portability</div>
+                                        <div class="text-xs text-muted" data-i18n="settings.dataPortabilityDesc">
+                                            Download all your stored data in JSON format (Art. 20 GDPR).
+                                        </div>
                                     </div>
                                     <button onclick="App.exportUserData()" class="btn btn-secondary btn-sm" data-i18n="settings.exportData">
                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px;">
@@ -12961,9 +12968,9 @@ console.log(data);`
                                 </div>
                             </div>
 
-                            <div style="margin-bottom: var(--space-4); padding: var(--space-3); background: var(--color-bg-secondary); border-radius: var(--radius-md); border: 1px solid var(--color-border);">
-                                <div class="text-sm font-medium" style="margin-bottom: var(--space-1);" data-i18n="settings.yourData">🔒 Your Data & Rights</div>
-                                <div class="text-xs text-muted">
+                            <div class="settings-inset-box">
+                                <div class="text-sm font-medium" style="margin-bottom: 6px;" data-i18n="settings.yourData">Your Data &amp; Rights</div>
+                                <div class="text-xs text-muted" style="line-height: 1.65;">
                                     <strong><span data-i18n="common.stored">Stored:</span></strong> <span data-i18n="settings.dataStored">Profile, Projects, Jobs, Files, Encrypted API Keys</span><br>
                                     <strong><span data-i18n="common.processing">Processing:</span></strong> <span data-i18n="settings.dataProcessing">Self-hosted local database &amp; storage (zero telemetry) · External AI/NIM endpoints only when configured by user/admin</span><br>
                                     <strong data-i18n="settings.retention">Retention:</strong> <span data-i18n="settings.dataRetention">Managed locally by your instance administrator</span><br>
@@ -12971,15 +12978,16 @@ console.log(data);`
                                 </div>
                             </div>
 
-                            <div style="padding: var(--space-3); background: rgba(16, 185, 129, 0.08); border-radius: var(--radius-md); border: 1px solid rgba(16, 185, 129, 0.28);">
-                                <div class="text-xs" style="color: var(--color-text-secondary);">
-                                    <strong data-i18n="settings.controller">Data Governance:</strong> Self-hosted instance (operated locally by your organization / administrator).<br>
-                                    <strong>Research Notice:</strong> For Research Use Only (RUO) — computational predictions are not validated for clinical or medical use.<br>
-                                    <br>
-                                    <a href="/datenschutz" style="color: var(--color-primary);" data-i18n="settings.viewPrivacyPolicy">Privacy &amp; Data Governance</a>
-                                    &middot; <a href="/impressum" style="color: var(--color-primary);" data-i18n="settings.viewImprint">Instance Notice</a>
-                                    &middot; <a href="/terms-of-service" style="color: var(--color-primary);" data-i18n="settings.viewTerms">Terms &amp; RUO Disclaimer</a>
-                                    &middot; <a href="/licenses" style="color: var(--color-primary);">Licenses &amp; Models</a>
+                            <div class="settings-inset-box settings-inset-box--info">
+                                <div class="text-xs" style="color: var(--hig-label-secondary, #AEAEB2); line-height: 1.65;">
+                                    <strong style="color: #F5F5F7;" data-i18n="settings.controller">Data Governance:</strong> Self-hosted instance (operated locally by your organization / administrator).<br>
+                                    <strong style="color: #F5F5F7;">Research Notice:</strong> For Research Use Only (RUO) — computational predictions are not validated for clinical or medical use.
+                                    <div class="settings-inline-links">
+                                        <a href="/datenschutz" data-i18n="settings.viewPrivacyPolicy">Privacy &amp; Data Governance</a>
+                                        <a href="/impressum" data-i18n="settings.viewImprint">Instance Notice</a>
+                                        <a href="/terms-of-service" data-i18n="settings.viewTerms">Terms &amp; RUO Disclaimer</a>
+                                        <a href="/licenses">Licenses &amp; Models</a>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -13064,12 +13072,12 @@ console.log(data);`
                         </div>
                     </div>
 
-                    <div class="card card-span-2">
+                    <div class="card card-span-2 settings-danger-card">
                         <div class="card-header">
-                            <h3 class="card-title" style="color: var(--color-error);" data-i18n="settings.dangerZone">Danger Zone</h3>
+                            <h3 class="card-title" style="color: #FF6961;" data-i18n="settings.dangerZone">Danger Zone</h3>
                         </div>
-                        <div class="card-body">
-                            <p class="text-sm text-muted" style="margin-bottom: var(--space-4);" data-i18n="settings.deleteAccountWarning">
+                        <div class="card-body settings-inset-row">
+                            <p class="text-sm text-muted" style="margin: 0;" data-i18n="settings.deleteAccountWarning">
                                 Once you delete your account, there is no going back. Please be certain.
                             </p>
                             <button class="btn btn-danger" onclick="App.deleteAccount()" data-i18n="settings.deleteAccount">Delete Account</button>
@@ -13077,13 +13085,15 @@ console.log(data);`
                     </div>
                 </div>
             </section>
+            </div>
 
             <style>
             .toggle-switch {
                 position: relative;
                 display: inline-block;
-                width: 48px;
+                width: 40px;
                 height: 24px;
+                flex-shrink: 0;
             }
             .toggle-switch input {
                 opacity: 0;
@@ -13093,41 +13103,34 @@ console.log(data);`
             .toggle-slider {
                 position: absolute;
                 cursor: pointer;
-                top: 0;
-                left: 0;
-                right: 0;
-                bottom: 0;
-                background-color: var(--color-border);
-                transition: 0.3s;
-                border-radius: var(--r-ui, 0px);
+                inset: 0;
+                background-color: rgba(255, 255, 255, 0.16);
+                border: 1px solid rgba(255, 255, 255, 0.10);
+                transition: background-color 180ms ease, border-color 180ms ease;
+                border-radius: 999px;
             }
             .toggle-slider:before {
                 position: absolute;
                 content: "";
                 height: 18px;
                 width: 18px;
-                left: 3px;
-                bottom: 3px;
-                background-color: white;
-                transition: 0.3s;
+                left: 2px;
+                top: 2px;
+                background-color: #FFFFFF;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
+                transition: transform 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
                 border-radius: 50%;
             }
             .toggle-switch input:checked + .toggle-slider {
-                background-color: #6366f1;
+                background-color: #30D158;
+                border-color: #30D158;
             }
             .toggle-switch input:checked + .toggle-slider:before {
-                transform: translateX(24px);
+                transform: translateX(16px);
             }
             .toggle-switch input:disabled + .toggle-slider {
-                opacity: 0.5;
+                opacity: 0.45;
                 cursor: not-allowed;
-            }
-            .cookie-category {
-                transition: all 0.2s ease;
-            }
-            .cookie-category:hover {
-                border-color: rgba(99, 102, 241, 0.3);
-                background: var(--color-bg-elevated);
             }
             </style>
         `;

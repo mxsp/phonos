@@ -1,0 +1,244 @@
+{# Shared collapsible Apple HIG Phonos sidebar rail for standalone pages.
+   Parameters (optional, via {% set ... %} before including):
+     - sidebar_active: 'dashboard' | 'projects' | 'submit-job' | 'jobs' | 'databases' | 'files'
+                       | 'usage' | 'visualizer' | 'notebook' | 'custom-models' | 'copilot'
+                       | 'containers' | 'model-library' | 'admin' | 'settings'
+     - sidebar_default_collapsed: bool (default True on standalone pages)
+#}
+{% set _sb_active = sidebar_active if sidebar_active is defined else '' %}
+{% set _sb_default_collapsed = sidebar_default_collapsed if sidebar_default_collapsed is defined else True %}
+{% set _sb_is_admin = (session.get('is_admin') if session is defined else False) or (session.get('system_role') == 'admin' if session is defined else False) or (current_user is defined and current_user and current_user.is_admin) %}
+{% set _sb_username = (current_user.username if (current_user is defined and current_user and current_user.username) else (session.get('username', '') if session is defined else '')) %}
+{% set _sb_version = phonos_version if (phonos_version is defined and phonos_version) else (version if (version is defined and version) else '') %}
+{% set _sb_show_copilot = (copilot_nav() if copilot_nav is defined else True) or (_sb_active == 'copilot') %}
+
+<div class="phonos-rail-backdrop" id="phonos-rail-backdrop" hidden></div>
+<aside class="sidebar phonos-rail-sidebar{{ ' is-collapsed' if _sb_default_collapsed else '' }}" id="phonos-rail-sidebar" data-default-collapsed="{{ '1' if _sb_default_collapsed else '0' }}" aria-label="Phonos navigation">
+    <script>
+        (function (el) {
+            try {
+                var pref = localStorage.getItem('phonosSidebarFolded');
+                if (pref === null) {
+                    var legacy = localStorage.getItem('phonosAgentAppSidebar');
+                    if (legacy === 'expanded') pref = '0';
+                    else if (legacy === 'collapsed') pref = '1';
+                }
+                var wide = window.matchMedia('(min-width: 1280px)').matches;
+                if (!wide) {
+                    el.classList.add('is-collapsed');
+                } else if (pref === '0') {
+                    el.classList.remove('is-collapsed');
+                } else if (pref === '1') {
+                    el.classList.add('is-collapsed');
+                }
+            } catch (e) { /* storage unavailable */ }
+        })(document.currentScript.parentElement);
+    </script>
+
+    <div class="phonos-rail-head">
+        <a class="phonos-rail-brand" href="/dashboard" title="Phonos — Dashboard">
+            <img src="{{ url_for('static', filename='favicon.ico') }}" alt="Phonos" width="28" height="28">
+            <div class="phonos-rail-branding">
+                <span class="phonos-rail-brand-title">Phonos</span>
+                {% if _sb_version %}<span class="sidebar-version">{{ _sb_version }}</span>{% endif %}
+            </div>
+        </a>
+        <button type="button" class="sidebar-collapse-btn" id="phonos-rail-toggle"
+                aria-label="Toggle Phonos sidebar" aria-expanded="false" title="Expand Phonos sidebar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
+                <polyline points="9 18 15 12 9 6"/>
+            </svg>
+        </button>
+    </div>
+
+    <nav class="phonos-rail-nav" role="navigation" aria-label="Primary navigation">
+        <div class="nav-section">
+            <div class="nav-section-title" role="heading" aria-level="3">Workspace</div>
+            <a class="nav-item{{ ' active' if _sb_active == 'dashboard' else '' }}" href="/dashboard#dashboard" data-view="dashboard" aria-label="Dashboard" title="Dashboard"{{ ' aria-current="page"'|safe if _sb_active == 'dashboard' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="9"/>
+                    <rect x="14" y="3" width="7" height="5"/>
+                    <rect x="14" y="12" width="7" height="9"/>
+                    <rect x="3" y="16" width="7" height="5"/>
+                </svg>
+                <span>Dashboard</span>
+            </a>
+            <a class="nav-item{{ ' active' if _sb_active == 'projects' else '' }}" href="/dashboard#projects" data-view="projects" aria-label="Projects" title="Projects"{{ ' aria-current="page"'|safe if _sb_active == 'projects' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                </svg>
+                <span>Projects</span>
+            </a>
+            <a class="nav-item{{ ' active' if _sb_active == 'submit-job' else '' }}" href="/dashboard#submit-job" data-view="submit-job" aria-label="New Job" title="New Job"{{ ' aria-current="page"'|safe if _sb_active == 'submit-job' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                </svg>
+                <span>New Job</span>
+            </a>
+            <a class="nav-item{{ ' active' if _sb_active == 'jobs' else '' }}" href="/dashboard#jobs" data-view="jobs" aria-label="Jobs" title="Jobs"{{ ' aria-current="page"'|safe if _sb_active == 'jobs' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                </svg>
+                <span>Jobs</span>
+            </a>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title" role="heading" aria-level="3">Data</div>
+            <a class="nav-item{{ ' active' if _sb_active == 'databases' else '' }}" href="/dashboard#databases" data-view="databases" aria-label="Databases" title="Databases"{{ ' aria-current="page"'|safe if _sb_active == 'databases' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                    <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+                    <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+                </svg>
+                <span>Databases</span>
+            </a>
+            <a class="nav-item{{ ' active' if _sb_active == 'files' else '' }}" href="/dashboard#files" data-view="files" aria-label="Files" title="Files"{{ ' aria-current="page"'|safe if _sb_active == 'files' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                </svg>
+                <span>Files</span>
+            </a>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title" role="heading" aria-level="3">Resources</div>
+            <a class="nav-item{{ ' active' if _sb_active == 'usage' else '' }}" href="/dashboard#usage" data-view="usage" aria-label="Resource Usage" title="Resource Usage"{{ ' aria-current="page"'|safe if _sb_active == 'usage' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M12 20V10"/>
+                    <path d="M18 20V4"/>
+                    <path d="M6 20v-4"/>
+                </svg>
+                <span>Resource Usage</span>
+            </a>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title" role="heading" aria-level="3">Tools</div>
+            <a class="nav-item{{ ' active' if _sb_active == 'visualizer' else '' }}" href="/dashboard#visualizer" data-view="visualizer" aria-label="3D Visualizer" title="3D Visualizer"{{ ' aria-current="page"'|safe if _sb_active == 'visualizer' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                    <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+                    <line x1="12" y1="22.08" x2="12" y2="12"/>
+                </svg>
+                <span>3D Visualizer</span>
+            </a>
+            <a class="nav-item{{ ' active' if _sb_active == 'notebook' else '' }}" href="/notebook" data-nav="notebook" aria-label="Notebook" title="Notebook"{{ ' aria-current="page"'|safe if _sb_active == 'notebook' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+                    <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+                </svg>
+                <span>Notebook</span>
+            </a>
+            <a class="nav-item{{ ' active' if _sb_active == 'custom-models' else '' }}" href="/custom-models" data-nav="custom-models" aria-label="Custom Models" title="Custom Models"{{ ' aria-current="page"'|safe if _sb_active == 'custom-models' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+                    <path d="M2 17l10 5 10-5"/>
+                    <path d="M2 12l10 5 10-5"/>
+                </svg>
+                <span>Custom Models</span>
+            </a>
+            {% if _sb_show_copilot %}
+            <a class="nav-item{{ ' active' if _sb_active == 'copilot' else '' }}" href="/agent" data-agent-open aria-label="Copilot" title="Copilot"{{ ' aria-current="page"'|safe if _sb_active == 'copilot' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                </svg>
+                <span>Copilot</span>
+            </a>
+            {% endif %}
+        </div>
+
+        {% if _sb_is_admin %}
+        <div class="nav-section">
+            <div class="nav-section-title" role="heading" aria-level="3">Admin</div>
+            <a class="nav-item{{ ' active' if _sb_active == 'containers' else '' }}" href="/dashboard#containers" data-view="containers" aria-label="Containers" title="Containers"{{ ' aria-current="page"'|safe if _sb_active == 'containers' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M21 8l-9-5-9 5 9 5 9-5z"/>
+                    <path d="M3 8v8l9 5 9-5V8"/>
+                    <line x1="12" y1="13" x2="12" y2="21"/>
+                </svg>
+                <span>Containers</span>
+            </a>
+            <a class="nav-item{{ ' active' if _sb_active == 'model-library' else '' }}" href="/dashboard#model-library" data-view="model-library" aria-label="Model Library" title="Model Library"{{ ' aria-current="page"'|safe if _sb_active == 'model-library' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="4" y="4" width="16" height="16" rx="2"/>
+                    <rect x="9" y="9" width="6" height="6"/>
+                    <line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/>
+                    <line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>
+                    <line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/>
+                    <line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>
+                </svg>
+                <span>Model Library</span>
+            </a>
+            <a class="nav-item{{ ' active' if _sb_active == 'admin' else '' }}" href="/dashboard#admin" data-view="admin" aria-label="Worker Oversight" title="Worker Oversight"{{ ' aria-current="page"'|safe if _sb_active == 'admin' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"/>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                </svg>
+                <span>Worker Oversight</span>
+            </a>
+        </div>
+        {% endif %}
+    </nav>
+
+    <div class="phonos-rail-foot">
+        {% if _sb_username %}
+        <div class="phonos-rail-user" title="{{ _sb_username }}">
+            <span class="phonos-rail-avatar">{{ _sb_username[:1] | upper }}</span>
+            <span class="phonos-rail-username">{{ _sb_username }}</span>
+        </div>
+        {% endif %}
+        <div class="phonos-rail-foot-actions">
+            <a class="nav-item{{ ' active' if _sb_active == 'settings' else '' }}" href="/dashboard#settings" data-view="settings" aria-label="Settings" title="Settings"{{ ' aria-current="page"'|safe if _sb_active == 'settings' else '' }}>
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"/>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                </svg>
+                <span>Settings</span>
+            </a>
+            <a class="nav-item" id="logout-btn" href="/logout" aria-label="Sign out" title="Sign out">
+                <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+                    <polyline points="16 17 21 12 16 7"/>
+                    <line x1="21" y1="12" x2="9" y2="12"/>
+                </svg>
+                <span>Sign out</span>
+            </a>
+        </div>
+    </div>
+</aside>
+<script>
+    (function () {
+        var sidebar = document.getElementById('phonos-rail-sidebar');
+        var toggle = document.getElementById('phonos-rail-toggle');
+        var backdrop = document.getElementById('phonos-rail-backdrop');
+        if (!sidebar || !toggle || sidebar.dataset.railBound === '1') return;
+        sidebar.dataset.railBound = '1';
+        function syncUi() {
+            var expanded = !sidebar.classList.contains('is-collapsed');
+            toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            toggle.title = expanded ? 'Collapse Phonos sidebar' : 'Expand Phonos sidebar';
+            if (backdrop) {
+                var narrow = window.matchMedia('(max-width: 1279px)').matches;
+                backdrop.hidden = !(expanded && narrow);
+            }
+        }
+        function setExpanded(expanded) {
+            sidebar.classList.toggle('is-collapsed', !expanded);
+            try {
+                localStorage.setItem('phonosSidebarFolded', expanded ? '0' : '1');
+                localStorage.setItem('phonosAgentAppSidebar', expanded ? 'expanded' : 'collapsed');
+            } catch (e) {}
+            syncUi();
+            setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 220);
+        }
+        toggle.addEventListener('click', function () {
+            setExpanded(sidebar.classList.contains('is-collapsed'));
+        });
+        if (backdrop) {
+            backdrop.addEventListener('click', function () { setExpanded(false); });
+        }
+        window.addEventListener('resize', syncUi);
+        syncUi();
+    })();
+</script>

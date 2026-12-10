@@ -80,6 +80,10 @@
 </head>
 <body class="standalone-analytics" data-page="analytics" data-product="analytics">
     {% include '_beta_banner.html' %}
+    <div class="phonos-rail-frame is-viewport">
+    {% set sidebar_active = 'visualizer' %}
+    {% set sidebar_default_collapsed = True %}
+    {% include 'partials/_app_sidebar.html' %}
     <div class="app-container">
         <main class="main-content" role="main">
             <header class="header">
@@ -97,6 +101,7 @@
             <div id="sr-announcements" class="sr-only" aria-live="assertive" aria-atomic="true"
                  style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0;"></div>
         </main>
+    </div>
     </div>
 
     {# Shared runtime scaffolding the app modules bind to on init. #}

@@ -61,7 +61,17 @@
 </head>
 <body data-page="dashboard">
     {% include '_beta_banner.html' %}
-    <div class="app-container">
+    <div class="app-container" id="app-container">
+        <script>
+            (function (container) {
+                try {
+                    if (window.matchMedia('(min-width: 901px)').matches &&
+                        localStorage.getItem('phonosSidebarFolded') === '1') {
+                        container.classList.add('is-sidebar-collapsed');
+                    }
+                } catch (e) { /* storage unavailable */ }
+            })(document.currentScript.parentElement);
+        </script>
         <!-- Skip to main content for accessibility -->
         <a href="#content-area" class="skip-to-content" data-i18n="nav.skipToMain">Skip to main content</a>
 
@@ -70,6 +80,16 @@
 
         <!-- Sidebar -->
         <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+            <script>
+                (function (sb) {
+                    try {
+                        if (window.matchMedia('(min-width: 901px)').matches &&
+                            localStorage.getItem('phonosSidebarFolded') === '1') {
+                            sb.classList.add('is-collapsed');
+                        }
+                    } catch (e) { /* storage unavailable */ }
+                })(document.currentScript.parentElement);
+            </script>
             <div class="sidebar-header">
                 <div class="sidebar-logo">
                     <img src="{{ url_for('static', filename='favicon.ico') }}" alt="Phonos Logo" width="32" height="32" style="border-radius: 8px;" loading="lazy">
@@ -78,13 +98,19 @@
                         <span class="sidebar-version">{{ phonos_version }}</span>
                     </div>
                 </div>
+                <button type="button" class="sidebar-collapse-btn" id="sidebar-collapse-toggle"
+                        aria-label="Toggle sidebar" aria-expanded="true" title="Collapse sidebar">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
+                        <polyline points="9 18 15 12 9 6"/>
+                    </svg>
+                </button>
             </div>
 
             <nav class="sidebar-nav" role="navigation" aria-label="Primary navigation">
                 <!-- My Lab Context -->
                 <div class="nav-section">
                     <div class="nav-section-title" role="heading" aria-level="3" data-i18n="nav.myLab">Workspace</div>
-                    <button class="nav-item active" data-view="dashboard" data-i18n-aria="nav.dashboard" aria-label="Dashboard" aria-current="page">
+                    <button class="nav-item active" data-view="dashboard" data-i18n-aria="nav.dashboard" aria-label="Dashboard" title="Dashboard" aria-current="page">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <rect x="3" y="3" width="7" height="9"/>
                             <rect x="14" y="3" width="7" height="5"/>
@@ -96,19 +122,19 @@
                         <span class="badge badge-primary" style="margin-left: auto; font-size: 11px; padding: 2px 6px; min-width: 18px; height: 18px; display: flex; align-items: center; justify-content: center;">{{ pending_invitations|length }}</span>
                         {% endif %}
                     </button>
-                    <button class="nav-item" data-view="projects" data-i18n-aria="nav.projects" aria-label="Projects">
+                    <button class="nav-item" data-view="projects" data-i18n-aria="nav.projects" aria-label="Projects" title="Projects">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                         </svg>
                         <span data-i18n="nav.projects">Projects</span>
                     </button>
-                    <button class="nav-item" data-view="submit-job" data-i18n-aria="nav.submitJob" aria-label="Submit Job">
+                    <button class="nav-item" data-view="submit-job" data-i18n-aria="nav.submitJob" aria-label="Submit Job" title="New Job">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                         </svg>
                         <span data-i18n="nav.newJob">New Job</span>
                     </button>
-                    <button class="nav-item" data-view="jobs" data-i18n-aria="nav.jobs" aria-label="Jobs">
+                    <button class="nav-item" data-view="jobs" data-i18n-aria="nav.jobs" aria-label="Jobs" title="Jobs">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
                         </svg>
@@ -120,7 +146,7 @@
                 <!-- Data Section -->
                 <div class="nav-section">
                     <div class="nav-section-title" role="heading" aria-level="3" data-i18n="nav.data">Data</div>
-                    <button class="nav-item" data-view="databases" data-i18n-aria="nav.databases" aria-label="Databases">
+                    <button class="nav-item" data-view="databases" data-i18n-aria="nav.databases" aria-label="Databases" title="Databases">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <ellipse cx="12" cy="5" rx="9" ry="3"/>
                             <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
@@ -128,7 +154,7 @@
                         </svg>
                         <span data-i18n="nav.databases">Databases</span>
                     </button>
-                    <button class="nav-item" data-view="files" data-i18n-aria="files.title" aria-label="File Manager">
+                    <button class="nav-item" data-view="files" data-i18n-aria="files.title" aria-label="File Manager" title="Files">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                         </svg>
@@ -139,7 +165,7 @@
                 <!-- Compute Grid Context -->
                 <div class="nav-section">
                     <div class="nav-section-title" role="heading" aria-level="3" data-i18n="nav.computeGrid">Resources</div>
-                    <button class="nav-item" data-view="usage" data-i18n-aria="usage.title" aria-label="Usage">
+                    <button class="nav-item" data-view="usage" data-i18n-aria="usage.title" aria-label="Usage" title="Resource Usage">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M12 20V10"/>
                             <path d="M18 20V4"/>
@@ -151,7 +177,7 @@
 
                 <div class="nav-section">
                     <div class="nav-section-title" role="heading" aria-level="3" data-i18n="nav.tools">Tools</div>
-                    <button class="nav-item" data-view="visualizer" data-i18n-aria="nav.visualizer" aria-label="3D Visualizer">
+                    <button class="nav-item" data-view="visualizer" data-i18n-aria="nav.visualizer" aria-label="3D Visualizer" title="3D Visualizer">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
                             <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
@@ -159,14 +185,14 @@
                         </svg>
                         <span data-i18n="nav.visualizer3D">3D Visualizer</span>
                     </button>
-                    <button class="nav-item" data-nav="notebook" onclick="window.open('/notebook', '_blank')" aria-label="Notebook IDE">
+                    <button class="nav-item" data-nav="notebook" onclick="window.open('/notebook', '_blank')" aria-label="Notebook IDE" title="Notebook">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
                             <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
                         </svg>
                         <span data-i18n="nav.notebook">Notebook</span>
                     </button>
-                    <button class="nav-item" data-nav="custom-models" onclick="window.location.href='/custom-models'" aria-label="Custom Models &amp; Endpoints">
+                    <button class="nav-item" data-nav="custom-models" onclick="window.location.href='/custom-models'" aria-label="Custom Models &amp; Endpoints" title="Custom Models">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M12 2L2 7l10 5 10-5-10-5z"/>
                             <path d="M2 17l10 5 10-5"/>
@@ -187,7 +213,7 @@
                 {% if session.get('is_admin') %}
                 <div class="nav-section">
                     <div class="nav-section-title" role="heading" aria-level="3" data-i18n="nav.admin">Admin</div>
-                    <button class="nav-item" data-view="containers" data-i18n-aria="hub.tabs.containers" aria-label="Containers">
+                    <button class="nav-item" data-view="containers" data-i18n-aria="hub.tabs.containers" aria-label="Containers" title="Containers">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M21 8l-9-5-9 5 9 5 9-5z"/>
                             <path d="M3 8v8l9 5 9-5V8"/>
@@ -195,7 +221,7 @@
                         </svg>
                         <span data-i18n="hub.tabs.containers">Containers</span>
                     </button>
-                    <button class="nav-item" data-view="model-library" data-i18n-aria="hub.tabs.models" aria-label="Model Library">
+                    <button class="nav-item" data-view="model-library" data-i18n-aria="hub.tabs.models" aria-label="Model Library" title="Model Library">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <rect x="4" y="4" width="16" height="16" rx="2"/>
                             <rect x="9" y="9" width="6" height="6"/>
@@ -207,7 +233,7 @@
                         <span data-i18n="hub.tabs.models">Model Library</span>
                     </button>
                     {# Server Settings is part of Settings (one tab bar for the account and, for admins, the server). #}
-                    <button class="nav-item" data-view="admin" data-i18n-aria="nav.adminPanel" aria-label="Admin Panel">
+                    <button class="nav-item" data-view="admin" data-i18n-aria="nav.adminPanel" aria-label="Admin Panel" title="Worker Oversight">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <circle cx="12" cy="12" r="3"/>
                             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -233,14 +259,14 @@
             <div class="sidebar-footer">
                 <div class="sidebar-update-slot" id="sidebar-update-slot" hidden></div>
                 <div class="sidebar-footer__actions">
-                <button class="nav-item" data-view="settings" data-i18n-aria="nav.settings" aria-label="Settings">
+                <button class="nav-item" data-view="settings" data-i18n-aria="nav.settings" aria-label="Settings" title="Settings">
                     <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <circle cx="12" cy="12" r="3"/>
                         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
                     </svg>
                     <span data-i18n="nav.settings">Settings</span>
                 </button>
-                <button class="nav-item" id="logout-btn" data-i18n-aria="nav.logout" aria-label="Logout">
+                <button class="nav-item" id="logout-btn" data-i18n-aria="nav.logout" aria-label="Logout" title="Sign out">
                     <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
                         <polyline points="16 17 21 12 16 7"/>
@@ -252,6 +278,31 @@
                 {% set legal_footer_class = 'legal-footer--sidebar' %}{% include 'partials/_legal_footer.html' %}
             </div>
         </aside>
+        <script>
+            (function () {
+                var container = document.getElementById('app-container');
+                var sidebar = document.getElementById('sidebar');
+                var toggle = document.getElementById('sidebar-collapse-toggle');
+                if (!container || !sidebar || !toggle) return;
+                function syncUi() {
+                    var collapsed = sidebar.classList.contains('is-collapsed');
+                    container.classList.toggle('is-sidebar-collapsed', collapsed);
+                    toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+                    toggle.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+                }
+                toggle.addEventListener('click', function () {
+                    var nextCollapsed = !sidebar.classList.contains('is-collapsed');
+                    sidebar.classList.toggle('is-collapsed', nextCollapsed);
+                    try {
+                        localStorage.setItem('phonosSidebarFolded', nextCollapsed ? '1' : '0');
+                        localStorage.setItem('phonosAgentAppSidebar', nextCollapsed ? 'collapsed' : 'expanded');
+                    } catch (e) {}
+                    syncUi();
+                    setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 220);
+                });
+                syncUi();
+            })();
+        </script>
 
         <!-- Main Content -->
         <main class="main-content" role="main">

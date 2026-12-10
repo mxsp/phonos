@@ -1393,44 +1393,78 @@ def register_notebook_socket_handlers(socketio):
         _close_terminal_socket(request.sid)
 
         try:
-            # Create exec instance
-            # We need to use the low-level API to get a socket
-            # This requires docker-py to be configured correctly
-            client = kernel_manager.docker_client.api
-            exec_id = client.exec_create(
-                session.container_id,
-                cmd=["/bin/bash"],
-                stdin=True,
-                tty=True,
-                user='notebook'
-            )['Id']
+            # Create exec instance using the low-level Docker API to obtain a raw TTY socket.
+            client = getattr(kernel_manager, 'docker_client', None)
+            if client is None or not hasattr(client, 'api'):
+                emit('terminal:error', {'message': 'Docker client is not available for container terminal'})
+                return
+            api = client.api
+            term_env = {
+                'TERM': 'xterm-256color',
+                'COLORTERM': 'truecolor',
+                'COLUMNS': str(int(cols or 80)),
+                'LINES': str(int(rows or 24)),
+            }
 
-            # Start exec and get socket
-            socket = client.exec_start(
+            exec_id = None
+            last_err = None
+            attempts = (
+                (['/bin/bash', '-i'], 'notebook'),
+                (['/bin/bash', '-i'], None),
+                (['/bin/sh', '-i'], 'notebook'),
+                (['/bin/sh', '-i'], None),
+            )
+            for cmd, exec_user in attempts:
+                try:
+                    kwargs = dict(cmd=cmd, stdin=True, tty=True, environment=term_env)
+                    if exec_user:
+                        kwargs['user'] = exec_user
+                    exec_id = api.exec_create(session.container_id, **kwargs)['Id']
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    continue
+
+            if not exec_id:
+                raise RuntimeError(f"Could not start shell in container: {last_err}")
+
+            # Start exec and get raw duplex socket
+            sock = api.exec_start(
                 exec_id,
                 detach=False,
                 tty=True,
                 socket=True
             )
-            
-            # Store socket for this user session
+
+            # Store socket + eventlet-safe queue for this user session
             if not hasattr(kernel_manager, 'terminal_sockets'):
                 kernel_manager.terminal_sockets = {}
-            
-            kernel_manager.terminal_sockets[request.sid] = {
-                'socket': socket,
-                'exec_id': exec_id
+
+            info = {
+                'socket': sock,
+                'exec_id': exec_id,
+                'out_queue': _real_queue.Queue(maxsize=512),
+                'closed': False,
             }
+            kernel_manager.terminal_sockets[request.sid] = info
 
-            # Resize terminal
-            client.exec_resize(exec_id, height=rows, width=cols)
+            # Resize terminal (best effort — container shell may still be initializing)
+            try:
+                api.exec_resize(exec_id, height=int(rows or 24), width=int(cols or 80))
+            except Exception as resize_err:
+                logger.debug(f"Initial terminal resize skipped: {resize_err}")
 
-            # Start listener thread
-            socketio.start_background_task(_terminal_stream_listener,
-                                           kernel_manager.terminal_sockets[request.sid],
-                                           request.sid, socketio)
+            # Read blocking Docker socket in a real OS thread and drain into SocketIO
+            # from an eventlet greenlet so neither the hub nor emits ever block/drop.
+            _real_threading.Thread(
+                target=_terminal_stream_listener,
+                args=(info, request.sid, socketio),
+                daemon=True,
+                name=f"terminal-docker-{request.sid[:8]}",
+            ).start()
+            socketio.start_background_task(_terminal_output_drainer, info, request.sid, socketio)
 
-            emit('terminal:ready')
+            emit('terminal:ready', {'session_id': session_id})
             logger.info(f"Terminal started for session {session_id}")
 
         except Exception as e:
@@ -1694,15 +1728,30 @@ def _start_local_terminal(session, socketio, cols=80, rows=24) -> None:
     except OSError:
         pass
 
-    info = {'proc': None, 'fd': None, 'pty': False}
+    term_env = dict(os.environ)
+    term_env.setdefault('TERM', 'xterm-256color')
+    term_env.setdefault('COLORTERM', 'truecolor')
+    term_env['COLUMNS'] = str(int(cols or 80))
+    term_env['LINES'] = str(int(rows or 24))
+
+    info = {
+        'proc': None,
+        'fd': None,
+        'pty': False,
+        'out_queue': _real_queue.Queue(maxsize=512),
+        'closed': False,
+    }
     if os.name != 'nt':
         master = slave = None
         try:
             import pty
             master, slave = pty.openpty()
+            shell_bin = os.environ.get('SHELL') or '/bin/bash'
+            if not os.path.exists(shell_bin):
+                shell_bin = '/bin/sh'
             proc = subprocess.Popen(
-                [os.environ.get('SHELL') or '/bin/bash', '-i'],
-                cwd=workspace, stdin=slave, stdout=slave, stderr=slave,
+                [shell_bin, '-i'],
+                cwd=workspace, env=term_env, stdin=slave, stdout=slave, stderr=slave,
                 start_new_session=True, close_fds=True)
             info.update(proc=proc, fd=master, pty=True)
             master = None  # ownership moved to info
@@ -1719,16 +1768,20 @@ def _start_local_terminal(session, socketio, cols=80, rows=24) -> None:
     if info['proc'] is None:
         shell = [os.environ.get('COMSPEC', 'cmd.exe')] if os.name == 'nt' else ['/bin/sh']
         info['proc'] = subprocess.Popen(
-            shell, cwd=workspace, stdin=subprocess.PIPE,
+            shell, cwd=workspace, env=term_env, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
 
     if not hasattr(kernel_manager, 'terminal_sockets'):
         kernel_manager.terminal_sockets = {}
     kernel_manager.terminal_sockets[sid] = info
-    _terminal_resize(info, rows, cols)
+    try:
+        _terminal_resize(info, int(rows or 24), int(cols or 80))
+    except Exception:
+        pass
     _real_threading.Thread(target=_terminal_stream_listener, args=(info, sid, socketio),
                            daemon=True, name=f"terminal-{sid[:8]}").start()
-    emit('terminal:ready')
+    socketio.start_background_task(_terminal_output_drainer, info, sid, socketio)
+    emit('terminal:ready', {'session_id': session.session_id})
     logger.info(f"Local terminal started for session {session.session_id[:8]}")
 
 
@@ -1745,6 +1798,13 @@ def _close_terminal_socket(sid: str) -> None:
     info = kernel_manager.terminal_sockets.pop(sid, None)
     if not info:
         return
+    info['closed'] = True
+    out_q = info.get('out_queue')
+    if out_q is not None:
+        try:
+            out_q.put_nowait(None)
+        except Exception:
+            pass
     try:
         proc = info.get('proc')
         if proc is not None:
@@ -1800,8 +1860,39 @@ def _terminal_resize(info, rows, cols) -> None:
     # Pipe-backed local shells have no TTY to resize.
 
 
+def _terminal_output_drainer(info, sid, socketio):
+    """Eventlet-safe greenlet that drains terminal chunks from the OS reader thread."""
+    out_q = info.get('out_queue')
+    if out_q is None:
+        return
+    try:
+        while True:
+            chunks = []
+            try:
+                while True:
+                    item = out_q.get_nowait()
+                    if item is None:
+                        if chunks:
+                            socketio.emit('terminal:output', {'data': ''.join(chunks)}, room=sid, namespace='/notebook')
+                        socketio.emit('terminal:closed', {'reason': 'Terminal session ended'}, room=sid, namespace='/notebook')
+                        return
+                    chunks.append(item)
+                    if len(chunks) >= 32:
+                        break
+            except _real_queue.Empty:
+                pass
+
+            if chunks:
+                socketio.emit('terminal:output', {'data': ''.join(chunks)}, room=sid, namespace='/notebook')
+            elif info.get('closed'):
+                return
+            socketio.sleep(0.015)
+    except Exception as e:
+        logger.debug(f"Terminal drainer stopped for {sid}: {e}")
+
+
 def _terminal_stream_listener(info, sid, socketio):
-    """Forward terminal output (Docker socket, PTY or local pipe) to the client."""
+    """Read terminal output (Docker socket, PTY or local pipe) in a real OS thread."""
     import codecs
     import socket as pysocket
     # A stateful incremental decoder so a multi-byte UTF-8 character split
@@ -1809,9 +1900,9 @@ def _terminal_stream_listener(info, sid, socketio):
     # colored output, man pages, etc.) is buffered and completed on the next
     # chunk instead of being mangled into a '�' replacement character.
     decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+    out_q = info.get('out_queue')
     try:
-        # Docker socket stream reader
-        while True:
+        while not info.get('closed'):
             try:
                 if info.get('pty'):
                     data = os.read(info['fd'], 4096)
@@ -1827,14 +1918,31 @@ def _terminal_stream_listener(info, sid, socketio):
 
                 text = decoder.decode(data)
                 if text:
-                    socketio.emit('terminal:output', {'data': text}, room=sid, namespace='/notebook')
+                    if out_q is not None:
+                        try:
+                            out_q.put(text, timeout=2.0)
+                        except Exception:
+                            break
+                    else:
+                        socketio.emit('terminal:output', {'data': text}, room=sid, namespace='/notebook')
             except pysocket.timeout:
                 continue
-            except Exception as e:
+            except Exception:
                 break
     except Exception as e:
         logger.error(f"Terminal stream error: {e}")
     finally:
+        tail = decoder.decode(b'', final=True)
+        if tail and out_q is not None:
+            try:
+                out_q.put_nowait(tail)
+            except Exception:
+                pass
+        if out_q is not None:
+            try:
+                out_q.put_nowait(None)
+            except Exception:
+                pass
         _close_terminal_socket(sid)
 
 

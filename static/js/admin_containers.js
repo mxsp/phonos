@@ -87,6 +87,14 @@ window.HubContainers = function (util) {
     function actions(c) {
         const id = esc(c.id);
         const b = [];
+        if (c.managed_by === 'notebook_local') {
+            b.push(`<button class="btn btn-secondary btn-sm" data-ct-act="stop" data-ct-id="${id}">${esc(T('hub.containers.stop', 'Stop'))}</button>`);
+            if (c.notebook_id) {
+                b.push(`<a class="btn btn-secondary btn-sm" href="/notebook?id=${encodeURIComponent(c.notebook_id)}" target="_blank" rel="noopener" title="${esc(T('hub.containers.openNotebook', 'Open notebook session'))}">${esc(T('hub.containers.notebook', 'Notebook'))} #${esc(c.notebook_id)}</a>`);
+            }
+            b.push(`<span class="hub-badge env" title="${esc(T('hub.containers.localNotebookHelp', 'Active zero-Docker local Python notebook runtime'))}">${esc(T('hub.containers.localNotebook', 'Local Python'))}</span>`);
+            return `<div class="ct-actions">${b.join('')}</div>`;
+        }
         if (c.state === 'running') {
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-act="stop" data-ct-id="${id}">${esc(T('hub.containers.stop', 'Stop'))}</button>`);
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-act="restart" data-ct-id="${id}">${esc(T('hub.containers.restart', 'Restart'))}</button>`);
@@ -106,6 +114,8 @@ window.HubContainers = function (util) {
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-settings="${id}" data-ct-name="${esc(c.name)}">${esc(T('hub.containers.settings', 'Settings'))}</button>`);
         } else if (c.managed_by === 'model_library') {
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-goto="models" title="${esc(T('hub.containers.fromLibrary', 'Deployed by Model Library'))}">${esc(T('hub.tabs.models', 'Model Library'))}</button>`);
+        } else if (c.managed_by === 'notebook_sandbox') {
+            b.push(`<span class="hub-badge env" title="${esc(T('hub.containers.notebookSandboxHelp', 'Isolated Python sandbox container for Copilot & notebook code'))}">${esc(T('hub.containers.notebookSandbox', 'Python sandbox'))}</span>`);
         } else if (c.managed_by === 'notebook_kernel') {
             if (c.notebook_id) {
                 b.push(`<a class="btn btn-secondary btn-sm" href="/notebook?id=${encodeURIComponent(c.notebook_id)}" target="_blank" rel="noopener" title="${esc(T('hub.containers.openNotebook', 'Open notebook session'))}">${esc(T('hub.containers.notebook', 'Notebook'))} #${esc(c.notebook_id)}</a>`);

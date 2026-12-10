@@ -51,6 +51,70 @@ def _guarded(fn):
         return _err(f"Docker error: {exc}", 502)
 
 
+def _local_notebook_runtime_rows(existing_rows: list) -> list:
+    """Include active in-process / local-Python notebook sessions so they appear under Notebook runtimes."""
+    try:
+        from ..helpers.kernel_manager import kernel_manager
+    except Exception:
+        return []
+    existing_sessions = {str(r.get("notebook_session") or "") for r in (existing_rows or []) if r.get("notebook_session")}
+    existing_ids = {str(r.get("id") or "") for r in (existing_rows or [])}
+    rows = []
+    for sid, sess in list((getattr(kernel_manager, "sessions", None) or {}).items()):
+        if not sess:
+            continue
+        if str(sid) in existing_sessions:
+            continue
+        cid = str(getattr(sess, "container_id", "") or "")
+        if cid and cid[:12] in existing_ids:
+            continue
+        is_local = bool(getattr(sess, "is_virtual", False)) or cid.startswith("local-")
+        if not is_local:
+            continue
+        runtime_lvl = str(getattr(sess, "runtime_level", None) or "python")
+        is_wolfram = runtime_lvl == "wolfram"
+        rows.append({
+            "id": f"local-nb-{str(sid)[:12]}",
+            "name": f"phonos-nb-local-{str(sid)[:8]}",
+            "kind": "notebook",
+            "template": "local-wolfram" if is_wolfram else "local-python",
+            "managed_by": "notebook_local",
+            "model_id": "",
+            "compose_project": "",
+            "core": False,
+            "image": "Wolfram service" if is_wolfram else "Local Python (subprocess)",
+            "state": "running",
+            "status": "Running (local runtime)",
+            "health": "healthy",
+            "ports": [],
+            "created": None,
+            "expose_lan": False,
+            "autostart": None,
+            "local_process": True,
+            "notebook_id": str(getattr(sess, "notebook_id", "") or ""),
+            "notebook_session": str(sid),
+            "notebook_user": str(getattr(sess, "user_id", "") or ""),
+            "notebook_project": "",
+            "notebook_runtime": runtime_lvl,
+        })
+    return rows
+
+
+def _stop_local_notebook_runtime(ref: str):
+    """Stop an active local-Python notebook session referenced as ``local-nb-<prefix>``."""
+    if not ref.startswith("local-nb-"):
+        return None
+    prefix = ref[len("local-nb-"):]
+    from ..helpers.kernel_manager import kernel_manager
+
+    for sid in list((getattr(kernel_manager, "sessions", None) or {}).keys()):
+        if str(sid).startswith(prefix):
+            kernel_manager.stop_session(sid)
+            return {"id": ref, "name": f"phonos-nb-local-{str(sid)[:8]}", "managed_by": "notebook_local",
+                    "model_id": "", "removed_volumes": [], "state": "stopped"}
+    raise cm.ContainerNotManaged("Notebook runtime session not found.")
+
+
 @app.route("/api/admin/containers", methods=["GET"])
 @admin_required
 def api_containers_list():
@@ -59,14 +123,18 @@ def api_containers_list():
     out = {"status": "success", "docker": docker, "templates": cm.public_templates(),
            "jobs": cm.active_jobs(), "containers": {k: [] for k in cm.KINDS},
            "guard": {"enabled": resource_guard.enabled(), "events": list(resource_guard.EVENTS)[:10]}}
-    if not docker["available"]:
-        return jsonify(out)
-    try:
-        out.update(_dep._offload_io(cm.list_containers, with_stats=request.args.get("stats") == "1"))
-    except cm.DockerUnavailable as exc:
-        out["docker"] = {"available": False, "detail": str(exc)}
-    except cm.DockerError as exc:
-        out["error"] = f"Docker error: {exc}"
+    if docker["available"]:
+        try:
+            out.update(_dep._offload_io(cm.list_containers, with_stats=request.args.get("stats") == "1"))
+        except cm.DockerUnavailable as exc:
+            out["docker"] = {"available": False, "detail": str(exc)}
+        except cm.DockerError as exc:
+            out["error"] = f"Docker error: {exc}"
+    nb_list = out.setdefault("containers", {}).setdefault("notebook", [])
+    local_rows = _local_notebook_runtime_rows(nb_list)
+    if local_rows:
+        nb_list.extend(local_rows)
+        out["count"] = int(out.get("count") or 0) + len(local_rows)
     return jsonify(out)
 
 
@@ -216,6 +284,12 @@ def api_containers_register(ref: str):
 @csrf_protect
 def api_containers_action(ref: str, verb: str):
     def run():
+        if ref.startswith("local-nb-"):
+            if verb != "stop":
+                raise ValueError("Local notebook runtimes only support stop.")
+            result = _stop_local_notebook_runtime(ref)
+            _audit(verb, result["id"])
+            return jsonify(dict(result, status="success"))
         result = cm.action(ref, verb)
         _audit(verb, result["id"])
         return jsonify(dict(result, status="success"))
@@ -228,6 +302,10 @@ def api_containers_action(ref: str, verb: str):
 @csrf_protect
 def api_containers_remove(ref: str):
     def run():
+        if ref.startswith("local-nb-"):
+            result = _stop_local_notebook_runtime(ref)
+            _audit("remove", result["id"], name=result["name"], managed_by=result["managed_by"])
+            return jsonify(dict(result, status="success"))
         data = request.get_json(silent=True) or {}
         result = cm.remove(ref, delete_data=data.get("delete_data") is True,
                            confirm_core=data.get("confirm_core") is True)

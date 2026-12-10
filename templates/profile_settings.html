@@ -14,6 +14,10 @@
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
 <body>
+    <div class="phonos-rail-frame">
+    {% set sidebar_active = 'settings' %}
+    {% set sidebar_default_collapsed = True %}
+    {% include 'partials/_app_sidebar.html' %}
     <div class="settings-page">
         <header class="settings-header">
             <div class="settings-header-main">
@@ -342,6 +346,7 @@
         </div>
         </section>
         </div>
+    </div>
     </div>
 
     <script>

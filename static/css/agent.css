@@ -3530,3 +3530,484 @@ details.pa-tool-summary > summary {
         box-shadow: 16px 0 48px rgba(0, 0, 0, 0.55);
     }
 }
+
+/* ==========================================================================
+   APPLE HIG SETTINGS VIEW & EXPERT TABBAR POLISH
+   ========================================================================== */
+.pa-topbar .pa-tabs {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none;
+}
+.pa-topbar .pa-tabs::-webkit-scrollbar {
+    display: none !important;
+    height: 0 !important;
+}
+
+.pa-settings-shell {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 24px 28px 88px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+.pa-settings-shell > .pa-panel-head {
+    padding: 0 0 6px !important;
+    margin: 0 !important;
+    border-bottom: 0 !important;
+    background: transparent !important;
+}
+.pa-settings-shell > .pa-panel-head h2 {
+    font-size: 22px !important;
+    font-weight: 650 !important;
+    letter-spacing: -0.025em !important;
+    margin: 0 0 5px !important;
+}
+.pa-settings-shell > .pa-panel-head p {
+    font-size: 13.5px !important;
+    line-height: 1.5 !important;
+    color: #AEAEB2 !important;
+    margin: 0 !important;
+}
+
+/* Grouped macOS System Settings cards */
+.pa-settings-shell .pa-settings-section {
+    margin: 0 !important;
+    padding: 20px 22px !important;
+    background: #1C1C1E !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 14px !important;
+}
+.pa-settings-shell .pa-settings-section > h3 {
+    margin: 0 0 4px !important;
+    font-size: 15.5px !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.015em !important;
+    color: #F5F5F7 !important;
+}
+.pa-settings-shell .pa-settings-section > .pa-muted {
+    margin: 0 0 16px !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+    color: #AEAEB2 !important;
+}
+
+/* Enable Copilot toggle card */
+.pa-settings-shell .pa-enable-card {
+    margin: 0 !important;
+    padding: 16px 20px !important;
+    background: #1C1C1E !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 14px !important;
+    transition: border-color 180ms ease, background-color 180ms ease;
+}
+.pa-settings-shell .pa-enable-card.is-on {
+    background: rgba(48, 209, 88, 0.07) !important;
+    border-color: rgba(48, 209, 88, 0.30) !important;
+    border-left-color: rgba(48, 209, 88, 0.30) !important;
+}
+.pa-settings-shell .pa-enable-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    cursor: pointer;
+    margin: 0;
+}
+.pa-settings-shell .pa-enable-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+.pa-settings-shell .pa-enable-copy strong {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #F5F5F7;
+}
+.pa-settings-shell .pa-enable-copy p {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #AEAEB2;
+}
+.pa-settings-shell .pa-enable-copy > span:empty {
+    display: none;
+}
+
+/* Interface level segmented cards & Customize disclosure */
+.pa-settings-shell .pa-level-cards {
+    gap: 10px;
+    margin: 0 0 12px;
+}
+.pa-settings-shell .pa-level-card {
+    padding: 13px 14px !important;
+    border-radius: 11px !important;
+    background: rgba(255, 255, 255, 0.03) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    gap: 4px;
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+.pa-settings-shell .pa-level-card:hover {
+    background: rgba(255, 255, 255, 0.06) !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+}
+.pa-settings-shell .pa-level-card.is-active {
+    background: rgba(10, 132, 255, 0.14) !important;
+    border-color: rgba(10, 132, 255, 0.44) !important;
+}
+.pa-settings-shell .pa-level-card span {
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: #AEAEB2;
+}
+.pa-settings-shell .pa-ui-switches {
+    margin-top: 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    padding-top: 8px;
+}
+.pa-settings-shell .pa-ui-switches > summary {
+    font-family: var(--pa-font) !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    color: #409CFF !important;
+    padding: 4px 0 !important;
+    user-select: none;
+}
+.pa-settings-shell .pa-ui-switch {
+    padding: 10px 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 13px;
+    color: #F5F5F7;
+}
+.pa-settings-shell .pa-ui-switch:last-of-type {
+    border-bottom: 0;
+}
+.pa-settings-shell .pa-ui-switch.is-changed > span::after {
+    font-family: var(--pa-font) !important;
+    font-size: 11.5px;
+    color: #409CFF;
+}
+
+/* Apple HIG Pill Toggle Switches (pure CSS, zero JS changes) */
+.pa-settings-shell .pa-enable-toggle input[type="checkbox"],
+.pa-settings-shell .pa-ui-switch input[type="checkbox"],
+.pa-settings-shell .pa-check:not(.pa-check-sm) input[type="checkbox"] {
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    width: 40px !important;
+    height: 24px !important;
+    min-width: 40px;
+    flex: none;
+    margin: 0 !important;
+    padding: 0 !important;
+    border-radius: 999px !important;
+    background: rgba(255, 255, 255, 0.16) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    position: relative;
+    cursor: pointer;
+    transition: background-color 180ms ease, border-color 180ms ease;
+}
+.pa-settings-shell .pa-enable-toggle input[type="checkbox"]::after,
+.pa-settings-shell .pa-ui-switch input[type="checkbox"]::after,
+.pa-settings-shell .pa-check:not(.pa-check-sm) input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
+    transition: transform 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+.pa-settings-shell .pa-enable-toggle input[type="checkbox"]:checked,
+.pa-settings-shell .pa-ui-switch input[type="checkbox"]:checked,
+.pa-settings-shell .pa-check:not(.pa-check-sm) input[type="checkbox"]:checked {
+    background: #30D158 !important;
+    border-color: #30D158 !important;
+}
+.pa-settings-shell .pa-enable-toggle input[type="checkbox"]:checked::after,
+.pa-settings-shell .pa-ui-switch input[type="checkbox"]:checked::after,
+.pa-settings-shell .pa-check:not(.pa-check-sm) input[type="checkbox"]:checked::after {
+    transform: translateX(16px);
+}
+.pa-settings-shell input[type="checkbox"]:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+/* Form layout & rhythm inside Settings cards */
+.pa-settings-shell .pa-settings-form {
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.pa-settings-shell .pa-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 !important;
+}
+.pa-settings-shell .pa-field-row {
+    gap: 14px;
+    margin: 0 !important;
+}
+.pa-settings-shell .pa-field-label {
+    font-family: var(--pa-font) !important;
+    font-size: 12.5px !important;
+    font-weight: 500 !important;
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    color: #AEAEB2 !important;
+    margin: 0 !important;
+}
+.pa-settings-shell .pa-field > .pa-muted,
+.pa-settings-shell .pa-settings-form > .pa-muted {
+    margin: 0 !important;
+    font-size: 12px !important;
+    line-height: 1.45 !important;
+    color: #8E8E93 !important;
+}
+.pa-settings-shell .pa-settings-form input:not([type="checkbox"]),
+.pa-settings-shell .pa-settings-form select:not([size]) {
+    height: 36px;
+    padding: 0 11px !important;
+    font-size: 13.5px !important;
+}
+.pa-settings-shell .pa-settings-form textarea {
+    padding: 10px 12px !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+}
+.pa-settings-shell .pa-check:not(.pa-check-sm) {
+    display: flex !important;
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 11px 14px;
+    margin: 0 !important;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 13px;
+    line-height: 1.45;
+    color: #F5F5F7;
+    cursor: pointer;
+}
+.pa-settings-shell .pa-check-sm {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    color: #AEAEB2;
+    cursor: pointer;
+}
+.pa-settings-shell .pa-check-sm input[type="checkbox"] {
+    accent-color: #0A84FF;
+    width: 15px;
+    height: 15px;
+}
+
+/* Provider key status & Model tools */
+.pa-settings-shell .pa-key-status {
+    margin: 0 !important;
+    padding: 10px 13px !important;
+    border-radius: 10px !important;
+    font-size: 12.5px !important;
+    line-height: 1.45;
+    border: 1px solid rgba(48, 209, 88, 0.26) !important;
+    background: rgba(48, 209, 88, 0.08) !important;
+    color: #D1FADF !important;
+}
+.pa-settings-shell .pa-key-status.is-warn {
+    border-color: rgba(255, 159, 10, 0.30) !important;
+    background: rgba(255, 159, 10, 0.10) !important;
+    color: #FFD08A !important;
+}
+.pa-settings-shell .pa-advanced,
+.pa-settings-shell .pa-agent-roles,
+.pa-settings-shell .pa-conn-details {
+    margin: 0 !important;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.pa-settings-shell .pa-advanced > summary,
+.pa-settings-shell .pa-agent-roles > summary,
+.pa-settings-shell .pa-conn-details > summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    color: #AEAEB2;
+    margin: 0;
+}
+.pa-settings-shell .pa-advanced[open] > summary,
+.pa-settings-shell .pa-agent-roles[open] > summary,
+.pa-settings-shell .pa-conn-details[open] > summary {
+    margin-bottom: 12px;
+    color: #F5F5F7;
+}
+.pa-settings-shell .pa-model-tools {
+    gap: 8px;
+    margin-bottom: 2px;
+}
+.pa-settings-shell .pa-model-select {
+    min-height: 150px;
+    padding: 6px !important;
+    font-size: 12.5px !important;
+}
+.pa-settings-shell .pa-model-select[hidden] {
+    display: none !important;
+}
+.pa-settings-shell .pa-settings-actions {
+    gap: 8px;
+    margin-top: 4px;
+}
+.pa-settings-shell .pa-settings-status {
+    margin-top: 0;
+    font-size: 12.5px;
+    color: #AEAEB2;
+}
+.pa-settings-shell .pa-settings-status:empty {
+    display: none;
+}
+
+/* API Keys grouped macOS list */
+.pa-settings-shell .pa-key-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.02);
+    overflow: hidden;
+}
+.pa-settings-shell .pa-key-list .pa-key-row {
+    display: grid;
+    grid-template-columns: minmax(215px, 260px) minmax(0, 1fr);
+    gap: 8px 14px;
+    align-items: center;
+    padding: 13px 15px !important;
+    border: 0 !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07) !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+}
+.pa-settings-shell .pa-key-list .pa-key-row:last-child {
+    border-bottom: 0 !important;
+}
+.pa-settings-shell .pa-key-list .pa-key-row.is-active {
+    background: rgba(10, 132, 255, 0.065) !important;
+    box-shadow: inset 3px 0 0 #0A84FF !important;
+}
+.pa-settings-shell .pa-key-name {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    font-size: 13px;
+}
+.pa-settings-shell .pa-key-name > strong {
+    font-weight: 600;
+    color: #F5F5F7;
+    line-height: 1.3;
+}
+.pa-settings-shell .pa-key-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+}
+.pa-settings-shell .pa-key-input {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    min-width: 0;
+}
+.pa-settings-shell .pa-key-input input {
+    height: 34px;
+    padding: 0 10px !important;
+    font-size: 13px !important;
+    border-radius: 8px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+    color: #F5F5F7 !important;
+}
+.pa-settings-shell .pa-key-input input:focus {
+    border-color: #0A84FF !important;
+    box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.30) !important;
+    outline: none;
+}
+.pa-settings-shell .pa-key-save {
+    background: rgba(10, 132, 255, 0.14) !important;
+    border-color: rgba(10, 132, 255, 0.32) !important;
+    color: #409CFF !important;
+}
+.pa-settings-shell .pa-key-save:hover {
+    background: #0A84FF !important;
+    border-color: #0A84FF !important;
+    color: #FFFFFF !important;
+}
+.pa-settings-shell .pa-key-msg {
+    font-size: 12px;
+    color: #AEAEB2;
+}
+
+/* Profiles & Connections cards inside Settings */
+.pa-settings-shell .pa-profile-list {
+    gap: 8px;
+    margin-bottom: 12px;
+}
+.pa-settings-shell .pa-profile-row {
+    padding: 12px 14px !important;
+    border-radius: 11px !important;
+    background: rgba(255, 255, 255, 0.025) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+.pa-settings-shell .pa-profile-form {
+    padding: 14px 16px !important;
+    border-style: solid !important;
+    border-color: rgba(255, 255, 255, 0.10) !important;
+    background: rgba(255, 255, 255, 0.02) !important;
+    border-radius: 12px !important;
+}
+.pa-settings-shell .pa-settings-more {
+    margin: 0 !important;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 12.5px !important;
+    color: #8E8E93 !important;
+    line-height: 1.5;
+}
+.pa-settings-shell .pa-route-note {
+    padding: 10px 13px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 12px;
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+@media (max-width: 720px) {
+    .pa-settings-shell {
+        padding: 16px 14px 80px;
+    }
+    .pa-settings-shell .pa-key-list .pa-key-row {
+        grid-template-columns: 1fr;
+    }
+}

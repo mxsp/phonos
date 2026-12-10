@@ -50,12 +50,14 @@ MANAGED_LABEL = "phonos.managed"
 MODEL_LIBRARY_LABEL = "phonos.model"
 NOTEBOOK_SESSION_LABEL = "phonos.notebook.session"
 NOTEBOOK_ID_LABEL = "phonos.notebook.id"
-_NOTEBOOK_NAME_PREFIXES = ("phonos-nb-", "phonos-notebook-", "phonos-wolfram-svc")
+SANDBOX_LABEL = "phonos.sandbox"
+_NOTEBOOK_NAME_PREFIXES = ("phonos-nb-", "phonos-notebook-", "phonos-wolfram-svc", "phonos-sbx-")
 _NOTEBOOK_IMAGE_PREFIXES = (
     "phonos/notebook-kernel",
     "phonos-notebook-kernel",
     "phonos/wolfram-svc",
     "phonos-wolfram-svc",
+    "phonos/sandbox",
     "quay.io/jupyter/",
     "jupyter/",
 )
@@ -508,8 +510,22 @@ def _health_from_status(s: str) -> Optional[str]:
     return None
 
 
+def _is_notebook_sandbox(labels: Dict[str, str], name: str = "", image: str = "") -> bool:
+    if labels.get(SANDBOX_LABEL) or labels.get("phonos.sandbox.image"):
+        return True
+    clean_name = (name or "").lstrip("/").lower()
+    if clean_name.startswith("phonos-sbx-"):
+        return True
+    clean_img = (image or "").strip().lower()
+    if clean_img.startswith("phonos/sandbox"):
+        return True
+    return False
+
+
 def _is_notebook_kernel(labels: Dict[str, str], name: str = "", image: str = "") -> bool:
-    if labels.get(NOTEBOOK_SESSION_LABEL) or labels.get(NOTEBOOK_ID_LABEL):
+    if labels.get(NOTEBOOK_SESSION_LABEL) or labels.get(NOTEBOOK_ID_LABEL) or _is_notebook_sandbox(labels, name=name, image=image):
+        return True
+    if any(str(k).startswith("phonos.notebook.") for k in labels):
         return True
     clean_name = (name or "").lstrip("/").lower()
     if any(clean_name.startswith(p) for p in _NOTEBOOK_NAME_PREFIXES):
@@ -535,6 +551,8 @@ def _managed_by(labels: Dict[str, str], name: str = "", image: str = "") -> str:
         return "containers"
     if labels.get(MODEL_LIBRARY_LABEL):
         return "model_library"
+    if _is_notebook_sandbox(labels, name=name, image=image):
+        return "notebook_sandbox"
     if _is_notebook_kernel(labels, name=name, image=image) or labels.get("phonos.kind") == "notebook":
         return "notebook_kernel"
     return "other"
@@ -563,6 +581,7 @@ def _summary(c: Dict[str, Any], other: bool = False) -> Optional[Dict[str, Any]]
     template = (
         labels.get("phonos.template")
         or (f"model-{labels[MODEL_LIBRARY_LABEL]}" if labels.get(MODEL_LIBRARY_LABEL) else "")
+        or ("notebook-sandbox" if managed_by == "notebook_sandbox" else "")
         or ("notebook-kernel" if managed_by == "notebook_kernel" else "")
     )
     out = {

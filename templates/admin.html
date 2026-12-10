@@ -13,7 +13,11 @@
 </head>
 <body>
     {% include '_beta_banner.html' %}
-    <main style="padding: var(--space-6); max-width: 1400px; margin: 0 auto;">
+    <div class="phonos-rail-frame">
+    {% set sidebar_active = 'admin' %}
+    {% set sidebar_default_collapsed = True %}
+    {% include 'partials/_app_sidebar.html' %}
+    <main class="phonos-rail-main" style="padding: var(--space-6); max-width: 1400px; margin: 0 auto;">
         <div class="flex justify-between items-center" style="margin-bottom: var(--space-6); flex-wrap: wrap; gap: 12px;">
             <div>
                 <h1 data-i18n="admin.title">Admin Panel</h1>
@@ -60,6 +64,7 @@
             </div>
         </div>
     </main>
+    </div>
 
     <script>
         function escHtml(v) {

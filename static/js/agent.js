@@ -4601,34 +4601,36 @@
         }
         const settings = config.settings || {};
         const isAdmin = !!(config.user && config.user.is_admin);
-        host.appendChild(h('div', { class: 'pa-panel-head' }, [
+        const shell = h('div', { class: 'pa-settings-shell' });
+        shell.appendChild(h('div', { class: 'pa-panel-head' }, [
             h('div', {}, [h('h2', { text: 'Copilot settings' }),
                 h('p', { class: 'pa-muted', text: isAdmin
                     ? 'Choose a provider and model, add API keys, and tune the harness. Keys are sealed on the server and never shown again.'
                     : 'Only an administrator can change the provider, keys and harness.' })]),
         ]));
         if (settings.env_locked) {
-            host.appendChild(h('div', { class: 'pa-notice', text: 'PHONOS_AGENT_BASE_URL / PHONOS_AGENT_API_KEY is set in the server environment; those values win over this form.' }));
+            shell.appendChild(h('div', { class: 'pa-notice', text: 'PHONOS_AGENT_BASE_URL / PHONOS_AGENT_API_KEY is set in the server environment; those values win over this form.' }));
         }
-        host.appendChild(renderInterfaceSection());
-        host.appendChild(renderEnableCard());
-        host.appendChild(renderProviderSection(host));
-        if (isAdmin) host.appendChild(renderKeysSection(host));
+        shell.appendChild(renderInterfaceSection());
+        shell.appendChild(renderEnableCard());
+        shell.appendChild(renderProviderSection(host));
+        if (isAdmin) shell.appendChild(renderKeysSection(host));
         const rank = levelRank(state.ui.level);
         // Deeper settings appear with the interface level; they are never needed to chat.
         if (rank >= 1) {
-            host.appendChild(renderProfilesSection());
-            host.appendChild(renderCoworkSettings());
+            shell.appendChild(renderProfilesSection());
+            shell.appendChild(renderCoworkSettings());
         }
         if (rank >= 2) {
-            host.appendChild(renderHarnessSection());
-            host.appendChild(renderConnectionsSection());
+            shell.appendChild(renderHarnessSection());
+            shell.appendChild(renderConnectionsSection());
         }
         if (rank < 2) {
-            host.appendChild(h('p', { class: 'pa-muted pa-settings-more', text: rank === 0
+            shell.appendChild(h('p', { class: 'pa-muted pa-settings-more', text: rank === 0
                 ? 'Endpoint profiles, cowork options, the harness prompt and connections appear with the Standard and Expert interface levels.'
                 : 'The harness prompt and connections (Neo4j, literature, embeddings) appear with the Expert interface level.' }));
         }
+        host.appendChild(shell);
     }
 
     // -- interface ----------------------------------------------------------
@@ -4718,6 +4720,7 @@
             const list = (state.settingsModels || []).filter(function (m) {
                 return !term || m.id.toLowerCase().indexOf(term) >= 0 || String(m.name || '').toLowerCase().indexOf(term) >= 0;
             });
+            modelSelect.hidden = !list.length;
             list.slice(0, 500).forEach(function (m) { modelSelect.appendChild(h('option', { value: m.id, text: modelLabel(m) })); });
             if (chosen && list.some(function (m) { return m.id === chosen; })) modelSelect.value = chosen;
             const info = state.settingsModelsInfo || {};
@@ -4764,6 +4767,7 @@
                     : 'Add your ' + preset.label + ' key under API keys below, then save.');
             modelMeta.textContent = 'Press Save to switch to ' + preset.label + ', then Load models.';
             clear(modelSelect);
+            modelSelect.hidden = true;
         });
 
         // Editing the URL by hand: follow it with the provider label and a derived models URL.
@@ -4792,7 +4796,7 @@
             h('span', { class: 'pa-field-label', text: 'Model' }),
             h('div', { class: 'pa-model-tools' }, [modelSearch,
                 button('Load models', 'pa-btn pa-btn-sm', function () { loadSettingsModels(true); }, 'refresh'),
-                h('label', { class: 'pa-check pa-check-sm' }, [allToggle, h('span', { text: 'show non-chat' })])]),
+                h('label', { class: 'pa-check pa-check-sm' }, [allToggle, h('span', { text: 'Show non-chat' })])]),
             modelSelect, modelCustom, modelMeta,
         ]);
         form.appendChild(modelField);
@@ -4853,7 +4857,7 @@
             const badge = h('span', { class: 'pa-badge' + (row.set ? ' is-ok' : ' is-warn'),
                 text: row.stored ? 'stored ' + row.stored_hint : (row.env ? 'env ' + row.env_var : 'not set') });
             const active = (config.settings || {}).key_provider === row.id;
-            const save = button('Save', 'pa-btn pa-btn-sm pa-btn-primary', async function () {
+            const save = button('Save', 'pa-btn pa-btn-sm pa-key-save', async function () {
                 if (!input.value.trim()) { status.textContent = 'Paste a key first.'; return; }
                 status.textContent = 'Saving…';
                 try {
@@ -4884,7 +4888,10 @@
             if (remove) remove.setAttribute('aria-label', 'Remove ' + row.label + ' key');
             input.addEventListener('keydown', function (event) { if (event.key === 'Enter') { event.preventDefault(); save.click(); } });
             list.appendChild(h('div', { class: 'pa-key-row' + (active ? ' is-active' : '') }, [
-                h('div', { class: 'pa-key-name' }, [h('strong', { text: row.label }), active ? h('span', { class: 'pa-badge', text: 'main endpoint' }) : null, badge]),
+                h('div', { class: 'pa-key-name' }, [
+                    h('strong', { text: row.label }),
+                    h('div', { class: 'pa-key-badges' }, [active ? h('span', { class: 'pa-badge', text: 'Main endpoint' }) : null, badge]),
+                ]),
                 h('div', { class: 'pa-key-input' }, [input, save, test, remove]),
                 status,
             ]));
@@ -5056,11 +5063,14 @@
                 renderDisabledBanner();
             } catch (err) { status.textContent = err.message; toggle.checked = !toggle.checked; }
         });
-        card.appendChild(h('label', { class: 'pa-check pa-enable-toggle' }, [toggle, h('strong', { text: 'Enable Copilot for all users' })]));
-        card.appendChild(h('p', { class: 'pa-muted', text: settings.enabled_source === 'environment'
-            ? 'Set by ENABLE_COPILOT in the server environment.'
-            : 'Off by default. While off, only administrators see the Copilot tab (to set it up).' }));
-        card.appendChild(status);
+        const copy = h('div', { class: 'pa-enable-copy' }, [
+            h('strong', { text: 'Enable Copilot for all users' }),
+            h('p', { class: 'pa-muted', text: settings.enabled_source === 'environment'
+                ? 'Set by ENABLE_COPILOT in the server environment.'
+                : 'Off by default. While off, only administrators see the Copilot tab (to set it up).' }),
+            status,
+        ]);
+        card.appendChild(h('label', { class: 'pa-enable-toggle' }, [copy, toggle]));
         return card;
     }
 
@@ -5291,7 +5301,9 @@
         if (host.hidden) return;
         host.appendChild(icon('warn', 16));
         host.appendChild(h('span', { text: 'Copilot is off for users; only administrators see it. Configure and test an endpoint, then switch it on.' }));
-        host.appendChild(button(isCompact() ? 'Set up' : 'Open settings', 'pa-btn pa-btn-sm', function () { goToTab('settings'); }));
+        if (state.tab !== 'settings') {
+            host.appendChild(button(isCompact() ? 'Set up' : 'Open settings', 'pa-btn pa-btn-sm', function () { goToTab('settings'); }));
+        }
         const dismiss = button('', 'pa-icon-btn', function () {
             try { sessionStorage.setItem('phonos-agent-banner-off', '1'); } catch (err) { /* ignore */ }
             host.hidden = true;
@@ -6610,6 +6622,7 @@
         if (state.frame && state.frame.els && state.frame.items.length) {
             renderFrame();
         }
+        renderDisabledBanner();
     }
 
     function tabButton(key, label) {

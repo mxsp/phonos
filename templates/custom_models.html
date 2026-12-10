@@ -282,8 +282,10 @@
 </head>
 <body>
     {% include '_beta_banner.html' %}
-    {% set admin_active = 'models' %}
-    {% include 'partials/_admin_topbar.html' %}
+    <div class="phonos-rail-frame">
+    {% set sidebar_active = 'custom-models' %}
+    {% set sidebar_default_collapsed = True %}
+    {% include 'partials/_app_sidebar.html' %}
 
     <main class="cm-shell">
         <div class="cm-console-header">
@@ -456,6 +458,7 @@
             </div>
         </section>
     </main>
+    </div>
 
     <div class="cm-toast" id="toast" role="status" aria-live="polite"></div>
 

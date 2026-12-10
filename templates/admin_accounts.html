@@ -18,8 +18,10 @@
 </head>
 <body>
     {% include '_beta_banner.html' %}
-    {% set admin_active = 'settings' %}
-    {% include 'partials/_admin_topbar.html' %}
+    <div class="phonos-rail-frame">
+    {% set sidebar_active = 'settings' %}
+    {% set sidebar_default_collapsed = True %}
+    {% include 'partials/_app_sidebar.html' %}
 
     <main class="hub-shell">
         <aside class="hub-nav" aria-label="Server settings navigation">
@@ -57,6 +59,7 @@
             {% include 'partials/hub/panel_dependencies.html' %}
         </section>
     </main>
+    </div>
 
     {% include 'partials/hub/modals.html' %}
 

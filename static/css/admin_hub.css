@@ -784,3 +784,324 @@
     color: var(--text-secondary);
     line-height: 1.5;
 }
+
+/* ==========================================================================
+   APPLE HIG DARK MODE POLISH FOR SERVER SETTINGS & ADMIN HUB PANELS
+   ========================================================================== */
+.hub-panel {
+    gap: 18px;
+}
+.hub-head {
+    background: #1C1C1E;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 14px;
+    padding: 16px 20px;
+}
+.hub-head h1 {
+    font-family: var(--hig-font-display, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif);
+    font-size: 18px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: #F5F5F7;
+}
+.hub-head p {
+    font-size: 13px;
+    color: #AEAEB2;
+}
+.hub-head-actions .btn {
+    text-transform: none;
+    letter-spacing: 0;
+    border-radius: 9px;
+}
+.hub-nav-title {
+    font-family: var(--hig-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: #8E8E93;
+}
+.hub-tab {
+    border-radius: 9px;
+    font-size: 13.5px;
+    font-weight: 500;
+    transition: background-color 150ms ease, color 150ms ease;
+}
+.hub-tab[aria-selected="true"] {
+    color: #409CFF;
+    border-color: rgba(10, 132, 255, 0.28);
+    background: rgba(10, 132, 255, 0.14);
+}
+.hub-dot.ok { background: #30D158; }
+.hub-dot.warn { background: #FF9F0A; }
+.hub-dot.error { background: #FF453A; }
+
+/* Health & Overview tiles */
+.hub-overall {
+    border-radius: 999px;
+    padding: 0 13px;
+    font-family: var(--hig-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+.hub-overall::before {
+    border-radius: 50%;
+}
+.hub-overall.ok { color: #30D158; border-color: rgba(48, 209, 88, 0.30); background: rgba(48, 209, 88, 0.10); }
+.hub-overall.warn { color: #FF9F0A; border-color: rgba(255, 159, 10, 0.32); background: rgba(255, 159, 10, 0.10); }
+.hub-overall.error { color: #FF6961; border-color: rgba(255, 69, 58, 0.32); background: rgba(255, 69, 58, 0.10); }
+
+.hub-tiles {
+    gap: 14px;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+}
+.hub-tile {
+    background: #1C1C1E;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 14px;
+    padding: 16px 18px;
+}
+.hub-tile.ok { border-color: rgba(48, 209, 88, 0.24); }
+.hub-tile.warn { border-color: rgba(255, 159, 10, 0.28); }
+.hub-tile.error { border-color: rgba(255, 69, 58, 0.28); }
+.hub-tile-label {
+    font-family: var(--hig-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    color: #AEAEB2;
+}
+.hub-tile-value {
+    font-family: var(--hig-font-display, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif);
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    color: #F5F5F7;
+}
+.hub-bar {
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+.hub-bar > i { border-radius: 999px; background: #0A84FF; }
+.hub-tile.ok .hub-bar > i { background: #30D158; }
+.hub-tile.warn .hub-bar > i { background: #FF9F0A; }
+.hub-tile.error .hub-bar > i { background: #FF453A; }
+
+.hub-grid-2 {
+    gap: 16px;
+}
+.hub-panel .card {
+    background: #1C1C1E;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 14px;
+    overflow: hidden;
+}
+.hub-panel .card-header {
+    padding: 14px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.hub-panel .card-body {
+    padding: 18px;
+}
+.hub-url {
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 9px 12px;
+}
+.hub-note {
+    border-style: solid;
+    border-color: rgba(255, 255, 255, 0.09);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    padding: 11px 13px;
+}
+.hub-kv dt,
+.hub-kv-line > span:first-child {
+    font-family: var(--hig-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+    font-size: 12px;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    color: #8E8E93;
+}
+
+/* API Keys & Provider Cards: 2 roomy columns, aligned buttons, no truncated placeholders */
+.hub-prov-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr));
+    gap: 16px;
+}
+.hub-prov {
+    background: #1C1C1E;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 14px;
+    padding: 18px 20px;
+    gap: 12px;
+}
+.hub-prov.ok { border-color: rgba(48, 209, 88, 0.26); }
+.hub-prov.warn { border-color: rgba(255, 159, 10, 0.28); }
+.hub-prov.error { border-color: rgba(255, 69, 58, 0.28); }
+.hub-prov h3 {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #F5F5F7;
+}
+.hub-prov p {
+    font-size: 12.5px;
+    color: #AEAEB2;
+}
+.hub-prov .hub-actions {
+    margin-top: auto;
+    padding-top: 4px;
+}
+.hub-badge,
+.hub-chip,
+.hub-role {
+    border-radius: 999px;
+    font-family: var(--hig-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    padding: 2px 9px;
+}
+.hub-badge.ok,
+.hub-role.admin {
+    color: #30D158;
+    border-color: rgba(48, 209, 88, 0.28);
+    background: rgba(48, 209, 88, 0.12);
+}
+.hub-badge.env {
+    color: #409CFF;
+    border-color: rgba(10, 132, 255, 0.28);
+    background: rgba(10, 132, 255, 0.12);
+}
+.hub-badge.warn {
+    color: #FF9F0A;
+    border-color: rgba(255, 159, 10, 0.30);
+    background: rgba(255, 159, 10, 0.12);
+}
+.hub-badge.error {
+    color: #FF6961;
+    border-color: rgba(255, 69, 58, 0.30);
+    background: rgba(255, 69, 58, 0.12);
+}
+.hub-badge.none {
+    color: #AEAEB2;
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+}
+.hub-test-out {
+    border-radius: 10px;
+    border-color: rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.03);
+}
+.hub-test-out.ok {
+    color: #30D158;
+    border-color: rgba(48, 209, 88, 0.28);
+    background: rgba(48, 209, 88, 0.08);
+}
+.hub-test-out.error {
+    color: #FF6961;
+    border-color: rgba(255, 69, 58, 0.28);
+    background: rgba(255, 69, 58, 0.08);
+}
+
+/* Segments, Switches, Modals, Drawers & Menus */
+.hub-segment label {
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border-color: rgba(255, 255, 255, 0.09);
+    padding: 13px 15px;
+    transition: border-color 160ms ease, background-color 160ms ease;
+}
+.hub-segment label:has(input:checked) {
+    border-color: rgba(10, 132, 255, 0.44);
+    background: rgba(10, 132, 255, 0.12);
+}
+.hub-segment input,
+.hub-switch input {
+    accent-color: #0A84FF;
+}
+.hub-restart-note {
+    border-radius: 11px;
+    border-color: rgba(255, 159, 10, 0.32);
+    background: rgba(255, 159, 10, 0.09);
+    color: #FFD08A;
+}
+.hub-modal {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    background: rgba(0, 0, 0, 0.56);
+}
+.hub-modal-box,
+.hub-drawer,
+.hub-menu-list,
+.hub-toast {
+    background: rgba(28, 28, 30, 0.94);
+    backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 16px;
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.55);
+}
+.hub-drawer {
+    border-radius: 16px 0 0 16px;
+}
+.hub-menu-list {
+    border-radius: 12px;
+    padding: 5px;
+}
+.hub-menu-list button {
+    border-radius: 8px;
+}
+.hub-toast {
+    border-radius: 12px;
+    border-color: rgba(10, 132, 255, 0.38);
+}
+.upd-progress-wrap,
+.upd-notes-box,
+.upd-hint-box {
+    border-radius: 11px;
+    border-color: rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.03);
+}
+.upd-progress-track {
+    border-radius: 999px;
+}
+.upd-progress-bar {
+    border-radius: 999px;
+    background: #0A84FF;
+}
+.upd-notes-head a {
+    color: #409CFF;
+}
+.ml-ffc-token {
+    border-radius: 11px;
+    border-color: rgba(48, 209, 88, 0.30);
+    background: rgba(48, 209, 88, 0.08);
+}
+.ml-card,
+.ml-downloads,
+.ml-dl-item,
+.ml-specs,
+.ml-conn-banner,
+.ml-error-card {
+    border-radius: 14px;
+}
+.ml-pill,
+.ml-chip {
+    border-radius: 999px;
+}
+.ml-card-icon,
+.ml-dl-icon {
+    border-radius: 12px;
+}

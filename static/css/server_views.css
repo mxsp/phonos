@@ -1,9 +1,16 @@
 /* Server Settings sections inside the main app (static/js/server_views.js).
    Layout only: the section tabs reuse .settings-subnav (app.css), the panels reuse admin_hub.css. */
-.sv-page { display: flex; flex-direction: column; min-width: 0; }
-.sv-page > .settings-subnav { margin: 0 0 var(--ff-pad, 16px); }
+.sv-page {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 1020px;
+    margin: 0 auto;
+    padding-bottom: 84px;
+}
+.sv-page > .settings-subnav { margin: 0 0 18px; }
 /* All section tabs fit at desktop widths: no fade-out mask over the trailing link there. Narrower
    screens keep the Settings bar's fade, which hints that the row scrolls sideways. */
-@media (min-width: 1400px) { .sv-tabs { -webkit-mask-image: none; mask-image: none; padding-right: 8px; } }
-.sv-tabs-ext { margin-left: auto; color: var(--text-muted); font-size: 12px; }
+@media (min-width: 1200px) { .sv-tabs { -webkit-mask-image: none; mask-image: none; padding-right: 10px; } }
+.sv-tabs-ext { margin-left: auto; color: var(--hig-label-tertiary, #8E8E93) !important; font-size: 12px !important; }
 .sv-denied { max-width: 36rem; }

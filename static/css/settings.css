@@ -93,9 +93,9 @@
 /* The grid owns spacing now, so the per-card inline margins are neutralised. */
 .settings-section .card {
     margin: 0 !important;
-    border-radius: var(--radius-lg, 12px);
-    border: 1px solid var(--border-color, rgba(148, 163, 184, 0.16));
-    background: var(--bg-card, #30404d);
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: var(--bg-card, #1C1C1E);
     overflow: hidden;
 }
 
@@ -147,22 +147,22 @@
 .settings-section .form-select:focus,
 .settings-section .form-textarea:focus {
     outline: none;
-    border-color: var(--accent-primary, #0f9960);
-    box-shadow: 0 0 0 3px var(--accent-primary-soft, rgba(16, 185, 129, 0.16));
+    border-color: var(--accent-primary, #0A84FF);
+    box-shadow: 0 0 0 3px var(--accent-primary-soft, rgba(10, 132, 255, 0.28));
 }
 
 /* Legal links read as a list, not a stack of buttons. */
 .settings-section#settings-legal .btn-ghost {
     justify-content: flex-start;
     padding: 9px 12px;
-    border-radius: var(--radius-md, 8px);
-    font-size: 12.5px;
+    border-radius: 9px;
+    font-size: 13px;
     font-weight: 500;
-    border: 1px solid var(--border-color, rgba(148, 163, 184, 0.14));
+    border: 1px solid rgba(255, 255, 255, 0.10);
 }
 
 .settings-section#settings-legal .btn-ghost:hover {
-    border-color: var(--accent-primary, #0f9960);
+    border-color: var(--accent-primary, #0A84FF);
 }
 
 /* ── Profile picture block ── */

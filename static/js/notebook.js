@@ -3383,7 +3383,11 @@ window.NotebookModule = {
         this._initSplitResize();
 
         // Terminal Buttons
-        document.getElementById('new-terminal-btn')?.addEventListener('click', () => this.terminal.connect());
+        document.getElementById('new-terminal-btn')?.addEventListener('click', () => {
+            if (!this.terminal.term) this.terminal.init('terminal-container');
+            this.terminal.connect({ force: true });
+            setTimeout(() => this.terminal.fit(), 100);
+        });
         document.getElementById('kill-terminal-btn')?.addEventListener('click', () => this.terminal.disconnect());
 
         // Stop All Kernels button
@@ -6257,7 +6261,7 @@ window.NotebookModule = {
         if (this.kernel.isConnecting()) {
             this.showToast(window.i18n ? window.i18n.t('notebook.kernelStarting') : 'Kernel is starting...', 1500);
             var result = await this.kernel.waitForConnection();
-            if (result) this.terminal.connect();
+            if (result && this.terminal && this.terminal.term) this.terminal.connect();
             return result;
         }
 
@@ -6274,7 +6278,7 @@ window.NotebookModule = {
         }
 
         var result = await this.kernel.connect(this.notebookId);
-        if (result) this.terminal.connect();
+        if (result && this.terminal && this.terminal.term) this.terminal.connect();
         return result;
     },
 
@@ -10631,64 +10635,122 @@ class TerminalConnection {
         this.resizeObserver.observe(this.container);
     }
 
-    connect() {
-        if (this.connected) return;
-        
-        // We reuse the kernel socket connection if available, or create a new one?
-        // Actually, the backend 'socket_handlers_notebook.py' handles terminal events on the same namespace '/notebook'.
-        // So we should use the existing socket from KernelManager if possible, or wait for it.
-        
-        if (!this.module.kernel.socket) {
-            if (this.term) this.term.writeln('\r\n\x1b[33mWaiting for connection...\x1b[0m\r\n');
+    connect(opts = {}) {
+        const force = Boolean(opts && opts.force);
+
+        // Do not start a backend shell before the xterm UI is mounted (otherwise
+        // the initial shell prompt is dropped and this.connected blocks later connects).
+        if (!this.term) return;
+
+        const activeSessionId = this.module.kernel && this.module.kernel.sessionId;
+        const activeSocket = this.module.kernel && this.module.kernel.socket;
+
+        if (!activeSocket || !activeSocket.connected) {
+            this.connected = false;
+            this.connecting = false;
+            this.term.writeln('\r\n\x1b[33mWaiting for kernel socket connection...\x1b[0m\r\n');
             return;
         }
 
-        this.socket = this.module.kernel.socket;
-
-        if (!this.module.kernel.sessionId) {
-             if (this.term) this.term.writeln('\r\n\x1b[33mNo active kernel session. Start a kernel first.\x1b[0m\r\n');
-             return;
+        if (!activeSessionId) {
+            this.connected = false;
+            this.connecting = false;
+            this.term.writeln('\r\n\x1b[33mNo active kernel session. Start a kernel first.\x1b[0m\r\n');
+            return;
         }
 
-        if (this.term) this.term.writeln('\r\n\x1b[32mConnecting to terminal...\x1b[0m\r\n');
-        
-        this.socket.emit('terminal:start', { 
-            session_id: this.module.kernel.sessionId,
-            cols: this.term ? this.term.cols : 80,
-            rows: this.term ? this.term.rows : 24
-        });
+        if (force || (this.sessionId && this.sessionId !== activeSessionId)) {
+            if (this.connected || this.connecting) {
+                this.disconnect({ silent: true });
+            }
+        } else if (this.connected || this.connecting) {
+            this.term.focus();
+            return;
+        }
 
-        // Set up listeners (ensure we don't duplicate if called multiple times)
+        this.socket = activeSocket;
+        this.sessionId = activeSessionId;
+        this.connecting = true;
+        this.connected = false;
+
+        // Register listeners BEFORE emitting terminal:start so fast responses are never missed.
         this.socket.off('terminal:output');
         this.socket.off('terminal:ready');
         this.socket.off('terminal:error');
+        this.socket.off('terminal:closed');
+        if (this._onSocketDisconnect) {
+            this.socket.off('disconnect', this._onSocketDisconnect);
+        }
 
         this.socket.on('terminal:output', (data) => {
-            if (this.term) this.term.write(data.data);
+            if (this.term && data && typeof data.data === 'string') {
+                this.term.write(data.data);
+            }
         });
-        
+
         this.socket.on('terminal:ready', () => {
+            this.connecting = false;
             this.connected = true;
             if (this.term) {
-                this.term.writeln('\r\n\x1b[32mTerminal connected.\x1b[0m\r\n');
+                this.term.writeln('\x1b[32mTerminal connected.\x1b[0m\r\n');
+                if (this.fitAddon) {
+                    try { this.fitAddon.fit(); } catch (e) { /* ignore */ }
+                    this.socket.emit('terminal:resize', {
+                        cols: this.term.cols || 80,
+                        rows: this.term.rows || 24
+                    });
+                }
                 this.term.focus();
             }
         });
 
         this.socket.on('terminal:error', (data) => {
-            if (this.term) this.term.writeln(`\r\n\x1b[31mError: ${data.message}\x1b[0m\r\n`);
+            this.connecting = false;
+            this.connected = false;
+            const msg = (data && data.message) ? data.message : 'Unable to connect to terminal';
+            if (this.term) this.term.writeln(`\r\n\x1b[31mError: ${msg}\x1b[0m\r\n`);
+        });
+
+        this.socket.on('terminal:closed', (data) => {
+            this.connecting = false;
+            this.connected = false;
+            const reason = (data && data.reason) ? data.reason : 'Terminal closed';
+            if (this.term) this.term.writeln(`\r\n\x1b[33m${reason}. Click + to reconnect.\x1b[0m\r\n`);
+        });
+
+        this._onSocketDisconnect = () => {
+            this.connecting = false;
+            this.connected = false;
+        };
+        this.socket.on('disconnect', this._onSocketDisconnect);
+
+        if (this.fitAddon) {
+            try { this.fitAddon.fit(); } catch (e) { /* ignore */ }
+        }
+        this.term.writeln('\r\n\x1b[32mConnecting to terminal...\x1b[0m');
+
+        this.socket.emit('terminal:start', {
+            session_id: activeSessionId,
+            cols: this.term.cols || 80,
+            rows: this.term.rows || 24
         });
     }
 
-    disconnect() {
+    disconnect(opts = {}) {
+        const silent = Boolean(opts && opts.silent);
         if (this.socket) {
             this.socket.emit('terminal:stop');
             this.socket.off('terminal:output');
             this.socket.off('terminal:ready');
             this.socket.off('terminal:error');
+            this.socket.off('terminal:closed');
+            if (this._onSocketDisconnect) {
+                this.socket.off('disconnect', this._onSocketDisconnect);
+            }
         }
+        this.connecting = false;
         this.connected = false;
-        if (this.term) {
+        if (!silent && this.term) {
             this.term.writeln('\r\n\x1b[33mTerminal disconnected.\x1b[0m\r\n');
         }
     }

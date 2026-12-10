@@ -6,21 +6,22 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="login.pageTitle">Sign In - Phonos</title>
-    <meta name="description" content="Sign in to Phonos to access AI-powered protein structure prediction, molecular docking, protein design, and your collaborative team workspace.">
+    <meta name="description" content="Sign in to Phonos for protein structure prediction, molecular docking, protein design, and collaborative lab workspaces.">
     <meta name="author" content="Maximilian S-Peter">
     <link rel="canonical" href="{{ url_for('login', _external=True) }}">
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
     {% include '_i18n_scripts.html' %}
     <style>
         :root {
-            --color-bg: #09090b;
-            --color-bg-subtle: #18181b;
-            --color-text-main: #fafafa;
-            --color-text-muted: #a1a1aa;
-            --color-primary: #10B981;
-            --color-primary-glow: rgba(16, 185, 129, 0.5);
-            --font-main: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            --color-bg: #0B0B0D;
+            --color-bg-subtle: #1C1C1E;
+            --color-text-main: #F5F5F7;
+            --color-text-muted: #AEAEB2;
+            --color-primary: #0A84FF;
+            --color-primary-glow: rgba(10, 132, 255, 0.35);
+            --font-main: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", system-ui, sans-serif;
         }
 
         * {
@@ -426,21 +427,21 @@
     <div id="disclaimer-modal" class="modal-overlay">
         <div class="modal-content">
             <div class="modal-title">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #f59e0b;">
-                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                    <line x1="12" y1="9" x2="12" y2="13"/>
-                    <line x1="12" y1="17" x2="12.01" y2="17"/>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color: #8E8E93; flex-shrink: 0;">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="16" x2="12" y2="12"/>
+                    <line x1="12" y1="8" x2="12.01" y2="8"/>
                 </svg>
                 <span data-i18n="disclaimer.title">Important Notice</span>
             </div>
             <div class="modal-text">
                 <p><strong data-i18n="disclaimer.pleaseBeAware">Please be aware:</strong></p>
-                <ul style="margin-left: 1.5rem; margin-top: 0.5rem;">
-                    <li data-i18n="disclaimer.aiDisclaimer">AI models can make mistakes. Always verify important results.</li>
+                <ul style="margin-left: 1.25rem; margin-top: 0.5rem;">
+                    <li data-i18n="disclaimer.aiDisclaimer">Computational models can produce inaccurate predictions. Always verify important results experimentally.</li>
                     <li data-i18n="disclaimer.featureDisclaimer">Some features may require time for proper display.</li>
                 </ul>
             </div>
-            <button id="disclaimer-accept" class="btn-primary" style="margin-top: 0;" data-i18n="disclaimer.understand">I Understand</button>
+            <button type="button" id="disclaimer-accept" class="btn-primary" style="margin-top: 0; width: 100%; min-height: 44px; border-radius: 10px;" data-i18n="disclaimer.understand">Continue</button>
         </div>
     </div>
 
@@ -457,6 +458,7 @@
             acceptBtn.addEventListener('click', function() {
                 sessionStorage.setItem('disclaimer-accepted', 'true');
                 modal.classList.remove('active');
+                modal.style.display = 'none';
             });
 
             // Validation

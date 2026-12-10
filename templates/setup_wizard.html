@@ -12,9 +12,9 @@
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
             min-height: 100vh;
-            background: #09090b;
-            color: #fafafa;
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: #0B0B0D;
+            color: #F5F5F7;
+            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
             display: flex;
             flex-direction: column;
             line-height: 1.5;
@@ -43,13 +43,14 @@
             margin-bottom: 1.75rem;
         }
         .ver-tag {
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 10px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: #10B981;
-            border: 1px solid rgba(16, 185, 129, 0.55);
-            padding: 3px 8px;
+            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+            font-size: 12px;
+            font-weight: 500;
+            color: #AEAEB2;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            border-radius: 999px;
+            padding: 3px 10px;
         }
         h1.headline {
             font-size: 1.85rem;
@@ -79,7 +80,7 @@
             color: #a1a1aa;
             cursor: pointer;
         }
-        .check-row input { margin-top: 3px; accent-color: #10B981; }
+        .check-row input { margin-top: 3px; accent-color: #0A84FF; }
         .btn-primary {
             width: 100%;
             padding: 0.9rem 1rem;
@@ -113,56 +114,57 @@
         .spec-panel {
             width: 100%;
             max-width: 540px;
-            background: #09090b;
-            border: 1px solid rgba(250, 250, 250, 0.65);
-            box-shadow: 10px 10px 0 rgba(16, 185, 129, 0.85);
+            background: #1C1C1E;
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            border-radius: 14px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+            overflow: hidden;
         }
         .spec-panel-head {
-            padding: 12px 16px;
-            border-bottom: 1px solid rgba(250, 250, 250, 0.25);
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 11px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: #d4d4d8;
+            padding: 14px 18px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+            font-size: 13px;
+            font-weight: 600;
+            color: #F5F5F7;
             display: flex;
             justify-content: space-between;
+            align-items: center;
         }
         .spec-panel-body {
-            padding: 18px 16px;
+            padding: 18px;
             display: grid;
             gap: 14px;
         }
         .spec-note {
             font-size: 13px;
-            color: #a1a1aa;
-            line-height: 1.5;
+            color: #AEAEB2;
+            line-height: 1.55;
         }
         .rbac-table {
             width: 100%;
-            border-collapse: collapse;
-            font-size: 12px;
-            border: 1px solid rgba(250, 250, 250, 0.22);
+            border-collapse: separate;
+            border-spacing: 0;
+            font-size: 12.5px;
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            border-radius: 10px;
+            overflow: hidden;
         }
         .rbac-table th, .rbac-table td {
             text-align: left;
-            padding: 8px 10px;
-            border-bottom: 1px solid rgba(250, 250, 250, 0.16);
-            border-right: 1px solid rgba(250, 250, 250, 0.16);
+            padding: 9px 12px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         }
         .rbac-table th {
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 10px;
-            letter-spacing: 0.12em;
-            text-transform: uppercase;
-            color: #a1a1aa;
-            background: rgba(255, 255, 255, 0.04);
+            font-size: 11.5px;
+            font-weight: 500;
+            color: #AEAEB2;
+            background: rgba(255, 255, 255, 0.035);
         }
         .rbac-table td:first-child {
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 11px;
-            color: #10B981;
-            text-transform: uppercase;
+            font-size: 12px;
+            font-weight: 600;
+            color: #409CFF;
+            text-transform: capitalize;
         }
         .visual-stack { width: 100%; max-width: 540px; display: grid; gap: 28px; }
         .deps-panel .deps-actions .btn-primary { width: auto; padding: 0.6rem 1rem; }
@@ -184,7 +186,7 @@
         <section class="content-side">
             <div class="brand-header">
                 <span class="brand-name">Phonos</span>
-                <span class="ver-tag">v{{ version }} // SETUP</span>
+                <span class="ver-tag">v{{ version }} · Setup</span>
             </div>
 
             <h1 class="headline">Initialize Lab Instance</h1>
@@ -227,8 +229,8 @@
             </form>
 
             <div class="auth-footer">
-                <span>100% LOCAL // ZERO TELEMETRY</span>
-                <span>RESEARCH USE ONLY</span>
+                <span>Local deployment · No telemetry</span>
+                <span>For research use</span>
             </div>
         </section>
 
@@ -236,8 +238,8 @@
           <div class="visual-stack">
             <div class="spec-panel deps-panel" aria-labelledby="deps-head">
                 <div class="spec-panel-head">
-                    <span id="deps-head">SYSTEM CHECK // DEPENDENCIES</span>
-                    <span style="color:#10B981;">DOCKER · REDIS · GPU</span>
+                    <span id="deps-head">System Dependencies</span>
+                    <span style="color:#8E8E93;font-size:12px;font-weight:500;">Docker · Redis · GPU</span>
                 </div>
                 <div class="spec-panel-body">
 {% if is_local %}
@@ -250,8 +252,8 @@
             </div>
             <div class="spec-panel">
                 <div class="spec-panel-head">
-                    <span>ACCESS ARCHITECTURE // 2-LAYER RBAC</span>
-                    <span style="color:#10B981;">SQLITE + AES-GCM</span>
+                    <span>Access &amp; Roles</span>
+                    <span style="color:#8E8E93;font-size:12px;font-weight:500;">SQLite · AES-GCM</span>
                 </div>
                 <div class="spec-panel-body">
                     <p class="spec-note">
@@ -271,7 +273,7 @@
                             </tr>
                             <tr>
                                 <td>scientist</td>
-                                <td>Creates projects, registers custom BYOM endpoints, launches Bio-AI jobs and Python kernels.</td>
+                                <td>Creates projects, registers custom BYOM endpoints, launches computational biology jobs and Python kernels.</td>
                             </tr>
                             <tr>
                                 <td>operator</td>
@@ -307,7 +309,7 @@
                 return;
             }
             btn.disabled = true;
-            btn.textContent = 'INITIALIZING LAB...';
+            btn.textContent = 'Setting up lab…';
             try {
                 const res = await fetch('/api/accounts/setup', {
                     method: 'POST',

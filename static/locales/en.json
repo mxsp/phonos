@@ -138,7 +138,7 @@
     "visualizer3D": "3D Visualizer",
     "databases": "Databases",
     "platform": "Platform",
-    "aiModels": "AI Models",
+    "aiModels": "Models",
     "customModels": "Custom Models",
     "modelStore": "Model Store",
     "security": "Security",
@@ -261,7 +261,7 @@
   "disclaimer": {
     "title": "Important Notice",
     "pleaseBeAware": "Please be aware:",
-    "aiDisclaimer": "AI models can make mistakes. Always verify important results.",
+    "aiDisclaimer": "Computational models can produce inaccurate predictions. Always verify important results.",
     "featureDisclaimer": "Some features may require time for proper display and page refresh.",
     "acknowledge": "By continuing, you acknowledge these limitations.",
     "understand": "I Understand, Continue"
@@ -1686,7 +1686,7 @@
     "terminal": "Terminal",
     "documentation": "Documentation",
     "outline": "Outline",
-    "aiModels": "AI Models",
+    "aiModels": "Models",
     "settings": "Settings",
     "keyboardShortcuts": "Keyboard Shortcuts",
     "projectLabel": "PROJECT",
@@ -2884,7 +2884,7 @@
     "pageTitle": "Phonos - Forgot Password"
   },
   "index": {
-    "pageTitle": "Phonos - AI-Powered Molecular Discovery & Protein Structure Prediction"
+    "pageTitle": "Phonos — Molecular Discovery & Structural Biology"
   },
   "login": {
     "pageTitle": "Sign In - Phonos"

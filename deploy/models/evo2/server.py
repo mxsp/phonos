@@ -26,9 +26,12 @@ def infer(body):
     n_tokens = max(1, min(int(float(body.get("num_tokens") or 100)), 4096))
     temperature = body.get("temperature")
     temperature = 0.7 if temperature in (None, "") else max(0.01, float(temperature))
-    kwargs = {"prompt_seqs": [seq], "n_tokens": n_tokens, "temperature": temperature,
-              "top_k": max(1, int(float(body.get("top_k") or 3)))}
-    if body.get("top_p"):
+    raw_top_k = body.get("top_k")
+    top_k = 3 if raw_top_k in (None, "") else max(0, int(float(raw_top_k)))
+    kwargs = {"prompt_seqs": [seq], "n_tokens": n_tokens, "temperature": temperature}
+    if top_k > 0:
+        kwargs["top_k"] = top_k
+    if body.get("top_p") not in (None, "", 0, 0.0, "0", "0.0"):
         kwargs["top_p"] = float(body["top_p"])
     seed = body.get("random_seed")
     if seed not in (None, "", "null"):
@@ -37,7 +40,15 @@ def infer(body):
         torch.manual_seed(min(max(0, int(seed)), 4294967295))
     started = time.time()
     output = MODEL["model"].generate(**kwargs)
-    return {"sequence": output.sequences[0], "sampled_probs": [], "elapsed_ms": int((time.time() - started) * 1000)}
+    elapsed_ms = int((time.time() - started) * 1000)
+    generated_seq = output.sequences[0]
+    resp = {"sequence": generated_seq, "sampled_probs": [], "elapsed_ms": elapsed_ms}
+    if body.get("enable_elapsed_ms_per_token"):
+        n_gen = max(1, len(generated_seq))
+        resp["elapsed_ms_per_token"] = [round(elapsed_ms / n_gen, 3)] * n_gen
+    if body.get("enable_logits"):
+        resp["logits"] = []
+    return resp
 
 
 app = create_app("Evo 2", "/biology/arc/evo2-40b/generate", load, infer)

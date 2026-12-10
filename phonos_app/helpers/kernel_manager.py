@@ -872,9 +872,11 @@ class KernelManager:
 
             # Build labels
             labels = {
+                'phonos.kind': 'notebook',
                 'phonos.notebook.session': session_id,
                 'phonos.notebook.user': str(user_id),
                 'phonos.notebook.id': str(notebook_id),
+                'phonos.notebook.runtime_level': str(runtime_level or 'python'),
             }
             if project_id:
                 labels['phonos.notebook.project'] = str(project_id)

@@ -62,32 +62,46 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
     'type-9':                 (KIND_PROTEIN, KIND_SMILES),      # Boltz2 (optional ligand)
     'boltz2-enhanced':        (KIND_PROTEIN, KIND_SMILES),
     'openfold3':              (KIND_PROTEIN, KIND_SMILES),
+    'alphafold3':             (KIND_PROTEIN, KIND_NUCLEOTIDE, KIND_SMILES),
+    'chai1':                  (KIND_PROTEIN, KIND_NUCLEOTIDE, KIND_SMILES),
+    'omegafold':              (KIND_PROTEIN,),
     'bioemu2':                (KIND_PROTEIN, KIND_NUCLEOTIDE, KIND_SMILES, KIND_MSA),
     'type-5':                 (KIND_PROTEIN, KIND_SMILES),      # fold & dock
     'type-6':                 (KIND_PROTEIN,),                  # metal binding
 
-    # --- Sequence design from a backbone ---
+    # --- Sequence design, stability, pockets & structure search from a backbone ---
     'proteinmpnn-re':         (KIND_STRUCTURE,),
     'type-4':                 (KIND_STRUCTURE,),
+    'ligandmpnn':             (KIND_STRUCTURE,),
     'type-12':                (KIND_STRUCTURE,),                # RFDiffusion
     'thermompnn':             (KIND_STRUCTURE,),                # ThermoMPNN ddG / SSM
+    'p2rank':                 (KIND_STRUCTURE,),
+    'foldseek':               (KIND_STRUCTURE,),
 
     # --- Docking: receptor structure + ligand ---
     'type-3':                 (KIND_STRUCTURE, KIND_LIGAND, KIND_SMILES),
     'diffdock-re':            (KIND_STRUCTURE, KIND_LIGAND, KIND_SMILES),
+    'gnina':                  (KIND_STRUCTURE, KIND_LIGAND, KIND_SMILES),
 
-    # --- Small molecules ---
+    # --- Small molecules & perturbations ---
     'molmim':                 (KIND_SMILES, KIND_LIGAND),
     'genmol':                 (KIND_SMILES, KIND_LIGAND),
     'admet-ai':               (KIND_SMILES, KIND_LIGAND),
     'reinvent4':              (KIND_SMILES,),
+    'chemberta':              (KIND_SMILES, KIND_LIGAND),
+    'cellgemma':              (KIND_SMILES,),
 
-    # --- Nucleotides & alignments ---
+    # --- Nucleotides, alignments & protein language models ---
     'type-8':                 (KIND_NUCLEOTIDE,),               # Evo2 (legacy id)
     'evo2':                   (KIND_NUCLEOTIDE,),
     'alphagenome':            (KIND_NUCLEOTIDE,),
+    'dnabert2':               (KIND_NUCLEOTIDE,),
+    'nucleotide-transformer': (KIND_NUCLEOTIDE,),
     'msa-search':             (KIND_PROTEIN,),
     'amplify':                (KIND_PROTEIN,),
+    'esm2':                   (KIND_PROTEIN,),
+    'prott5':                 (KIND_PROTEIN,),
+    'prostt5':                (KIND_PROTEIN,),
 }
 
 # How a payload reaches the target model's form. 'sequence' fills the sequence
@@ -452,7 +466,7 @@ def _payload_from_json(content: str) -> Dict[str, Any]:
                             if isinstance(item, str):
                                 candidate = item
                             elif isinstance(item, dict):
-                                candidate = item.get('smiles') or item.get('smi')
+                                candidate = item.get('smiles') or item.get('smi') or item.get('sample')
                             else:
                                 candidate = None
                             take_smiles(candidate, f'{label}_{i + 1}')

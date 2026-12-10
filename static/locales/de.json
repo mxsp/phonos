@@ -138,7 +138,7 @@
     "visualizer3D": "3D-Visualizer",
     "databases": "Datenbanken",
     "platform": "Plattform",
-    "aiModels": "KI-Modelle",
+    "aiModels": "Modelle",
     "customModels": "Eigene Modelle",
     "modelStore": "Modell-Store",
     "security": "Sicherheit",
@@ -263,7 +263,7 @@
   "disclaimer": {
     "title": "Wichtiger Hinweis",
     "pleaseBeAware": "Bitte beachten Sie:",
-    "aiDisclaimer": "KI-Modelle können Fehler machen. Überprüfen Sie wichtige Ergebnisse immer.",
+    "aiDisclaimer": "Rechenmodelle können ungenaue Vorhersagen liefern. Überprüfen Sie wichtige Ergebnisse immer.",
     "featureDisclaimer": "Einige Funktionen benötigen möglicherweise Zeit für die ordnungsgemäße Anzeige und Seitenaktualisierung.",
     "acknowledge": "Durch Fortfahren bestätigen Sie diese Einschränkungen.",
     "understand": "Verstanden, fortfahren"
@@ -1692,7 +1692,7 @@
     "terminal": "Terminal",
     "documentation": "Dokumentation",
     "outline": "Gliederung",
-    "aiModels": "KI-Modelle",
+    "aiModels": "Modelle",
     "settings": "Einstellungen",
     "keyboardShortcuts": "Tastaturkürzel",
     "projectLabel": "PROJEKT",
@@ -2890,7 +2890,7 @@
     "pageTitle": "Phonos - Passwort vergessen"
   },
   "index": {
-    "pageTitle": "Phonos - KI-gestützte molekulare Entdeckung & Proteinstrukturvorhersage"
+    "pageTitle": "Phonos — Molekulare Forschung & Strukturbiologie"
   },
   "login": {
     "pageTitle": "Anmelden - Phonos"

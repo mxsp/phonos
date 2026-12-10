@@ -123,6 +123,110 @@ def plain_sequence(text: str) -> str:
     return "".join(seq)
 
 
+def _coerce_bool_value(value: Any, default: Optional[bool] = None) -> Optional[bool]:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    s = str(value).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def coerce_schema_inputs(model_row: Dict[str, Any], input_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Coerce stringified form values to native JSON types declared in ``input_schema``.
+
+    HTML forms and query payloads frequently pass numbers and booleans as strings
+    (e.g. ``"false"``, ``"50"``). In Python containers doing ``bool(body.get(...))``,
+    ``bool("false")`` silently evaluates to ``True``. Coercing by ``input_schema``
+    prevents 422 errors and inverted boolean flags across all self-hosted models.
+    """
+    raw_schema = model_row.get("input_schema") or []
+    if isinstance(raw_schema, str):
+        try:
+            raw_schema = json.loads(raw_schema)
+        except ValueError:
+            raw_schema = []
+    out = dict(input_data or {})
+    if not isinstance(raw_schema, list):
+        return out
+
+    for field in raw_schema:
+        if not isinstance(field, dict):
+            continue
+        name = field.get("name")
+        if not name or name not in out:
+            continue
+        ftype = str(field.get("type") or "").strip().lower()
+        val = out[name]
+        if ftype in ("boolean", "bool", "checkbox"):
+            coerced = _coerce_bool_value(val, default=None)
+            if coerced is None:
+                out.pop(name, None)
+            else:
+                out[name] = coerced
+        elif ftype in ("number", "integer", "int", "float", "range"):
+            if val is None or (isinstance(val, str) and not val.strip()):
+                out.pop(name, None)
+            elif isinstance(val, bool):
+                out[name] = int(val)
+            elif isinstance(val, str):
+                s = val.strip()
+                try:
+                    num = float(s)
+                    if ftype in ("integer", "int") or (num.is_integer() and "." not in s and "e" not in s.lower()):
+                        out[name] = int(num)
+                    else:
+                        out[name] = num
+                except ValueError:
+                    pass
+        elif ftype in ("array", "list", "object", "json"):
+            if isinstance(val, str):
+                s = val.strip()
+                if not s:
+                    out.pop(name, None)
+                else:
+                    try:
+                        out[name] = json.loads(s)
+                    except ValueError:
+                        pass
+    return out
+
+
+_SIDECAR_BLOB_KEYS = {
+    "structure", "structures", "pdb", "pdbs", "cif", "mmcif", "sdf",
+    "mfasta", "fasta", "ligand_positions", "protein", "input_pdb",
+    "pae", "raw_output",
+}
+
+
+def _extract_sidecar_metadata(body: Any, out_path: str) -> Dict[str, Any]:
+    """Preserve structured sibling metadata (confidences, scores, ensemble stats, physicality)
+    when ``response_output_path`` extracts a single primary text artifact."""
+    if not out_path or not isinstance(body, dict):
+        return {}
+    root_key = out_path.strip().split(".")[0]
+    meta: Dict[str, Any] = {}
+    for k, v in body.items():
+        if k == root_key:
+            if isinstance(v, list):
+                meta[f"{k}_count"] = len(v)
+            continue
+        if k in _SIDECAR_BLOB_KEYS:
+            if isinstance(v, list):
+                meta[f"{k}_count"] = len(v)
+            continue
+        if isinstance(v, str) and len(v) > 2000:
+            continue
+        meta[k] = v
+    return meta
+
+
 def resolve_file_inputs(db, model_row: Dict[str, Any], input_data: Dict[str, Any], project_id: Any) -> Dict[str, Any]:
     """Replace ``file`` fields (a project file id from the form) with that file's text.
 
@@ -275,6 +379,7 @@ def build_upstream_request(
     user_id: Optional[int] = None,
 ) -> Tuple[str, Dict[str, str], Dict[str, Any]]:
     """Construct ``(url, headers, json_payload)`` for the configured ``endpoint_mode``."""
+    input_data = coerce_schema_inputs(model_row, input_data)
     raw_url = (model_row.get("worker_endpoint_url") or "").strip()
     url = validate_endpoint_url(raw_url, allow_private=True)
     mode = (model_row.get("endpoint_mode") or "direct_http").strip().lower()
@@ -389,6 +494,7 @@ def invoke_upstream_sync(
     if not out_path and mode == "openai_compat" and isinstance(body, dict):
         out_path = "choices.0.message.content"
     extracted = _extract_dot_path(body, out_path) if out_path else body
+    sidecar_metadata = _extract_sidecar_metadata(body, out_path)
     content_text, ext = _detect_bio_payload(extracted, preferred_ext=model_row.get("output_format") or "json")
 
     return {
@@ -397,6 +503,7 @@ def invoke_upstream_sync(
         "latency_ms": latency_ms,
         "extension": ext,
         "content": content_text,
+        "metadata": sidecar_metadata,
         "raw_preview": (content_text or "")[:1200],
     }
 
@@ -584,7 +691,24 @@ def execute_custom_model_job_async(
             out_path.write_text(res["content"], encoding="utf-8")
             fsize = out_path.stat().st_size
             exec_sec = round((res.get("latency_ms") or 0) / 1000.0, 3)
-            msg_payload = json.dumps({"format": ext, "output_file": filename, "latency_ms": res.get("latency_ms") or 0})
+            msg_dict: Dict[str, Any] = {
+                "format": ext,
+                "output_file": filename,
+                "latency_ms": res.get("latency_ms") or 0,
+            }
+            sidecar_meta = res.get("metadata") or {}
+            if isinstance(sidecar_meta, dict) and sidecar_meta:
+                meta_filename = f"{job_id}_metadata.json"
+                try:
+                    (out_dir / meta_filename).write_text(json.dumps(sidecar_meta, indent=2), encoding="utf-8")
+                    msg_dict["metadata_file"] = meta_filename
+                except OSError as meta_exc:
+                    logger.warning("Could not persist sidecar metadata for %s: %s", job_id, meta_exc)
+                # Keep inline metadata compact so jobs.message stays small
+                compact_meta = json.dumps(sidecar_meta)
+                if len(compact_meta) <= 16000:
+                    msg_dict["metadata"] = sidecar_meta
+            msg_payload = json.dumps(msg_dict)
 
             with app.app_context():
                 db = get_db()

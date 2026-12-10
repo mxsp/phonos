@@ -231,7 +231,7 @@
 
     function icon(name, size) {
         const paths = {
-            spark: ['M13 2L3 14h7l-1 8 10-12h-7l1-8z'],
+            spark: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'],
             chat: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'],
             tools: ['M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z'],
             close: ['M18 6L6 18', 'M6 6l12 12'],
@@ -3783,14 +3783,42 @@
         bar.appendChild(button('Context', 'pa-link-btn', function () { goToTab('context'); }));
     }
 
+    const SESSION_GRAPH_UID = '__session_graph__';
+
+    function sessionGraphArtifactItem() {
+        const stats = state.graphStats || { totalNodes: 0, totalEdges: 0, running: 0 };
+        const detail = stats.totalNodes
+            ? (stats.totalNodes + ' nodes · ' + (stats.totalEdges || 0) + ' edges')
+            : 'Live interactive session graph';
+        return {
+            uid: SESSION_GRAPH_UID,
+            kind: 'agent_graph',
+            kind_label: 'Interactive Graph',
+            title: 'Agent Graph',
+            subtitle: detail,
+            version: 1,
+            live: true,
+            created_at: state.chat ? (state.chat.updated_at || state.chat.created_at || '') : '',
+        };
+    }
+
+    function isAgentGraphActiveInFrame() {
+        return !!(
+            state.frame &&
+            !state.frame.hidden &&
+            state.frame.active === SESSION_GRAPH_UID &&
+            state.frame.items.some(function (x) { return x.uid === SESSION_GRAPH_UID; })
+        );
+    }
+
     function renderAgentGraphToggle() {
-        const on = !!state.agentGraphOpen;
+        const on = isAgentGraphActiveInFrame();
         const btn = state.stageEls.graphBtn;
         if (btn) {
             btn.classList.toggle('is-active', on);
             btn.setAttribute('aria-pressed', on ? 'true' : 'false');
             const label = btn.querySelector('span');
-            if (label) label.textContent = on ? 'Agent Graph on' : 'Agent Graph';
+            if (label) label.textContent = on ? 'Agent Graph open' : 'Agent Graph';
         }
         const topToggle = state.stageEls.graphToggle;
         if (topToggle) {
@@ -3801,28 +3829,42 @@
                 stats.totalNodes ? String(stats.totalNodes) : '',
                 stats.running > 0 && !on
             );
-            topToggle.title = on ? 'Close the Session Agent Graph (Ctrl+Shift+G)' : 'Open the Session Agent Graph (Ctrl+Shift+G)';
+            topToggle.title = on ? 'Close Agent Graph artifact (Ctrl+Shift+G)' : 'Open Agent Graph as artifact (Ctrl+Shift+G)';
         }
     }
 
     function toggleAgentGraph() {
         const pop = state.stageEls.composerPop;
-        if (pop && !state.agentGraphOpen && pop.close) pop.close();
-        setAgentGraphOpen(!state.agentGraphOpen, { persist: true });
+        const currentlyActive = isAgentGraphActiveInFrame();
+        if (pop && !currentlyActive && pop.close) pop.close();
+        setAgentGraphOpen(!currentlyActive, { persist: true, flash: true });
+    }
+
+    function ensureAgentGraphStage() {
+        if (!state.graphStageEl) {
+            state.graphStageEl = h('div', {
+                class: 'pa-art-graph-stage',
+                'aria-label': 'Interactive Agent Graph',
+            });
+        }
+        return state.graphStageEl;
     }
 
     function ensureAgentGraphMounted() {
         if (state.graphCtrl) return state.graphCtrl;
-        const dock = state.stageEls.graphDock;
-        if (!dock || !window.PhonosAgentGraph) return null;
-        state.graphCtrl = window.PhonosAgentGraph.mount(dock, {
+        const stage = ensureAgentGraphStage();
+        if (!stage || !window.PhonosAgentGraph) return null;
+        state.graphCtrl = window.PhonosAgentGraph.mount(stage, {
             api: api,
             onClose: function () {
                 setAgentGraphOpen(false, { persist: true });
             },
             onToggleFullscreen: function (isFull) {
-                if (state.stageEls.graphDock) {
-                    state.stageEls.graphDock.classList.toggle('is-fullscreen', !!isFull);
+                if (state.graphStageEl) {
+                    state.graphStageEl.classList.toggle('is-fullscreen', !!isFull);
+                }
+                if (state.graphCtrl) {
+                    setTimeout(function () { state.graphCtrl.resize(); }, 50);
                 }
             },
             onStatsChange: function (stats) {
@@ -3847,8 +3889,8 @@
                 } else {
                     prompt = 'Regarding "' + node.label + '", ';
                 }
-                if (state.stageEls.graphDock && state.stageEls.graphDock.classList.contains('is-fullscreen')) {
-                    state.stageEls.graphDock.classList.remove('is-fullscreen');
+                if (state.graphStageEl && state.graphStageEl.classList.contains('is-fullscreen')) {
+                    state.graphStageEl.classList.remove('is-fullscreen');
                     if (state.graphCtrl) {
                         state.graphCtrl.fullscreen = false;
                         if (state.graphCtrl.expandBtn) {
@@ -3895,7 +3937,8 @@
     }
 
     async function syncAgentGraphForChat(options) {
-        if (!state.agentGraphOpen) return;
+        const mountedInView = !!(state.graphStageEl && document.body.contains(state.graphStageEl));
+        if (!state.agentGraphOpen && !mountedInView) return;
         const ctrl = ensureAgentGraphMounted();
         if (!ctrl) return;
         const targetChatId = state.chat ? state.chat.id : null;
@@ -3920,32 +3963,60 @@
         }
     }
 
+    function persistAgentGraphPref(next) {
+        if (state.chat) {
+            api('PUT', '/chats/' + state.chat.id + '/prefs', { agent_graph: next })
+                .then(function (data) { if (data && data.prefs) state.prefs = data.prefs; })
+                .catch(function () { /* non-blocking */ });
+        } else {
+            state.pendingPrefs = Object.assign({}, state.pendingPrefs || {}, { agent_graph: next });
+        }
+    }
+
     function setAgentGraphOpen(open, options) {
         const next = !!open;
         state.agentGraphOpen = next;
-        const dock = state.stageEls.graphDock;
-        if (dock) {
-            dock.hidden = !next;
-            if (!next) dock.classList.remove('is-fullscreen');
-        }
-        renderAgentGraphToggle();
         if (next) {
+            if (!state.frame || !state.frame.els) {
+                state.artifactFocus = SESSION_GRAPH_UID;
+                goToTab('artifacts');
+                renderAgentGraphToggle();
+                if (options && options.persist) persistAgentGraphPref(true);
+                return;
+            }
+            const item = sessionGraphArtifactItem();
+            const items = state.frame.items;
+            const idx = items.findIndex(function (x) { return x.uid === SESSION_GRAPH_UID; });
+            if (idx >= 0) items[idx] = item;
+            else {
+                items.push(item);
+                if (items.length > FRAME_MAX_ITEMS) items.shift();
+            }
+            state.frame.active = SESSION_GRAPH_UID;
+            state.frame.hidden = false;
             setTab('chat');
+            renderFrame(options && options.flash);
             const ctrl = ensureAgentGraphMounted();
             if (ctrl) {
-                ctrl.resize();
+                setTimeout(function () { ctrl.resize(); }, 40);
                 syncAgentGraphForChat({ merge: true });
             }
-        }
-        if (options && options.persist) {
-            if (state.chat) {
-                api('PUT', '/chats/' + state.chat.id + '/prefs', { agent_graph: next })
-                    .then(function (data) { if (data && data.prefs) state.prefs = data.prefs; })
-                    .catch(function () { /* non-blocking */ });
-            } else {
-                state.pendingPrefs = Object.assign({}, state.pendingPrefs || {}, { agent_graph: next });
+        } else {
+            if (state.graphStageEl) state.graphStageEl.classList.remove('is-fullscreen');
+            if (state.frame && state.frame.items) {
+                const had = state.frame.items.some(function (x) { return x.uid === SESSION_GRAPH_UID; });
+                if (had) {
+                    state.frame.items = state.frame.items.filter(function (x) { return x.uid !== SESSION_GRAPH_UID; });
+                    if (state.frame.active === SESSION_GRAPH_UID) {
+                        const last = state.frame.items[state.frame.items.length - 1];
+                        state.frame.active = last ? last.uid : null;
+                    }
+                    renderFrame();
+                }
             }
         }
+        renderAgentGraphToggle();
+        if (options && options.persist) persistAgentGraphPref(next);
     }
 
     function buildChatPanel() {
@@ -3961,14 +4032,7 @@
         chatColumn.appendChild(state.stageEls.planHost);
         chatColumn.appendChild(state.stageEls.messages);
         chatColumn.appendChild(buildComposer());
-        const graphDock = h('section', {
-            class: 'pa-graph-dock',
-            hidden: true,
-            'aria-label': 'Interactive Agent Graph',
-        });
-        state.stageEls.graphDock = graphDock;
         workspace.appendChild(chatColumn);
-        workspace.appendChild(graphDock);
         host.appendChild(workspace);
         return host;
     }
@@ -4120,8 +4184,8 @@
     function renderModelsPanel(host) {
         clear(host);
         const head = h('div', { class: 'pa-panel-head' }, [
-            h('div', {}, [h('h2', { text: 'Bio AI models' }),
-                h('p', { class: 'pa-muted', text: 'Active models on this instance. Copilot validates inputs and proposes runs; you confirm them.' })]),
+            h('div', {}, [h('h2', { text: 'Computational models' }),
+                h('p', { class: 'pa-muted', text: 'Active models on this instance. The assistant validates inputs and proposes runs; you confirm them.' })]),
             button('', 'pa-icon-btn', function () { renderModelsPanel(host); }, 'refresh'),
         ]);
         host.appendChild(head);
@@ -5557,7 +5621,7 @@
     // ---------------------------------------------------------------------
     // artifacts
     // ---------------------------------------------------------------------
-    const ARTIFACT_ICONS = { markdown: 'file', csv: 'list', json: 'file', svg: 'spark', html: 'external', mermaid: 'spark', code: 'terminal', pdb: 'cube', cif: 'cube', fasta: 'file', smiles: 'cube', sdf: 'cube', text: 'file', image: 'spark' };
+    const ARTIFACT_ICONS = { agent_graph: 'graph', markdown: 'file', csv: 'list', json: 'file', svg: 'spark', html: 'external', mermaid: 'spark', code: 'terminal', pdb: 'cube', cif: 'cube', fasta: 'file', smiles: 'cube', sdf: 'cube', text: 'file', image: 'spark' };
 
     // Mol* is large: load it the first time a structure is shown.
     let molstarLoading = null;
@@ -5778,6 +5842,37 @@
 
     function renderArtifactViewer(host, item, options) {
         clear(host);
+        host.classList.toggle('is-graph', !!(item && item.kind === 'agent_graph'));
+        if (item && item.kind === 'agent_graph') {
+            const stage = ensureAgentGraphStage();
+            if (!(options && options.inFrame)) {
+                const bar = h('div', { class: 'pa-art-toolbar' });
+                bar.appendChild(h('span', { class: 'pa-art-badge', text: 'Live' }));
+                if (state.frame && state.frame.els) {
+                    bar.appendChild(button('Beside chat', 'pa-btn pa-btn-sm', function () {
+                        setAgentGraphOpen(true, { persist: true, flash: true });
+                    }, 'sidebar'));
+                }
+                host.appendChild(h('div', { class: 'pa-art-head' }, [
+                    h('div', { class: 'pa-art-title' }, [
+                        icon('graph', 16),
+                        h('strong', { text: item.title || 'Agent Graph' }),
+                        h('span', { class: 'pa-muted', text: item.subtitle || 'Interactive session graph' }),
+                    ]),
+                    bar,
+                ]));
+                const body = h('div', { class: 'pa-art-body is-graph' }, [stage]);
+                host.appendChild(body);
+            } else {
+                host.appendChild(stage);
+            }
+            const ctrl = ensureAgentGraphMounted();
+            if (ctrl) {
+                setTimeout(function () { ctrl.resize(); }, 40);
+                syncAgentGraphForChat({ merge: true });
+            }
+            return;
+        }
         item = Object.assign({}, item, { _full: true });
         host.appendChild(h('div', { class: 'pa-art-head' }, [
             h('div', { class: 'pa-art-title' }, [icon(ARTIFACT_ICONS[item.kind] || 'file', 16),
@@ -5832,36 +5927,44 @@
         let items = [];
         try {
             if ((state.artifactScope || 'chat') === 'chat') {
-                if (!state.chat) { list.appendChild(h('p', { class: 'pa-muted', text: 'Open a chat to see its artifacts.' })); return; }
-                items = (await api('GET', '/chats/' + state.chat.id + '/artifacts')).artifacts || [];
+                if (state.chat) {
+                    items = (await api('GET', '/chats/' + state.chat.id + '/artifacts')).artifacts || [];
+                }
             } else {
                 items = (await api('GET', '/artifacts' + projectQuery('?'))).artifacts || [];
             }
         } catch (err) { list.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
-        if (!items.length) {
-            list.appendChild(h('p', { class: 'pa-muted', text: 'No artifacts yet. Ask Copilot for a report, a results table or a figure.' }));
-            return;
-        }
+        const allItems = [sessionGraphArtifactItem()].concat(items);
         const select = async function (uid, btn) {
             list.querySelectorAll('.pa-art-item').forEach(function (n) { n.classList.remove('is-active'); });
             if (btn) btn.classList.add('is-active');
+            if (uid === SESSION_GRAPH_UID) {
+                renderArtifactViewer(viewer, sessionGraphArtifactItem(), { allowDelete: false });
+                return;
+            }
             viewer.textContent = 'Loading…';
             try {
                 renderArtifactViewer(viewer, await fetchArtifact(uid), { allowDelete: true, onDelete: function () { renderArtifactsPanel(host); } });
             } catch (err) { clear(viewer); viewer.appendChild(h('p', { class: 'pa-error', text: err.message })); }
         };
         let first = null;
-        items.forEach(function (item) {
+        allItems.forEach(function (item) {
             const btn = button('', 'pa-art-item', function () { select(item.uid, btn); });
             btn.setAttribute('role', 'listitem');
             btn.appendChild(icon(ARTIFACT_ICONS[item.kind] || 'file', 15));
+            const metaText = item.uid === SESSION_GRAPH_UID
+                ? (item.subtitle || 'Interactive session graph')
+                : ((item.kind_label || item.kind) + ' · v' + item.version + ' · ' + relativeTime(item.created_at));
             btn.appendChild(h('span', { class: 'pa-art-item-text' }, [
                 h('strong', { text: item.title || item.uid }),
-                h('span', { class: 'pa-muted', text: (item.kind_label || item.kind) + ' · v' + item.version + ' · ' + relativeTime(item.created_at) }),
+                h('span', { class: 'pa-muted', text: metaText }),
             ]));
             list.appendChild(btn);
             if (!first || item.uid === state.artifactFocus) first = { uid: item.uid, btn: btn };
         });
+        if (!items.length) {
+            list.appendChild(h('p', { class: 'pa-muted', style: 'padding: 10px 8px 4px; font-size: 12px;', text: 'Ask Copilot for a report, table, figure, or structure to add more artifacts.' }));
+        }
         if (first) select(first.uid, first.btn);
         state.artifactFocus = null;
     }
@@ -6504,6 +6607,9 @@
             else if (tab === 'workflows') renderWorkflowsPanel(panel);
             else if (tab === 'chat') focusComposer();
         }
+        if (state.frame && state.frame.els && state.frame.items.length) {
+            renderFrame();
+        }
     }
 
     function tabButton(key, label) {
@@ -6693,6 +6799,7 @@
                 const width = Math.max(300, Math.min(maxWidth(rect), rect.right - ev.clientX));
                 state.ui.frame_width = Math.round(width);
                 setFrameWidth(width);
+                if (state.graphCtrl && isAgentGraphActiveInFrame()) state.graphCtrl.resize();
             };
             const up = function () {
                 resizer.removeEventListener('pointermove', move);
@@ -6714,6 +6821,7 @@
             const width = Math.max(300, Math.min(maxWidth(rect), current + (event.key === 'ArrowLeft' ? 40 : -40)));
             state.ui.frame_width = Math.round(width);
             setFrameWidth(width);
+            if (state.graphCtrl && isAgentGraphActiveInFrame()) state.graphCtrl.resize();
             commit();
         });
         window.addEventListener('resize', updateFrameOverlay);
@@ -6758,23 +6866,36 @@
     }
 
     function frameCloseItem(uid) {
+        if (uid === SESSION_GRAPH_UID) {
+            setAgentGraphOpen(false, { persist: true });
+            return;
+        }
         state.frame.items = state.frame.items.filter(function (x) { return x.uid !== uid; });
         if (state.frame.active === uid) {
             const last = state.frame.items[state.frame.items.length - 1];
             state.frame.active = last ? last.uid : null;
         }
         renderFrame();
+        renderAgentGraphToggle();
     }
 
     function frameCloseAll() {
+        const hadGraph = state.frame.items.some(function (x) { return x.uid === SESSION_GRAPH_UID; });
         state.frame.items = [];
         state.frame.active = null;
+        if (hadGraph) {
+            state.agentGraphOpen = false;
+            if (state.graphStageEl) state.graphStageEl.classList.remove('is-fullscreen');
+            persistAgentGraphPref(false);
+        }
         renderFrame();
+        renderAgentGraphToggle();
     }
 
     function frameHide() {
         state.frame.hidden = true;
         renderFrame();
+        renderAgentGraphToggle();
         focusComposer();
     }
 
@@ -6800,15 +6921,17 @@
         const els = state.frame.els;
         const host = frameHost();
         if (!els || !host) return;
-        const has = state.frame.items.length > 0 && !state.frame.hidden;
+        const suppressedByArtifactsTab = state.tab === 'artifacts' && state.frame.active === SESSION_GRAPH_UID;
+        const has = state.frame.items.length > 0 && !state.frame.hidden && !suppressedByArtifactsTab;
         els.aside.hidden = !has;
         host.classList.toggle('has-frame', has);
         updateFrameOverlay();
-        if (state.stageEls.frameReopen) state.stageEls.frameReopen.hidden = has || !state.frame.items.length;
-        if (!has) { clear(els.content); return; }
+        if (state.stageEls.frameReopen) state.stageEls.frameReopen.hidden = has || suppressedByArtifactsTab || !state.frame.items.length;
+        if (!has) { els.content.classList.remove('is-graph'); clear(els.content); renderAgentGraphToggle(); return; }
         renderFrameTabs();
         const item = state.frame.items.find(function (x) { return x.uid === state.frame.active; }) || state.frame.items[0];
         renderArtifactViewer(els.content, item, { inFrame: true });
+        renderAgentGraphToggle();
         if (flash) {
             els.content.classList.remove('is-flash');
             void els.content.offsetWidth;
@@ -7064,7 +7187,7 @@
         const dock = buildDock();
         const planToggle = dockToggle('list', 'Plan', 'Show or hide the plan', function () { toggleDockSection('plan'); });
         const toolsToggle = dockToggle('tools', 'Tools', 'Show or hide the tool calls of this chat', function () { toggleDockSection('tools'); });
-        const graphToggle = dockToggle('graph', 'Graph', 'Open or close the Session Agent Graph (Ctrl+Shift+G)', function () { toggleAgentGraph(); });
+        const graphToggle = dockToggle('graph', 'Graph', 'Open Agent Graph as artifact (Ctrl+Shift+G)', function () { toggleAgentGraph(); });
         state.stageEls.planToggle = planToggle;
         state.stageEls.toolsToggle = toolsToggle;
         state.stageEls.graphToggle = graphToggle;

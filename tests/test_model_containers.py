@@ -136,10 +136,10 @@ def test_openfold3_accepts_nvidia_molecules_shape():
         {"type": "ligand", "id": "L", "smiles": "CCO"},
         {"type": "ligand", "id": "C", "ccd_codes": ["HEM"]}]}]})
     chains = q["queries"]["query"]["chains"]
-    assert {"molecule_type": "protein", "chain_ids": "A", "sequence": "MKT"} in chains
-    assert {"molecule_type": "dna", "chain_ids": "B", "sequence": "ACGT"} in chains
-    assert {"molecule_type": "ligand", "chain_ids": "L", "smiles": "CCO"} in chains
-    assert {"molecule_type": "ligand", "chain_ids": "C", "ccd_codes": "HEM"} in chains
+    assert {"molecule_type": "protein", "chain_ids": ["A"], "sequence": "MKT"} in chains
+    assert {"molecule_type": "dna", "chain_ids": ["B"], "sequence": "ACGT"} in chains
+    assert {"molecule_type": "ligand", "chain_ids": ["L"], "smiles": "CCO"} in chains
+    assert {"molecule_type": "ligand", "chain_ids": ["C"], "ccd_codes": ["HEM"]} in chains
     # A ligand-only query (no polymer) and bad molecule letters are refused.
     with pytest.raises(ValueError):
         server.build_query({"inputs": [{"molecules": [{"type": "ligand", "id": "L", "smiles": "CCO"}]}]})
@@ -612,8 +612,8 @@ def test_openfold3_query_shape_and_validation():
     server = load_server("openfold3")
     q = server.build_query({"sequence": "mkt", "ligand_smiles": "CCO"})
     assert q["queries"]["query"]["chains"] == [
-        {"molecule_type": "protein", "chain_ids": "A", "sequence": "MKT"},
-        {"molecule_type": "ligand", "chain_ids": "B", "smiles": "CCO"}]
+        {"molecule_type": "protein", "chain_ids": ["A"], "sequence": "MKT"},
+        {"molecule_type": "ligand", "chain_ids": ["B"], "smiles": "CCO"}]
     with pytest.raises(ValueError):
         server.build_query({"sequence": "MKT", "ligand_smiles": "x y"})
     with pytest.raises(ValueError):

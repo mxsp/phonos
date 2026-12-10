@@ -106,6 +106,12 @@ window.HubContainers = function (util) {
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-settings="${id}" data-ct-name="${esc(c.name)}">${esc(T('hub.containers.settings', 'Settings'))}</button>`);
         } else if (c.managed_by === 'model_library') {
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-goto="models" title="${esc(T('hub.containers.fromLibrary', 'Deployed by Model Library'))}">${esc(T('hub.tabs.models', 'Model Library'))}</button>`);
+        } else if (c.managed_by === 'notebook_kernel') {
+            if (c.notebook_id) {
+                b.push(`<a class="btn btn-secondary btn-sm" href="/notebook?id=${encodeURIComponent(c.notebook_id)}" target="_blank" rel="noopener" title="${esc(T('hub.containers.openNotebook', 'Open notebook session'))}">${esc(T('hub.containers.notebook', 'Notebook'))} #${esc(c.notebook_id)}</a>`);
+            } else {
+                b.push(`<span class="hub-badge env" title="${esc(T('hub.containers.notebookKernelHelp', 'Active notebook runtime container'))}">${esc(T('hub.containers.notebookKernel', 'Notebook kernel'))}</span>`);
+            }
         } else if (c.compose_project) {
             b.push(`<span class="hub-badge none" title="${esc(T('hub.containers.composeHelp', 'Part of a Docker Compose project'))}">${esc(c.compose_project)}</span>`);
         }
@@ -128,8 +134,8 @@ window.HubContainers = function (util) {
                 <thead><tr><th>${esc(T('hub.containers.name', 'Name'))}</th><th>${esc(T('hub.containers.status', 'Status'))}</th><th>CPU</th><th>${esc(T('hub.containers.mem', 'Memory'))}</th><th>${esc(T('hub.containers.ports', 'Ports'))}</th><th></th></tr></thead>
                 <tbody>${jobs.map((j) => `<tr><td><b class="hub-mono">${esc(j.container_name)}</b><br><small class="ml-muted">${esc(templateName(j.template))}</small></td>
                     <td colspan="4"><span class="hub-badge env">${esc(T('hub.containers.creating', 'Creating'))}</span> <small>${esc(j.step)}</small></td><td></td></tr>`).join('')}
-                ${rows.map((c) => { const [cpu, mem] = usage(c); return `<tr>
-                    <td><b class="hub-mono">${esc(c.name)}</b><br><small class="ml-muted">${esc(templateName(c.template))} · ${esc(c.image)}</small></td>
+                ${rows.map((c) => { const [cpu, mem] = usage(c); const meta = [c.notebook_id ? `Notebook #${c.notebook_id}` : '', c.notebook_runtime || '', templateName(c.template), c.image].filter(Boolean).join(' · '); return `<tr>
+                    <td><b class="hub-mono">${esc(c.name)}</b><br><small class="ml-muted">${esc(meta)}</small></td>
                     <td>${stateBadge(c)}<br><small class="ml-muted">${esc(c.status)}</small></td>
                     <td class="hub-mono">${cpu}</td><td class="hub-mono ct-mem">${mem}</td>
                     <td>${ports(c)}</td><td>${actions(c)}</td></tr>`; }).join('')}</tbody></table>`

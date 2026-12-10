@@ -189,15 +189,45 @@ def load():
     ensure_weights()
 
 
+def _coerce_bool(val, default):
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off"):
+            return False
+    return bool(val)
+
+
+def _normalize_chain_id(raw_id, index):
+    """Accept either a single chain ID string or an official AF3 homomer list of IDs."""
+    if isinstance(raw_id, list):
+        if not raw_id:
+            raise ValueError(f"sequences[{index}]: chain id list must not be empty.")
+        ids = []
+        for item in raw_id:
+            cid = str(item or "").upper()
+            if not _ID.match(cid):
+                raise ValueError(f"sequences[{index}]: chain id must be 1-4 capital letters.")
+            ids.append(cid)
+        return ids
+    cid = str(raw_id or "").upper()
+    if not _ID.match(cid):
+        raise ValueError(f"sequences[{index}]: chain id must be 1-4 capital letters.")
+    return cid
+
+
 def _chain(entry, index):
     if not isinstance(entry, dict) or len(entry) != 1:
         raise ValueError(f"sequences[{index}] must have exactly one of protein, rna, dna, ligand.")
     kind, body = next(iter(entry.items()))
     if kind not in ("protein", "rna", "dna", "ligand") or not isinstance(body, dict):
         raise ValueError(f"sequences[{index}]: unknown entity type {kind!r}.")
-    cid = str(body.get("id") or "").upper()
-    if not _ID.match(cid):
-        raise ValueError(f"sequences[{index}]: chain id must be 1-4 capital letters.")
+    cid = _normalize_chain_id(body.get("id"), index)
     if kind == "ligand":
         smiles, ccd = body.get("smiles"), body.get("ccdCodes")
         if smiles and _SMILES.match(str(smiles)):
@@ -209,8 +239,8 @@ def _chain(entry, index):
     if not seq or not (_AA if kind == "protein" else _NA).match(seq):
         raise ValueError(f"sequences[{index}]: invalid {kind} sequence.")
     out = {"id": cid, "sequence": seq}
-    # Pre-computed MSAs / templates may be passed through when the data pipeline is off.
-    for key in ("unpairedMsa", "pairedMsa", "templates"):
+    # Pass through official AF3 entity fields (PTM modifications, pre-computed MSAs & templates).
+    for key in ("modifications", "unpairedMsa", "pairedMsa", "unpairedMsaPath", "pairedMsaPath", "templates"):
         if key in body:
             out[key] = body[key]
     return {kind: out}
@@ -222,8 +252,28 @@ def build_input(body):
         raise ValueError("Request body must be a JSON object.")
     seqs = body.get("sequences")
     if not seqs and body.get("sequence"):
-        seqs = [{"protein": {"id": "A", "sequence": body["sequence"]}}]
-        next_cid = ord("B")
+        raw_seq = str(body["sequence"]).strip()
+        parts = [p.strip() for p in raw_seq.split(":") if p.strip()] if ":" in raw_seq else [raw_seq]
+        seqs = []
+        next_cid = ord("A")
+        for part in parts:
+            seqs.append({"protein": {"id": chr(next_cid), "sequence": part}})
+            next_cid += 1
+        extra = str(body.get("additional_chains") or "").strip()
+        if extra:
+            for line in extra.splitlines():
+                ln = line.strip()
+                if not ln or ln.startswith("#"):
+                    continue
+                if ":" in ln:
+                    k_raw, s_raw = ln.split(":", 1)
+                    k = k_raw.strip().lower()
+                else:
+                    k, s_raw = "protein", ln
+                if k not in ("protein", "dna", "rna"):
+                    raise ValueError(f"Unsupported entity '{k}' in additional_chains (use protein, dna, or rna).")
+                seqs.append({k: {"id": chr(next_cid), "sequence": s_raw.strip()}})
+                next_cid += 1
         if body.get("ligand_smiles"):
             seqs.append({"ligand": {"id": chr(next_cid), "smiles": body["ligand_smiles"]}})
             next_cid += 1
@@ -236,15 +286,20 @@ def build_input(body):
     if len(seqs) > 20:
         raise ValueError("At most 20 entities per request.")
     chains = [_chain(e, i) for i, e in enumerate(seqs)]
-    ids = [next(iter(c.values()))["id"] for c in chains]
+    ids = []
+    for c in chains:
+        cid = next(iter(c.values()))["id"]
+        ids.extend(cid if isinstance(cid, list) else [cid])
     if len(set(ids)) != len(ids):
         raise ValueError("Chain ids must be unique.")
-    seeds = body.get("model_seeds") or [1]
-    if not (isinstance(seeds, list) and 1 <= len(seeds) <= 10 and all(isinstance(s, int) and 0 <= s < 2**31 for s in seeds)):
+    raw_seeds = body.get("model_seeds") if body.get("model_seeds") is not None else body.get("modelSeeds")
+    if isinstance(raw_seeds, str):
+        raw_seeds = [int(s.strip()) for s in re.split(r"[,;\s]+", raw_seeds) if s.strip()] if raw_seeds.strip() else [1]
+    seeds = raw_seeds if raw_seeds is not None else [1]
+    if not (isinstance(seeds, list) and 1 <= len(seeds) <= 10 and all(isinstance(s, int) and not isinstance(s, bool) and 0 <= s < 2**31 for s in seeds)):
         raise ValueError("'model_seeds' must be a list of 1-10 non-negative integers.")
     name = re.sub(r"[^A-Za-z0-9_-]", "_", str(body.get("name") or "phonos_job"))[:60] or "phonos_job"
-    pipeline = body.get("run_data_pipeline")
-    pipeline = databases_present() if pipeline is None else bool(pipeline)
+    pipeline = _coerce_bool(body.get("run_data_pipeline"), default=databases_present())
     if pipeline and not databases_present():
         raise ValueError(f"run_data_pipeline needs the genetic databases mounted at {DB_DIR}.")
     if not pipeline:
@@ -257,7 +312,12 @@ def build_input(body):
                 ent.setdefault("templates", [])
             elif kind == "rna":
                 ent.setdefault("unpairedMsa", "")
-    return {"name": name, "modelSeeds": seeds, "sequences": chains, "dialect": "alphafold3", "version": 2}, pipeline
+    fold_input = {"name": name, "modelSeeds": seeds, "sequences": chains, "dialect": "alphafold3", "version": 2}
+    if body.get("bondedAtomPairs"):
+        fold_input["bondedAtomPairs"] = body["bondedAtomPairs"]
+    if body.get("userCCD"):
+        fold_input["userCCD"] = body["userCCD"]
+    return fold_input, pipeline
 
 
 def command(json_path, out_dir, pipeline):

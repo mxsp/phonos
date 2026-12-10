@@ -5,21 +5,22 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="register.pageTitle">Create Account - Phonos</title>
-    <meta name="description" content="Create a free Phonos account to predict protein structures, dock molecules, and design proteins with state-of-the-art AI models including Boltz2, AlphaFold2, ESMFold, and DiffDock — all from your browser." data-i18n="[content]register.metaDescription">
+    <meta name="description" content="Create a Phonos account to predict protein structures, dock ligands, and design biomolecules with Boltz2, AlphaFold2, ESMFold, and DiffDock in your browser." data-i18n="[content]register.metaDescription">
     <meta name="author" content="Maximilian S-Peter">
     <link rel="canonical" href="{{ url_for('register', _external=True) }}">
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
     {% include '_i18n_scripts.html' %}
     <style>
         :root {
-            --color-bg: #09090b;
-            --color-bg-subtle: #18181b;
-            --color-text-main: #fafafa;
-            --color-text-muted: #a1a1aa;
-            --color-primary: #10B981;
-            --color-primary-glow: rgba(16, 185, 129, 0.5);
-            --font-main: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            --color-bg: #0B0B0D;
+            --color-bg-subtle: #141416;
+            --color-text-main: #F5F5F7;
+            --color-text-muted: #AEAEB2;
+            --color-primary: #0A84FF;
+            --color-primary-glow: rgba(10, 132, 255, 0.36);
+            --font-main: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
         }
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -63,13 +64,10 @@
         }
 
         .brand-name {
-            font-size: 1.5rem;
-            font-weight: 700;
-            letter-spacing: -0.02em;
-            background: linear-gradient(135deg, #ffffff 0%, #34D399 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
+            font-size: 1.25rem;
+            font-weight: 600;
+            letter-spacing: -0.025em;
+            color: var(--color-text-main);
         }
 
         /* Form Grid */
@@ -104,8 +102,8 @@
 
         .form-input:focus {
             border-color: var(--color-primary);
-            background: rgba(16, 185, 129, 0.05);
-            box-shadow: 0 0 0 4px var(--color-primary-glow);
+            background: rgba(255, 255, 255, 0.08);
+            box-shadow: 0 0 0 3px var(--color-primary-glow);
         }
 
         .checkbox-label {
@@ -347,12 +345,12 @@
         </div>
     </main>
 
-    <!-- Disclaimer Modal (simplified) -->
-    <div id="disclaimer-modal" role="dialog" aria-modal="true" aria-labelledby="disclaimer-modal-title" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); backdrop-filter: blur(8px); z-index: 100; align-items: center; justify-content: center;">
-        <div style="background: #18181b; padding: 2rem; border-radius: var(--r-ui, 0px); border: 1px solid rgba(255,255,255,0.1); max-width: 440px;">
-            <h3 id="disclaimer-modal-title" style="color: #fff; margin-bottom: 1rem; font-size: 1.25rem;" data-i18n="register.importantNotice">Important Notice</h3>
-            <p style="color: #a1a1aa; font-size: 0.875rem; line-height: 1.6; margin-bottom: 1.5rem;" data-i18n="register.disclaimerText">AI models can make mistakes. Always verify important results.</p>
-            <button type="button" id="disclaimer-accept" style="width: 100%; padding: 0.75rem; background: #fafafa; border: none; border-radius: var(--r-ui, 0px); font-weight: 600; cursor: pointer;" data-i18n="register.iUnderstand">I Understand</button>
+    <!-- Research Notice Modal -->
+    <div id="disclaimer-modal" role="dialog" aria-modal="true" aria-labelledby="disclaimer-modal-title" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.58); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); z-index: 100; align-items: center; justify-content: center; padding: 1.5rem;">
+        <div style="background: rgba(28, 28, 30, 0.94); padding: 2rem; border-radius: 16px; border: 1px solid rgba(255,255,255,0.14); max-width: 420px; box-shadow: 0 24px 60px rgba(0,0,0,0.55);">
+            <h3 id="disclaimer-modal-title" style="color: #F5F5F7; margin-bottom: 0.75rem; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.02em;" data-i18n="register.importantNotice">Research Notice</h3>
+            <p style="color: #AEAEB2; font-size: 0.9rem; line-height: 1.55; margin-bottom: 1.5rem;" data-i18n="register.disclaimerText">Computational models can produce inaccurate predictions. Always verify important results experimentally.</p>
+            <button type="button" id="disclaimer-accept" style="width: 100%; padding: 0.75rem 1.25rem; background: #0A84FF; color: #ffffff; border: none; border-radius: 980px; font-weight: 500; font-size: 0.9375rem; cursor: pointer;" data-i18n="register.iUnderstand">Continue</button>
         </div>
     </div>
 

@@ -82,8 +82,8 @@ class MainAppTestCase(unittest.TestCase):
         response = self.app.get('/')
         self.assertEqual(response.status_code, 200)
         # Verify SEO improvements
-        self.assertIn(b'Phonos:', response.data)
-        self.assertIn(b'AI-Powered Molecular Discovery', response.data)
+        self.assertIn(b'Phonos', response.data)
+        self.assertIn(b'Molecular Discovery', response.data)
         self.assertNotIn(b'content="6;url=/login"', response.data)
 
         login_page = self.app.get('/login')

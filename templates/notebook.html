@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ user_language|default('en') }}">
+<html lang="{{ user_language|default('en') }}" data-theme="dark">
 <head>
     {% include "_i18n_scripts.html" %}
     <meta charset="UTF-8">
@@ -18,7 +18,7 @@
     {% set _copilot_state = copilot_nav() if copilot_nav is defined else '' %}
     {% if _copilot_state %}<link rel="stylesheet" href="{{ url_for('static', filename='css/agent.css') }}">{% endif %}
     <!-- Theme & Fonts -->
-    <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
+    <meta name="theme-color" content="#141416" media="(prefers-color-scheme: dark)">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
@@ -392,12 +392,12 @@
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20h18"/><path d="M6 20l3-12 3 6 3-12 3 12"/><path d="M3 8c2 2 4 3 6 3s4-1 6-3"/></svg>
                         <span data-i18n="notebook.wolfram">Wolfram</span>
                     </button>
-                    <button class="nb-tool-btn" id="add-quantum-btn" title="Add Quantum Circuit Cell" style="color:#22d3ee;">
+                    <button class="nb-tool-btn" id="add-quantum-btn" title="Add Quantum Circuit Cell">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2"/><ellipse cx="12" cy="12" rx="10" ry="4"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(120 12 12)"/></svg>
                         <span>Quantum</span>
                     </button>
-                    <select id="nb-bio-snippet-select" title="Insert Molecular Discovery Code Template" style="background:rgba(0,0,0,0.28);color:var(--text-primary,#F5F8FA);border:1px solid rgba(255,255,255,0.24);border-radius:0;padding:3px 8px;font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;margin-left:4px;" onchange="window.insertPhonosBioSnippet(this)">
-                        <option value="">+ Bio Snippet</option>
+                    <select id="nb-bio-snippet-select" class="nb-select-minimal small" title="Insert Molecular Discovery Code Template" style="margin-left:4px;" onchange="window.insertPhonosBioSnippet(this)">
+                        <option value="">+ Snippet</option>
                         <option value="rdkit_admet">RDKit 2D + Lipinski/QED</option>
                         <option value="biopython_seq">Biopython Sequence &amp; pI/MW</option>
                         <option value="inline_3d">Inline 3D Structure Card</option>
@@ -408,11 +408,11 @@
                 <div class="nb-toolbar-sep"></div>
 
                 <div class="nb-toolbar-group" id="education-toolbar" style="display:none;">
-                    <button class="nb-tool-btn" id="make-assignment-btn" title="Turn this notebook into an assignment" style="color:#137CBD;display:none;">
+                    <button class="nb-tool-btn" id="make-assignment-btn" title="Turn this notebook into an assignment" style="display:none;">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
                         <span>Make Assignment</span>
                     </button>
-                    <button class="nb-tool-btn" id="add-problem-btn" title="Add Problem Cell" style="color:#137CBD;display:none;">
+                    <button class="nb-tool-btn" id="add-problem-btn" title="Add Problem Cell" style="display:none;">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
                         <span>Problem</span>
                     </button>
@@ -624,7 +624,7 @@
                                      </svg>
                                  </div>
                                  <div class="nb-quick-action" onclick="NotebookModule.quickCreate('vqe_chemistry')">
-                                     <div class="nb-quick-icon" style="color:#34d399;">
+                                     <div class="nb-quick-icon">
                                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                              <circle cx="6" cy="12" r="2.5"/>
                                              <circle cx="18" cy="12" r="2.5"/>
@@ -641,7 +641,7 @@
                                      </svg>
                                  </div>
                                  <div class="nb-quick-action" onclick="NotebookModule.quickCreate('wolfram_quantum')">
-                                     <div class="nb-quick-icon hybrid" style="color:#c084fc;">
+                                     <div class="nb-quick-icon hybrid">
                                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                              <circle cx="9" cy="12" r="6"/>
                                              <circle cx="15" cy="12" r="6"/>
@@ -1387,11 +1387,13 @@
 {% if _copilot_state %}
     <!-- Phonos Copilot on the Notebook IDE: it sees the open notebook and selected cell, and can read, edit and
          run cells (each edit/run approved by the user). -->
-    <button type="button" class="nb-copilot-launcher" data-agent-open="panel" aria-label="Open Phonos Copilot"
-            title="Phonos Copilot (Ctrl+Shift+A)"
-            style="position:fixed;right:18px;bottom:18px;z-index:900;border:0;border-radius:999px;padding:10px 16px;
-                   background:#0e7490;color:#fff;font:600 13px/1 Inter,system-ui,sans-serif;cursor:pointer;
-                   box-shadow:0 4px 14px rgba(0,0,0,.3);">Copilot</button>
+    <button type="button" class="nb-copilot-launcher" data-agent-open="panel" aria-label="Open Assistant"
+            title="Assistant (Ctrl+Shift+A)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+        <span>Copilot</span>
+    </button>
     <div id="phonos-agent-root"></div>
     <script defer src="{{ url_for('static', filename='js/agent-context.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent.js') }}"></script>

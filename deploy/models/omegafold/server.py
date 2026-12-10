@@ -30,13 +30,17 @@ def clean(seq):
     return seq
 
 
-def fold(seq):
+def fold(seq, num_cycle=None, model_num=None):
     with tempfile.TemporaryDirectory() as work:
         fasta, out = os.path.join(work, "in.fasta"), os.path.join(work, "out")
         os.makedirs(out)
         with open(fasta, "w") as fh:
             fh.write(f">query\n{seq}\n")
         cmd = ["python", "/opt/OmegaFold/main.py", fasta, out, "--device", "cuda" if DEVICE == "cuda" else "cpu"]
+        if num_cycle is not None:
+            cmd += ["--num_cycle", str(num_cycle)]
+        if model_num is not None:
+            cmd += ["--model", str(model_num)]
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, check=False)
         pdbs = sorted(glob.glob(os.path.join(out, "*.pdb")))
         if run.returncode != 0 or not pdbs:
@@ -75,7 +79,22 @@ def load():
 
 
 def infer(body):
-    return {"pdbs": [fold(clean(body.get("sequence")))]}
+    seq = clean(body.get("sequence"))
+    num_cycle = None
+    if body.get("num_cycle") not in (None, ""):
+        try:
+            num_cycle = max(1, min(10, int(float(body["num_cycle"]))))
+        except (TypeError, ValueError):
+            raise ValueError("'num_cycle' must be an integer between 1 and 10.") from None
+    model_num = None
+    if body.get("model") not in (None, ""):
+        try:
+            model_num = int(float(body["model"]))
+        except (TypeError, ValueError):
+            raise ValueError("'model' must be 1 or 2.") from None
+        if model_num not in (1, 2):
+            raise ValueError("'model' must be 1 or 2.")
+    return {"pdbs": [fold(seq, num_cycle=num_cycle, model_num=model_num)]}
 
 
 app = create_app("OmegaFold", "/biology/helixon/omegafold/predict", load, infer)

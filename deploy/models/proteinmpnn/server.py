@@ -15,6 +15,20 @@ def load():
         raise RuntimeError(f"ProteinMPNN repository missing at {REPO}.")
 
 
+def _flag(val, default=False):
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off"):
+            return False
+    return bool(val)
+
+
 def infer(body):
     pdb = str(body.get("input_pdb") or "")
     if "ATOM" not in pdb:
@@ -29,7 +43,7 @@ def infer(body):
         chains = chains.replace(",", " ").split()
     if not all(str(c).isalnum() for c in chains):
         raise ValueError("'input_pdb_chains' must be chain IDs.")
-    if body.get("pssm_bias_flag") or float(body.get("pssm_multi") or 0):
+    if _flag(body.get("pssm_bias_flag"), False) or float(body.get("pssm_multi") or 0):
         raise ValueError("PSSM biasing is not supported by this self-hosted container.")
     with tempfile.TemporaryDirectory() as tmp:
         pdb_path = os.path.join(tmp, "input.pdb")
@@ -40,9 +54,9 @@ def infer(body):
                "--num_seq_per_target", str(n),
                "--sampling_temp", " ".join(str(float(t)) for t in temps),
                "--batch_size", "1", "--seed", str(int(float(body.get("seed") or 37)))]
-        if body.get("ca_only"):
+        if _flag(body.get("ca_only"), False):
             cmd.append("--ca_only")
-        if body.get("use_soluble_model"):
+        if _flag(body.get("use_soluble_model"), False):
             cmd.append("--use_soluble_model")
         if chains:
             cmd += ["--pdb_path_chains", " ".join(str(c) for c in chains)]

@@ -1024,6 +1024,251 @@
     height: 5px;
     margin-left: 6px;
     vertical-align: middle;
-    background: var(--pa-accent, #22d3ee);
-    animation: pa-pulse 1.3s ease-in-out infinite;
+    background: var(--pa-accent, #0A84FF);
+    border-radius: 50%;
+}
+
+/* ==========================================================================
+   APPLE HIG PRESENTATION LAYER — Session Agent Graph
+   Replaces brutalist 0px boxes, mono uppercase labels, steps() motion,
+   neon cyan accents, and hard offset shadows with calm Apple HIG controls.
+   ========================================================================== */
+.pa-graph-dock,
+.pag-root {
+    background: #141416 !important;
+    color: #F5F5F7 !important;
+    border-color: rgba(255, 255, 255, 0.10) !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif !important;
+}
+.pa-panel .pa-graph-dock:not(.is-fullscreen) {
+    border-radius: 14px !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55) !important;
+}
+.pag-topbar {
+    background: rgba(28, 28, 30, 0.88) !important;
+    backdrop-filter: saturate(180%) blur(18px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10) !important;
+    padding: 8px 12px !important;
+}
+.pag-filterbar {
+    background: #18181A !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+    padding: 7px 12px !important;
+}
+.pag-title-badge {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    text-transform: none !important;
+    letter-spacing: -0.012em !important;
+    color: #F5F5F7 !important;
+}
+.pag-title-badge::before { display: none !important; content: none !important; }
+.pag-live-pill {
+    border-radius: 999px !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif !important;
+    font-size: 11px !important;
+    font-weight: 500 !important;
+    text-transform: capitalize !important;
+    letter-spacing: 0 !important;
+    padding: 2px 9px !important;
+    background: rgba(10, 132, 255, 0.15) !important;
+    border: 1px solid rgba(10, 132, 255, 0.32) !important;
+    color: #409CFF !important;
+    animation: none !important;
+}
+.pag-search-wrap,
+.pag-seg,
+.pag-dist-pill {
+    border-radius: 8px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+}
+.pag-search-wrap:focus-within {
+    border-color: #0A84FF !important;
+    box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.30);
+}
+.pag-search,
+.pag-seg-btn,
+.pag-kind-chip,
+.pag-dist-pill,
+.pag-check-pill,
+.pag-link-btn,
+.pag-conn-dir,
+.pag-conn-rel,
+.pag-save-status,
+.pag-plan-st {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif !important;
+    text-transform: none !important;
+    letter-spacing: -0.005em !important;
+}
+.pag-seg { padding: 2px !important; gap: 2px !important; }
+.pag-seg-btn {
+    border-right: 0 !important;
+    border-radius: 6px !important;
+    font-size: 12px !important;
+    transition: background-color 180ms ease, color 180ms ease !important;
+}
+.pag-seg-btn.is-active {
+    background: rgba(255, 255, 255, 0.14) !important;
+    color: #F5F5F7 !important;
+    box-shadow: none !important;
+}
+.pag-icon-btn {
+    border-radius: 7px !important;
+    transition: background-color 180ms ease, color 180ms ease !important;
+}
+.pag-icon-btn:hover { background: rgba(255, 255, 255, 0.09) !important; border-color: transparent !important; }
+.pag-icon-btn.is-active {
+    background: rgba(10, 132, 255, 0.16) !important;
+    border-color: rgba(10, 132, 255, 0.34) !important;
+    color: #409CFF !important;
+}
+.pag-kind-chip {
+    border-radius: 999px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+    font-size: 11.5px !important;
+    padding: 3px 9px !important;
+    transition: background-color 180ms ease, opacity 180ms ease !important;
+}
+.pag-kind-dot { border-radius: 50% !important; }
+.pag-dist-slider { border-radius: 999px !important; }
+.pag-dist-slider::-webkit-slider-thumb {
+    width: 12px !important;
+    height: 12px !important;
+    border-radius: 50% !important;
+    background: #F5F5F7 !important;
+    border: 1px solid rgba(0, 0, 0, 0.35) !important;
+}
+.pag-dist-slider::-moz-range-thumb {
+    width: 12px !important;
+    height: 12px !important;
+    border-radius: 50% !important;
+    background: #F5F5F7 !important;
+    border: 1px solid rgba(0, 0, 0, 0.35) !important;
+}
+.pag-dist-val,
+.pag-link-btn,
+.pag-plan-st { color: #409CFF !important; }
+.pag-conn-btn,
+.pag-conn-del,
+.pag-note-input,
+.pag-tags-input {
+    border-radius: 8px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+    transition: background-color 180ms ease, border-color 180ms ease !important;
+}
+.pag-note-input:focus,
+.pag-tags-input:focus {
+    outline: none !important;
+    border-color: #0A84FF !important;
+    box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.30) !important;
+}
+.pag-save-status { color: #30D158 !important; }
+
+/* Agent Graph rendered inside Copilot's unified Artifact Frame & Artifacts tab */
+.pa-frame-body.is-graph {
+    padding: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+    min-height: 0 !important;
+}
+.pa-art-viewer.is-graph {
+    min-height: 520px;
+}
+.pa-art-body.is-graph {
+    padding: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+    min-height: 460px;
+}
+.pa-art-graph-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    background: #141416;
+}
+.pa-art-graph-stage.is-fullscreen {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 1500 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    background: #141416 !important;
+}
+/* Hide redundant title & inner close button when Agent Graph is rendered inside a tabbed Artifact frame */
+.pa-frame-body.is-graph .pag-title-badge,
+.pa-frame-body.is-graph .pag-topbar-right button[aria-label="Close Agent Graph"] {
+    display: none !important;
+}
+.pag-stage {
+    background: #141416 !important;
+}
+.pag-empty-title {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif !important;
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.02em !important;
+    text-transform: none !important;
+    color: #F5F5F7 !important;
+}
+.pag-empty-desc {
+    color: #AEAEB2 !important;
+    font-size: 13px !important;
+}
+.pag-status-select {
+    border-radius: 8px !important;
+    background: rgba(255, 255, 255, 0.06) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    color: #F5F5F7 !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif !important;
+    font-size: 12px !important;
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    padding: 3px 8px !important;
+}
+.pag-stats-pill,
+.pag-minimap-wrap,
+.pag-zoom-stack,
+.pag-tooltip,
+.pag-link-banner,
+.pag-inspector {
+    border-radius: 10px !important;
+    background: rgba(28, 28, 30, 0.90) !important;
+    backdrop-filter: saturate(180%) blur(18px);
+    -webkit-backdrop-filter: saturate(180%) blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36) !important;
+}
+.pag-stats-pill {
+    border-radius: 999px !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif !important;
+    font-size: 11px !important;
+    font-weight: 500 !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
+    color: #AEAEB2 !important;
+    padding: 3px 10px !important;
+}
+.pag-minimap-wrap {
+    bottom: 40px !important;
+    background: #141416 !important;
+}
+.pag-zoom-stack .pag-icon-btn {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+.pag-zoom-stack .pag-icon-btn:last-child { border-bottom: 0 !important; }
+.pag-inspector::after { display: none !important; content: none !important; }
+.pag-insp-head {
+    background: rgba(255, 255, 255, 0.03) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10) !important;
 }

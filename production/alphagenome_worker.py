@@ -1721,6 +1721,13 @@ def call_alphagenome_api(
                 f"Mode '{mode}' currently runs on the hosted Google DeepMind AlphaGenome API "
                 "(gdmscience.googleapis.com). Switch Endpoint back to Default or use sequence/interval/variant mode."
             )
+        v2_requested = [o for o in track_outputs if o in V2_ONLY_OUTPUT_TYPES]
+        if v2_requested:
+            raise ValueError(
+                f"AlphaGenome v2 output modality/modalities ({', '.join(v2_requested)}) require the hosted "
+                "Google DeepMind AlphaGenome API v2 (gdmscience.googleapis.com); the self-hosted JAX container "
+                "supports the 11 v1 modalities only."
+            )
         if padded_alt_seq:
             raise ValueError(
                 "REF vs ALT custom-sequence comparison currently runs on the hosted Google DeepMind AlphaGenome API "

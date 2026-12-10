@@ -56,6 +56,61 @@ NVCF_POLL_INTERVAL = 2
 VALID_ALGORITHMS = {'CMA-ES', 'SGA', 'Greedy', 'Random'}
 VALID_PROPERTIES = {'QED', 'plogp'}
 
+
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    if value is None or value == '':
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    s = str(value).strip().lower()
+    if s in ('1', 'true', 'yes', 'on'):
+        return True
+    if s in ('0', 'false', 'no', 'off'):
+        return False
+    return default
+
+
+def normalize_molmim_response(api_result: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize MolMIM NIM responses into a canonical dict with list ``molecules``.
+
+    NVIDIA MolMIM NIM returns ``molecules`` as either a JSON-encoded string
+    (e.g. ``'[{"sample": "CCO", "score": 0.42}]'``) or a list of dicts, while
+    self-hosted endpoints may return ``generated``. Normalize both into a list
+    of dicts carrying both ``smiles`` and ``score`` (preserving ``sample`` if present).
+    """
+    if not isinstance(api_result, dict):
+        return {'molecules': []}
+    out = dict(api_result)
+    raw = out.get('molecules')
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                raw = parsed
+        except (TypeError, ValueError):
+            raw = []
+    if raw is None and 'generated' in out:
+        raw = out.get('generated')
+    if isinstance(raw, list):
+        norm = []
+        for item in raw:
+            if isinstance(item, str):
+                s = item.strip()
+                if s:
+                    norm.append({'smiles': s, 'score': None})
+            elif isinstance(item, dict):
+                entry = dict(item)
+                smi_val = entry.get('smiles') or entry.get('sample') or entry.get('smi') or ''
+                if smi_val:
+                    entry['smiles'] = str(smi_val).strip()
+                norm.append(entry)
+        out['molecules'] = norm
+    elif 'molecules' not in out:
+        out['molecules'] = []
+    return out
+
 logger = logging.getLogger(__name__)
 WORKER_BASE_DIR = Path(__file__).resolve().parent
 PRIVATE_KEY_FILE = "node_private_key.pem"
@@ -186,8 +241,12 @@ def call_molmim_api(params: dict) -> Dict[str, Any]:
     algorithm = params.get('algorithm', 'CMA-ES')
     if algorithm not in VALID_ALGORITHMS:
         algorithm = 'CMA-ES'
-    property_name = params.get('property_name', 'QED')
-    if property_name not in VALID_PROPERTIES:
+    property_name_raw = str(params.get('property_name', 'QED') or 'QED').strip()
+    if property_name_raw.lower() == 'plogp':
+        property_name = 'plogp'
+    elif property_name_raw.upper() == 'QED':
+        property_name = 'QED'
+    else:
         property_name = 'QED'
 
     try:
@@ -196,15 +255,22 @@ def call_molmim_api(params: dict) -> Dict[str, Any]:
     except (TypeError, ValueError):
         min_similarity = 0.3
 
+    try:
+        scaled_radius = float(params.get('scaled_radius', 1.0))
+        scaled_radius = max(0.0, min(scaled_radius, 2.0))
+    except (TypeError, ValueError):
+        scaled_radius = 1.0
+
     payload = {
         "smi": smi,
-        "num_molecules": min(max(1, int(params.get('num_molecules', 10))), 100),
+        "num_molecules": min(max(1, int(float(params.get('num_molecules', 10)))), 100),
         "algorithm": algorithm,
         "property_name": property_name,
-        "minimize": bool(params.get('minimize', False)),
+        "minimize": _coerce_bool(params.get('minimize', False), False),
         "min_similarity": min_similarity,
-        "iterations": min(max(1, int(params.get('iterations', 10))), 100),
-        "particles": min(max(1, int(params.get('particles', 30))), 200),
+        "scaled_radius": scaled_radius,
+        "iterations": min(max(1, int(float(params.get('iterations', 10)))), 100),
+        "particles": min(max(1, int(float(params.get('particles', 30)))), 200),
     }
 
     response = requests.post(
@@ -257,36 +323,50 @@ def process_molmim_job(job: Dict, worker_id: str) -> Dict[str, Any]:
 
         logger.info(f"Job {job_id}: Generating molecules from SMILES ({len(smi)} chars)")
 
-        api_result = call_molmim_api(params)
+        api_result = normalize_molmim_response(call_molmim_api(params))
 
         execution_time = time.time() - start_time
 
-        # Format output
+        # Format canonical JSON output (ensure .json extension rather than writing JSON into .smi)
         output_content = json.dumps(api_result, indent=2)
         output_path = job.get('output_path', '')
-        output_filename = os.path.basename(output_path) if output_path else f"{job_id}.json"
+        raw_filename = os.path.basename(output_path) if output_path else f"{job_id}.json"
+        if raw_filename.lower().endswith('.smi'):
+            output_filename = raw_filename[:-4] + '.json'
+        else:
+            output_filename = raw_filename
 
         output_content_b64 = base64.b64encode(output_content.encode('utf-8')).decode('utf-8')
 
-        # Normalize response: hosted API returns 'molecules', self-hosted returns 'generated'
-        if 'molecules' not in api_result and 'generated' in api_result:
-            generated = api_result['generated']
-            if isinstance(generated, list):
-                api_result['molecules'] = [
-                    {'smiles': s, 'score': None} if isinstance(s, str) else s
-                    for s in generated
-                ]
-            # Re-encode the normalized output
-            output_content = json.dumps(api_result, indent=2)
-            output_content_b64 = base64.b64encode(output_content.encode('utf-8')).decode('utf-8')
+        molecules = api_result.get('molecules', [])
+        num_molecules = len(molecules) if isinstance(molecules, list) else 0
 
-        num_molecules = len(api_result.get('molecules', []))
+        # Also emit a clean .smi sidecar artifact for direct cheminformatics / chaining use
+        artifacts = []
+        smi_lines = []
+        for idx, mol in enumerate(molecules if isinstance(molecules, list) else [], start=1):
+            if isinstance(mol, dict):
+                s = str(mol.get('smiles') or mol.get('sample') or '').strip()
+                if s:
+                    score = mol.get('score')
+                    label = f"mol_{idx}" if score is None else f"mol_{idx}_score_{score}"
+                    smi_lines.append(f"{s}\t{label}")
+        if smi_lines:
+            smi_text = "\n".join(smi_lines) + "\n"
+            artifacts.append({
+                'filename': f"{job_id}_molecules.smi",
+                'display_name': f"Generated SMILES ({len(smi_lines)} molecules)",
+                'type': 'output',
+                'content': base64.b64encode(smi_text.encode('utf-8')).decode('utf-8'),
+            })
+
         result.update({
             'status': 'success',
             'execution_time': execution_time,
             'output_file_content': output_content_b64,
             'output_filename': output_filename,
             'num_molecules_generated': num_molecules,
+            'artifacts': artifacts,
             'message': None
         })
 

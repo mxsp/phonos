@@ -24,6 +24,20 @@ def load():
     infer(WARMUP)
 
 
+def _flag(val, default=False):
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off"):
+            return False
+    return bool(val)
+
+
 def build_spec(body, workdir):
     polymers = body.get("polymers")
     if not polymers and body.get("sequence"):  # flat form used by the custom-model runner
@@ -78,7 +92,7 @@ def build_spec(body, workdir):
         sequences.append({"ligand": entry})
 
     spec = {"version": 1, "sequences": sequences}
-    if body.get("predict_affinity") and ligand_ids and not affinity_binder:  # flat form
+    if _flag(body.get("predict_affinity"), False) and ligand_ids and not affinity_binder:  # flat form
         affinity_binder = ligand_ids[0]
     if affinity_binder:
         spec["properties"] = [{"affinity": {"binder": affinity_binder}}]
@@ -109,11 +123,11 @@ def build_command(body, spec_path, out_dir):
            "--sampling_steps_affinity", str(_number(body, "sampling_steps_affinity", 200, int, 10, 1000)),
            "--diffusion_samples_affinity", str(_number(body, "diffusion_samples_affinity", 5, int, 1, 10)),
            "--accelerator", "gpu" if DEVICE == "cuda" else "cpu"]
-    if not body.get("without_potentials"):
+    if not _flag(body.get("without_potentials"), False):
         cmd.append("--use_potentials")
-    if body.get("write_full_pae"):
+    if _flag(body.get("write_full_pae"), False):
         cmd.append("--write_full_pae")
-    if body.get("affinity_mw_correction"):
+    if _flag(body.get("affinity_mw_correction"), False):
         cmd.append("--affinity_mw_correction")
     if body.get("seed") not in (None, ""):
         cmd += ["--seed", str(_number(body, "seed", 0, int, 0, 2**31 - 1))]

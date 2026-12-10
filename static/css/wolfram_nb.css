@@ -20,19 +20,19 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 10px;
-    border: 1px solid var(--border-color, #2d3748);
-    border-radius: var(--r-ui, 0px);
-    background: var(--bg-tertiary, #232a32);
+    padding: 8px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
+    background: #1C1C1E;
     position: sticky;
     top: 0;
     z-index: 2;
 }
 
 .wolfram-nb-cell {
-    border: 1px solid var(--border-color, #2d3748);
-    border-radius: var(--r-ui, 0px);
-    background: var(--bg-primary, #181d23);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
+    background: #18181A;
     overflow: hidden;
 }
 
@@ -40,9 +40,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 10px;
-    background: var(--bg-tertiary, #232a32);
-    border-bottom: 1px solid var(--border-color, #2d3748);
+    padding: 7px 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .wolfram-nb-cell-tag {

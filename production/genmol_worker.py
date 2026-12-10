@@ -184,7 +184,7 @@ def call_genmol_api(params: dict) -> Dict[str, Any]:
         "Accept": "application/json"
     }
 
-    smiles = params.get('smiles', '') or params.get('smi', '')
+    smiles = (params.get('smiles', '') or params.get('smi', '') or '').strip()
 
     scoring = params.get('scoring', 'QED')
     if scoring not in VALID_SCORING:
@@ -203,15 +203,26 @@ def call_genmol_api(params: dict) -> Dict[str, Any]:
     except (TypeError, ValueError):
         noise = 1.0
 
+    raw_unique = params.get('unique', False)
+    unique_flag = (
+        raw_unique.strip().lower() in ('1', 'true', 'yes', 'on')
+        if isinstance(raw_unique, str)
+        else bool(raw_unique)
+    )
+
     payload = {
-        "smiles": smiles,
-        "num_molecules": min(max(1, int(params.get('num_molecules', 30))), 1000),
+        "num_molecules": min(max(1, int(float(params.get('num_molecules', 30)))), 1000),
         "temperature": str(temperature),
         "noise": str(noise),
-        "step_size": min(max(1, int(params.get('step_size', 1))), 10),
         "scoring": scoring,
-        "unique": bool(params.get('unique', False)),
+        "unique": unique_flag,
     }
+    # Official GenMol NIM allows omitting smiles (or empty string) for pure de novo generation.
+    if smiles:
+        payload["smiles"] = smiles
+    # step_size is deprecated in GenMol NIM v2.0+ (ignored by server); send only when explicitly provided.
+    if params.get('step_size') not in (None, ''):
+        payload["step_size"] = min(max(1, int(float(params.get('step_size', 1)))), 10)
 
     response = requests.post(
         url=NVIDIA_GENMOL_URL,
@@ -251,24 +262,28 @@ def process_genmol_job(job: Dict, worker_id: str) -> Dict[str, Any]:
 
     try:
         params = job.get('params', {})
-        smiles = (params.get('smiles', '') or params.get('smi', '')).strip()
-
-        if not smiles:
-            result['message'] = "No SMILES/SAFE string provided (smiles is required)"
-            return result
+        smiles = (params.get('smiles', '') or params.get('smi', '') or '').strip()
 
         if len(smiles) > 2000:
             result['message'] = f"SMILES string too long: {len(smiles)} chars (max 2000)"
             return result
 
-        logger.info(f"Job {job_id}: Generating molecules from input ({len(smiles)} chars)")
+        logger.info(f"Job {job_id}: Generating molecules ({'de novo' if not smiles else f'seed {len(smiles)} chars'})")
 
         api_result = call_genmol_api(params)
 
         execution_time = time.time() - start_time
 
-        # Normalize: GenMol returns 'molecules': [{'smiles','score'}, ...]
+        # Normalize: GenMol returns 'molecules': [{'smiles','score'}, ...] (or JSON string in some deployments)
         molecules = api_result.get('molecules', [])
+        if isinstance(molecules, str):
+            try:
+                parsed_mols = json.loads(molecules)
+                if isinstance(parsed_mols, list):
+                    molecules = parsed_mols
+                    api_result['molecules'] = molecules
+            except (TypeError, ValueError):
+                molecules = []
         if not molecules and 'generated' in api_result:
             generated = api_result['generated']
             if isinstance(generated, list):

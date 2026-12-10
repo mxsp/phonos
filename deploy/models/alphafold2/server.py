@@ -98,20 +98,60 @@ def load():
     download_alphafold_params(MODEL_TYPE, default_data_dir)
 
 
+def _int_param(body, key, default, low, high):
+    val = body.get(key)
+    if val in (None, ""):
+        return default
+    try:
+        return max(low, min(high, int(float(val))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _read_scores(out_dir):
+    scores = []
+    for path in sorted(glob.glob(os.path.join(out_dir, "*_scores_rank_*.json"))):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            plddt = data.get("plddt")
+            entry = {"file": os.path.basename(path)}
+            if isinstance(plddt, list) and plddt:
+                entry["mean_plddt"] = round(sum(plddt) / len(plddt), 2)
+            for k in ("ptm", "iptm", "max_pae"):
+                if k in data and data[k] is not None:
+                    entry[k] = round(float(data[k]), 4)
+            scores.append(entry)
+        except (OSError, ValueError, TypeError):
+            continue
+    return scores
+
+
 def infer(body):
     chains = chains_of(body)
     seq = ":".join(chains)
+    num_recycles = _int_param(body, "num_recycles", RECYCLES, 0, 12)
+    num_models = _int_param(body, "num_models", MODELS, 1, 5)
+    num_relax = _int_param(body, "num_relax", 0, 0, 5)
     with tempfile.TemporaryDirectory() as work:
         path, extra = plan(seq, work)
         out = os.path.join(work, "out")
         cmd = ["colabfold_batch", path, out, "--model-type", MULTIMER_TYPE if len(chains) > 1 else MODEL_TYPE,
-               "--num-models", str(MODELS), "--num-recycle", str(RECYCLES), "--num-relax", "0"] + extra
+               "--num-models", str(num_models), "--num-recycle", str(num_recycles), "--num-relax", str(num_relax)] + extra
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=7200, check=False)
-        pdbs = sorted(glob.glob(os.path.join(out, "*_unrelaxed_rank_001*.pdb")))
+        pdbs = sorted(glob.glob(os.path.join(out, "*_relaxed_rank_*.pdb"))) or \
+            sorted(glob.glob(os.path.join(out, "*_unrelaxed_rank_*.pdb")))
         if run.returncode != 0 or not pdbs:
             raise RuntimeError((run.stderr or run.stdout or "ColabFold produced no structure").strip()[-400:])
-        with open(pdbs[0]) as fh:
-            return {"pdbs": [fh.read()]}
+        pdb_texts = []
+        for p in pdbs:
+            with open(p, encoding="utf-8") as fh:
+                pdb_texts.append(fh.read())
+        scores = _read_scores(out)
+        resp = {"pdbs": pdb_texts}
+        if scores:
+            resp["scores"] = scores
+        return resp
 
 
 app = create_app("AlphaFold2 (ColabFold)", "/biology/deepmind/alphafold2", load, infer)

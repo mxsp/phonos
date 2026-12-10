@@ -253,6 +253,61 @@ def test_list_groups_containers_by_kind_and_computes_stats(docker):
     assert model["managed_by"] == "model_library" and "cpu_percent" not in model  # stopped: no stats call
 
 
+def test_notebook_kernel_containers_are_listed_under_notebook(docker):
+    docker.add(
+        "dddddddddddd4444",
+        "phonos-nb-abc123def456",
+        {
+            "phonos.notebook.session": "abc123def4567890",
+            "phonos.notebook.user": "2",
+            "phonos.notebook.id": "7",
+            "phonos.notebook.project": "3",
+            "phonos.notebook.runtime_level": "quantum",
+        },
+        state="running",
+        status="Up 10 minutes",
+    )
+    docker.containers["dddddddddddd4444"]["Image"] = "phonos/notebook-kernel:latest"
+    docker.add(
+        "eeeeeeeeeeee5555",
+        "legacy-nb-worker",
+        {},
+        state="exited",
+        status="Exited (0) 2 minutes ago",
+    )
+    docker.containers["eeeeeeeeeeee5555"]["Image"] = "phonos/notebook-kernel:latest"
+    docker.add(
+        "ffffffffffff6666",
+        "phonos-wolfram-svc",
+        {},
+        state="running",
+        status="Up 1 hour",
+    )
+    docker.containers["ffffffffffff6666"]["Image"] = "phonos/wolfram-svc:latest"
+
+    out = cm.list_containers(with_stats=True)
+    nb_rows = {c["name"]: c for c in out["containers"]["notebook"]}
+    assert set(nb_rows.keys()) == {"phonos-nb-abc123def456", "legacy-nb-worker", "phonos-wolfram-svc"}
+    assert "phonos-nb-abc123def456" not in [c["name"] for c in out["containers"]["other"]]
+
+    nb = nb_rows["phonos-nb-abc123def456"]
+    assert nb["kind"] == "notebook"
+    assert nb["managed_by"] == "notebook_kernel"
+    assert nb["template"] == "notebook-kernel"
+    assert nb["notebook_id"] == "7"
+    assert nb["notebook_session"] == "abc123def4567890"
+    assert nb["notebook_user"] == "2"
+    assert nb["notebook_project"] == "3"
+    assert nb["notebook_runtime"] == "quantum"
+    assert nb["cpu_percent"] == 40.0
+
+    insp = cm.inspect("phonos-nb-abc123def456")
+    assert insp["kind"] == "notebook"
+    assert insp["managed_by"] == "notebook_kernel"
+    assert insp["notebook_id"] == "7"
+    assert cm.action("phonos-nb-abc123def456", "stop")["action"] == "stop"
+
+
 # --------------------------------------------------------------------------- guard
 def test_other_containers_can_be_stopped_and_read_but_not_reconfigured(docker):
     assert cm.action("cccccccccccc", "stop")["action"] == "stop"

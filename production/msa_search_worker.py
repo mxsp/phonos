@@ -6,6 +6,7 @@ Connects to NVIDIA's ColabFold MSA-Search NIM API for Multiple Sequence Alignmen
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import logging
 import os
@@ -91,6 +92,56 @@ def setup_logging(worker_id: str):
     return logging.getLogger(__name__)
 
 
+DB_MAPPING = {
+    "uniref90": "Uniref30_2302",
+    "uniref30": "Uniref30_2302",
+    "small_bfd": "colabfold_envdb_202108",
+    "colabfold_envdb": "colabfold_envdb_202108",
+}
+
+
+def normalize_msa_databases(databases) -> list:
+    """Map frontend aliases to NVIDIA MSA Search NIM database names, preserving canonical names & order."""
+    if not databases:
+        return ["Uniref30_2302", "colabfold_envdb_202108"]
+    if isinstance(databases, str):
+        databases = [d.strip() for d in databases.split(",") if d.strip()]
+    out = []
+    for db in databases:
+        name = str(db or "").strip()
+        if not name:
+            continue
+        mapped = DB_MAPPING.get(name.lower(), name)
+        if mapped not in out:
+            out.append(mapped)
+    return out or ["Uniref30_2302", "colabfold_envdb_202108"]
+
+
+def extract_msa_alignment_text(msa_result: Any, preferred_format: str = "a3m") -> str:
+    """Extract alignment text from official NVIDIA MSA Search NIM ``alignments`` dict or flat formats."""
+    if isinstance(msa_result, dict):
+        alignments = msa_result.get("alignments")
+        if isinstance(alignments, dict):
+            chunks = []
+            for _db_name, fmt_map in alignments.items():
+                if isinstance(fmt_map, dict):
+                    entry = fmt_map.get(preferred_format) or next(iter(fmt_map.values()), None)
+                    if isinstance(entry, dict) and entry.get("alignment"):
+                        chunks.append(str(entry["alignment"]).strip())
+                    elif isinstance(entry, str) and entry.strip():
+                        chunks.append(entry.strip())
+                elif isinstance(fmt_map, str) and fmt_map.strip():
+                    chunks.append(fmt_map.strip())
+            if chunks:
+                return "\n".join(chunks) + "\n"
+        if msa_result.get("a3m"):
+            return str(msa_result["a3m"])
+        if msa_result.get("fasta"):
+            return str(msa_result["fasta"])
+        return json.dumps(msa_result, indent=2)
+    return str(msa_result)
+
+
 def call_msa_search_api(
     sequence: str,
     databases: list = None,
@@ -104,18 +155,12 @@ def call_msa_search_api(
     if _key_missing(NVIDIA_MSA_SEARCH_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
-    if databases is None:
-        databases = ["uniref90", "small_bfd"]
     if output_alignment_formats is None:
         output_alignment_formats = ["a3m"]
 
-    # Map frontend database names to NVIDIA API names
-    db_mapping = {
-        "uniref90": "Uniref30_2302",
-        "small_bfd": "Uniref30_2302",  # Map to available DB
-        "colabfold_envdb": "colabfold_envdb_202108",
-    }
-    api_databases = [db_mapping.get(db, db) for db in databases]
+    api_databases = normalize_msa_databases(databases)
+    if search_type == "mmseqs2":
+        search_type = "colabfold"
 
     headers = {
         **_auth_headers(NVIDIA_MSA_SEARCH_URL, NVIDIA_API_KEY),
@@ -127,11 +172,13 @@ def call_msa_search_api(
         "sequence": sequence.upper(),
         "databases": api_databases,
         "e_value": e_value,
-        "iterations": iterations,
         "max_msa_sequences": max_msa_sequences,
         "output_alignment_formats": output_alignment_formats,
         "search_type": search_type
     }
+    # Official NVIDIA MSA Search NIM fixes iterations=3 internally when search_type == "colabfold".
+    if search_type != "colabfold":
+        payload["iterations"] = iterations
 
     logger.info(f"Calling MSA Search API with databases: {api_databases}, search_type: {search_type}")
 
@@ -217,14 +264,7 @@ def process_msa_search_job(job: Dict[str, Any], worker_id: str) -> Dict[str, Any
 
         sequence = sequence.replace(" ", "").replace("\n", "").replace("\r", "").upper()
 
-        databases = params.get("databases", ["uniref90", "small_bfd"])
-        # Map frontend database names to NVIDIA API names
-        db_mapping = {
-            "uniref90": "Uniref30_2302",
-            "small_bfd": "colabfold_envdb_202108",
-            "colabfold_envdb": "colabfold_envdb_202108",
-        }
-        databases = [db_mapping.get(db, "colabfold_envdb_202108") for db in databases]
+        databases = normalize_msa_databases(params.get("databases", ["uniref90", "small_bfd"]))
 
         e_value = float(params.get("e_value", 0.0001))
         iterations = int(params.get("iterations", 1))
@@ -246,26 +286,19 @@ def process_msa_search_job(job: Dict[str, Any], worker_id: str) -> Dict[str, Any
             search_type=search_type
         )
 
-        output_filename = "msa_result.a3m"
+        preferred_fmt = output_alignment_formats[0] if output_alignment_formats else "a3m"
+        alignment_text = extract_msa_alignment_text(msa_result, preferred_format=preferred_fmt)
+        output_filename = f"{job_id}.{preferred_fmt}"
         output_path = "/tmp/msa_search_results"
         os.makedirs(output_path, exist_ok=True)
-        
-        output_file_path = os.path.join(output_path, f"{job_id}_{output_filename}")
-        
-        with open(output_file_path, 'w') as f:
-            if isinstance(msa_result, dict):
-                if "a3m" in msa_result:
-                    f.write(msa_result["a3m"])
-                elif "fasta" in msa_result:
-                    f.write(msa_result["fasta"])
-                else:
-                    f.write(json.dumps(msa_result, indent=2))
-            else:
-                f.write(str(msa_result))
+
+        output_file_path = os.path.join(output_path, output_filename)
+        with open(output_file_path, 'w', encoding='utf-8') as f:
+            f.write(alignment_text)
 
         result["output_path"] = output_file_path
         result["output_filename"] = output_filename
-        result["output_file_content"] = open(output_file_path, 'r').read()
+        result["output_file_content"] = base64.b64encode(alignment_text.encode('utf-8')).decode('utf-8')
         result["msa_result"] = msa_result
         result["message"] = "MSA search completed successfully"
 

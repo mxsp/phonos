@@ -4,8 +4,8 @@
     <script>(function(){document.documentElement.setAttribute("data-theme","dark");})();</script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title data-i18n="index.pageTitle">Phonos: AI-Powered Molecular Discovery &amp; 3D Bio-AI Workbench</title>
-    <meta name="description" content="Self-hosted computational biology workbench unifying Boltz-2, OpenFold3, DiffDock, RFdiffusion, ProteinMPNN, Evo 2, custom BYOM endpoints, Mol* 3D analysis, and local Python notebooks.">
+    <title data-i18n="index.pageTitle">Phonos — Molecular Discovery &amp; Structural Biology</title>
+    <meta name="description" content="Self-hosted computational biology workbench unifying Boltz-2, OpenFold3, DiffDock, RFdiffusion, ProteinMPNN, Evo 2, custom endpoints, Mol* 3D analysis, and local Python notebooks.">
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
@@ -16,21 +16,23 @@
         * { margin: 0; padding: 0; box-sizing: border-box; }
         html, body {
             min-height: 100%;
-            background: #09090b;
-            color: #fafafa;
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: #0B0B0D;
+            color: #F5F5F7;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Helvetica Neue", system-ui, sans-serif;
             overflow-x: hidden;
+            -webkit-font-smoothing: antialiased;
         }
         .split-layout {
             display: grid;
-            grid-template-columns: minmax(420px, 1fr) minmax(440px, 1.15fr);
+            grid-template-columns: minmax(400px, 0.92fr) minmax(460px, 1.18fr);
             width: 100%;
+            min-height: calc(100vh - 28px);
         }
         .content-side {
             display: flex;
             flex-direction: column;
             justify-content: space-between;
-            padding: clamp(1.5rem, 3.2vh, 2.75rem) clamp(1.75rem, 3.8vw, 3.5rem);
+            padding: clamp(1.75rem, 3.5vh, 2.75rem) clamp(2rem, 4.5vw, 4rem);
             position: relative;
             z-index: 5;
         }
@@ -40,12 +42,12 @@
             justify-content: space-between;
             gap: 1rem;
             padding-bottom: 1.25rem;
-            border-bottom: 1px solid rgba(250, 250, 250, 0.16);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.09);
         }
         .brand-header {
             display: flex;
             align-items: center;
-            gap: 0.75rem;
+            gap: 0.625rem;
             text-decoration: none;
         }
         .top-meta {
@@ -53,132 +55,100 @@
             align-items: center;
             gap: 8px;
         }
-        .sys-tag {
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 10px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: #a1a1aa;
-            border: 1px solid rgba(250, 250, 250, 0.22);
-            padding: 4px 8px;
-        }
         .lang-toggle {
-            background: transparent;
-            border: 1px solid rgba(250, 250, 250, 0.35);
-            color: #fafafa;
-            padding: 4px 8px;
-            font-size: 10px;
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 980px;
+            color: #AEAEB2;
+            padding: 4px 12px;
+            font-size: 12px;
             font-weight: 500;
             cursor: pointer;
+            transition: background-color 180ms cubic-bezier(0.25, 0.1, 0.25, 1), color 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
         }
         .lang-toggle:hover {
-            border-color: #10B981;
-            color: #10B981;
+            background: rgba(255, 255, 255, 0.13);
+            color: #F5F5F7;
         }
         .hero-copy {
             margin: auto 0;
-            padding: 1.75rem 0;
-            max-width: 580px;
+            padding: 2rem 0;
+            max-width: 520px;
         }
         .eyebrow {
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 11px;
-            letter-spacing: 0.16em;
-            text-transform: uppercase;
-            color: #a1a1aa;
-            margin-bottom: 0.9rem;
+            font-size: 13px;
+            font-weight: 500;
+            letter-spacing: -0.005em;
+            color: #8E8E93;
+            margin-bottom: 0.75rem;
         }
         h1.headline {
-            font-size: clamp(2.1rem, 3.8vw, 3.15rem);
-            font-weight: 700;
-            line-height: 1.08;
-            letter-spacing: -0.03em;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+            font-size: clamp(2.25rem, 3.9vw, 3.25rem);
+            font-weight: 600;
+            line-height: 1.07;
+            letter-spacing: -0.032em;
             margin-bottom: 1.15rem;
-            color: #fafafa;
+            color: #F5F5F7;
         }
         p.subheadline {
+            font-size: 1.0625rem;
             line-height: 1.55;
-            margin-bottom: 1.6rem;
+            color: #AEAEB2;
+            margin-bottom: 2rem;
+            max-width: 460px;
         }
         .cta-row {
             display: flex;
             flex-wrap: wrap;
-            gap: 10px;
-            margin-bottom: 1.75rem;
+            gap: 12px;
+            margin-bottom: 1.25rem;
         }
         .cta-row .btn, .cta-row .btn-primary, .cta-row .btn-secondary {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            padding: 11px 18px;
+            min-height: 44px;
+            padding: 0 28px;
+            border-radius: 980px;
+            font-size: 15px;
+            font-weight: 500;
             text-decoration: none;
             cursor: pointer;
         }
-        .spec-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            border-top: 1px solid rgba(250, 250, 250, 0.22);
-            border-left: 1px solid rgba(250, 250, 250, 0.22);
-        }
-        .spec-cell {
-            padding: 12px 14px;
-            border-right: 1px solid rgba(250, 250, 250, 0.22);
-            border-bottom: 1px solid rgba(250, 250, 250, 0.22);
-            background: rgba(9, 9, 11, 0.72);
-        }
-        .spec-idx {
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 10px;
-            letter-spacing: 0.14em;
-            color: #10B981;
-            margin-bottom: 4px;
-        }
-        .spec-cell strong {
-            display: block;
-            font-size: 13px;
-            font-weight: 600;
-            color: #fafafa;
-            margin-bottom: 3px;
-        }
-        .spec-cell span {
-            display: block;
-            font-size: 12px;
-            color: #a1a1aa;
-            line-height: 1.4;
-        }
         .footer-nav {
-            padding-top: 1rem;
-            border-top: 1px solid rgba(250, 250, 250, 0.16);
-            color: #a1a1aa;
+            padding-top: 1.25rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.09);
+            color: #8E8E93;
         }
         .legal-footer__nav {
             display: flex;
             flex-wrap: wrap;
-            gap: 1rem;
+            gap: 0.25rem 1.125rem;
             margin-bottom: 6px;
         }
         .legal-footer__nav a {
-            color: #a1a1aa;
+            color: #AEAEB2;
             text-decoration: none;
         }
-        .legal-footer__nav a:hover { color: #fafafa; }
+        .legal-footer__nav a:hover { color: #F5F5F7; }
         .legal-footer__line {
-            font-size: 10px;
-            color: #71717a;
+            font-size: 11.5px;
+            color: #6E6E73;
             text-transform: none;
-            letter-spacing: 0.02em;
+            letter-spacing: 0;
         }
 
-        /* Visual Side */
+        /* Visual Side — Elevated Dark Studio Viewport */
         .visual-side {
             position: relative;
             display: flex;
             flex-direction: column;
-            justify-content: space-between;
-            padding: 1.5rem 1.75rem 2.75rem;
+            justify-content: center;
+            padding: clamp(1.25rem, 2.5vh, 2rem) clamp(1.5rem, 3vw, 2.5rem) clamp(1.25rem, 2.5vh, 2rem) 0.5rem;
             overflow: hidden;
-            height: calc(100vh - 64px);
-            min-height: 520px;
+            height: calc(100vh - 28px);
+            min-height: 540px;
             max-height: 980px;
         }
         .viewport-frame {
@@ -186,8 +156,10 @@
             flex: 1;
             min-height: 0;
             margin: 0;
-            border: 1px solid rgba(250, 250, 250, 0.35);
-            background: #09090b;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            border-radius: 20px;
+            background: #141416;
+            box-shadow: 0 20px 54px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.3);
             display: flex;
             flex-direction: column;
             overflow: hidden;
@@ -196,36 +168,32 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 10px;
+            gap: 12px;
             flex-wrap: wrap;
-            padding: 8px 12px;
-            border-bottom: 1px solid rgba(250, 250, 250, 0.18);
-            background: #09090b;
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 10px;
-            letter-spacing: 0.1em;
-            color: #d4d4d8;
-            text-transform: uppercase;
+            padding: 12px 18px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(28, 28, 30, 0.72);
+            backdrop-filter: saturate(180%) blur(20px);
+            -webkit-backdrop-filter: saturate(180%) blur(20px);
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+            font-size: 13px;
+            color: #F5F5F7;
             position: relative;
             z-index: 4;
             flex-shrink: 0;
         }
         .legend-title {
             display: inline-flex;
-            align-items: center;
-            gap: 9px;
+            align-items: baseline;
+            gap: 8px;
             min-width: 0;
+            font-weight: 500;
         }
         .legend-title span.meta-muted {
-            color: #71717a;
-        }
-        .rainbow-swatch {
-            display: inline-flex;
-            width: 34px;
-            height: 8px;
-            flex-shrink: 0;
-            background: linear-gradient(90deg, #a855f7 0%, #3b82f6 16%, #06b6d4 33%, #22c55e 50%, #facc15 67%, #f97316 83%, #f43f5e 100%);
-            border: 1px solid rgba(250, 250, 250, 0.25);
+            font-size: 12px;
+            font-weight: 400;
+            color: #8E8E93;
+            font-variant-numeric: tabular-nums;
         }
         .hud-controls {
             display: flex;
@@ -234,31 +202,32 @@
             align-items: center;
         }
         .hud-btn {
-            background: #09090b;
-            border: 1px solid rgba(250, 250, 250, 0.32);
-            color: #fafafa;
-            padding: 3px 8px;
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 10px;
-            letter-spacing: 0.1em;
-            text-transform: uppercase;
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 980px;
+            color: #F5F5F7;
+            padding: 4px 12px;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+            font-size: 12px;
+            font-weight: 500;
             cursor: pointer;
             line-height: 1.4;
+            transition: background-color 180ms cubic-bezier(0.25, 0.1, 0.25, 1), color 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
         }
         .hud-btn:hover {
-            border-color: #10B981;
-            color: #10B981;
+            background: rgba(255, 255, 255, 0.15);
+            color: #ffffff;
         }
         .hud-btn[aria-pressed="false"] {
-            color: #a1a1aa;
-            border-color: rgba(250, 250, 250, 0.2);
+            color: #AEAEB2;
+            background: rgba(255, 255, 255, 0.04);
         }
         #mol-hero-stage {
             position: relative;
             flex: 1;
             width: 100%;
             min-height: 0;
-            background: #09090b;
+            background: #141416;
             cursor: grab;
             overflow: hidden;
         }
@@ -271,13 +240,11 @@
             flex-direction: column;
             align-items: center;
             justify-content: center;
-            gap: 10px;
-            background: #09090b;
-            font-family: 'IBM Plex Mono', ui-monospace, monospace;
-            font-size: 11px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: #a1a1aa;
+            gap: 12px;
+            background: #141416;
+            font-size: 13px;
+            font-weight: 500;
+            color: #8E8E93;
             transition: opacity 0.35s ease;
             pointer-events: none;
         }
@@ -285,9 +252,10 @@
             opacity: 0;
         }
         .mol-hero-loader__bar {
-            width: 140px;
+            width: 120px;
             height: 3px;
-            background: rgba(250, 250, 250, 0.12);
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.12);
             overflow: hidden;
             position: relative;
         }
@@ -295,42 +263,40 @@
             content: '';
             position: absolute;
             inset: 0;
-            width: 55%;
-            background: linear-gradient(90deg, #a855f7, #3b82f6, #06b6d4, #22c55e, #facc15, #f97316, #f43f5e);
+            width: 45%;
+            border-radius: 999px;
+            background: #0A84FF;
             animation: molHeroSlide 1.1s ease-in-out infinite alternate;
         }
         @keyframes molHeroSlide {
             from { transform: translateX(-15%); }
-            to { transform: translateX(95%); }
+            to { transform: translateX(135%); }
         }
 
         @media (max-width: 1024px) {
             .split-layout { grid-template-columns: 1fr; }
-            .visual-side { height: 520px; min-height: 460px; }
+            .visual-side { height: 520px; min-height: 460px; padding: 1.25rem 1.5rem 2rem; }
         }
-        @media (max-width: 560px) {
-            .spec-grid { grid-template-columns: 1fr; }
-        }
-        .landing-hint { margin-top: 18px; font-size: 13px; color: #a1a1aa; }
-        .hero-copy .cta-row .btn { min-width: 180px; justify-content: center; }
+        .landing-hint { margin-top: 8px; font-size: 13px; color: #8E8E93; line-height: 1.5; }
+        .hero-copy .cta-row .btn { min-width: 148px; justify-content: center; }
     </style>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <style>
-        /* Keep Mol* hero viewport seamless and chromeless inside the brutalist frame */
+        /* Keep Mol* hero viewport seamless inside the dark studio frame */
         #mol-hero-stage .msp-plugin {
             position: absolute !important;
             inset: 0 !important;
             width: 100% !important;
             height: 100% !important;
-            --msp-layout-background: #09090b !important;
-            background: #09090b !important;
+            --msp-layout-background: #141416 !important;
+            background: #141416 !important;
         }
         #mol-hero-stage .msp-layout-expanded,
         #mol-hero-stage .msp-layout-standard,
         #mol-hero-stage .msp-layout-region-main,
         #mol-hero-stage .msp-viewport {
             border: none !important;
-            background: #09090b !important;
+            background: #141416 !important;
         }
         #mol-hero-stage .msp-viewport-controls,
         #mol-hero-stage .msp-controls-overlay,
@@ -393,17 +359,17 @@
             <div class="viewport-frame" id="canvas-stage">
                 <div class="viewport-legend">
                     <div class="legend-title">
-                        <span class="rainbow-swatch" aria-hidden="true"></span>
-                        <span>PDB 8H9T &middot; HUMAN ATP SYNTHASE <span class="meta-muted">&middot; 27 CHAINS &middot; 5,334 AA</span></span>
+                        <span>Human ATP Synthase</span>
+                        <span class="meta-muted">PDB 8H9T &middot; 27 chains &middot; 5,334 aa</span>
                     </div>
                     <div class="hud-controls">
-                        <button type="button" class="hud-btn" id="btn-hero-spin" aria-pressed="true">PAUSE</button>
-                        <button type="button" class="hud-btn" id="btn-hero-reset">RESET</button>
+                        <button type="button" class="hud-btn" id="btn-hero-spin" aria-pressed="true">Pause</button>
+                        <button type="button" class="hud-btn" id="btn-hero-reset">Reset</button>
                     </div>
                 </div>
                 <div id="mol-hero-stage" role="img" aria-label="Interactive 3D Mol* preview of Human ATP Synthase (PDB 8H9T)">
                     <div class="mol-hero-loader" id="mol-hero-loader">
-                        <span>LOADING PDB 8H9T &middot; MOL*</span>
+                        <span>Loading structure</span>
                         <div class="mol-hero-loader__bar"></div>
                     </div>
                 </div>
@@ -515,10 +481,10 @@
                     }
                 }
                 if (c3d && c3d.camera && typeof c3d.camera.getTargetDistance === 'function') {
-                    var fovDist = c3d.camera.getTargetDistance(heroRadius * 1.16);
-                    baseDist = (isFinite(fovDist) && fovDist > heroRadius) ? fovDist : (heroRadius * 2.55);
+                    var fovDist = c3d.camera.getTargetDistance(heroRadius * 0.94);
+                    baseDist = (isFinite(fovDist) && fovDist > heroRadius) ? fovDist : (heroRadius * 2.15);
                 } else {
-                    baseDist = heroRadius * 2.55;
+                    baseDist = heroRadius * 2.15;
                 }
                 az = 0.72;
                 baseElev = 0.14;
@@ -663,7 +629,7 @@
                         postprocessing: pp,
                         camera: { helper: { axes: { name: 'off', params: {} } } },
                         renderer: Object.assign({}, c3d.props && c3d.props.renderer, {
-                            backgroundColor: 0x09090b,
+                            backgroundColor: 0x141416,
                             style: { name: 'flat' }
                         })
                     };
@@ -719,7 +685,7 @@
             if (spinBtn) {
                 spinBtn.addEventListener('click', function () {
                     animRunning = !animRunning;
-                    spinBtn.textContent = animRunning ? 'PAUSE' : 'SPIN';
+                    spinBtn.textContent = animRunning ? 'Pause' : 'Spin';
                     spinBtn.setAttribute('aria-pressed', animRunning ? 'true' : 'false');
                     if (animRunning) {
                         needSyncFromCamera = true;
@@ -737,7 +703,7 @@
                     needSyncFromCamera = false;
                     resumeAt = 0;
                     if (spinBtn) {
-                        spinBtn.textContent = 'PAUSE';
+                        spinBtn.textContent = 'Pause';
                         spinBtn.setAttribute('aria-pressed', 'true');
                     }
                 });
@@ -750,7 +716,7 @@
                     binary: true
                 },
                 visualStyle: 'cartoon',
-                bgColor: { r: 9, g: 9, b: 11 },
+                bgColor: { r: 20, g: 20, b: 22 },
                 lighting: 'flat',
                 hideControls: true,
                 hideCanvasControls: ['animation', 'controlToggle', 'controlInfo', 'expand', 'screenshot', 'selection'],
@@ -783,7 +749,7 @@
                                     try {
                                         if (typeof c3d.handleResize === 'function') c3d.handleResize();
                                         if (c3d.camera && typeof c3d.camera.getTargetDistance === 'function' && !interacting) {
-                                            var d = c3d.camera.getTargetDistance(heroRadius * 1.16);
+                                            var d = c3d.camera.getTargetDistance(heroRadius * 0.94);
                                             if (isFinite(d) && d > heroRadius) baseDist = d;
                                         }
                                         applyCameraOrbit(plugin, az, baseElev, baseDist);

@@ -77,6 +77,31 @@ def _int(body, key, default, low, high):
     return value
 
 
+def _parse_residue_list(raw, field_name):
+    items = raw or []
+    if isinstance(items, str):
+        items = items.replace(",", " ").split()
+    items = [str(r).strip() for r in items if str(r).strip()]
+    for r in items:
+        if not _RESIDUE.match(r):
+            raise ValueError(f"Invalid residue '{r}' in '{field_name}' (expected a chain ID and number, e.g. A12).")
+    return items
+
+
+def _flag(val, default=False):
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off"):
+            return False
+    return bool(val)
+
+
 def parse(body):
     """Validate a request; returns the values ``run.py`` is called with."""
     pdb = str(body.get("input_pdb") or "")
@@ -106,18 +131,23 @@ def parse(body):
     if not all(re.fullmatch(r"[A-Za-z0-9]", c) for c in chains):
         raise ValueError("'chains_to_design' must be chain IDs such as A B.")
 
-    residues = body.get("redesigned_residues") or []
-    if isinstance(residues, str):
-        residues = residues.replace(",", " ").split()
-    residues = [str(r).strip() for r in residues if str(r).strip()]
-    for r in residues:
-        if not _RESIDUE.match(r):
-            raise ValueError(f"Invalid residue '{r}' (expected a chain ID and number, e.g. A12).")
+    residues = _parse_residue_list(body.get("redesigned_residues"), "redesigned_residues")
+    fixed_residues = _parse_residue_list(body.get("fixed_residues"), "fixed_residues")
+
+    omit_aa = "".join(str(body.get("omit_AA") or body.get("omit_aa") or "").split()).upper()
+    if omit_aa and not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", omit_aa):
+        raise ValueError("'omit_AA' must contain standard one-letter amino acid codes (e.g. C or CM).")
+
+    use_atom_context = _flag(body.get("ligand_mpnn_use_atom_context"), True)
+    use_sc_context = _flag(body.get("ligand_mpnn_use_side_chain_context"), False)
+    pack_sc = _flag(body.get("pack_side_chains"), False)
 
     seed = body.get("seed")
     seed = None if seed in (None, "") else _int(body, "seed", 0, 1, 2 ** 31 - 1)  # 0 would mean "random" upstream
     return {"pdb": pdb, "model_type": model_type, "count": count, "temperature": temperature,
-            "chains": chains, "residues": residues, "seed": seed}
+            "chains": chains, "residues": residues, "fixed_residues": fixed_residues,
+            "omit_aa": omit_aa, "use_atom_context": use_atom_context,
+            "use_side_chain_context": use_sc_context, "pack_side_chains": pack_sc, "seed": seed}
 
 
 def build_command(spec, pdb_path, out_dir):
@@ -132,12 +162,24 @@ def build_command(spec, pdb_path, out_dir):
         cmd += ["--chains_to_design", ",".join(spec["chains"])]
     if spec["residues"]:
         cmd += ["--redesigned_residues", " ".join(spec["residues"])]
+    if spec.get("fixed_residues"):
+        cmd += ["--fixed_residues", " ".join(spec["fixed_residues"])]
+    if spec.get("omit_aa"):
+        cmd += ["--omit_AA", spec["omit_aa"]]
+    if spec["model_type"] == "ligand_mpnn":
+        if not spec.get("use_atom_context", True):
+            cmd += ["--ligand_mpnn_use_atom_context", "0"]
+        if spec.get("use_side_chain_context"):
+            cmd += ["--ligand_mpnn_use_side_chain_context", "1"]
+    if spec.get("pack_side_chains"):
+        cmd += ["--pack_side_chains", "1"]
     return cmd
 
 
 def infer(body):
     spec = parse(body)
     ensure_checkpoint(CHECKPOINTS[spec["model_type"]][1])
+    packed_pdbs = []
     with tempfile.TemporaryDirectory() as tmp:
         pdb_path = os.path.join(tmp, "input.pdb")
         with open(pdb_path, "w") as fh:
@@ -150,9 +192,16 @@ def infer(body):
             raise RuntimeError((run.stderr or run.stdout or "LigandMPNN produced no sequences").strip()[-2000:])
         with open(fastas[0]) as fh:
             mfasta = fh.read()
+        if spec.get("pack_side_chains"):
+            for ppath in sorted(glob.glob(os.path.join(out_dir, "packed", "*.pdb"))):
+                with open(ppath, encoding="utf-8") as fh:
+                    packed_pdbs.append(fh.read())
     scores = [float(m.group(1)) for line in mfasta.splitlines() if line.startswith(">")
               for m in [_CONFIDENCE.search(line)] if m]
-    return {"mfasta": mfasta, "scores": scores, "model_type": spec["model_type"]}
+    resp = {"mfasta": mfasta, "scores": scores, "model_type": spec["model_type"]}
+    if packed_pdbs:
+        resp["packed_pdbs"] = packed_pdbs
+    return resp
 
 
 app = create_app("LigandMPNN", "/biology/ipd/ligandmpnn/predict", load, infer)

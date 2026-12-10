@@ -51,7 +51,11 @@ def split_poses(sdf):
             m = re.search(rf">\s*<{name}>\s*\n\s*(-?[\d.]+)", b)
             return float(m.group(1)) if m else None
 
-        scores.append({"affinity": field("minimizedAffinity"), "cnn_score": field("CNNscore")})
+        entry = {"affinity": field("minimizedAffinity"), "cnn_score": field("CNNscore")}
+        cnn_aff = field("CNNaffinity")
+        if cnn_aff is not None:
+            entry["cnn_affinity"] = cnn_aff
+        scores.append(entry)
     return blocks, scores
 
 
@@ -59,14 +63,30 @@ def load():
     subprocess.run(["gnina", "--version"], capture_output=True, check=True, timeout=60)
 
 
+VALID_CNN_SCORING = ("none", "rescore", "refinement", "all")
+
+
 def infer(body):
     protein, ligand, poses, box = parse(body)
+    exhaustiveness = None
+    if body.get("exhaustiveness") not in (None, ""):
+        try:
+            exhaustiveness = max(1, min(64, int(float(body["exhaustiveness"]))))
+        except (TypeError, ValueError):
+            raise ValueError("'exhaustiveness' must be an integer between 1 and 64.") from None
+    cnn_scoring = str(body.get("cnn_scoring") or "").strip().lower()
+    if cnn_scoring and cnn_scoring not in VALID_CNN_SCORING:
+        raise ValueError(f"'cnn_scoring' must be one of: {', '.join(VALID_CNN_SCORING)}.")
     with tempfile.TemporaryDirectory() as work:
         rec, lig, out = (os.path.join(work, n) for n in ("rec.pdb", "lig.sdf", "out.sdf"))
         for path, text in ((rec, protein), (lig, ligand)):
             with open(path, "w") as fh:
                 fh.write(text)
         cmd = ["gnina", "-r", rec, "-l", lig, "-o", out, "--num_modes", str(poses), "--seed", "1"]
+        if exhaustiveness is not None:
+            cmd += ["--exhaustiveness", str(exhaustiveness)]
+        if cnn_scoring:
+            cmd += ["--cnn_scoring", cnn_scoring]
         if box:
             (x, y, z), size = box
             cmd += ["--center_x", str(x), "--center_y", str(y), "--center_z", str(z)]

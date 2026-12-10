@@ -1713,32 +1713,26 @@
             ctx.save();
             ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
-            // Phonos slate blueprint backdrop (matches --bg-body #293742 & sunken #1d2832)
+            // Calm Apple HIG dark canvas backdrop
             const bgGrad = ctx.createRadialGradient(
                 this.width * 0.5, this.height * 0.45, 40,
                 this.width * 0.5, this.height * 0.5, Math.max(this.width, this.height) * 0.85
             );
-            bgGrad.addColorStop(0, '#25333f');
-            bgGrad.addColorStop(1, '#1d2832');
+            bgGrad.addColorStop(0, '#18181A');
+            bgGrad.addColorStop(1, '#121214');
             ctx.fillStyle = bgGrad;
             ctx.fillRect(0, 0, this.width, this.height);
 
-            // Crisp Phonos blueprint grid: single batched architectural crosshair pass (fast at 60fps)
-            const majorStep = Math.max(88, 112 * this.cam.zoom);
+            // Subtle dot grid
+            const majorStep = Math.max(40, 56 * this.cam.zoom);
             const mOffX = ((this.cam.x % majorStep) + majorStep) % majorStep;
             const mOffY = ((this.cam.y % majorStep) + majorStep) % majorStep;
-            ctx.strokeStyle = 'rgba(245, 248, 250, 0.08)';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
             for (let gx = mOffX; gx < this.width; gx += majorStep) {
                 for (let gy = mOffY; gy < this.height; gy += majorStep) {
-                    ctx.moveTo(gx - 4, gy);
-                    ctx.lineTo(gx + 4, gy);
-                    ctx.moveTo(gx, gy - 4);
-                    ctx.lineTo(gx, gy + 4);
+                    ctx.fillRect(gx - 0.75, gy - 0.75, 1.5, 1.5);
                 }
             }
-            ctx.stroke();
 
             const vis = this._visibleNodes();
             const visMap = new Map();
@@ -1975,7 +1969,7 @@
                 }
 
                 // Crisp square Phonos slate card (--bg-surface #30404D)
-                ctx.fillStyle = opts.isSelected || opts.isHovered ? '#384a59' : '#30404D';
+                ctx.fillStyle = opts.isSelected || opts.isHovered ? '#2C2C2E' : '#1C1C1E';
                 ctx.fillRect(x, y, box.w, box.h);
 
                 // Left 3px semantic accent bar (like .pa-sub-card / .pa-plan)
@@ -2042,7 +2036,7 @@
                 ctx.fill();
 
                 // Node body in Phonos surface slate (#30404D) with subtle top-left highlight
-                ctx.fillStyle = opts.isSelected || opts.isHovered ? '#394b5b' : '#30404D';
+                ctx.fillStyle = opts.isSelected || opts.isHovered ? '#2C2C2E' : '#1C1C1E';
                 ctx.beginPath();
                 ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
                 ctx.fill();
@@ -2150,7 +2144,7 @@
             const mw = this.minimapCanvas.width;
             const mh = this.minimapCanvas.height;
             mctx.clearRect(0, 0, mw, mh);
-            mctx.fillStyle = '#1d2832';
+            mctx.fillStyle = '#141416';
             mctx.fillRect(0, 0, mw, mh);
 
             const vis = this._visibleNodes();

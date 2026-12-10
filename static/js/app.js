@@ -3190,7 +3190,7 @@ const Views = {
             view: 'dashboard',
             type: 'modal',
             title: 'Welcome to PHONOS',
-            subtitle: 'Your AI-Powered Protein Research Platform',
+            subtitle: 'Computational Biology & Molecular Discovery',
             description: 'Let us give you a quick tour of the platform. This will only take about 2 minutes.',
             features: [
                 { icon: '1', text: 'Create and manage research projects' },
@@ -4684,7 +4684,7 @@ const Views = {
             <div class="flex justify-between items-center mb-6">
                 <div>
                     <h2 class="text-2xl font-bold" style="font-size: 1.5rem; margin-bottom: 0.25rem;">Model Preview</h2>
-                    <p class="text-muted">Explore our current and upcoming AI models.</p>
+                    <p class="text-muted">Explore available computational models.</p>
                 </div>
             </div>
 
@@ -45237,7 +45237,7 @@ const App = {
                             </div>
                             <div style="flex: 1;">
                                 <h4 style="margin: 0; font-size: 15px; font-weight: 700; color: var(--text-primary, #fafafa);">DiffDock Molecular Docking</h4>
-                                <p style="margin: 2px 0 0 0; font-size: 12px; color: var(--text-secondary, #a1a1aa);">AI-powered protein-ligand binding prediction</p>
+                                <p style="margin: 2px 0 0 0; font-size: 12px; color: var(--text-secondary, #AEAEB2);">Protein-ligand structure and binding prediction</p>
                             </div>
                             <span style="background: var(--accent-primary-muted); border: 1px solid var(--accent-primary-30); padding: 4px 10px; border-radius: var(--r-ui, 0px); font-size: 10px; font-weight: 600; color: var(--text-primary, #fafafa); text-transform: uppercase;">Diffusion</span>
                         </div>

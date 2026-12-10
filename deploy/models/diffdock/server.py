@@ -113,7 +113,11 @@ def infer(body):
     time_divisions = body.get("time_divisions")
     if time_divisions not in (None, "") and int(float(time_divisions)) < steps:
         raise ValueError("'time_divisions' below 'steps' is not supported by this DiffDock build; set them equal.")
-    no_final_step_noise = bool(body.get("no_final_step_noise", True))
+    raw_no_noise = body.get("no_final_step_noise", True)
+    if isinstance(raw_no_noise, str):
+        no_final_step_noise = raw_no_noise.strip().lower() not in ("0", "false", "no", "off")
+    else:
+        no_final_step_noise = bool(raw_no_noise)
     positions, confidence = dock(protein, ligand, ligand_type, num_poses, steps, no_final_step_noise)
     return {"ligand_positions": positions, "position_confidence": confidence, "protein": protein, "status": "success"}
 

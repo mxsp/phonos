@@ -48,6 +48,17 @@ SETTING_LABEL = "phonos.setting."
 CORE_LABEL = "phonos.core"  # infrastructure Phonos itself depends on (managed Redis)
 MANAGED_LABEL = "phonos.managed"
 MODEL_LIBRARY_LABEL = "phonos.model"
+NOTEBOOK_SESSION_LABEL = "phonos.notebook.session"
+NOTEBOOK_ID_LABEL = "phonos.notebook.id"
+_NOTEBOOK_NAME_PREFIXES = ("phonos-nb-", "phonos-notebook-", "phonos-wolfram-svc")
+_NOTEBOOK_IMAGE_PREFIXES = (
+    "phonos/notebook-kernel",
+    "phonos-notebook-kernel",
+    "phonos/wolfram-svc",
+    "phonos-wolfram-svc",
+    "quay.io/jupyter/",
+    "jupyter/",
+)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -497,20 +508,47 @@ def _health_from_status(s: str) -> Optional[str]:
     return None
 
 
-def _kind_of(labels: Dict[str, str]) -> Optional[str]:
+def _is_notebook_kernel(labels: Dict[str, str], name: str = "", image: str = "") -> bool:
+    if labels.get(NOTEBOOK_SESSION_LABEL) or labels.get(NOTEBOOK_ID_LABEL):
+        return True
+    clean_name = (name or "").lstrip("/").lower()
+    if any(clean_name.startswith(p) for p in _NOTEBOOK_NAME_PREFIXES):
+        return True
+    clean_img = (image or "").strip().lower()
+    if any(clean_img.startswith(p) for p in _NOTEBOOK_IMAGE_PREFIXES):
+        return True
+    return False
+
+
+def _kind_of(labels: Dict[str, str], name: str = "", image: str = "") -> Optional[str]:
     if labels.get(MANAGED_LABEL) == "true" and labels.get("phonos.kind") in KINDS:
         return labels["phonos.kind"]
     if labels.get(MODEL_LIBRARY_LABEL):
         return "model"
+    if labels.get("phonos.kind") == "notebook" or _is_notebook_kernel(labels, name=name, image=image):
+        return "notebook"
     return None
+
+
+def _managed_by(labels: Dict[str, str], name: str = "", image: str = "") -> str:
+    if labels.get(MANAGED_LABEL) == "true":
+        return "containers"
+    if labels.get(MODEL_LIBRARY_LABEL):
+        return "model_library"
+    if _is_notebook_kernel(labels, name=name, image=image) or labels.get("phonos.kind") == "notebook":
+        return "notebook_kernel"
+    return "other"
 
 
 def _summary(c: Dict[str, Any], other: bool = False) -> Optional[Dict[str, Any]]:
     labels = c.get("Labels") or {}
-    kind = _kind_of(labels) or ("other" if other else None)
+    names = c.get("Names") or []
+    name = (names[0] if names else "").lstrip("/")
+    image = c.get("Image", "")
+    kind = _kind_of(labels, name=name, image=image) or ("other" if other else None)
     if not kind:
         return None
-    managed = labels.get(MANAGED_LABEL) == "true"
+    managed_by = _managed_by(labels, name=name, image=image)
     ports = []
     for p in c.get("Ports") or []:
         if p.get("PublicPort"):
@@ -522,25 +560,39 @@ def _summary(c: Dict[str, Any], other: bool = False) -> Optional[Dict[str, Any]]
         if p["host"] not in seen:
             seen.add(p["host"])
             uniq.append(p)
-    names = c.get("Names") or []
-    return {
+    template = (
+        labels.get("phonos.template")
+        or (f"model-{labels[MODEL_LIBRARY_LABEL]}" if labels.get(MODEL_LIBRARY_LABEL) else "")
+        or ("notebook-kernel" if managed_by == "notebook_kernel" else "")
+    )
+    out = {
         "id": _short(c.get("Id", "")),
-        "name": (names[0] if names else "").lstrip("/"),
+        "name": name,
         "kind": kind,
-        "template": labels.get("phonos.template") or (f"model-{labels[MODEL_LIBRARY_LABEL]}" if labels.get(MODEL_LIBRARY_LABEL) else ""),
-        "managed_by": "containers" if managed else ("model_library" if labels.get(MODEL_LIBRARY_LABEL) else "other"),
+        "template": template,
+        "managed_by": managed_by,
         "model_id": labels.get(MODEL_LIBRARY_LABEL, ""),
         "compose_project": labels.get("com.docker.compose.project", ""),
         "core": labels.get(CORE_LABEL) == "true",
-        "image": c.get("Image", ""),
+        "image": image,
         "state": c.get("State", ""),
         "status": c.get("Status", ""),
         "health": _health_from_status(c.get("Status", "")),
         "ports": uniq,
         "created": c.get("Created"),
         "expose_lan": labels.get("phonos.expose_lan") == "true" or any(p["ip"] in ("0.0.0.0", "::") for p in uniq),
-        "autostart": autostart.enabled((names[0] if names else "").lstrip("/")) if autostart.is_own(labels) else None,
+        "autostart": autostart.enabled(name) if autostart.is_own(labels) else None,
     }
+    if kind == "notebook":
+        out["notebook_id"] = labels.get(NOTEBOOK_ID_LABEL, "")
+        out["notebook_session"] = labels.get(NOTEBOOK_SESSION_LABEL, "")
+        out["notebook_user"] = labels.get("phonos.notebook.user", "")
+        out["notebook_project"] = labels.get("phonos.notebook.project", "")
+        out["notebook_runtime"] = (
+            labels.get("phonos.notebook.runtime_level")
+            or labels.get("phonos.notebook.language", "")
+        )
+    return out
 
 
 def _list_raw(label: Optional[str]) -> List[Dict[str, Any]]:
@@ -619,8 +671,11 @@ def _inspect_managed(ref: str, allow_other: bool = False) -> Dict[str, Any]:
         if exc.status == 404:
             raise ContainerNotManaged("Container not found.") from exc
         raise
-    labels = ((info or {}).get("Config") or {}).get("Labels") or {}
-    if not _kind_of(labels) and not allow_other:
+    cfg = (info or {}).get("Config") or {}
+    labels = cfg.get("Labels") or {}
+    cname = ((info or {}).get("Name") or "").lstrip("/")
+    cimg = cfg.get("Image", "")
+    if not _kind_of(labels, name=cname, image=cimg) and not allow_other:
         raise ContainerNotManaged("Container not found.")  # same answer: do not reveal foreign containers
     return info
 
@@ -631,14 +686,22 @@ def inspect(ref: str) -> Dict[str, Any]:
     labels = cfg.get("Labels") or {}
     health = st.get("Health") or {}
     host = info.get("HostConfig") or {}
+    cname = (info.get("Name") or "").lstrip("/")
+    cimg = cfg.get("Image", "")
+    kind = _kind_of(labels, name=cname, image=cimg) or "other"
+    managed_by = _managed_by(labels, name=cname, image=cimg)
     return {
         "id": _short(info.get("Id", "")),
-        "name": (info.get("Name") or "").lstrip("/"),
-        "kind": _kind_of(labels) or "other",
-        "template": labels.get("phonos.template", ""),
-        "managed_by": "containers" if labels.get(MANAGED_LABEL) == "true" else
-        ("model_library" if labels.get(MODEL_LIBRARY_LABEL) else "other"),
-        "image": cfg.get("Image", ""),
+        "name": cname,
+        "kind": kind,
+        "template": labels.get("phonos.template") or ("notebook-kernel" if managed_by == "notebook_kernel" else ""),
+        "managed_by": managed_by,
+        "image": cimg,
+        "notebook_id": labels.get(NOTEBOOK_ID_LABEL, ""),
+        "notebook_session": labels.get(NOTEBOOK_SESSION_LABEL, ""),
+        "notebook_user": labels.get("phonos.notebook.user", ""),
+        "notebook_project": labels.get("phonos.notebook.project", ""),
+        "notebook_runtime": labels.get("phonos.notebook.runtime_level") or labels.get("phonos.notebook.language", ""),
         "state": st.get("Status", ""),
         "started_at": st.get("StartedAt"),
         "exit_code": st.get("ExitCode"),

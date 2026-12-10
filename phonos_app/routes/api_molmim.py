@@ -156,11 +156,13 @@ def molmim_generate():
         if algorithm not in VALID_ALGORITHMS:
             return jsonify({'error': True, 'message': f'Invalid algorithm. Must be one of: {", ".join(sorted(VALID_ALGORITHMS))}'}), 400
 
-        property_name = data.get('property_name', 'QED')
+        property_name_raw = str(data.get('property_name', 'QED') or 'QED').strip()
+        property_name = 'plogp' if property_name_raw.lower() == 'plogp' else ('QED' if property_name_raw.upper() == 'QED' else property_name_raw)
         if property_name not in VALID_PROPERTIES:
             return jsonify({'error': True, 'message': f'Invalid property_name. Must be one of: {", ".join(sorted(VALID_PROPERTIES))}'}), 400
 
-        minimize = bool(data.get('minimize', False))
+        raw_min = data.get('minimize', False)
+        minimize = raw_min.strip().lower() in ('1', 'true', 'yes', 'on') if isinstance(raw_min, str) else bool(raw_min)
 
         try:
             min_similarity = float(data.get('min_similarity', 0.3))
@@ -168,8 +170,14 @@ def molmim_generate():
         except (TypeError, ValueError):
             min_similarity = 0.3
 
-        iterations = min(max(1, int(data.get('iterations', 10))), 100)
-        particles = min(max(1, int(data.get('particles', 30))), 200)
+        try:
+            scaled_radius = float(data.get('scaled_radius', 1.0))
+            scaled_radius = max(0.0, min(scaled_radius, 2.0))
+        except (TypeError, ValueError):
+            scaled_radius = 1.0
+
+        iterations = min(max(1, int(float(data.get('iterations', 10)))), 100)
+        particles = min(max(1, int(float(data.get('particles', 30)))), 200)
 
         # Prepare API request
         headers = {
@@ -186,6 +194,7 @@ def molmim_generate():
             "property_name": property_name,
             "minimize": minimize,
             "min_similarity": min_similarity,
+            "scaled_radius": scaled_radius,
             "iterations": iterations,
             "particles": particles,
         }
@@ -207,7 +216,8 @@ def molmim_generate():
         if response.status_code == 200:
             content_type = response.headers.get("Content-Type", "")
             if "application/json" in content_type:
-                result = response.json()
+                from production.molmim_worker import normalize_molmim_response
+                result = normalize_molmim_response(response.json())
             else:
                 logger.error(f"MolMIM unexpected content type: {content_type}")
                 return _cloudflare_error(520)
@@ -311,7 +321,8 @@ def molmim_status(task_id):
         elif status_response.status_code == 200:
             content_type = status_response.headers.get("Content-Type", "")
             if "application/json" in content_type:
-                result = status_response.json()
+                from production.molmim_worker import normalize_molmim_response
+                result = normalize_molmim_response(status_response.json())
             else:
                 result = {"raw_content": status_response.text[:5000]}
 

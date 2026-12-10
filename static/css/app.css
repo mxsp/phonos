@@ -11,31 +11,31 @@
 
 :root {
   /* Background Bridges */
-  --color-bg-base: var(--bg-body, #293742);
-  --color-bg-primary: var(--bg-surface, #30404D);
-  --color-bg-secondary: var(--bg-card, #30404D);
-  --color-bg-tertiary: var(--bg-card-hover, #394B59);
-  --color-bg-elevated: var(--bg-elevated, #394B59);
-  --color-bg-hover: var(--bg-hover, #3D4F5D);
-  --color-bg-active: var(--bg-active, #465968);
-  --color-surface: var(--bg-card, #30404D);
+  --color-bg-base: var(--bg-body, #141416);
+  --color-bg-primary: var(--bg-surface, #1C1C1E);
+  --color-bg-secondary: var(--bg-card, #1C1C1E);
+  --color-bg-tertiary: var(--bg-card-hover, #242426);
+  --color-bg-elevated: var(--bg-elevated, #2C2C2E);
+  --color-bg-hover: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  --color-bg-active: var(--bg-active, rgba(255, 255, 255, 0.14));
+  --color-surface: var(--bg-card, #1C1C1E);
   /* Primary Color Bridge */
-  --color-primary: var(--accent-success, #0F9960);
+  --color-primary: var(--accent-primary, #0A84FF);
   /* Border Bridges */
-  --color-border: var(--border-color, rgba(255, 255, 255, 0.15));
-  --color-border-light: var(--border-color-light, rgba(255, 255, 255, 0.25));
-  --color-border-focus: var(--border-color-focus, rgba(16, 185, 129, 0.7));
+  --color-border: var(--border-color, rgba(255, 255, 255, 0.10));
+  --color-border-light: var(--border-color-light, rgba(255, 255, 255, 0.18));
+  --color-border-focus: var(--border-color-focus, rgba(10, 132, 255, 0.6));
   /* Text Bridges */
-  --color-text-primary: var(--text-primary, #F5F8FA);
-  --color-text-secondary: var(--text-secondary, #C7D0DB);
-  --color-text-muted: var(--text-muted, #A3B3C5);
-  --color-text-disabled: var(--text-muted, #A3B3C5);
-  /* Accent Bridges → Emerald Green */
-  --color-accent: var(--accent-success, #0F9960);
-  --color-accent-light: var(--accent-success-light, #34d399);
-  --color-accent-dark: var(--accent-success-dark, #0A6B43);
-  --color-accent-muted: var(--accent-success-muted, rgba(16, 185, 129, 0.15));
-  --color-accent-glow: var(--accent-success-glow, rgba(16, 185, 129, 0.4));
+  --color-text-primary: var(--text-primary, #F5F5F7);
+  --color-text-secondary: var(--text-secondary, #AEAEB2);
+  --color-text-muted: var(--text-muted, #8E8E93);
+  --color-text-disabled: var(--text-muted, #636366);
+  /* Accent Bridges → Apple Blue */
+  --color-accent: var(--accent-primary, #0A84FF);
+  --color-accent-light: var(--accent-primary-light, #409CFF);
+  --color-accent-dark: var(--accent-primary-dark, #0071E3);
+  --color-accent-muted: var(--accent-primary-muted, rgba(10, 132, 255, 0.15));
+  --color-accent-glow: var(--accent-primary-glow, rgba(10, 132, 255, 0.25));
   /* Status Color Bridges */
   --color-success: var(--accent-success);
   --color-success-light: var(--accent-success-light);
@@ -85,29 +85,29 @@
 
 [data-theme="light"],
 :root:not([data-theme="dark"]) {
-  --bg-body: #293742;
-  --bg-surface: #30404D;
-  --bg-card: #30404D;
-  --bg-card-hover: #394B59;
-  --bg-elevated: #394B59;
-  --bg-hover: #3D4F5D;
-  --bg-active: #465968;
-  --border-color: rgba(255, 255, 255, 0.15);
-  --border-color-light: rgba(255, 255, 255, 0.25);
-  --border-color-focus: rgba(16, 185, 129, 0.7);
-  --text-primary: #F5F8FA;
-  --text-secondary: #C7D0DB;
-  --text-tertiary: #AFBDCC;
-  --text-muted: #A3B3C5;
-  --accent-primary: #0F9960;
-  --accent-primary-light: #34d399;
-  --accent-primary-dark: #0A6B43;
-  --accent-primary-muted: rgba(16, 185, 129, 0.15);
-  --accent-primary-glow: rgba(16, 185, 129, 0.5);
-  --shadow-sm: 0 2px 4px rgba(0, 0, 0, 0.5);
-  --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.6);
-  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.75);
-  --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.85);
+  --bg-body: #141416;
+  --bg-surface: #1C1C1E;
+  --bg-card: #1C1C1E;
+  --bg-card-hover: #242426;
+  --bg-elevated: #2C2C2E;
+  --bg-hover: rgba(255, 255, 255, 0.08);
+  --bg-active: rgba(255, 255, 255, 0.14);
+  --border-color: rgba(255, 255, 255, 0.10);
+  --border-color-light: rgba(255, 255, 255, 0.18);
+  --border-color-focus: rgba(10, 132, 255, 0.6);
+  --text-primary: #F5F5F7;
+  --text-secondary: #AEAEB2;
+  --text-tertiary: #8E8E93;
+  --text-muted: #8E8E93;
+  --accent-primary: #0A84FF;
+  --accent-primary-light: #409CFF;
+  --accent-primary-dark: #0071E3;
+  --accent-primary-muted: rgba(10, 132, 255, 0.15);
+  --accent-primary-glow: rgba(10, 132, 255, 0.25);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.40);
+  --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.48);
+  --shadow-xl: 0 24px 60px rgba(0, 0, 0, 0.58);
 }
 
 /* ========================================

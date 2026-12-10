@@ -1,155 +1,153 @@
 :root {
     /* ========================================
-       PHONOS DESIGN SYSTEM v5 - UNIFIED DARK
-       Deep Space Theme with Emerald Green
+       PHONOS DESIGN SYSTEM — APPLE HIG DARK
+       Clarity · Deference · Depth
        ======================================== */
 
-    /* Background Colors - Deep Space */
-    --bg-body: #293742;
-    --bg-surface: #30404D;
-    --bg-card: #30404D;
-    --bg-card-hover: #394B59;
-    --bg-elevated: #394B59;
-    --bg-hover: #3D4F5D;
-    --bg-active: #465968;
+    /* Background Colors — Apple HIG Dark Mode Surfaces */
+    --bg-body: #141416;
+    --bg-surface: #1C1C1E;
+    --bg-card: #1C1C1E;
+    --bg-card-hover: #242426;
+    --bg-elevated: #2C2C2E;
+    --bg-hover: rgba(255, 255, 255, 0.07);
+    --bg-active: rgba(255, 255, 255, 0.12);
 
-    /* Border Colors */
-    --border-color: rgba(255, 255, 255, 0.24);
-    --border-color-light: rgba(255, 255, 255, 0.40);
-    --border-strong: rgba(245, 248, 250, 0.72);
-    --border-color-focus: rgba(16, 185, 129, 0.7);
+    /* Separator / Border Colors — Hairline Neutral */
+    --border-color: rgba(255, 255, 255, 0.10);
+    --border-color-light: rgba(255, 255, 255, 0.16);
+    --border-strong: rgba(255, 255, 255, 0.22);
+    --border-color-focus: rgba(10, 132, 255, 0.65);
 
-    /* Text Colors */
-    --text-primary: #F5F8FA;
-    --text-secondary: #C7D0DB;
-    --text-tertiary: #AFBDCC;
-    --text-muted: #A3B3C5;
+    /* Label Colors — Apple HIG Dark Mode Labels */
+    --text-primary: #F5F5F7;
+    --text-secondary: #AEAEB2;
+    --text-tertiary: #8E8E93;
+    --text-muted: #8E8E93;
 
-    /* Primary Accent - Emerald Green */
-    --accent-primary: #0F9960;
-    --accent-primary-light: #34d399;
-    --accent-primary-dark: #0A6B43;
-    --accent-primary-glow: rgba(16, 185, 129, 0.5);
-    --accent-primary-muted: rgba(16, 185, 129, 0.15);
-    --accent-primary-10: rgba(16, 185, 129, 0.1);
-    --accent-primary-20: rgba(16, 185, 129, 0.2);
-    --accent-primary-30: rgba(16, 185, 129, 0.3);
+    /* Primary System Accent — Apple Blue (Dark Mode) */
+    --accent-primary: #0A84FF;
+    --accent-primary-light: #409CFF;
+    --accent-primary-dark: #0071E3;
+    --accent-primary-glow: rgba(10, 132, 255, 0.32);
+    --accent-primary-muted: rgba(10, 132, 255, 0.15);
+    --accent-primary-10: rgba(10, 132, 255, 0.10);
+    --accent-primary-20: rgba(10, 132, 255, 0.18);
+    --accent-primary-30: rgba(10, 132, 255, 0.28);
 
-    /* Secondary Accent - Purple */
-    --accent-secondary: #8b5cf6;
-    --accent-secondary-light: #a78bfa;
-    --accent-secondary-dark: #7c3aed;
-    --accent-secondary-glow: rgba(139, 92, 246, 0.4);
-    --accent-secondary-muted: rgba(139, 92, 246, 0.15);
+    /* Secondary Accent — HIG Indigo (restrained) */
+    --accent-secondary: #5E5CE6;
+    --accent-secondary-light: #7D7AFF;
+    --accent-secondary-dark: #4B49C8;
+    --accent-secondary-glow: rgba(94, 92, 230, 0.28);
+    --accent-secondary-muted: rgba(94, 92, 230, 0.14);
 
-    /* Tertiary Accent - Cyan (IoT, Visualizer) */
-    --accent-cyan: #06b6d4;
-    --accent-cyan-light: #22d3ee;
-    --accent-cyan-dark: #0891b2;
-    --accent-cyan-glow: rgba(6, 182, 212, 0.4);
-    --accent-cyan-muted: rgba(6, 182, 212, 0.15);
-    --accent-cyan-10: rgba(6, 182, 212, 0.1);
-    --accent-cyan-20: rgba(6, 182, 212, 0.2);
+    /* Tertiary Accent — HIG Teal */
+    --accent-cyan: #64D2FF;
+    --accent-cyan-light: #70D7FF;
+    --accent-cyan-dark: #40C8E0;
+    --accent-cyan-glow: rgba(100, 210, 255, 0.25);
+    --accent-cyan-muted: rgba(100, 210, 255, 0.14);
+    --accent-cyan-10: rgba(100, 210, 255, 0.10);
+    --accent-cyan-20: rgba(100, 210, 255, 0.18);
 
-    /* Quaternary Accent - Orange (Notebook) */
-    --accent-orange: #f97316;
-    --accent-orange-light: #fb923c;
-    --accent-orange-dark: #ea580c;
-    --accent-orange-glow: rgba(249, 115, 22, 0.4);
-    --accent-orange-muted: rgba(249, 115, 22, 0.15);
+    /* Quaternary Accent — HIG Orange */
+    --accent-orange: #FF9F0A;
+    --accent-orange-light: #FFB340;
+    --accent-orange-dark: #E08600;
+    --accent-orange-glow: rgba(255, 159, 10, 0.28);
+    --accent-orange-muted: rgba(255, 159, 10, 0.14);
 
-    /* Status Colors */
-    --accent-success: #0F9960;
-    --accent-success-light: #34d399;
-    --accent-success-glow: rgba(16, 185, 129, 0.4);
-    --accent-success-dark: #0A6B43;
-    --accent-success-muted: rgba(16, 185, 129, 0.15);
+    /* Semantic Status Colors — Apple HIG Dark Mode */
+    --accent-success: #30D158;
+    --accent-success-light: #30D158;
+    --accent-success-glow: rgba(48, 209, 88, 0.28);
+    --accent-success-dark: #248A3D;
+    --accent-success-muted: rgba(48, 209, 88, 0.15);
 
-    --accent-warning: #D9822B;
-    --accent-warning-light: #fbbf24;
-    --accent-warning-glow: rgba(245, 158, 11, 0.4);
-    --accent-warning-muted: rgba(245, 158, 11, 0.15);
+    --accent-warning: #FF9F0A;
+    --accent-warning-light: #FFD60A;
+    --accent-warning-glow: rgba(255, 159, 10, 0.28);
+    --accent-warning-muted: rgba(255, 159, 10, 0.15);
 
-    --accent-danger: #DB3737;
-    --accent-danger-light: #f87171;
-    --accent-danger-glow: rgba(239, 68, 68, 0.4);
-    --accent-danger-muted: rgba(239, 68, 68, 0.15);
+    --accent-danger: #FF453A;
+    --accent-danger-light: #FF6961;
+    --accent-danger-glow: rgba(255, 69, 58, 0.28);
+    --accent-danger-muted: rgba(255, 69, 58, 0.15);
 
-    --accent-info: #06b6d4;
-    --accent-info-light: #22d3ee;
-    --accent-info-glow: rgba(6, 182, 212, 0.4);
-    --accent-info-muted: rgba(6, 182, 212, 0.15);
+    --accent-info: #64D2FF;
+    --accent-info-light: #70D7FF;
+    --accent-info-glow: rgba(100, 210, 255, 0.25);
+    --accent-info-muted: rgba(100, 210, 255, 0.14);
 
-    /* Nav Icon Colors - Muted palette for sidebar */
-    --nav-dashboard: #6b73c7;
-    --nav-projects: #8b7bc7;
-    --nav-files: #3ba8b8;
-    --nav-jobs: #c9a030;
-    --nav-usage: #2d9d78;
-    --nav-submit: #c75a5a;
-    --nav-viewer: #c06898;
-    --nav-teams: #36a89a;
-    --nav-settings: #7c7f87;
-    --nav-admin: #c97a3a;
-    --nav-preview: #8c52c9;
-    --nav-visualizer: #22b8cf;
-    --nav-search: #9478d8;
-    --nav-databases: #2da87a;
-    --nav-iot: #22b8cf;
-    --nav-logout: #b85858;
+    /* Unified Sidebar Nav Palette — Calm monochrome + single system accent */
+    --nav-dashboard: #AEAEB2;
+    --nav-projects: #AEAEB2;
+    --nav-files: #AEAEB2;
+    --nav-jobs: #AEAEB2;
+    --nav-usage: #AEAEB2;
+    --nav-submit: #AEAEB2;
+    --nav-viewer: #AEAEB2;
+    --nav-teams: #AEAEB2;
+    --nav-settings: #AEAEB2;
+    --nav-admin: #AEAEB2;
+    --nav-preview: #AEAEB2;
+    --nav-visualizer: #AEAEB2;
+    --nav-search: #AEAEB2;
+    --nav-databases: #AEAEB2;
+    --nav-iot: #AEAEB2;
+    --nav-logout: #FF6961;
 
-    /* Nav Active Backgrounds - Gradient start colors */
-    --nav-active-dashboard: #5558c7;
-    --nav-active-projects: #7352c7;
-    --nav-active-files: #0897a8;
-    --nav-active-jobs: #b8940e;
-    --nav-active-usage: #0d8a60;
-    --nav-active-submit: #c24848;
-    --nav-active-viewer: #b8488a;
-    --nav-active-teams: #0d8f80;
-    --nav-active-settings: #5a5d65;
-    --nav-active-admin: #c06a20;
-    --nav-active-preview: #8040c0;
-    --nav-active-visualizer: #088fa8;
-    --nav-active-search: #7352c7;
-    --nav-active-databases: #0d8a60;
-    --nav-active-iot: #088fa8;
+    /* Unified Active Nav Tint — Single Accent */
+    --nav-active-dashboard: #0A84FF;
+    --nav-active-projects: #0A84FF;
+    --nav-active-files: #0A84FF;
+    --nav-active-jobs: #0A84FF;
+    --nav-active-usage: #0A84FF;
+    --nav-active-submit: #0A84FF;
+    --nav-active-viewer: #0A84FF;
+    --nav-active-teams: #0A84FF;
+    --nav-active-settings: #0A84FF;
+    --nav-active-admin: #0A84FF;
+    --nav-active-preview: #0A84FF;
+    --nav-active-visualizer: #0A84FF;
+    --nav-active-search: #0A84FF;
+    --nav-active-databases: #0A84FF;
+    --nav-active-iot: #0A84FF;
 
-    /* Shadows */
-    /* Hard, offset shadows only: no blur, no glow (the brutalist overlay in brutalist.css relies on this).
-       Glow tokens stay defined as an invisible shadow so lists like `var(--shadow-md), var(--shadow-glow)` remain valid. */
-    --shadow-sm: 0 0 0 1px rgba(0, 0, 0, 0.35);
-    --shadow-md: 3px 3px 0 rgba(0, 0, 0, 0.45);
-    --shadow-lg: 6px 6px 0 rgba(0, 0, 0, 0.5);
-    --shadow-xl: 8px 8px 0 rgba(0, 0, 0, 0.55);
+    /* Elevation — Soft, physically grounded depth (no neon glow, no hard brutalist slab) */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.20);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.22);
+    --shadow-xl: 0 24px 48px rgba(0, 0, 0, 0.44), 0 4px 12px rgba(0, 0, 0, 0.26);
     --shadow-glow: 0 0 0 0 transparent;
     --shadow-glow-success: 0 0 0 0 transparent;
     --shadow-glow-warning: 0 0 0 0 transparent;
     --shadow-glow-danger: 0 0 0 0 transparent;
     --shadow-glow-info: 0 0 0 0 transparent;
 
-    /* Border Radius — one knob: --r-ui. 0 = square (brutalist). Raise it to soften the whole app again. */
-    --r-ui: 0px;
-    --radius-xs: var(--r-ui);
-    --radius-sm: var(--r-ui);
-    --radius-md: var(--r-ui);
-    --radius-lg: var(--r-ui);
-    --radius-xl: var(--r-ui);
-    --radius-2xl: var(--r-ui);
-    --radius-full: 9999px;   /* dots, switches, avatars */
+    /* Corner Radius — Apple HIG Continuous Scale */
+    --r-ui: 10px;
+    --radius-xs: 6px;
+    --radius-sm: 8px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+    --radius-2xl: 22px;
+    --radius-full: 9999px;
 
-    /* Spacing Scale */
+    /* Spacing Scale (8pt HIG rhythm) */
     --space-0: 0;
-    --space-1: 0.125rem;
-    --space-2: 0.25rem;
-    --space-3: 0.5rem;
-    --space-4: 0.75rem;
-    --space-5: 1rem;
-    --space-6: 1.25rem;
-    --space-8: 1.5rem;
-    --space-10: 2rem;
-    --space-12: 2.5rem;
-    --space-16: 3rem;
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --space-10: 2.5rem;
+    --space-12: 3rem;
+    --space-16: 4rem;
 
     /* Z-Index Scale */
     --z-base: 1;
@@ -162,15 +160,15 @@
     --z-toast: 300;
     --z-tooltip: 400;
 
-    /* Grid field (brutalist.css): cell size and line colours */
+    /* Grid tokens (kept transparent for compatibility) */
     --grid-size: 32px;
-    --grid-line: transparent; /* background grid removed */
+    --grid-line: transparent;
     --grid-line-major: transparent;
-    --label-tracking: 0.12em;
+    --label-tracking: -0.005em;
 
     /* Layout */
     --header-height: 52px;
-    --sidebar-width: 260px;
+    --sidebar-width: 256px;
 
     /* Font Weights */
     --font-normal: 400;
@@ -178,23 +176,24 @@
     --font-semibold: 600;
     --font-bold: 700;
 
-    /* Font Family */
-    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-    --font-mono: 'IBM Plex Mono', 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+    /* System Typography — Apple SF Pro first, Inter fallback */
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Helvetica Neue", system-ui, sans-serif;
+    --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Helvetica Neue", system-ui, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, "IBM Plex Mono", "JetBrains Mono", Consolas, monospace;
 
-    /* Transitions */
-    --ease-out: cubic-bezier(0.33, 1, 0.68, 1);
-    --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-    --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-    --transition-fast: 150ms ease;
-    --transition-base: 250ms ease;
-    --transition-slow: 350ms ease;
+    /* Smooth Apple Motion */
+    --ease-out: cubic-bezier(0.25, 0.1, 0.25, 1);
+    --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+    --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --transition-fast: 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
+    --transition-base: 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
+    --transition-slow: 300ms cubic-bezier(0.25, 0.1, 0.25, 1);
 
     /* Typography Scale */
     --text-xs: 0.75rem;
     --text-sm: 0.875rem;
-    --text-base: 1rem;
-    --text-lg: 1.125rem;
+    --text-base: 0.9375rem;
+    --text-lg: 1.0625rem;
     --text-xl: 1.25rem;
     --text-2xl: 1.5rem;
     --text-3xl: 2rem;

@@ -114,7 +114,7 @@ Nothing of Phonos runs unless someone started it or put it in autostart:
 | `proteinmpnn` | **ProteinMPNN** | `8102` | `/biology/ipd/proteinmpnn/predict` | MIT | Optional (0 GB / 4 GB) | Weights bundled (~50 MB); fast on CPU |
 | `boltz2` | **Boltz-2** | `8103` | `/biology/mit/boltz2/predict` | MIT | Recommended (16 GB / 32 GB) | Complex co-folding + optional ligand binding affinity |
 | `diffdock` | **DiffDock-L** | `8104` | `/biology/mit/diffdock` | MIT | Recommended (12 GB / 16 GB) | Built on `rbgcsail/diffdock`; accepts SMILES / SDF / MOL2 |
-| `evo2` | **Evo 2 (7B / 1B)** | `8105` | `/biology/arc/evo2-40b/generate` | Apache-2.0 | Required (24 GB / 32 GB) | DNA/RNA sequence generation; GPU required |
+| `evo2` | **Arc Evo 2** | `8105` | `/biology/arc/evo2-40b/generate` | Apache-2.0 | Required (24 GB / 32 GB) | DNA/RNA sequence generation (`1B` / `7B` / `40B`); GPU required (`evo2_40b` needs FP8 / multi-GPU) |
 | `rfdiffusion` | **RFdiffusion** | `8106` | `/biology/ipd/rfdiffusion/generate` | BSD-3-Clause | Required (12 GB / 16 GB) | De novo backbone design via contig maps |
 | `openfold3` | **OpenFold3** | `8107` | `/biology/openfold/openfold3/predict` | Apache-2.0 (gated weights) | Required (40 GB / 64 GB) | Needs `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms on Hugging Face |
 | `alphafold2` | **AlphaFold2 (ColabFold)** | `8108` | `/biology/deepmind/alphafold2` | Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback. Several chains (`sequences`, up to 6) run AlphaFold-Multimer; not with the local DB yet |
@@ -158,7 +158,7 @@ Every image carries OCI labels (`org.opencontainers.image.licenses`, `.source`, 
 | `bioemu2` | Local ColabFold DB URL | `PHONOS_MSA_URL` | `""` | Optional local MMseqs2 DB (`http://host.docker.internal:8120`); keeps sequences local |
 | `bioemu2` | Public ColabFold MSA server | `PHONOS_BIOEMU2_MSA_SERVER` | `0` (`False`) | Ignored when `PHONOS_MSA_URL` or custom `a3m_file` is set; **sends sequences to `api.colabfold.com` when `1`** |
 | `bioemu2` | Inference precision | `PHONOS_BIOEMU2_PRECISION` | `bf16-mixed` | Choices: `bf16-mixed`, `32-true` |
-| `evo2` | Model size | `PHONOS_EVO2_MODEL` | `evo2_7b` | Choices: `evo2_7b`, `evo2_1b_base` |
+| `evo2` | Model size | `PHONOS_EVO2_MODEL` | `evo2_7b` | Choices: `evo2_1b_base` (~2.5 GB), `evo2_7b` (~15 GB), `evo2_40b` (~80 GB, FP8 / multi-GPU) |
 | `esm2` | Model size | `PHONOS_ESM2_MODEL` | `esm2_t33_650M_UR50D` | `esm2_t6_8M`, `t12_35M`, `t30_150M`, `t33_650M`, `t36_3B` |
 | `amplify` | Model size | `PHONOS_AMPLIFY_MODEL` | `chandar-lab/AMPLIFY_120M` | `chandar-lab/AMPLIFY_120M` (~480 MB) or `chandar-lab/AMPLIFY_350M` (~1.4 GB) |
 | `alphafold2` | Local ColabFold DB URL | `PHONOS_MSA_URL` | `""` | e.g. `http://host.docker.internal:8120` or `http://<host>:8120` |

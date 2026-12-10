@@ -1,4 +1,4 @@
-# Phonos self-hosted Evo 2 (light 7B install, per the upstream README). NVIDIA GPU only.
+# Phonos self-hosted Arc Evo 2 (1B / 7B / 40B, per the upstream README). NVIDIA GPU only.
 #   docker build -f evo2/Dockerfile --build-arg DEVICE=cuda -t phonos/model-evo2 .
 FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel
 ARG DEVICE=cuda
@@ -11,8 +11,8 @@ COPY common/phonos_server.py evo2/server.py /app/
 VOLUME ["/cache"]
 EXPOSE 8000
 # OCI + Phonos license metadata (generated from phonos_app/helpers/model_licenses.py; keep in sync, tests check it)
-LABEL org.opencontainers.image.title="Phonos model server: Evo 2 (7B)" \
-      org.opencontainers.image.description="DNA/RNA sequence generation" \
+LABEL org.opencontainers.image.title="Phonos model server: Arc Evo 2" \
+      org.opencontainers.image.description="DNA/RNA sequence generation (1B / 7B / 40B)" \
       org.opencontainers.image.vendor="FyreFlySystems GbR" \
       org.opencontainers.image.url="https://fyreflysystems.de" \
       org.opencontainers.image.licenses="Apache-2.0 AND LicenseRef-Phonos-NC-1.0" \

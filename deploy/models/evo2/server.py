@@ -1,6 +1,8 @@
-"""Evo 2 (ArcInstitute/evo2) behind the NVIDIA Evo 2 API shape.
+"""Arc Evo 2 (ArcInstitute/evo2) behind the NVIDIA Evo 2 API shape.
 
-Uses the 7B model by default: it needs no Transformer Engine / FP8 hardware.
+Supports evo2_1b_base, evo2_7b (default), and evo2_40b via PHONOS_EVO2_MODEL.
+Uses the 7B model by default: it needs no Transformer Engine / FP8 hardware
+(evo2_40b requires FP8-capable / multi-GPU hardware such as H100).
 Per-token sampled probabilities are not exposed by the documented local API,
 so ``sampled_probs`` is returned empty.
 """

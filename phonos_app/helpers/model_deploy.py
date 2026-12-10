@@ -458,8 +458,10 @@ def identify(info: Dict[str, Any]) -> Optional[str]:
     name = str(info.get("model") or "").strip().lower()
     if not name:
         return None
+    compact = name.replace(" ", "").replace("-", "")
     for m in CATALOG:
-        if name in (m["id"], m["name"].lower()) or m["name"].lower().startswith(name):
+        mlow = m["name"].lower()
+        if name in (m["id"], mlow) or mlow.startswith(name) or compact == m["id"].replace("-", ""):
             return m["id"]
     return None
 

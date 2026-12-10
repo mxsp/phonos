@@ -783,8 +783,10 @@ OPTIONS: Dict[str, List[Dict[str, Any]]] = {
          "help": "bf16-mixed is faster and uses less VRAM on Ampere+ GPUs; 32-true runs full float32 precision."},
     ],
     "evo2": [
-        {"key": "model", "label": "Model size", "type": "choice", "choices": ["evo2_7b", "evo2_1b_base"],
-         "default": "evo2_7b", "env": "PHONOS_EVO2_MODEL"},
+        {"key": "model", "label": "Model size", "type": "choice",
+         "choices": ["evo2_1b_base", "evo2_7b", "evo2_40b"],
+         "default": "evo2_7b", "env": "PHONOS_EVO2_MODEL",
+         "help": "evo2_1b_base (~2.5 GB, 8+ GB VRAM), evo2_7b (~15 GB, 24+ GB VRAM), or evo2_40b (~80 GB, FP8 / multi-GPU H100 recommended)."},
     ],
     "esm2": [
         {"key": "model", "label": "Model size", "type": "choice",

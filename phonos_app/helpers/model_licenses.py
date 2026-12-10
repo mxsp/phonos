@@ -121,7 +121,7 @@ INFO: Dict[str, Dict[str, Any]] = {
          "weights": _HF + "arcinstitute/evo2_7b", "weights_license": _HF + "arcinstitute/evo2_7b",
          "paper": "https://doi.org/10.1101/2025.02.18.638918"},
         "Brixi G. et al. Genome modeling and design across all domains of life with Evo 2. bioRxiv (2025).",
-        "Hugging Face card declares apache-2.0. Arc excluded eukaryotic viral genomes from training as a safety measure. "
+        "Hugging Face model cards (evo2_1b_base, evo2_7b, evo2_40b) declare Apache-2.0. Arc excluded eukaryotic viral genomes from training as a safety measure. "
         + DUAL_USE + " " + HF_NOTE),
     "rfdiffusion": _i(
         "BSD-3-Clause", "BSD-3-Clause (per upstream; checkpoints have no separate license text)", "yes",

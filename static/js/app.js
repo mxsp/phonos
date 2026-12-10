@@ -10999,35 +10999,32 @@ console.log(data);`
         const selectedProjectId = sessionStorage.getItem('selectedProject') || (projects.length > 0 ? projects[0].id : null);
 
         this.contentArea.innerHTML = `
-            ${this.createHeroBanner({
-                gradient: 'linear-gradient(135deg, #ec4899 0%, #db2777 100%)',
-                icon: `<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">
-                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-                </svg>`,
-                title: 'New Job',
-                description: 'Fold proteins, dock ligands and predict structures. Each model shows where it runs before you launch.',
-                buttons: []
-            })}
-
-            <section class="run-where-summary" id="run-where-summary" aria-label="Where models run">
-                ${this.renderRunWhereSummary()}
-            </section>
-
-            <div class="card submit-job-card">
-                <div class="card-header">
-                    <h3 class="card-title">New job</h3>
+            <div class="submit-job-shell">
+                <div class="submit-job-topbar">
+                    <div class="submit-job-topbar__left">
+                        <div class="submit-job-topbar__title-wrap">
+                            <div class="submit-job-topbar__icon" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                                </svg>
+                            </div>
+                            <h2 class="submit-job-topbar__title">New Job</h2>
+                        </div>
+                        <label class="submit-job-project-picker" for="wizard-project-select">
+                            <span>Project</span>
+                            <select class="form-select" id="wizard-project-select" onchange="App.submitJobForProject(this.value, document.getElementById('wizard-container'))">
+                                <option value="">Select a project...</option>
+                                ${projects.map(p => `<option value="${p.id}" ${p.id == selectedProjectId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
+                            </select>
+                        </label>
+                    </div>
+                    <section class="run-where-summary run-where-summary--compact" id="run-where-summary" aria-label="Where models run">
+                        ${this.renderRunWhereSummary()}
+                    </section>
                 </div>
-                <div class="card-body" style="padding: 0;">
-                    <div class="form-group" style="padding: var(--space-4); margin-bottom: 0; border-bottom: 1px solid var(--color-border);">
-                        <label class="form-label">Select Project</label>
-                        <select class="form-select" id="wizard-project-select" onchange="App.submitJobForProject(this.value, document.getElementById('wizard-container'))" style="max-width: 400px;">
-                            <option value="">Select a project...</option>
-                            ${projects.map(p => `<option value="${p.id}" ${p.id == selectedProjectId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
-                        </select>
-                    </div>
-                    <div id="wizard-container" style="padding: var(--space-4);">
-                        <!-- Wizard will be rendered here -->
-                    </div>
+
+                <div class="submit-job-card" id="wizard-container">
+                    <!-- Wizard will be rendered here -->
                 </div>
             </div>
         `;
@@ -11090,46 +11087,18 @@ console.log(data);`
                 ${isAdmin ? '<a href="/admin/settings#endpoints">Manage endpoints &rarr;</a>' : ''}
             </div>`;
 
-        const legalLine = `
-            <p class="run-where-summary__legal">
-                <strong>Legal note:</strong> Phonos is a launcher and ships no model weights. Upstream code &amp; weights licenses, citation duties, and non-commercial / dual-use restrictions apply. Research use only.
-                <a href="javascript:void(0)" onclick="App.openModelOverviewLegalModal()">Model overview &amp; legal</a> &middot;
-                <a href="/licenses" target="_blank" rel="noopener noreferrer">Full licenses</a>
-            </p>`;
-
-        if (!groups.length) {
-            const emptyMsg = !summary && !ModelRegistry.loaded
-                ? '<span class="text-muted">Checking ready models…</span>'
-                : (missingKeys.length > 0
-                    ? `<span class="run-where-empty-warn">No ready models right now &mdash; ${hiddenCount} model${hiddenCount === 1 ? ' is' : 's are'} hidden until API keys are configured or a local model is deployed.</span>`
-                    : '<span class="text-muted">No models are currently ready to run.</span>');
-            return `
-                <div class="run-where-summary__head">
-                    <strong>Ready models &amp; where they run</strong>
-                    ${headActions}
-                </div>
-                <div class="run-where-summary__groups">${emptyMsg}</div>
-                ${legalLine}`;
-        }
-
-        const anyLeaves = groups.some(g => g.data_leaves === true);
         const chips = groups.map(g => `
             <div class="run-where-group run-where-group--${escapeHtml(g.kind)}" title="${escapeHtml(g.models.join(', '))}">
                 <span class="run-loc__dot" aria-hidden="true"></span>
                 <span class="run-where-group__label">${escapeHtml(g.label)}</span>
                 <span class="run-where-group__count">${g.count} ready</span>
             </div>`).join('');
+
         return `
-            <div class="run-where-summary__head">
-                <strong>Ready models &amp; where they run</strong>
+            <div class="run-where-summary__bar">
+                ${chips ? `<div class="run-where-summary__groups">${chips}</div>` : ''}
                 ${headActions}
-            </div>
-            <div class="run-where-summary__groups">${chips}</div>
-            <p class="run-where-summary__note">
-                Only ready models are shown below${hiddenCount > 0 ? ` (${hiddenCount} unready hidden)` : ''}.
-                ${anyLeaves ? 'Models marked <b>NVIDIA cloud</b>, <b>Google DeepMind API</b>, or <b>self-hosted endpoint</b> send their inputs outside this server. ' : 'All ready models keep data inside your lab. '}
-            </p>
-            ${legalLine}`;
+            </div>`;
     },
 
     // Batch Jobs
@@ -34907,17 +34876,17 @@ const App = {
 
             // Create the inline job submission form
             const formHtml = `
-                <div id="inline-job-form-${projectId}" class="inline-job-submission" role="form" aria-label="Job submission form" style="background: var(--color-bg-elevated); padding: 0; border-radius: var(--radius-lg); border: 1px solid var(--color-border); margin-top: var(--space-6); box-shadow: var(--shadow-xl); animation: slide-in-up 0.3s ease-out; overflow: visible;">
-                    <div class="inline-job-header" style="background: var(--color-bg-secondary); border-bottom: 1px solid var(--color-border); padding: var(--space-4) var(--space-6); display: flex; justify-content: space-between; align-items: center;">
-                        <div class="inline-job-title" style="font-size: var(--text-lg); font-weight: 600; color: var(--color-text-primary); display: flex; align-items: center; gap: var(--space-3);">
-                            <div style="padding: 8px; background: var(--color-accent); border-radius: var(--radius-md); color: white;">
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <div id="inline-job-form-${projectId}" class="inline-job-submission" role="form" aria-label="Job submission form">
+                    <div class="inline-job-header">
+                        <div class="inline-job-title">
+                            <div class="inline-job-title-icon" aria-hidden="true">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                     <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                                 </svg>
                             </div>
                             <span>New Analysis Job</span>
                         </div>
-                        <button class="inline-job-close" onclick="App.closeInlineJobForm(${projectId})" title="Close form" aria-label="Close form" style="width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--color-border); background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all 0.2s;">
+                        <button type="button" class="inline-job-close" onclick="App.closeInlineJobForm(${projectId})" title="Close form" aria-label="Close form">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <line x1="18" y1="6" x2="6" y2="18"/>
                                 <line x1="6" y1="6" x2="18" y2="18"/>
@@ -34925,40 +34894,40 @@ const App = {
                         </button>
                     </div>
 
-                    <!-- Simple/Advanced/Pipeline Mode Toggle -->
-                    <div style="padding: var(--space-3) var(--space-6) 0; display: flex; align-items: center; gap: var(--space-3);">
-                        <span style="font-size: 12px; font-weight: 600; color: var(--color-text-tertiary); text-transform: uppercase; letter-spacing: 0.05em;">Mode</span>
-                        <div class="wizard-mode-toggle" id="wizard-mode-toggle-${projectId}">
-                            <button type="button" class="wizard-mode-btn active" data-mode="simple" onclick="App.toggleWizardMode(${projectId}, 'simple')">Simple</button>
-                            <button type="button" class="wizard-mode-btn" data-mode="advanced" onclick="App.toggleWizardMode(${projectId}, 'advanced')">Advanced</button>
+                    <!-- Unified Compact Toolbar: Stepper + Mode Toggle -->
+                    <div class="inline-job-toolbar">
+                        <div class="inline-job-steps" role="tablist" aria-label="Form steps">
+                            <div class="inline-job-step active" data-step="1" onclick="App.goToStep(${projectId}, 1)" role="tab" aria-selected="true" tabindex="0" title="Select Model">
+                                <div class="step-number">1</div>
+                                <div class="step-label" id="step1-label-${projectId}">Select Task</div>
+                            </div>
+                            <div class="inline-job-step-connector"></div>
+                            <div class="inline-job-step" data-step="2" onclick="App.goToStep(${projectId}, 2)" role="tab" aria-selected="false" tabindex="0" title="Configure Parameters">
+                                <div class="step-number">2</div>
+                                <div class="step-label">Configure</div>
+                            </div>
+                            <div class="inline-job-step-connector"></div>
+                            <div class="inline-job-step" data-step="3" onclick="App.goToStep(${projectId}, 3)" role="tab" aria-selected="false" tabindex="0" title="Review & Launch">
+                                <div class="step-number">3</div>
+                                <div class="step-label">Launch</div>
+                            </div>
+                        </div>
+
+                        <div class="inline-job-mode-wrap">
+                            <div class="wizard-mode-toggle" id="wizard-mode-toggle-${projectId}" role="group" aria-label="Wizard mode">
+                                <button type="button" class="wizard-mode-btn active" data-mode="simple" onclick="App.toggleWizardMode(${projectId}, 'simple')">Simple</button>
+                                <button type="button" class="wizard-mode-btn" data-mode="advanced" onclick="App.toggleWizardMode(${projectId}, 'advanced')">Advanced</button>
+                            </div>
                         </div>
                     </div>
 
-                    <!-- Step Indicator -->
-                    <div class="inline-job-steps" role="tablist" aria-label="Form steps" style="background: var(--color-bg); padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--color-border);">
-                        <div class="inline-job-step active" data-step="1" onclick="App.goToStep(${projectId}, 1)" role="tab" aria-selected="true" tabindex="0" title="Select Model">
-                            <div class="step-number">1</div>
-                            <div class="step-label" id="step1-label-${projectId}">Select Task</div>
-                        </div>
-                        <div class="inline-job-step-connector"></div>
-                        <div class="inline-job-step" data-step="2" onclick="App.goToStep(${projectId}, 2)" role="tab" aria-selected="false" tabindex="0" title="Configure Parameters">
-                            <div class="step-number">2</div>
-                            <div class="step-label">Configure</div>
-                        </div>
-                        <div class="inline-job-step-connector"></div>
-                        <div class="inline-job-step" data-step="3" onclick="App.goToStep(${projectId}, 3)" role="tab" aria-selected="false" tabindex="0" title="Review & Launch">
-                            <div class="step-number">3</div>
-                            <div class="step-label">Launch</div>
-                        </div>
-                    </div>
-
-                    <div style="padding: var(--space-6);">
+                    <div class="inline-job-body">
                         <!-- Step 1: Model Selection -->
                         <div class="inline-job-step-content active" data-step-content="1" role="tabpanel">
                             <!-- Simple Mode: Category Cards -->
                             <div id="simple-mode-step1-${projectId}">
-                                <div style="text-align: center; margin-bottom: var(--space-6);">
-                                    <h3 style="font-size: 1.5rem; font-weight: 700; margin-bottom: var(--space-2);">What do you want to do?</h3>
+                                <div class="inline-job-step-head">
+                                    <h3>What do you want to do?</h3>
                                     <p class="text-secondary">Pick a task and we'll choose the best model for you.</p>
                                 </div>
                                 <div id="simple-categories-container-${projectId}" class="simple-category-grid"></div>
@@ -34966,8 +34935,8 @@ const App = {
 
                             <!-- Advanced Mode: Full Model Grid -->
                             <div id="advanced-mode-step1-${projectId}" style="display: none;">
-                            <div style="text-align: center; margin-bottom: var(--space-6);">
-                                <h3 style="font-size: 1.5rem; font-weight: 700; margin-bottom: var(--space-2);">Choose an Analysis Pipeline</h3>
+                            <div class="inline-job-step-head">
+                                <h3>Choose an Analysis Pipeline</h3>
                                 <p class="text-secondary">Select the best model for your biological question.</p>
                             </div>
 
@@ -35005,8 +34974,8 @@ const App = {
 
                         <!-- Step 2: Input Configuration -->
                         <div class="inline-job-step-content" data-step-content="2" role="tabpanel">
-                            <div style="text-align: center; margin-bottom: var(--space-6);">
-                                <h3 style="font-size: 1.5rem; font-weight: 700; margin-bottom: var(--space-2);">Configure Your Job</h3>
+                            <div class="inline-job-step-head">
+                                <h3>Configure Your Job</h3>
                                 <p class="text-secondary">Provide the inputs and parameters for your selected model.</p>
                             </div>
 
@@ -35030,8 +34999,8 @@ const App = {
 
                         <!-- Step 3: Review & Submit -->
                         <div class="inline-job-step-content" data-step-content="3" role="tabpanel">
-                            <div style="text-align: center; margin-bottom: var(--space-6);">
-                                <h3 style="font-size: 1.5rem; font-weight: 700; margin-bottom: var(--space-2);">Ready to Launch?</h3>
+                            <div class="inline-job-step-head">
+                                <h3>Ready to Launch?</h3>
                                 <p class="text-secondary">Review your configuration below.</p>
                             </div>
 
@@ -35064,26 +35033,28 @@ const App = {
                         </div>
                     </div>
 
-                    <!-- Footer Actions (pinned to lower viewport edge) -->
+                    <!-- Footer Actions -->
                     <div class="inline-job-footer inline-job-footer--sticky">
-                        <button type="button" class="btn btn-secondary" id="inline-prev-btn-${projectId}" onclick="App.inlineJobPrevStep(${projectId})" style="display: none; flex-shrink: 0;">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><polyline points="15 18 9 12 15 6"/></svg>
-                            Back
-                        </button>
-                        <div style="flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; align-items: center;">
-                            <button type="button" class="btn btn-ghost" id="model-card-btn-${projectId}" onclick="App.showDetailedModelCard(${projectId})" title="Model Card with In-depth Description, Help and Author Links" style="display: none; font-size: 13px; color: var(--color-text-secondary); border: 1px dashed var(--color-border); padding: 4px 12px; border-radius: var(--r-ui, 0px); transition: all 0.2s; max-width: 100%; white-space: normal; text-align: center;">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px; flex-shrink: 0;"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-                                Model Card &amp; Docs
+                        <div class="inline-job-footer__left">
+                            <button type="button" class="btn btn-secondary inline-job-nav-btn" id="inline-prev-btn-${projectId}" onclick="App.inlineJobPrevStep(${projectId})" style="display: none;">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
+                                <span>Back</span>
+                            </button>
+                            <button type="button" class="btn btn-ghost inline-job-model-card-btn" id="model-card-btn-${projectId}" onclick="App.showDetailedModelCard(${projectId})" title="Model Card with In-depth Description, Help and Author Links" style="display: none;">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                                <span>Model Card &amp; Docs</span>
                             </button>
                         </div>
-                        <button type="button" class="btn btn-primary" id="inline-next-btn-${projectId}" onclick="App.inlineJobNextStep(${projectId})" style="flex-shrink: 0;">
-                            Next Step
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: 8px;"><polyline points="9 18 15 12 9 6"/></svg>
-                        </button>
-                        <button type="button" class="btn btn-success" id="inline-submit-btn-${projectId}" onclick="App.submitInlineJob(${projectId})" style="display: none; flex-shrink: 0; padding-left: 2rem; padding-right: 2rem; font-weight: 600;">
-                            Submit Job
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: 8px;"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-                        </button>
+                        <div class="inline-job-footer__right">
+                            <button type="button" class="btn btn-primary inline-job-next-btn" id="inline-next-btn-${projectId}" onclick="App.inlineJobNextStep(${projectId})">
+                                <span>Next Step</span>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+                            </button>
+                            <button type="button" class="btn btn-success inline-job-submit-btn" id="inline-submit-btn-${projectId}" onclick="App.submitInlineJob(${projectId})" style="display: none;">
+                                <span>Submit Job</span>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                            </button>
+                        </div>
                     </div>
                 </div>
             `;

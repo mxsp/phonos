@@ -2023,3 +2023,402 @@ body:has(.phonos-beta-banner) > .phonos-rail-frame:not(.is-viewport) > .phonos-r
 .phonos-rail-frame > .app-container > .main-content {
   margin-left: 0 !important;
 }
+
+/* ==========================================================================
+   SUBMIT JOB WIZARD — APPLE HIG COMPACT SHELL, STEPPER & STICKY ACTION BAR
+   ========================================================================== */
+body[data-page="dashboard"] .main-content {
+  min-height: 0 !important;
+  height: 100%;
+}
+
+.submit-job-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-bottom: 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.submit-job-topbar {
+  background: #1C1C1E;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  padding: 11px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.submit-job-topbar__left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.submit-job-topbar__title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.submit-job-topbar__icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(48, 209, 88, 0.14);
+  border: 1px solid rgba(48, 209, 88, 0.28);
+  color: #30D158;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.submit-job-topbar__title {
+  margin: 0;
+  font-family: var(--hig-font-display, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif);
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: #F5F5F7;
+  white-space: nowrap;
+}
+.submit-job-project-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.submit-job-project-picker > span {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #8E8E93;
+  white-space: nowrap;
+}
+.submit-job-project-picker .form-select {
+  height: 34px;
+  min-width: 210px;
+  max-width: 280px;
+  padding: 0 30px 0 11px !important;
+  font-size: 13px !important;
+  border-radius: 9px !important;
+}
+
+.run-where-summary--compact {
+  margin: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+.run-where-summary--compact .run-where-summary__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.run-where-summary--compact .run-where-summary__groups {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0 !important;
+}
+.run-where-summary--compact .run-where-summary__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.run-where-summary--compact .run-where-pill {
+  border-radius: 999px !important;
+  padding: 5px 11px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+}
+
+/* Inline Job Submission Wizard — clean Apple HIG container & compact toolbar */
+.submit-job-card {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+}
+#wizard-container .inline-job-submission {
+  margin-top: 0 !important;
+}
+#wizard-container .inline-job-header {
+  display: none !important;
+}
+.inline-job-submission {
+  background: #1C1C1E !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  border-radius: 14px !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+.inline-job-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 14px 14px 0 0;
+}
+.inline-job-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #F5F5F7;
+}
+.inline-job-title-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(48, 209, 88, 0.14);
+  color: #30D158;
+  display: inline-grid;
+  place-items: center;
+}
+.inline-job-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: transparent;
+  color: #AEAEB2;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+.inline-job-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #F5F5F7;
+}
+
+.inline-job-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  background: rgba(255, 255, 255, 0.025);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+#wizard-container .inline-job-toolbar {
+  border-radius: 14px 14px 0 0;
+}
+.inline-job-toolbar .inline-job-steps {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  flex: 0 1 auto;
+}
+.inline-job-toolbar .inline-job-step {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 6px 12px !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  flex: 0 0 auto !important;
+  border-radius: 9px !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.inline-job-toolbar .inline-job-step:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+.inline-job-toolbar .inline-job-step.active {
+  background: rgba(10, 132, 255, 0.14) !important;
+  border-color: rgba(10, 132, 255, 0.34) !important;
+}
+.inline-job-toolbar .inline-job-step .step-number {
+  width: 22px !important;
+  height: 22px !important;
+  font-size: 11.5px !important;
+  font-weight: 650 !important;
+  border-radius: 999px !important;
+  display: inline-grid;
+  place-items: center;
+  margin: 0 !important;
+  box-shadow: none !important;
+}
+.inline-job-toolbar .inline-job-step.active .step-number {
+  background: #0A84FF !important;
+  color: #FFFFFF !important;
+  box-shadow: none !important;
+}
+.inline-job-toolbar .inline-job-step .step-label {
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  white-space: nowrap;
+}
+.inline-job-toolbar .inline-job-step.active .step-label {
+  color: #F5F5F7 !important;
+  font-weight: 600 !important;
+}
+.inline-job-toolbar .inline-job-step-connector {
+  width: 20px !important;
+  flex: 0 0 20px !important;
+  height: 1px !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+  margin: 0 !important;
+}
+.inline-job-mode-wrap {
+  display: flex;
+  align-items: center;
+}
+.inline-job-mode-wrap .wizard-mode-toggle {
+  display: inline-flex;
+  padding: 2px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 9px;
+  gap: 2px;
+}
+.inline-job-mode-wrap .wizard-mode-btn {
+  padding: 5px 12px !important;
+  border-radius: 7px !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  border: 0 !important;
+}
+.inline-job-mode-wrap .wizard-mode-btn.active {
+  background: #2C2C2E !important;
+  color: #F5F5F7 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.inline-job-body {
+  padding: 18px 20px 22px;
+}
+.inline-job-step-head {
+  margin-bottom: 16px;
+}
+.inline-job-step-head h3 {
+  margin: 0 0 3px;
+  font-family: var(--hig-font-display, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: #F5F5F7;
+}
+.inline-job-step-head p {
+  margin: 0;
+  font-size: 13px;
+  color: #AEAEB2;
+}
+
+/* Sticky Action Footer & Crisp Focus Ring on Next / Submit */
+.inline-job-footer.inline-job-footer--sticky {
+  position: sticky !important;
+  bottom: 0 !important;
+  z-index: 30;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px;
+  padding: 12px 20px !important;
+  background: rgba(24, 24, 26, 0.94) !important;
+  backdrop-filter: saturate(180%) blur(20px) !important;
+  -webkit-backdrop-filter: saturate(180%) blur(20px) !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.10) !important;
+  border-radius: 0 0 14px 14px !important;
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.28) !important;
+}
+.inline-job-footer__left,
+.inline-job-footer__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inline-job-nav-btn,
+.inline-job-next-btn,
+.inline-job-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 18px !important;
+  font-size: 13.5px !important;
+  font-weight: 600 !important;
+  border-radius: 9px !important;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+.inline-job-next-btn {
+  background: #0A84FF !important;
+  border-color: #0A84FF !important;
+  color: #FFFFFF !important;
+}
+.inline-job-next-btn:hover {
+  background: #2997FF !important;
+  border-color: #2997FF !important;
+}
+.inline-job-submit-btn {
+  background: #30D158 !important;
+  border-color: #30D158 !important;
+  color: #0B0B0D !important;
+  padding-left: 22px !important;
+  padding-right: 22px !important;
+}
+.inline-job-submit-btn:hover {
+  background: #46DF6E !important;
+  border-color: #46DF6E !important;
+}
+.inline-job-next-btn:focus,
+.inline-job-next-btn:focus-visible,
+.inline-job-submit-btn:focus,
+.inline-job-submit-btn:focus-visible,
+.inline-job-nav-btn:focus,
+.inline-job-nav-btn:focus-visible,
+.inline-job-model-card-btn:focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px #18181A, 0 0 0 4.5px #409CFF !important;
+}
+.inline-job-model-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  color: #AEAEB2 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  border-radius: 8px !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+}
+.inline-job-model-card-btn:hover {
+  background: rgba(255, 255, 255, 0.09) !important;
+  color: #F5F5F7 !important;
+}
+
+@media (max-width: 720px) {
+  .submit-job-topbar {
+    padding: 12px 14px;
+  }
+  .inline-job-toolbar {
+    padding: 10px 14px;
+  }
+  .inline-job-body {
+    padding: 14px;
+  }
+  .inline-job-footer.inline-job-footer--sticky {
+    padding: 10px 14px !important;
+  }
+}

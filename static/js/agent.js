@@ -6633,6 +6633,10 @@
         const nav = state.stageEls.topNav;
         if (!nav) return;
         clear(nav);
+        if (state.stageEls.morePopEl && state.stageEls.morePopEl.parentNode) {
+            state.stageEls.morePopEl.parentNode.removeChild(state.stageEls.morePopEl);
+        }
+        state.stageEls.morePopEl = null;
         state.stageEls.tabs = {};
         state.stageEls.moreBtn = null;
         const rank = levelRank(state.ui.level);
@@ -6646,11 +6650,14 @@
             const moreBtn = h('button', { type: 'button', class: 'pa-tab pa-more-btn', 'aria-haspopup': 'menu', title: 'More views' }, [h('span', { text: 'More' }), icon('chevron', 12)]);
             moreBtn.addEventListener('click', function () { pop.toggle(); });
             pop.anchor = moreBtn;
-            // The tab strip scrolls sideways, so the menu is placed against the window.
+            // Portal to document.body so no scrollable/filtered ancestor offsets fixed coordinates.
             pop.onOpen = function () {
                 const rect = moreBtn.getBoundingClientRect();
-                pop.el.style.top = Math.round(rect.bottom + 6) + 'px';
-                pop.el.style.left = Math.round(Math.min(rect.left, window.innerWidth - 200)) + 'px';
+                const popW = pop.el.offsetWidth || 200;
+                const left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 12));
+                const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 60));
+                pop.el.style.top = Math.round(top) + 'px';
+                pop.el.style.left = Math.round(left) + 'px';
             };
             more.forEach(function (tab) {
                 const item = button(tab.label, 'pa-menu-item', function () { pop.close(); setTab(tab.key); });
@@ -6659,7 +6666,9 @@
                 pop.el.appendChild(item);
             });
             state.stageEls.moreBtn = moreBtn;
-            nav.appendChild(h('div', { class: 'pa-more' }, [moreBtn, pop.el]));
+            state.stageEls.morePopEl = pop.el;
+            document.body.appendChild(pop.el);
+            nav.appendChild(h('div', { class: 'pa-more' }, [moreBtn]));
         }
         setTab(state.tab);
     }

@@ -1844,9 +1844,12 @@ def get_available_models():
         models = apply_runtime_status_to_models(models)
         models = [Config.public_model_view(model) for model in models]
         from ..helpers.model_location import annotate_models, locality_rank
+        from ..helpers.model_readiness import annotate_models_readiness
         annotate_models(models)
+        annotate_models_readiness(models, db=db, user_id=session.get('user_id'))
 
-        def _model_sort_key(model: dict) -> tuple[int, int, int, str]:
+        def _model_sort_key(model: dict) -> tuple[int, int, int, int, str]:
+            not_ready_rank = 0 if model.get('ready', True) else 1
             inactive_rank = 0 if (model.get('is_active', True) and not model.get('retired') and not model.get('greyed_out')) else 1
             loc_rank = locality_rank(model)
             node_id = model.get('node_id', '') or ''
@@ -1854,13 +1857,66 @@ def get_available_models():
                 numeric = int(node_id.split('-')[-1])
             except (ValueError, TypeError):
                 numeric = 99
-            return inactive_rank, loc_rank, numeric, model.get('name', '')
+            return not_ready_rank, inactive_rank, loc_rank, numeric, model.get('name', '')
 
         models.sort(key=_model_sort_key)
         return jsonify(models)
     except Exception as e:
         logger.error(f"Error fetching available models: {e}", exc_info=True)
         return jsonify({'status': 'error', 'message': 'Failed to fetch available models.'}), 500
+
+
+@app.route('/api/models/readiness-summary', methods=['GET'])
+@login_required
+def get_models_readiness_summary():
+    """Return live model readiness counts, missing provider API keys, and model legal overview."""
+    try:
+        db = get_db()
+        user_id = session.get('user_id')
+        is_admin = bool(session.get('is_admin'))
+        if not is_admin and user_id is not None:
+            try:
+                urow = db.execute('SELECT is_admin FROM users WHERE id = %s', (user_id,)).fetchone()
+                if urow:
+                    is_admin = bool(urow['is_admin'] if hasattr(urow, 'keys') else urow[0])
+            except Exception:
+                pass
+
+        overrides = fetch_model_overrides(db)
+        models = apply_overrides_to_models(Config.SUPPORTED_MODELS, overrides)
+        hidden_model_ids = set(getattr(Config, 'UI_HIDDEN_MODEL_IDS', set()))
+        greyed_model_ids = set(getattr(Config, 'UI_GREYED_MODEL_IDS', set()))
+        models = [
+            model for model in models
+            if model.get('is_visible', True) and model.get('id') not in hidden_model_ids
+        ]
+        from .api_cellgemma import hide_unless_running
+        models = hide_unless_running(db, models)
+        for model in models:
+            if model.get('id') in greyed_model_ids:
+                model['available'] = False
+                model['is_active'] = False
+                model['greyed_out'] = True
+
+        models = apply_runtime_status_to_models(models)
+        models = [Config.public_model_view(model) for model in models]
+        from ..helpers.model_location import annotate_models
+        from ..helpers.model_readiness import annotate_models_readiness, build_readiness_summary
+        annotate_models(models)
+        annotate_models_readiness(models, db=db, user_id=user_id)
+
+        user_models = []
+        try:
+            from ..helpers.user_models import get_user_models
+            user_models = get_user_models(user_id, include_public=True)
+        except Exception as um_err:
+            logger.debug(f"Readiness summary skipped user_models: {um_err}")
+
+        summary = build_readiness_summary(models, user_models, db=db, user_id=user_id, is_admin=is_admin)
+        return jsonify(summary)
+    except Exception as e:
+        logger.error(f"Error building model readiness summary: {e}", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'Failed to build model readiness summary.'}), 500
 
 @app.route('/full_html')
 def full_html():

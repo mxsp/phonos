@@ -2599,9 +2599,31 @@ tr.pa-tool-row.is-popin { animation: pa-tool-row-flash 1200ms steps(6, end); }
     border-bottom: 1px solid var(--pa-line) !important;
 }
 .pa-topbar {
-    background: rgba(20, 20, 22, 0.78);
-    backdrop-filter: saturate(180%) blur(16px);
+    background: #141416;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     padding: 9px 16px !important;
+}
+.pa-shell.has-frame .pa-topbar {
+    gap: 6px !important;
+    padding: 9px 12px !important;
+}
+.pa-shell.has-frame .pa-tab {
+    padding: 5px 9px !important;
+    font-size: 12.5px !important;
+}
+@media (max-width: 1600px) {
+    .pa-shell.has-frame .pa-dock-toggle-label {
+        display: none !important;
+    }
+    .pa-shell.has-frame .pa-dock-toggle {
+        padding: 5px 7px !important;
+    }
+}
+.pa-more-pop {
+    position: fixed !important;
+    z-index: 1300 !important;
+    min-width: 196px;
 }
 .pa-frame-head {
     background: rgba(255, 255, 255, 0.025) !important;
@@ -3254,4 +3276,257 @@ details.pa-tool-summary > summary {
 #pa-panel :focus-visible {
     outline: none !important;
     box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.36) !important;
+}
+
+/* ==========================================================================
+   COLLAPSIBLE PHONOS APP SIDEBAR RAIL ON /agent
+   Replaces the horizontal top header with the unified Apple HIG color-coded
+   Phonos sidebar: starts collapsed as a 56px icon rail, expands smoothly to
+   248px (push on wide screens, frosted overlay below 1280px).
+   ========================================================================== */
+.agent-app-frame {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    position: relative;
+    overflow: hidden;
+    background: var(--pa-bg, #141416);
+}
+.agent-app-frame > .agent-page-root {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    height: 100% !important;
+}
+
+.agent-app-sidebar {
+    position: relative !important;
+    width: 248px !important;
+    min-width: 248px;
+    flex: 0 0 248px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: #18181A !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.10) !important;
+    z-index: 35;
+    overflow: hidden;
+    transition: width 200ms cubic-bezier(0.25, 0.1, 0.25, 1),
+                min-width 200ms cubic-bezier(0.25, 0.1, 0.25, 1),
+                flex-basis 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+.agent-app-sidebar.is-collapsed {
+    width: 56px !important;
+    min-width: 56px;
+    flex: 0 0 56px;
+}
+
+.agent-app-sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 10px 10px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex: none;
+}
+.agent-app-sidebar.is-collapsed .agent-app-sidebar-head {
+    flex-direction: column;
+    padding: 10px 8px 8px;
+    gap: 6px;
+}
+.agent-app-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    text-decoration: none;
+    color: #F5F5F7;
+}
+.agent-app-brand img {
+    border-radius: 7px;
+    flex: none;
+    display: block;
+}
+.agent-app-branding {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.agent-app-brand-title {
+    font-family: var(--pa-font-display);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+    color: #F5F5F7;
+}
+.agent-app-sidebar.is-collapsed .agent-app-branding {
+    display: none;
+}
+
+.agent-app-collapse-btn {
+    appearance: none;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    background: rgba(255, 255, 255, 0.04);
+    color: #AEAEB2;
+    cursor: pointer;
+    transition: background-color 160ms ease, color 160ms ease, transform 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+.agent-app-collapse-btn:hover {
+    background: rgba(255, 255, 255, 0.10);
+    color: #F5F5F7;
+}
+.agent-app-sidebar:not(.is-collapsed) .agent-app-collapse-btn svg {
+    transform: rotate(180deg);
+}
+
+.agent-app-sidebar-nav {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 10px 8px;
+    scrollbar-width: thin;
+}
+.agent-app-sidebar .nav-section {
+    margin-bottom: 10px;
+}
+.agent-app-sidebar .nav-section:last-child {
+    margin-bottom: 0;
+}
+.agent-app-sidebar .nav-section-title {
+    padding: 0 8px 5px;
+}
+.agent-app-sidebar .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 7px 10px;
+    margin-bottom: 2px;
+    text-decoration: none;
+    font-size: 13px;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+.agent-app-sidebar .nav-item-icon {
+    width: 17px;
+    height: 17px;
+    flex: none;
+}
+
+/* Collapsed 56px icon rail layout */
+.agent-app-sidebar.is-collapsed .agent-app-sidebar-nav {
+    padding: 8px 6px;
+}
+.agent-app-sidebar.is-collapsed .nav-section {
+    margin-bottom: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.agent-app-sidebar.is-collapsed .nav-section:last-child {
+    border-bottom: 0;
+    margin-bottom: 0;
+    padding-bottom: 0;
+}
+.agent-app-sidebar.is-collapsed .nav-section-title,
+.agent-app-sidebar.is-collapsed .nav-item span {
+    display: none;
+}
+.agent-app-sidebar.is-collapsed .nav-item {
+    width: 40px;
+    height: 36px;
+    margin: 0 auto 3px;
+    padding: 0;
+    justify-content: center;
+}
+
+/* Footer: user + Settings / Sign out */
+.agent-app-sidebar-foot {
+    flex: none;
+    padding: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.agent-app-user-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    color: #AEAEB2;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+.agent-app-user-avatar {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    border-radius: 50%;
+    background: #2C2C2E;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #F5F5F7;
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-grid;
+    place-items: center;
+}
+.agent-app-user-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.agent-app-foot-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+}
+.agent-app-foot-actions .nav-item {
+    justify-content: center;
+    padding: 7px 6px;
+    margin: 0;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.agent-app-sidebar.is-collapsed .agent-app-user-row {
+    justify-content: center;
+    padding: 2px 0;
+}
+.agent-app-sidebar.is-collapsed .agent-app-user-name {
+    display: none;
+}
+.agent-app-sidebar.is-collapsed .agent-app-foot-actions {
+    grid-template-columns: 1fr;
+    gap: 3px;
+}
+.agent-app-sidebar.is-collapsed .agent-app-foot-actions .nav-item {
+    border-color: transparent;
+}
+
+/* Narrow viewports: expanded sidebar overlays cleanly with frosted backdrop */
+.agent-app-sidebar-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 34;
+    background: rgba(0, 0, 0, 0.48);
+    backdrop-filter: blur(4px);
+}
+.agent-app-sidebar-backdrop[hidden] { display: none; }
+@media (max-width: 1279px) {
+    .agent-app-sidebar:not(.is-collapsed) {
+        position: absolute !important;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        box-shadow: 16px 0 48px rgba(0, 0, 0, 0.55);
+    }
 }

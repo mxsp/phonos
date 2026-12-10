@@ -339,7 +339,13 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
             'is_owned_by_user': row['user_id'] == user_id
         })
 
-    models.sort(key=lambda m: (0 if m['is_active'] else 1, locality_rank(m)))
+    try:
+        from phonos_app.helpers.model_readiness import annotate_user_models_readiness
+        annotate_user_models_readiness(models, db=db)
+    except Exception:
+        pass
+
+    models.sort(key=lambda m: (0 if m.get('ready', m['is_active']) else 1, 0 if m['is_active'] else 1, locality_rank(m)))
     return models
 
 

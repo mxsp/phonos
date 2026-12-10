@@ -2659,6 +2659,30 @@ const ModelRegistry = {
         if (kind === 'self-hosted' || kind === 'custom') return 1;
         return 2;
     },
+    _readinessSummary: null,
+    _readinessPromise: null,
+    isReady(m) {
+        if (!m) return false;
+        if (typeof m.ready === 'boolean') return m.ready;
+        return m.ui_state !== 'retired' && m.is_active !== false && m.available !== false;
+    },
+    loadReadinessSummary(force) {
+        if (this._readinessPromise && !force) return this._readinessPromise;
+        this._readinessPromise = fetch('/api/models/readiness-summary', { credentials: 'same-origin' })
+            .then(r => r.ok ? r.json() : null)
+            .then(data => {
+                if (data && typeof data === 'object' && !data.status) {
+                    this._readinessSummary = data;
+                    const rws = document.getElementById('run-where-summary');
+                    if (rws && window.Views && typeof Views.renderRunWhereSummary === 'function') {
+                        rws.innerHTML = Views.renderRunWhereSummary();
+                    }
+                }
+                return this._readinessSummary;
+            })
+            .catch(() => this._readinessSummary);
+        return this._readinessPromise;
+    },
     load(force) {
         if (this._promise && !force) return this._promise;
         const cfg = window.PHONOS_CONFIG || {};
@@ -2682,7 +2706,7 @@ const ModelRegistry = {
                 }
                 document.querySelectorAll('[data-registry-note="preview"]').forEach(el => { el.textContent = ' \u2014 ' + this.previewNote(); });
                 const rws = document.getElementById('run-where-summary');
-                if (rws && window.App && typeof App.renderRunWhereSummary === 'function') rws.innerHTML = App.renderRunWhereSummary();
+                if (rws && window.Views && typeof Views.renderRunWhereSummary === 'function') rws.innerHTML = Views.renderRunWhereSummary();
                 document.dispatchEvent(new CustomEvent('modelregistry:loaded'));
                 return this;
             })
@@ -2793,7 +2817,7 @@ const ModelRegistry = {
             + (compact ? '' : '<span class="run-loc__k">' + escapeHtml(this._t('models.loc.runs', 'Runs on')) + '</span>')
             + '<span class="run-loc__v">' + escapeHtml(loc.label) + '</span></span>';
     },
-    /** Counts per location for active built-in & self-hosted custom models: [{kind, label, count, data_leaves}]. */
+    /** Counts per location for ready built-in & self-hosted custom models: [{kind, label, count, data_leaves}]. */
     locationSummary() {
         const groups = new Map();
         const addEntry = (loc, name) => {
@@ -2805,11 +2829,11 @@ const ModelRegistry = {
             groups.set(key, g);
         };
         this.listVisible().forEach(m => {
-            if (m.ui_state !== 'active') return;
+            if (m.ui_state !== 'active' || !this.isReady(m)) return;
             addEntry(this.runsOn(m), this.label(m.id));
         });
         (this._customModels || []).forEach(um => {
-            if (!um || um.is_active === false) return;
+            if (!um || um.is_active === false || um.ready === false) return;
             const loc = (um.runs_on && um.runs_on.kind)
                 ? um.runs_on
                 : { kind: um.endpoint_mode === 'webhook_bridge' ? 'custom' : 'self-hosted', label: um.endpoint_mode === 'webhook_bridge' ? 'External worker' : 'Self-hosted endpoint', data_leaves: true };
@@ -11008,9 +11032,16 @@ console.log(data);`
             </div>
         `;
 
-        ModelRegistry.load().then(() => {
+        Promise.all([
+            ModelRegistry.load(true),
+            ModelRegistry.loadReadinessSummary(true)
+        ]).then(([, summary]) => {
+            if (this.isStaleLoad(seq)) return;
             const rws = document.getElementById('run-where-summary');
             if (rws) rws.innerHTML = this.renderRunWhereSummary();
+            if (summary && window.App && typeof App.maybeShowMissingKeysPopup === 'function') {
+                App.maybeShowMissingKeysPopup(summary);
+            }
         });
 
         // Trigger wizard load if project is selected
@@ -11030,30 +11061,75 @@ console.log(data);`
         }
     },
 
-    /** "Where models run" strip for the New Job page, grouped by location. */
+    /** "Where models run" strip for the New Job page, grouped by location, with legal & overview controls. */
     renderRunWhereSummary() {
         const groups = ModelRegistry.locationSummary();
-        const isAdmin = Boolean(window.PHONOS_CONFIG?.isAdmin);
+        const summary = ModelRegistry._readinessSummary;
+        const isAdmin = Boolean(summary ? summary.is_admin : window.PHONOS_CONFIG?.isAdmin);
+        const missingKeys = (summary && Array.isArray(summary.missing_keys)) ? summary.missing_keys : [];
+        const readyCount = summary ? summary.ready_count : groups.reduce((acc, g) => acc + g.count, 0);
+        const totalCount = summary ? summary.total_count : readyCount;
+        const hiddenCount = summary ? summary.hidden_not_ready_count : 0;
+
+        const missingPill = missingKeys.length > 0
+            ? `<button type="button" class="run-where-pill run-where-pill--warn" onclick="App.maybeShowMissingKeysPopup(ModelRegistry._readinessSummary, { force: true })" title="Some cloud models are hidden because required API keys are not configured">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                    <span>Missing API keys (${missingKeys.length})</span>
+               </button>`
+            : '';
+
+        const overviewBtn = `<button type="button" class="run-where-pill run-where-pill--info" onclick="App.openModelOverviewLegalModal()" title="View all models, readiness status, and upstream legal &amp; license notes">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                <span>Model Overview &amp; Legal${summary ? ` (${readyCount}/${totalCount} ready)` : ''}</span>
+            </button>`;
+
+        const headActions = `
+            <div class="run-where-summary__actions">
+                ${missingPill}
+                ${overviewBtn}
+                ${isAdmin ? '<a href="/admin/settings#endpoints">Manage endpoints &rarr;</a>' : ''}
+            </div>`;
+
+        const legalLine = `
+            <p class="run-where-summary__legal">
+                <strong>Legal note:</strong> Phonos is a launcher and ships no model weights. Upstream code &amp; weights licenses, citation duties, and non-commercial / dual-use restrictions apply. Research use only.
+                <a href="javascript:void(0)" onclick="App.openModelOverviewLegalModal()">Model overview &amp; legal</a> &middot;
+                <a href="/licenses" target="_blank" rel="noopener noreferrer">Full licenses</a>
+            </p>`;
+
         if (!groups.length) {
-            return '<div class="run-where-summary__head"><strong>Where models run</strong><span class="text-muted">Loading model locations…</span></div>';
+            const emptyMsg = !summary && !ModelRegistry.loaded
+                ? '<span class="text-muted">Checking ready models…</span>'
+                : (missingKeys.length > 0
+                    ? `<span class="run-where-empty-warn">No ready models right now &mdash; ${hiddenCount} model${hiddenCount === 1 ? ' is' : 's are'} hidden until API keys are configured or a local model is deployed.</span>`
+                    : '<span class="text-muted">No models are currently ready to run.</span>');
+            return `
+                <div class="run-where-summary__head">
+                    <strong>Ready models &amp; where they run</strong>
+                    ${headActions}
+                </div>
+                <div class="run-where-summary__groups">${emptyMsg}</div>
+                ${legalLine}`;
         }
+
         const anyLeaves = groups.some(g => g.data_leaves === true);
         const chips = groups.map(g => `
             <div class="run-where-group run-where-group--${escapeHtml(g.kind)}" title="${escapeHtml(g.models.join(', '))}">
                 <span class="run-loc__dot" aria-hidden="true"></span>
                 <span class="run-where-group__label">${escapeHtml(g.label)}</span>
-                <span class="run-where-group__count">${g.count} model${g.count === 1 ? '' : 's'}</span>
+                <span class="run-where-group__count">${g.count} ready</span>
             </div>`).join('');
         return `
             <div class="run-where-summary__head">
-                <strong>Where models run</strong>
-                ${isAdmin ? '<a href="/admin/settings#endpoints">Manage endpoints &rarr;</a>' : ''}
+                <strong>Ready models &amp; where they run</strong>
+                ${headActions}
             </div>
             <div class="run-where-summary__groups">${chips}</div>
             <p class="run-where-summary__note">
-                ${anyLeaves ? 'Models marked <b>NVIDIA cloud</b> or <b>self-hosted endpoint</b> send their inputs outside this server. ' : 'All active models keep data inside your lab. '}
-                Research preview: availability and results may change.
-            </p>`;
+                Only ready models are shown below${hiddenCount > 0 ? ` (${hiddenCount} unready hidden)` : ''}.
+                ${anyLeaves ? 'Models marked <b>NVIDIA cloud</b>, <b>Google DeepMind API</b>, or <b>self-hosted endpoint</b> send their inputs outside this server. ' : 'All ready models keep data inside your lab. '}
+            </p>
+            ${legalLine}`;
     },
 
     // Batch Jobs
@@ -34726,14 +34802,13 @@ const App = {
 
             const allModels = models;
             const availableModels = allModels
-                .filter(m => m.ui_state !== 'retired' && m.is_active !== false)
+                .filter(m => ModelRegistry.isReady(m))
                 .sort((a, b) => ModelRegistry.localityRank(a) - ModelRegistry.localityRank(b));
             const selfHostedBuiltins = availableModels.filter(m => ModelRegistry.localityRank(m) < 2);
             const cloudBuiltins = availableModels.filter(m => ModelRegistry.localityRank(m) >= 2);
-            const offlineModels = allModels.filter(m => !(m.ui_state !== 'retired' && m.is_active !== false));
 
             const scopedUserModels = (userModels || []).filter(um => {
-                if (!um || um.is_active === false) return false;
+                if (!um || um.is_active === false || um.ready === false) return false;
                 if (um.is_public) return true;
                 if (projectId != null && um.project_id != null && parseInt(um.project_id) === parseInt(projectId)) return true;
                 return um.project_id == null;
@@ -34744,6 +34819,27 @@ const App = {
             };
             const selfHostedCustom = scopedUserModels.filter(isSelfHostedCustom);
             const otherCustom = scopedUserModels.filter(um => !isSelfHostedCustom(um));
+            const hasAnyReadyModels = availableModels.length > 0 || scopedUserModels.length > 0;
+            const isAdminUser = Boolean(window.PHONOS_CONFIG?.isAdmin);
+            const missingKeyCount = allModels.filter(m => !ModelRegistry.isReady(m) && m.missing_key_provider).length;
+            const renderNoReadyModelsHtml = () => `
+                <div class="no-ready-models-banner" style="grid-column: 1 / -1;">
+                    <div class="no-ready-models-banner__icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                    </div>
+                    <h4 style="margin: 0 0 6px 0; font-size: 16px; font-weight: 700;">No ready models available right now</h4>
+                    <p class="text-secondary" style="margin: 0 0 14px 0; font-size: 13px; max-width: 560px;">
+                        ${missingKeyCount > 0
+                            ? `${missingKeyCount} cloud model${missingKeyCount === 1 ? ' is' : 's are'} hidden because required API keys are not configured. Add an API key or start a local self-hosted model container to submit jobs.`
+                            : 'Only models that are online and ready to execute are displayed here. Configure a provider API key or deploy a local model to get started.'}
+                    </p>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;">
+                        ${isAdminUser
+                            ? '<a href="/admin/settings#keys" class="btn btn-primary btn-sm">Configure API Keys</a><a href="/admin/settings#models" class="btn btn-secondary btn-sm">Open Model Library</a>'
+                            : '<a href="/profile/settings" class="btn btn-primary btn-sm">Add Personal API Key</a>'}
+                        <button type="button" class="btn btn-ghost btn-sm" onclick="App.openModelOverviewLegalModal()">Model Overview &amp; Legal</button>
+                    </div>
+                </div>`;
             const renderBuiltinCard = (m) => {
                 const cfg = ModelRegistry.theme(m.id);
                 const pattern = cfg.p;
@@ -34808,7 +34904,7 @@ const App = {
 
             // Create the inline job submission form
             const formHtml = `
-                <div id="inline-job-form-${projectId}" class="inline-job-submission" role="form" aria-label="Job submission form" style="background: var(--color-bg-elevated); padding: 0; border-radius: var(--radius-lg); border: 1px solid var(--color-border); margin-top: var(--space-6); box-shadow: var(--shadow-xl); animation: slide-in-up 0.3s ease-out; overflow: hidden;">
+                <div id="inline-job-form-${projectId}" class="inline-job-submission" role="form" aria-label="Job submission form" style="background: var(--color-bg-elevated); padding: 0; border-radius: var(--radius-lg); border: 1px solid var(--color-border); margin-top: var(--space-6); box-shadow: var(--shadow-xl); animation: slide-in-up 0.3s ease-out; overflow: visible;">
                     <div class="inline-job-header" style="background: var(--color-bg-secondary); border-bottom: 1px solid var(--color-border); padding: var(--space-4) var(--space-6); display: flex; justify-content: space-between; align-items: center;">
                         <div class="inline-job-title" style="font-size: var(--text-lg); font-weight: 600; color: var(--color-text-primary); display: flex; align-items: center; gap: var(--space-3);">
                             <div style="padding: 8px; background: var(--color-accent); border-radius: var(--radius-md); color: white;">
@@ -34894,50 +34990,12 @@ const App = {
                                     ${cloudBuiltins.map(renderBuiltinCard).join('')}
                                 ` : ''}
 
+                                ${!hasAnyReadyModels ? renderNoReadyModelsHtml() : ''}
+
                                 ${otherCustom.length > 0
                                     ? this.renderUserModelCards(otherCustom, projectId, { skipEmpty: true })
-                                    : (selfHostedCustom.length === 0 ? this.renderUserModelCards([], projectId) : '')}
+                                    : (hasAnyReadyModels && selfHostedCustom.length === 0 ? this.renderUserModelCards([], projectId) : '')}
                             </div>
-
-                            ${offlineModels.length > 0 ? `
-                            <details style="margin-top: var(--space-6);">
-                                <summary style="cursor: pointer; font-size: 14px; font-weight: 600; color: var(--color-text-secondary); display: flex; align-items: center; gap: 8px; padding: 12px 0; user-select: none;">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #ef4444;">
-                                        <circle cx="12" cy="12" r="10"/>
-                                        <line x1="15" y1="9" x2="9" y2="15"/>
-                                        <line x1="9" y1="9" x2="15" y2="15"/>
-                                    </svg>
-                                    ${ModelRegistry._t('models.unavailable', 'Unavailable')} (${offlineModels.length})
-                                    <span style="font-size: 12px; font-weight: 400; color: var(--color-text-tertiary);">${ModelRegistry._t('models.unavailableHint', 'Offline or retired models')}</span>
-                                </summary>
-                                <div class="model-selection-grid" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--space-4); margin-top: var(--space-3);">
-                                    ${offlineModels.map(m => {
-                                        const cfgO = ModelRegistry.theme(m.id);
-                                        const nimDown = m.nim_available === false;
-                                        const isRetired = m.ui_state === 'retired';
-                                        const statusDetail = escapeHtml(isRetired ? ModelRegistry.reasonText(m.id) : (m.offline_reason && m.offline_reason !== 'Currently offline' ? m.offline_reason : (nimDown ? 'Service unavailable' : 'No workers online')));
-                                        return '<div class="model-selection-card disabled" style="position:relative;padding:0;height:100%;border:none;border-radius: var(--r-ui, 0px);overflow:hidden;background:var(--color-bg-secondary);opacity:0.5;cursor:not-allowed;">' +
-                                            '<div style="position:absolute;inset:0;background:linear-gradient(135deg,' + cfgO.c + ',' + cfgO.c + ');opacity:0.06;"></div>' +
-                                            '<div style="position:relative;z-index:1;padding:24px;">' +
-                                                '<div style="display:inline-block;padding:6px 10px;background:' + cfgO.c + '20;border-radius: var(--r-ui, 0px);margin-bottom:10px;">' +
-                                                    '<span style="font-size:11px;font-weight:700;color:' + cfgO.c + ';text-transform:uppercase;letter-spacing:0.05em;">' + cfgO.n + '</span>' +
-                                                '</div>' +
-                                                '<h3 style="font-size:16px;font-weight:700;color:var(--color-text-primary);margin:0 0 6px 0;">' + escapeHtml(m.short_name || m.name) + '</h3>' +
-                                                '<p style="font-size:12px;color:var(--color-text-tertiary);margin:0 0 10px 0;">' + escapeHtml(m.description) + '</p>' +
-                                                '<span style="display:inline-flex;align-items:center;padding:4px 10px;background:#ef444420;border-radius: var(--r-ui, 0px);font-size:11px;font-weight:700;color:#ef4444;">' +
-                                                    (isRetired ? '' : ModelRegistry.stateLabel(m.id) + ' • ') + statusDetail +
-                                                '</span>' +
-                                                '<div style="margin-top:8px;">' + App.researchPreviewBadge('sm') + '</div>' +
-                                                '<button type="button" class="model-card-link" data-model-id="' + m.id + '" onclick="event.stopPropagation(); App.showDetailedModelCard(' + projectId + ', \'' + m.id + '\')" title="Open the full model card" style="margin-top:12px;width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 10px;background:transparent;border:1px solid ' + cfgO.c + '33;border-radius: var(--r-ui, 0px);font-size:11px;font-weight:700;color:' + cfgO.c + ';cursor:pointer;pointer-events:auto;opacity:1;" onmouseover="this.style.background=\'' + cfgO.c + '14\';" onmouseout="this.style.background=\'transparent\';">' +
-                                                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>' +
-                                                    '<span>Model card</span>' +
-                                                '</button>' +
-                                            '</div>' +
-                                        '</div>';
-                                    }).join('')}
-                                </div>
-                            </details>
-                            ` : ''}
                             </div><!-- /advanced-mode-step1 -->
 
                         </div>
@@ -35003,8 +35061,8 @@ const App = {
                         </div>
                     </div>
 
-                    <!-- Footer Actions -->
-                    <div class="inline-job-footer" style="padding: var(--space-4) var(--space-6); background: var(--color-bg-secondary); border-top: 1px solid var(--color-border); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3);">
+                    <!-- Footer Actions (pinned to lower viewport edge) -->
+                    <div class="inline-job-footer inline-job-footer--sticky">
                         <button type="button" class="btn btn-secondary" id="inline-prev-btn-${projectId}" onclick="App.inlineJobPrevStep(${projectId})" style="display: none; flex-shrink: 0;">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><polyline points="15 18 9 12 15 6"/></svg>
                             Back
@@ -35690,7 +35748,7 @@ const App = {
         }
     },
 
-    // Render simple mode category cards using safe DOM methods
+    // Render simple mode category cards using safe DOM methods (ready models only)
     renderSimpleModeCategories(projectId, availableModels) {
         var container = document.getElementById('simple-categories-container-' + projectId);
         if (!container) return;
@@ -35700,27 +35758,31 @@ const App = {
         // Clear existing content safely
         while (container.firstChild) container.removeChild(container.firstChild);
 
+        var renderedCount = 0;
+
         categories.forEach(function(cat) {
-            // Find the best available model for this category
+            // Find the best READY model for this category
             var allCandidates = [cat.defaultModelId].concat(cat.fallbackModelIds);
             var resolvedModel = null;
             for (var i = 0; i < allCandidates.length; i++) {
-                var candidate = availableModels.find(function(m) { return m.id === allCandidates[i] && m.is_active !== false; });
+                var candidate = availableModels.find(function(m) {
+                    return m.id === allCandidates[i] && ModelRegistry.isReady(m);
+                });
                 if (candidate) { resolvedModel = candidate; break; }
             }
 
-            var modelName = resolvedModel ? (resolvedModel.short_name || resolvedModel.name) : 'Unavailable';
-            var isAvailable = !!resolvedModel;
-            var resolvedId = resolvedModel ? resolvedModel.id : cat.defaultModelId;
+            // Never display unavailable/unready categories in submit-job
+            if (!resolvedModel) return;
+            renderedCount += 1;
+
+            var modelName = resolvedModel.short_name || resolvedModel.name;
+            var resolvedId = resolvedModel.id;
 
             var card = document.createElement('div');
-            card.className = 'simple-category-card' + (isAvailable ? '' : ' category-unavailable');
+            card.className = 'simple-category-card';
             card.dataset.categoryId = cat.id;
             card.dataset.resolvedModel = resolvedId;
-            if (!isAvailable) { card.style.opacity = '0.5'; card.style.cursor = 'not-allowed'; }
-            if (isAvailable) {
-                card.setAttribute('onclick', "App.selectSimpleCategory('" + projectId + "', '" + cat.id + "', '" + resolvedId + "')");
-            }
+            card.setAttribute('onclick', "App.selectSimpleCategory('" + projectId + "', '" + cat.id + "', '" + resolvedId + "')");
 
             // Background overlay
             var bg = document.createElement('div');
@@ -35760,13 +35822,264 @@ const App = {
             poweredBy.textContent = 'Powered by ' + modelName;
             meta.appendChild(poweredBy);
 
-            if (resolvedModel) {
-                meta.insertAdjacentHTML('beforeend', ModelRegistry.locationBadge(resolvedModel, { compact: true }));
-            }
+            meta.insertAdjacentHTML('beforeend', ModelRegistry.locationBadge(resolvedModel, { compact: true }));
 
             inner.appendChild(meta);
             card.appendChild(inner);
             container.appendChild(card);
+        });
+
+        if (renderedCount === 0) {
+            var isAdmin = Boolean(window.PHONOS_CONFIG && window.PHONOS_CONFIG.isAdmin);
+            container.innerHTML = `
+                <div class="no-ready-models-banner" style="grid-column: 1 / -1;">
+                    <div class="no-ready-models-banner__icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                    </div>
+                    <h4 style="margin: 0 0 6px 0; font-size: 16px; font-weight: 700;">No ready models available right now</h4>
+                    <p class="text-secondary" style="margin: 0 0 14px 0; font-size: 13px; max-width: 540px;">
+                        Only models that are online and ready to execute are displayed here. Configure a provider API key or deploy a local self-hosted model to run jobs.
+                    </p>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;">
+                        ${isAdmin
+                            ? '<a href="/admin/settings#keys" class="btn btn-primary btn-sm">Configure API Keys</a><a href="/admin/settings#models" class="btn btn-secondary btn-sm">Open Model Library</a>'
+                            : '<a href="/profile/settings" class="btn btn-primary btn-sm">Add Personal API Key</a>'}
+                        <button type="button" class="btn btn-ghost btn-sm" onclick="App.openModelOverviewLegalModal()">Model Overview &amp; Legal</button>
+                    </div>
+                </div>`;
+        }
+    },
+
+    /** One-time popup on #submit-job when cloud API keys are missing. */
+    maybeShowMissingKeysPopup(summary, opts = {}) {
+        const force = Boolean(opts && opts.force);
+        if (!summary || !Array.isArray(summary.missing_keys) || summary.missing_keys.length === 0) return;
+
+        const missing = summary.missing_keys.filter(k => !k.optional);
+        if (missing.length === 0) return;
+
+        const fingerprint = missing.map(k => k.provider_id).sort().join(',');
+        const storageKey = 'phonos_missing_keys_popup_seen_v1:' + fingerprint;
+        try {
+            if (!force && localStorage.getItem(storageKey) === '1') return;
+        } catch (e) { /* storage unavailable */ }
+
+        const markSeen = () => {
+            try { localStorage.setItem(storageKey, '1'); } catch (e) { /* ignore */ }
+        };
+
+        const isAdmin = Boolean(summary.is_admin);
+        const keyRows = missing.map(k => {
+            const blockedList = (k.blocked_models || []).map(escapeHtml).join(', ');
+            const keyUrlLink = k.key_url
+                ? `<a href="${escapeHtml(k.key_url)}" target="_blank" rel="noopener noreferrer" class="missing-key-link">Get key &rarr;</a>`
+                : '';
+            return `
+                <div class="missing-key-card">
+                    <div class="missing-key-card__head">
+                        <div>
+                            <strong>${escapeHtml(k.label)}</strong>
+                            ${k.env_var ? `<code class="missing-key-env">${escapeHtml(k.env_var)}</code>` : ''}
+                        </div>
+                        <span class="missing-key-badge">${k.blocked_count} model${k.blocked_count === 1 ? '' : 's'} hidden</span>
+                    </div>
+                    <p class="missing-key-card__models">
+                        <strong>Hidden until configured:</strong> ${blockedList}
+                    </p>
+                    <div class="missing-key-card__links">
+                        <a href="${escapeHtml(k.settings_url || (isAdmin ? '/admin/settings#keys' : '/profile/settings'))}" class="btn btn-primary btn-sm">
+                            ${isAdmin ? 'Configure in Server Settings' : 'Add Personal API Key (BYOK)'}
+                        </a>
+                        ${keyUrlLink}
+                        ${k.terms_url ? `<a href="${escapeHtml(k.terms_url)}" target="_blank" rel="noopener noreferrer" class="missing-key-link">Model terms</a>` : ''}
+                    </div>
+                </div>`;
+        }).join('');
+
+        const legal = summary.legal_notice || {};
+        const content = `
+            <div class="missing-keys-popup">
+                <div class="missing-keys-popup__lead">
+                    <p style="margin: 0;">
+                        <strong>Only ready models are shown on New Job.</strong>
+                        ${summary.ready_count > 0
+                            ? `You currently have <strong>${summary.ready_count}</strong> ready model${summary.ready_count === 1 ? '' : 's'}, while <strong>${summary.hidden_not_ready_count}</strong> unready model${summary.hidden_not_ready_count === 1 ? ' is' : 's are'} hidden.`
+                            : 'No cloud or local models are currently ready because required API keys are missing.'}
+                    </p>
+                    <p class="text-secondary" style="margin: 6px 0 0 0; font-size: 13px;">
+                        ${isAdmin
+                            ? 'Add the missing API keys below, or deploy local self-hosted containers in Model Library (no cloud keys needed).'
+                            : 'You can add your own personal API key (BYOK) in Profile Settings, or ask your server administrator to configure instance keys or local models.'}
+                    </p>
+                </div>
+                <div class="missing-keys-popup__list">${keyRows}</div>
+                ${isAdmin ? `
+                <div class="missing-keys-popup__alt">
+                    <span>Prefer to keep data local without cloud keys?</span>
+                    <a href="/admin/settings#models" class="btn btn-secondary btn-sm">Deploy Self-Hosted Models &rarr;</a>
+                </div>` : ''}
+                <div class="missing-keys-popup__legal">
+                    <strong>Legal note:</strong> ${escapeHtml(legal.summary || 'Phonos ships no model weights. Upstream model licenses, citations, and non-commercial / dual-use terms apply. Research use only.')}
+                    <a href="${escapeHtml(legal.licenses_url || '/licenses')}" target="_blank" rel="noopener noreferrer">Full licenses &rarr;</a>
+                </div>
+            </div>`;
+
+        Modal.open({
+            title: 'Missing API Keys — Some Models Are Hidden',
+            content,
+            confirmText: "Got it, don't show again",
+            cancelText: 'Model Overview & Legal',
+            size: 'large',
+            showFooter: true,
+            showCancel: true,
+            onConfirm: () => {
+                markSeen();
+            },
+            onCancel: () => {
+                markSeen();
+                setTimeout(() => App.openModelOverviewLegalModal(summary), 60);
+            }
+        });
+    },
+
+    /** Filter rows inside the Model Overview & Legal modal. */
+    filterModelOverviewTable(filter, btnEl) {
+        const root = document.getElementById('model-overview-modal-root');
+        if (!root) return;
+        root.querySelectorAll('.mo-filter-btn').forEach(b => b.classList.remove('active'));
+        if (btnEl) btnEl.classList.add('active');
+        root.querySelectorAll('tr[data-mo-state]').forEach(tr => {
+            const st = tr.dataset.moState;
+            const show = filter === 'all' || (filter === 'ready' && st === 'ready') || (filter === 'not-ready' && st !== 'ready');
+            tr.style.display = show ? '' : 'none';
+        });
+    },
+
+    /** Full Model Overview & Legal Note modal accessible from #submit-job. */
+    async openModelOverviewLegalModal(summaryArg = null) {
+        const summary = summaryArg || await ModelRegistry.loadReadinessSummary(false);
+        if (!summary) {
+            Toast.error('Could not load model overview right now');
+            return;
+        }
+
+        const rows = Array.isArray(summary.models_overview) ? summary.models_overview : [];
+        const readyCount = summary.ready_count || 0;
+        const hiddenCount = summary.hidden_not_ready_count || 0;
+        const missingKeyModelsCount = rows.filter(r => !r.ready && r.missing_key_provider).length;
+        const isAdmin = Boolean(summary.is_admin);
+        const legal = summary.legal_notice || {};
+
+        const commercialBadge = (val, verify) => {
+            const v = String(val || 'unknown').toLowerCase();
+            let cls = 'mo-badge--neutral';
+            let lbl = 'Unclear';
+            if (v === 'yes') { cls = 'mo-badge--ok'; lbl = 'Commercial OK'; }
+            else if (v === 'no') { cls = 'mo-badge--danger'; lbl = 'Non-commercial'; }
+            else if (v === 'conditional') { cls = 'mo-badge--warn'; lbl = 'Conditional'; }
+            return `<span class="mo-badge ${cls}">${lbl}${verify ? ' (verify)' : ''}</span>`;
+        };
+
+        const tableRows = rows.map(r => {
+            const statusHtml = r.ready
+                ? '<span class="mo-badge mo-badge--ok">Ready</span>'
+                : (r.missing_key_provider
+                    ? `<span class="mo-badge mo-badge--warn" title="${escapeHtml(r.not_ready_reason)}">Missing key</span>`
+                    : `<span class="mo-badge mo-badge--danger" title="${escapeHtml(r.not_ready_reason)}">Not ready</span>`);
+            const loc = r.runs_on || {};
+            const locLabel = loc.label ? escapeHtml(loc.label) : '—';
+            const links = r.license_links || {};
+            const linkParts = [];
+            if (r.terms_url) linkParts.push(`<a href="${escapeHtml(r.terms_url)}" target="_blank" rel="noopener noreferrer">Terms</a>`);
+            if (links.code_license && links.code_license !== r.terms_url) linkParts.push(`<a href="${escapeHtml(links.code_license)}" target="_blank" rel="noopener noreferrer">Code</a>`);
+            if (links.paper) linkParts.push(`<a href="${escapeHtml(links.paper)}" target="_blank" rel="noopener noreferrer">Paper</a>`);
+            const licText = r.license_code || r.license_weights
+                ? `<div><strong>Code:</strong> ${escapeHtml(r.license_code || '—')}</div><div><strong>Weights:</strong> ${escapeHtml(r.license_weights || '—')}</div>`
+                : `<div>${escapeHtml(r.license_summary || 'See upstream card')}</div>`;
+            return `
+                <tr data-mo-state="${r.ready ? 'ready' : 'not-ready'}">
+                    <td>
+                        <div style="font-weight: 600; color: var(--color-text-primary);">${escapeHtml(r.name)}</div>
+                        <div class="text-muted" style="font-size: 11px;">${escapeHtml(String(r.task || '').replace(/_/g, ' '))}${r.source === 'custom' ? ' · Custom' : ''}</div>
+                    </td>
+                    <td>
+                        ${statusHtml}
+                        ${!r.ready && r.not_ready_reason ? `<div class="text-muted" style="font-size: 11px; margin-top: 3px;">${escapeHtml(r.not_ready_reason)}</div>` : ''}
+                    </td>
+                    <td style="font-size: 12px;">${locLabel}</td>
+                    <td style="font-size: 12px;">
+                        ${licText}
+                        <div style="margin-top: 4px;">${commercialBadge(r.commercial_use, r.license_verify)}</div>
+                        ${linkParts.length ? `<div class="mo-links">${linkParts.join(' &middot; ')}</div>` : ''}
+                    </td>
+                </tr>`;
+        }).join('');
+
+        const content = `
+            <div id="model-overview-modal-root" class="mo-modal">
+                <div class="mo-stats">
+                    <div class="mo-stat mo-stat--ok"><strong>${readyCount}</strong><span>Ready &amp; shown</span></div>
+                    <div class="mo-stat mo-stat--warn"><strong>${missingKeyModelsCount}</strong><span>Hidden (missing key)</span></div>
+                    <div class="mo-stat mo-stat--muted"><strong>${Math.max(0, hiddenCount - missingKeyModelsCount)}</strong><span>Hidden (other)</span></div>
+                    <div class="mo-stat"><strong>${rows.length}</strong><span>Total models</span></div>
+                </div>
+
+                <div class="mo-toolbar">
+                    <div class="mo-filters">
+                        <button type="button" class="mo-filter-btn active" onclick="App.filterModelOverviewTable('all', this)">All (${rows.length})</button>
+                        <button type="button" class="mo-filter-btn" onclick="App.filterModelOverviewTable('ready', this)">Ready (${readyCount})</button>
+                        <button type="button" class="mo-filter-btn" onclick="App.filterModelOverviewTable('not-ready', this)">Hidden (${hiddenCount})</button>
+                    </div>
+                    <div class="mo-toolbar-links">
+                        ${isAdmin
+                            ? '<a href="/admin/settings#keys" class="btn btn-primary btn-sm">API Keys</a><a href="/admin/settings#models" class="btn btn-secondary btn-sm">Model Library</a>'
+                            : '<a href="/profile/settings" class="btn btn-primary btn-sm">Personal API Keys</a>'}
+                    </div>
+                </div>
+
+                <div class="mo-table-wrap">
+                    <table class="mo-table">
+                        <thead>
+                            <tr>
+                                <th>Model</th>
+                                <th>Readiness</th>
+                                <th>Runs On</th>
+                                <th>License &amp; Terms</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${tableRows || '<tr><td colspan="4" class="text-muted" style="text-align:center; padding: 16px;">No models registered.</td></tr>'}
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="mo-legal-box">
+                    <h4>Legal Note for Models</h4>
+                    <p>${escapeHtml(legal.summary || '')}</p>
+                    <ul>
+                        <li><strong>No weights bundled:</strong> Phonos is a launcher. Model code and weights are downloaded from or invoked at their upstream providers (GitHub, Hugging Face, NVIDIA NIM, Google DeepMind). Phonos's own license grants no rights in any third-party model.</li>
+                        <li><strong>Operator &amp; user compliance:</strong> You are responsible for complying with each model's code and weights licenses, citation/attribution duties, non-commercial limits (such as AlphaGenome and AlphaFold 3), and dual-use safety restrictions (do not use for pathogens, toxins, or hazardous agents).</li>
+                        <li><strong>Data handling:</strong> Models marked <em>Local container</em> or <em>This server</em> keep inputs on your infrastructure. Models marked <em>NVIDIA cloud</em>, <em>Google DeepMind API</em>, or optional public MSA servers send inputs to third-party servers.</li>
+                        <li><strong>Research use only:</strong> Predictions are not legal or medical advice and must not be used for clinical or diagnostic decisions.</li>
+                    </ul>
+                    <div class="mo-legal-footer">
+                        <span>Terms catalog version: <code>${escapeHtml(legal.terms_version || '')}</code></span>
+                        <div>
+                            <a href="${escapeHtml(legal.licenses_url || '/licenses')}" target="_blank" rel="noopener noreferrer">Full Third-Party Licenses &rarr;</a>
+                            &middot;
+                            <a href="${escapeHtml(legal.terms_url || '/terms')}" target="_blank" rel="noopener noreferrer">Terms of Service &rarr;</a>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+
+        Modal.open({
+            title: 'Models Overview & Legal Note',
+            content,
+            confirmText: 'Close',
+            showFooter: true,
+            showCancel: false,
+            size: 'large'
         });
     },
 

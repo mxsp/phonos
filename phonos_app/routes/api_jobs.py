@@ -1281,6 +1281,9 @@ def retry_job(job_id):
                 job_payload['artifacts'] = artifacts_for_worker
         if target_queue:
             job_payload['target_queue'] = target_queue
+        req_backend = (job_payload.get('params') or {}).get('execution_backend') or ''
+        if isinstance(req_backend, str) and req_backend.strip().lower() in ('auto', 'self_hosted', 'nvidia_nim', 'local_worker'):
+            job_payload['execution_backend'] = req_backend.strip().lower()
         from ..helpers.inprocess_runner import dispatch, should_run_in_process
         r = get_redis_connection()
         # The retry reuses job_id; drop the previous run's terminal-status lock
@@ -4800,6 +4803,13 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
                 job_payload['artifacts'] = artifacts_for_worker
         if target_queue:
             job_payload['target_queue'] = target_queue
+        req_backend = (
+            (payload or {}).get('execution_backend')
+            or (job_payload.get('params') or {}).get('execution_backend')
+            or ''
+        )
+        if isinstance(req_backend, str) and req_backend.strip().lower() in ('auto', 'self_hosted', 'nvidia_nim', 'local_worker'):
+            job_payload['execution_backend'] = req_backend.strip().lower()
 
         # Final verification for ProteinMPN before sending to Redis
         if job_task == 'protein_sequence_design':

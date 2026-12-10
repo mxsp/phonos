@@ -2374,6 +2374,11 @@
         let event;
         try { event = JSON.parse(data); } catch (err) { return; }
         if (state.working) state.working.set(workingLabel(event));
+        if (window.PhonosUIPilot && typeof window.PhonosUIPilot.setOrbState === 'function') {
+            if (event.type === 'approval') window.PhonosUIPilot.setOrbState('approval');
+            else if (event.type === 'done' || event.type === 'error') window.PhonosUIPilot.setOrbState('idle');
+            else if (event.type === 'reasoning' || event.type === 'start') window.PhonosUIPilot.setOrbState('thinking');
+        }
         if (handleCoworkEvent(event)) return;
         if (event.type === 'delta') {
             state.streamText += event.text || '';
@@ -2394,6 +2399,10 @@
             if (event.name === 'see_page' && event.arguments && event.arguments.capture && window.PhonosAgentContext
                 && typeof window.PhonosAgentContext.sendCapture === 'function') {
                 window.PhonosAgentContext.sendCapture(String(event.arguments.what || 'auto'));
+            }
+            // Level 3 UI Pilot: execute direct UI interaction in this tab and post result back.
+            if (window.PhonosUIPilot && window.PhonosUIPilot.TOOLS && window.PhonosUIPilot.TOOLS.has(event.name)) {
+                window.PhonosUIPilot.execute(String(event.id || ''), event.name, event.arguments || {});
             }
             state.streamToolCalls.push({
                 id: event.id,
@@ -2871,29 +2880,78 @@
         }
     }
 
+    function activePrivilegeLevel() {
+        const lvl = effectivePref('privilege_level');
+        if (lvl === 'ask' || lvl === 'auto' || lvl === 'ui_pilot') return lvl;
+        const settings = (state.config && state.config.settings) || {};
+        const mode = effectivePref('permission') || settings.permission_default || 'ask';
+        if ((state.chat && state.chat.write_mode) || mode === 'auto') return 'auto';
+        return 'ask';
+    }
+
+    function activeSuperadmin() {
+        const isAdmin = !!(state.config && state.config.user && state.config.user.is_admin);
+        if (!isAdmin) return false;
+        return !!effectivePref('superadmin');
+    }
+
+    function privilegeNoteText(lvl, isSuperadmin) {
+        let base = 'Level 1 (Ask everything): reads your data; jobs, code and writes ask for your click.';
+        if (lvl === 'auto') base = 'Level 2 (Auto-run): submits bio-model jobs and runs code/commands automatically.';
+        else if (lvl === 'ui_pilot') base = 'Level 3 (UI Pilot): auto-runs jobs & code, navigates sub-pages, fills inputs, clicks controls and highlights elements.';
+        if (isSuperadmin) base += ' Superadmin active: container & model deployment/removal enabled.';
+        return base;
+    }
+
     function renderAutoRun() {
-        const btn = state.stageEls.autoBtn;
-        if (!btn) return;
-        const on = !!(state.chat && state.chat.write_mode);
-        btn.classList.toggle('is-active', on);
-        const label = btn.querySelector('span');
-        if (label) label.textContent = on ? 'Auto-run on' : 'Auto-run';
+        const lvl = activePrivilegeLevel();
+        const isSuper = activeSuperadmin();
+        if (state.stageEls.privSelect) {
+            state.stageEls.privSelect.value = lvl;
+            state.stageEls.privSelect.dataset.level = lvl;
+        }
+        if (state.stageEls.superadminWrap && state.stageEls.superadminCheck) {
+            const isAdmin = !!(state.config && state.config.user && state.config.user.is_admin);
+            state.stageEls.superadminWrap.hidden = !isAdmin;
+            state.stageEls.superadminCheck.checked = isSuper;
+            state.stageEls.superadminWrap.classList.toggle('is-active', isSuper);
+        }
         if (state.stageEls.autoNote) {
-            state.stageEls.autoNote.textContent = on
-                ? 'Auto-run: this chat submits model jobs without a second click.'
-                : 'Tools read your data; changes need your click.';
+            state.stageEls.autoNote.textContent = privilegeNoteText(lvl, isSuper);
         }
     }
 
-    async function toggleAutoRun() {
+    let _privBusy = false;
+    async function setPrivilegeLevel(level) {
+        if (_privBusy) return;
+        _privBusy = true;
         try {
-            if (!state.chat) await newChat();
-            const value = !state.chat.write_mode;
-            const data = await api('PATCH', '/chats/' + state.chat.id, { write_mode: value });
-            state.chat = data.chat;
+            if (level === 'ui_pilot' && activePrivilegeLevel() !== 'ui_pilot') {
+                if (!window.confirm('Enable Level 3 — UI Pilot for this chat?\n\nCopilot will automatically run jobs & code AND interact directly with the Phonos UI (navigate sub-pages, highlight elements, fill inputs, and click buttons). Destructive buttons still require confirmation.')) {
+                    renderAutoRun();
+                    return;
+                }
+            }
+            await setPref('privilege_level', level);
             renderAutoRun();
-        } catch (err) {
-            showError(err.message);
+        } finally {
+            _privBusy = false;
+        }
+    }
+
+    let _superadminBusy = false;
+    async function setSuperadmin(enabled) {
+        if (_superadminBusy) return;
+        _superadminBusy = true;
+        try {
+            if (enabled && !window.confirm('Enable Superadmin mode for this chat (admin only)?\n\nGrants Copilot deep infrastructure access: container start/stop/restart/deploy/remove, bio-model download/deployment/removal, and admin system controls.')) {
+                renderAutoRun();
+                return;
+            }
+            await setPref('superadmin', !!enabled);
+            renderAutoRun();
+        } finally {
+            _superadminBusy = false;
         }
     }
 
@@ -2938,11 +2996,37 @@
             effortPicker.appendChild(h('option', { value: pair[0], text: pair[1] }));
         });
         effortPicker.addEventListener('change', function () { setPref('effort', effortPicker.value); });
-        const permBtn = button('Ask first', 'pa-mini-btn pa-perm-btn', function () { togglePermission(); }, 'shield');
-        permBtn.title = 'Terminal commands: ask before each run (default) or run automatically in this chat (admins).';
+        const privSelect = h('select', {
+            class: 'pa-model-picker pa-priv-select',
+            'aria-label': 'Copilot privilege level',
+            title: 'Privilege level: Level 1 Ask everything · Level 2 Auto-run (jobs & code) · Level 3 UI Pilot (direct UI control)',
+        });
+        [
+            ['ask', 'L1: Ask everything'],
+            ['auto', 'L2: Auto-run jobs & code'],
+            ['ui_pilot', 'L3: UI Pilot (drive UI)'],
+        ].forEach(function (pair) {
+            privSelect.appendChild(h('option', { value: pair[0], text: pair[1] }));
+        });
+        privSelect.addEventListener('change', function () { setPrivilegeLevel(privSelect.value); });
+
+        const superadminCheck = h('input', {
+            type: 'checkbox',
+            class: 'pa-superadmin-check',
+            'aria-label': 'Superadmin mode (admin only)',
+        });
+        superadminCheck.addEventListener('change', function () { setSuperadmin(superadminCheck.checked); });
+        const superadminWrap = h('label', {
+            class: 'pa-superadmin-wrap',
+            hidden: true,
+            title: 'Superadmin (admin only): container management, model deployment/removal, downloads & deep system controls',
+        }, [superadminCheck, h('span', { text: 'Superadmin' })]);
+
         state.stageEls.profilePicker = profilePicker;
         state.stageEls.effortPicker = effortPicker;
-        state.stageEls.permBtn = permBtn;
+        state.stageEls.privSelect = privSelect;
+        state.stageEls.superadminCheck = superadminCheck;
+        state.stageEls.superadminWrap = superadminWrap;
         const liveBtn = button('Live', 'pa-mini-btn', function () { toggleLive(); }, 'mic');
         liveBtn.title = 'Talk to Copilot hands-free. With the voice extra installed, recognition runs on this server; otherwise in the browser.';
         const speakBtn = button('Speak', 'pa-mini-btn' + (state.autoSpeak ? ' is-active' : ''), function () {
@@ -2954,17 +3038,14 @@
         }, 'speaker');
         speakBtn.title = 'Read answers aloud (open-source voice on this server when an admin prepared it, else the browser voice).';
         if (state.autoSpeak) loadVoiceInfo();
-        const autoBtn = button('Auto-run', 'pa-mini-btn' + (state.chat && state.chat.write_mode ? ' is-active' : ''), function () { toggleAutoRun(); }, 'bolt');
-        autoBtn.title = 'Let Copilot submit bio-model jobs without a second confirmation.';
         const graphBtn = button('Agent Graph', 'pa-mini-btn' + (state.agentGraphOpen ? ' is-active' : ''), function () { toggleAgentGraph(); }, 'graph');
         graphBtn.title = 'Open the interactive session Agent Graph (tools, subagents, databases, inputs and outputs).';
         state.stageEls.liveBtn = liveBtn;
         state.stageEls.speakBtn = speakBtn;
-        state.stageEls.autoBtn = autoBtn;
         state.stageEls.graphBtn = graphBtn;
 
         const controls = h('div', { class: 'pa-composer-controls' }, [
-            profilePicker, modelPicker, effortPicker, permBtn, autoBtn, graphBtn, liveBtn, speakBtn,
+            profilePicker, modelPicker, effortPicker, privSelect, superadminWrap, graphBtn, liveBtn, speakBtn,
         ]);
         const inlineBar = h('div', { class: 'pa-composer-tools' });
         const pop = makePopover('pa-composer-pop');
@@ -2976,6 +3057,7 @@
         const levelHost = h('div', { class: 'pa-pop-level' });
         pop.el.appendChild(levelHost);
         pop.el.appendChild(h('div', { class: 'pa-pop-links' }, [
+            button('Interactive tour', 'pa-link-btn', function () { pop.close(); startOnboardingTour(); }, 'spark'),
             button('All settings', 'pa-link-btn', function () { pop.close(); goToTab('settings'); }, 'tools'),
             isCompact() ? button('Open full Copilot', 'pa-link-btn', function () { pop.close(); openAgentPage(); }, 'external') : null,
         ]));
@@ -2987,6 +3069,27 @@
         chip.addEventListener('click', function () { pop.toggle(); });
         pop.anchor = chip;
         state.stageEls.optChip = chip;
+
+        const workModeSelect = h('select', {
+            class: 'pa-work-mode-select',
+            'aria-label': 'Collaboration work mode',
+            title: 'Interactive (step by step) · Semi-cowork (important decisions) · Baller mode (work autonomously until goal is verifiably achieved)',
+        });
+        [
+            ['interactive', 'Interactive'],
+            ['semi', 'Semi-cowork'],
+            ['baller', 'Baller mode'],
+        ].forEach(function (pair) {
+            workModeSelect.appendChild(h('option', { value: pair[0], text: pair[1] }));
+        });
+        workModeSelect.value = 'semi';
+        workModeSelect.dataset.mode = 'semi';
+        workModeSelect.addEventListener('change', function () {
+            workModeSelect.dataset.mode = workModeSelect.value;
+            setPref('work_mode', workModeSelect.value);
+        });
+        state.stageEls.workModeSelect = workModeSelect;
+
         const contextChip = h('span', { class: 'pa-ctx-chip', hidden: true });
         state.stageEls.contextChip = contextChip;
 
@@ -3022,7 +3125,7 @@
             attachHost,
             h('div', { class: 'pa-composer-row' }, [input]),
             h('div', { class: 'pa-composer-bar' }, [
-                h('div', { class: 'pa-composer-left' }, [attachBtn, chip, contextChip, fileInput]),
+                h('div', { class: 'pa-composer-left' }, [attachBtn, chip, workModeSelect, contextChip, fileInput]),
                 h('div', { class: 'pa-composer-actions' }, [send, stop]),
             ]),
             pop.el,
@@ -3100,16 +3203,12 @@
                 effortPicker.options[0].textContent = 'Think: ' + settings.reasoning_effort + ' (default)';
             }
         }
-        const permBtn = state.stageEls.permBtn;
-        if (permBtn) {
-            const shell = config.shell || {};
-            const mode = effectivePref('permission') || settings.permission_default || 'ask';
-            permBtn.hidden = !(shell.available && settings.shell_enabled !== false);
-            permBtn.classList.toggle('is-active', mode === 'auto');
-            permBtn.classList.toggle('is-warn', mode === 'auto');
-            const label = permBtn.querySelector('span');
-            if (label) label.textContent = mode === 'auto' ? 'Auto-run commands' : 'Ask before commands';
+        if (state.stageEls.workModeSelect) {
+            const wm = effectivePref('work_mode') || 'semi';
+            state.stageEls.workModeSelect.value = wm;
+            state.stageEls.workModeSelect.dataset.mode = wm;
         }
+        renderAutoRun();
         updateOptChip();
     }
 
@@ -7013,15 +7112,90 @@
         if (embed) {
             ROOT.appendChild(shell);
         } else {
-            // No floating button. The Copilot buttons (sidebar entry, header button: any element with
-            // data-agent-open) open the full page /agent, in a new tab on Ctrl/Cmd/Shift or middle click.
-            // data-agent-open="panel" (the notebook launcher) toggles this side panel instead, and
-            // Ctrl+Shift+A toggles it on every page.
             ROOT.appendChild(shell);
             state.stageEls.panel = shell;
             const toggle = function () {
                 if (shell.hidden) openPanel(); else closePanel();
             };
+
+            // Movable floating Copilot protein orb (drag to reposition, click to toggle in-page Copilot panel).
+            const ORB_POS_KEY = 'phonos.copilot.orb.pos';
+            const orb = h('button', {
+                type: 'button',
+                id: 'pa-orb',
+                class: 'pa-orb',
+                'data-state': 'idle',
+                'aria-label': 'Open Phonos Copilot (drag to move)',
+                title: 'Phonos Copilot · Click to open, drag to move',
+            }, [
+                h('img', { src: '/static/img/copilot-protein.svg', class: 'pa-orb-img', alt: '', draggable: 'false' }),
+                h('span', { class: 'pa-orb-ring', 'aria-hidden': 'true' }),
+            ]);
+            const clampOrb = function (left, top) {
+                const pad = 12;
+                const size = 54;
+                const maxX = Math.max(pad, window.innerWidth - size - pad);
+                const maxY = Math.max(pad, window.innerHeight - size - pad);
+                return {
+                    left: Math.max(pad, Math.min(maxX, Math.round(left))),
+                    top: Math.max(pad, Math.min(maxY, Math.round(top))),
+                };
+            };
+            const placeOrb = function (left, top) {
+                const p = clampOrb(left, top);
+                orb.style.left = p.left + 'px';
+                orb.style.top = p.top + 'px';
+                orb.style.right = 'auto';
+                orb.style.bottom = 'auto';
+                return p;
+            };
+            try {
+                const saved = JSON.parse(localStorage.getItem(ORB_POS_KEY) || 'null');
+                if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
+                    placeOrb(saved.left, saved.top);
+                }
+            } catch (_) { /* default bottom-right from CSS */ }
+            window.addEventListener('resize', function () {
+                if (orb.style.left) {
+                    placeOrb(parseFloat(orb.style.left) || 0, parseFloat(orb.style.top) || 0);
+                }
+            });
+            let dragStartX = 0, dragStartY = 0, origLeft = 0, origTop = 0, dragged = false, dragging = false;
+            orb.addEventListener('pointerdown', function (ev) {
+                if (ev.button !== 0) return;
+                dragging = true;
+                dragged = false;
+                const rect = orb.getBoundingClientRect();
+                dragStartX = ev.clientX;
+                dragStartY = ev.clientY;
+                origLeft = rect.left;
+                origTop = rect.top;
+                orb.setPointerCapture(ev.pointerId);
+                orb.classList.add('is-dragging');
+            });
+            orb.addEventListener('pointermove', function (ev) {
+                if (!dragging) return;
+                const dx = ev.clientX - dragStartX;
+                const dy = ev.clientY - dragStartY;
+                if (Math.hypot(dx, dy) > 5) dragged = true;
+                if (dragged) placeOrb(origLeft + dx, origTop + dy);
+            });
+            const endDrag = function (ev) {
+                if (!dragging) return;
+                dragging = false;
+                orb.classList.remove('is-dragging');
+                try { orb.releasePointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
+                if (dragged) {
+                    const p = placeOrb(parseFloat(orb.style.left) || origLeft, parseFloat(orb.style.top) || origTop);
+                    try { localStorage.setItem(ORB_POS_KEY, JSON.stringify(p)); } catch (_) { /* ignore */ }
+                } else {
+                    toggle();
+                }
+            };
+            orb.addEventListener('pointerup', endDrag);
+            orb.addEventListener('pointercancel', endDrag);
+            ROOT.appendChild(orb);
+            state.stageEls.orb = orb;
             document.querySelectorAll('[data-agent-open]').forEach(function (node) {
                 const panelOnly = node.getAttribute('data-agent-open') === 'panel';
                 node.addEventListener('click', function (event) {
@@ -7064,15 +7238,105 @@
             const last = fromUrl || (state.chats.some(function (c) { return c.id === stored; }) ? stored : 0);
             if (last) openChat(last, { focus: false }).catch(function () { /* ignore */ });
             if (state.ui.frame_width) setFrameWidth(state.ui.frame_width);
+            if (!embed) setTimeout(maybeShowWelcomePopup, 650);
         }).catch(function (err) {
             showError(err.message);
         });
+    }
+
+    const ONBOARDING_KEY = 'phonos.copilot.onboarding_seen';
+
+    function markOnboardingSeen() {
+        try { localStorage.setItem(ONBOARDING_KEY, '1'); } catch (_) { /* ignore */ }
+        if (state.ui) {
+            state.ui.onboarding_seen = true;
+            persistUi();
+        }
+        const pop = document.getElementById('pa-welcome-pop');
+        if (pop && pop.parentNode) pop.parentNode.removeChild(pop);
+    }
+
+    async function startOnboardingTour(promptText) {
+        markOnboardingSeen();
+        if (state.stageEls.panel && state.stageEls.panel.hidden) openPanel();
+        try {
+            await newChat();
+            await setPref('tour_mode', 'onboarding');
+            const msg = promptText || (
+                'Give me an interactive walkthrough of Phonos! Start by inspecting and annotating the key parts of '
+                + 'this page, then offer to switch to Submit Job to highlight the model cards and inputs.'
+            );
+            if (state.stageEls.input) {
+                state.stageEls.input.value = msg;
+                sendMessage();
+            }
+        } catch (err) {
+            showError(err && err.message ? err.message : 'Could not start interactive tour.');
+        }
+    }
+
+    function maybeShowWelcomePopup() {
+        if (MODE === 'page' || !state.stageEls.orb) return;
+        if (document.getElementById('pa-welcome-pop')) return;
+        let seenLocal = false;
+        try { seenLocal = localStorage.getItem(ONBOARDING_KEY) === '1'; } catch (_) { /* ignore */ }
+        if (seenLocal || (state.ui && state.ui.onboarding_seen)) return;
+
+        const card = h('div', {
+            id: 'pa-welcome-pop',
+            class: 'pa-welcome-pop',
+            role: 'dialog',
+            'aria-label': 'Welcome to Phonos Copilot',
+        }, [
+            h('div', { class: 'pa-welcome-head' }, [
+                h('img', { src: '/static/img/copilot-protein.svg', class: 'pa-welcome-img', alt: '' }),
+                h('div', { class: 'pa-welcome-titles' }, [
+                    h('strong', { text: 'Meet Phonos Copilot' }),
+                    h('span', { class: 'pa-welcome-sub', text: 'One-time interactive guide' }),
+                ]),
+                h('button', {
+                    type: 'button',
+                    class: 'pa-welcome-close',
+                    'aria-label': 'Dismiss welcome guide',
+                    title: 'Dismiss',
+                    onclick: markOnboardingSeen,
+                }, ['×']),
+            ]),
+            h('p', {
+                class: 'pa-welcome-body',
+                text: 'Want a quick live walkthrough? I can switch pages, highlight cards & input fields, and pin annotations — safely read-only.',
+            }),
+            h('div', { class: 'pa-welcome-actions' }, [
+                h('button', {
+                    type: 'button',
+                    class: 'pa-welcome-btn is-primary',
+                    onclick: function () { startOnboardingTour(); },
+                }, ['Walk me through Phonos']),
+                h('button', {
+                    type: 'button',
+                    class: 'pa-welcome-btn',
+                    onclick: function () {
+                        startOnboardingTour(
+                            'Switch to Submit Job, inspect the page, and pin annotations on the model cards, '
+                            + 'multi-backend selector, and key input controls to walk me through running my first job.'
+                        );
+                    },
+                }, ['Tour Submit Job & Models']),
+            ]),
+            h('button', {
+                type: 'button',
+                class: 'pa-welcome-skip',
+                onclick: markOnboardingSeen,
+            }, ['Skip for now']),
+        ]);
+        ROOT.appendChild(card);
     }
 
     function openPanel() {
         const panel = state.stageEls.panel;
         if (!panel) return;
         panel.hidden = false;
+        if (state.stageEls.orb) state.stageEls.orb.classList.add('is-open');
         document.querySelectorAll('[data-agent-open="panel"]').forEach(function (node) { node.setAttribute('aria-expanded', 'true'); });
         state.context = currentContext();
         renderContextBar();
@@ -7084,6 +7348,7 @@
         const panel = state.stageEls.panel;
         if (!panel) return;
         panel.hidden = true;
+        if (state.stageEls.orb) state.stageEls.orb.classList.remove('is-open');
         document.querySelectorAll('[data-agent-open="panel"]').forEach(function (node) { node.setAttribute('aria-expanded', 'false'); });
     }
 

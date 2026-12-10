@@ -230,6 +230,59 @@ def annotate_models_readiness(
         m["not_ready_reason"] = reason
         m["missing_key_provider"] = missing_provider
 
+        # Enumerate all currently ready execution backends/workers for this model
+        # so the Submit Job UI lets the user choose when multiple backends exist
+        # (e.g. Self-Hosted Boltz2 container AND NVIDIA NIM Cloud Boltz2, or live MRS workers).
+        backends: List[Dict[str, str]] = []
+        if workers > 0:
+            backends.append({
+                "id": "local_worker",
+                "label": f"Local GPU Worker ({workers} online)",
+                "kind": "local-worker",
+            })
+        res_ep = resolve_endpoint(mid, overrides, nim_base)
+        ep_url = (res_ep or {}).get("url") or ""
+        ep_host_kind = _host_kind(ep_url) if ep_url else ""
+        dep_info = deployments.get(cat_id) if cat_id else None
+        dep_stopped = bool(dep_info and str(dep_info.get("status") or "").lower() in _STOPPED_DEPLOY_STATES)
+        has_self_hosted = (
+            not dep_stopped
+            and (
+                ep_host_kind in ("local", "lan", "tunnel", "ssh", "fyrefly", "remote")
+                or loc_kind in ("local-container", "lan", "self-hosted")
+            )
+        )
+        if has_self_hosted:
+            sh_label = str(runs_on.get("label") or "").strip() or "Local container"
+            if not sh_label.lower().startswith("self-hosted"):
+                sh_label = f"Self-Hosted ({sh_label})"
+            backends.append({
+                "id": "self_hosted",
+                "label": sh_label,
+                "kind": loc_kind or "local-container",
+            })
+
+        try:
+            from .worker_runtime import NIM_ENDPOINT_MAP
+            is_nim_model = (mid in NIM_ENDPOINT_MAP) or (cat_id in NIM_ENDPOINT_MAP)
+        except Exception:  # noqa: BLE001
+            is_nim_model = ep_host_kind == "nvidia"
+        if is_nim_model and keys.get("nvidia-nim"):
+            backends.append({
+                "id": "nvidia_nim",
+                "label": "NVIDIA NIM (Cloud)",
+                "kind": "cloud",
+            })
+        elif ep_host_kind == "google" and keys.get("alphagenome"):
+            backends.append({
+                "id": "google_cloud",
+                "label": "Google DeepMind API (Cloud)",
+                "kind": "cloud",
+            })
+
+        m["execution_backends"] = backends
+        m["default_backend"] = backends[0]["id"] if backends else "auto"
+
     return models
 
 

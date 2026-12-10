@@ -174,6 +174,8 @@ def config():
         "shell": shell_exec.availability(bool(user.get("is_admin"))),
         "efforts": list(agent_settings.EFFORTS),
         "permission_modes": list(agent_settings.PERMISSION_MODES),
+        "privilege_levels": list(agent_settings.PRIVILEGE_LEVELS),
+        "work_modes": list(agent_settings.WORK_MODES),
         "tool_modes": list(agent_settings.TOOL_MODES),
         "keys": agent_settings.key_status(db) if user.get("is_admin") else [],
         "tools": tool_summary(),
@@ -1274,6 +1276,22 @@ def write_page_capture():
     return _json({"status": "success", "capture": meta})
 
 
+@agent_bp.route("/api/agent/ui-pilot/result", methods=["POST"])
+@login_required
+@csrf_protect
+def write_ui_pilot_result():
+    """Receive the browser's execution result for a Level 3 UI Pilot tool call."""
+    from . import ui_pilot_tools
+
+    user = _user(get_db())
+    payload = request.get_json(silent=True) or {}
+    call_id = str(payload.get("call_id") or "").strip()
+    if not call_id:
+        return _error("call_id is required.", 400)
+    stored = ui_pilot_tools.put_result(user["id"], call_id, payload)
+    return _json({"status": "success", "result": {"call_id": stored["call_id"], "ok": stored["ok"]}})
+
+
 @agent_bp.route("/api/agent/viewer-context", methods=["DELETE"])
 @login_required
 @csrf_protect
@@ -1330,6 +1348,28 @@ def update_chat_prefs(chat_id: int):
         if mode == "auto" and not user.get("is_admin"):
             return _error("Only administrators can let commands run without approval.", 403)
         updates["permission"] = mode
+    if "privilege_level" in payload:
+        lvl = str(payload.get("privilege_level") or "ask").strip().lower()
+        if lvl not in agent_settings.PRIVILEGE_LEVELS:
+            return _error("privilege_level must be ask, auto, or ui_pilot.", 422)
+        updates["privilege_level"] = lvl
+        updates["permission"] = "ask" if lvl == "ask" else "auto"
+        store.update_chat(db, user["id"], chat_id, write_mode=(lvl != "ask"))
+    if "superadmin" in payload:
+        want_sa = bool(payload.get("superadmin"))
+        if want_sa and not user.get("is_admin"):
+            return _error("Only administrators can enable Superadmin mode.", 403)
+        updates["superadmin"] = want_sa
+    if "tour_mode" in payload:
+        tm = str(payload.get("tour_mode") or "").strip().lower()
+        if tm not in ("", "onboarding"):
+            return _error("tour_mode must be empty or onboarding.", 422)
+        updates["tour_mode"] = tm
+    if "work_mode" in payload:
+        wm = str(payload.get("work_mode") or "semi").strip().lower()
+        if wm not in agent_settings.WORK_MODES:
+            return _error("work_mode must be interactive, semi, or baller.", 422)
+        updates["work_mode"] = wm
     if "effort" in payload:
         effort = str(payload.get("effort") or "")
         if effort not in agent_settings.EFFORTS:

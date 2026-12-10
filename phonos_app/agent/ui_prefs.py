@@ -80,6 +80,8 @@ def normalize(prefs: dict | None) -> dict:
         rail = {key: rail[key] for key in RAIL_SECTIONS if isinstance(rail.get(key), bool)}
         if rail:
             out["rail"] = rail
+    if isinstance(prefs.get("onboarding_seen"), bool):
+        out["onboarding_seen"] = prefs["onboarding_seen"]
     return out
 
 
@@ -113,7 +115,7 @@ def save(db, user_id: int, payload: dict) -> dict:
         merged["overrides"] = dict(payload["overrides"]) if payload.get("replace_overrides") else \
             {**current.get("overrides", {}), **payload["overrides"]}
         merged["overrides"] = {k: v for k, v in merged["overrides"].items() if v is not None}
-    for key in ("sidebar", "frame_width"):
+    for key in ("sidebar", "frame_width", "onboarding_seen"):
         if key in payload:
             merged[key] = payload[key]
     if "rail" in payload:

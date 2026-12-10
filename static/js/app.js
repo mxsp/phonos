@@ -3182,7 +3182,7 @@ const Views = {
                 }
             }
 
-            // Update runtime status badge inline
+            // Update runtime status badge inline (never clobber the location badge!)
             const runtimeStatus = String(m.runtime_status || 'offline').toLowerCase();
             const runtimeMeta = {
                 online:   { color: '#22c55e', label: 'Online' },
@@ -3191,17 +3191,17 @@ const Views = {
                 nim_down: { color: '#ef4444', label: 'Unavailable' },
                 offline:  { color: '#ef4444', label: 'Offline' },
             };
-            const runtime = runtimeMeta[runtimeStatus] || runtimeMeta.offline;
+            let runtime = runtimeMeta[runtimeStatus] || runtimeMeta.offline;
+            const loc = ModelRegistry.runsOn(m);
+            if (runtimeStatus === 'offline' && m.is_active !== false && (m.ready !== false) && loc && loc.kind !== 'local-worker') {
+                runtime = { color: '#22c55e', label: 'Ready' };
+            }
 
-            // Find the status badge spans inside this card
-            const badges = card.querySelectorAll('div[style*="flex-wrap"] > span');
-            if (badges.length >= 3) {
-                // Second badge = runtime status
-                badges[1].style.background = runtime.color + '20';
-                badges[1].style.color = runtime.color;
-                badges[1].textContent = runtime.label;
-                // Third badge = uptime (Remove it)
-                badges[2].style.display = 'none';
+            const runtimeBadge = card.querySelector('[data-runtime-badge]');
+            if (runtimeBadge) {
+                runtimeBadge.style.background = runtime.color + '20';
+                runtimeBadge.style.color = runtime.color;
+                runtimeBadge.textContent = runtime.label;
             }
         });
     },
@@ -35057,7 +35057,10 @@ const App = {
                                 ${escapeHtml(m.task.replace(/_/g, ' '))}
                             </span>
                             ${ModelRegistry.locationBadge(m)}
-                            <span style="display:inline-flex;align-items:center;padding:6px 12px;background:${runtime.color}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${runtime.color};">
+                            ${Array.isArray(m.execution_backends) && m.execution_backends.length > 1
+                                ? `<span title="Multiple backends available — choose which worker/backend to use in Step 2" style="display:inline-flex;align-items:center;padding:6px 10px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.35);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:#38bdf8;">${m.execution_backends.length} backends</span>`
+                                : ''}
+                            <span data-runtime-badge="1" style="display:inline-flex;align-items:center;padding:6px 12px;background:${runtime.color}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${runtime.color};">
                                 ${runtime.label}
                             </span>
                             ${m.beta ? `<span style="padding:6px 12px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${cfg.c};">BETA</span>` : ''}
@@ -35194,6 +35197,11 @@ const App = {
                                         <div class="form-group" style="margin-bottom: 0;">
                                             <label class="form-label">Job Name <span class="text-muted">(optional)</span></label>
                                             <input type="text" class="form-input" id="inline-job-name-${projectId}" placeholder="e.g., Analysis of mutant K12">
+                                        </div>
+                                        <div class="form-group" id="inline-backend-wrap-${projectId}" style="margin-top: var(--space-3); margin-bottom: 0; display: none;">
+                                            <label class="form-label" for="inline-backend-select-${projectId}">Execution Backend / Worker</label>
+                                            <select class="form-select" id="inline-backend-select-${projectId}"></select>
+                                            <p class="text-secondary" style="margin: 4px 0 0 0; font-size: 12px;">Multiple workers/backends are available for this model. Choose where to run this job.</p>
                                         </div>
                                     </div>
 
@@ -35749,13 +35757,17 @@ const App = {
 
         // Live runtime status (matches the Step-1 grid pills).
         const statusKey = String(model.runtime_status || (model.is_active === false ? 'offline' : 'online')).toLowerCase();
-        const statusMeta = ({
+        const loc = ModelRegistry.runsOn(model);
+        let statusMeta = ({
             online: { c: '#22c55e', l: 'Online' },
             busy: { c: '#0ea5e9', l: 'Busy' },
             degraded: { c: '#f59e0b', l: 'Degraded' },
             nim_down: { c: '#ef4444', l: 'Unavailable' },
             offline: { c: '#ef4444', l: 'Offline' },
         })[statusKey] || { c: '#6b7280', l: 'Unknown' };
+        if (statusKey === 'offline' && model.is_active !== false && model.ready !== false && loc && loc.kind !== 'local-worker') {
+            statusMeta = { c: '#22c55e', l: 'Ready' };
+        }
 
         // Spec chips pulled from the live model definition.
         const titleCase = (s) => String(s).replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -39527,10 +39539,12 @@ const App = {
         const model = data.models.find(m => m.id === data.selectedModel);
         if (!model) return;
 
+        const selectedBackend = document.getElementById(`inline-backend-select-${projectId}`)?.value || '';
         const jobData = {
             project_id: parseInt(projectId),
             model: data.selectedModel,
-            name: jobName
+            name: jobName,
+            ...(selectedBackend && selectedBackend !== 'auto' ? { execution_backend: selectedBackend } : {}),
         };
 
         // Simple mode: use default params but follow the same input-source + multi-sequence flow as advanced
@@ -45573,6 +45587,22 @@ const App = {
     renderInlineCustomParamsV2(projectId, model) {
         const container = document.getElementById(`inline-custom-params-${projectId}`);
         if (!container) return;
+
+        // Populate Execution Backend / Worker selector when multiple backends are ready for this model
+        const backendWrap = document.getElementById(`inline-backend-wrap-${projectId}`);
+        const backendSelect = document.getElementById(`inline-backend-select-${projectId}`);
+        if (backendWrap && backendSelect) {
+            const backends = Array.isArray(model && model.execution_backends) ? model.execution_backends : [];
+            if (backends.length > 1) {
+                backendSelect.innerHTML = `<option value="auto">Auto (recommended: ${escapeHtml(backends[0].label)})</option>`
+                    + backends.map(b => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.label)}</option>`).join('');
+                backendSelect.value = 'auto';
+                backendWrap.style.display = 'block';
+            } else {
+                backendSelect.innerHTML = '';
+                backendWrap.style.display = 'none';
+            }
+        }
 
         // Standardized path: if FormBuilder has a schema for this model, use it.
         // This gives a consistent UX (live preview, validation, grouping) across

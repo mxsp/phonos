@@ -252,8 +252,24 @@ def _now() -> datetime:
 
 
 def permission_mode(settings: dict, prefs: dict) -> str:
+    lvl = str(prefs.get("privilege_level") or "").strip().lower()
+    if lvl in agent_settings.PRIVILEGE_LEVELS:
+        return "ask" if lvl == "ask" else "auto"
     mode = str(prefs.get("permission") or settings.get("permission_default") or "ask")
     return mode if mode in agent_settings.PERMISSION_MODES else "ask"
+
+
+def resolve_privilege_level(settings: dict, prefs: dict, chat: dict | None = None) -> str:
+    lvl = str((prefs or {}).get("privilege_level") or "").strip().lower()
+    if lvl in agent_settings.PRIVILEGE_LEVELS:
+        return lvl
+    if (chat or {}).get("write_mode") or permission_mode(settings, prefs or {}) == "auto":
+        return "auto"
+    return "ask"
+
+
+def resolve_superadmin(user: dict, prefs: dict) -> bool:
+    return bool(user.get("is_admin")) and bool((prefs or {}).get("superadmin"))
 
 
 def project_block(db, scope) -> str:
@@ -499,28 +515,38 @@ def run_stream(
 
     web_enabled = bool(settings.get("web_enabled"))
     is_admin = bool(user.get("is_admin"))
+    onboarding_mode = str(prefs.get("tour_mode") or "").strip().lower() == "onboarding"
+    privilege_level = resolve_privilege_level(settings, prefs, chat)
+    superadmin = False if onboarding_mode else resolve_superadmin(user, prefs)
     shell_enabled = bool(settings.get("shell_enabled", True))
     shell_ready = False
-    if is_admin and shell_enabled:
+    if is_admin and shell_enabled and not onboarding_mode:
         from .shell_exec import availability
 
         shell_ready = bool(availability(True).get("available"))
     browser_ready = False
-    if settings.get("browser_enabled") and web_enabled:
+    if settings.get("browser_enabled") and web_enabled and not onboarding_mode:
         from . import browser as browser_mod
 
         browser_ready = bool(browser_mod.availability(is_admin).get("available"))
     tool_loading = str(settings.get("tool_loading") or "deferred")
     packs_loaded: set[str] = set(prefs.get("tools_loaded") or []) | tool_registry.packs_for_turn(prompt, context)
+    if privilege_level == "ui_pilot" or onboarding_mode:
+        packs_loaded.add("ui_pilot")
+    if superadmin:
+        packs_loaded.add("admin")
     packs_loaded &= set(tool_registry.PACKS)
     available_specs = tool_registry.available_specs(
         web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready,
-        browser_enabled=browser_ready)
+        browser_enabled=browser_ready, privilege_level=privilege_level, superadmin=superadmin,
+        onboarding_mode=onboarding_mode)
     available = {spec.name for spec in available_specs}
 
     def offered_tools() -> list[dict]:
         return schemas_for(web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready,
-                           packs=None if tool_loading == "all" else packs_loaded, browser_enabled=browser_ready)
+                           packs=None if (tool_loading == "all" or onboarding_mode) else packs_loaded,
+                           browser_enabled=browser_ready, privilege_level=privilege_level, superadmin=superadmin,
+                           onboarding_mode=onboarding_mode)
 
     tools = offered_tools()
     known = {tool["function"]["name"] for tool in tools}
@@ -585,11 +611,21 @@ def run_stream(
               "reasoning_tokens": 0, "tool_calls": 0, "tool_errors": 0, "retries": 0}
     turn_started = time.monotonic()
 
+    work_mode = str(prefs.get("work_mode") or "semi").strip().lower()
+    if work_mode not in agent_settings.WORK_MODES:
+        work_mode = "semi"
+    is_baller = (work_mode == "baller" and not onboarding_mode)
     max_steps = max(1, min(agent_settings.numeric(settings, "max_steps", 10, int), MAX_STEPS_CAP))
+    if is_baller:
+        max_steps = max(max_steps, 32)
     temperature = agent_settings.numeric(settings, "temperature", 0.2, float)
     timeout_s = agent_settings.numeric(settings, "timeout_s", 180, int)
     max_tokens = agent_settings.numeric(settings, "max_tokens", 8192, int)
-    auto_continue = bool(settings.get("auto_continue", True))
+    auto_continue = True if is_baller else bool(settings.get("auto_continue", True))
+    max_extensions = 10 if is_baller else MAX_EXTENSIONS
+    max_continuations = 6 if is_baller else MAX_CONTINUATIONS
+    sub_max_parallel = 8 if is_baller else subagents.MAX_PARALLEL
+    sub_max_steps = 24 if is_baller else subagents.SUB_MAX_STEPS
     # Agents: each role runs on its own endpoint + model (see ``routing``); a failing agent endpoint
     # retries on the orchestrator's route.
     sub_extras = routing.tool_extras(db, settings, orchestrator)
@@ -622,8 +658,11 @@ def run_stream(
         is_admin=is_admin,
         chat_id=chat["id"],
         context=context,
-        auto_run=bool(chat.get("write_mode")),
+        auto_run=False if onboarding_mode else (bool(chat.get("write_mode")) or privilege_level in ("auto", "ui_pilot")),
         user=user,
+        privilege_level=privilege_level,
+        superadmin=superadmin,
+        onboarding_mode=onboarding_mode,
         extras=extras,
     )
     full_text = ""
@@ -669,7 +708,7 @@ def run_stream(
                 break
             if model_calls >= max_steps + EXTRA_MODEL_CALLS and not wrap_up:
                 step = max(step, max_steps)
-            if (step >= max_steps and not wrap_up and auto_continue and extensions < MAX_EXTENSIONS
+            if (step >= max_steps and not wrap_up and auto_continue and extensions < max_extensions
                     and model_calls < max_steps + EXTRA_MODEL_CALLS and _making_progress(monitor)):
                 # Long-horizon: the work is still moving, so keep going instead of stopping.
                 extensions += 1
@@ -677,7 +716,7 @@ def run_stream(
                 monitor.max_steps = max_steps
                 yield {"type": "notice", "text": (
                     f"Step limit reached while the work is still progressing; Copilot continues with "
-                    f"{block_steps} more steps (extension {extensions} of {MAX_EXTENSIONS}).")}
+                    f"{block_steps} more steps (extension {extensions} of {max_extensions}).")}
             if step >= max_steps and not wrap_up:
                 # Step limit reached while the model still wanted tools: ask for a summary, no tools.
                 wrap_up = True
@@ -885,7 +924,7 @@ def run_stream(
                 continue
             interrupted = finish_reason == "interrupted"
             continue_cut = (finish_reason in ("length", "interrupted") and not calls and not wrap_up
-                            and (auto_continue or interrupted) and continuations < MAX_CONTINUATIONS + (
+                            and (auto_continue or interrupted) and continuations < max_continuations + (
                                 MAX_RECOVERIES if interrupted else 0))
             if finish_reason == "length" and not calls and not continue_cut:
                 note = "\n\n_(The answer was cut off at the output token limit.)_"
@@ -1150,6 +1189,7 @@ def run_stream(
                                 id_prefix=f"{call_id}", max_tokens=max_tokens, scope=scope, chat_id=chat["id"],
                                 routes=extras.get("sub_routes"), fallback=extras.get("sub_fallback"),
                                 tool_mode=tool_mode, avoid_codenames=avoid_names,
+                                max_parallel=sub_max_parallel, sub_max_steps=sub_max_steps,
                             ):
                                 if event.get("type") == "_results":
                                     results = event["results"]
@@ -1266,6 +1306,7 @@ def run_stream(
                         # touched: the tool needed the database after all; run it normally below.
                     # -- normal tools -----------------------------------------------
                     if result is None:
+                        tool_ctx.extras["current_call_id"] = call_id
                         try:
                             result = execute_tool(tool_ctx, name, parsed, web_enabled=web_enabled)
                             ok = bool(result.get("ok", True))

@@ -223,14 +223,14 @@ def normalise_role(value) -> str:
     return role if role in ROLES else "general"
 
 
-def _system(role: str, user: dict, project: str = "") -> str:
+def _system(role: str, user: dict, project: str = "", max_steps: int = SUB_MAX_STEPS) -> str:
     title, text = ROLES[role]
     where = (f" in the project \"{project}\" (your tools read this project's files, jobs, paper library and "
              "notes)") if project else ""
     return (
         f"You are a {title} subagent inside Phonos Copilot, working for the main assistant on one task "
         f"for the user {user.get('username') or 'unknown'}{where}. {text}\n"
-        f"You have up to {SUB_MAX_STEPS} tool steps: call independent tools together in one step, and do not "
+        f"You have up to {max_steps} tool steps: call independent tools together in one step, and do not "
         "repeat a call you already made.\n"
         "Pillars & Bridge discipline: grounded tool outputs (databases, papers, project files, job outputs, "
         "analysis tools) are the empirical pillars; your reasoning is the bridge connecting them. Rely heavily "
@@ -266,7 +266,8 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
             model: str, web_enabled: bool, reasoning_effort: str | None, emit: Callable[[dict], None],
             should_stop: Callable[[], bool], sub_id: str, page_context: dict | None = None,
             max_tokens: int | None = None, scope=None, chat_id: int | None = None, endpoint: str = "",
-            fallback: dict | None = None, tool_mode: str = "auto", codename: str = "") -> dict:
+            fallback: dict | None = None, tool_mode: str = "auto", codename: str = "",
+            max_steps: int = SUB_MAX_STEPS) -> dict:
     """Run one subagent to completion (blocking).  Safe to call in a thread.
 
     ``scope`` is the chat's project scope (``None`` for a personal chat) and
@@ -292,7 +293,8 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     fell_back: dict | None = None
     emit({"type": "subagent_start", "sub_id": sub_id, "codename": codename, "role": role,
           "role_label": ROLES[role][0], "task": task[:400], "model": model, "endpoint": current["label"]})
-    base_system = _system(role, user, getattr(scope, "name", "") or "")
+    step_limit = max(1, int(max_steps or SUB_MAX_STEPS))
+    base_system = _system(role, user, getattr(scope, "name", "") or "", max_steps=step_limit)
     messages = [{"role": "system", "content": base_system}]
     prompt = task.strip()
     if context_text:
@@ -353,7 +355,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
             except agent_settings.SettingsError as exc:
                 if not switch(str(exc)):
                     error = _scrub(f"{current['label']}: {exc}")
-            for steps in range(1, SUB_MAX_STEPS + 1):
+            for steps in range(1, step_limit + 1):
                 if error:
                     steps -= 1  # never connected: no step ran
                     break
@@ -363,7 +365,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                 text_parts: list[str] = []
                 calls: list[dict] = []
                 raw_blocks = None
-                final = steps == SUB_MAX_STEPS
+                final = steps == step_limit
                 if final:
                     # Last step: no more tools, write the answer from what was gathered.
                     messages.append({"role": "user", "content": (
@@ -539,7 +541,8 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
              reasoning_effort: str | None, should_stop: Callable[[], bool], page_context: dict | None = None,
              id_prefix: str = "sub", max_tokens: int | None = None, scope=None, chat_id: int | None = None,
              routes: dict[str, dict] | None = None, fallback: dict | None = None, tool_mode: str = "auto",
-             avoid_codenames: set[str] | None = None):
+             avoid_codenames: set[str] | None = None, max_parallel: int = MAX_PARALLEL,
+             sub_max_steps: int = SUB_MAX_STEPS):
     """Run subagents in threads; yield progress events, finally ``{"type": "_results", ...}``.
 
     ``profile_id`` / ``model`` is the default agent route.  ``routes`` maps role names (and
@@ -550,9 +553,10 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
     events: "queue.Queue[dict]" = queue.Queue()
     results: dict[str, dict] = {}
     threads = []
+    cap = max(1, int(max_parallel or MAX_PARALLEL))
     taken: set[str] = set(avoid_codenames or set())
     picked_names: list[str] = []
-    for _spec in tasks[:MAX_PARALLEL]:
+    for _spec in tasks[:cap]:
         cname = pick_codename(taken)
         taken.add(cname)
         picked_names.append(cname)
@@ -573,7 +577,7 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
                 web_enabled=web_enabled, reasoning_effort=reasoning_effort, emit=events.put,
                 should_stop=should_stop, sub_id=sub_id, page_context=page_context, max_tokens=max_tokens,
                 scope=scope, chat_id=chat_id, endpoint=route["label"], fallback=fallback, tool_mode=tool_mode,
-                codename=cname,
+                codename=cname, max_steps=sub_max_steps,
             )
         except Exception as exc:  # noqa: BLE001 - one failed helper must not break the turn
             results[sub_id] = {"sub_id": sub_id, "codename": cname, "ok": False, "error": f"Subagent failed: {exc}",
@@ -581,7 +585,7 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
                                "answer": ""}
             events.put({"type": "subagent_done", "sub_id": sub_id, "codename": cname, "ok": False, "error": str(exc)})
 
-    for index, spec in enumerate(tasks[:MAX_PARALLEL]):
+    for index, spec in enumerate(tasks[:cap]):
         thread = threading.Thread(target=worker, args=(index, spec, picked_names[index]), daemon=True,
                                   name=f"phonos-subagent-{index + 1}")
         threads.append(thread)
@@ -600,7 +604,7 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
                 stop_seen_at = time.monotonic()
             elif time.monotonic() - stop_seen_at > 1.5:
                 # Don't hang waiting on a slow external HTTP tool call once the user clicked Stop.
-                for idx, spec in enumerate(tasks[:MAX_PARALLEL]):
+                for idx, spec in enumerate(tasks[:cap]):
                     sid = f"{id_prefix}-{idx + 1}"
                     if sid not in results:
                         results[sid] = {

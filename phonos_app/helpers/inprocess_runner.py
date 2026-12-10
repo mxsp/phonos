@@ -125,11 +125,30 @@ def _load_worker(model_type: str) -> Callable[..., Dict[str, Any]]:
     return getattr(module, func)
 
 
+def _requested_backend(job_payload: Dict[str, Any]) -> str:
+    raw = job_payload.get("execution_backend")
+    if not raw and isinstance(job_payload.get("params"), dict):
+        raw = job_payload["params"].get("execution_backend")
+    if not raw and isinstance(job_payload.get("parameters"), dict):
+        raw = job_payload["parameters"].get("execution_backend")
+    if not raw and isinstance(job_payload.get("payload"), dict):
+        raw = job_payload["payload"].get("execution_backend")
+    val = str(raw or "").strip().lower()
+    return val if val in ("auto", "self_hosted", "nvidia_nim", "local_worker") else "auto"
+
+
 def _call_worker(model_type: str, job: Dict[str, Any], worker_id: str) -> Dict[str, Any]:
-    fn = _load_worker(model_type)
-    if fn.__code__.co_argcount >= 2:
-        return fn(job, worker_id)
-    return fn(job)  # rfdiffusion takes the job only
+    from production import nim_endpoints
+
+    req_backend = _requested_backend(job)
+    nim_endpoints.set_backend_override(req_backend if req_backend in ("nvidia_nim", "self_hosted") else None)
+    try:
+        fn = _load_worker(model_type)
+        if fn.__code__.co_argcount >= 2:
+            return fn(job, worker_id)
+        return fn(job)  # rfdiffusion takes the job only
+    finally:
+        nim_endpoints.set_backend_override(None)
 
 
 def run_job(app, job_payload: Dict[str, Any]) -> None:
@@ -205,6 +224,13 @@ def start(app, job_payload: Dict[str, Any]) -> None:
 def dispatch(app, job_payload: Dict[str, Any], r: Optional[Any] = None) -> str:
     """Send a job where it can run: ``'inprocess'`` (this server) or ``'queued'`` (a worker)."""
     model_type = job_payload.get("model")
+    req_backend = _requested_backend(job_payload)
+    if req_backend == "local_worker" and has_live_worker(model_type, r):
+        (r if r is not None else _redis_required()).lpush("queue:new_jobs", json.dumps(job_payload))
+        return "queued"
+    if req_backend in ("nvidia_nim", "self_hosted") and enabled() and model_type in RUNNERS:
+        start(app, job_payload)
+        return "inprocess"
     if should_run_in_process(model_type, r):
         start(app, job_payload)
         return "inprocess"

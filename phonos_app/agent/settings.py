@@ -89,6 +89,8 @@ PROFILE_PREFIX = "profile:"
 PROFILE_KEY_LABEL = "phonos_agent.profile_key"
 EFFORTS = ("", "low", "medium", "high")
 PERMISSION_MODES = ("ask", "auto")
+PRIVILEGE_LEVELS = ("ask", "auto", "ui_pilot")
+WORK_MODES = ("interactive", "semi", "baller")
 
 PRESETS = [
     {

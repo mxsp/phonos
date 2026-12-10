@@ -59,6 +59,9 @@ class ToolContext:
     context: dict | None = None
     auto_run: bool = False
     user: dict | None = None
+    privilege_level: str = "ask"
+    superadmin: bool = False
+    onboarding_mode: bool = False
     # Runtime details for cowork tools: phonos_url / username for the shell,
     # shell_enabled, web_enabled, subagent profile/model, should_stop callback.
     extras: dict = field(default_factory=dict)
@@ -77,10 +80,14 @@ class ToolSpec:
     tags: tuple[str, ...] = field(default_factory=tuple)
     # Cowork flags: ``mutates`` changes the user's workspace or memory (logged),
     # ``approval`` pauses the turn for the user's OK, ``admin_only`` hides the
-    # tool from non-admins, ``special`` is executed by the runner itself.
+    # tool from non-admins, ``ui_pilot_only`` requires Level 3 (UI Pilot),
+    # ``superadmin_only`` requires an admin with the Superadmin checkbox enabled,
+    # ``special`` is executed by the runner itself.
     mutates: bool = False
     approval: bool = False
     admin_only: bool = False
+    ui_pilot_only: bool = False
+    superadmin_only: bool = False
     special: str = ""
     # ``parallel``: a read-only lookup that never touches the database, so the runner may run it
     # side by side with other such calls of the same step (see ``parallel_safe``).
@@ -1789,10 +1796,18 @@ TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in TOOL_SPECS}
 
 
 def tool_available(spec: ToolSpec, *, web_enabled: bool = True, is_admin: bool = True,
-                   shell_enabled: bool = True) -> bool:
+                   shell_enabled: bool = True, privilege_level: str = "ask",
+                   superadmin: bool = False, onboarding_mode: bool = False) -> bool:
+    if onboarding_mode:
+        from .ui_pilot_tools import ONBOARDING_TOOLS
+        return spec.name in ONBOARDING_TOOLS
     if spec.network and not web_enabled:
         return False
     if spec.admin_only and not is_admin:
+        return False
+    if spec.ui_pilot_only and privilege_level != "ui_pilot":
+        return False
+    if spec.superadmin_only and not (is_admin and superadmin):
         return False
     if spec.category == "Terminal" and not shell_enabled:
         return False
@@ -1834,7 +1849,10 @@ PACKS = {
               "the user's kernel), pipelines, flows, teams, activity, notifications and support tickets.",
     "browser": "A real headless browser for pages that need JavaScript, clicking or forms: browser_open, "
                "browser_snapshot, browser_click, browser_type, browser_screenshot.",
-    "admin": "Server containers and their logs (administrators).",
+    "ui_pilot": "Direct Phonos UI control (Level 3 — UI Pilot): ui_inspect, ui_navigate, ui_highlight, "
+                "ui_tour (multi-step interactive walkthrough), ui_click, ui_input, ui_fill_form, ui_wait_for, "
+                "ui_scroll, and ui_toast to drive pages, forms, buttons and interactive highlights.",
+    "admin": "Server containers, logs, and Superadmin infrastructure controls (administrators).",
 }
 PACK_OF_CATEGORY = {
     "Science": "research", "Web": "research", "Databases": "research",
@@ -1847,6 +1865,8 @@ PACK_OF_CATEGORY = {
     "Notebooks": "collab", "Pipelines": "collab", "Flows": "collab", "Teams": "collab", "Activity": "collab",
     "Support": "collab",
     "Browser": "browser",
+    "UI Pilot": "ui_pilot",
+    "Superadmin": "admin",
 }
 PACK_OF_TOOL = {"list_containers": "admin", "container_logs": "admin"}
 # Words in the user's message that preload a pack for the turn.
@@ -1868,7 +1888,9 @@ PACK_HINTS = {
     "graph": r"knowledge graph|\bgraph\b|relationship",
     "collab": r"notebook|\bcells?\b|kernel|jupyter|pipeline|workflow|\bflow|team|ticket|notification|activity",
     "browser": r"browser|browse|click|log ?in to|javascript|screenshot of (the |a )?(site|page|website)",
-    "admin": r"container|docker|logs? of",
+    "ui_pilot": r"highlight|show me where|click|press button|open (the )?(page|tab|view|settings|project)|"
+                r"navigate to|fill in|type into|walkthrough|tour|guide me",
+    "admin": r"container|docker|logs? of|deploy|undeploy|remove container|restart container|download model|billing|quota",
 }
 
 
@@ -1897,9 +1919,12 @@ def packs_for_turn(prompt: str, context: dict | None = None) -> set[str]:
 
 
 def available_specs(*, web_enabled: bool = True, is_admin: bool = True, shell_enabled: bool = True,
-                    browser_enabled: bool = False) -> list[ToolSpec]:
+                    browser_enabled: bool = False, privilege_level: str = "ask",
+                    superadmin: bool = False, onboarding_mode: bool = False) -> list[ToolSpec]:
     return [spec for spec in TOOL_SPECS
-            if tool_available(spec, web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled)
+            if tool_available(spec, web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled,
+                              privilege_level=privilege_level, superadmin=superadmin,
+                              onboarding_mode=onboarding_mode)
             and (browser_enabled or spec.category != "Browser")]
 
 
@@ -1921,7 +1946,8 @@ def reusable(spec: ToolSpec | None) -> bool:
 
 def schemas_for(*, web_enabled: bool = True, write_mode: bool = False, is_admin: bool = True,
                 shell_enabled: bool = True, exclude: set[str] | None = None, packs: set[str] | None = None,
-                browser_enabled: bool = False) -> list[dict]:
+                browser_enabled: bool = False, privilege_level: str = "ask",
+                superadmin: bool = False, onboarding_mode: bool = False) -> list[dict]:
     """Return OpenAI-compatible function schemas for the active tools.
 
     ``packs`` None offers every available tool; a set offers the core tools plus
@@ -1929,7 +1955,9 @@ def schemas_for(*, web_enabled: bool = True, write_mode: bool = False, is_admin:
     """
     out = []
     for spec in TOOL_SPECS:
-        if not tool_available(spec, web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled):
+        if not tool_available(spec, web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled,
+                              privilege_level=privilege_level, superadmin=superadmin,
+                              onboarding_mode=onboarding_mode):
             continue
         if spec.category == "Browser" and not browser_enabled:
             continue
@@ -1991,12 +2019,21 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
     spec = TOOLS.get(str(name))
     if spec is None:
         raise ToolError(f"Unknown tool: {name}")
-    if spec.network and not web_enabled:
-        raise ToolError("Web access is switched off in the assistant settings.")
-    if spec.admin_only and not ctx.is_admin:
-        raise ToolError(f"{name} is available to administrators only.")
-    if spec.category == "Browser" and not (ctx.extras or {}).get("browser_enabled"):
-        raise ToolError("The browser is switched off in the Copilot settings.", kind="unavailable")
+    if ctx.onboarding_mode:
+        from .ui_pilot_tools import ONBOARDING_TOOLS
+        if name not in ONBOARDING_TOOLS:
+            raise ToolError(f"{name} is disabled during the interactive onboarding tour.", kind="permission")
+    else:
+        if spec.network and not web_enabled:
+            raise ToolError("Web access is switched off in the assistant settings.")
+        if spec.admin_only and not ctx.is_admin:
+            raise ToolError(f"{name} is available to administrators only.", kind="permission")
+        if spec.ui_pilot_only and ctx.privilege_level != "ui_pilot":
+            raise ToolError(f"{name} requires Privilege Level 3 (UI Pilot).", kind="permission")
+        if spec.superadmin_only and not (ctx.is_admin and ctx.superadmin):
+            raise ToolError(f"{name} requires Superadmin mode (administrators only).", kind="permission")
+        if spec.category == "Browser" and not (ctx.extras or {}).get("browser_enabled"):
+            raise ToolError("The browser is switched off in the Copilot settings.", kind="unavailable")
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments or "{}")
@@ -2043,6 +2080,8 @@ from .db_tools import DB_SPECS  # noqa: E402
 from .journal_tools import JOURNAL_SPECS  # noqa: E402
 from .model_runs import MODEL_RUN_SPECS  # noqa: E402
 from .crispr_tools import CRISPR_SPECS  # noqa: E402
+from .ui_pilot_tools import UI_PILOT_SPECS  # noqa: E402
+from .superadmin_tools import SUPERADMIN_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -2058,6 +2097,8 @@ TOOL_SPECS.extend(DB_SPECS)
 TOOL_SPECS.extend(JOURNAL_SPECS)
 TOOL_SPECS.extend(MODEL_RUN_SPECS)
 TOOL_SPECS.extend(CRISPR_SPECS)
+TOOL_SPECS.extend(UI_PILOT_SPECS)
+TOOL_SPECS.extend(SUPERADMIN_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 # Read-only network lookups checked to use no database connection: the runner may run several of them
@@ -2097,7 +2138,8 @@ def tool_search(ctx: ToolContext, args: dict) -> dict:
     extras = ctx.extras or {}
     specs = available_specs(web_enabled=bool(extras.get("web_enabled", True)), is_admin=ctx.is_admin,
                             shell_enabled=bool(extras.get("shell_ready", False)),
-                            browser_enabled=bool(extras.get("browser_enabled")))
+                            browser_enabled=bool(extras.get("browser_enabled")),
+                            privilege_level=ctx.privilege_level, superadmin=ctx.superadmin)
     if not query and not pack:
         loaded = set(extras.get("packs_loaded") or [])
         return {"ok": True, "packs": [{"pack": name, "loaded": name in loaded, "about": about}

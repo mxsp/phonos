@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from typing import Dict, Iterable, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -26,6 +27,17 @@ logger = logging.getLogger(__name__)
 CLOUD_BASE = "https://health.api.nvidia.com/v1"
 
 _cache: Optional[Tuple[Dict[str, str], str]] = None
+_thread_state = threading.local()
+
+
+def set_backend_override(mode: Optional[str]) -> None:
+    """Set a per-thread backend preference ('nvidia_nim', 'self_hosted', or None)."""
+    val = str(mode or "").strip().lower()
+    _thread_state.backend_override = val if val in ("nvidia_nim", "self_hosted") else None
+
+
+def get_backend_override() -> Optional[str]:
+    return getattr(_thread_state, "backend_override", None)
 
 
 def _query(sql: str, params: tuple = ()):  # pragma: no cover - thin DB shim
@@ -135,6 +147,9 @@ def reset_cache() -> None:
 def resolve_url(model_ids: Iterable[str] | str, env_var: str, default: str,
                 overrides: Dict[str, str], base: str) -> str:
     """The module-docstring precedence applied to the given ``overrides`` and NIM ``base`` URL (no I/O)."""
+    backend = get_backend_override()
+    if backend == "nvidia_nim" and default.startswith(CLOUD_BASE):
+        return default
     explicit = (os.environ.get(env_var) or "").strip() if env_var else ""
     if explicit:
         return explicit

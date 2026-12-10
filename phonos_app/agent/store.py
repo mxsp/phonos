@@ -510,7 +510,10 @@ def auto_title(chat: dict, prompt: str) -> str:
 # profile, the latest plan.  Kept in their own table so the chat table stays
 # as it was.
 # ---------------------------------------------------------------------------
-PREF_KEYS = ("permission", "effort", "profile", "plan", "transcript", "checkpoint", "tools_loaded", "agent_graph")
+PREF_KEYS = (
+    "permission", "effort", "profile", "plan", "transcript", "checkpoint",
+    "tools_loaded", "agent_graph", "privilege_level", "superadmin", "tour_mode", "work_mode",
+)
 
 
 def get_prefs(db, chat_id: int) -> dict:

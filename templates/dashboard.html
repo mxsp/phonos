@@ -612,6 +612,7 @@
     <!-- Phonos Copilot: the sidebar entry and header button open the full page /agent; Ctrl+Shift+A toggles the right-hand panel. -->
     <div id="phonos-agent-root"></div>
     <script defer src="{{ url_for('static', filename='js/agent-context.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/agent-ui-pilot.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent.js') }}"></script>
 {% endif %}
     {% if session.get('is_admin') %}<script defer src="{{ url_for('static', filename='js/server_views.js') }}"></script>{% endif %}

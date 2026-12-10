@@ -4056,3 +4056,520 @@ details.pa-tool-summary > summary {
     cursor: default;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+
+
+/* =========================================================================
+ * Movable Copilot Protein Orb, Unified Privilege Controls & UI Pilot Overlay
+ * ========================================================================= */
+.pa-orb {
+    position: fixed;
+    right: 22px;
+    bottom: 84px;
+    z-index: 1045;
+    width: 54px;
+    height: 54px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    background: radial-gradient(circle at 30% 25%, rgba(28, 36, 52, 0.94), rgba(14, 18, 28, 0.96));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(16, 185, 129, 0.28);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    transition: transform 0.16s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+.pa-orb:hover {
+    transform: translateY(-2px) scale(1.04);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42), 0 0 0 2px rgba(16, 185, 129, 0.55);
+}
+.pa-orb.is-dragging {
+    cursor: grabbing;
+    transform: scale(1.07);
+    transition: none;
+}
+.pa-orb.is-open {
+    border-color: rgba(16, 185, 129, 0.85);
+    box-shadow: 0 12px 30px rgba(16, 185, 129, 0.26), 0 0 0 2px rgba(16, 185, 129, 0.65);
+}
+.pa-orb-img {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+    pointer-events: none;
+    filter: drop-shadow(0 2px 6px rgba(16, 185, 129, 0.35));
+}
+.pa-orb-ring {
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    pointer-events: none;
+}
+.pa-orb[data-state="acting"] .pa-orb-ring,
+.pa-orb[data-state="thinking"] .pa-orb-ring {
+    border-color: rgba(16, 185, 129, 0.78);
+    animation: pa-orb-pulse 1.3s ease-out infinite;
+}
+.pa-orb[data-state="approval"] .pa-orb-ring {
+    border-color: rgba(245, 158, 11, 0.9);
+    animation: pa-orb-pulse 1.1s ease-out infinite;
+}
+@keyframes pa-orb-pulse {
+    0% { transform: scale(0.96); opacity: 0.95; }
+    100% { transform: scale(1.26); opacity: 0; }
+}
+
+/* Unified privilege level selector + admin-only Superadmin checkbox */
+.pa-priv-select {
+    font-weight: 500;
+}
+.pa-priv-select[data-level="auto"] {
+    border-color: rgba(16, 185, 129, 0.55);
+}
+.pa-priv-select[data-level="ui_pilot"] {
+    border-color: rgba(56, 189, 248, 0.75);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.28);
+}
+.pa-superadmin-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(245, 158, 11, 0.38);
+    background: rgba(245, 158, 11, 0.08);
+    color: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.pa-superadmin-wrap[hidden] {
+    display: none;
+}
+.pa-superadmin-wrap.is-active {
+    border-color: rgba(239, 68, 68, 0.78);
+    background: rgba(239, 68, 68, 0.16);
+    color: #fca5a5;
+}
+.pa-superadmin-check {
+    margin: 0;
+    accent-color: #ef4444;
+    cursor: pointer;
+}
+
+/* UI Pilot spotlight ring, callout tooltip & click pulse */
+.pa-uipilot-ring {
+    position: fixed;
+    z-index: 1055;
+    border-radius: 10px;
+    border: 2.5px solid #10b981;
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22), 0 0 24px rgba(16, 185, 129, 0.45);
+    pointer-events: none;
+    animation: pa-uipilot-glow 1.6s ease-in-out infinite alternate;
+}
+@keyframes pa-uipilot-glow {
+    from { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2), 0 0 16px rgba(16, 185, 129, 0.35); }
+    to   { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.26), 0 0 28px rgba(16, 185, 129, 0.65); }
+}
+.pa-uipilot-tip {
+    position: fixed;
+    z-index: 1056;
+    max-width: 300px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.94);
+    color: #f8fafc;
+    border: 1px solid rgba(16, 185, 129, 0.55);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    font-size: 12.5px;
+    line-height: 1.4;
+    cursor: pointer;
+    backdrop-filter: blur(10px);
+}
+.pa-uipilot-pulse {
+    position: fixed;
+    z-index: 1057;
+    width: 22px;
+    height: 22px;
+    margin-left: -11px;
+    margin-top: -11px;
+    border-radius: 50%;
+    border: 2.5px solid #38bdf8;
+    background: rgba(56, 189, 248, 0.25);
+    pointer-events: none;
+    animation: pa-uipilot-click 0.62s ease-out forwards;
+}
+@keyframes pa-uipilot-click {
+    0%   { transform: scale(0.4); opacity: 1; }
+    100% { transform: scale(2.4); opacity: 0; }
+}
+
+/* UI Pilot live HUD pill, interactive Tour card & status Toast */
+.pa-uipilot-hud {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    transform: translate(-50%, -14px);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 1058;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px 8px 10px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.92);
+    color: #f8fafc;
+    border: 1px solid rgba(16, 185, 129, 0.52);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+    font-size: 12.5px;
+    font-weight: 600;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.pa-uipilot-hud.is-visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, 0);
+}
+.pa-uipilot-hud-img {
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+}
+.pa-uipilot-hud-close {
+    background: transparent;
+    border: none;
+    color: rgba(248, 250, 252, 0.65);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+}
+.pa-uipilot-hud-close:hover { color: #fff; }
+
+.pa-uipilot-tour {
+    position: fixed;
+    z-index: 1059;
+    width: 320px;
+    max-width: calc(100vw - 24px);
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.96);
+    color: #f8fafc;
+    border: 1px solid rgba(56, 189, 248, 0.52);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(16, 185, 129, 0.22);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+}
+.pa-uipilot-tour-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+.pa-uipilot-tour-kicker {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #38bdf8;
+}
+.pa-uipilot-tour-close {
+    background: transparent;
+    border: none;
+    color: rgba(248, 250, 252, 0.65);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+}
+.pa-uipilot-tour-close:hover { color: #fff; }
+.pa-uipilot-tour-title {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 0 0 6px 0;
+    color: #fff;
+}
+.pa-uipilot-tour-body {
+    font-size: 13px;
+    line-height: 1.5;
+    margin: 0 0 12px 0;
+    color: rgba(226, 232, 240, 0.92);
+}
+.pa-uipilot-tour-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.pa-uipilot-tour-count {
+    font-size: 11.5px;
+    color: rgba(148, 163, 184, 0.95);
+    font-weight: 600;
+}
+.pa-uipilot-tour-btns {
+    display: flex;
+    gap: 6px;
+}
+.pa-uipilot-tour-btn {
+    padding: 5px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(255, 255, 255, 0.06);
+    color: #f8fafc;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.pa-uipilot-tour-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.pa-uipilot-tour-btn.is-primary {
+    border-color: rgba(16, 185, 129, 0.8);
+    background: #10b981;
+    color: #052e16;
+}
+.pa-uipilot-tour-btn.is-primary:hover { background: #34d399; }
+
+.pa-uipilot-toast {
+    position: fixed;
+    top: 62px;
+    left: 50%;
+    transform: translate(-50%, -10px);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 1057;
+    max-width: 420px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.94);
+    color: #f8fafc;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.32);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.pa-uipilot-toast.is-visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, 0);
+}
+.pa-uipilot-toast[data-tone="success"] { border-color: rgba(16, 185, 129, 0.7); }
+.pa-uipilot-toast[data-tone="warning"] { border-color: rgba(245, 158, 11, 0.75); }
+
+/* Pinned UI Pilot & Onboarding Annotations */
+.pa-uipilot-annot-box {
+    position: fixed;
+    z-index: 1054;
+    border-radius: 10px;
+    border: 2px dashed #38bdf8;
+    background: rgba(56, 189, 248, 0.06);
+    pointer-events: none;
+}
+.pa-uipilot-annot-box[data-tone="success"] { border-color: #10b981; background: rgba(16, 185, 129, 0.06); }
+.pa-uipilot-annot-box[data-tone="warning"] { border-color: #f59e0b; background: rgba(245, 158, 11, 0.07); }
+.pa-uipilot-annot-box[data-tone="accent"]  { border-color: #a855f7; background: rgba(168, 85, 247, 0.07); }
+
+.pa-uipilot-annot-pin {
+    position: fixed;
+    z-index: 1058;
+    max-width: 280px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px 6px 7px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.95);
+    color: #f8fafc;
+    border: 1px solid rgba(56, 189, 248, 0.65);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+    font-size: 12px;
+    line-height: 1.35;
+    backdrop-filter: blur(10px);
+}
+.pa-uipilot-annot-pin[data-tone="success"] { border-color: rgba(16, 185, 129, 0.72); }
+.pa-uipilot-annot-pin[data-tone="warning"] { border-color: rgba(245, 158, 11, 0.75); }
+.pa-uipilot-annot-pin[data-tone="accent"]  { border-color: rgba(168, 85, 247, 0.75); }
+
+.pa-uipilot-annot-badge {
+    flex: 0 0 auto;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #38bdf8;
+    color: #082f49;
+    font-size: 11px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.pa-uipilot-annot-pin[data-tone="success"] .pa-uipilot-annot-badge { background: #10b981; color: #052e16; }
+.pa-uipilot-annot-pin[data-tone="warning"] .pa-uipilot-annot-badge { background: #f59e0b; color: #451a03; }
+.pa-uipilot-annot-pin[data-tone="accent"]  .pa-uipilot-annot-badge { background: #a855f7; color: #fff; }
+
+.pa-uipilot-annot-text { flex: 1 1 auto; }
+.pa-uipilot-annot-x {
+    background: transparent;
+    border: none;
+    color: rgba(248, 250, 252, 0.6);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+}
+.pa-uipilot-annot-x:hover { color: #fff; }
+
+.pa-uipilot-annot-clear {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1059;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.45);
+    background: rgba(15, 23, 42, 0.94);
+    color: #f8fafc;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.34);
+}
+.pa-uipilot-annot-clear:hover {
+    border-color: rgba(56, 189, 248, 0.75);
+    background: rgba(30, 41, 59, 0.96);
+}
+
+/* One-Time Interactive Copilot Welcome Popup */
+.pa-welcome-pop {
+    position: fixed;
+    right: 22px;
+    bottom: 148px;
+    z-index: 1046;
+    width: 310px;
+    max-width: calc(100vw - 32px);
+    padding: 15px 16px 12px;
+    border-radius: 16px;
+    background: rgba(15, 23, 42, 0.96);
+    color: #f8fafc;
+    border: 1px solid rgba(16, 185, 129, 0.5);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(56, 189, 248, 0.18);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    animation: pa-welcome-in 0.24s ease-out;
+}
+@keyframes pa-welcome-in {
+    from { opacity: 0; transform: translateY(10px) scale(0.97); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.pa-welcome-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+.pa-welcome-img {
+    width: 30px;
+    height: 30px;
+    object-fit: contain;
+}
+.pa-welcome-titles {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.2;
+}
+.pa-welcome-titles strong { font-size: 14px; color: #fff; }
+.pa-welcome-sub { font-size: 11px; color: #34d399; font-weight: 600; margin-top: 2px; }
+.pa-welcome-close {
+    background: transparent;
+    border: none;
+    color: rgba(248, 250, 252, 0.6);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+}
+.pa-welcome-close:hover { color: #fff; }
+.pa-welcome-body {
+    margin: 0 0 12px 0;
+    font-size: 12.5px;
+    line-height: 1.48;
+    color: rgba(226, 232, 240, 0.9);
+}
+.pa-welcome-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+.pa-welcome-btn {
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    background: rgba(255, 255, 255, 0.06);
+    color: #f8fafc;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.pa-welcome-btn:hover { background: rgba(255, 255, 255, 0.13); border-color: rgba(56, 189, 248, 0.55); }
+.pa-welcome-btn.is-primary {
+    border-color: rgba(16, 185, 129, 0.85);
+    background: #10b981;
+    color: #052e16;
+    font-weight: 700;
+}
+.pa-welcome-btn.is-primary:hover { background: #34d399; }
+.pa-welcome-skip {
+    display: block;
+    margin: 8px auto 0;
+    background: transparent;
+    border: none;
+    color: rgba(148, 163, 184, 0.85);
+    font-size: 11.5px;
+    cursor: pointer;
+}
+.pa-welcome-skip:hover { color: #f8fafc; text-decoration: underline; }
+
+/* Collaboration work mode selector next to model chip (visible in Simple / Standard / Expert) */
+.pa-work-mode-select {
+    height: 28px;
+    padding: 0 24px 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--pa-border, rgba(148, 163, 184, 0.28));
+    background: var(--pa-surface-2, rgba(255, 255, 255, 0.06));
+    color: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    outline: none;
+    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.pa-work-mode-select:hover {
+    border-color: rgba(56, 189, 248, 0.55);
+}
+.pa-work-mode-select[data-mode="interactive"] {
+    border-color: rgba(56, 189, 248, 0.55);
+}
+.pa-work-mode-select[data-mode="semi"] {
+    border-color: rgba(16, 185, 129, 0.45);
+}
+.pa-work-mode-select[data-mode="baller"] {
+    border-color: rgba(245, 158, 11, 0.85);
+    background: rgba(245, 158, 11, 0.14);
+    box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.28);
+}

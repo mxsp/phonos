@@ -7325,84 +7325,6 @@
                 if (shell.hidden) openPanel(); else closePanel();
             };
 
-            // Movable floating Copilot protein orb (drag to reposition, click to toggle in-page Copilot panel).
-            const ORB_POS_KEY = 'phonos.copilot.orb.pos';
-            const orb = h('button', {
-                type: 'button',
-                id: 'pa-orb',
-                class: 'pa-orb',
-                'data-state': 'idle',
-                'aria-label': 'Open Phonos Copilot (drag to move)',
-                title: 'Phonos Copilot · Click to open, drag to move',
-            }, [
-                h('img', { src: '/static/img/copilot-protein.svg', class: 'pa-orb-img', alt: '', draggable: 'false' }),
-                h('span', { class: 'pa-orb-ring', 'aria-hidden': 'true' }),
-            ]);
-            const clampOrb = function (left, top) {
-                const pad = 12;
-                const size = 54;
-                const maxX = Math.max(pad, window.innerWidth - size - pad);
-                const maxY = Math.max(pad, window.innerHeight - size - pad);
-                return {
-                    left: Math.max(pad, Math.min(maxX, Math.round(left))),
-                    top: Math.max(pad, Math.min(maxY, Math.round(top))),
-                };
-            };
-            const placeOrb = function (left, top) {
-                const p = clampOrb(left, top);
-                orb.style.left = p.left + 'px';
-                orb.style.top = p.top + 'px';
-                orb.style.right = 'auto';
-                orb.style.bottom = 'auto';
-                return p;
-            };
-            try {
-                const saved = JSON.parse(localStorage.getItem(ORB_POS_KEY) || 'null');
-                if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
-                    placeOrb(saved.left, saved.top);
-                }
-            } catch (_) { /* default bottom-right from CSS */ }
-            window.addEventListener('resize', function () {
-                if (orb.style.left) {
-                    placeOrb(parseFloat(orb.style.left) || 0, parseFloat(orb.style.top) || 0);
-                }
-            });
-            let dragStartX = 0, dragStartY = 0, origLeft = 0, origTop = 0, dragged = false, dragging = false;
-            orb.addEventListener('pointerdown', function (ev) {
-                if (ev.button !== 0) return;
-                dragging = true;
-                dragged = false;
-                const rect = orb.getBoundingClientRect();
-                dragStartX = ev.clientX;
-                dragStartY = ev.clientY;
-                origLeft = rect.left;
-                origTop = rect.top;
-                orb.setPointerCapture(ev.pointerId);
-                orb.classList.add('is-dragging');
-            });
-            orb.addEventListener('pointermove', function (ev) {
-                if (!dragging) return;
-                const dx = ev.clientX - dragStartX;
-                const dy = ev.clientY - dragStartY;
-                if (Math.hypot(dx, dy) > 5) dragged = true;
-                if (dragged) placeOrb(origLeft + dx, origTop + dy);
-            });
-            const endDrag = function (ev) {
-                if (!dragging) return;
-                dragging = false;
-                orb.classList.remove('is-dragging');
-                try { orb.releasePointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
-                if (dragged) {
-                    const p = placeOrb(parseFloat(orb.style.left) || origLeft, parseFloat(orb.style.top) || origTop);
-                    try { localStorage.setItem(ORB_POS_KEY, JSON.stringify(p)); } catch (_) { /* ignore */ }
-                } else {
-                    toggle();
-                }
-            };
-            orb.addEventListener('pointerup', endDrag);
-            orb.addEventListener('pointercancel', endDrag);
-            ROOT.appendChild(orb);
-            state.stageEls.orb = orb;
             document.querySelectorAll('[data-agent-open]').forEach(function (node) {
                 const panelOnly = node.getAttribute('data-agent-open') === 'panel';
                 node.addEventListener('click', function (event) {
@@ -7563,16 +7485,14 @@
     function maybeShowWelcome() {
         if (state.setupDialog && state.setupDialog.isOpen()) return;
         const ready = copilotReady();
-        if (!ready) {
-            let later = false;
-            try { later = sessionStorage.getItem(SETUP_LATER_KEY) === '1'; } catch (_) { /* ignore */ }
-            if (!isAdminUser() || later) return;
-        } else if (onboardingSeen()) return;
+        if (ready) return;
+        let later = false;
+        try { later = sessionStorage.getItem(SETUP_LATER_KEY) === '1'; } catch (_) { /* ignore */ }
+        if (!isAdminUser() || later) return;
         if (MODE === 'page') { openSetup(); return; }
         if (!state.stageEls.orb || document.getElementById('pa-welcome-pop')) return;
 
         const dismiss = function () {
-            if (ready) { markOnboardingSeen(); return; }
             try { sessionStorage.setItem(SETUP_LATER_KEY, '1'); } catch (_) { /* ignore */ }
             closeWelcome();
         };
@@ -7582,16 +7502,12 @@
         ROOT.appendChild(h('div', { id: 'pa-welcome-pop', class: 'pa-welcome-pop', role: 'dialog', 'aria-label': 'Phonos Copilot' }, [
             h('div', { class: 'pa-welcome-head' }, [
                 h('img', { src: '/static/img/copilot-protein.svg', class: 'pa-welcome-img', alt: '' }),
-                h('div', { class: 'pa-welcome-titles' }, [h('strong', { text: ready ? 'Copilot is ready' : 'Set up Copilot' })]),
+                h('div', { class: 'pa-welcome-titles' }, [h('strong', { text: 'Set up Copilot' })]),
                 h('button', { type: 'button', class: 'pa-welcome-close', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: dismiss }, ['×']),
             ]),
-            h('p', { class: 'pa-welcome-body', text: ready
-                ? 'It reads your projects, searches papers and databases, and runs bio-models with you.'
-                : 'Connect a model on this server or a cloud provider. Copilot tests it before saving.' }),
-            h('div', { class: 'pa-welcome-actions' }, ready
-                ? [action('Get started', true, function () { openSetup('level'); })]
-                : [action('Set up Copilot', true, function () { openSetup('model'); })]),
-            h('button', { type: 'button', class: 'pa-welcome-skip', onclick: dismiss }, [ready ? 'Skip' : 'Later']),
+            h('p', { class: 'pa-welcome-body', text: 'Connect a model on this server or a cloud provider. Copilot tests it before saving.' }),
+            h('div', { class: 'pa-welcome-actions' }, [action('Set up Copilot', true, function () { openSetup('model'); })]),
+            h('button', { type: 'button', class: 'pa-welcome-skip', onclick: dismiss }, ['Later']),
         ]));
     }
 

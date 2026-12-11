@@ -409,6 +409,7 @@ def _migrations() -> list[tuple[int, str, list[str]]]:
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_sg_nodes_chat ON phonos_agent_session_graph_nodes(chat_id, id)",
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_sg_edges_chat ON phonos_agent_session_graph_edges(chat_id, id)",
         ]),
+        (8, "memory notes per project", []),
     ]
 
 
@@ -419,9 +420,11 @@ _MIGRATION_COLUMNS = [
     (4, "phonos_agent_graph_edges", "chat_id", "INTEGER"),
     (4, "phonos_agent_graph_nodes", "chat_id", "INTEGER"),
     (5, "phonos_agent_chat_prefs", "summary", "TEXT"),
+    (8, "phonos_agent_notes", "project_id", "INTEGER"),
+    (8, "phonos_agent_notes", "everywhere", "INTEGER"),
 ]
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def schema_version(conn) -> int:

@@ -1557,6 +1557,55 @@ def read_graph(db, chat_id: int) -> dict:
     }
 
 
+LITE_CHARS = 200
+
+
+def version(db, chat_id: int) -> str:
+    """Changes whenever a node or edge of the chat's graph does."""
+    ensure_schema(db)
+    n = as_dict(db.execute(
+        "SELECT COUNT(*) AS n, MAX(id) AS m, MAX(updated_at) AS u, SUM(LENGTH(COALESCE(data, '')) + "
+        "LENGTH(COALESCE(subtitle, '')) + LENGTH(COALESCE(label, ''))) AS s, "
+        f"SUM(CASE WHEN status IN ('running', 'pending') THEN 1 ELSE 0 END) AS r FROM {NODES_TABLE} WHERE chat_id = %s",
+        (chat_id,)).fetchone()) or {}
+    e = as_dict(db.execute(f"SELECT COUNT(*) AS n, MAX(id) AS m FROM {EDGES_TABLE} WHERE chat_id = %s",
+                           (chat_id,)).fetchone()) or {}
+    return ".".join(re.sub(r"[^0-9]", "", str(v or 0)) or "0" for v in
+                    (n.get("n"), n.get("m"), n.get("u"), n.get("s"), n.get("r"), e.get("n"), e.get("m")))
+
+
+def _lite_value(value: Any) -> tuple[Any, bool]:
+    if isinstance(value, str):
+        return (value[:LITE_CHARS] + "…", True) if len(value) > LITE_CHARS else (value, False)
+    if isinstance(value, (dict, list)) and len(json.dumps(value, default=str)) > LITE_CHARS:
+        return None, True
+    return value, False
+
+
+def lite(graph: dict) -> dict:
+    """The graph without long texts. A long chat carries megabytes of prompts, arguments and results; the
+    view needs names and links, and fetches one node's details when it is opened (``data.partial``)."""
+    nodes = []
+    for node in graph["nodes"]:
+        data, partial = {}, False
+        for key, value in (node.get("data") or {}).items():
+            short, cut = _lite_value(value)
+            partial = partial or cut
+            if short is not None:
+                data[key] = short
+        if partial:
+            data["partial"] = True
+        nodes.append({**node, "data": data})
+    edges = [{k: e[k] for k in ("edge_key", "source_key", "target_key", "relation", "label")} for e in graph["edges"]]
+    return {**graph, "nodes": nodes, "edges": edges}
+
+
+def read_node(db, chat_id: int, node_key: str) -> dict | None:
+    ensure_schema(db)
+    row = db.execute(f"SELECT * FROM {NODES_TABLE} WHERE chat_id = %s AND node_key = %s", (chat_id, node_key)).fetchone()
+    return _node_out(row) if row else None
+
+
 def _graph_missing_history_nodes(graph: dict, messages: list[dict]) -> bool:
     """Return True if completed messages contain inputs, tools, or finished subagents missing from the saved graph."""
     if not messages:

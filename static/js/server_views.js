@@ -140,6 +140,32 @@
         </nav>`;
     }
 
+    // Panel HTML requested ahead of the click (Views.preload): used once, and only while fresh.
+    const PRELOAD_MS = 3000;
+    const ahead = new Map();
+
+    async function fetchPanel(panel) {
+        const res = await fetch(`/admin/fragment/${panel}`, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.text();
+    }
+
+    function preload(view) {
+        const def = VIEWS[view];
+        if (!def || !isAdmin()) return;
+        const hit = ahead.get(def[0]);
+        if (hit && Date.now() - hit.at < PRELOAD_MS) return;
+        const html = fetchPanel(def[0]);
+        html.catch(() => { /* reported by render() */ });
+        ahead.set(def[0], { html, at: Date.now() });
+    }
+
+    function takePanel(panel) {
+        const hit = ahead.get(panel);
+        ahead.delete(panel);
+        return hit && Date.now() - hit.at < PRELOAD_MS ? hit.html : fetchPanel(panel);
+    }
+
     function highlight(view) {
         const group = (VIEWS[view] || [])[3];
         // Server sections and the personal Settings page are one entry in the sidebar: "Settings".
@@ -161,11 +187,13 @@
             contentArea.innerHTML = `<div class="sv-page"><div class="sv-denied card"><div class="card-header"><h2 class="card-title">${esc(title)}</h2></div><div class="card-body"><p>${esc(T('sv.adminOnly', 'Only lab administrators can open this page.'))}</p></div></div></div>`;
             return;
         }
-        const res = await fetch(`/admin/fragment/${def[0]}`, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const html = await res.text();
+        const seq = window.Views && window.Views._loadSeq;
+        const stale = () => !!window.Views && window.Views._loadSeq !== seq; // another page was opened meanwhile
+        const html = await takePanel(def[0]);
+        if (stale()) return;
         const assets = readAssets(html);
         await ensureCss(assets);
+        if (stale()) return;
         contentArea.innerHTML = `<div class="sv-page">${def[3] === 'settings' ? sectionTabs(view) : ''}${html}</div>`;
         // An account tab of the shared bar leads to the Settings page: remember which section to scroll to.
         contentArea.querySelectorAll('a[data-settings-anchor]').forEach((a) => a.addEventListener('click', () => {
@@ -177,6 +205,7 @@
             window.HUB_ME = Number(embed.dataset.me || 0);
         }
         await ensureScripts(assets);
+        if (stale()) return;
         if (window.i18n && window.i18n.updateUI) window.i18n.updateUI(contentArea);
         window.Hub.mount(def[0]);
         highlight(view);
@@ -200,6 +229,7 @@
         /** True for the views that share the Server Settings tab bar (breadcrumbs treat them as siblings). */
         isSection: (v) => (VIEWS[v] || [])[3] === 'settings',
         render,
+        preload,
         decorateSettings,
         /** Open a hub panel by its panel name (used by hub links such as "Set up in Containers"). */
         open(panel) {

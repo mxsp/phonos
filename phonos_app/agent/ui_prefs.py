@@ -48,6 +48,29 @@ class UiPrefsError(ValueError):
     pass
 
 
+# What the user's new chats start with (chosen in the setup or the composer). Baller mode and Superadmin
+# are never defaults: they are switched on for one chat at a time.
+CHAT_DEFAULTS = ("privilege_level", "work_mode", "sub_profile", "sub_model")
+
+
+def _clean_defaults(raw) -> dict:
+    from .settings import PRIVILEGE_LEVELS
+
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    if raw.get("privilege_level") in PRIVILEGE_LEVELS:
+        out["privilege_level"] = raw["privilege_level"]
+    if raw.get("work_mode") in ("semi", "interactive"):
+        out["work_mode"] = raw["work_mode"]
+    profile = str(raw.get("sub_profile") or "").strip()[:40]
+    if profile:
+        out["sub_profile"] = profile
+        model = str(raw.get("sub_model") or "").strip()[:160]
+        if model:
+            out["sub_model"] = model
+    return out
+
+
 def _clean_override(key: str, value):
     spec = OPTIONS.get(key)
     if spec is None or value is None:
@@ -82,6 +105,9 @@ def normalize(prefs: dict | None) -> dict:
             out["rail"] = rail
     if isinstance(prefs.get("onboarding_seen"), bool):
         out["onboarding_seen"] = prefs["onboarding_seen"]
+    defaults = _clean_defaults(prefs.get("defaults"))
+    if defaults:
+        out["defaults"] = defaults
     return out
 
 
@@ -118,6 +144,11 @@ def save(db, user_id: int, payload: dict) -> dict:
     for key in ("sidebar", "frame_width", "onboarding_seen"):
         if key in payload:
             merged[key] = payload[key]
+    if "defaults" in payload:
+        # Partial: {"defaults": {"sub_model": "x"}} keeps the rest; null or "" resets one.
+        if not isinstance(payload["defaults"], dict):
+            raise UiPrefsError("defaults must be an object.")
+        merged["defaults"] = {**current.get("defaults", {}), **payload["defaults"]}
     if "rail" in payload:
         # One section at a time: {"rail": {"tools": true}} keeps the plan's choice; null resets one.
         if not isinstance(payload["rail"], dict):

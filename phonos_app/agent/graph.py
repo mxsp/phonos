@@ -27,14 +27,17 @@ import json
 import re
 import urllib.error
 import urllib.request
-from collections import deque
 
 from ..helpers import data_crypto
-from . import graph_policy
+from . import boundary, graph_policy
 from .db import as_dict, as_dicts, ensure_schema, jsonable, load_json
 
-MAX_NODES_PER_SCOPE = 20000
-MAX_EDGES_PER_SCOPE = 60000
+MAX_NODES_PER_SCOPE = 200_000
+MAX_EDGES_PER_SCOPE = 600_000
+MAX_VIEW_NODES = 5000     # drawn at once; a larger graph shows its best connected and newest nodes
+MAX_VIEW_EDGES = 20_000
+VIEW_PROP_CHARS = 240     # longer properties are sent when a node is opened
+IN_CHUNK = 800            # values per IN (...) list
 MAX_UPSERT = 500
 MAX_PROPS_CHARS = 8000
 NEO4J_LABEL = "phonos_agent.neo4j_password"
@@ -120,6 +123,72 @@ def _edge_out(row) -> dict:
     }
 
 
+def _chunks(values: list, size: int = IN_CHUNK):
+    for start in range(0, len(values), size):
+        yield values[start:start + size]
+
+
+def _marks(values) -> str:
+    return ", ".join(["%s"] * len(values))
+
+
+def _light(node: dict) -> dict:
+    """A node for the view: long property texts are cut (``clipped`` says so)."""
+    props = node["props"]
+    long = [k for k, v in props.items() if isinstance(v, (str, list, dict)) and len(str(v)) > VIEW_PROP_CHARS]
+    if long:
+        node["props"] = {k: (str(v)[:VIEW_PROP_CHARS] + "…" if k in long else v) for k, v in props.items()}
+        node["clipped"] = True
+    return node
+
+
+def existing_keys(db, scope: str, keys: list[str]) -> set[str]:
+    found: set[str] = set()
+    for chunk in _chunks(keys):
+        found.update(as_dict(r)["node_key"] for r in db.execute(
+            f"SELECT node_key FROM phonos_agent_graph_nodes WHERE scope_key = %s AND node_key IN ({_marks(chunk)})",
+            (scope, *chunk)).fetchall())
+    return found
+
+
+def _hubs(db, scope: str, limit: int) -> list[str]:
+    """The keys with the most relationships, best connected first."""
+    return [as_dict(r)["k"] for r in db.execute(
+        "SELECT k, SUM(n) AS d FROM (SELECT src_key AS k, COUNT(*) AS n FROM phonos_agent_graph_edges "
+        "WHERE scope_key = %s GROUP BY src_key UNION ALL SELECT dst_key AS k, COUNT(*) AS n "
+        "FROM phonos_agent_graph_edges WHERE scope_key = %s GROUP BY dst_key) t GROUP BY k ORDER BY d DESC, k LIMIT %s",
+        (scope, scope, limit)).fetchall()]
+
+
+def _degrees(db, scope: str, keys: list[str]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for column in ("src_key", "dst_key"):
+        for chunk in _chunks(keys):
+            for row in as_dicts(db.execute(
+                    f"SELECT {column} AS k, COUNT(*) AS n FROM phonos_agent_graph_edges "
+                    f"WHERE scope_key = %s AND {column} IN ({_marks(chunk)}) GROUP BY {column}",
+                    (scope, *chunk)).fetchall()):
+                out[row["k"]] = out.get(row["k"], 0) + int(row["n"])
+    return out
+
+
+# Two IN lists over one index make the database try every pair of ends. Wrapping the column keeps it from doing
+# that: it then walks the relationships each source really has and checks the other end.
+_UNINDEXED_DST = "(dst_key || '')"
+
+
+def _edges_between(db, scope: str, keys: list[str], limit: int = MAX_VIEW_EDGES) -> list:
+    """Every relationship whose two ends are both in ``keys``."""
+    rows: list = []
+    for chunk in _chunks(keys):
+        if len(rows) >= limit:
+            break
+        rows.extend(db.execute(
+            f"SELECT * FROM phonos_agent_graph_edges WHERE scope_key = %s AND src_key IN ({_marks(chunk)}) "
+            f"AND {_UNINDEXED_DST} IN ({_marks(keys)}) LIMIT %s", (scope, *chunk, *keys, limit - len(rows))).fetchall())
+    return rows
+
+
 def _count(db, table: str, scope: str) -> int:
     row = db.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE scope_key = %s", (scope,)).fetchone()
     return int((as_dict(row) or {}).get("n") or 0)
@@ -193,6 +262,14 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
             "confidence": _confidence(raw.get("confidence")),
             "evidence": _evidence(raw.get("evidence")),
         })
+    # The wall between projects: a job, file, chat … of another project never enters this graph.
+    foreign = boundary.foreign_graph_keys(
+        db, scope, [n["key"] for n in clean_nodes] + [k for e in clean_edges for k in (e["src"], e["dst"])])
+    withheld_nodes = sum(n["key"] in foreign for n in clean_nodes)
+    withheld_edges = sum(e["src"] in foreign or e["dst"] in foreign for e in clean_edges)
+    if foreign:
+        clean_nodes = [n for n in clean_nodes if n["key"] not in foreign]
+        clean_edges = [e for e in clean_edges if e["src"] not in foreign and e["dst"] not in foreign]
     # Selective ingest: drop what this graph's policy does not store.
     policy = graph_policy.load(db, scope)
     skipped_nodes = skipped_edges = 0
@@ -222,56 +299,82 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
     if _count(db, "phonos_agent_graph_edges", scope) + len(clean_edges) > MAX_EDGES_PER_SCOPE:
         raise GraphError("This graph reached its edge limit.")
 
-    def _put_node(node: dict, *, stub: bool = False) -> None:
-        nonlocal created, updated
-        row = db.execute(
-            "SELECT id, props FROM phonos_agent_graph_nodes WHERE scope_key = %s AND node_key = %s",
-            (scope, node["key"]),
-        ).fetchone()
-        if row:
-            if stub:
-                return
-            merged = {**(load_json((as_dict(row) or {}).get("props"), {}) or {}), **json.loads(node["props"])}
-            db.execute(
-                "UPDATE phonos_agent_graph_nodes SET label = %s, name = %s, props = %s, source = %s, "
-                "updated_at = CURRENT_TIMESTAMP WHERE id = %s",
-                (node["label"], node["name"], json.dumps(merged, ensure_ascii=False), source,
-                 (as_dict(row) or {})["id"]),
-            )
-            updated += 1
-        else:
-            db.execute(
-                "INSERT INTO phonos_agent_graph_nodes (scope_key, node_key, label, name, props, source, chat_id) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                (scope, node["key"], node["label"], node["name"], node["props"], source, chat_id),
-            )
-            created += 1
+    # Read what exists in a few queries, then write only what changed: a large project is re-imported often,
+    # and most of it is the same as last time.
+    wanted = list({n["key"] for n in clean_nodes} | {k for e in clean_edges for k in (e["src"], e["dst"])})
+    have: dict[str, dict] = {}
+    for chunk in _chunks(wanted):
+        for row in as_dicts(db.execute(
+                "SELECT id, node_key, label, name, props, source FROM phonos_agent_graph_nodes "
+                f"WHERE scope_key = %s AND node_key IN ({_marks(chunk)})", (scope, *chunk)).fetchall()):
+            have[row["node_key"]] = row
+
+    def _insert_node(node: dict) -> None:
+        nonlocal created
+        db.execute(
+            "INSERT INTO phonos_agent_graph_nodes (scope_key, node_key, label, name, props, source, chat_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (scope, node["key"], node["label"], node["name"], node["props"], source, chat_id),
+        )
+        have[node["key"]] = {"id": None, "node_key": node["key"], **{k: node[k] for k in ("label", "name", "props")},
+                             "source": source}
+        created += 1
 
     for node in clean_nodes:
-        _put_node(node)
+        row = have.get(node["key"])
+        if row is None:
+            _insert_node(node)
+            continue
+        before = load_json(row.get("props"), {}) or {}
+        merged = {**before, **json.loads(node["props"])}
+        updated += 1
+        if (merged == before and row["label"] == node["label"] and row["name"] == node["name"]
+                and (row.get("source") or "") == source):
+            continue
+        text = json.dumps(merged, ensure_ascii=False)
+        db.execute(
+            "UPDATE phonos_agent_graph_nodes SET label = %s, name = %s, props = %s, source = %s, "
+            "updated_at = CURRENT_TIMESTAMP WHERE scope_key = %s AND node_key = %s",
+            (node["label"], node["name"], text, source, scope, node["key"]),
+        )
+        row.update(label=node["label"], name=node["name"], props=text, source=source)
+
+    have_edges: dict[tuple, dict] = {}
+    for chunk in _chunks(list({e["src"] for e in clean_edges})):
+        ends = list({e["dst"] for e in clean_edges})
+        dst = "dst_key" if len(chunk) * len(ends) <= 2000 else _UNINDEXED_DST
+        for row in as_dicts(db.execute(
+                "SELECT id, src_key, dst_key, rel, props, source, confidence, evidence FROM phonos_agent_graph_edges "
+                f"WHERE scope_key = %s AND src_key IN ({_marks(chunk)}) AND {dst} IN ({_marks(ends)})",
+                (scope, *chunk, *ends)).fetchall()):
+            have_edges[(row["src_key"], row["dst_key"], row["rel"])] = row
     for edge in clean_edges:
         for key in (edge["src"], edge["dst"]):
-            _put_node({"key": key, "label": _clean_label("", key), "name": key.split(":", 1)[1], "props": "{}"},
-                      stub=True)
-        row = db.execute(
-            "SELECT id FROM phonos_agent_graph_edges WHERE scope_key = %s AND src_key = %s AND dst_key = %s "
-            "AND rel = %s",
-            (scope, edge["src"], edge["dst"], edge["rel"]),
-        ).fetchone()
-        if row:
-            # Keep earlier provenance when an update does not bring its own.
-            db.execute("UPDATE phonos_agent_graph_edges SET props = %s, source = %s, "
-                       "confidence = COALESCE(%s, confidence), evidence = COALESCE(%s, evidence) WHERE id = %s",
-                       (edge["props"], source, edge["confidence"], edge["evidence"], (as_dict(row) or {})["id"]))
-            edges_updated += 1
-        else:
+            if key not in have:
+                _insert_node({"key": key, "label": _clean_label("", key), "name": key.split(":", 1)[1], "props": "{}"})
+        ident = (edge["src"], edge["dst"], edge["rel"])
+        row = have_edges.get(ident)
+        if row is None:
             db.execute(
                 "INSERT INTO phonos_agent_graph_edges (scope_key, src_key, dst_key, rel, props, source, confidence, "
                 "evidence, chat_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (scope, edge["src"], edge["dst"], edge["rel"], edge["props"], source, edge["confidence"],
-                 edge["evidence"], chat_id),
+                (scope, *ident, edge["props"], source, edge["confidence"], edge["evidence"], chat_id),
             )
+            have_edges[ident] = {"props": edge["props"], "source": source, "confidence": edge["confidence"],
+                                 "evidence": edge["evidence"]}
             edges_created += 1
+            continue
+        edges_updated += 1
+        # Keep earlier provenance when an update does not bring its own.
+        confidence = row.get("confidence") if edge["confidence"] is None else edge["confidence"]
+        evidence = edge["evidence"] or row.get("evidence")
+        if (row.get("props") == edge["props"] and (row.get("source") or "") == source
+                and row.get("confidence") == confidence and row.get("evidence") == evidence):
+            continue
+        db.execute("UPDATE phonos_agent_graph_edges SET props = %s, source = %s, confidence = %s, evidence = %s "
+                   "WHERE scope_key = %s AND src_key = %s AND dst_key = %s AND rel = %s",
+                   (edge["props"], source, confidence, evidence, scope, *ident))
+        row.update(props=edge["props"], source=source, confidence=confidence, evidence=evidence)
     db.commit()
     mirrored = None
     if mirror and (clean_nodes or clean_edges):
@@ -280,6 +383,7 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
         "nodes_created": created, "nodes_updated": updated,
         "edges_created": edges_created, "edges_updated": edges_updated,
         "skipped_nodes": skipped_nodes, "skipped_edges": skipped_edges,
+        **({"other_project_nodes": withheld_nodes, "other_project_edges": withheld_edges} if foreign else {}),
         "mirrored": mirrored,
     }
 
@@ -462,7 +566,7 @@ def search(db, scope: str, *, text: str = "", label: str = "", limit: int = 50) 
     return [_node_out(r) for r in rows]
 
 
-def _adjacent(db, scope: str, keys: list[str], rel: str = "") -> list[dict]:
+def _adjacent(db, scope: str, keys: list[str], rel: str = "", limit: int = 5000) -> list[dict]:
     if not keys:
         return []
     marks = ", ".join(["%s"] * len(keys))
@@ -472,8 +576,8 @@ def _adjacent(db, scope: str, keys: list[str], rel: str = "") -> list[dict]:
         params.append(_clean_rel(rel))
     rows = db.execute(
         f"SELECT * FROM phonos_agent_graph_edges WHERE scope_key = %s AND (src_key IN ({marks}) "
-        f"OR dst_key IN ({marks})){extra} LIMIT 5000",
-        (scope, *keys, *keys, *params),
+        f"OR dst_key IN ({marks})){extra} LIMIT %s",
+        (scope, *keys, *keys, *params, limit),
     ).fetchall()
     return [_edge_out(r) for r in rows]
 
@@ -525,20 +629,20 @@ def shortest_path(db, scope: str, src: str, dst: str, *, max_depth: int = 6) -> 
     ensure_schema(db)
     src, dst = resolve(db, scope, _clean_key(src)), resolve(db, scope, _clean_key(dst))
     parents: dict[str, tuple[str, dict] | None] = {src: None}
-    queue = deque([(src, 0)])
-    while queue:
-        current, dist = queue.popleft()
-        if current == dst:
+    frontier = [src]
+    # One level at a time, so the number of queries follows the path's length and not the size of the graph.
+    for _ in range(max(1, min(int(max_depth), 8))):
+        if dst in parents or not frontier or len(parents) > 50000:
             break
-        if dist >= max(1, min(int(max_depth), 8)):
-            continue
-        for edge in _adjacent(db, scope, [current]):
-            other = edge["dst"] if edge["src"] == current else edge["src"]
-            if other not in parents:
-                parents[other] = (current, edge)
-                queue.append((other, dist + 1))
-        if len(parents) > 20000:
-            break
+        reached: list[str] = []
+        for chunk in _chunks(frontier):
+            inside = set(chunk)
+            for edge in _adjacent(db, scope, chunk, limit=50000):
+                for here, other in ((edge["src"], edge["dst"]), (edge["dst"], edge["src"])):
+                    if here in inside and other not in parents:
+                        parents[other] = (here, edge)
+                        reached.append(other)
+        frontier = reached
     if dst not in parents:
         return {"found": False, "nodes": [], "edges": []}
     chain: list[dict] = []
@@ -556,7 +660,9 @@ def shortest_path(db, scope: str, src: str, dst: str, *, max_depth: int = 6) -> 
 
 
 def snapshot(db, scope: str, *, limit: int = 600, label: str = "", filters: dict | None = None) -> dict:
-    """Nodes and edges for the Graph view (most recently updated first).
+    """Nodes and edges for the Graph view.
+
+    A graph larger than ``limit`` shows its best connected and its newest nodes, with their real ``degree``.
 
     ``filters`` is the selective-display filter: ``labels_off``, ``sources_off`` and ``rels_off``
     hide those node types, writers and relationship types.  Nothing is deleted; ``stats`` always
@@ -577,15 +683,33 @@ def snapshot(db, scope: str, *, limit: int = 600, label: str = "", filters: dict
     if sources_off:
         where.append("COALESCE(source, '') NOT IN (" + ", ".join(["%s"] * len(sources_off)) + ")")
         params += sources_off
-    limit = max(1, min(int(limit), 3000))
-    rows = db.execute(
-        "SELECT * FROM phonos_agent_graph_nodes WHERE " + " AND ".join(where) +
-        " ORDER BY updated_at DESC LIMIT %s",
-        (*params, limit),
-    ).fetchall()
-    nodes = [_node_out(r) for r in rows]
-    keys = {n["key"] for n in nodes}
-    edges = [e for e in _adjacent(db, scope, list(keys)[:900]) if e["src"] in keys and e["dst"] in keys] if keys else []
+    limit = max(1, min(int(limit), MAX_VIEW_NODES))
+    clause = " AND ".join(where)
+    total = int((as_dict(db.execute("SELECT COUNT(*) AS n FROM phonos_agent_graph_nodes WHERE " + clause,
+                                    tuple(params)).fetchone()) or {}).get("n") or 0)
+    recent = ("SELECT * FROM phonos_agent_graph_nodes WHERE " + clause + " ORDER BY updated_at DESC, id DESC LIMIT %s")
+    if total <= limit:
+        rows = as_dicts(db.execute(recent, (*params, limit)).fetchall())
+    else:
+        # Too many to draw: the best connected nodes (they hold the picture together) plus the newest ones.
+        picked: dict[str, dict] = {}
+        for chunk in _chunks(_hubs(db, scope, int(limit * 0.6))):
+            for row in as_dicts(db.execute(
+                    "SELECT * FROM phonos_agent_graph_nodes WHERE " + clause + f" AND node_key IN ({_marks(chunk)})",
+                    (*params, *chunk)).fetchall()):
+                picked[row["node_key"]] = row
+        for row in as_dicts(db.execute(recent, (*params, limit)).fetchall()):
+            if len(picked) >= limit:
+                break
+            picked.setdefault(row["node_key"], row)
+        rows = list(picked.values())
+    nodes = [_light(_node_out(r)) for r in rows]
+    keys = [n["key"] for n in nodes]
+    edges = [_edge_out(r) for r in _edges_between(db, scope, keys)]
+    if total > limit:
+        degree = _degrees(db, scope, keys)
+        for node in nodes:
+            node["degree"] = degree.get(node["key"], 0)
     if rels_off:
         edges = [e for e in edges if e["rel"] not in rels_off]
     if sources_off:
@@ -597,14 +721,14 @@ def snapshot(db, scope: str, *, limit: int = 600, label: str = "", filters: dict
     for node in nodes:
         if node["key"] in aliases:
             node["aliases"] = sorted(aliases[node["key"]])
-    return {"nodes": nodes, "edges": edges, "stats": stats(db, scope), "truncated": len(nodes) >= limit,
+    return {"nodes": nodes, "edges": edges, "stats": stats(db, scope), "truncated": total > limit, "total": total,
             "filtered": bool(labels_off or sources_off or rels_off)}
 
 
 # ---------------------------------------------------------------------------
 # project importer
 # ---------------------------------------------------------------------------
-def build_from_project(db, project_id: int, *, limit: int = 500) -> dict:
+def build_from_project(db, project_id: int, *, limit: int = 5000) -> dict:
     """Create the Phonos part of a project's graph: project, jobs, models, files, pipelines, flows."""
     scope = scope_key(project_id=project_id, user_id=0)
     project = as_dict(db.execute("SELECT id, name, description FROM projects WHERE id = %s",
@@ -674,7 +798,19 @@ def build_from_project(db, project_id: int, *, limit: int = 500) -> dict:
                         batch_edges[start:start + MAX_UPSERT // 2], source="phonos")
         for k in totals:
             totals[k] += int(result.get(k) or 0)
-    return {"scope": scope, "jobs": len(jobs), "files": len(files), "models": len(models), **totals}
+    chats = _sync_chats(db, project_id)
+    return {"scope": scope, "jobs": len(jobs), "files": len(files), "models": len(models), "chats": chats, **totals}
+
+
+def _sync_chats(db, project_id: int) -> int:
+    """Mirror the project's shared chats (``chat_graph_sync``); the import works without them too."""
+    from . import chat_graph_sync
+
+    try:
+        return int(chat_graph_sync.sync_project(db, project_id)["chats"])
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -835,12 +971,14 @@ def _ai_enrich_automap(db, project_name: str, project_id: int, digest: str) -> t
         chunks: list[str] = []
         done_text = ""
         for ev in agent_llm.stream_completion(
-            info,
+            db=db,
+            info=info,
             model=info.get("model") or "",
             messages=[{"role": "user", "content": prompt}],
             tools=None,
             temperature=0.1,
-            timeout=25,
+            timeout_s=25,
+            deadline_s=40,
             max_tokens=1200,
         ):
             if ev.get("type") == "text" and ev.get("text"):
@@ -859,7 +997,7 @@ def _ai_enrich_automap(db, project_name: str, project_id: int, digest: str) -> t
         return [], [], False
 
 
-def auto_map_project(db, project_id: int, *, use_ai: bool = True, limit: int = 500) -> dict:
+def auto_map_project(db, project_id: int, *, use_ai: bool = True, limit: int = 5000) -> dict:
     """Automatically map a project's full scientific & collaboration graph.
 
     1. Imports core Phonos entities (Project, Jobs, Models, Files, Pipelines, Flows).
@@ -1226,6 +1364,7 @@ def auto_map_project(db, project_id: int, *, use_ai: bool = True, limit: int = 5
         "jobs": int(base.get("jobs") or 0),
         "files": int(base.get("files") or 0),
         "models": int(base.get("models") or 0),
+        "chats": int(base.get("chats") or 0),
         "summary": counts,
         "ai_enriched": ai_enriched,
         **totals,

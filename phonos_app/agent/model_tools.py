@@ -20,6 +20,7 @@ import os
 import re
 from typing import Any
 
+from . import boundary
 from .db import as_dict, as_dicts, jsonable, load_json
 from .tools import (
     ToolContext,
@@ -202,6 +203,9 @@ def accessible_custom_models(
         params = [ctx.user_id, ctx.user_id]
 
     where = [access_sql]
+    bound = boundary.bound_project(ctx)
+    if bound is not None:
+        project_id = bound  # endpoints another project registered belong to that project
     if project_id is not None:
         where.append("(um.project_id = %s OR um.project_id IS NULL)")
         params.append(project_id)
@@ -837,7 +841,9 @@ def build_custom_model_proposal(ctx: ToolContext, item: dict, args: dict) -> dic
     }
     if duplicates:
         action["warning"] = "A job on this custom model is already running or queued in this project. Confirm only if you want another run."
-    if ctx.auto_run and ctx.chat_id and not duplicates:
+    from . import autonomy
+
+    if ctx.chat_id and not duplicates and autonomy.may_auto_submit(ctx, canonical_model, inputs, item["runs_on"]):
         from . import jobtokens
 
         action["auto"] = True

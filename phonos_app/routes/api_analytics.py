@@ -515,6 +515,37 @@ def get_usage_analytics():
         })
 
 
+@app.route('/api/analytics/usage/detail', methods=['GET'])
+@login_required
+@api_cache(ttl=30, make_key=lambda: f"usage-detail:{session.get('user_id', 'anon')}:{request.args.get('days', '30')}")
+def get_usage_detail_analytics():
+    """Detailed usage statistics for the Usage view.
+
+    ``days`` is one of 7, 30, 90, 365 or 0 (all time). Everything is computed
+    from the caller's own jobs / usage events; timestamps are epoch seconds (UTC)
+    so the browser can bucket by local day and hour.
+    """
+    from ..helpers.usage_detail import ALLOWED_DAYS, build_usage_detail
+    from ..helpers.models import build_user_model_alias_map, resolve_model_identity
+
+    user_id = session['user_id']
+    days = request.args.get('days', 30, type=int)
+    if days not in ALLOWED_DAYS:
+        days = 30
+
+    try:
+        db = get_db()
+        user_model_map = build_user_model_alias_map(db)
+
+        def _resolve(raw_id):
+            return resolve_model_identity(raw_id, user_model_map=user_model_map, short=True)
+
+        return jsonify(build_usage_detail(db, user_id, days, _resolve))
+    except Exception as e:
+        logger.error(f"Detailed usage analytics failed: {e}", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'Detailed usage statistics are not available'}), 500
+
+
 @app.route('/api/analytics/quantum-status', methods=['GET'])
 @login_required
 @api_cache(ttl=300, make_key=lambda: f"quantum-status:{session.get('user_id', 'anon')}")

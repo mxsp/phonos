@@ -64,6 +64,14 @@
         fit: ['M4 9V4h5', 'M20 9V4h-5', 'M4 15v5h5', 'M20 15v5h-5'],
     };
 
+    // A running node breathes: one slow, shallow pulse about every four seconds.
+    const PULSE_RATE = 0.0016;
+    const PACKET_RATE = 0.00028;
+    const MAX_PACKETS = 12;        // moving dots on active edges at the same time
+    const FOLD_AT = 350;           // from this size, older turns start folded into their question
+    const FOLD_KEEP = 3;           // … except the latest ones
+    const BIG = 400;               // visible nodes from which detail is drawn only when zoomed in
+
     const READONLY_RERUN_BLOCKLIST = new Set([
         'ws_write', 'ws_edit', 'ws_delete', 'ws_import_project_file', 'ws_import_job_output',
         'database_import', 'database_bulk_import', 'save_note', 'delete_note', 'run_command',
@@ -733,6 +741,7 @@
             const w = Math.max(100, Math.floor(rect.width));
             const hVal = Math.max(100, Math.floor(rect.height));
             const dpr = window.devicePixelRatio || 1;
+            this._lastChange = performance.now();
             this.width = w;
             this.height = hVal;
             this.dpr = dpr;
@@ -757,6 +766,7 @@
         }
 
         clearGraph() {
+            this.version = '';
             this.nodesMap.clear();
             this.edgesMap.clear();
             this.nodes = [];
@@ -801,11 +811,9 @@
             });
 
             this._rebuildArrays();
+            this._foldOldTurns();
             this._applyLayoutPositions(false);
-            // Warm-settle force layout synchronously so dense graphs (50-200+ nodes) open crisp, compact & jitter-free
-            if (this.layout === 'force' && this.nodes.length >= 2) {
-                for (let i = 0; i < 110; i += 1) this._stepForceSimulation();
-            }
+            this._settle();
             this._renderLegendAndCounts();
             this._updateEmptyState();
             if (this.selectedKey && this.nodesMap.has(this.selectedKey)) {
@@ -924,7 +932,10 @@
                 const pinnedPos = rn.data && rn.data.pinned_pos;
                 if (existing) {
                     const changed = existing.status !== rn.status || existing.label !== rn.label || existing.subtitle !== rn.subtitle;
+                    // A poll sends short data: keep the full data that is already here while nothing changed.
+                    const keep = !changed && rn.data && rn.data.partial && existing.data && !existing.data.partial ? existing.data : null;
                     Object.assign(existing, rn);
+                    if (keep) existing.data = keep;
                     if (pinnedPos) {
                         existing.x = Number(pinnedPos.x);
                         existing.y = Number(pinnedPos.y);
@@ -1018,6 +1029,7 @@
             this.nodes.forEach((n) => {
                 if (n.status === 'running' || n.status === 'pending') running += 1;
             });
+            this._running = running;
             return { totalNodes: this.nodes.length, totalEdges: this.edges.length, running: running };
         }
 
@@ -1028,9 +1040,7 @@
                 this.layoutBtns[k].classList.toggle('is-active', k === mode);
             });
             this._applyLayoutPositions(false);
-            if (mode === 'force' && this.nodes.length >= 2) {
-                for (let i = 0; i < 110; i += 1) this._stepForceSimulation();
-            }
+            this._settle();
             this.fitToView(true);
         }
 
@@ -1063,6 +1073,7 @@
 
         selectNode(nodeKey) {
             this.selectedKey = nodeKey && this.nodesMap.has(nodeKey) ? nodeKey : null;
+            this._lastChange = performance.now();
             this._renderInspector();
         }
 
@@ -1083,6 +1094,7 @@
             this.cam.targetX = viewW / 2 - node.x * this.cam.targetZoom;
             this.cam.targetY = this.height / 2 - node.y * this.cam.targetZoom;
             this.cam.lerping = true;
+            this._lastChange = performance.now();
         }
 
         fitToView(animate) {
@@ -1106,7 +1118,7 @@
             const pad = 54;
             const spanW = Math.max(120, maxX - minX + pad * 2);
             const spanH = Math.max(120, maxY - minY + pad * 2);
-            const zoom = Math.max(0.28, Math.min(1.22, Math.min(viewW / spanW, this.height / spanH)));
+            const zoom = Math.max(vis.length > 200 ? 0.04 : 0.28, Math.min(1.22, Math.min(viewW / spanW, this.height / spanH)));
             const cx = (minX + maxX) / 2;
             const cy = (minY + maxY) / 2;
             const tx = viewW / 2 - cx * zoom;
@@ -1137,12 +1149,16 @@
             }
         }
 
-        exportJson() {
+        async exportJson() {
+            let nodes = this.nodes;
+            if (this.api && this.chatId && nodes.some((n) => n.data && n.data.partial)) {
+                try { nodes = (await this.api('GET', '/chats/' + this.chatId + '/session-graph')).graph.nodes; } catch (err) { /* export what is here */ }
+            }
             const payload = {
                 chat_id: this.chatId,
                 title: this.chatTitle,
                 exported_at: new Date().toISOString(),
-                nodes: this.nodes.map((n) => ({
+                nodes: nodes.map((n) => ({
                     node_key: n.node_key,
                     kind: n.kind,
                     label: n.label,
@@ -1189,6 +1205,8 @@
         // ---------------------------------------------------------------------
         _invalidateVisCache() {
             this._visCache = null;
+            this._matchCache = null;
+            this._lastChange = performance.now();
         }
 
         _rebuildArrays() {
@@ -1214,20 +1232,61 @@
             });
         }
 
-        _isHiddenByCollapse(node) {
-            let p = node.parent_key;
-            let guard = 0;
-            while (p && guard < 12) {
-                if (this.collapsedKeys.has(p)) return true;
-                const pn = this.nodesMap.get(p);
-                p = pn ? pn.parent_key : null;
-                guard += 1;
+        // The outermost folded node above each node (undefined: none); folded.size() per node is its "+N" badge.
+        _foldMap() {
+            const root = new Map();
+            const counts = new Map();
+            if (this.collapsedKeys.size) {
+                this.nodes.forEach((start) => {
+                    const path = [];
+                    let key = start.node_key;
+                    while (key && !root.has(key) && this.nodesMap.has(key)) {
+                        root.set(key, null);          // also ends a loop in the parent links
+                        path.push(key);
+                        key = this.nodesMap.get(key).parent_key;
+                    }
+                    for (let i = path.length - 1; i >= 0; i -= 1) {
+                        const parent = this.nodesMap.get(path[i]).parent_key;
+                        root.set(path[i], (parent && root.get(parent)) || (this.collapsedKeys.has(parent) ? parent : null));
+                    }
+                });
+                root.forEach((top) => { if (top) counts.set(top, (counts.get(top) || 0) + 1); });
             }
-            return false;
+            this.foldCounts = counts;
+            return root;
+        }
+
+        // Put what a folded node hides around it, so opening it does not throw nodes across the picture.
+        _placeFolded(key) {
+            const center = this.nodesMap.get(key);
+            if (!center) return;
+            const folded = this._foldMap();
+            let i = 0;
+            this.nodes.forEach((n) => {
+                if (folded.get(n.node_key) !== key || (n.pinned && n.data && n.data.pinned_pos)) return;
+                i += 1;
+                const r = 60 + 30 * Math.sqrt(i);
+                n.x = center.x + Math.cos(i * 2.39996) * r;
+                n.y = center.y + Math.sin(i * 2.39996) * r;
+                n.vx = 0;
+                n.vy = 0;
+            });
+        }
+
+        // A long chat opens readable: every older question stands for its whole turn. Opening or folding one by hand
+        // is remembered with the node and always wins.
+        _foldOldTurns() {
+            if (this.nodes.length < FOLD_AT) return;
+            const inputs = this.nodes.filter((n) => n.kind === 'input').sort((a, b) => (b.turn_index || 0) - (a.turn_index || 0));
+            inputs.slice(FOLD_KEEP).forEach((n) => {
+                if (!n.data || n.data.collapsed == null) this.collapsedKeys.add(n.node_key);
+            });
+            this._invalidateVisCache();
         }
 
         _visibleNodes() {
             if (this._visCache) return this._visCache;
+            const folded = this._foldMap();
             this._visCache = this.nodes.filter((n) => {
                 if (this.hiddenKinds.has(n.kind)) return false;
                 if (!this.showFinishedSubagents && n.kind === 'subagent' && n.status !== 'running' && n.status !== 'pending') {
@@ -1242,7 +1301,7 @@
                 if (this.statusFilter === 'error' && n.status !== 'error' && n.status !== 'denied' && n.kind !== 'session') {
                     return false;
                 }
-                if (this._isHiddenByCollapse(n)) return false;
+                if (folded.get(n.node_key)) return false;
                 return true;
             });
             return this._visCache;
@@ -1254,6 +1313,8 @@
             const stats = this.getStats();
             this.statsPill.textContent = stats.totalNodes + ' nodes · ' + stats.totalEdges + ' edges' +
                 (stats.running ? ' · ' + stats.running + ' active' : '');
+            const hidden = this.nodes.length - this._visibleNodes().length;
+            if (hidden && this.collapsedKeys.size) this.statsPill.textContent += ' · ' + hidden + ' folded (select a question to open it)';
             this.livePill.hidden = stats.running === 0;
             if (this.options.onStatsChange) this.options.onStatsChange(stats);
         }
@@ -1315,7 +1376,8 @@
             const primary = [];
             const subToolsByParent = new Map();
 
-            this.nodes.forEach((n) => {
+            // Folded nodes take no room; they are placed around their question when it is opened.
+            this._visibleNodes().forEach((n) => {
                 if (n.kind === 'session') {
                     if (!(n.pinned && n.data && n.data.pinned_pos)) {
                         n.x = 0;
@@ -1474,6 +1536,41 @@
             });
         }
 
+        // Lay the graph out before it is shown, for at most a third of a second; the rest settles in view.
+        _settle() {
+            if (this.layout !== 'force' || this.nodes.length < 2) return;
+            const until = performance.now() + 330;
+            for (let i = 0; i < 110 && performance.now() < until; i += 1) this._stepForceSimulation();
+        }
+
+        // Calls visit(i, j) for every pair closer than reach. A grid keeps large graphs away from n² pairs.
+        _pairs(vis, reach, visit) {
+            const count = vis.length;
+            if (count <= 260) {
+                for (let i = 0; i < count; i += 1) for (let j = i + 1; j < count; j += 1) visit(i, j);
+                return;
+            }
+            const cells = new Map();
+            const cellOf = new Array(count);
+            for (let i = 0; i < count; i += 1) {
+                const cx = Math.floor(vis[i].x / reach);
+                const cy = Math.floor(vis[i].y / reach);
+                cellOf[i] = [cx, cy];
+                const key = cx * 100003 + cy;
+                const list = cells.get(key);
+                if (list) list.push(i); else cells.set(key, [i]);
+            }
+            for (let i = 0; i < count; i += 1) {
+                for (let ox = -1; ox <= 1; ox += 1) {
+                    for (let oy = -1; oy <= 1; oy += 1) {
+                        const list = cells.get((cellOf[i][0] + ox) * 100003 + cellOf[i][1] + oy);
+                        if (!list) continue;
+                        for (let k = 0; k < list.length; k += 1) if (list[k] > i) visit(i, list[k]);
+                    }
+                }
+            }
+        }
+
         _stepForceSimulation() {
             if (this.layout !== 'force' || this.simEnergy <= 0.004) return;
             const vis = this._visibleNodes();
@@ -1489,23 +1586,23 @@
             const distScale = (this.distancePercent || 100) / 100;
             const alpha = Math.min(1, this.simEnergy);
             const repulsion = (12800 / (1 + count * 0.018)) * distScale * distScale * alpha;
-            const maxRepelDist = (420 + Math.min(200, count * 1.6)) * distScale;
+            // Far nodes hardly push each other; a shorter reach keeps every step of a large graph quick.
+            const maxRepelDist = (count > 260 ? Math.max(190, 620 - count * 0.5) : 420 + Math.min(200, count * 1.6)) * distScale;
             const maxRepelSq = maxRepelDist * maxRepelDist;
             const springBase = 0.04 * alpha;
             const gravity = ((0.015 + Math.min(0.016, count * 0.00018)) / Math.sqrt(distScale)) * alpha;
             const damping = count > 50 ? 0.7 : 0.77;
             const minSep = (count > 60 ? 74 : 92) * distScale;
 
-            for (let i = 0; i < count; i += 1) {
-                const a = vis[i];
-                const aSub = !!(a.data && a.data.from_subagent);
-                for (let j = i + 1; j < count; j += 1) {
+            this._pairs(vis, maxRepelDist, (i, j) => {
+                    const a = vis[i];
+                    const aSub = !!(a.data && a.data.from_subagent);
                     const b = vis[j];
                     const bSub = !!(b.data && b.data.from_subagent);
                     let dx = b.x - a.x;
                     let dy = b.y - a.y;
                     let distSq = dx * dx + dy * dy;
-                    if (distSq > maxRepelSq) continue;
+                    if (distSq > maxRepelSq) return;
                     if (distSq < 4) {
                         const ang = ((i * 31 + j * 17) % 360) * (Math.PI / 180);
                         dx = Math.cos(ang) * 4;
@@ -1527,8 +1624,7 @@
                     const mb = b.kind === 'session' ? 0.2 : (b.kind === 'subagent' ? 0.55 : 1);
                     if (!a.pinned && a !== this.draggingNode) { a.vx -= fx * ma; a.vy -= fy * ma; }
                     if (!b.pinned && b !== this.draggingNode) { b.vx += fx * mb; b.vy += fy * mb; }
-                }
-            }
+            });
 
             this.edges.forEach((e) => {
                 const s = byKey.get(e.source_key);
@@ -1563,7 +1659,7 @@
             });
 
             const maxSpeed = 14 * Math.max(1, distScale * 0.85) * alpha;
-            const boundR = Math.max(760, 440 + count * 6.5) * distScale;
+            const boundR = Math.max(760, Math.min(440 + count * 6.5, 110 * Math.sqrt(count))) * distScale;
             let totalSpeed = 0;
             vis.forEach((n) => {
                 if (n.pinned || n === this.draggingNode) {
@@ -1668,6 +1764,15 @@
             this._frameCount = 0;
             const tick = (ts) => {
                 if (!this.mounted) return;
+                // Full speed while something moves, a calm rate while work is running, nearly still otherwise.
+                const t0 = performance.now();
+                const busy = this.simEnergy > 0.004 || this.cam.lerping || this.draggingNode || this.isPanning
+                    || t0 - (this._lastInput || 0) < 400 || t0 - (this._lastChange || 0) < 400;
+                const gap = busy ? 0 : (this._running ? 40 : (this._visibleNodes().length > BIG || REDUCED_MOTION ? 500 : 80));
+                if (gap && ts - (this.lastFrameTs || 0) < gap) {
+                    this.animFrame = requestAnimationFrame(tick);
+                    return;
+                }
                 const prevTs = this.lastFrameTs || ts;
                 const dt = Math.min(0.05, Math.max(0.001, (ts - prevTs) / 1000));
                 this.lastFrameTs = ts;
@@ -1698,7 +1803,7 @@
                 this._draw(ts);
                 this._frameCount += 1;
                 if (this._frameCount % 4 === 0 || this.simEnergy > 0.01 || this.cam.lerping) {
-                    if (this._frameCount % 3 === 0 || (!this.simEnergy && !this.cam.lerping)) {
+                    if (this._frameCount % (this.nodes.length > BIG ? 12 : 3) === 0 || (!this.simEnergy && !this.cam.lerping && this.nodes.length <= BIG)) {
                         this._drawMinimap();
                     }
                 }
@@ -1740,12 +1845,17 @@
 
             const focusKey = this.hoveredKey || this.selectedKey;
             const focusSet = focusKey ? this._neighborsOf(focusKey) : null;
-            const searchMatches = new Set();
+            let searchMatches = new Set();
             if (this.searchQuery) {
-                vis.forEach((n) => {
-                    if (nodeSearchBlob(n).indexOf(this.searchQuery) >= 0) searchMatches.add(n.node_key);
-                });
+                if (!this._matchCache || this._matchCache.query !== this.searchQuery) {
+                    vis.forEach((n) => {
+                        if (nodeSearchBlob(n).indexOf(this.searchQuery) >= 0) searchMatches.add(n.node_key);
+                    });
+                    this._matchCache = { query: this.searchQuery, keys: searchMatches };
+                }
+                searchMatches = this._matchCache.keys;
             }
+            this._packets = 0;
 
             // Viewport frustum in world coordinates (for fast culling when many nodes exist)
             const cullPad = 240 / Math.max(0.25, this.cam.zoom);
@@ -1755,6 +1865,8 @@
             const vMaxY = (this.height - this.cam.y) / this.cam.zoom + cullPad;
             const isLargeGraph = vis.length > 42;
             const denseEdges = this.edges.length > 42;
+            // Zoomed out of a large graph nobody can read glyphs or arrows: draw dots and plain lines in batches.
+            const far = vis.length > BIG && this.cam.zoom < 0.5 && this.layout !== 'flow';
 
             ctx.save();
             ctx.translate(this.cam.x, this.cam.y);
@@ -1778,7 +1890,8 @@
                 if (isHot || isActive) hotEdges.push({ e: e, s: s, t: t, isHot: isHot });
                 else normalEdges.push({ e: e, s: s, t: t, isHot: false });
             });
-            normalEdges.forEach((item) => {
+            if (far) this._drawFarEdges(ctx, normalEdges, !!focusSet || !!this.searchQuery);
+            else normalEdges.forEach((item) => {
                 const dimmed = !!focusSet || (this.searchQuery && !searchMatches.has(item.e.source_key) && !searchMatches.has(item.e.target_key));
                 this._drawEdge(ctx, item.s, item.t, item.e, { highlighted: false, dimmed: dimmed, ts: ts, fast: denseEdges });
             });
@@ -1808,7 +1921,10 @@
                     const rank = (n) => (n.node_key === this.selectedKey ? 3 : (n.node_key === this.hoveredKey ? 2 : (focusSet && focusSet.has(n.node_key) ? 1 : 0)));
                     return rank(a) - rank(b);
                 });
+            if (far) this._drawFarNodes(ctx, sortedVis, focusSet, searchMatches);
             sortedVis.forEach((n) => {
+                if (far && n.kind !== 'session' && n.node_key !== focusKey && n.status !== 'running' && n.status !== 'pending'
+                    && !(focusSet && focusSet.size < 40 && focusSet.has(n.node_key))) return;
                 const isSelected = n.node_key === this.selectedKey;
                 const isHovered = n.node_key === this.hoveredKey;
                 const isNear = !!focusSet && focusSet.has(n.node_key) && !isSelected && !isHovered;
@@ -1818,6 +1934,41 @@
             });
 
             ctx.restore();
+            ctx.restore();
+        }
+
+        _drawFarEdges(ctx, items, dimmed) {
+            ctx.save();
+            ctx.globalAlpha = dimmed ? 0.1 : 0.3;
+            ctx.strokeStyle = '#8fa1b3';
+            ctx.lineWidth = 0.8 / this.cam.zoom;
+            ctx.beginPath();
+            items.forEach((item) => { ctx.moveTo(item.s.x, item.s.y); ctx.lineTo(item.t.x, item.t.y); });
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        _drawFarNodes(ctx, vis, focusSet, matches) {
+            const groups = new Map();
+            vis.forEach((n) => {
+                const dim = (focusSet && !focusSet.has(n.node_key)) || (this.searchQuery && !matches.has(n.node_key));
+                const key = (dim ? '0' : '1') + nodeColor(n);
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(n);
+            });
+            const least = 2.2 / this.cam.zoom;
+            ctx.save();
+            groups.forEach((list, key) => {
+                ctx.globalAlpha = key[0] === '1' ? 0.95 : 0.16;
+                ctx.fillStyle = key.slice(1);
+                ctx.beginPath();
+                list.forEach((n) => {
+                    const r = Math.max(least, this._nodeBox(n).r * 0.75);
+                    ctx.moveTo(n.x + r, n.y);
+                    ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+                });
+                ctx.fill();
+            });
             ctx.restore();
         }
 
@@ -1904,16 +2055,14 @@
             }
 
             // Animated square Phonos data-packet traveling along active edges
-            if (isActive && !opts.dimmed) {
-                const p = ((opts.ts || 0) * 0.00095) % 1;
+            if (isActive && !opts.dimmed && !REDUCED_MOTION && this._packets < MAX_PACKETS) {
+                this._packets += 1;
+                const p = ((opts.ts || 0) * PACKET_RATE) % 1;
                 const inv = 1 - p;
                 const px = inv * inv * inv * sx + 3 * inv * inv * p * cx1 + 3 * inv * p * p * cx2 + p * p * p * tx;
                 const py = inv * inv * inv * sy + 3 * inv * inv * p * cy1 + 3 * inv * p * p * cy2 + p * p * p * ty;
                 ctx.fillStyle = '#22d3ee';
-                ctx.fillRect(px - 3, py - 3, 6, 6);
-                ctx.strokeStyle = '#F5F8FA';
-                ctx.lineWidth = 1;
-                ctx.strokeRect(px - 3, py - 3, 6, 6);
+                ctx.fillRect(px - 2, py - 2, 4, 4);
             }
 
             // Crisp IBM Plex Mono uppercase edge label on hover/selection or close zoom
@@ -1938,8 +2087,8 @@
             const sColor = statusColor(node.status);
             const box = this._nodeBox(node);
             const isRunning = node.status === 'running' || node.status === 'pending';
-            const pulse = isRunning ? (0.5 + 0.5 * Math.sin((opts.ts || 0) * 0.006)) : 0;
-            const childCount = (this.childrenByParent.get(node.node_key) || []).length;
+            const pulse = isRunning ? (REDUCED_MOTION ? 0.5 : 0.5 + 0.5 * Math.sin((opts.ts || 0) * PULSE_RATE)) : 0;
+            const childCount = (this.foldCounts && this.foldCounts.get(node.node_key)) || 0;
             const isCollapsed = this.collapsedKeys.has(node.node_key);
             const label = displayLabel(node);
 
@@ -1990,7 +2139,7 @@
                 drawNodeGlyph(ctx, node.kind, x + 22, y + box.h / 2, node.kind === 'session' ? 12 : 10.5, color, opts.ts);
 
                 // Square status dot (matches .pa-tool-dot)
-                const dotSize = isRunning ? 5 + pulse * 1.5 : 5;
+                const dotSize = isRunning ? 5 + pulse * 0.6 : 5;
                 ctx.fillStyle = sColor;
                 ctx.fillRect(x + box.w - 11 - dotSize / 2, y + 11 - dotSize / 2, dotSize, dotSize);
 
@@ -2021,9 +2170,9 @@
 
                 // Animated crisp square pulse bracket when running
                 if (isRunning) {
-                    const pr = r + 4 + pulse * 5;
-                    ctx.strokeStyle = 'rgba(34, 211, 238, ' + (0.3 + pulse * 0.6) + ')';
-                    ctx.lineWidth = 1.6;
+                    const pr = r + 4 + pulse * 1.6;
+                    ctx.strokeStyle = 'rgba(34, 211, 238, ' + (0.32 + pulse * 0.2) + ')';
+                    ctx.lineWidth = 1.4;
                     ctx.beginPath();
                     ctx.arc(node.x, node.y, pr, 0, Math.PI * 2);
                     ctx.stroke();
@@ -2108,7 +2257,7 @@
 
                 // Crisp Phonos typography with clean slate halo (smart decluttering for large graphs)
                 const isSubTool = !!(node.data && node.data.from_subagent);
-                const isPriority = node.kind === 'session' || node.kind === 'subagent' || node.kind === 'database' || node.kind === 'input' || (node.kind === 'artifact' && !opts.isLargeGraph);
+                const isPriority = node.kind === 'session' || node.kind === 'subagent' || node.kind === 'database' || ((node.kind === 'input' || node.kind === 'artifact') && !opts.isLargeGraph);
                 const labelZoomCutoff = isSubTool ? (opts.isLargeGraph ? 1.18 : 0.92) : (opts.isLargeGraph ? 0.85 : 0.58);
                 const showLabel = opts.isSelected || opts.isHovered || opts.isNear || opts.isMatch || isPriority || this.cam.zoom >= labelZoomCutoff;
                 if (showLabel) {
@@ -2167,7 +2316,7 @@
             vis.forEach((n) => visMap.set(n.node_key, n));
             mctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
             mctx.lineWidth = 0.7;
-            this.edges.forEach((e) => {
+            if (this.edges.length <= 1500) this.edges.forEach((e) => {
                 const s = visMap.get(e.source_key);
                 const t = visMap.get(e.target_key);
                 if (!s || !t) return;
@@ -2200,6 +2349,10 @@
         // ---------------------------------------------------------------------
         _bindEvents() {
             const canvas = this.canvas;
+            const awake = () => { this._lastInput = performance.now(); };
+            ['pointerdown', 'pointermove', 'wheel', 'keydown', 'input', 'change', 'click'].forEach((name) => {
+                this.root.addEventListener(name, awake, { passive: true });
+            });
             canvas.addEventListener('mousedown', (e) => {
                 if (e.button !== 0) return;
                 const rect = canvas.getBoundingClientRect();
@@ -2343,7 +2496,7 @@
         _zoomAt(sx, sy, factor) {
             this.cam.lerping = false;
             const prevZoom = this.cam.zoom;
-            const nextZoom = Math.max(0.2, Math.min(3.0, prevZoom * factor));
+            const nextZoom = Math.max(0.04, Math.min(3.0, prevZoom * factor));
             const wx = (sx - this.cam.x) / prevZoom;
             const wy = (sy - this.cam.y) / prevZoom;
             this.cam.zoom = nextZoom;
@@ -2484,6 +2637,18 @@
         // ---------------------------------------------------------------------
         // Interactive Node Inspector Drawer
         // ---------------------------------------------------------------------
+        async _loadDetails(node) {
+            if (!this.api || !this.chatId || node._loading) return;
+            node._loading = true;
+            try {
+                const res = await this.api('GET', '/chats/' + this.chatId + '/session-graph/nodes/' + encodeURIComponent(node.node_key));
+                if (res.node) node.data = res.node.data || {};
+            } catch (err) {
+                node.data = Object.assign({}, node.data, { partial: false });   // show the short version, do not ask again
+            } finally { node._loading = false; }
+            if (this.selectedKey === node.node_key) this._renderInspector();
+        }
+
         _renderInspector() {
             if (!this.inspector) return;
             const node = this.selectedKey ? this.nodesMap.get(this.selectedKey) : null;
@@ -2494,6 +2659,7 @@
             }
             this.inspector.hidden = false;
             clear(this.inspector);
+            if (node.data && node.data.partial) this._loadDetails(node);
 
             const meta = KIND_META[node.kind] || { label: node.kind };
             const d = node.data || {};
@@ -2560,9 +2726,14 @@
                     class: 'pag-btn',
                     text: collapsed ? ('Expand (' + children.length + ')') : ('Collapse (' + children.length + ')'),
                     onclick: async () => {
-                        if (collapsed) this.collapsedKeys.delete(node.node_key);
-                        else this.collapsedKeys.add(node.node_key);
+                        if (collapsed) {
+                            this._placeFolded(node.node_key);
+                            this.collapsedKeys.delete(node.node_key);
+                        } else this.collapsedKeys.add(node.node_key);
+                        node.data = Object.assign({}, node.data, { collapsed: !collapsed });
                         this._invalidateVisCache();
+                        this._updateEmptyState();
+                        this.simEnergy = Math.max(this.simEnergy, 0.5);
                         await this._persistNodePatch(node.node_key, { collapsed: !collapsed });
                         this._renderInspector();
                     },

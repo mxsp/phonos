@@ -51,6 +51,7 @@
     {% include '_i18n_scripts.html' %}
     <script defer src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    {% set molstar_defer = True %}
     {% include '_molstar_head.html' %}
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
@@ -314,7 +315,6 @@
                         <line x1="6" y1="6" x2="18" y2="18"/>
                     </svg>
                 </button>
-                {% include '_app_switcher.html' %}
                 <h1 class="header-title" id="page-title" data-i18n="dashboard.title">Dashboard</h1>
 
                 <div class="header-actions">
@@ -613,6 +613,7 @@
     <div id="phonos-agent-root"></div>
     <script defer src="{{ url_for('static', filename='js/agent-context.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-ui-pilot.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/agent-setup.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent.js') }}"></script>
 {% endif %}
     {% if session.get('is_admin') %}<script defer src="{{ url_for('static', filename='js/server_views.js') }}"></script>{% endif %}

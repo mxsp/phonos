@@ -22,6 +22,7 @@ from __future__ import annotations
 import difflib
 import os
 
+from . import boundary
 from . import artifacts, charts, tabular, workspace
 from .tools import (
     TEXT_EXTENSIONS,
@@ -105,7 +106,10 @@ def _get_artifact(ctx: ToolContext, uid, version=None) -> dict:
     uid = _text(uid, 40)
     if not uid:
         raise ToolError('Parameter "uid" is required.')
-    item = artifacts.get(ctx.db, ctx.user_id, uid, _int(version, default=None))
+    item = artifacts.get(ctx.db, ctx.user_id, uid, _int(version, default=None), project_id=boundary.artifact_project(ctx))
+    if not item and (ctx.extras or {}).get("ui_call"):
+        # The user's own click (not the model): a personal artifact may be put into the open project.
+        item = artifacts.get(ctx.db, ctx.user_id, uid, _int(version, default=None), project_id=None)
     if not item:
         raise ToolError(f"Artifact {uid} not found" + (f" (version {version})." if version else "."))
     return item

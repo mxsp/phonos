@@ -24,6 +24,7 @@ from production.config import Config
 from ..helpers import model_io
 from ..helpers import sequence_utils
 from ..helpers.paths import resolve_file_path
+from . import boundary
 from . import viewer_context
 from .tools import (
     TEXT_EXTENSIONS,
@@ -936,7 +937,10 @@ def propose_job(ctx: ToolContext, args: dict) -> dict:
         action["warning"] = "A matching job already exists. Auto-run is paused; confirm manually if you really want another copy."
     elif provider_warning:
         action["warning"] = provider_warning
-    if ctx.auto_run and ctx.chat_id and not duplicates:
+    from . import autonomy
+
+    if (ctx.chat_id and not duplicates
+            and autonomy.may_auto_submit(ctx, str(model.get("id") or ""), custom, runs_on)):
         from . import jobtokens
         action["auto"] = True
         action["auto_token"] = jobtokens.issue(ctx.user_id, ctx.chat_id, draft)
@@ -1225,7 +1229,7 @@ def summarize_job_result(ctx: ToolContext, args: dict) -> dict:
 # live 3D / sequence context
 # ---------------------------------------------------------------------------
 def _viewer_or_error(ctx: ToolContext) -> dict:
-    item = viewer_context.get(ctx.user_id)
+    item = boundary.viewer(ctx)
     if not item:
         raise ToolError(
             "No live 3D/sequence snapshot is attached. Open a structure in the viewer or the project "
@@ -1236,7 +1240,7 @@ def _viewer_or_error(ctx: ToolContext) -> dict:
 
 def get_viewer_context(ctx: ToolContext, args: dict) -> dict:
     item = _viewer_or_error(ctx)
-    summary = viewer_context.summary(ctx.user_id)
+    summary = boundary.viewer_summary(ctx)
     return _ok(
         "Live viewer snapshot: "
         + (summary.get("name") or "structure")
@@ -1329,7 +1333,7 @@ def _structure_from_source(ctx: ToolContext, args: dict, *, suffix: str = "") ->
     """Load ``(content, source_name, fmt)`` from viewer, job_id, file_id, or inline text."""
     use_viewer = bool(args.get("use_viewer" + suffix))
     if use_viewer:
-        item = viewer_context.get(ctx.user_id)
+        item = boundary.viewer(ctx)
         if not item or not item.get("structure_text"):
             raise ToolError("No structure is currently attached in the 3D viewer.")
         content = str(item.get("structure_text") or "")
@@ -1612,7 +1616,7 @@ def structure_confidence_plddt(ctx: ToolContext, args: dict) -> dict:
     content = ""
     source_name = ""
     if args.get("use_viewer"):
-        item = viewer_context.get(ctx.user_id)
+        item = boundary.viewer(ctx)
         if not item or not item.get("structure_text"):
             raise ToolError("No structure is currently attached in the 3D viewer.")
         content = str(item.get("structure_text") or "")

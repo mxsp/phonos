@@ -21,7 +21,7 @@ import time
 import zlib
 from typing import Any
 
-from . import page_context
+from . import boundary, page_context
 from .tools import ToolContext, ToolSpec, _schema
 
 PAGE_TTL = 3600
@@ -124,7 +124,13 @@ def see_page(ctx: ToolContext, args: dict) -> dict:
     """Look at the user's page now; optionally capture the 3D view, a plot or a chart as an image."""
     now = time.time()
     live = get_page(ctx.user_id)
-    context = (live or {}).get("context") or ctx.context
+    pid = boundary.bound_project(ctx)
+    raw = (live or {}).get("context") or ctx.context
+    context = boundary.page(ctx.db, pid, raw)
+    if pid is not None and (context or {}).get("outside_project"):
+        return {"ok": True, "context": context, "outside_project": True,
+                "view": "The user has a page open that does not belong to this project.",
+                "summary": "The open page is outside this project, so its content is not shown here."}
     age = round(now - float(live["at"]), 1) if live else None
     result: dict = {"ok": True, "view": page_context.render(context).strip() or "No page context reported.",
                     "context": context or {}}
@@ -132,9 +138,7 @@ def see_page(ctx: ToolContext, args: dict) -> dict:
         result["age_s"] = age
         result["fresh"] = age < 30
     try:
-        from . import viewer_context
-
-        viewer = viewer_context.summary(ctx.user_id)
+        viewer = boundary.viewer_summary(ctx)
         if viewer and viewer.get("attached"):
             result["viewer"] = viewer
     except Exception:  # noqa: BLE001

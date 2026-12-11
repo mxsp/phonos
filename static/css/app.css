@@ -2203,7 +2203,7 @@ h4 {
 
 .tab-pane {
   display: none;
-  animation: tabFadeIn 0.2s ease;
+  animation: tabFadeIn 0.12s ease-out;
 }
 
 .tab-pane.active {
@@ -2212,13 +2212,11 @@ h4 {
 
 @keyframes tabFadeIn {
   from {
-    opacity: 0;
-    transform: translateY(2px);
+    opacity: 0.4;
   }
 
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -6006,12 +6004,45 @@ kbd {
 
 /* Page Transitions */
 
-.view-transition-enter {
-  animation: fadeInUp 0.4s ease-out;
+/* Full page loads (Dashboard, Copilot, Notebook, job results): the browser keeps the old page
+   on screen until the next one can be painted, then cross-fades, so there is no blank flash. */
+@view-transition {
+  navigation: auto;
 }
 
-.view-transition-exit {
-  animation: fadeOut 0.2s ease-in;
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 140ms;
+}
+
+/* Views inside the app (Animations.transitionPage in app.js): only the content area fades;
+   the sidebar and header stay live. */
+html.view-swap {
+  view-transition-name: none;
+}
+
+html.view-swap #content-area {
+  view-transition-name: phonos-view;
+}
+
+::view-transition-group(phonos-view) {
+  animation: none;
+}
+
+::view-transition-old(phonos-view),
+::view-transition-new(phonos-view) {
+  animation-duration: 140ms;
+  animation-timing-function: ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @view-transition {
+    navigation: none;
+  }
 }
 
 @keyframes fadeInUp {

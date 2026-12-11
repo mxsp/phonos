@@ -17,6 +17,7 @@ absent with its source, never the value.  Setting keys stays a UI action.
 
 from __future__ import annotations
 
+from . import boundary
 from . import artifacts, graph, graph_policy
 from .tools import (
     ToolContext,
@@ -68,7 +69,7 @@ def update_artifact(ctx: ToolContext, args: dict) -> dict:
     uid = _text(args.get("uid"), 40)
     if not uid:
         raise ToolError('Parameter "uid" is required.')
-    item = _art(artifacts.update, ctx.db, user_id=ctx.user_id, uid=uid,
+    item = _art(artifacts.update, ctx.db, user_id=ctx.user_id, uid=uid, project_id=boundary.artifact_project(ctx),
                 content=args.get("content") if args.get("content") is not None else None,
                 title=args.get("title"), note=_text(args.get("note"), 300),
                 find=args.get("find"), replace=args.get("replace"))
@@ -87,7 +88,8 @@ def show_artifact(ctx: ToolContext, args: dict) -> dict:
     uid = _text(args.get("uid"), 40)
     if not uid:
         raise ToolError('Parameter "uid" is required.')
-    item = artifacts.get(ctx.db, ctx.user_id, uid, _int(args.get("version"), default=None))
+    item = artifacts.get(ctx.db, ctx.user_id, uid, _int(args.get("version"), default=None),
+                         project_id=boundary.artifact_project(ctx))
     if not item:
         raise ToolError(f"No artifact with uid {uid}. Use list_artifacts to find it.")
     return {
@@ -104,7 +106,7 @@ def list_artifacts_tool(ctx: ToolContext, args: dict) -> dict:
     elif ctx.chat_id:
         items = artifacts.list_for_chat(ctx.db, ctx.user_id, ctx.chat_id)
     else:
-        items = artifacts.list_for_user(ctx.db, ctx.user_id)
+        items = artifacts.list_for_user(ctx.db, ctx.user_id, project_id=_scope_project(ctx))
     rows = [{k: i.get(k) for k in ("uid", "version", "kind", "title", "size", "created_at")} for i in items]
     return {"ok": True, "summary": f"{len(rows)} artifact(s).", "artifacts": rows}
 
@@ -113,7 +115,8 @@ def read_artifact(ctx: ToolContext, args: dict) -> dict:
     uid = _text(args.get("uid"), 40)
     if not uid:
         raise ToolError('Parameter "uid" is required.')
-    item = artifacts.get(ctx.db, ctx.user_id, uid, _int(args.get("version"), default=None))
+    item = artifacts.get(ctx.db, ctx.user_id, uid, _int(args.get("version"), default=None),
+                         project_id=boundary.artifact_project(ctx))
     if not item:
         raise ToolError("Artifact not found.")
     content = str(item.get("content") or "")

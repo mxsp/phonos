@@ -51,16 +51,6 @@
         <!-- Activity Bar (Leftmost vertical strip) -->
         <aside class="nb-activity-bar">
             <div class="nb-activity-top">
-                {# Center: the shared launcher entry point, in the same first
-                   position as the equivalent button on the other surfaces. #}
-                <a href="/oversight" class="nb-activity-item nb-activity-center" title="Back to Center" aria-label="Back to Center">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <rect x="3" y="3" width="7" height="7" rx="1.5"/>
-                        <rect x="14" y="3" width="7" height="7" rx="1.5"/>
-                        <rect x="3" y="14" width="7" height="7" rx="1.5"/>
-                        <rect x="14" y="14" width="7" height="7" rx="1.5"/>
-                    </svg>
-                </a>
                 <a href="/dashboard" class="nb-activity-item logo" title="Back to Dashboard" data-i18n="[title]notebook.backToDashboard">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/> 
@@ -1402,6 +1392,7 @@
     <div id="phonos-agent-root"></div>
     <script defer src="{{ url_for('static', filename='js/agent-context.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-ui-pilot.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/agent-setup.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent.js') }}"></script>
 {% endif %}
 </body>

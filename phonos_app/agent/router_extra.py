@@ -149,7 +149,7 @@ def graph_snapshot():
     user = _user(db)
     try:
         key, _scope = _scope_for(db, user)
-        limit = int(request.args.get("limit") or 600)
+        limit = int(request.args.get("limit") or 2000)
         explicit = any(name in request.args for name in ("hide_labels", "hide_sources", "hide_rels"))
         if explicit:  # ?hide_labels=File,Job overrides the saved display defaults for this request
             filters = {
@@ -167,6 +167,20 @@ def graph_snapshot():
 
 def _csv(name: str) -> list[str]:
     return [part.strip() for part in (request.args.get(name) or "").split(",") if part.strip()]
+
+
+@agent_bp.route("/api/agent/graph/search", methods=["GET"])
+@login_required
+def graph_search():
+    """Find nodes in the whole graph, also those the view left out."""
+    db = get_db()
+    try:
+        key, _scope = _scope_for(db, _user(db))
+        text = (request.args.get("q") or "").strip()
+        found = graph.search(db, key, text=text, limit=min(int(request.args.get("limit") or 25), 100)) if text else []
+    except (project_scope.ScopeError, graph.GraphError, ValueError) as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "nodes": [{k: n[k] for k in ("key", "label", "name")} for n in found]})
 
 
 @agent_bp.route("/api/agent/graph/policy", methods=["GET"])

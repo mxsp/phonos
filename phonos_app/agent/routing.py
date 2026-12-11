@@ -16,6 +16,7 @@ call time and stays inside the server.
 
 **Agents** (subagents behind ``delegate_task`` / ``delegate_parallel``), per role:
 
+0. the chat's own pick (composer: ``prefs.sub_profile`` + ``prefs.sub_model``), for every role;
 1. ``subagent_roles[role]`` – an entry replaces the default as a unit: a model alone runs on
    the default agent's endpoint, an endpoint alone uses that endpoint's fast / default model;
 2. the default agent (``subagent_profile`` + ``subagent_model``);
@@ -225,6 +226,16 @@ def agent_routes(db, settings: dict, orch: Route) -> dict[str, Route]:
     for role in ROLES:
         routes[role] = agent_route(db, settings, role, orch, eps, default)
     return routes
+
+
+def with_chat_agents(db, settings: dict, prefs: dict | None) -> dict:
+    """``settings`` with the subagent endpoint/model this chat picked; it replaces the role models too."""
+    prefs = prefs or {}
+    profile = str(prefs.get("sub_profile") or "").strip()
+    model = str(prefs.get("sub_model") or "").strip()
+    if not profile or not _Endpoints(db, settings).exists(profile):
+        return settings  # nothing picked, or the endpoint was removed (its model id means nothing elsewhere)
+    return {**settings, "subagent_profile": profile, "subagent_model": model, "subagent_roles": {}}
 
 
 def tool_extras(db, settings: dict, orch: Route) -> dict:

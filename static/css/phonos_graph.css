@@ -51,6 +51,8 @@
    with the drawing. --pg-text-o is the label opacity from the text fade threshold, --pg-link-w the link
    thickness. */
 .pg-graph-stage { position: relative; }
+.pg-graph-paint { position: absolute; inset: 0 0 auto 0; width: 100%; pointer-events: none; }
+.pg-graph-stage.is-big .pg-graph-svg { position: relative; background: transparent; }
 .pg-graph-svg { display: block; width: 100%; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .pg-graph-svg.is-panning, .pg-graph-svg.is-dragging-node, .pg-graph-svg.is-dragging-node .pg-graph-node { cursor: grabbing; }
 .pg-graph-edge { fill: none; stroke: var(--pg-graph-line); stroke-width: calc(var(--pg-link-w, 1) * 1px / max(var(--pg-k, 1), 1));

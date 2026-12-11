@@ -473,9 +473,12 @@ const BreadcrumbManager = {
 
         // Handle browser back/forward
         window.addEventListener('popstate', (e) => {
-            if (e.state && e.state.view) {
-                this.navigateToHistoryIndex(e.state.index, false);
-            }
+            // Entries without a state (a clicked #link) are handled by the hashchange listener.
+            if (window.PHONOS_BOOT_VIEW || !e.state || !e.state.view || typeof Views === 'undefined') return;
+            // The hashchange that follows belongs to the same step: do not load the view twice.
+            this.restoredHash = window.location.hash;
+            const context = e.state.context || {};
+            Views.load(e.state.view, { ...context, context, fromHistory: true });
         });
     },
 
@@ -514,7 +517,7 @@ const BreadcrumbManager = {
     },
 
     // Update breadcrumbs when view changes
-    update(viewName, options = {}) {
+    update(viewName, options = {}, { render = true } = {}) {
         const label = options.label || this.labels[viewName] || viewName;
         const context = options.context || {};
 
@@ -556,11 +559,11 @@ const BreadcrumbManager = {
             }
         }
 
-        // Update URL hash
-        this.updateUrlHash(viewName, context);
+        // Update URL hash (Back/Forward already put the browser on the right entry)
+        if (!options.fromHistory) this.updateUrlHash(viewName, context);
 
         // Re-render breadcrumbs
-        this.render();
+        if (render) this.render();
     },
 
     // Set context for current view (e.g., project name)
@@ -613,7 +616,15 @@ const BreadcrumbManager = {
         }
 
         const newUrl = `${window.location.pathname}#${hash}`;
-        window.history.pushState({ view: viewName, index: this.history.length - 1, context }, '', newUrl);
+        const state = { view: viewName, index: this.history.length - 1, context };
+        // Already on this address (a clicked #link, a reload) or on the very first view:
+        // complete that history entry. A second one would swallow a press of Back.
+        const here = window.location.hash;
+        if (here === `#${hash}` || (!here && !window.history.state)) {
+            window.history.replaceState(state, '', newUrl);
+        } else {
+            window.history.pushState(state, '', newUrl);
+        }
     },
 
     // Parse URL hash on page load
@@ -767,7 +778,25 @@ const API = {
         }
     },
 
+    // Answers requested ahead of a view that reads them with skipCache: used once, and only
+    // while they are this young.
+    _PRELOAD_MS: 2000,
+    _preloaded: new Map(),
+    _invalidatedAt: 0,
+
+    preloadFresh(endpoint) {
+        const ahead = this._preloaded.get(endpoint);
+        if (ahead && Date.now() - ahead.at < this._PRELOAD_MS) return;
+        const promise = this.fetch(endpoint, { skipCache: true, silent: true });
+        promise.catch(() => { /* reported to the view that uses it */ });
+        this._preloaded.set(endpoint, { promise, at: Date.now() });
+    },
+
     invalidateCache(pattern) {
+        this._invalidatedAt = Date.now();
+        for (const endpoint of this._preloaded.keys()) {
+            if (!pattern || endpoint.startsWith(pattern)) this._preloaded.delete(endpoint);
+        }
         if (!pattern) {
             this._cache.clear();
             return;
@@ -790,6 +819,11 @@ const API = {
         if (isGet && !skipCache && cacheTTL > 0) {
             const cached = this._getFromCache(endpoint, options);
             if (cached) return cached;
+        }
+        if (isGet && skipCache && this._preloaded.has(endpoint)) {
+            const ahead = this._preloaded.get(endpoint);
+            this._preloaded.delete(endpoint);
+            if (Date.now() - ahead.at < this._PRELOAD_MS) return ahead.promise;
         }
 
         // Deduplicate concurrent identical GET requests so rapid view switches
@@ -818,6 +852,12 @@ const API = {
         delete config.cacheTTL;
         delete config.skipCache;
         delete config._reload304;
+
+        // The server lets the browser keep JSON answers for 30 s. After a change that copy is
+        // out of date (and preloading makes it likelier to exist), so go past it.
+        if (isGet && !config.cache && Date.now() - this._invalidatedAt < 30000) {
+            config.cache = 'reload';
+        }
 
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), timeout);
@@ -1955,40 +1995,56 @@ const Animations = {
         revealElements.forEach(el => observer.observe(el));
     },
 
-    // Page Transition
-    transitionPage(callback) {
-        const contentArea = document.getElementById('content-area');
-        if (!contentArea) {
-            callback();
+    // How long the old page may stay on screen while the new one loads. After that the new
+    // page's loading state is shown instead.
+    HOLD_MS: 250,
+    _swapSeq: 0,
+
+    // Page transition: the old page stays on screen until render() has finished (or HOLD_MS is
+    // over), then the two cross-fade once. Where the browser has no view transitions, or on the
+    // first load, the new page simply fades in. Resolves when render() is done.
+    async transitionPage(render) {
+        const area = document.getElementById('content-area');
+        const root = document.documentElement;
+        const still = document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const swap = ++this._swapSeq;
+        const fadeIn = () => {
+            if (area && area.animate && !still && swap === this._swapSeq) {
+                area.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
+            }
+        };
+        if (!area || still || swap === 1 || !document.startViewTransition) {
+            await render();
+            fadeIn();
+            this.initScrollReveal();
             return;
         }
 
-        if (this._transitionTimer) {
-            clearTimeout(this._transitionTimer);
-            this._transitionTimer = null;
-        }
-        if (this._enterTimer) {
-            clearTimeout(this._enterTimer);
-            this._enterTimer = null;
-        }
+        // Let the sidebar highlight paint first: the browser freezes the picture during the swap.
+        await new Promise(resolve => {
+            const timer = setTimeout(resolve, 50);
+            requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+        });
+        if (swap !== this._swapSeq) return render(); // a newer switch took over; render() returns early
 
-        // Exit animation
-        contentArea.classList.add('view-transition-exit');
-
-        this._transitionTimer = setTimeout(() => {
-            this._transitionTimer = null;
-            callback();
-
-            // Enter animation
-            contentArea.classList.remove('view-transition-exit');
-            contentArea.classList.add('view-transition-enter');
-
-            this._enterTimer = setTimeout(() => {
-                this._enterTimer = null;
-                contentArea.classList.remove('view-transition-enter');
-                this.initScrollReveal(); // Re-init for new content
-            }, 400);
-        }, 200);
+        let rendered = null;
+        let late = false;
+        root.classList.add('view-swap');
+        const transition = document.startViewTransition(() => {
+            rendered = Promise.resolve(render());
+            return Promise.race([
+                rendered,
+                new Promise(resolve => setTimeout(() => { late = true; resolve(); }, this.HOLD_MS))
+            ]);
+        });
+        transition.ready.catch(() => { /* skipped by a newer switch */ });
+        transition.finished.catch(() => {}).then(() => {
+            if (swap === this._swapSeq) root.classList.remove('view-swap');
+        });
+        await transition.updateCallbackDone.catch(() => {});
+        await rendered;
+        if (late) fadeIn(); // the loading state was visible, so ease the real page in as well
+        this.initScrollReveal();
     },
 
     // Stagger Animation
@@ -3283,6 +3339,7 @@ const Views = {
     init() {
         this.contentArea = document.getElementById('content-area');
         this.startRuntimePoll();
+        this.initPreload();
     },
 
     // Lazy-initialize a DOM element when it scrolls into view
@@ -3347,36 +3404,81 @@ const Views = {
         return this._loadSeq !== seq;
     },
 
+    // Data each view asks for first. preload() requests it when the pointer rests on a sidebar
+    // entry or tab and again on the click, so it is usually there when the view renders.
+    // 'fresh' entries are the ones the view reads with skipCache.
+    viewData: {
+        'dashboard': { cached: ['/api/dashboard_stats', '/api/projects', '/api/user_info', '/api/analytics/usage?days=30', '/api/invitations/pending'], fresh: ['/api/jobs/all'] },
+        'projects': { cached: ['/api/projects', '/api/jobs/api-stats'] },
+        'jobs': { fresh: ['/api/jobs/all'] },
+        'submit-job': { cached: ['/api/projects'] },
+        'files': { cached: ['/api/all_files_view', '/api/projects'] },
+        'usage': { cached: ['/api/analytics/usage?days=30', '/api/workers', '/api/analytics/quantum-status'] },
+        'settings': { cached: ['/api/user_info'], fresh: ['/api/user/preferences'] }
+    },
+
+    preload(viewName) {
+        const data = this.viewData[viewName];
+        if (data) {
+            (data.cached || []).forEach(url => API.get(url, { silent: true }).catch(() => {}));
+            (data.fresh || []).forEach(url => API.preloadFresh(url));
+        } else if (window.ServerViews && window.ServerViews.isView(viewName)) {
+            window.ServerViews.preload(viewName);
+        }
+    },
+
+    // Preload on hover intent (a short rest, not a pass-over) and on keyboard focus.
+    initPreload() {
+        const viewOf = (target) => {
+            const el = target && target.closest && target.closest('.nav-item[data-view], a.settings-subnav-link[href^="#"]');
+            if (!el) return null;
+            return el.dataset.view || el.getAttribute('href').slice(1);
+        };
+        let timer = null;
+        document.addEventListener('pointerover', (e) => {
+            clearTimeout(timer);
+            const view = viewOf(e.target);
+            if (view && view !== this.current) timer = setTimeout(() => this.preload(view), 60);
+        }, { passive: true });
+        document.addEventListener('focusin', (e) => {
+            const view = e.target.matches && e.target.matches(':focus-visible') ? viewOf(e.target) : null;
+            if (view && view !== this.current) this.preload(view);
+        });
+    },
+
     async load(viewName, options = {}) {
         console.log('[Views.load] viewName:', viewName, 'options:', options);
         const loadSeq = (this._loadSeq = (this._loadSeq || 0) + 1);
         const previousView = this.current;
-        if (previousView === 'visualizer' && viewName !== 'visualizer' && typeof this.cleanupMolVisRuntime === 'function') {
-            this.cleanupMolVisRuntime();
-        }
-        // Symmetric to the mol-vis cleanup above: strip the file-manager and
-        // dashboard full-frame classes so other views regain .content-area
-        // padding/scroll.
-        if (this.contentArea) {
-            this.contentArea.classList.remove('fm-fullframe');
-            this.contentArea.classList.remove('dash-fullframe');
-            this.contentArea.classList.remove('chat-fullframe');
-        }
         this.current = viewName;
         this.updateNavigation();
         this.updatePageTitle();
 
-        // Update breadcrumb navigation
+        // History and URL change now; the breadcrumb bar is redrawn with the page below,
+        // because showing or hiding it moves the page that is still on screen.
         if (typeof BreadcrumbManager !== 'undefined') {
-            BreadcrumbManager.update(viewName, options);
+            BreadcrumbManager.update(viewName, options, { render: false });
         }
 
-        // Use page transition animation
-        Animations.transitionPage(async () => {
+        this.preload(viewName);
+
+        return Animations.transitionPage(async () => {
+            // Runs even when a newer switch has taken over: the viewer must be released.
+            if (previousView === 'visualizer' && viewName !== 'visualizer' && typeof this.cleanupMolVisRuntime === 'function') {
+                this.cleanupMolVisRuntime();
+            }
             if (this.isStaleLoad(loadSeq)) return;
+            // Symmetric to the mol-vis cleanup above: strip the file-manager and
+            // dashboard full-frame classes so other views regain .content-area
+            // padding/scroll.
+            this.contentArea.classList.remove('fm-fullframe', 'dash-fullframe', 'chat-fullframe');
+            if (typeof BreadcrumbManager !== 'undefined') BreadcrumbManager.render();
+
             // Show view-matched skeleton loader
+            this._rendered = null;
             const skeletonHTML = this.getViewSkeleton(viewName);
             this.contentArea.innerHTML = skeletonHTML;
+            this.contentArea.scrollTop = 0;
 
             try {
                 switch (viewName) {
@@ -3470,6 +3572,9 @@ const Views = {
                     }
             }
                 if (this.isStaleLoad(loadSeq)) return;
+                this._rendered = viewName;
+                // Translate before the page is shown, not one frame later
+                if (window.i18n && window.i18n.updateUI) window.i18n.updateUI(this.contentArea);
                 // Announce view change for screen readers
                 SrAnnouncer.viewChanged(viewName);
 
@@ -3578,12 +3683,15 @@ const Views = {
         const seq = this._loadSeq;
         if (this.contentArea) {
             this.contentArea.classList.remove('dash-fullframe');
-            this.contentArea.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: center; min-height: 60vh; flex-direction: column; gap: 1rem;">
-                    <div class="spinner"></div>
-                    <div style="color: var(--color-text-secondary);">Loading dashboard…</div>
-                </div>
-            `;
+            // load() already shows a skeleton, and Refresh keeps the current numbers until the new ones are here.
+            if (this._rendered !== 'dashboard' && !this.contentArea.querySelector('.skeleton')) {
+                this.contentArea.innerHTML = `
+                    <div style="display: flex; align-items: center; justify-content: center; min-height: 60vh; flex-direction: column; gap: 1rem;">
+                        <div class="spinner"></div>
+                        <div style="color: var(--color-text-secondary);">Loading dashboard…</div>
+                    </div>
+                `;
+            }
         }
 
         try {
@@ -7007,10 +7115,12 @@ console.log(data);`
     // ---- Assignments & Gradebook (education mode) ----
 
     async renderMyEducation() {
+        const seq = this._loadSeq;
         const results = await Promise.allSettled([
             API.get('/api/education/my-classes'),
             API.get('/api/education/my-assignments'),
         ]);
+        if (this.isStaleLoad(seq)) return;
         const classesResp = results[0].status === 'fulfilled' ? results[0].value : null;
         const assignmentsResp = results[1].status === 'fulfilled' ? results[1].value : null;
         const classes = (classesResp && classesResp.classes) || [];
@@ -10110,6 +10220,7 @@ console.log(data);`
                 const view = btn.dataset.view;
                 document.getElementById('jobs-cards').style.display = view === 'cards' ? 'grid' : 'none';
                 document.getElementById('jobs-table-container').style.display = view === 'table' ? 'block' : 'none';
+                if (view === 'cards') Views.renderJobsCards();
             });
         });
 
@@ -10732,7 +10843,8 @@ console.log(data);`
     // Render jobs cards view
     renderJobsCards() {
         const cardsContainer = document.getElementById('jobs-cards');
-        if (!cardsContainer) return;
+        // Hidden behind the table: the view toggle builds the cards when they are shown.
+        if (!cardsContainer || cardsContainer.style.display === 'none') return;
 
         // Merge and sort individual jobs and batches by date
         const items = [];
@@ -11311,12 +11423,14 @@ console.log(data);`
 
     // Batch Jobs
     async renderBatch() {
+        const seq = this._loadSeq;
         console.log('Rendering batch tab...');
         
         const response = await API.get('/api/projects').catch(err => {
             console.error('Failed to fetch projects:', err);
             return [];
         });
+        if (this.isStaleLoad(seq)) return;
         
         // Ensure projects is always an array - handle API errors gracefully
         const projects = Array.isArray(response) ? response : [];
@@ -11787,7 +11901,9 @@ console.log(data);`
 
     // Teams View
     async renderTeams() {
+        const seq = this._loadSeq;
         const response = await API.get('/api/teams');
+        if (this.isStaleLoad(seq)) return;
         // Ensure teams is always an array - handle API errors gracefully
         const teams = Array.isArray(response) ? response : [];
         if (!Array.isArray(response)) {
@@ -12452,6 +12568,7 @@ console.log(data);`
                 </div>
             `;
         } catch (error) {
+            if (this.isStaleLoad(seq)) return;
             console.error('Error rendering admin panel:', error);
             this.contentArea.innerHTML = `
                 <div class="card">
@@ -12643,6 +12760,7 @@ console.log(data);`
     // Settings View
     async renderSettings() {
         const seq = this._loadSeq;
+        const securityRequest = API.get('/api/user/preferences', { skipCache: true }).catch(() => ({}));
         const userInfo = await API.get('/api/user_info');
         if (this.isStaleLoad(seq)) return;
 
@@ -12651,7 +12769,7 @@ console.log(data);`
         // skipCache: never render a security toggle from the 30s GET cache — it
         // would show a stale state after the user just toggled it (the cache is
         // not invalidated by the POST until the TTL lapses).
-        const securityPrefs = await API.get('/api/user/preferences', { skipCache: true }).catch(() => ({}));
+        const securityPrefs = await securityRequest;
         if (this.isStaleLoad(seq)) return;
         const rememberMeEnabled = securityPrefs.remember_me_enabled !== false;
         const twoFaTrustEnabled = securityPrefs.two_fa_trust_ip_enabled === true;
@@ -14836,8 +14954,10 @@ if signature == expected:
     // API Documentation View
 
     async renderUserModels() {
+        const seq = this._loadSeq;
         try {
             const response = await API.get('/api/user-models');
+            if (this.isStaleLoad(seq)) return;
             const models = response.status === 'success' ? response.models : [];
 
             const totalRuns = models.reduce((sum, m) => sum + (parseInt(m.total_jobs_run) || 0), 0);
@@ -14936,6 +15056,7 @@ if signature == expected:
     },
 
     async renderUserModelBuilder(options = {}) {
+        const seq = this._loadSeq;
         const isEdit = !!options.modelId;
         let model = {};
 
@@ -14953,6 +15074,7 @@ if signature == expected:
                 const response = await API.get(`/api/user-models/${options.modelId}`);
                 model = response.model;
             } catch (error) {
+                if (this.isStaleLoad(seq)) return;
                 Toast.error('Failed to load model details');
                 Views.load('user-models');
                 return;
@@ -14967,6 +15089,8 @@ if signature == expected:
                 project_id: projects.length > 0 ? projects[0].id : null
             };
         }
+
+        if (this.isStaleLoad(seq)) return;
 
         const title = isEdit ? 'Edit Model' : 'New Custom Model';
         const buttonText = isEdit ? 'Save Changes' : 'Create Model';
@@ -18881,8 +19005,9 @@ if signature == expected:
         let selectedDays = 30;
 
         const renderCharts = async (days) => {
-            // 1. Render Skeleton UI immediately
-            this.contentArea.innerHTML = `
+            const seq = this._loadSeq;
+            // 1. Render Skeleton UI immediately (7/30/90 days keeps the current charts until the new ones are ready)
+            if (this._rendered !== 'usage') this.contentArea.innerHTML = `
                 ${this.createHeroBanner({
                     gradient: 'linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%)',
                     icon: `<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">
@@ -18923,18 +19048,14 @@ if signature == expected:
                 <div class="grid grid-2" style="margin-bottom: var(--space-6);">
                     <div class="card">
                         <div class="card-header"><h3 class="card-title">Daily Activity</h3></div>
-                        <div class="card-body"><div style="height: 300px; position: relative;"><canvas id="activity-chart"></canvas></div></div>
+                        <div class="card-body"><div class="skeleton" style="height: 300px;"></div></div>
                     </div>
                     <div class="card">
                         <div class="card-header"><h3 class="card-title">Compute Time</h3></div>
-                        <div class="card-body"><div style="height: 300px; position: relative;"><canvas id="compute-chart"></canvas></div></div>
+                        <div class="card-body"><div class="skeleton" style="height: 300px;"></div></div>
                     </div>
                 </div>
             `;
-
-            // Draw skeleton charts
-            this.renderSkeletonChart('activity-chart');
-            this.renderSkeletonChart('compute-chart');
 
             try {
                 const [response, workersResponse, quantumStatus] = await Promise.all([
@@ -18942,6 +19063,7 @@ if signature == expected:
                     API.get('/api/workers').catch(() => []),
                     API.get('/api/analytics/quantum-status').catch(() => null),
                 ]);
+                if (this.isStaleLoad(seq)) return;
 
                 // Debug: Log the API response
                 console.log('Analytics API Response:', response);
@@ -20171,7 +20293,10 @@ if signature == expected:
             const intervalTime = totalDuration / points;
 
             const revealInterval = setInterval(() => {
-                if (currentPoint < points) {
+                if (!ctx.isConnected) { // the page was left
+                    clearInterval(revealInterval);
+                    chart.destroy();
+                } else if (currentPoint < points) {
                     chart.data.datasets[0].data[currentPoint] = skeletonData[currentPoint];
                     chart.update('none');
                     currentPoint++;
@@ -20179,6 +20304,7 @@ if signature == expected:
                     clearInterval(revealInterval);
                     // Fade in the fill with a smooth transition
                     setTimeout(() => {
+                        if (!ctx.isConnected) return;
                         chart.data.datasets[0].backgroundColor = backgroundColorDark;
                         chart.update({
                             duration: 533, // ~0.53 seconds (0.8s / 1.5)
@@ -33462,10 +33588,12 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     async renderBunches(options) {
         // Check if module is available globally
         const module = window.BunchesModule;
+        const seq = this._loadSeq;
 
         if (module && module.loadData) {
              try {
                  await module.loadData();
+                 if (this.isStaleLoad(seq)) return;
                  module.render(this.contentArea);
              } catch (e) {
                  console.error('Error rendering bunches:', e);
@@ -33621,6 +33749,9 @@ const App = {
         window.addEventListener('hashchange', () => {
             // Standalone surfaces are pinned to a single view - see App.init().
             if (window.PHONOS_BOOT_VIEW) return;
+            const restored = BreadcrumbManager.restoredHash;
+            BreadcrumbManager.restoredHash = null;
+            if (restored === window.location.hash) return; // popstate loaded it
             const hash = window.location.hash.slice(1);
             console.log('[hashchange]', hash);
             const route = BreadcrumbManager.parseUrlHash();
@@ -34061,12 +34192,15 @@ const App = {
     formatDate(dateString) {
         if (!dateString) return 'Unknown';
         const date = new Date(dateString);
-        return date.toLocaleDateString('en-US', {
+        if (Number.isNaN(date.getTime())) return 'Invalid Date';
+        // Building a formatter is slow and lists call this once per row, so keep one.
+        this._dateFormat = this._dateFormat || new Intl.DateTimeFormat('en-US', {
             month: 'short',
             day: 'numeric',
             hour: '2-digit',
             minute: '2-digit'
         });
+        return this._dateFormat.format(date);
     },
 
     formatBytes(bytes) {
@@ -49858,6 +49992,7 @@ const App = {
             csrf: window.PHONOS_CONFIG && window.PHONOS_CONFIG.csrfToken,
             onOpenJob: (jobId) => App.showJobDetails(jobId),
             onOpenFile: (fileId, name) => App.previewFile(fileId, name),
+            onOpenChat: copilotOn ? (chatId) => window.open('/agent?project=' + Number(projectId) + '&chat=' + Number(chatId), '_blank', 'noopener') : null,
             onAsk: copilotOn ? (text) => App._askProjectCopilot(projectId, text) : null,
         });
         this._projectGraphs[projectId] = { host, view };

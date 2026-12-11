@@ -164,6 +164,9 @@ def _public(row, *, with_content: bool = True) -> dict:
     return item
 
 
+ANY = object()      # every project (the user's own screens); Copilot passes the chat's project
+
+
 def create(db, *, user_id: int, chat_id: int | None, project_id: int | None, kind: str, title: str,
            content: str, language: str = "", note: str = "") -> dict:
     ensure_schema(db)
@@ -190,10 +193,10 @@ def create(db, *, user_id: int, chat_id: int | None, project_id: int | None, kin
 
 
 def update(db, *, user_id: int, uid: str, content: str | None = None, title: str | None = None,
-           note: str = "", find: str | None = None, replace: str | None = None) -> dict:
+           note: str = "", find: str | None = None, replace: str | None = None, project_id=ANY) -> dict:
     """Store a new version. Either full ``content`` or a ``find``/``replace`` edit."""
     ensure_schema(db)
-    current = get(db, user_id, uid)
+    current = get(db, user_id, uid, project_id=project_id)
     if not current:
         raise ArtifactError("Artifact not found.")
     if current.get("version", 1) >= MAX_VERSIONS:
@@ -222,15 +225,23 @@ def update(db, *, user_id: int, uid: str, content: str | None = None, title: str
     return get(db, user_id, uid) or {}
 
 
+def _project_clause(project_id) -> tuple[str, tuple]:
+    if project_id is ANY:
+        return "", ()
+    return (" AND project_id IS NULL", ()) if project_id is None else (" AND project_id = %s", (int(project_id),))
+
+
 def _owner_clause(user_id: int | None) -> tuple[str, tuple]:
     if user_id is None:
         return "", ()
     return " AND user_id = %s", (user_id,)
 
 
-def get(db, user_id: int | None, uid: str, version: int | None = None) -> dict | None:
+def get(db, user_id: int | None, uid: str, version: int | None = None, *, project_id=ANY) -> dict | None:
     ensure_schema(db)
     clause, params = _owner_clause(user_id)
+    extra, more = _project_clause(project_id)
+    clause, params = clause + extra, params + more
     if version:
         row = db.execute(
             "SELECT * FROM phonos_agent_artifacts WHERE uid = %s AND version = %s AND deleted_at IS NULL" + clause,

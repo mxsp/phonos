@@ -22,6 +22,7 @@
     {% include '_i18n_scripts.html' %}
     <script defer src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    {% set molstar_defer = True %}
     {% include '_molstar_head.html' %}
     <style>
         /* Standalone shell: fit cleanly beneath the beta banner without vertical overflow. */
@@ -88,7 +89,6 @@
         <main class="main-content" role="main">
             <header class="header">
                 <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-                    {% include '_app_switcher.html' %}
                     <h1 class="header-title" id="page-title" style="font-size:14px;margin:0;">3D Analytics</h1>
                 </div>
                 <div class="header-actions" style="display:flex;align-items:center;gap:8px;">

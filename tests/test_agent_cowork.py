@@ -257,6 +257,7 @@ def test_approval_deny_and_approve(cowork, monkeypatch, fake_shell):
     for decision, expect_ran in (("deny", 0), ("approve", 1)):
         monkeypatch.setattr(runner, "stream_completion", _script(script))
         chat_id = _chat(client)
+        client.put(f"/api/agent/chats/{chat_id}/prefs", json={"privilege_level": "ask"})
         stop = threading.Event()
         _decide_when_pending(decision, stop)
         try:

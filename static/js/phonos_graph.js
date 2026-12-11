@@ -324,7 +324,17 @@
             (neighbours[e.src] = neighbours[e.src] || {})[e.dst] = true;
             (neighbours[e.dst] = neighbours[e.dst] || {})[e.src] = true;
         });
-        const radius = function (key) { return nodeRadius(degree[key]) * S.nodeSize; };
+        // A graph that is only partly shown knows each node's real number of relationships.
+        nodes.forEach(function (node) { if (node.degree > (degree[node.key] || 0)) degree[node.key] = node.degree; });
+        // One SVG element per node and line is fine for hundreds. Larger graphs are painted on a canvas under
+        // the (then empty) SVG, which keeps the gestures, the zoom and the settings.
+        const big = nodes.length > 400 || edges.length > 1200;
+        const radius = function (key) { return nodeRadius(degree[key]) * S.nodeSize * (big ? 0.5 : 1); };
+        // Hubs of a large graph need more room around them; the sliders still work, from a stronger base.
+        const forces = !big ? S : {
+            get repel() { return S.repel * 4; }, get linkForce() { return S.linkForce; },
+            get linkDistance() { return S.linkDistance * 0.8; }, get center() { return S.center * 0.7; },
+        };
 
         // ---- bodies: a node drawn before starts where it was (positions live in memo.pos, which holds these
         // very objects, so they survive a refresh); a new one starts beside a placed neighbour, else on a spiral.
@@ -356,9 +366,9 @@
         };
         seed(false);
         const sim = createSimulation(ranked.map(function (node) { return body[node.key]; }),
-            edges.map(function (e) { return { source: body[e.src], target: body[e.dst] }; }), S);
+            edges.map(function (e) { return { source: body[e.src], target: body[e.dst] }; }), forces);
         sim.alpha = warm === nodes.length ? 0 : (warm / nodes.length > 0.6 ? 0.3 : 1);
-        if (!S.autorun) sim.settle(300);
+        if (!S.autorun && !big) sim.settle(300);
 
         const svg = svgEl('svg', { viewBox: '0 0 ' + width + ' ' + height, class: 'pg-graph-svg',
             role: 'group', 'aria-label': 'Knowledge graph with ' + nodes.length + ' nodes and ' + edges.length + ' relationships' });
@@ -424,10 +434,16 @@
             return { d: d2, at: at };
         };
         const setMarker = function (rec, hot) {
+            if (big) return;
             if (S.arrows) rec.el.setAttribute('marker-end', 'url(#' + (hot ? arrowHot : arrow) + ')');
             else rec.el.removeAttribute('marker-end');
         };
         edgeRecs.forEach(function (rec) {
+            if (big) {
+                (incident[rec.e.src] = incident[rec.e.src] || []).push(rec);
+                (incident[rec.e.dst] = incident[rec.e.dst] || []).push(rec);
+                return;
+            }
             const path = svgEl('path', { class: 'pg-graph-edge' });
             const title = svgEl('title', {});
             title.textContent = (byKey[rec.e.src].name || rec.e.src) + ' —' + rec.e.rel + '→ ' + (byKey[rec.e.dst].name || rec.e.dst);
@@ -444,7 +460,7 @@
         const nodeEls = {};
         const circles = {};
         const texts = {};
-        nodes.forEach(function (node) {
+        if (!big) nodes.forEach(function (node) {
             const r = radius(node.key);
             const g = svgEl('g', { class: 'pg-graph-node', tabindex: '0', role: 'button',
                 'aria-label': node.label + ' ' + (node.name || node.key) + ', ' + (degree[node.key] || 0) + ' relationships' });
@@ -463,15 +479,18 @@
             nodeLayer.appendChild(g);
         });
         const placeNode = function (key) {
+            if (big) { paint(); return; }
             const b = body[key];
             nodeEls[key].setAttribute('transform', 'translate(' + b.x.toFixed(2) + ',' + b.y.toFixed(2) + ')');
         };
         const placeEdge = function (rec) {
+            if (big) return;
             const geo = geometry(rec);
             rec.el.setAttribute('d', geo.d);
             if (rec.label) { const p = geo.at(rec.labelT); rec.label.setAttribute('x', p.x); rec.label.setAttribute('y', p.y); }
         };
         const drawAll = function () {
+            if (big) { paint(); return; }
             nodes.forEach(function (node) { placeNode(node.key); });
             edgeRecs.forEach(placeEdge);
         };
@@ -481,9 +500,12 @@
         let selectedKey = null;
         let typeLabel = null;
         let hits = [];
+        let hitSet = {};
+        let searching = false;
         let hitIndex = -1;
         const paintFocus = function () {
             const key = hoverKey || selectedKey;
+            if (big) { paint(); return; }
             svg.classList.toggle('has-focus', !!key);
             const near = key ? (neighbours[key] || {}) : {};
             Object.keys(nodeEls).forEach(function (k) {
@@ -513,6 +535,7 @@
         };
         const paintType = function () {
             svg.classList.toggle('has-type', !!typeLabel);
+            if (big) paint();
             Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.toggle('is-type', !!typeLabel && byKey[k].label === typeLabel); });
             legend.querySelectorAll('.pg-graph-legend-item').forEach(function (item) {
                 const on = item.dataset.label === typeLabel;
@@ -523,6 +546,123 @@
 
         // ---- zoom and pan (in viewBox units; the viewBox is the visible window onto the layout)
         let scale = 1; let tx = 0; let ty = 0;
+
+        // ---- large graphs: everything is painted on one canvas, at most once per frame
+        const paintCanvas = big ? h('canvas', { class: 'pg-graph-paint', 'aria-hidden': 'true' }) : null;
+        let paintQueued = 0;
+        const paint = function () {
+            if (!big || paintQueued) return;
+            paintQueued = requestAnimationFrame(function () { paintQueued = 0; if (host.isConnected) paintNow(); });
+        };
+        const nearest = function (c) {   // the node under a point (viewBox units)
+            const x = (c.x - tx) / scale; const y = (c.y - ty) / scale;
+            let best = null; let bestD = Infinity;
+            for (let i = 0; i < nodes.length; i += 1) {
+                const b = body[nodes[i].key]; const dx = b.x - x; const dy = b.y - y;
+                const d = Math.sqrt(dx * dx + dy * dy) - radius(nodes[i].key);
+                if (d < bestD) { bestD = d; best = nodes[i].key; }
+            }
+            return bestD * scale <= 5 ? best : null;
+        };
+        const paintNow = function () {
+            const dpr = Math.min(2, window.devicePixelRatio || 1);
+            if (paintCanvas.width !== Math.round(width * dpr) || paintCanvas.height !== Math.round(height * dpr)) {
+                paintCanvas.width = Math.round(width * dpr); paintCanvas.height = Math.round(height * dpr);
+                paintCanvas.style.height = height + 'px';
+            }
+            const ctx = paintCanvas.getContext('2d');
+            const css = getComputedStyle(host);
+            const pick = function (name, other) { return css.getPropertyValue(name).trim() || other; };
+            const accent = pick('--pg-graph-accent', '#a882ff'); const plain = pick('--pg-graph-node', '#9a9a9a');
+            const line = pick('--pg-graph-line', 'rgba(220,221,222,0.17)'); const ink = pick('--pg-graph-text', '#dadada');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, width, height);
+            ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * tx, dpr * ty);
+            const x0 = -tx / scale - 40; const x1 = (width - tx) / scale + 40;
+            const y0 = -ty / scale - 40; const y1 = (height - ty) / scale + 40;
+            const key = hoverKey || selectedKey;
+            const near = key ? (neighbours[key] || {}) : {};
+            const found = hits.length ? hitSet : null;
+            const lit = function (node) {
+                if (key) return node.key === key || !!near[node.key];
+                if (searching) return !!(found && found[node.key]);
+                return !typeLabel || node.label === typeLabel;
+            };
+            const muted = !!key || searching || !!typeLabel;
+            ctx.lineWidth = S.linkWidth / Math.max(scale, 1);
+            ctx.globalAlpha = muted ? 0.3 : 1;
+            ctx.strokeStyle = line;
+            ctx.beginPath();
+            edgeRecs.forEach(function (rec) {
+                const a = body[rec.e.src]; const b = body[rec.e.dst];
+                if (Math.max(a.x, b.x) < x0 || Math.min(a.x, b.x) > x1 || Math.max(a.y, b.y) < y0 || Math.min(a.y, b.y) > y1) return;
+                ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+            });
+            ctx.stroke();
+            const hot = key ? (incident[key] || []) : [];
+            if (hot.length) {
+                ctx.globalAlpha = 1; ctx.strokeStyle = accent; ctx.lineWidth = 1.6 * S.linkWidth / Math.max(scale, 1);
+                ctx.beginPath();
+                hot.forEach(function (rec) { const a = body[rec.e.src]; const b = body[rec.e.dst]; ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); });
+                ctx.stroke();
+            }
+            const groups = new Map();
+            const inView = [];
+            ranked.forEach(function (node) {
+                const b = body[node.key];
+                if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) return;
+                inView.push(node);
+                const id = (lit(node) ? '1' : '0') + (node.key === key ? accent : (S.colorGroups ? graphColor(node.label, labels) : plain));
+                if (!groups.has(id)) groups.set(id, []);
+                groups.get(id).push(node);
+            });
+            const least = 1.3 / scale;
+            groups.forEach(function (list, id) {
+                ctx.globalAlpha = id.charAt(0) === '1' ? 1 : 0.16;
+                ctx.fillStyle = id.slice(1);
+                ctx.beginPath();
+                list.forEach(function (node) {
+                    const b = body[node.key]; const r = Math.max(least, radius(node.key));
+                    ctx.moveTo(b.x + r, b.y); ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
+                });
+                ctx.fill();
+            });
+            if (selectedKey && body[selectedKey]) {
+                const b = body[selectedKey];
+                ctx.globalAlpha = 1; ctx.strokeStyle = accent; ctx.lineWidth = 2.4 / scale;
+                ctx.beginPath(); ctx.arc(b.x, b.y, radius(selectedKey) + 3 / scale, 0, Math.PI * 2); ctx.stroke();
+            }
+            // Names: the hovered node and its neighbours first, then the best connected ones, where there is room.
+            const taken = {};
+            const size = 11.5 / scale;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineJoin = 'round';
+            const name = function (node, strong) {
+                const b = body[node.key]; const ny = b.y + radius(node.key) + 3 / scale;
+                const cx = Math.round((b.x * scale + tx) / 96); const cy = Math.round((ny * scale + ty) / 16);
+                if (!strong && (taken[cx + ':' + cy] || taken[(cx - 1) + ':' + cy] || taken[(cx + 1) + ':' + cy])) return false;
+                taken[cx + ':' + cy] = true;
+                const text = String(node.name || node.key).slice(0, 32);
+                ctx.font = (strong ? '600 ' : '') + size + 'px Inter, sans-serif';
+                ctx.strokeStyle = 'rgba(20, 20, 22, 0.85)'; ctx.lineWidth = 3 / scale;
+                ctx.strokeText(text, b.x, ny);
+                ctx.fillStyle = strong ? '#fff' : ink;
+                ctx.fillText(text, b.x, ny);
+                return true;
+            };
+            ctx.globalAlpha = 1;
+            if (key && byKey[key]) name(byKey[key], true);
+            let room = Math.max(12, Math.round(width * height / 14000));
+            for (let i = 0; i < inView.length && room > 0; i += 1) {
+                if (inView[i].key !== key && (!muted || lit(inView[i])) && name(inView[i], false)) room -= 1;
+            }
+            if (key && (key === selectedKey || hot.length <= 14)) {
+                ctx.font = 10 / scale + 'px ui-monospace, monospace'; ctx.fillStyle = accent;
+                hot.slice(0, 40).forEach(function (rec) {
+                    const p = geometry(rec).at(rec.e.src === key ? 0.62 : 0.38);
+                    ctx.fillText(rec.e.rel.replace(/_/g, ' ').toLowerCase(), p.x, p.y);
+                });
+            }
+        };
         let userView = false;   // the user zoomed, panned or dragged: stop fitting the view to the layout
         const apply = function () {
             view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + scale + ')');
@@ -533,6 +673,7 @@
             svg.classList.toggle('no-text', fade <= 0.01);   // faded out: skip drawing the names at all
             svg.style.setProperty('--pg-link-w', String(S.linkWidth));
             svg.classList.toggle('is-grouped', !!S.colorGroups);
+            if (big) paint();
         };
         const toSvg = function (clientX, clientY) {
             const ctm = svg.getScreenCTM();
@@ -543,7 +684,7 @@
             return { x: out.x, y: out.y };
         };
         const zoomAt = function (factor, cx, cy) {
-            const next = Math.max(0.1, Math.min(8, scale * factor));
+            const next = Math.max(big ? 0.02 : 0.1, Math.min(8, scale * factor));
             const f = next / scale;
             tx = cx - (cx - tx) * f; ty = cy - (cy - ty) * f;
             scale = next;
@@ -559,7 +700,7 @@
                 minY = Math.min(minY, b.y - r); maxY = Math.max(maxY, b.y + r + 18);
             });
             const pad = 28;
-            const s = Math.max(0.1, Math.min(2.2, Math.min(width / (maxX - minX + pad * 2), height / (maxY - minY + pad * 2))));
+            const s = Math.max(big ? 0.02 : 0.1, Math.min(2.2, Math.min(width / (maxX - minX + pad * 2), height / (maxY - minY + pad * 2))));
             const x = width / 2 - s * (minX + maxX) / 2;
             const y = height / 2 - s * (minY + maxY) / 2;
             if (smooth) { scale += (s - scale) * 0.12; tx += (x - tx) * 0.12; ty += (y - ty) * 0.12; }
@@ -585,6 +726,7 @@
             width = next;
             svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
             if (userView) { tx += shift; apply(); } else fit(false);
+            if (big) paint();
         };
         if (window.ResizeObserver) {
             host._pgResize = new ResizeObserver(function () { resize(); });
@@ -594,7 +736,8 @@
         // ---- the live loop. It runs while the layout is warm and stops by itself once it stands still; a drag
         // or a changed force warms it up again. Only with autorun, or once for "Animate".
         let frame = 0;
-        let oneShot = false;
+        let follow = null;                 // a node picked from the search or the list stays centred while the layout settles
+        let oneShot = big && !S.autorun;   // a large layout unfolds in view instead of blocking the page
         // While it moves, a large graph draws only the names next to the focus (text is the costly part).
         if (nodes.length > 250) svg.classList.add('is-large');
         const stop = function () { if (frame) cancelAnimationFrame(frame); frame = 0; svg.classList.remove('is-moving'); };
@@ -602,9 +745,12 @@
             frame = 0;
             if (!host.isConnected) return;
             svg.classList.add('is-moving');
-            sim.tick();
+            const until = performance.now() + 14;
+            do { sim.tick(); } while (big && !S.autorun && sim.alpha > 0.01 && performance.now() < until);
+            if (big && !S.autorun && sim.alpha <= 0.01 && !sim.alphaTarget) sim.alpha = 0;   // good enough, stand still
             drawAll();
-            if (!userView) fit(true);
+            if (follow && body[follow]) centerOn(follow);
+            else if (!userView) fit(true);
             if (sim.alpha > sim.alphaMin || sim.alphaTarget > 0) frame = requestAnimationFrame(step);
             else { oneShot = false; svg.classList.remove('is-moving'); }
         };
@@ -615,6 +761,7 @@
         host._pgStop = stop;
         let settleQueued = 0;
         const reheat = function () {
+            if (big) oneShot = true;
             if (S.autorun || oneShot) { kick(0.35); return; }
             if (settleQueued) return;
             settleQueued = requestAnimationFrame(function () {   // a slider fires often: settle once per frame
@@ -631,6 +778,7 @@
             selectedKey = key && byKey[key] ? key : null;
             memo.selected = selectedKey;
             paintFocus();
+            follow = center ? selectedKey : null;
             if (selectedKey && center) centerOn(selectedKey);
             opts.onSelect(selectedKey ? byKey[selectedKey] : null);
         };
@@ -643,6 +791,7 @@
 
         svg.addEventListener('wheel', function (event) {
             event.preventDefault();
+            follow = null;
             const c = toSvg(event.clientX, event.clientY);
             zoomAt(event.deltaY < 0 ? 1.15 : 1 / 1.15, c.x, c.y);
         }, { passive: false });
@@ -651,15 +800,24 @@
         let gesture = null;
         svg.addEventListener('pointerdown', function (event) {
             if (event.button !== 0) return;
+            follow = null;
             const nodeEl = event.target.closest ? event.target.closest('.pg-graph-node') : null;
             const c = toSvg(event.clientX, event.clientY);
-            gesture = { id: event.pointerId, key: nodeEl ? nodeEl.dataset.key : null, start: c, x: event.clientX, y: event.clientY, tx: tx, ty: ty, moved: false };
+            gesture = { id: event.pointerId, key: big ? nearest(c) : (nodeEl ? nodeEl.dataset.key : null), start: c, x: event.clientX, y: event.clientY, tx: tx, ty: ty, moved: false };
             if (gesture.key) {
                 const b = body[gesture.key];
                 gesture.grab = { x: (c.x - tx) / scale - b.x, y: (c.y - ty) / scale - b.y };
             }
             try { svg.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
         });
+        if (big) {
+            svg.addEventListener('pointermove', function (event) {
+                if (gesture) return;
+                const key = nearest(toSvg(event.clientX, event.clientY));
+                if (key !== hoverKey) { hoverKey = key; svg.style.cursor = key ? 'pointer' : ''; paint(); }
+            });
+            svg.addEventListener('pointerleave', function () { if (hoverKey && !gesture) { hoverKey = null; paint(); } });
+        }
         svg.addEventListener('pointermove', function (event) {
             if (!gesture || event.pointerId !== gesture.id) return;
             if (!gesture.moved && Math.abs(event.clientX - gesture.x) + Math.abs(event.clientY - gesture.y) < 4) return;
@@ -698,7 +856,7 @@
         svg.addEventListener('pointerup', endGesture);
         svg.addEventListener('pointercancel', endGesture);
         svg.addEventListener('dblclick', function (event) {
-            if (event.target.closest && event.target.closest('.pg-graph-node')) return;
+            if (big ? nearest(toSvg(event.clientX, event.clientY)) : (event.target.closest && event.target.closest('.pg-graph-node'))) return;
             fit(false);
         });
         nodeLayer.addEventListener('pointerover', function (event) {
@@ -728,6 +886,7 @@
 
         // ---- settings panel (gear, top right), as in Obsidian: Filters, Display, Forces
         const restyle = function () {
+            if (big) { apply(); return; }
             nodes.forEach(function (node) {
                 const r = radius(node.key);
                 circles[node.key].setAttribute('r', r);
@@ -826,6 +985,7 @@
             stop();
             sim.alphaTarget = 0;
             oneShot = false;
+            if (sim.alpha > sim.alphaMin && big) { oneShot = true; kick(); return; }
             if (sim.alpha > sim.alphaMin) { sim.settle(300); drawAll(); if (!userView) fit(false); }
         });
 
@@ -835,7 +995,8 @@
             btn.title = label;
             return btn;
         };
-        const stage = h('div', { class: 'pg-graph-stage' }, [
+        const stage = h('div', { class: 'pg-graph-stage' + (big ? ' is-big' : '') }, [
+            paintCanvas,
             svg,
             h('div', { class: 'pg-graph-controls' }, [autorun, gear]),
             panel,
@@ -881,8 +1042,12 @@
                         || (node.aliases || []).some(function (alias) { return String(alias).toLowerCase().indexOf(q) >= 0; });
                 }).map(function (node) { return node.key; });
                 hitIndex = -1;
+                hitSet = {};
+                hits.forEach(function (k) { hitSet[k] = true; });
+                searching = !!q;
                 svg.classList.toggle('has-search', !!q);
-                Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.toggle('is-hit', hits.indexOf(k) >= 0); });
+                if (big) paint();
+                Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.toggle('is-hit', !!hitSet[k]); });
                 return hits.length;
             },
             // Select and centre the next search hit; returns its position (1-based) or 0.
@@ -962,6 +1127,7 @@
                 if (sum.papers) parts.push(sum.papers + ' paper' + (sum.papers === 1 ? '' : 's'));
                 if (sum.members) parts.push(sum.members + ' member' + (sum.members === 1 ? '' : 's'));
                 if (data.jobs) parts.push(data.jobs + ' job' + (data.jobs === 1 ? '' : 's'));
+                if (data.chats) parts.push(data.chats + ' chat' + (data.chats === 1 ? '' : 's'));
                 if (data.files) parts.push(data.files + ' file' + (data.files === 1 ? '' : 's'));
                 const detail = parts.length ? (' (' + parts.join(', ') + ')') : '';
                 const aiTag = data.ai_enriched ? ' · AI enriched' : '';
@@ -990,7 +1156,7 @@
                 project ? button('Import data', 'pg-btn pg-btn-sm', async function () {
                     try {
                         const data = await api('POST', '/graph/import' + projectQuery('?'), projectPayload({}));
-                        status.textContent = 'Imported ' + data.jobs + ' jobs, ' + data.files + ' files, ' + data.models + ' models.';
+                        status.textContent = 'Imported ' + data.jobs + ' jobs, ' + data.files + ' files, ' + data.models + ' models, ' + (data.chats || 0) + ' chats.';
                         load();
                     } catch (err) { showError(err.message); }
                 }, 'download') : null,
@@ -1160,6 +1326,13 @@
             ]));
             side.appendChild(h('code', { class: 'pg-graph-key', text: node.key }));
             if ((node.aliases || []).length) side.appendChild(h('p', { class: 'pg-muted pg-graph-aliases', text: 'Also: ' + node.aliases.join(', ') }));
+            if (node.clipped) {   // long texts are sent when the node is opened
+                api('GET', '/graph/node?key=' + encodeURIComponent(node.key) + projectQuery('&')).then(function (data) {
+                    const full = (data.nodes || []).find(function (n) { return n.key === node.key; });
+                    node.clipped = false;
+                    if (full) { node.props = full.props; if (memo.selected === node.key) showNode(node); }
+                }).catch(function () { /* the short texts stay */ });
+            }
             const props = node.props || {};
             const keys = Object.keys(props);
             if (keys.length) {
@@ -1172,7 +1345,7 @@
             }
             const rels = (current.edges || []).filter(function (e) { return e.src === node.key || e.dst === node.key; });
             if (rels.length) {
-                side.appendChild(h('div', { class: 'pg-tool-detail-label', text: 'Relationships (' + rels.length + ')' }));
+                side.appendChild(h('div', { class: 'pg-tool-detail-label', text: 'Relationships (' + (node.degree > rels.length ? rels.length + ' of ' + node.degree + ' shown' : rels.length) + ')' }));
                 const ul = h('ul', { class: 'pg-graph-rels' });
                 const names = {};
                 (current.nodes || []).forEach(function (n) { names[n.key] = n.name || n.key; });
@@ -1193,10 +1366,51 @@
                 side.appendChild(ul);
             }
             side.appendChild(h('div', { class: 'pg-settings-actions' }, [
+                node.degree > rels.length ? button('Show its neighbours', 'pg-btn pg-btn-sm', function () { expand(node.key); }, 'plus') : null,
+                /^(chat|question):/.test(node.key) && props.chat_id && given(opts.onOpenChat) ? button('Open chat', 'pg-btn pg-btn-sm', function () { opts.onOpenChat(props.chat_id); }, 'external') : null,
                 given(opts.onAsk) ? button('Ask about this', 'pg-btn pg-btn-sm', function () { opts.onAsk('Using the knowledge graph, tell me about ' + node.key + ' (' + node.name + '): '); }, 'spark') : null,
                 /^job:/.test(node.key) && given(opts.onOpenJob) ? button('Open job', 'pg-btn pg-btn-sm', function () { opts.onOpenJob(node.key.slice(4), node.name); }, 'external') : null,
                 /^file:/.test(node.key) && given(opts.onOpenFile) ? button('Open file', 'pg-btn pg-btn-sm', function () { opts.onOpenFile(node.key.slice(5), node.name); }, 'external') : null,
             ]));
+        };
+
+        // Bring a node and its neighbours into a view that shows only part of the graph.
+        const expand = async function (key) {
+            try {
+                const data = await api('GET', '/graph/node?key=' + encodeURIComponent(key) + projectQuery('&'));
+                const have = {};
+                current.nodes.forEach(function (n) { have[n.key] = n; });
+                (data.nodes || []).forEach(function (n) { if (!have[n.key]) { have[n.key] = n; current.nodes.push(n); } });
+                const links = {};
+                const id = function (e) { return e.src + '\u0000' + e.rel + '\u0000' + e.dst; };
+                current.edges.forEach(function (e) { links[id(e)] = true; });
+                (data.edges || []).forEach(function (e) { if (!links[id(e)]) current.edges.push(e); });
+                const center = have[data.center || key];
+                if (center) center.degree = 0;   // everything the server sends is here now
+                memo.selected = data.center || key;
+                draw();
+                if (graph) graph.select(memo.selected, true);
+            } catch (err) { showError(err.message); }
+        };
+
+        // Matches outside the drawn part of a large graph, offered next to the search field's result.
+        const findEverywhere = async function (q) {
+            try {
+                const data = await api('GET', '/graph/search?q=' + encodeURIComponent(q) + projectQuery('&'));
+                if (search.value.trim() !== q) return;
+                const drawn = {};
+                current.nodes.forEach(function (n) { drawn[n.key] = true; });
+                const extra = (data.nodes || []).filter(function (n) { return !drawn[n.key]; });
+                if (!extra.length) return;
+                clear(side);
+                side.appendChild(h('div', { class: 'pg-tool-detail-label', text: 'Also in the graph, not drawn yet' }));
+                const ul = h('ul', { class: 'pg-graph-rels' });
+                extra.forEach(function (n) {
+                    ul.appendChild(h('li', {}, [h('span', { class: 'pg-muted', text: n.label + ' ' }),
+                        button(n.name || n.key, 'pg-link-btn', function () { expand(n.key); })]));
+                });
+                side.appendChild(ul);
+            } catch (err) { /* the matches in view are still marked */ }
         };
 
         // Search marks the matches in place (no new layout); the first match is selected and centred.
@@ -1208,7 +1422,11 @@
             // Same text again (Enter): go on to the next match instead of starting over.
             if (q !== lastQuery || !jump) { hitCount = graph.highlight(q); lastQuery = q; }
             if (!q) { hitsLine.textContent = ''; return; }
-            if (!hitCount) { hitsLine.textContent = 'No match'; return; }
+            if (!hitCount) {
+                hitsLine.textContent = current.truncated ? 'No match in view' : 'No match';
+                if (current.truncated) findEverywhere(q);
+                return;
+            }
             const at = jump ? graph.next() : 0;
             hitsLine.textContent = at ? at + ' of ' + hitCount : hitCount + (hitCount === 1 ? ' match' : ' matches');
         };
@@ -1232,8 +1450,8 @@
                 current = await api('GET', graphUrl());
                 if (!display) display = JSON.parse(JSON.stringify(current.display || { labels_off: [], sources_off: [], rels_off: [] }));
                 const stats = current.stats || {};
-                status.textContent = (current.filtered ? (current.nodes.length + ' of ') : '') + (stats.nodes || 0) + ' nodes · ' + (stats.edges || 0) + ' edges'
-                    + (current.filtered ? ' (view filtered)' : '') + (current.truncated ? ' (showing the most recent)' : '');
+                status.textContent = (current.filtered || current.truncated ? (current.nodes.length + ' of ') : '') + (stats.nodes || 0) + ' nodes · ' + (stats.edges || 0) + ' edges'
+                    + (current.filtered ? ' (view filtered)' : '') + (current.truncated ? ' (best connected and newest; search finds the rest)' : '');
                 updateBadges();
                 draw();
             } catch (err) {

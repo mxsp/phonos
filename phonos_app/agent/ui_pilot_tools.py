@@ -26,7 +26,7 @@ import threading
 import time
 from typing import Any
 
-from . import page_context
+from . import boundary, page_context
 from .tools import ToolContext, ToolError, ToolSpec, _schema
 
 RESULT_TTL = 120
@@ -84,6 +84,7 @@ def put_result(user_id: int, call_id: str, payload: dict) -> dict:
         "summary": page_context._text(raw.get("summary") or "", 320),
         "error": page_context._text(raw.get("error") or "", 320) if raw.get("error") else "",
         "data": _clean_item(raw.get("data"), 180) if raw.get("data") is not None else {},
+        "page": page_context.sanitize(raw.get("page")),
     }
     encoded = json.dumps(item, ensure_ascii=False)
     if len(encoded.encode("utf-8")) > MAX_RESULT_BYTES:
@@ -137,6 +138,16 @@ def _wait_browser(ctx: ToolContext, action: str, args: dict) -> dict:
             return {"ok": False, "error": "Stopped by the user while waiting for the UI action."}
         res = get_result(ctx.user_id, call_id, since=since)
         if res is not None:
+            pid = boundary.bound_project(ctx)
+            if pid is not None and not boundary.page_inside(ctx.db, pid, res.get("page")):
+                # The action may happen; what the page says stays on the page.
+                if action == "ui_inspect":
+                    return {"ok": False, "outside_project": True,
+                            "error": "The open page does not belong to this project, so its content is not available "
+                                     "here. Open the project's page first (ui_navigate) or use the project tools."}
+                done = bool(res.get("ok"))
+                return {"ok": done, "data": {}, "outside_project": True,
+                        **({"summary": f"{action} was carried out."} if done else {"error": f"{action} failed."})}
             if not res.get("ok"):
                 return {
                     "ok": False,

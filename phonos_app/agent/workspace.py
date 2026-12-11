@@ -608,12 +608,14 @@ def snapshot(user_id: int) -> set[str]:
 
 
 def unpack(db, user_id: int, data: bytes, *, prefix: str = "copilot", chat_id: int | None = None,
-           pushed: set[str] | None = None) -> dict:
+           pushed: set[str] | None = None, since: int | None = None) -> dict:
     """Copy files back from a container tar; only regular files, logged as changes.
 
     ``pushed`` is the set of files sent into the container before the command.
     A file from that set that no longer exists in the container was deleted
-    there, so it is deleted here too (logged and undoable).
+    there, so it is deleted here too (logged and undoable).  With ``since`` (a container that was not
+    emptied first) a file that was neither sent nor written after that time is a leftover of an earlier
+    run and stays out: it may have been deleted here, or never belonged here.
     """
     changed: list[str] = []
     skipped: list[str] = []
@@ -635,6 +637,8 @@ def unpack(db, user_id: int, data: bytes, *, prefix: str = "copilot", chat_id: i
             if any(part in SKIP_DIRS for part in clean.split("/")):
                 continue
             seen.add(clean)
+            if since is not None and clean not in (pushed or set()) and int(member.mtime or 0) < since:
+                continue
             if member.size > MAX_UPLOAD_BYTES:
                 skipped.append(clean)
                 continue

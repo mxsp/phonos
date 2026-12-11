@@ -13,7 +13,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from phonos_app.agent import harness, runner, settings as agent_settings, tools, ui_pilot_tools  # noqa: E402
+from phonos_app.agent import autonomy, harness, runner, settings as agent_settings, tools, ui_pilot_tools  # noqa: E402
 
 
 class _DummyDB:
@@ -37,21 +37,24 @@ class _DummyDB:
 def test_privilege_levels_defined():
     from phonos_app.agent import store
 
-    assert agent_settings.PRIVILEGE_LEVELS == ("ask", "auto", "ui_pilot")
+    assert agent_settings.PRIVILEGE_LEVELS == ("smart", "ask", "auto", "ui_pilot")
     assert "privilege_level" in store.PREF_KEYS
     assert "superadmin" in store.PREF_KEYS
 
 
-def test_ui_pilot_tools_gated_to_level_3():
+def test_ui_tools_are_offered_at_every_level_but_clicks_ask():
     spec = tools.TOOLS["ui_inspect"]
     assert spec.ui_pilot_only is True
-    assert not tools.tool_available(spec, privilege_level="ask", is_admin=True)
-    assert not tools.tool_available(spec, privilege_level="auto", is_admin=True)
-    assert tools.tool_available(spec, privilege_level="ui_pilot", is_admin=False)
+    for level in agent_settings.PRIVILEGE_LEVELS:
+        assert tools.tool_available(spec, privilege_level=level, is_admin=False)
+        ctx = tools.ToolContext(db=_DummyDB(), user_id=7, privilege_level=level)
+        asks = bool(autonomy.approval_reason(autonomy.Autonomy(level), tools.TOOLS["ui_click"], {"text": "x"}, ctx))
+        assert asks is (level != "ui_pilot")
+        assert not autonomy.approval_reason(autonomy.Autonomy(level), spec, {}, ctx)
 
-    ctx_l2 = tools.ToolContext(db=_DummyDB(), user_id=7, is_admin=True, privilege_level="auto")
+    ctx_none = tools.ToolContext(db=_DummyDB(), user_id=7, is_admin=True, privilege_level="nonsense")
     with pytest.raises(tools.ToolError, match="Level 3"):
-        tools.execute_tool(ctx_l2, "ui_inspect", {})
+        tools.execute_tool(ctx_none, "ui_inspect", {})
 
 
 def test_superadmin_tools_strictly_require_admin_and_checkbox():
@@ -202,7 +205,7 @@ def test_work_modes_prompt_injection_and_store_key():
     assert "Baller Mode" in w_baller
     assert "verifiably achieved" in w_baller
     assert "Zero early stopping" in w_baller
-    assert "8 concurrent specialist subagents" in w_baller
+    assert "8 concurrent specialist subagents" in w_baller and "32 steps per block" in w_baller
     assert "Adversarial Critic" in w_baller
 
     p_baller = harness.build(
@@ -213,7 +216,7 @@ def test_work_modes_prompt_injection_and_store_key():
 
 
 def test_runner_privilege_resolution():
-    assert runner.resolve_privilege_level({}, {}) == "ask"
+    assert runner.resolve_privilege_level({}, {}) == "smart"
     assert runner.resolve_privilege_level({}, {"privilege_level": "ui_pilot"}) == "ui_pilot"
     assert runner.resolve_privilege_level({}, {}, {"write_mode": True}) == "auto"
     assert runner.resolve_superadmin({"is_admin": False}, {"superadmin": True}) is False

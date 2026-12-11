@@ -16,8 +16,8 @@ A command run:
 Every run is approved by the user in the chat unless the chat's permission mode
 is *auto*, and each run is written to the audit log.
 
-Backends: ``backend="sandbox"`` (the default for model-written code) runs in the
-user's Phonos Sandbox (``helpers/sandbox_container.py``: scientific Python, no
+Backends: ``backend="sandbox"`` (the default for model-written code, and the only one in a
+project chat) runs in the project's own container, the Phonos Sandbox (``helpers/sandbox_container.py``: scientific Python, no
 network by default, no Phonos token, read-only root filesystem);
 ``backend="shell"`` runs in the Phonos Shell as before (needed for the
 ``phonos`` CLI, which calls the Phonos API with the user's token).
@@ -43,6 +43,7 @@ DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 900
 WORKDIR = "/home/phonos/copilot"
 SHELL_UID = 1000
+CLEAN = f"mkdir -p {WORKDIR} && find {WORKDIR} -mindepth 1 -delete"
 
 
 class ShellUnavailable(Exception):
@@ -208,27 +209,39 @@ def run(db, *, user_id: int, username: str, phonos_url: str, command: str, timeo
     timeout_s = max(5, min(int(timeout_s or DEFAULT_TIMEOUT), MAX_TIMEOUT))
     started = time.monotonic()
     sandbox = backend == "sandbox"
-    if sandbox:
-        cid = sbx.ensure(user_id, network=network)
-        env = list(SANDBOX_ENV)
-    else:
-        cid = sc.ensure(user_id, username, phonos_url)
-        env = None
-    pushed: set[str] = set()
-    if sync:
-        pushed = workspace.snapshot(owner)
-        _put_archive(cid, workspace.pack(owner, uid=SHELL_UID, gid=SHELL_UID))
-    else:
-        # Make sure the working directory exists even without a sync.
-        _put_archive(cid, _empty_dir_tar())
-    result = _exec(cid, user_id, username, phonos_url, command, timeout_s, should_stop, env=env)
-    if sandbox:
-        sbx.touch(user_id)
-    synced = {"changed": [], "deleted": [], "skipped": []}
-    if sync:
-        data = _get_archive(cid)
-        if data:
-            synced = workspace.unpack(db, owner, data, chat_id=chat_id, pushed=pushed)
+    project_id = getattr(owner, "project_id", None)
+    if project_id is not None and not sandbox:
+        raise ValueError("Code of a project runs in the project's own container only.")
+    in_project = {} if project_id is None else {"project_id": int(project_id)}
+    box = sbx.owner_of(user_id, project_id)
+    with sbx.running(box if sandbox else ("shell", user_id)) as alone:
+        if sandbox:
+            cid = sbx.ensure(user_id, network=network, **in_project)
+            env = list(SANDBOX_ENV)
+        else:
+            cid = sc.ensure(user_id, username, phonos_url)
+            env = None
+        pushed: set[str] = set()
+        since = None
+        if sync:
+            pushed = workspace.snapshot(owner)
+            if sandbox and alone:
+                # The container shows exactly the workspace: nothing from earlier runs is left to come back.
+                _exec(cid, user_id, username, phonos_url, CLEAN, 60, env=env)
+            else:
+                since = int(time.time())
+            _put_archive(cid, workspace.pack(owner, uid=SHELL_UID, gid=SHELL_UID))
+        else:
+            # Make sure the working directory exists even without a sync.
+            _put_archive(cid, _empty_dir_tar())
+        result = _exec(cid, user_id, username, phonos_url, command, timeout_s, should_stop, env=env)
+        if sandbox:
+            sbx.touch(user_id, **in_project)
+        synced = {"changed": [], "deleted": [], "skipped": []}
+        if sync:
+            data = _get_archive(cid)
+            if data:
+                synced = workspace.unpack(db, owner, data, chat_id=chat_id, pushed=pushed, since=since)
     result.update({
         "command": command,
         "duration_s": round(time.monotonic() - started, 2),
@@ -239,7 +252,7 @@ def run(db, *, user_id: int, username: str, phonos_url: str, command: str, timeo
         "files_deleted": synced.get("deleted", []),
         "files_skipped": synced.get("skipped", []),
     })
-    _audit(user_id, command, result, container=sbx.container_name(user_id) if sandbox else sc.container_name(user_id))
+    _audit(user_id, command, result, container=sbx.container_name(box) if sandbox else sc.container_name(user_id))
     return result
 
 

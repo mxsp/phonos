@@ -74,7 +74,7 @@ from datetime import datetime, timezone
 # cowork and science catalogs at its end.
 from . import chat_summary  # noqa: E402
 from .tools import TOOLS, ToolContext, ToolError, execute_tool, schemas_for  # isort: skip
-from . import approvals, feedback, harness, routing, session_graph, settings as agent_settings, store, subagents, toolcalls
+from . import approvals, autonomy, boundary, feedback, harness, routing, session_graph, settings as agent_settings, store, subagents, toolcalls
 from . import tools as tool_registry
 from .concurrency import pause
 from .context_budget import compact_history, compact_turn, total_size
@@ -252,20 +252,18 @@ def _now() -> datetime:
 
 
 def permission_mode(settings: dict, prefs: dict) -> str:
-    lvl = str(prefs.get("privilege_level") or "").strip().lower()
-    if lvl in agent_settings.PRIVILEGE_LEVELS:
-        return "ask" if lvl == "ask" else "auto"
-    mode = str(prefs.get("permission") or settings.get("permission_default") or "ask")
-    return mode if mode in agent_settings.PERMISSION_MODES else "ask"
+    """``ask`` | ``smart`` | ``auto`` for approval-gated tools (see ``autonomy``)."""
+    return autonomy.resolve(settings, prefs).permission
 
 
 def resolve_privilege_level(settings: dict, prefs: dict, chat: dict | None = None) -> str:
-    lvl = str((prefs or {}).get("privilege_level") or "").strip().lower()
-    if lvl in agent_settings.PRIVILEGE_LEVELS:
-        return lvl
-    if (chat or {}).get("write_mode") or permission_mode(settings, prefs or {}) == "auto":
-        return "auto"
-    return "ask"
+    return autonomy.resolve(settings, prefs, chat).level
+
+
+def turn_steps(settings: dict, free: autonomy.Autonomy) -> int:
+    """Tool steps of one block of a turn; Baller mode raises a lower setting."""
+    steps = max(1, min(agent_settings.numeric(settings, "max_steps", 10, int), MAX_STEPS_CAP))
+    return max(steps, autonomy.BALLER_STEPS) if free.baller else steps
 
 
 def resolve_superadmin(user: dict, prefs: dict) -> bool:
@@ -280,14 +278,16 @@ def system_prompt(db, user: dict, chat: dict, context: dict | None, *, prefs: di
                   shell_ready: bool = False, scope=None, tools: list[dict] | None = None,
                   text_tools: bool = False, settings: dict | None = None, model: str = "",
                   packs_loaded: set[str] | None = None, browser_ready: bool = False, knowledge: str = "",
-                  extra_session: str = "") -> str:
+                  extra_session: str = "", max_steps: int | None = None) -> str:
     """The assembled system prompt (harness + session + rules + operator instruction)."""
     current = settings if settings is not None else agent_settings.read_settings(db)
     prefs = prefs or {}
-    max_steps = max(1, min(agent_settings.numeric(current, "max_steps", 10, int), MAX_STEPS_CAP))
+    free = autonomy.resolve(current, prefs, chat, user)
+    if max_steps is None:
+        max_steps = turn_steps(current, free)
     return harness.build(
         db, user, chat, context, settings=current, prefs=prefs, shell_ready=shell_ready, scope=scope,
-        mode=permission_mode(current, prefs), max_steps=max_steps, tools=tools, text_tools=text_tools,
+        mode=free.permission, max_steps=max_steps, tools=tools, text_tools=text_tools,
         model=model, packs_loaded=packs_loaded, browser_ready=browser_ready, knowledge=knowledge,
         extra_session=extra_session,
     )
@@ -368,6 +368,12 @@ def _approval_summary(name: str, args: dict) -> str:
     if name == "phonos_cli":
         raw = args.get("args")
         return "phonos " + (" ".join(map(str, raw)) if isinstance(raw, list) else str(raw or ""))
+    if name == "ui_click":
+        return str(args.get("text") or args.get("selector") or "")[:400]
+    if name in ("ui_input", "ui_fill_form"):
+        fields = args.get("fields") if isinstance(args.get("fields"), list) else [args]
+        return "\n".join(f"{f.get('label') or f.get('placeholder') or f.get('selector')}: {f.get('value')}"
+                         for f in fields if isinstance(f, dict))[:2000]
     return json.dumps(args, ensure_ascii=False)[:4000]
 
 
@@ -404,7 +410,9 @@ def run_stream(
     orchestrator = routing.chat_route(db, settings, chat, prefs)  # chat's choice, else the admin default
     profile_id, model = orchestrator.profile, orchestrator.model
     effort = str(prefs.get("effort") or settings.get("reasoning_effort") or "")
-    mode = permission_mode(settings, prefs)
+    free = autonomy.resolve(settings, prefs, chat, user)
+    mode = free.permission
+    settings = routing.with_chat_agents(db, settings, prefs)
     scope = None
     if chat.get("project_id"):
         from . import project_scope
@@ -416,7 +424,8 @@ def run_stream(
             return
         # Tools default to the open entity: make the chat's project that entity unless the
         # page already points at something inside it (a job or file).
-        context = dict(context or {})
+        context = dict(boundary.page(db, scope.project_id, context) or {})
+        settings = {**settings, "exec_backend": "sandbox"}  # the project's own container
         if not context.get("entity"):
             context["entity"] = {"type": "project", "id": scope.project_id, "label": scope.name}
     # Files attached to this message (uploaded into the chat's workspace by the composer).
@@ -484,6 +493,8 @@ def run_stream(
         "model": model,
         "profile": profile_id,
         "permission": mode,
+        "level": free.level,
+        "baller": free.baller,
         "effort": effort,
     }
     ge = _graph_event(turn_graph_delta)
@@ -515,9 +526,11 @@ def run_stream(
 
     web_enabled = bool(settings.get("web_enabled"))
     is_admin = bool(user.get("is_admin"))
-    onboarding_mode = str(prefs.get("tour_mode") or "").strip().lower() == "onboarding"
-    privilege_level = resolve_privilege_level(settings, prefs, chat)
-    superadmin = False if onboarding_mode else resolve_superadmin(user, prefs)
+    onboarding_mode = autonomy.is_tour(prefs)
+    privilege_level, superadmin, is_baller = free.level, free.superadmin, free.baller
+    max_steps = turn_steps(settings, free)
+    # The prompt states the block size; extensions during the turn announce themselves.
+    prompt_steps = max_steps
     shell_enabled = bool(settings.get("shell_enabled", True))
     shell_ready = False
     if is_admin and shell_enabled and not onboarding_mode:
@@ -531,22 +544,22 @@ def run_stream(
         browser_ready = bool(browser_mod.availability(is_admin).get("available"))
     tool_loading = str(settings.get("tool_loading") or "deferred")
     packs_loaded: set[str] = set(prefs.get("tools_loaded") or []) | tool_registry.packs_for_turn(prompt, context)
-    if privilege_level == "ui_pilot" or onboarding_mode:
-        packs_loaded.add("ui_pilot")
+    if (privilege_level == "ui_pilot" and not is_baller) or onboarding_mode:
+        packs_loaded.add("ui_pilot")  # smart and Baller chats load it when the message or the model asks for it
     if superadmin:
         packs_loaded.add("admin")
     packs_loaded &= set(tool_registry.PACKS)
     available_specs = tool_registry.available_specs(
         web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready,
         browser_enabled=browser_ready, privilege_level=privilege_level, superadmin=superadmin,
-        onboarding_mode=onboarding_mode)
+        onboarding_mode=onboarding_mode, exclude=boundary.hidden_tools(scope))
     available = {spec.name for spec in available_specs}
 
     def offered_tools() -> list[dict]:
         return schemas_for(web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready,
                            packs=None if (tool_loading == "all" or onboarding_mode) else packs_loaded,
                            browser_enabled=browser_ready, privilege_level=privilege_level, superadmin=superadmin,
-                           onboarding_mode=onboarding_mode)
+                           onboarding_mode=onboarding_mode, exclude=boundary.hidden_tools(scope))
 
     tools = offered_tools()
     known = {tool["function"]["name"] for tool in tools}
@@ -585,7 +598,8 @@ def run_stream(
                              tools=tools, text_tools=text_tools, settings=settings, model=model,
                              packs_loaded=None if tool_loading == "all" else packs_loaded,
                              browser_ready=browser_ready, knowledge=knowledge,
-                             extra_session=journal_text + chat_summary.prompt_block(chat_digest))
+                             extra_session=journal_text + chat_summary.prompt_block(chat_digest),
+                             max_steps=prompt_steps)
 
     messages = [{"role": "system", "content": build_system()}]
     history = store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int),
@@ -611,21 +625,14 @@ def run_stream(
               "reasoning_tokens": 0, "tool_calls": 0, "tool_errors": 0, "retries": 0}
     turn_started = time.monotonic()
 
-    work_mode = str(prefs.get("work_mode") or "semi").strip().lower()
-    if work_mode not in agent_settings.WORK_MODES:
-        work_mode = "semi"
-    is_baller = (work_mode == "baller" and not onboarding_mode)
-    max_steps = max(1, min(agent_settings.numeric(settings, "max_steps", 10, int), MAX_STEPS_CAP))
-    if is_baller:
-        max_steps = max(max_steps, 32)
     temperature = agent_settings.numeric(settings, "temperature", 0.2, float)
     timeout_s = agent_settings.numeric(settings, "timeout_s", 180, int)
     max_tokens = agent_settings.numeric(settings, "max_tokens", 8192, int)
     auto_continue = True if is_baller else bool(settings.get("auto_continue", True))
-    max_extensions = 10 if is_baller else MAX_EXTENSIONS
-    max_continuations = 6 if is_baller else MAX_CONTINUATIONS
-    sub_max_parallel = 8 if is_baller else subagents.MAX_PARALLEL
-    sub_max_steps = 24 if is_baller else subagents.SUB_MAX_STEPS
+    max_extensions = autonomy.BALLER_EXTENSIONS if is_baller else MAX_EXTENSIONS
+    max_continuations = autonomy.BALLER_CONTINUATIONS if is_baller else MAX_CONTINUATIONS
+    sub_max_parallel = autonomy.BALLER_PARALLEL if is_baller else subagents.MAX_PARALLEL
+    sub_max_steps = autonomy.BALLER_SUB_STEPS if is_baller else subagents.SUB_MAX_STEPS
     # Agents: each role runs on its own endpoint + model (see ``routing``); a failing agent endpoint
     # retries on the orchestrator's route.
     sub_extras = routing.tool_extras(db, settings, orchestrator)
@@ -651,6 +658,7 @@ def run_stream(
         **sub_extras,
         "should_stop": cancel_event.is_set,
         "scope": scope,
+        "personal_chat": scope is None,
     })
     tool_ctx = ToolContext(
         db=db,
@@ -658,7 +666,7 @@ def run_stream(
         is_admin=is_admin,
         chat_id=chat["id"],
         context=context,
-        auto_run=False if onboarding_mode else (bool(chat.get("write_mode")) or privilege_level in ("auto", "ui_pilot")),
+        auto_run=free.auto_run,
         user=user,
         privilege_level=privilege_level,
         superadmin=superadmin,
@@ -1088,7 +1096,8 @@ def run_stream(
                         db.rollback()
                     result, ok = {"ok": False, "error": problem}, False
                 else:
-                    needs_approval = bool(spec and spec.approval and mode != "auto")
+                    ask_why = autonomy.approval_reason(free, spec, parsed, tool_ctx) if spec is not None else ""
+                    needs_approval = bool(ask_why)
                     yield {
                         "type": "tool_call",
                         "id": call_id,
@@ -1111,7 +1120,7 @@ def run_stream(
                     result = None
                     ok = True
                     # -- approval gate ------------------------------------------------
-                    if spec is not None and spec.approval and mode != "auto":
+                    if needs_approval:
                         approval_id = approvals.create(chat["id"])
                         approval_summary = _approval_summary(name, parsed)
                         yield {
@@ -1120,6 +1129,7 @@ def run_stream(
                             "id": call_id,
                             "name": name,
                             "summary": approval_summary,
+                            "reason": ask_why,
                             "arguments": parsed,
                         }
                         try:
@@ -1172,7 +1182,7 @@ def run_stream(
                     # -- subagents (streamed) ---------------------------------------
                     if result is None and spec is not None and spec.special == "delegate" and app is not None:
                         try:
-                            tasks = parse_delegate_args(name, parsed)
+                            tasks = parse_delegate_args(name, parsed, sub_max_parallel)
                         except ToolError as exc:
                             result, ok = {"ok": False, "error": str(exc)}, False
                             error_kind = "invalid_args"
@@ -1487,6 +1497,9 @@ def run_stream(
                 from . import transcripts
 
                 fresh = store.get_chat(db, user["id"], chat["id"]) or chat
-                transcripts.save(db, fresh, scope, user.get("username") or "")
+                if transcripts.save(db, fresh, scope, user.get("username") or ""):
+                    from . import chat_graph_sync
+
+                    chat_graph_sync.sync_chat(db, fresh, turn=graph_turn_index)
             except Exception:  # noqa: BLE001 - the transcript must never break a turn
                 db.rollback()

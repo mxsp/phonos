@@ -33,7 +33,8 @@ MAX_ITEMS = 60
 # work (they appear under "Other" as soon as the graph contains them).
 LAYERS: dict[str, dict] = {
     "phonos": {"title": "Phonos project data",
-               "labels": ["Project", "Job", "File", "Model", "Pipeline", "Flow", "Artifact", "Notebook", "Member"]},
+               "labels": ["Project", "Job", "File", "Model", "Pipeline", "Flow", "Artifact", "Notebook", "Member",
+                          "Chat", "Question", "Database"]},
     "proteins": {"title": "Proteins & genomics",
                  "labels": ["Protein", "Structure", "Gene", "Organism", "Pocket", "Pathway", "Disease"]},
     "molecules": {"title": "Small molecules",
@@ -48,6 +49,7 @@ SOURCES: dict[str, str] = {
     "auto_map": "Auto-mapped from project files, jobs, chat & entities",
     "enrich": "Fetched from public databases (UniProt, PubChem, ...)",
     "copilot": "Added by Copilot",
+    "chat": "From Copilot chats (what each question used and produced)",
 }
 
 _LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")

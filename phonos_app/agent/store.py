@@ -513,6 +513,7 @@ def auto_title(chat: dict, prompt: str) -> str:
 PREF_KEYS = (
     "permission", "effort", "profile", "plan", "transcript", "checkpoint",
     "tools_loaded", "agent_graph", "privilege_level", "superadmin", "tour_mode", "work_mode",
+    "sub_profile", "sub_model",
 )
 
 

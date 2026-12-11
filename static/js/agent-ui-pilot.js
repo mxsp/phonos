@@ -840,6 +840,12 @@
         return 'Running UI action…';
     }
 
+    // Which project the page shows: the server keeps the content of other projects out of a project chat.
+    function currentPage() {
+        const ctx = window.PhonosAgentContext;
+        try { return ctx && typeof ctx.collect === 'function' ? ctx.collect() : null; } catch (err) { return null; }
+    }
+
     function postResult(callId, res) {
         return fetch('/api/agent/ui-pilot/result', {
             method: 'POST',
@@ -848,7 +854,7 @@
                 'Content-Type': 'application/json',
                 'X-CSRFToken': csrfToken(),
             },
-            body: JSON.stringify(Object.assign({ call_id: callId }, res)),
+            body: JSON.stringify(Object.assign({ call_id: callId, page: currentPage() }, res)),
         }).catch(function () { /* best-effort */ });
     }
 

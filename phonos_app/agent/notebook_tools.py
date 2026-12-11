@@ -19,6 +19,7 @@ import re
 import time
 import uuid
 
+from . import boundary
 from .tools import ToolContext, ToolError, ToolSpec, _int, _schema
 
 MAX_SOURCE_CHARS = 4000
@@ -58,6 +59,9 @@ def _load(ctx: ToolContext, nid: int, *, write: bool = False) -> dict:
     if not row:
         raise ToolError("Notebook not found.", kind="not_found")
     row = dict(row)
+    bound = boundary.bound_project(ctx)
+    if bound is not None and row.get("project_id") != bound:
+        raise ToolError("Notebook not found.", kind="not_found")
     owner = row.get("creator_id") == ctx.user_id
     if not owner and not row.get("project_role"):
         raise ToolError("You have no access to this notebook.", kind="permission")

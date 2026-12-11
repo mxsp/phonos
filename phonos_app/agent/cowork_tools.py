@@ -26,7 +26,7 @@ import secrets
 from datetime import datetime
 
 from . import notes as notes_store
-from . import shell_exec, subagents, workspace
+from . import boundary, shell_exec, subagents, workspace
 from .tools import (
     ToolContext,
     ToolError,
@@ -358,7 +358,7 @@ def save_note(ctx: ToolContext, args: dict) -> dict:
     try:
         note = notes_store.save(ctx.db, ctx.user_id, args.get("title"), args.get("content") or "",
                                 tags=args.get("tags"), pinned=args.get("pinned"),
-                                append=bool(args.get("append")))
+                                append=bool(args.get("append")), project_id=boundary.bound_project(ctx))
     except notes_store.NoteError as exc:
         raise ToolError(str(exc)) from exc
     return {"ok": True, "note": {"id": note["id"], "title": note["title"], "pinned": note["pinned"]},
@@ -366,13 +366,14 @@ def save_note(ctx: ToolContext, args: dict) -> dict:
 
 
 def list_notes(ctx: ToolContext, args: dict) -> dict:
-    items = notes_store.search(ctx.db, ctx.user_id, str(args.get("query") or ""), limit=_int(args.get("limit"), default=50) or 50)
+    items = notes_store.search(ctx.db, ctx.user_id, str(args.get("query") or ""), limit=_int(args.get("limit"), default=50) or 50,
+                               project_id=boundary.bound_project(ctx))
     return {"ok": True, "notes": items, "summary": f"{len(items)} note(s)."}
 
 
 def read_note(ctx: ToolContext, args: dict) -> dict:
     try:
-        note = notes_store.get(ctx.db, ctx.user_id, args.get("title"))
+        note = notes_store.get(ctx.db, ctx.user_id, args.get("title"), project_id=boundary.bound_project(ctx))
     except notes_store.NoteError as exc:
         raise ToolError(str(exc)) from exc
     if not note:
@@ -382,7 +383,8 @@ def read_note(ctx: ToolContext, args: dict) -> dict:
 
 def delete_note(ctx: ToolContext, args: dict) -> dict:
     try:
-        deleted = notes_store.delete(ctx.db, ctx.user_id, title=args.get("title"))
+        deleted = notes_store.delete(ctx.db, ctx.user_id, title=args.get("title"),
+                                     project_id=boundary.bound_project(ctx))
     except notes_store.NoteError as exc:
         raise ToolError(str(exc)) from exc
     if not deleted:
@@ -412,6 +414,8 @@ MAX_FIGURE_BYTES = 360 * 1024
 
 
 def _backend(ctx: ToolContext) -> str:
+    if boundary.bound_project(ctx) is not None:
+        return "sandbox"  # the project's own container; the Phonos Shell can reach the whole account
     backend = str((ctx.extras or {}).get("exec_backend") or "sandbox")
     return backend if backend in ("sandbox", "shell") else "sandbox"
 
@@ -665,15 +669,16 @@ SUBAGENT_RESULT_HINT = (
 )
 
 
-def parse_delegate_args(name: str, args: dict) -> list[dict]:
+def parse_delegate_args(name: str, args: dict, max_parallel: int | None = None) -> list[dict]:
+    cap = max_parallel or subagents.MAX_PARALLEL
     if name == "delegate_task":
         task = str(args.get("task") or "").strip()
         if not task:
             raise ToolError('Parameter "task" is required.')
         return [{"task": task, "role": args.get("role"), "context": args.get("context")}]
     tasks = args.get("tasks")
-    if not isinstance(tasks, list) or not 2 <= len(tasks) <= subagents.MAX_PARALLEL:
-        raise ToolError("delegate_parallel needs 2 to 4 tasks.")
+    if not isinstance(tasks, list) or not 2 <= len(tasks) <= cap:
+        raise ToolError(f"delegate_parallel needs 2 to {cap} tasks in this chat.", kind="invalid_args")
     clean = []
     for item in tasks:
         if not isinstance(item, dict) or not str(item.get("task") or "").strip():
@@ -777,14 +782,14 @@ COWORK_SPECS = [
              _schema({"title": {"type": "string"}}, ["title"]), delete_note, "Memory", mutates=True),
 
     # terminal
-    ToolSpec("run_command", "Run a bash command in the code sandbox (Debian, Python 3.12 with numpy/pandas/scipy/matplotlib/biopython/rdkit/scikit-learn; no network unless enabled) with the workspace as working directory (~/copilot). Files written there sync back to the workspace; new PNG/SVG/CSV files become artifacts. The user approves each run. For the phonos CLI use phonos_cli.",
+    ToolSpec("run_command", "Run a bash command in the code sandbox (Debian, Python 3.12 with numpy/pandas/scipy/matplotlib/biopython/rdkit/scikit-learn; no network unless enabled) with the workspace as working directory (~/copilot). Files written there sync back to the workspace; new PNG/SVG/CSV files become artifacts. For the phonos CLI use phonos_cli.",
              _schema({"command": {"type": "string"}, "timeout_s": {"type": "integer", "description": "5-900, default 120"},
                       "sync_workspace": {"type": "boolean"}}, ["command"]),
              run_command, "Terminal", approval=True, admin_only=True, mutates=True),
-    ToolSpec("run_python", "Run a self-contained Python 3 script in the code sandbox (numpy, pandas, scipy, matplotlib, seaborn, biopython, rdkit, scikit-learn, statsmodels), working directory = workspace. The script is saved under .copilot/. Print results; save figures (plt.savefig) and tables to the working directory — they become artifacts. The user approves each run. For step-by-step exploration use python_session.",
+    ToolSpec("run_python", "Run a self-contained Python 3 script in the code sandbox (numpy, pandas, scipy, matplotlib, seaborn, biopython, rdkit, scikit-learn, statsmodels), working directory = workspace. The script is saved under .copilot/. Print results; save figures (plt.savefig) and tables to the working directory — they become artifacts. For step-by-step exploration use python_session.",
              _schema({"code": {"type": "string"}, "timeout_s": {"type": "integer"}}, ["code"]),
              run_python, "Terminal", approval=True, admin_only=True, mutates=True),
-    ToolSpec("python_session", "Run a cell in a persistent Python session in the code sandbox: variables, imports and loaded data survive between calls (like a notebook). The value of a trailing expression is shown; open matplotlib figures are saved to figures/ and become artifacts. reset=true starts a fresh session. The user approves each run.",
+    ToolSpec("python_session", "Run a cell in a persistent Python session in the code sandbox: variables, imports and loaded data survive between calls (like a notebook). The value of a trailing expression is shown; open matplotlib figures are saved to figures/ and become artifacts. reset=true starts a fresh session.",
              _schema({"code": {"type": "string"}, "reset": {"type": "boolean"}, "timeout_s": {"type": "integer"}}),
              python_session, "Terminal", approval=True, admin_only=True, mutates=True),
     ToolSpec("phonos_cli", "Run the `phonos` CLI in the Phonos Shell as the user (e.g. 'models', 'routes jobs', 'describe <route>', 'call GET /api/...', 'deploy <model>'). Arguments only, no shell syntax. The user approves each run.",
@@ -801,8 +806,8 @@ COWORK_SPECS = [
              _schema({"task": _BRIEF, "role": _ROLE, "context": _CONTEXT,
                       "save_as_artifacts": {"type": "boolean"}}, ["task"]),
              delegate_task, "Planning", special="delegate"),
-    ToolSpec("delegate_parallel", "Run 2-4 independent sub-tasks at the same time, one subagent each, in a single step: e.g. literature on the target + UniProt/PDB facts + a look at the project's job results, or one helper per paper, protein, compound or candidate to compare. Much faster than making the same calls one by one, and their tool output stays out of your context; you get one written answer per helper. Helpers have the read-only tools in this project and cannot see this chat: give each a self-contained brief. save_as_artifacts=true keeps each answer as a Markdown artifact.",
-             _schema({"tasks": {"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "properties": {
+    ToolSpec("delegate_parallel", "Run 2-4 independent sub-tasks (up to 8 in Baller mode) at the same time, one subagent each, in a single step: e.g. literature on the target + UniProt/PDB facts + a look at the project's job results, or one helper per paper, protein, compound or candidate to compare. Much faster than making the same calls one by one, and their tool output stays out of your context; you get one written answer per helper. Helpers have the read-only tools in this project and cannot see this chat: give each a self-contained brief. save_as_artifacts=true keeps each answer as a Markdown artifact.",
+             _schema({"tasks": {"type": "array", "minItems": 2, "maxItems": 8, "items": {"type": "object", "properties": {
                  "task": _BRIEF, "role": _ROLE, "context": _CONTEXT}, "required": ["task"]}},
                  "save_as_artifacts": {"type": "boolean"}},
                  ["tasks"]),

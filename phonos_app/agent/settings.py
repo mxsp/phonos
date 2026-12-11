@@ -58,7 +58,7 @@ DEFAULTS = {
     "orchestrator_model": "",
     "subagent_roles": "",
     "shell_enabled": "1",
-    "permission_default": "ask",
+    "permission_default": "smart",
     "enabled": "0",
     # Harness
     "harness_prompt": "",
@@ -88,8 +88,9 @@ DEFAULT_PROFILE = "default"
 PROFILE_PREFIX = "profile:"
 PROFILE_KEY_LABEL = "phonos_agent.profile_key"
 EFFORTS = ("", "low", "medium", "high")
-PERMISSION_MODES = ("ask", "auto")
-PRIVILEGE_LEVELS = ("ask", "auto", "ui_pilot")
+# "smart" is the ready-to-go default: see agent/autonomy.py for what runs by itself at each level.
+PERMISSION_MODES = ("smart", "ask", "auto")
+PRIVILEGE_LEVELS = ("smart", "ask", "auto", "ui_pilot")
 WORK_MODES = ("interactive", "semi", "baller")
 
 PRESETS = [
@@ -532,7 +533,8 @@ def read_settings(db) -> dict:
         "orchestrator_model": rows.get("orchestrator_model") or "",
         "subagent_roles": load_agent_roles(rows.get("subagent_roles")),
         "shell_enabled": rows.get("shell_enabled", DEFAULTS["shell_enabled"]) == "1",
-        "permission_default": rows.get("permission_default") if rows.get("permission_default") in PERMISSION_MODES else "ask",
+        "permission_default": rows.get("permission_default") if rows.get("permission_default") in PERMISSION_MODES
+        else DEFAULTS["permission_default"],
         "enabled": copilot_enabled(db, rows),
         "enabled_source": enabled_source(rows),
     }
@@ -665,7 +667,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
     if "permission_default" in payload:
         mode = _strip(payload.get("permission_default")).lower()
         if mode not in PERMISSION_MODES:
-            raise SettingsError("Permission mode must be ask or auto.")
+            raise SettingsError("Permission mode must be smart, ask or auto.")
         updates["permission_default"] = mode
     if "enabled" in payload:
         updates["enabled"] = "1" if payload.get("enabled") else "0"

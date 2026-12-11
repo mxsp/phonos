@@ -158,6 +158,8 @@ class FlowsManager {
             return;
         }
 
+        const seq = window.Views && window.Views._loadSeq;
+        const stale = () => !!window.Views && window.Views._loadSeq !== seq; // another page was opened meanwhile
         try {
             const [projectsResponse, modelsResponse, userModelsResponse, filesResponse] = await Promise.all([
                 API.get('/api/projects'),
@@ -165,6 +167,7 @@ class FlowsManager {
                 API.get('/api/user-models').catch(() => ({ models: [] })), // Handle no user models
                 API.get(`/api/projects/${projectId}/files`).catch(() => ([])) // Handle no files
             ]);
+            if (stale()) return;
             
             this.currentProject = projectsResponse.find(p => p.id == projectId);
             if (!this.currentProject) throw new Error('Project not found');
@@ -188,6 +191,7 @@ class FlowsManager {
 
         } catch (e) {
             console.error(e);
+            if (stale()) return;
             this.app.contentArea.innerHTML = '<div class="alert alert-error">Failed to load project context or models.</div>';
             return;
         }

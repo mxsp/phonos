@@ -23,7 +23,7 @@ from flask import (
 
 from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
-from . import approvals, jobtokens, locks, msgqueue, notes, page_context, routing
+from . import approvals, autonomy, chat_graph_sync, jobtokens, locks, msgqueue, notes, page_context, routing, ui_prefs
 from . import settings as agent_settings
 from . import project_scope, session_graph, shell_exec, store, transcripts, viewer_context, workspace
 from .db import ensure_schema, independent_db
@@ -400,8 +400,11 @@ def create_chat():
         provider=profile or (settings.get("provider_label") or ""),
         project_id=project_id,
     )
+    start_prefs = dict(ui_prefs.get(db, user["id"]).get("defaults") or {})
     if profile:
-        store.set_prefs(db, user["id"], chat["id"], {"profile": profile})
+        start_prefs["profile"] = profile
+    if start_prefs:
+        store.set_prefs(db, user["id"], chat["id"], start_prefs)
     return _json({"status": "success", "chat": chat, "prefs": _public_prefs(store.get_prefs(db, chat["id"]))}, 201)
 
 
@@ -446,8 +449,13 @@ def patch_chat(chat_id: int):
 def delete_chat(chat_id: int):
     db = get_db()
     user = _user(db)
+    chat = store.get_chat(db, user["id"], chat_id)
     if not store.soft_delete(db, user["id"], chat_id):
         return _error("Chat not found.", 404)
+    try:
+        chat_graph_sync.remove_chat(db, chat or {})
+    except Exception:  # noqa: BLE001 - the chat is deleted either way
+        db.rollback()
     return _json({"status": "success", "deleted": True})
 
 
@@ -773,6 +781,8 @@ def rewind(chat_id: int):
             session_graph.rebuild_graph(
                 db, chat, store.messages_for(db, chat_id), store.get_prefs(db, chat_id),
             )
+            if store.get_prefs(db, chat_id).get("transcript"):
+                chat_graph_sync.sync_chat(db, chat)
     except Exception:  # noqa: BLE001
         db.rollback()
     return _json({"status": "success", **result})
@@ -815,6 +825,7 @@ def run_tool(name: str):
         context=context,
         user=user,
         extras={
+            "ui_call": True,
             "phonos_url": _sc.phonos_url(request.environ),
             "username": user.get("username"),
             "shell_enabled": bool(settings.get("shell_enabled", True)),
@@ -907,7 +918,9 @@ def submit_agent_job():
         except (TypeError, ValueError):
             return _error("chat_id is required for an automatic run.", 422)
         chat = store.get_chat(db, user["id"], chat_id)
-        if not chat or not chat.get("write_mode"):
+        # The token is only issued for runs the chat's level allows; a chat set back to "ask" since then loses it.
+        free = autonomy.resolve(agent_settings.read_settings(db), store.get_prefs(db, chat_id), chat, user) if chat else None
+        if free is None or free.permission == "ask":
             return _error("Auto-run is not enabled for this chat.", 403)
         if not jobtokens.verify(auto_token, user["id"], chat_id, draft):
             return _error("The auto-run permission expired or does not match this job.", 403)
@@ -1344,17 +1357,17 @@ def update_chat_prefs(chat_id: int):
     if "permission" in payload:
         mode = str(payload.get("permission") or "")
         if mode and mode not in agent_settings.PERMISSION_MODES:
-            return _error("permission must be ask or auto.", 422)
+            return _error("permission must be smart, ask or auto.", 422)
         if mode == "auto" and not user.get("is_admin"):
             return _error("Only administrators can let commands run without approval.", 403)
         updates["permission"] = mode
     if "privilege_level" in payload:
-        lvl = str(payload.get("privilege_level") or "ask").strip().lower()
+        lvl = str(payload.get("privilege_level") or autonomy.DEFAULT_LEVEL).strip().lower()
         if lvl not in agent_settings.PRIVILEGE_LEVELS:
-            return _error("privilege_level must be ask, auto, or ui_pilot.", 422)
+            return _error("privilege_level must be smart, ask, auto, or ui_pilot.", 422)
         updates["privilege_level"] = lvl
-        updates["permission"] = "ask" if lvl == "ask" else "auto"
-        store.update_chat(db, user["id"], chat_id, write_mode=(lvl != "ask"))
+        updates["permission"] = lvl if lvl in ("smart", "ask") else "auto"
+        store.update_chat(db, user["id"], chat_id, write_mode=lvl in ("auto", "ui_pilot"))
     if "superadmin" in payload:
         want_sa = bool(payload.get("superadmin"))
         if want_sa and not user.get("is_admin"):
@@ -1370,6 +1383,13 @@ def update_chat_prefs(chat_id: int):
         if wm not in agent_settings.WORK_MODES:
             return _error("work_mode must be interactive, semi, or baller.", 422)
         updates["work_mode"] = wm
+    if "sub_profile" in payload or "sub_model" in payload:
+        sub_profile = str(payload.get("sub_profile") or "").strip()
+        if sub_profile and sub_profile != agent_settings.DEFAULT_PROFILE and not agent_settings.get_profile(db, sub_profile):
+            return _error("Unknown endpoint profile for the subagents.", 422)
+        # A model id belongs to its endpoint, so the two are always set (or cleared) together.
+        updates["sub_profile"] = sub_profile
+        updates["sub_model"] = str(payload.get("sub_model") or "").strip()[:160] if sub_profile else ""
     if "effort" in payload:
         effort = str(payload.get("effort") or "")
         if effort not in agent_settings.EFFORTS:
@@ -1401,10 +1421,28 @@ def get_chat_session_graph(chat_id: int):
     chat = store.get_chat(db, user["id"], chat_id)
     if not chat:
         return _error("Chat not found.", 404)
+    # The browser polls while a turn runs: nothing new costs one small query and no payload.
+    lite = request.args.get("lite") in ("1", "true")
+    since = request.args.get("since") or ""
+    if since and since == session_graph.version(db, chat_id):
+        return _json({"status": "success", "unchanged": True, "version": since})
     messages = store.messages_for(db, chat_id)
     prefs = store.get_prefs(db, chat_id)
     graph = session_graph.get_graph(db, chat, messages=messages, prefs=prefs)
-    return _json({"status": "success", "graph": graph})
+    if lite:
+        graph = session_graph.lite(graph)
+    return _json({"status": "success", "graph": graph, "version": session_graph.version(db, chat_id)})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph/nodes/<path:node_key>", methods=["GET"])
+@login_required
+def get_chat_session_graph_node(chat_id: int, node_key: str):
+    """One node with its full arguments, results and texts (the graph itself is sent without them)."""
+    db = get_db()
+    if not store.get_chat(db, _user(db)["id"], chat_id):
+        return _error("Chat not found.", 404)
+    node = session_graph.read_node(db, chat_id, node_key)
+    return _json({"status": "success", "node": node}) if node else _error("Node not found.", 404)
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph/rebuild", methods=["POST"])
@@ -1703,7 +1741,8 @@ def changes_revert(change_id: int):
 @login_required
 def notes_list():
     db = get_db()
-    items = notes.search(db, int(session["user_id"]), request.args.get("q") or "", limit=500)
+    project_id = request.args.get("project", type=int)
+    items = notes.search(db, int(session["user_id"]), request.args.get("q") or "", limit=500, project_id=project_id)
     return _json({"status": "success", "notes": items})
 
 
@@ -1726,9 +1765,14 @@ def notes_save(note_id: int | None = None):
     payload = request.get_json(silent=True) or {}
     try:
         note = notes.save(db, int(session["user_id"]), payload.get("title"), payload.get("content") or "",
-                          tags=payload.get("tags"), pinned=payload.get("pinned"), note_id=note_id)
+                          tags=payload.get("tags"), pinned=payload.get("pinned"), note_id=note_id,
+                          everywhere=payload.get("everywhere"),
+                          project_id=project_scope.resolve(db, _user(db), payload["project_id"]).project_id
+                          if payload.get("project_id") else None)
     except notes.NoteError as exc:
         return _error(str(exc), 422)
+    except project_scope.ScopeError as exc:
+        return _error(str(exc), 403)
     return _json({"status": "success", "note": note}, 200 if note_id else 201)
 
 
@@ -1829,7 +1873,7 @@ def runtime_status():
     try:
         from ..helpers import sandbox_container as sbx
 
-        out["sandbox"] = sbx.status(int(user["id"]))
+        out["sandbox"] = sbx.status(int(user["id"]), request.args.get("project", type=int))
     except Exception as exc:  # noqa: BLE001
         out["sandbox"] = {"error": str(exc)}
     try:

@@ -31,7 +31,7 @@ from ..helpers import (
     resolve_file_path,
 )
 from ..helpers.worker_runtime import apply_runtime_status_to_models
-from . import page_context, websearch
+from . import boundary, page_context, tool_tree, websearch
 from .db import as_dict, as_dicts, clamp, jsonable, load_json
 
 MAX_LIST = 100
@@ -80,7 +80,7 @@ class ToolSpec:
     tags: tuple[str, ...] = field(default_factory=tuple)
     # Cowork flags: ``mutates`` changes the user's workspace or memory (logged),
     # ``approval`` pauses the turn for the user's OK, ``admin_only`` hides the
-    # tool from non-admins, ``ui_pilot_only`` requires Level 3 (UI Pilot),
+    # tool from non-admins, ``ui_pilot_only`` acts on the user's page (see UI_LEVELS),
     # ``superadmin_only`` requires an admin with the Superadmin checkbox enabled,
     # ``special`` is executed by the runner itself.
     mutates: bool = False
@@ -158,7 +158,19 @@ def _iso(value) -> str | None:
 
 
 def _access(ctx: ToolContext, alias: str = "p") -> tuple[str, list]:
-    """SQL fragment limiting projects to those the user may read."""
+    """SQL fragment limiting projects to those this context may read.
+
+    In a project chat that is the chat's project only, for members of several projects and for
+    administrators alike (see ``boundary``).
+    """
+    bound = boundary.bound_project(ctx)
+    if bound is not None:
+        fragment, params = _membership(ctx, alias)
+        return f"({alias}.id = %s AND {fragment})", [bound, *params]
+    return _membership(ctx, alias)
+
+
+def _membership(ctx: ToolContext, alias: str) -> tuple[str, list]:
     if ctx.is_admin:
         return "1=1", []
     uid = ctx.user_id
@@ -1795,6 +1807,10 @@ TOOL_SPECS: list[ToolSpec] = [
 TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in TOOL_SPECS}
 
 
+# Levels that offer the ui_* tools: all of them. The runner asks before a click or an input outside ui_pilot.
+UI_LEVELS = ("smart", "ask", "auto", "ui_pilot")
+
+
 def tool_available(spec: ToolSpec, *, web_enabled: bool = True, is_admin: bool = True,
                    shell_enabled: bool = True, privilege_level: str = "ask",
                    superadmin: bool = False, onboarding_mode: bool = False) -> bool:
@@ -1805,7 +1821,7 @@ def tool_available(spec: ToolSpec, *, web_enabled: bool = True, is_admin: bool =
         return False
     if spec.admin_only and not is_admin:
         return False
-    if spec.ui_pilot_only and privilege_level != "ui_pilot":
+    if spec.ui_pilot_only and privilege_level not in UI_LEVELS:
         return False
     if spec.superadmin_only and not (is_admin and superadmin):
         return False
@@ -1849,7 +1865,7 @@ PACKS = {
               "the user's kernel), pipelines, flows, teams, activity, notifications and support tickets.",
     "browser": "A real headless browser for pages that need JavaScript, clicking or forms: browser_open, "
                "browser_snapshot, browser_click, browser_type, browser_screenshot.",
-    "ui_pilot": "Direct Phonos UI control (Level 3 — UI Pilot): ui_inspect, ui_navigate, ui_highlight, "
+    "ui_pilot": "The user's Phonos page: ui_inspect, ui_navigate, ui_highlight, "
                 "ui_tour (multi-step interactive walkthrough), ui_click, ui_input, ui_fill_form, ui_wait_for, "
                 "ui_scroll, and ui_toast to drive pages, forms, buttons and interactive highlights.",
     "admin": "Server containers, logs, and Superadmin infrastructure controls (administrators).",
@@ -1894,6 +1910,16 @@ PACK_HINTS = {
 }
 
 
+# The tool tree (agent/tool_tree.py): the flat packs above are its top-level nodes, and new tools hang on nodes
+# below them (``chem.rdkit.sar``).  Loading a node loads its whole subtree.
+tool_tree.register_legacy(PACKS)
+for _path, _text_ in tool_tree.descriptions().items():
+    PACKS.setdefault(_path, _text_)
+PACK_OF_CATEGORY.update({"Documents": "docs.pdf", "Vision": "docs.vision", "Scholar": "scholar", "Chemistry": "chem",
+                         "Statistics": "stats"})
+PACK_HINTS.update(tool_tree.hints())
+
+
 def pack_of(spec: ToolSpec) -> str:
     """The pack a tool belongs to ("" = core, always offered)."""
     for tag in spec.tags or ():
@@ -1920,9 +1946,10 @@ def packs_for_turn(prompt: str, context: dict | None = None) -> set[str]:
 
 def available_specs(*, web_enabled: bool = True, is_admin: bool = True, shell_enabled: bool = True,
                     browser_enabled: bool = False, privilege_level: str = "ask",
-                    superadmin: bool = False, onboarding_mode: bool = False) -> list[ToolSpec]:
+                    superadmin: bool = False, onboarding_mode: bool = False,
+                    exclude: set[str] | None = None) -> list[ToolSpec]:
     return [spec for spec in TOOL_SPECS
-            if tool_available(spec, web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled,
+            if spec.name not in (exclude or ()) and tool_available(spec, web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled,
                               privilege_level=privilege_level, superadmin=superadmin,
                               onboarding_mode=onboarding_mode)
             and (browser_enabled or spec.category != "Browser")]
@@ -1933,8 +1960,10 @@ def available_specs(*, web_enabled: bool = True, is_admin: bool = True, shell_en
 # (saves network calls and steps). Live state (jobs, queues, the page, notebooks,
 # the 3D view) is never reused.
 REUSABLE_CATEGORIES = {"Science", "Web", "Literature", "Bio", "Lab maths", "Databases", "Files", "Workspace",
-                       "Memory", "Artifacts", "Graph", "Models", "Search"}
-NOT_REUSABLE = {"get_datetime", "check_model_ready", "get_model_runtime", "tool_search", "global_search"}
+                       "Memory", "Artifacts", "Graph", "Models", "Search", "Scholar", "Documents", "Chemistry",
+                       "Statistics"}
+NOT_REUSABLE = {"get_datetime", "check_model_ready", "get_model_runtime", "tool_search", "global_search",
+                "pdf_page_image", "pdf_figures", "scholar_review"}
 
 
 def reusable(spec: ToolSpec | None) -> bool:
@@ -1967,7 +1996,7 @@ def schemas_for(*, web_enabled: bool = True, write_mode: bool = False, is_admin:
             continue
         if packs is not None:
             pack = pack_of(spec)
-            if pack and pack not in packs:
+            if pack and not tool_tree.covers(packs, pack):
                 continue
         out.append({
             "type": "function",
@@ -2028,8 +2057,8 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
             raise ToolError("Web access is switched off in the assistant settings.")
         if spec.admin_only and not ctx.is_admin:
             raise ToolError(f"{name} is available to administrators only.", kind="permission")
-        if spec.ui_pilot_only and ctx.privilege_level != "ui_pilot":
-            raise ToolError(f"{name} requires Privilege Level 3 (UI Pilot).", kind="permission")
+        if spec.ui_pilot_only and ctx.privilege_level not in UI_LEVELS:
+            raise ToolError(f"{name} is off in this chat; it needs a level with page tools (Level 3 — UI Pilot).", kind="permission")
         if spec.superadmin_only and not (ctx.is_admin and ctx.superadmin):
             raise ToolError(f"{name} requires Superadmin mode (administrators only).", kind="permission")
         if spec.category == "Browser" and not (ctx.extras or {}).get("browser_enabled"):
@@ -2041,6 +2070,9 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
             raise ToolError("The tool arguments are not valid JSON.") from exc
     if not isinstance(arguments, dict):
         raise ToolError("The tool arguments must be an object.")
+    refused = boundary.refusal(ctx, name, arguments)
+    if refused:
+        raise ToolError(refused, kind="permission")
     try:
         result = spec.handler(ctx, arguments)
         ctx.db.commit()
@@ -2052,6 +2084,8 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
         raise ToolError(f"{name} failed: {exc}") from exc
     if not isinstance(result, dict):
         result = {"ok": True, "summary": str(result)}
+    if not boundary.check_result(ctx, name, result):
+        raise ToolError(f"{name} returned data of another project; it was withheld.", kind="permission")
     result.setdefault("ok", True)
     return result
 
@@ -2082,6 +2116,10 @@ from .model_runs import MODEL_RUN_SPECS  # noqa: E402
 from .crispr_tools import CRISPR_SPECS  # noqa: E402
 from .ui_pilot_tools import UI_PILOT_SPECS  # noqa: E402
 from .superadmin_tools import SUPERADMIN_SPECS  # noqa: E402
+from .mcp_hub import MCP_SPECS  # noqa: E402
+from .pdf_tools import PDF_SPECS  # noqa: E402
+from .vision_tools import VISION_SPECS  # noqa: E402
+from .scholar_tools import SCHOLAR_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -2099,6 +2137,10 @@ TOOL_SPECS.extend(MODEL_RUN_SPECS)
 TOOL_SPECS.extend(CRISPR_SPECS)
 TOOL_SPECS.extend(UI_PILOT_SPECS)
 TOOL_SPECS.extend(SUPERADMIN_SPECS)
+TOOL_SPECS.extend(PDF_SPECS)
+TOOL_SPECS.extend(VISION_SPECS)
+TOOL_SPECS.extend(SCHOLAR_SPECS)
+TOOL_SPECS.extend(MCP_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 # Read-only network lookups checked to use no database connection: the runner may run several of them
@@ -2108,6 +2150,7 @@ PARALLEL_TOOLS = {
     "web_search", "fetch_url", "wiki_lookup", "pubmed_search", "pubmed_abstract", "uniprot_search", "uniprot_entry",
     "pdb_search", "pdb_entry", "pubchem_compound", "chembl_search", "chembl_activities", "alphafold_entry",
     "ensembl_lookup", "string_interactions", "database_list", "database_search",
+    "scholar_lookup", "scholar_author", "scholar_venue", "scholar_related", "scholar_snowball", "scholar_timeline",
 }
 PARALLEL_BLOCKING_ARGS = ("add_to_graph", "show", "save", "save_as_artifacts", "open")
 for _name in PARALLEL_TOOLS:
@@ -2128,53 +2171,80 @@ def parallel_safe(spec: ToolSpec | None, arguments: dict | None = None) -> bool:
 # ---------------------------------------------------------------------------
 # tool_search: discover and load deferred tool packs
 # ---------------------------------------------------------------------------
+def _node_info(path: str) -> dict:
+    node = tool_tree.NODES[path]
+    return {"path": path, "title": node.title, "about": PACKS.get(path, node.about)[:300],
+            "sub_nodes": [{"path": c.path, "about": c.about[:160]} for c in tool_tree.children(path)] or None,
+            "related": list(node.links) or None}
+
+
 def tool_search(ctx: ToolContext, args: dict) -> dict:
+    """Browse the tool tree, or find tools by words; the packs of what is found are loaded (``load_packs``)."""
     query = str(args.get("query") or "").strip().lower()
-    pack = str(args.get("pack") or "").strip().lower()
+    pack = str(args.get("pack") or "").strip().lower().strip(".")
     load = args.get("load")
     load = True if load is None else bool(load)
     if pack and pack not in PACKS:
-        raise ToolError(f"Unknown pack '{pack}'. Packs: {', '.join(PACKS)}.")
+        close = difflib.get_close_matches(pack, list(PACKS), n=4, cutoff=0.5)
+        raise ToolError(f"Unknown node '{pack}'. Top-level nodes: {', '.join(n.path for n in sorted(tool_tree.roots(), key=lambda n: n.path))}."
+                        + (f" Did you mean: {', '.join(close)}?" if close else ""))
     extras = ctx.extras or {}
     specs = available_specs(web_enabled=bool(extras.get("web_enabled", True)), is_admin=ctx.is_admin,
                             shell_enabled=bool(extras.get("shell_ready", False)),
                             browser_enabled=bool(extras.get("browser_enabled")),
-                            privilege_level=ctx.privilege_level, superadmin=ctx.superadmin)
+                            privilege_level=ctx.privilege_level, superadmin=ctx.superadmin,
+                            exclude=boundary.hidden_tools(extras.get("scope")))
+    loaded = set(extras.get("packs_loaded") or [])
     if not query and not pack:
-        loaded = set(extras.get("packs_loaded") or [])
-        return {"ok": True, "packs": [{"pack": name, "loaded": name in loaded, "about": about}
-                                      for name, about in PACKS.items()],
-                "summary": f"{len(PACKS)} tool packs; pass pack= or query= to load tools."}
+        roots = sorted(tool_tree.roots(), key=lambda n: n.path)
+        return {"ok": True, "packs": [{"pack": n.path, "loaded": tool_tree.covers(loaded, n.path),
+                                       "about": PACKS.get(n.path, n.about),
+                                       "sub_nodes": [c.path for c in tool_tree.children(n.path)] or None} for n in roots],
+                "summary": f"{len(roots)} top-level tool nodes; pass pack=<node> to open one (a node loads its sub-nodes) "
+                           "or query=<words> to search."}
     words = [w for w in re.split(r"[^a-z0-9_]+", query) if len(w) > 1]
     scored = []
     for spec in specs:
         spec_pack = pack_of(spec)
-        if pack and spec_pack != pack:
+        if pack and not (spec_pack == pack or spec_pack.startswith(pack + ".")):
             continue
         hay = f"{spec.name} {spec.name.replace('_', ' ')} {spec.description} {spec.category}".lower()
         score = sum(2 if w in spec.name else 1 for w in words if w in hay) if words else 1
         if score:
             scored.append((score, spec))
     scored.sort(key=lambda item: -item[0])
-    top = [spec for _, spec in scored[:15]]
-    to_load = [pack] if (pack and load) else (sorted({pack_of(s) for s in top if pack_of(s)}) if load else [])
-    return {
+    top = [spec for _, spec in scored[:(45 if pack else 15)]]
+    if load:
+        to_load = [pack] if pack else tool_tree.minimal(pack_of(s) for s in top if pack_of(s))
+    else:
+        to_load = []
+    short = 110 if pack else 220
+    out = {
         "ok": True,
-        "tools": [{"name": s.name, "pack": pack_of(s) or "core", "description": s.description[:220]} for s in top],
+        "tools": [{"name": s.name, "node": pack_of(s) or "core", "description": s.description[:short]} for s in top],
         "load_packs": to_load,
-        "summary": (f"{len(top)} matching tool(s)" + (f"; loaded pack(s): {', '.join(to_load)} — their tools "
+        "summary": (f"{len(top)} matching tool(s)" + (f"; loaded node(s): {', '.join(to_load)} — their tools "
                                                        "can be called from the next step on." if to_load else "")),
     }
+    if pack:
+        out["node"] = _node_info(pack)
+    elif query:
+        nodes = [n for n in tool_tree.NODES.values() if words and any(
+            w in f"{n.path} {n.title} {n.about}".lower() for w in words)]
+        out["matching_nodes"] = [n.path for n in sorted(nodes, key=lambda n: n.path)][:8] or None
+    return out
 
 
 TOOL_SEARCH_SPEC = ToolSpec(
     "tool_search",
-    "Find tools that are not offered yet and load them. Without arguments: list the tool packs (research, bio, "
-    "crispr, 3d, graph, collab, browser, admin). With query (keywords) or pack: return matching tools and load their "
-    "packs so they can be called from the next step on.",
-    _schema({"query": {"type": "string", "description": "Keywords, e.g. 'align sequences' or 'pubmed'."},
-             "pack": {"type": "string", "enum": list(PACKS)},
-             "load": {"type": "boolean", "description": "Load the packs of the matches (default true)."}}),
+    "Find tools that are not offered yet and load them. The tools hang on a tree of nodes (research, literature, "
+    "scholar, docs.pdf, docs.vision, chem.rdkit.sar, stats.models, bio, crispr, 3d, graph, collab, …). Without "
+    "arguments: list the top-level nodes. pack=<node>: open a node (its tools, sub-nodes and related nodes) and load "
+    "it with everything below it. query=<words>: search tools by name and description and load the nodes of the best "
+    "matches. Loaded tools can be called from the next step on.",
+    _schema({"query": {"type": "string", "description": "Keywords, e.g. 'align sequences', 'pubmed', 'ic50 curve'."},
+             "pack": {"type": "string", "description": "A node, e.g. chem, chem.rdkit.sar, docs.pdf, scholar.network."},
+             "load": {"type": "boolean", "description": "Load the node(s) of the matches (default true)."}}),
     tool_search, "Search",
 )
 TOOL_SPECS.append(TOOL_SEARCH_SPEC)

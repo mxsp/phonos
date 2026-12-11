@@ -1,8 +1,8 @@
 {# One Server Settings panel for the main app (static/js/server_views.js mounts it).
    data-assets: mtime-stamped URLs of the hub stylesheets/scripts, so server_views.js loads fresh copies after an update. #}
 {%- set hub_assets = {} -%}
-{%- for f in ['css/admin_hub.css', 'css/admin_containers.css', 'css/admin_endpoints.css', 'css/server_views.css', 'css/deps_installer.css',
-             'js/hub_dialog.js', 'js/admin_models.js', 'js/admin_containers.js', 'js/admin_endpoints.js', 'js/deps_installer.js', 'js/admin_hub.js'] -%}
+{%- for f in ['css/admin_hub.css', 'css/admin_containers.css', 'css/admin_endpoints.css', 'css/admin_access.css', 'css/admin_library.css', 'css/server_views.css', 'css/deps_installer.css',
+             'js/hub_dialog.js', 'js/admin_models.js', 'js/admin_library_tabs.js', 'js/admin_ollama.js', 'js/admin_databases.js', 'js/admin_containers.js', 'js/admin_endpoints.js', 'js/admin_access.js', 'js/deps_installer.js', 'js/admin_hub.js'] -%}
     {%- set _ = hub_assets.update({f.split('/')[-1]: url_for('static', filename=f)}) -%}
 {%- endfor %}
 <div class="hub-embed" data-hub-panel="{{ panel }}" data-csrf="{{ csrf_token }}" data-me="{{ me }}" data-assets='{{ hub_assets|tojson }}'>

@@ -9,11 +9,12 @@ from flask import jsonify, request, session
 
 from ..app import app, logger
 from ..helpers import get_db, login_required
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect
 
 
 # Evo2 API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, HOSTED_READ_TIMEOUT  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -124,6 +125,7 @@ def _cloudflare_error(status_code: int = 502) -> tuple:
 @app.route('/api/evo2/generate', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("evo2")
 def evo2_generate():
     """
     Generate DNA sequence using Evo2-40B model.
@@ -226,7 +228,7 @@ def evo2_generate():
         headers = {
             **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
-            "NVCF-POLL-SECONDS": "15",
+            **_wait_headers(endpoint_url),
         }
 
         payload = {
@@ -249,7 +251,7 @@ def evo2_generate():
             url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=(30, _read_timeout(endpoint_url, 300))
+            timeout=(30, _read_timeout(endpoint_url, HOSTED_READ_TIMEOUT))
         )
 
         if response.status_code == 202:

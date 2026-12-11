@@ -38,7 +38,7 @@ from ..helpers.lab_accounts import (
 from ..helpers.persistent_auth import revoke_all_remember_tokens, revoke_all_trust_devices
 from ..helpers.projects import PROJECT_ROLE_MANAGER
 from ..helpers.security import AccountLockout, csrf_protect, generate_csrf_token
-from ..helpers import updater
+from ..helpers import model_access, updater
 from ..helpers.usage_limits import default_storage_quota, gb_to_bytes, get_usage_settings, save_usage_settings
 from ..version import APP_VERSION
 
@@ -206,7 +206,7 @@ def admin_accounts_page():
     )
 
 
-HUB_PANELS = ("overview", "users", "keys", "models", "containers", "endpoints", "network", "updates", "dependencies")
+HUB_PANELS = ("overview", "users", "access", "keys", "models", "containers", "endpoints", "network", "updates", "dependencies")
 
 
 @app.route("/admin/fragment/<panel>", methods=["GET"])
@@ -490,6 +490,10 @@ def api_accounts_item(target_id: int):
             return jsonify({"action": "deactivated", "detail": "Account deactivated (scientific jobs and project records preserved)."})
 
         db.execute("DELETE FROM users WHERE id = %s", (target_id,))
+        try:
+            model_access.forget_user(db, target_id)
+        except model_access.PolicyUnreadable:  # the Access page reports it; the account still goes
+            pass
         record_account_audit(db, actor=actor_name, action="account_delete", target_user_id=target_id, detail={"username": cur.get("username")})
         db.commit()
         return jsonify({"action": "deleted", "detail": "Account permanently deleted."})

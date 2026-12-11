@@ -15,7 +15,7 @@ import re
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
-from . import websearch
+from . import concurrency, websearch
 from .tools import ToolContext, ToolError, ToolSpec, _float, _int, _schema, _text
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -23,7 +23,7 @@ EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 
 def _get_json(url: str) -> dict | list:
     try:
-        text, _ctype = websearch._open(url, accept="application/json")
+        text, _ctype = concurrency.offload(websearch._open, url, accept="application/json")
     except websearch.WebError as exc:
         raise ToolError(str(exc)) from exc
     try:
@@ -34,7 +34,7 @@ def _get_json(url: str) -> dict | list:
 
 def _get_text(url: str, accept: str = "text/plain") -> str:
     try:
-        text, _ctype = websearch._open(url, accept=accept)
+        text, _ctype = concurrency.offload(websearch._open, url, accept=accept)
     except websearch.WebError as exc:
         raise ToolError(str(exc)) from exc
     return text

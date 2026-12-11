@@ -29,9 +29,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 NVIDIA_OPENFOLD3_URL = _nim_url(('openfold3',), "OPENFOLD3_API_URL", "https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "OPENFOLD3_STATUS_URL",
@@ -403,7 +403,6 @@ def call_openfold3_api(
         **_auth_headers(NVIDIA_OPENFOLD3_URL, NVIDIA_API_KEY),
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "NVCF-POLL-SECONDS": str(NVCF_POLL_SECONDS)
     }
 
     molecules = []
@@ -503,11 +502,11 @@ def call_openfold3_api(
     last_error = None
     for attempt in range(API_MAX_RETRIES + 1):
         try:
-            response = requests.post(
-                url=NVIDIA_OPENFOLD3_URL,
+            response = _post_job(
+                NVIDIA_OPENFOLD3_URL,
                 headers=headers,
                 json=payload,
-                timeout=_read_timeout(NVIDIA_OPENFOLD3_URL, API_TIMEOUT)
+                label="OpenFold3",
             )
 
             if response.status_code == 200:

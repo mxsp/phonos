@@ -36,6 +36,7 @@ from flask import jsonify, render_template, request, session
 
 from ..app import app
 from ..helpers import get_db, login_required
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect
 
 MODEL_ID = "cellgemma"
@@ -475,6 +476,7 @@ def cellgemma_prompt():
 @app.route("/api/cellgemma/predict", methods=["POST"])
 @login_required
 @csrf_protect
+@model_access_required("cellgemma")
 def cellgemma_predict():
     db = get_db()
     url = endpoint_url(db)

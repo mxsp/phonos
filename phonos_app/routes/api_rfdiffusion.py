@@ -16,6 +16,7 @@ import requests
 from flask import Blueprint, request, jsonify, render_template, session, current_app
 
 from phonos_app.helpers.auth import login_required
+from ..helpers.model_access import model_access_required
 from phonos_app.helpers.security import csrf_protect
 from phonos_app.helpers.database import get_db
 
@@ -52,7 +53,7 @@ class _DynamicNvidiaKey:
         return self._val().strip(*args, **kwargs)
 
 NVIDIA_API_KEY = _DynamicNvidiaKey()
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, HOSTED_READ_TIMEOUT  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover
@@ -172,6 +173,7 @@ def get_rfdiffusion_info():
 @rfdiffusion_bp.route('/api/rfdiffusion/predict', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("type-12")
 @mask_api_errors
 def predict():
     """
@@ -263,7 +265,7 @@ def _sync_predict(db, user_id, input_pdb, contigs, hotspot_res,
     headers = {
         **_auth_headers(endpoint_url, NVIDIA_API_KEY),
         "Content-Type": "application/json",
-        "NVCF-POLL-SECONDS": "30",
+        **_wait_headers(endpoint_url),
     }
 
     payload = {
@@ -285,7 +287,7 @@ def _sync_predict(db, user_id, input_pdb, contigs, hotspot_res,
             endpoint_url,
             headers=headers,
             json=payload,
-            timeout=_read_timeout(endpoint_url, 300)
+            timeout=_read_timeout(endpoint_url, HOSTED_READ_TIMEOUT)
         )
 
         if response.status_code != 200:

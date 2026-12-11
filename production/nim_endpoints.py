@@ -19,7 +19,8 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Dict, Iterable, Optional, Tuple
+import time
+from typing import Any, Dict, Iterable, Optional, Tuple
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
@@ -107,10 +108,9 @@ def key_missing(url: str, key) -> bool:
     return is_nvidia_url(url) and not key
 
 
-# NVIDIA's hosted API answers the first POST with 202 within seconds and the worker polls for the result,
-# so the workers' first-request read timeouts are short (60-300 s). A self-hosted Phonos container or a
-# local NIM has no such handshake: the same POST stays open until the prediction is finished, which takes
-# minutes to an hour. With the short timeouts every job that ran longer failed with a read timeout while
+# NVIDIA's hosted API holds the first POST open for a few minutes at most (see HOSTED_WAIT_SECONDS below).
+# A self-hosted Phonos container or a local NIM has no such limit: the same POST stays open until the
+# prediction is finished, which takes minutes to an hour. With the short timeouts every job that ran longer failed with a read timeout while
 # the container was still computing.
 SELF_HOSTED_READ_TIMEOUT = 3 * 3600.0
 
@@ -130,6 +130,86 @@ def post_read_timeout(url: str, nvidia_default: float) -> float:
     if not 0 < configured < float("inf"):  # also rejects nan
         configured = SELF_HOSTED_READ_TIMEOUT
     return max(nvidia_default, configured)
+
+
+# How NVIDIA's hosted API behaves (measured 2026-12-11 against health.api.nvidia.com):
+#   * the POST stays open until the result is ready. ``NVCF-POLL-SECONDS`` is the longest it stays open;
+#   * when that time is up the answer is an empty 504 and the job is gone: both status endpoints then say
+#     404/410. A short value therefore kills every job that runs or queues longer than it (an MSA search that
+#     needs 9 s fails with a value of 2), and sending the job again after a 504 cannot duplicate it.
+# So always ask for a long wait. Connections idle for ~340 s are cut on the way, hence not more than 300.
+HOSTED_WAIT_SECONDS = 300
+HOSTED_READ_TIMEOUT = HOSTED_WAIT_SECONDS + 30.0
+HOSTED_ATTEMPTS = 3
+_RETRY_STATUS = (429, 502, 503, 504)
+
+
+class NimServiceError(Exception):
+    """NVIDIA's hosted service could not run the job (the input is not the problem)."""
+
+
+def hosted_wait_headers(url: str) -> Dict[str, str]:
+    """``NVCF-POLL-SECONDS`` for NVIDIA's cloud, nothing for a self-hosted endpoint."""
+    return {"NVCF-POLL-SECONDS": str(HOSTED_WAIT_SECONDS)} if is_nvidia_url(url) else {}
+
+
+def service_error(url: str, status: int, label: str, attempts: int = 1) -> Optional[str]:
+    """A message for a hosted-service failure, or None when ``status`` says something about the request."""
+    if not is_nvidia_url(url):
+        return None
+    tries = f" after {attempts} attempts" if attempts > 1 else ""
+    own = f"Your input is not the problem. Retry later, or run {label} on your own GPU from the Model Library."
+    if status == 504:
+        return (f"NVIDIA's hosted {label} service did not finish the job in time{tries} (HTTP 504): "
+                f"it is overloaded or down. {own}")
+    if status in (502, 503):
+        return f"NVIDIA's hosted {label} service is unavailable{tries} (HTTP {status}). {own}"
+    if status == 429:
+        return (f"NVIDIA's rate limit for this API key was reached{tries} (HTTP 429). "
+                "Wait a minute and submit fewer jobs at once.")
+    if status == 410:
+        return (f"NVIDIA has shut down its hosted {label} service (HTTP 410). "
+                f"Run {label} on your own GPU from the Model Library, or use another model.")
+    return None
+
+
+def _retry_delay(response: Any, attempt: int) -> float:
+    try:
+        wait = float(response.headers.get("Retry-After") or 0)
+    except (TypeError, ValueError):
+        wait = 0.0
+    if wait <= 0:
+        wait = (10.0 if response.status_code == 429 else 2.0) * attempt
+    return min(wait, 60.0)
+
+
+def post_job(url: str, *, headers: Dict[str, str], json: Any, label: str, connect_timeout: float = 20,
+             read_timeout: float = HOSTED_READ_TIMEOUT, attempts: int = HOSTED_ATTEMPTS) -> Any:
+    """POST a prediction. NVIDIA's cloud gets the full wait, and 429/502/503/504 are retried.
+
+    Raises :class:`NimServiceError` when the hosted service keeps failing. Any other answer, and every answer
+    of a self-hosted endpoint, is returned for the caller to handle; network errors are raised unchanged.
+    """
+    import requests
+
+    if not is_nvidia_url(url):
+        return requests.post(url=url, headers=headers, json=json,
+                             timeout=(connect_timeout, post_read_timeout(url, read_timeout)))
+    headers = {**headers, **hosted_wait_headers(url)}
+    timeout = (connect_timeout, max(read_timeout, HOSTED_READ_TIMEOUT))
+    for attempt in range(1, attempts + 1):
+        response = requests.post(url=url, headers=headers, json=json, timeout=timeout)
+        if response.status_code in _RETRY_STATUS and attempt < attempts:
+            delay = _retry_delay(response, attempt)
+            logger.warning("Hosted %s answered HTTP %s (attempt %s/%s), next attempt in %.0fs",
+                           label, response.status_code, attempt, attempts, delay)
+            time.sleep(delay)
+            continue
+        break
+    message = service_error(url, response.status_code, label, attempt)
+    if message:
+        raise NimServiceError(message)
+    return response
 
 
 def reset_cache() -> None:

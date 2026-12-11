@@ -19,6 +19,7 @@ import time
 import urllib.parse
 
 from ..helpers import data_crypto
+from ..helpers.library_templates import ollama_port
 from . import providers as _providers
 from .db import as_dict, ensure_schema
 
@@ -176,6 +177,16 @@ PRESETS = [
         "key_env": "",
         "keyless": True,
         "note": "Runs 100% locally via Ollama with no API key required.",
+    },
+    {
+        "id": "phonos-ollama",
+        "label": "Ollama in Phonos (Local — Keyless)",
+        "base_url": f"http://127.0.0.1:{ollama_port()}/v1",
+        "models_url": f"http://127.0.0.1:{ollama_port()}/v1/models",
+        "model": "",
+        "key_env": "",
+        "keyless": True,
+        "note": "The engine Phonos runs itself. Install it and download models in Model Library → Ollama.",
     },
     {
         "id": "lmstudio",

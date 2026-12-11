@@ -74,6 +74,7 @@ from ..helpers.api_keys import (
     delete_api_key,
     get_user_api_keys
 )
+from ..helpers.model_access import denied_message, filter_models
 from ..helpers.database import get_db
 from ..helpers.paths import get_safe_project_path, is_path_within
 
@@ -477,9 +478,7 @@ def external_api_list_models():
             ]
         }
     """
-    models = []
-    for internal_type, info in MODEL_INFO.items():
-        models.append(info.copy())
+    models = filter_models(get_db(), request.api_user_id, [info.copy() for info in MODEL_INFO.values()])
 
     log_api_request(f'{API_PREFIX}/models', 200)
 
@@ -725,6 +724,10 @@ def external_api_submit_job():
             }), 400
 
         db = get_db()
+
+        denied = denied_message(db, request.api_user_id, internal_model)
+        if denied:
+            return jsonify({'status': 'error', 'error': 'model_access_denied', 'message': denied}), 403
 
         # Get or create project
         project_id = data.get('project_id')
@@ -2381,6 +2384,10 @@ def external_api_submit_user_model_job(model_id):
                 'error': 'model_not_found'
             }), 404
 
+        denied = denied_message(db, request.api_user_id, f'user-model-{model_id}')
+        if denied:
+            return jsonify({'status': 'error', 'error': 'model_access_denied', 'message': denied}), 403
+
         # Get or create API project
         project = db.execute("""
             SELECT id FROM projects
@@ -2786,6 +2793,11 @@ def external_api_batch_submit_jobs():
                         'index': idx,
                         'error': f'Invalid model: {model}'
                     })
+                    continue
+
+                denied = denied_message(db, request.api_user_id, internal_model)
+                if denied:
+                    errors.append({'index': idx, 'error': denied})
                     continue
 
                 job_uuid = str(uuid.uuid4())

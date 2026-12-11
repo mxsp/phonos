@@ -238,7 +238,11 @@ def accessible_custom_models(
     from ..helpers.model_location import locality_rank
 
     items = [_hydrate_custom_row(row, user_id=ctx.user_id, by_um=by_um, db=ctx.db) for row in rows]
-    items.sort(key=lambda m: (0 if m["is_active"] else 1, locality_rank(m), -int(m.get("total_jobs_run") or 0)))
+    from ..helpers.model_access import custom_id, filter_models, order_rank
+
+    items = filter_models(ctx.db, ctx.user_id, items, custom_id)
+    items.sort(key=lambda m: (0 if m["is_active"] else 1, order_rank(m), locality_rank(m),
+                              -int(m.get("total_jobs_run") or 0)))
     return items
 
 

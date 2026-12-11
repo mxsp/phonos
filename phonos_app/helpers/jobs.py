@@ -34,6 +34,11 @@ def submit_job_helper(user_id: int, project_id: int, model_type: str, sequence: 
     if not model_info:
         return {'status': 'error', 'message': f'Unknown model type: {model_type}'}
 
+    from .model_access import denied_message
+    denied = denied_message(db, user_id, model_type, model_info.get('short_name') or '')
+    if denied:
+        return {'status': 'error', 'code': 'model_access_denied', 'message': denied}
+
     # Check if model is active (simplified check)
     # Note: You may want to add get_model_state check here if needed
 

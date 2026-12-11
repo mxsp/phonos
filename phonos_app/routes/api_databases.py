@@ -1,6 +1,6 @@
 """
 API routes for public database integration.
-Search and import entries from PDB, AlphaFold DB, UniProt and PubChem.
+Search and import entries from PDB, AlphaFold DB, UniProt, PubChem, NCBI and ChEMBL.
 
 Errors are reported precisely so the Databases view can react: 400 for a bad
 request, 404 for an unknown entry, 502 when the upstream service failed (the
@@ -19,15 +19,36 @@ MAX_BATCH_IMPORT = 20
 _MIMETYPES = {
     "pdb": "chemical/x-pdb", "cif": "chemical/x-cif", "xml": "application/xml", "fasta": "text/x-fasta",
     "txt": "text/plain", "json": "application/json", "sdf": "chemical/x-mdl-sdfile", "mol": "chemical/x-mdl-molfile",
-    "smi": "chemical/x-daylight-smiles",
+    "smi": "chemical/x-daylight-smiles", "gb": "text/plain",
 }
 
 
 def get_db_manager():
     """The shared PublicDatabaseManager (lazy, so app start-up never waits on it)."""
+    from phonos_app.helpers import service_keys
     from phonos_app.helpers.public_databases import get_manager
 
+    service_keys.refresh()  # API keys an administrator stored, e.g. the NCBI key
     return get_manager()
+
+
+def _source() -> str:
+    """``online`` (default) or ``offline``, from the query string or the JSON body; ValueError otherwise."""
+    from phonos_app.helpers.local_connectors import clean_source
+
+    body = request.get_json(silent=True) if request.method == "POST" else None
+    return clean_source(request.args.get("source") or (body.get("source") if isinstance(body, dict) else None))
+
+
+def _manager(source: str, database: str = ""):
+    """Who answers: the online services, or the databases installed on this server.
+
+    Offline has no way back to the internet; ChEBI, GO and ClinVar exist only as a local copy.
+    """
+    from phonos_app.helpers import local_connectors
+
+    local = local_connectors.manager_for(source, database)
+    return local if local is local_connectors.offline_manager() else get_db_manager()
 
 
 def _unavailable_type():
@@ -51,7 +72,7 @@ class _ImportFailure(Exception):
         self.extra = extra
 
 
-def _import_entry(db, user_id, project_id, project_path, database, identifier, file_format, notes):
+def _import_entry(db, user_id, project_id, project_path, database, identifier, file_format, notes, source="online"):
     """Fetch one entry and register it as a project file; returns the file row as a dict."""
     from werkzeug.utils import secure_filename
 
@@ -61,7 +82,7 @@ def _import_entry(db, user_id, project_id, project_path, database, identifier, f
 
     DatabaseUnavailable = _unavailable_type()
     try:
-        file_content, original_filename = get_db_manager().fetch_file(database, identifier, file_format)
+        file_content, original_filename = _manager(source, database).fetch_file(database, identifier, file_format)
     except LookupError as exc:
         raise _ImportFailure(str(exc), 404)
     except ValueError as exc:
@@ -101,7 +122,7 @@ def _import_entry(db, user_id, project_id, project_path, database, identifier, f
         raise _ImportFailure(message, 400)
     os.replace(temp_path, file_path)
 
-    metadata_notes = f"Imported from {database.upper()}: {identifier}"
+    metadata_notes = f"Imported from {database.upper()}: {identifier}" + (" (local copy)" if source == "offline" else "")
     metadata_notes = sanitize_html(f"{metadata_notes}\n\n{notes}" if notes else metadata_notes)
     try:
         cursor = db.execute(
@@ -134,13 +155,23 @@ def register_database_routes(app):
 
     @app.route('/api/databases/available', methods=['GET'])
     def get_available_databases():
-        """List the databases with their formats, filters, examples and ID formats."""
+        """List the databases with their formats, filters, examples and ID formats.
+
+        Online: a list; databases that are also installed here carry ``local``. ``?source=offline``:
+        ``{databases, message}`` with the installed ones only.
+        """
         from phonos_app.helpers.auth import login_required
 
         @login_required
         def _handler():
             try:
-                return jsonify(get_db_manager().get_available_databases()), 200
+                from phonos_app.helpers import local_connectors
+
+                if _source() == "offline":
+                    return jsonify({"status": "success", "source": "offline", **local_connectors.available("offline")}), 200
+                return jsonify(local_connectors.available("online", get_db_manager())["databases"]), 200
+            except ValueError as e:
+                return _error(str(e), 400)
             except Exception as e:  # noqa: BLE001
                 logger.error(f"Database integration unavailable: {e}", exc_info=True)
                 return _error('Database integration is not available.', 503)
@@ -167,8 +198,9 @@ def register_database_routes(app):
             if request.args.get('organism'):
                 filters['organism'] = request.args.get('organism')
             try:
-                result = get_db_manager().search_page(database, query, limit=limit, offset=(page - 1) * limit,
-                                                      filters=filters)
+                source = _source()
+                result = _manager(source, database).search_page(database, query, limit=limit, offset=(page - 1) * limit,
+                                                                filters=filters)
             except ValueError as e:
                 return _error(str(e), 400)
             except DatabaseUnavailable as e:
@@ -180,6 +212,7 @@ def register_database_routes(app):
             total_pages = max(1, (total + limit - 1) // limit) if total else 0
             return jsonify({
                 'status': 'success',
+                'source': source,
                 'database': result['database'],
                 'query': result['query'],
                 'filters': result.get('filters') or {},
@@ -236,8 +269,15 @@ def register_database_routes(app):
                 return _error('project_id and identifier (or identifiers) are required.', 400)
             if len(identifiers) > MAX_BATCH_IMPORT:
                 return _error(f'Import at most {MAX_BATCH_IMPORT} entries at once.', 400)
-            if not get_db_manager().get_connector(database):
-                return _error(f"Unknown database '{database}'.", 400)
+            try:
+                source = _source()
+                if not _manager(source, database).get_connector(database):
+                    return _error(f"Unknown database '{database}'." if source == 'online' else
+                                  f"{database} is not installed on this server.", 400)
+            except ValueError as e:
+                return _error(str(e), 400)
+            except _unavailable_type() as e:
+                return _error(str(e), 502, retryable=True)
             try:
                 project_id = int(project_id)
             except (TypeError, ValueError):
@@ -258,7 +298,7 @@ def register_database_routes(app):
                 logger.info(f"Importing {identifier} from {database} for user {user_id}")
                 try:
                     imported.append(_import_entry(db, user_id, project_id, project_path, database, identifier,
-                                                  data.get('file_format'), data.get('notes')))
+                                                  data.get('file_format'), data.get('notes'), source))
                 except _ImportFailure as exc:
                     failed.append({'identifier': identifier, 'message': str(exc), 'status': exc.status, **exc.extra})
                     if exc.status == 507:  # out of storage: the rest cannot fit either
@@ -304,7 +344,7 @@ def register_database_routes(app):
         def _handler():
             DatabaseUnavailable = _unavailable_type()
             try:
-                metadata = get_db_manager().get_metadata(database, identifier)
+                metadata = _manager(_source(), database).get_metadata(database, identifier)
             except LookupError as e:
                 return _error(str(e), 404)
             except ValueError as e:
@@ -328,7 +368,7 @@ def register_database_routes(app):
         def _handler():
             DatabaseUnavailable = _unavailable_type()
             try:
-                content, filename = get_db_manager().fetch_file(database, identifier, request.args.get('format'))
+                content, filename = _manager(_source(), database).fetch_file(database, identifier, request.args.get('format'))
             except LookupError as e:
                 return _error(str(e), 404)
             except ValueError as e:
@@ -359,7 +399,7 @@ def register_database_routes(app):
         def _handler():
             DatabaseUnavailable = _unavailable_type()
             try:
-                content, filename = get_db_manager().fetch_file(database, identifier, request.args.get('format'))
+                content, filename = _manager(_source(), database).fetch_file(database, identifier, request.args.get('format'))
             except LookupError as e:
                 return _error(str(e), 404)
             except ValueError as e:

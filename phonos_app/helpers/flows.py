@@ -236,6 +236,12 @@ class FlowExecutor:
                 logger.error(f"No model mapping for step type: {step_type}")
                 return None
 
+            from .model_access import denied_message
+            denied = denied_message(self.db, creator_id, model)
+            if denied:
+                logger.warning("Flow step refused: %s", denied)
+                return None
+
             # Generate job ID
             job_id = str(uuid.uuid4())
 

@@ -28,9 +28,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 NVIDIA_MOLMIM_URL = _nim_url(('molmim',), "MOLMIM_API_URL", "https://health.api.nvidia.com/v1/biology/nvidia/molmim/generate")
 NVIDIA_STATUS_URL = os.getenv(
     "MOLMIM_STATUS_URL",
@@ -273,11 +273,11 @@ def call_molmim_api(params: dict) -> Dict[str, Any]:
         "particles": min(max(1, int(float(params.get('particles', 30)))), 200),
     }
 
-    response = requests.post(
-        url=NVIDIA_MOLMIM_URL,
+    response = _post_job(
+        NVIDIA_MOLMIM_URL,
         headers=headers,
         json=payload,
-        timeout=_read_timeout(NVIDIA_MOLMIM_URL, 120)
+        label="MolMIM",
     )
 
     if response.status_code == 200:

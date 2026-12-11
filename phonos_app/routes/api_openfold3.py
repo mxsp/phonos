@@ -10,11 +10,12 @@ from flask import jsonify, request, session, render_template
 
 from ..app import app, get_redis_connection, logger
 from ..helpers import get_db, login_required
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect
 
 
 # OpenFold3 API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, HOSTED_READ_TIMEOUT  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -61,7 +62,6 @@ NVIDIA_API_KEY = _DynamicNvidiaKey()
 
 
 # NVCF initial long-poll: short so we get a 202 quickly and poll async
-NVCF_INITIAL_POLL = 30
 NVCF_POLL_INTERVAL = 2
 
 
@@ -148,6 +148,7 @@ def openfold3_page():
 @app.route('/api/openfold3/predict', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("openfold3")
 def openfold3_predict():
     """
     Predict biomolecular structure using OpenFold3 model.
@@ -358,18 +359,18 @@ def openfold3_predict():
             **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "NVCF-POLL-SECONDS": str(NVCF_INITIAL_POLL)
+            **_wait_headers(endpoint_url),
         }
 
         total_len = sum(len(m['sequence']) for m in molecules if 'sequence' in m)
         logger.info(f"OpenFold3 prediction request: user={session['user_id']}, type={molecule_type}, chains={len(molecules)}, total_residues={total_len}, ligand={'yes' if (ligand_smiles or ligand_ccd) else 'no'}")
 
-        # Call OpenFold3 API (60s connect, 90s read — gives buffer beyond NVCF-POLL-SECONDS)
+        # Call OpenFold3 API (60s connect; the read timeout outlasts NVCF-POLL-SECONDS)
         response = requests.post(
             url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=(60, _read_timeout(endpoint_url, 90))
+            timeout=(60, _read_timeout(endpoint_url, HOSTED_READ_TIMEOUT))
         )
 
         if response.status_code == 200:

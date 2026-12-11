@@ -345,7 +345,11 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
     except Exception:
         pass
 
-    models.sort(key=lambda m: (0 if m.get('ready', m['is_active']) else 1, 0 if m['is_active'] else 1, locality_rank(m)))
+    # Models an administrator blocked for this account stay listed (their owner still manages them) but not runnable.
+    from phonos_app.helpers.model_access import custom_id, filter_models, order_rank
+    models = filter_models(db, user_id, models, custom_id, keep_blocked=True)
+    models.sort(key=lambda m: (0 if m.get('ready', m['is_active']) else 1, 0 if m['is_active'] else 1,
+                               order_rank(m), locality_rank(m)))
     return models
 
 

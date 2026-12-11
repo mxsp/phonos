@@ -17,3 +17,10 @@ The container API (`/v1/status`, `/v1/init`, `/v1/msa`) has **no authentication*
 
 **Verification status:** the download/index steps are covered by `tests/test_container_manager.py`
 with the commands stubbed out. The image has **not been built or run** here.
+
+| Folder | Contents | Size | Notes |
+|---|---|---|---|
+| `library` | The databases of **Model Library → Database**: UniProt/Swiss-Prot, PDB catalogue, AlphaFold DB proteomes, ChEBI, ChEMBL, Gene Ontology, ClinVar | 30 MB to 29 GB each | One container for all of them. Python standard library and SQLite full-text search. Needs a token; Phonos publishes it on 127.0.0.1 only. `catalog.json` lists sources, sizes and licences. |
+
+`library` is covered by `tests/test_local_databases.py`, which runs its server and indexers on small made-up
+files in the format of each source. The real downloads have **not been run** here.

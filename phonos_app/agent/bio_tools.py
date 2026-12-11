@@ -21,6 +21,7 @@ from typing import Any
 
 from production.config import Config
 
+from ..helpers.model_access import filter_models, order_rank
 from ..helpers import model_io
 from ..helpers import sequence_utils
 from ..helpers.paths import resolve_file_path
@@ -271,7 +272,7 @@ def match_models_to_input(ctx: ToolContext, args: dict) -> dict:
     kinds = set(classified.get("kinds") or [])
     models = model_io.compatible_models(
         list(kinds),
-        Config.SUPPORTED_MODELS,
+        filter_models(ctx.db, ctx.user_id, [dict(m) for m in Config.SUPPORTED_MODELS]),
         include_unavailable=True,
     )
     custom_matches = []
@@ -968,7 +969,8 @@ def propose_pipeline(ctx: ToolContext, args: dict) -> dict:
     if not goal:
         raise ToolError("Describe the goal, for example 'fold then dock', 'pocket then dock', or 'design sequences'.")
     active = [
-        model for model in Config.SUPPORTED_MODELS
+        model for model in sorted(filter_models(ctx.db, ctx.user_id, [dict(m) for m in Config.SUPPORTED_MODELS]),
+                                  key=order_rank)
         if model.get("is_active") and not model.get("retired") and model.get("available", True)
     ]
     by_task: dict[str, list[dict]] = {}

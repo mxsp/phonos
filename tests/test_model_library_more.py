@@ -839,8 +839,8 @@ def test_every_worker_that_posts_to_a_model_endpoint_uses_the_self_hosted_timeou
                  "boltz2_enhanced", "boltz2", "evo2", "openfold3"):
         with open(os.path.join(root, f"{name}_worker.py"), encoding="utf-8") as fh:
             text = fh.read()
-        assert "post_read_timeout as _read_timeout" in text, name
-        assert "_read_timeout(NVIDIA_" in text, name
+        # directly, or through nim_endpoints.post_job (its timeout is checked in test_nim_hosted_post.py)
+        assert "_read_timeout(NVIDIA_" in text or "_post_job(\n" in text, name
 
 
 def test_custom_job_timeout_covers_the_slow_library_models():

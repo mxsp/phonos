@@ -358,8 +358,7 @@
             }
             const start = button('Start chatting', 'pa-btn pa-btn-primary', function () { close(); hooks.start(); });
             start.dataset.focus = '1';
-            body.appendChild(h('div', { class: 'pa-setup-actions' }, [start,
-                hooks.tour ? button('Show me around', 'pa-btn', function () { close(); hooks.tour(); }) : null]));
+            body.appendChild(h('div', { class: 'pa-setup-actions' }, [start]));
             body.appendChild(status);
         }
 

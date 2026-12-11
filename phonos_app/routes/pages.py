@@ -252,9 +252,12 @@ def dashboard():
     )
     from ..helpers.model_location import annotate_models, locality_rank
     annotate_models(enriched_models)
+    from ..helpers.model_access import filter_models, order_rank
+    enriched_models = filter_models(db, session['user_id'], enriched_models, keep_blocked=True)
     enriched_models.sort(
         key=lambda m: (
             0 if (m.get('is_active', True) and not m.get('retired') and not m.get('greyed_out')) else 1,
+            order_rank(m),
             locality_rank(m),
         )
     )

@@ -267,11 +267,22 @@
             gear: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'],
             sidebar: ['M3 3h18v18H3z', 'M9 3v18'],
             expand: ['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7'],
+            dock: ['M4 14h6v6', 'M20 10h-6V4', 'M14 10l7-7', 'M3 21l7-7'],
             back: ['M19 12H5', 'M12 19l-7-7 7-7'],
             book: ['M4 19.5A2.5 2.5 0 0 1 6.5 17H20', 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z'],
             quote: ['M3 21c3 0 7-1 7-8V5c0-1.25-.76-2-2-2H4c-1.25 0-2 .75-2 2v6c0 1.25.75 2 2 2h3c0 4-3 5-4 5', 'M15 21c3 0 7-1 7-8V5c0-1.25-.76-2-2-2h-4c-1.25 0-2 .75-2 2v6c0 1.25.75 2 2 2h3c0 4-3 5-4 5'],
             search: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M21 21l-4.35-4.35'],
             cube: ['M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z', 'M3.27 6.96L12 12.01l8.73-5.05', 'M12 22.08V12'],
+            // Scientific databases (settings list), one per service in helpers/service_keys.py.
+            db: ['M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z', 'M4 6v12c0 1.7 3.6 3 8 3s8-1.300 8-3V6', 'M4 12c0 1.700 3.600 3 8 3s8-1.300 8-3'],
+            db_ncbi: ['M7 2c0 7 10 7 10 13v7', 'M17 2c0 7-10 7-10 13v7', 'M8 5h8', 'M8 19h8', 'M10 12h4'],
+            db_openalex: ['M12 5m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0 -5 0', 'M5 18m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0 -5 0', 'M19 18m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0 -5 0', 'M10.900 7.300L6.200 15.800', 'M13.100 7.300L17.800 15.800', 'M7.500 18h9'],
+            db_semantic_scholar: ['M22 9L12 4 2 9l10 5 10-5z', 'M6 11.500V16c0 1.500 2.700 3 6 3s6-1.500 6-3v-4.500', 'M22 9v6'],
+            db_core: ['M12 2a5 5 0 0 0-5 5v4', 'M17 7a5 5 0 0 0-1.500-3.500', 'M5 11h14v10H5z', 'M12 15v2'],
+            db_contact: ['M3 5h18v14H3z', 'M3 7l9 6 9-6'],
+            db_openfda: ['M10.500 20.500a5 5 0 0 1-7-7l7-7a5 5 0 0 1 7 7z', 'M7 10l7 7', 'M20 3v4', 'M18 5h4'],
+            db_biogrid: ['M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0', 'M5 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M5 19m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M19 19m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M6.500 6.500l3.300 3.300', 'M17.500 6.500l-3.300 3.300', 'M6.500 17.500l3.300-3.300', 'M17.500 17.500l-3.300-3.300'],
+            db_omim: ['M9 3H4v5h5z', 'M17.500 5.500m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0 -5 0', 'M9 5.500h6', 'M12 5.500V12', 'M6.500 16v-4h11v4', 'M9 16H4v5h5z', 'M17.500 18.500m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0 -5 0'],
         };
         const list = paths[name] || paths.spark;
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2948,7 +2959,14 @@
             els.autoNote.textContent = LEVEL_NOTES[baller ? 'baller' : lvl]
                 + (isSuper ? ' Superadmin: Copilot can also manage containers and deploy models.' : '');
         }
-        if (els.tourBar) els.tourBar.hidden = effectivePref('tour_mode') !== 'onboarding';
+        if (els.tourBar) {
+            const tourMode = effectivePref('tour_mode');
+            els.tourBar.hidden = tourMode !== 'onboarding' && tourMode !== 'guide';
+            if (els.tourBarText) els.tourBarText.textContent = tourMode === 'guide'
+                ? 'Page guide: explains this page and takes you places, runs nothing. Not saved.'
+                : 'Guided tour: Copilot only points things out here.';
+            if (els.tourBarBtn) els.tourBarBtn.textContent = tourMode === 'guide' ? 'Full Copilot' : 'End tour';
+        }
         renderSubPicker();
     }
 
@@ -3148,7 +3166,6 @@
         pop.el.appendChild(levelHost);
         pop.el.appendChild(h('div', { class: 'pa-pop-links' }, [
             button('Setup', 'pa-link-btn', function () { pop.close(); openSetup(); }, 'check'),
-            MODE === 'page' ? null : button('Interactive tour', 'pa-link-btn', function () { pop.close(); startOnboardingTour(); }, 'spark'),
             button('All settings', 'pa-link-btn', function () { pop.close(); goToTab('settings'); }, 'tools'),
             isCompact() ? button('Open full Copilot', 'pa-link-btn', function () { pop.close(); openAgentPage(); }, 'external') : null,
         ]));
@@ -3165,11 +3182,12 @@
             title: 'Baller mode: full autonomy, up to 8 parallel subagents and a large step budget, until the goal is reached',
             onclick: function () { toggleBaller(); } }, [icon('bolt', 13), h('span', { text: 'Baller' })]);
         state.stageEls.ballerBtn = ballerBtn;
-        const tourBar = h('div', { class: 'pa-tour-bar', hidden: true }, [
-            h('span', { text: 'Guided tour: Copilot only points things out here.' }),
-            button('End tour', 'pa-btn pa-btn-sm', function () { endTour(); }),
-        ]);
+        const tourBarText = h('span', { text: 'Guided tour: Copilot only points things out here.' });
+        const tourBarBtn = button('End tour', 'pa-btn pa-btn-sm', function () { endTour(); });
+        const tourBar = h('div', { class: 'pa-tour-bar', hidden: true }, [tourBarText, tourBarBtn]);
         state.stageEls.tourBar = tourBar;
+        state.stageEls.tourBarText = tourBarText;
+        state.stageEls.tourBarBtn = tourBarBtn;
 
         const contextChip = h('span', { class: 'pa-ctx-chip', hidden: true });
         state.stageEls.contextChip = contextChip;
@@ -4816,6 +4834,7 @@
         shell.appendChild(renderEnableCard());
         shell.appendChild(renderProviderSection(host));
         if (isAdmin) shell.appendChild(renderKeysSection(host));
+        if (isAdmin) shell.appendChild(renderDatabaseKeysSection());
         const rank = levelRank(state.ui.level);
         // Deeper settings appear with the interface level; they are never needed to chat.
         if (rank >= 1) {
@@ -5099,6 +5118,70 @@
         });
         node.appendChild(list);
         return node;
+    }
+
+    // -- scientific databases ------------------------------------------------
+    function renderDatabaseKeysSection() {
+        const node = section('Scientific databases', 'Copilot searches these without setup. A key raises what each one allows, and a few answer only with one. Keys are free unless the provider says otherwise and serve every user on this server.');
+        const list = h('div', { class: 'pa-key-list pa-dbkey-list' }, [h('p', { class: 'pa-muted pa-dbkey-loading', text: 'Loading…' })]);
+        node.appendChild(list);
+        api('GET', '/db-keys').then(function (data) { fillDatabaseKeys(list, data.services); })
+            .catch(function (err) { clear(list); list.appendChild(h('p', { class: 'pa-muted pa-dbkey-loading', text: err.message })); });
+        return node;
+    }
+
+    const DB_KEY_COLORS = { ncbi: '#0ea5e9', openalex: '#f97316', semantic_scholar: '#3b82f6', core: '#f59e0b',
+        contact: '#94a3b8', openfda: '#10b981', biogrid: '#a855f7', omim: '#ec4899' };
+
+    function databaseIcon(id) {
+        const color = DB_KEY_COLORS[id] || '#64748b';
+        return h('span', { class: 'pa-dbkey-icon', 'aria-hidden': 'true', style: { color: color, background: color + '22' } },
+            [icon(DB_KEY_COLORS[id] ? 'db_' + id : 'db', 18)]);
+    }
+
+    function fillDatabaseKeys(list, services) {
+        clear(list);
+        (services || []).forEach(function (row) {
+            const email = row.kind === 'email';
+            const noun = email ? 'address' : 'key';
+            const input = h('input', { type: email ? 'email' : 'password', autocomplete: 'off', 'aria-label': row.label + (email ? '' : ' key'),
+                placeholder: row.stored ? 'Stored (' + row.stored_hint + ') – ' + (email ? 'type' : 'paste') + ' to replace' : (email ? 'name@institute.org' : 'Paste key') });
+            const status = h('span', { class: 'pa-muted pa-key-msg', role: 'status' });
+            const badge = h('span', { class: 'pa-badge' + (row.set ? ' is-ok' : (row.required ? ' is-warn' : '')),
+                text: row.stored ? 'stored ' + row.stored_hint : (row.env ? 'env ' + row.env_var : (row.required ? 'needs a key' : 'works without')) });
+            const save = button('Save', 'pa-btn pa-btn-sm pa-key-save', async function () {
+                if (!input.value.trim()) { status.textContent = email ? 'Enter an address first.' : 'Paste a key first.'; return; }
+                status.textContent = 'Saving…';
+                try {
+                    fillDatabaseKeys(list, (await api('PUT', '/db-keys/' + encodeURIComponent(row.id), { key: input.value.trim() })).services);
+                } catch (err) { status.textContent = err.message; }
+            }, 'check');
+            const test = button('Test', 'pa-btn pa-btn-sm', async function () {
+                status.textContent = 'Testing…';
+                try {
+                    const data = await api('POST', '/db-keys/' + encodeURIComponent(row.id) + '/test', input.value.trim() ? { key: input.value.trim() } : {});
+                    status.textContent = 'Accepted. Gives you ' + data.gives + '.';
+                } catch (err) { status.textContent = err.message; }
+            });
+            const remove = row.stored ? button('', 'pa-icon-btn is-danger', async function () {
+                if (!window.confirm('Remove the stored ' + noun + ' for ' + row.label + '?')) return;
+                try {
+                    fillDatabaseKeys(list, (await api('DELETE', '/db-keys/' + encodeURIComponent(row.id))).services);
+                } catch (err) { status.textContent = err.message; }
+            }, 'trash') : null;
+            if (remove) remove.setAttribute('aria-label', 'Remove ' + noun + ' for ' + row.label);
+            input.addEventListener('keydown', function (event) { if (event.key === 'Enter') { event.preventDefault(); save.click(); } });
+            list.appendChild(h('div', { class: 'pa-key-row', dataset: { service: row.id } }, [
+                h('div', { class: 'pa-key-name pa-dbkey-name' }, [databaseIcon(row.id),
+                    h('div', { class: 'pa-dbkey-title' }, [h('strong', { text: row.label }), h('div', { class: 'pa-key-badges' }, [badge])])]),
+                h('div', { class: 'pa-key-input' }, [input, save, test, remove]),
+                h('p', { class: 'pa-muted pa-dbkey-about' }, [
+                    row.about + ' Without: ' + row.without + '. With: ' + row.with_key + '. ',
+                    h('a', { href: row.signup, target: '_blank', rel: 'noopener noreferrer', text: email ? 'About this' : 'Get a key' }),
+                ]),
+                status,
+            ]));
+        });
     }
 
     // -- harness & tool calling ----------------------------------------------
@@ -7060,7 +7143,8 @@
         const host = frameHost();
         if (!host) return;
         const dockWidth = host.classList.contains('has-dock') && !dockIsNarrow() ? DOCK_W : 0;
-        const width = MODE === 'panel' ? window.innerWidth : host.clientWidth - dockWidth;
+        const floating = !state.dock || state.dock === 'side';   // the widget and the floating window are narrow
+        const width = (MODE === 'panel' && floating) ? window.innerWidth : host.clientWidth - dockWidth;
         host.classList.toggle('is-frame-overlay', width < 880);
     }
 
@@ -7191,15 +7275,27 @@
         const reopen = headerIconButton('sidebar', 'Show the side frame again', function () { state.frame.hidden = false; renderFrame(); });
         reopen.hidden = true;
         state.stageEls.frameReopen = reopen;
+        // Dashboard widget chat: "pop out" floats it as a window over any page, "dock" puts it back in the widget.
+        const detachBtn = headerIconButton('external', 'Pop out into a floating window', function () { setDock('blob'); });
+        detachBtn.hidden = true;
+        const dockBtn = headerIconButton('dock', 'Dock back into the dashboard', function () { setDock('inline'); });
+        dockBtn.hidden = true;
+        const closeBtn = embed ? null : headerIconButton('close', 'Close (Esc)', function () { closePanel(); });
+        state.stageEls.detachBtn = detachBtn;
+        state.stageEls.dockBtn = dockBtn;
+        state.stageEls.closeBtn = closeBtn;
         const header = h('header', { class: 'pa-panel-header pa-compact-header' }, [
             h('div', { class: 'pa-panel-title' }, [icon('spark', 16), h('div', { class: 'pa-switch-wrap' }, [titleBtn, switchPop.el])]),
             h('div', { class: 'pa-panel-header-actions' }, [
                 reopen,
-                headerIconButton('plus', 'New chat', function () { newChat(); }),
+                headerIconButton('plus', 'New chat', function () { if (state.dock && state.dock !== 'side') startGuideChat(''); else newChat(); }),
+                detachBtn,
+                dockBtn,
                 headerIconButton('expand', embed ? 'Open the full Copilot in a new tab' : 'Open the full Copilot', function () { openAgentPage(); }),
-                embed ? null : headerIconButton('close', 'Close (Esc)', function () { closePanel(); }),
+                closeBtn,
             ]),
         ]);
+        state.stageEls.panelHeader = header;
         state.stageEls.banner = h('div', { class: 'pa-disabled-banner is-compact', hidden: true });
         const chatPanel = tabPanel('chat', buildChatPanel());
         chatPanel.hidden = false;
@@ -7220,6 +7316,12 @@
             ROOT.appendChild(shell);
             state.stageEls.panel = shell;
             const toggle = function () {
+                if (state.dock === 'inline') {   // the chat lives in the dashboard widget: bring it into view
+                    const host = dockHost();
+                    if (host && host.scrollIntoView) host.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    focusComposer();
+                    return;
+                }
                 if (shell.hidden) openPanel(); else closePanel();
             };
 
@@ -7328,7 +7430,8 @@
             });
         }
 
-        Promise.all([loadConfig(), loadUi(), loadProjects().then(loadChats), loadSetup()]).then(function () {
+        Promise.all([loadConfig(), loadUi(), loadProjects().then(loadChats), loadSetup()]).then(async function () {
+            if (!embed) { await purgeStoredTempChat(); watchDockHost(); }
             state.context = currentContext();
             applyUi();
             renderModelPicker();
@@ -7411,7 +7514,6 @@
                         showChat();
                         if (state.stageEls.input) { state.stageEls.input.value = text; sendMessage(); }
                     },
-                    tour: MODE === 'page' ? null : function () { startOnboardingTour(); },
                     closed: function () { renderMessages(); renderDisabledBanner(); if (state.tab === 'settings') refreshSettings(); },
                 },
             });
@@ -7447,6 +7549,8 @@
 
     // A tour chat only points things out. Ending it gives the same chat its normal abilities.
     async function endTour() {
+        // "Full Copilot" on a temporary page-guide chat turns it into a normal saved chat.
+        if (state.chat && state.tempChatId === state.chat.id) forgetTempChat();
         await setPref('tour_mode', '');
         if (window.PhonosUIPilot) {
             window.PhonosUIPilot.clearAnnotations();
@@ -7485,11 +7589,29 @@
                 ? 'It reads your projects, searches papers and databases, and runs bio-models with you.'
                 : 'Connect a model on this server or a cloud provider. Copilot tests it before saving.' }),
             h('div', { class: 'pa-welcome-actions' }, ready
-                ? [action('Get started', true, function () { openSetup('level'); }),
-                    action('Show me around', false, function () { startOnboardingTour(); })]
+                ? [action('Get started', true, function () { openSetup('level'); })]
                 : [action('Set up Copilot', true, function () { openSetup('model'); })]),
             h('button', { type: 'button', class: 'pa-welcome-skip', onclick: dismiss }, [ready ? 'Skip' : 'Later']),
         ]));
+    }
+
+    // The floating panel lies over the right edge of the page. Phonos drawers that also slide in from
+    // the right (job details, file preview) read --pa-panel-w from <html> and stop at the panel's left
+    // edge instead of hiding behind it (see "page drawers beside the panel" in agent.css).
+    function syncPanelInset() {
+        const root = document.documentElement;
+        const panel = state.stageEls.panel;
+        if (!panel || panel.hidden || MODE === 'page' || (state.dock && state.dock !== 'side')) {
+            root.classList.remove('pa-panel-open');
+            root.style.removeProperty('--pa-panel-w');
+            return;
+        }
+        root.style.setProperty('--pa-panel-w', Math.round(panel.getBoundingClientRect().width) + 'px');
+        root.classList.add('pa-panel-open');
+        if (!state.panelInsetObserver && window.ResizeObserver) {
+            state.panelInsetObserver = new ResizeObserver(syncPanelInset);
+            state.panelInsetObserver.observe(panel);
+        }
     }
 
     function openPanel() {
@@ -7501,15 +7623,18 @@
         state.context = currentContext();
         renderContextBar();
         updateFrameOverlay();
+        syncPanelInset();
         focusComposer();
     }
 
     function closePanel() {
         const panel = state.stageEls.panel;
         if (!panel) return;
+        if (state.dock === 'inline') return;   // the widget chat has no close: pop it out, or reload the page
         panel.hidden = true;
         if (state.stageEls.orb) state.stageEls.orb.classList.remove('is-open');
         document.querySelectorAll('[data-agent-open="panel"]').forEach(function (node) { node.setAttribute('aria-expanded', 'false'); });
+        syncPanelInset();
     }
 
     // ---------------------------------------------------------------------
@@ -7692,7 +7817,226 @@
     window.PhonosCopilot = Object.assign(window.PhonosCopilot || {}, {
         showArtifact: function (uid, version) { return frameOpen(String(uid || ''), version || null, { flash: true }); },
         setLevel: function (level) { if (UI_LEVELS.indexOf(level) >= 0) return saveUi({ level: level }); return null; },
+        // The dashboard is about to hide the widget the chat sits in: let the chat float instead.
+        floatWidgetChat: function () { if (state.dock === 'inline') setDock('blob'); },
     });
+
+    // ---------------------------------------------------------------------
+    // dashboard widget chat: a temporary "page guide" that lives in the widget and can pop out as a window
+    // ---------------------------------------------------------------------
+    // The panel element is one and the same everywhere; only its home changes:
+    //   side   the right-hand sidebar (default, all other pages)
+    //   inline inside the dashboard widget (#dash-copilot-host)
+    //   blob   a floating, draggable window over whatever page is open
+    // The chat is created in "guide" mode (see only / explain / navigate / highlight) and deleted when the
+    // page is reloaded or closed, unless the user presses "Full Copilot" to keep it.
+    const TEMP_CHAT_KEY = 'phonos.copilot.temp_chat';
+    const BLOB_POS_KEY = 'phonos.copilot.blob.pos';
+    state.dock = 'side';
+    state.tempChatId = null;
+
+    function dockHost() {
+        const host = document.getElementById('dash-copilot-host');
+        return host && host.isConnected ? host : null;
+    }
+
+    function dockHostUsable() {
+        const host = dockHost();
+        return !!(host && host.closest('[data-dash-widget]') && host.closest('[data-dash-widget]').offsetParent !== null);
+    }
+
+    function rememberTempChat(id) {
+        state.tempChatId = id;
+        try { sessionStorage.setItem(TEMP_CHAT_KEY, String(id)); } catch (_) { /* ignore */ }
+    }
+
+    function forgetTempChat() {
+        state.tempChatId = null;
+        try { sessionStorage.removeItem(TEMP_CHAT_KEY); } catch (_) { /* ignore */ }
+    }
+
+    async function dropChatQuietly(id) {
+        try { await api('DELETE', '/chats/' + id); } catch (_) { /* already gone */ }
+        state.chats = (state.chats || []).filter(function (item) { return item.id !== id; });
+        try { if (Number(localStorage.getItem(STORE_CHAT)) === id) localStorage.removeItem(STORE_CHAT); } catch (_) { /* ignore */ }
+    }
+
+    // A reload ends the temporary chat. The page-hide hook below does the delete; this catches what it missed.
+    async function purgeStoredTempChat() {
+        let id = 0;
+        try { id = Number(sessionStorage.getItem(TEMP_CHAT_KEY)) || 0; } catch (_) { id = 0; }
+        if (!id) return;
+        forgetTempChat();
+        await dropChatQuietly(id);
+    }
+
+    window.addEventListener('pagehide', function () {
+        const id = state.tempChatId;
+        if (!id) return;
+        try {
+            fetch('/api/agent/chats/' + id, {
+                method: 'DELETE', keepalive: true, credentials: 'same-origin',
+                headers: { 'Accept': 'application/json', 'X-CSRF-Token': CSRF },
+            }).catch(function () { /* the next load purges it */ });
+        } catch (_) { /* ignore */ }
+    });
+
+    function updateDockButtons() {
+        const els = state.stageEls;
+        const dock = state.dock;
+        if (els.detachBtn) els.detachBtn.hidden = dock !== 'inline';
+        if (els.dockBtn) els.dockBtn.hidden = !(dock === 'blob' && dockHostUsable());
+        if (els.closeBtn) els.closeBtn.hidden = dock === 'inline';
+        if (els.chatSwitch) els.chatSwitch.classList.toggle('is-static', dock !== 'side');
+        const widget = document.querySelector('.dash-v5-copilot');
+        if (widget) widget.classList.toggle('is-chat', dock === 'inline' && !!dockHost());
+    }
+
+    function placeBlob(left, top) {
+        const panel = state.stageEls.panel;
+        if (!panel) return;
+        const w = panel.offsetWidth || 400;
+        const h = panel.offsetHeight || 500;
+        const x = Math.max(8, Math.min(Math.round(left), window.innerWidth - Math.min(w, window.innerWidth) - 8));
+        const y = Math.max(8, Math.min(Math.round(top), window.innerHeight - Math.min(h, window.innerHeight) - 8));
+        panel.style.left = x + 'px';
+        panel.style.top = y + 'px';
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+        return { left: x, top: y };
+    }
+
+    function resetBlobPlace() {
+        const panel = state.stageEls.panel;
+        if (!panel) return;
+        ['left', 'top', 'right', 'bottom'].forEach(function (side) { panel.style[side] = ''; });
+    }
+
+    function setDock(mode) {
+        const panel = state.stageEls.panel;
+        if (!panel || MODE === 'page') return;
+        if (mode === 'inline' && !dockHostUsable()) mode = 'blob';
+        state.dock = mode;
+        panel.classList.toggle('is-inline', mode === 'inline');
+        panel.classList.toggle('is-blob', mode === 'blob');
+        if (mode === 'inline') {
+            dockHost().appendChild(panel);
+            resetBlobPlace();
+            panel.hidden = false;
+            if (state.stageEls.orb) state.stageEls.orb.classList.add('is-open');
+        } else {
+            if (panel.parentNode !== ROOT) ROOT.appendChild(panel);
+            if (mode === 'blob') {
+                panel.hidden = false;
+                resetBlobPlace();
+                try {
+                    const saved = JSON.parse(localStorage.getItem(BLOB_POS_KEY) || 'null');
+                    if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') placeBlob(saved.left, saved.top);
+                } catch (_) { /* default corner from CSS */ }
+            } else {
+                resetBlobPlace();
+            }
+        }
+        updateDockButtons();
+        syncPanelInset();
+        updateFrameOverlay();
+        focusComposer();
+    }
+
+    // The window is dragged by its header (not by the buttons in it).
+    function enableBlobDrag() {
+        const header = state.stageEls.panelHeader;
+        const panel = state.stageEls.panel;
+        if (!header || !panel || header.dataset.dragReady) return;
+        header.dataset.dragReady = '1';
+        let drag = null;
+        header.addEventListener('pointerdown', function (event) {
+            if (state.dock !== 'blob' || event.button !== 0 || event.target.closest('button, a, input, select, textarea')) return;
+            const rect = panel.getBoundingClientRect();
+            drag = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top };
+            header.setPointerCapture(event.pointerId);
+            panel.classList.add('is-dragging');
+        });
+        header.addEventListener('pointermove', function (event) {
+            if (!drag) return;
+            placeBlob(drag.left + event.clientX - drag.x, drag.top + event.clientY - drag.y);
+        });
+        const stop = function (event) {
+            if (!drag) return;
+            drag = null;
+            panel.classList.remove('is-dragging');
+            try { header.releasePointerCapture(event.pointerId); } catch (_) { /* ignore */ }
+            const left = parseFloat(panel.style.left);
+            const top = parseFloat(panel.style.top);
+            if (!isNaN(left) && !isNaN(top)) {
+                try { localStorage.setItem(BLOB_POS_KEY, JSON.stringify({ left: left, top: top })); } catch (_) { /* ignore */ }
+            }
+        };
+        header.addEventListener('pointerup', stop);
+        header.addEventListener('pointercancel', stop);
+        window.addEventListener('resize', function () {
+            if (state.dock === 'blob' && panel.style.left) placeBlob(parseFloat(panel.style.left) || 0, parseFloat(panel.style.top) || 0);
+        });
+    }
+
+    // Leaving the dashboard destroys the widget and with it the panel's home: float the chat instead of losing it.
+    function watchDockHost() {
+        enableBlobDrag();
+        const area = document.getElementById('content-area');
+        if (!area || !window.MutationObserver || state.dockObserver) return;
+        state.dockObserver = new MutationObserver(function () {
+            const panel = state.stageEls.panel;
+            if (panel && state.dock === 'inline' && !panel.isConnected) setDock('blob');
+            else updateDockButtons();
+        });
+        state.dockObserver.observe(area, { childList: true });
+    }
+
+    async function startGuideChat(text) {
+        const panel = state.stageEls.panel;
+        if (!panel) return;
+        const alive = state.tempChatId && state.chat && state.chat.id === state.tempChatId;
+        if (!alive) {
+            const previous = state.tempChatId;
+            let lastChat = null;
+            try { lastChat = localStorage.getItem(STORE_CHAT); } catch (_) { /* ignore */ }
+            await newChat();
+            try {   // the temporary chat must not become the one the next page load reopens
+                if (lastChat === null) localStorage.removeItem(STORE_CHAT); else localStorage.setItem(STORE_CHAT, lastChat);
+            } catch (_) { /* ignore */ }
+            await setPref('tour_mode', 'guide');
+            if (previous) dropChatQuietly(previous);
+            rememberTempChat(state.chat.id);
+            renderChatLists();
+        }
+        setDock(dockHostUsable() ? 'inline' : 'blob');
+        state.context = currentContext();
+        setTab('chat');
+        if (!text) { focusComposer(); return; }
+        if (state.stageEls.input) {
+            state.stageEls.input.value = text;
+            sendMessage();
+        }
+    }
+
+    // Landing-page widget: send the text into the temporary page-guide chat right away.
+    window.PhonosCopilotStart = async function (promptText) {
+        const text = String(promptText || '').trim();
+        try {
+            if (!copilotReady()) { openSetup(); return; }
+            if (MODE === 'page' || !state.stageEls.panel) {
+                showChat();
+                if (!text) { focusComposer(); return; }
+                await newChat();
+                setTab('chat');
+                if (state.stageEls.input) { state.stageEls.input.value = text; sendMessage(); }
+                return;
+            }
+            await startGuideChat(text);
+        } catch (err) {
+            showError(err && err.message ? err.message : 'Could not start Copilot.');
+        }
+    };
 
     // Global bridge for 3D Viewer & Notebook IDE 1-click Copilot prompts
     window.PhonosCopilotAsk = function (promptText) {

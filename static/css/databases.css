@@ -149,6 +149,18 @@
     background: linear-gradient(135deg, var(--accent-warning) 0%, #d97706 100%);
 }
 
+.database-tab.active[data-db="ncbi_protein"] {
+    background: linear-gradient(135deg, #0ea5e9 0%, #0369a1 100%);
+}
+
+.database-tab.active[data-db="ncbi_nucleotide"] {
+    background: linear-gradient(135deg, #14b8a6 0%, #0f766e 100%);
+}
+
+.database-tab.active[data-db="chembl"] {
+    background: linear-gradient(135deg, #ec4899 0%, #be185d 100%);
+}
+
 .database-tab-icon {
     width: 20px;
     height: 20px;
@@ -443,6 +455,21 @@
 .database-card-id.pubchem {
     color: var(--accent-warning);
     background: rgba(245, 158, 11, 0.1);
+}
+
+.database-card-id.ncbi_protein {
+    color: #0ea5e9;
+    background: rgba(14, 165, 233, 0.1);
+}
+
+.database-card-id.ncbi_nucleotide {
+    color: #14b8a6;
+    background: rgba(20, 184, 166, 0.1);
+}
+
+.database-card-id.chembl {
+    color: #ec4899;
+    background: rgba(236, 72, 153, 0.1);
 }
 
 .database-card-badge {
@@ -1883,3 +1910,27 @@
     .databases-grid-list .database-card-footer { margin-left: 0; flex-wrap: wrap; }
 }
 .databases-search-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+/* Online / Offline switch: in the row of the database tabs, so it stays visible when the banner collapses */
+.db-top-row { display: flex; align-items: stretch; gap: var(--space-3, 12px); min-width: 0; }
+.db-top-row > .databases-tabs { flex: 1 1 auto; min-width: 0; }
+.db-top-row-alone { justify-content: flex-end; }
+.db-source-switch { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 4px; border-radius: var(--radius-lg, 12px);
+    background: var(--color-bg-secondary, var(--bg-surface, #1C1C1E)); border: 1px solid var(--border-color, rgba(255, 255, 255, .1)); }
+.db-source-option { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 0 16px; border: 0;
+    border-radius: calc(var(--radius-lg, 12px) - 4px); background: none; color: var(--text-secondary, #AEAEB2); font: inherit; font-size: .875rem;
+    font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color .15s ease, color .15s ease; }
+.db-source-option:hover { color: var(--text-primary, #F5F5F7); }
+.db-source-option.active { color: #34d399; background: rgba(16, 185, 129, .16); }
+.db-source-option.active[data-source="offline"] { color: #fbbf24; background: rgba(245, 158, 11, .16); }
+.db-source-option:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.db-source-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: .45; }
+.db-source-option.active .db-source-dot { opacity: 1; }
+.databases-hero.is-offline { background: linear-gradient(135deg, #334155 0%, #1e293b 60%, #0f172a 100%); }
+.db-tab-local { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #34d399; box-shadow: 0 0 0 2px rgba(52, 211, 153, .22); }
+.db-offline-link { display: inline-flex; margin-top: 14px; text-decoration: none; }
+@media (max-width: 900px) {
+    .db-top-row { flex-direction: column-reverse; }
+    .db-source-option { flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .db-source-option { transition: none; } }

@@ -46,6 +46,9 @@ Implemented in [`phonos_app/helpers/model_providers.py`](../phonos_app/helpers/m
 
 Copilot LLM providers (configured via `.env` or Copilot UI settings) additionally support **keyless local engines** (`Ollama`, `LM Studio`, `vLLM`) alongside `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `OPENROUTER_API_KEY`.
 
+
+Keys for public **scientific databases** (NCBI/PubMed, OpenAlex, Semantic Scholar, CORE, openFDA, BioGRID, OMIM, and a contact address for Crossref/Unpaywall) are a separate, optional set under **Copilot settings → Scientific databases**; see [`agent-lab.md`](agent-lab.md).
+
 ---
 
 ## 3. Inbound Platform & Worker API Key Prefixes

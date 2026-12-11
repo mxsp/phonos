@@ -36,6 +36,7 @@ def register_agent_routes(app):
     from . import router_extra  # noqa: F401 - registers artifact, graph and connection routes
     from . import router_knowledge  # noqa: F401 - interface prefs, library, journal, evidence, runs
     from . import router_setup  # noqa: F401 - first-time setup dialog
+    from . import router_dbkeys  # noqa: F401 - API keys of the scientific databases
     from . import router_voice  # noqa: F401 - registers local speech-in / speech-out routes
 
     if "agent" not in app.blueprints:

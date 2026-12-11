@@ -1847,8 +1847,10 @@ def get_available_models():
         from ..helpers.model_readiness import annotate_models_readiness
         annotate_models(models)
         annotate_models_readiness(models, db=db, user_id=session.get('user_id'))
+        from ..helpers.model_access import filter_models, order_rank
+        models = filter_models(db, session.get('user_id'), models)
 
-        def _model_sort_key(model: dict) -> tuple[int, int, int, int, str]:
+        def _model_sort_key(model: dict) -> tuple[int, int, int, int, int, str]:
             not_ready_rank = 0 if model.get('ready', True) else 1
             inactive_rank = 0 if (model.get('is_active', True) and not model.get('retired') and not model.get('greyed_out')) else 1
             loc_rank = locality_rank(model)
@@ -1857,7 +1859,7 @@ def get_available_models():
                 numeric = int(node_id.split('-')[-1])
             except (ValueError, TypeError):
                 numeric = 99
-            return not_ready_rank, inactive_rank, loc_rank, numeric, model.get('name', '')
+            return not_ready_rank, inactive_rank, order_rank(model), loc_rank, numeric, model.get('name', '')
 
         models.sort(key=_model_sort_key)
         return jsonify(models)
@@ -1904,6 +1906,8 @@ def get_models_readiness_summary():
         from ..helpers.model_readiness import annotate_models_readiness, build_readiness_summary
         annotate_models(models)
         annotate_models_readiness(models, db=db, user_id=user_id)
+        from ..helpers.model_access import filter_models
+        models = filter_models(db, user_id, models, keep_blocked=True)
 
         user_models = []
         try:

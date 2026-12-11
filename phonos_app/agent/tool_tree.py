@@ -77,6 +77,36 @@ NODES: dict[str, Node] = {n.path: n for n in [
        "scholar_related (similar works), scholar_snowball (multi-hop citation chasing with scoring), "
        "scholar_timeline (how a topic developed by year), scholar_protocol (log queries for a review).",
        r"snowball|related (work|papers)|citation (chain|network)|timeline|systematic|scoping"),
+    # -- genes, variants, pathways, drugs ---------------------------------------------------------------------
+    _n("omics", "Gene, variant, pathway and drug databases",
+       "NCBI Entrez (Gene, GenBank, GEO, SRA), ClinVar, Ensembl VEP, gnomAD, GWAS Catalog, Human Protein Atlas, "
+       "GTEx, Reactome, KEGG, GO, InterPro, Open Targets, ClinicalTrials.gov, openFDA, BindingDB, BioGRID, OMIM.",
+       links=("research", "crispr", "scholar.search")),
+    _n("omics.genes", "Genes, sequences and expression",
+       "ncbi_gene, ncbi_search (any Entrez database: GEO, SRA, GenBank, taxonomy …), ncbi_fetch (sequence by "
+       "accession), gene_expression (Protein Atlas, GTEx), gene_constraint (gnomAD LOEUF/pLI).",
+       r"\bgenes?\b|genbank|refseq|\bgeo\b|\bgse\d+|\bsra\b|\bncbi\b|entrez|\b[nx][mpcrg]_\d+|gtex|protein atlas|"
+       r"(gene|rna|tissue|protein) expression|expressed in|loeuf|\bpli\b|haploinsufficien|taxonom"),
+    _n("omics.variants", "Variants",
+       "clinvar_search, variant_annotate (VEP, SIFT, PolyPhen, CADD, AlphaMissense, gnomAD frequency), "
+       "gwas_associations.",
+       r"variant|\bsnps?\b|\brs\d{3,}|clinvar|gnomad|pathogenic|polymorphism|\bgwas\b|allele freq|missense|"
+       r"nonsense mutation|\bvep\b|[cgp]\.[a-z*]*\d+",
+       links=("crispr", "omics.genes")),
+    _n("omics.pathways", "Pathways, function and domains",
+       "reactome_lookup, kegg_lookup, go_annotations, protein_domains (InterPro, Pfam).",
+       r"pathway|reactome|\bkegg\b|gene ontology|\bgo[ -]terms?\b|interpro|\bpfam\b|protein domain|domain architecture",
+       links=("omics.interactions", "stats.tests")),
+    _n("omics.drugs", "Targets, drugs and trials",
+       "opentargets_search (target-disease evidence, drugs), clinical_trials, drug_label (FDA label and reported "
+       "adverse events), bindingdb_ligands (measured affinities).",
+       r"open ?targets|drug target|druggab|clinical trial|\bnct\d+|\bfda\b|drug label|side effects?|adverse event|"
+       r"contraindicat|bindingdb|known (ligands|inhibitors|binders)|approved drugs?|indication",
+       links=("chem", "omics.pathways")),
+    _n("omics.interactions", "Curated interactions and disorders",
+       "biogrid_interactions and omim_search (each needs a key an administrator adds); string_interactions is in "
+       "the research node.",
+       r"biogrid|\bomim\b|mendelian|interactome|protein.protein interaction|genetic interaction|synthetic lethal"),
     # -- chemistry -------------------------------------------------------------------------------------------
     _n("chem", "Chemistry",
        "RDKit as MCP tools: check and standardise molecules, descriptors, libraries and SAR, reactions, 3D "

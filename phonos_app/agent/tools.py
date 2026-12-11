@@ -828,6 +828,8 @@ def _model_brief(item: dict) -> dict:
     }
     if item.get("runs_on") is not None:
         out["runs_on"] = item.get("runs_on")
+    if item.get("access_order") == "first":
+        out["preferred_by_lab"] = True
     return out
 
 
@@ -863,7 +865,9 @@ def list_models(ctx: ToolContext, args: dict) -> dict:
     active_all: list[dict] = []
 
     if source in ("all", "builtin"):
-        defs = _model_defs()
+        from ..helpers.model_access import filter_models, order_rank
+
+        defs = sorted(filter_models(ctx.db, ctx.user_id, _model_defs()), key=order_rank)
         try:
             from ..helpers.model_location import annotate_models
 
@@ -2111,6 +2115,7 @@ from .notebook_tools import NOTEBOOK_SPECS  # noqa: E402
 from .live_view import LIVE_VIEW_SPECS  # noqa: E402
 from .literature_tools import LITERATURE_SPECS  # noqa: E402
 from .db_tools import DB_SPECS  # noqa: E402
+from .biodb_tools import BIODB_SPECS  # noqa: E402
 from .journal_tools import JOURNAL_SPECS  # noqa: E402
 from .model_runs import MODEL_RUN_SPECS  # noqa: E402
 from .crispr_tools import CRISPR_SPECS  # noqa: E402
@@ -2132,6 +2137,7 @@ TOOL_SPECS.extend(NOTEBOOK_SPECS)
 TOOL_SPECS.extend(LIVE_VIEW_SPECS)
 TOOL_SPECS.extend(LITERATURE_SPECS)
 TOOL_SPECS.extend(DB_SPECS)
+TOOL_SPECS.extend(BIODB_SPECS)
 TOOL_SPECS.extend(JOURNAL_SPECS)
 TOOL_SPECS.extend(MODEL_RUN_SPECS)
 TOOL_SPECS.extend(CRISPR_SPECS)
@@ -2238,7 +2244,7 @@ def tool_search(ctx: ToolContext, args: dict) -> dict:
 TOOL_SEARCH_SPEC = ToolSpec(
     "tool_search",
     "Find tools that are not offered yet and load them. The tools hang on a tree of nodes (research, literature, "
-    "scholar, docs.pdf, docs.vision, chem.rdkit.sar, stats.models, bio, crispr, 3d, graph, collab, …). Without "
+    "omics.variants, omics.drugs, scholar, docs.pdf, docs.vision, chem.rdkit.sar, stats.models, bio, crispr, 3d, graph, collab, …). Without "
     "arguments: list the top-level nodes. pack=<node>: open a node (its tools, sub-nodes and related nodes) and load "
     "it with everything below it. query=<words>: search tools by name and description and load the nodes of the best "
     "matches. Loaded tools can be called from the next step on.",

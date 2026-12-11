@@ -31,9 +31,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, service_error as _service_error
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, service_error as _service_error
 NVIDIA_BOLTZ2_URL = _nim_url(('boltz2-enhanced', 'type-9'), "BOLTZ2_API_URL", "https://health.api.nvidia.com/v1/biology/mit/boltz2/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "BOLTZ2_STATUS_URL",
@@ -707,6 +707,7 @@ def call_boltz2_api(
 
     headers = {
         **_auth_headers(NVIDIA_BOLTZ2_URL, NVIDIA_API_KEY),
+        **_wait_headers(NVIDIA_BOLTZ2_URL),
         "Content-Type": "application/json",
         "Accept": "application/json"
     }
@@ -841,7 +842,8 @@ def call_boltz2_api(
         return poll_nvcf_status(nvcf_reqid)
 
     else:
-        raise Exception(f"Boltz2 API error: {response.status_code} - {response.text[:500]}")
+        outage = _service_error(NVIDIA_BOLTZ2_URL, response.status_code, "Boltz-2", attempt)
+        raise Exception(outage or f"Boltz2 API error: {response.status_code} - {response.text[:500]}")
 
 
 def poll_nvcf_status(task_id: str) -> Dict[str, Any]:

@@ -2948,8 +2948,10 @@ def get_notebook_models():
                 numeric = int(str(node_id).split('-')[-1])
             except (TypeError, ValueError):
                 numeric = 99
-            return numeric, model_item.get('name', '') or ''
+            return order_rank(model_item), numeric, model_item.get('name', '') or ''
 
+        from phonos_app.helpers.model_access import filter_models, order_rank
+        platform_models = filter_models(db, user['id'], platform_models)
         platform_models.sort(key=_platform_sort_key)
 
         try:

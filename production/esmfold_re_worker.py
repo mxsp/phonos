@@ -30,9 +30,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 NVIDIA_ESMFOLD_RE_URL = _nim_url(('esmfold-re', 'type-0'), "ESMFOLD_RE_API_URL", "https://health.api.nvidia.com/v1/biology/meta/esmfold")
 NVIDIA_STATUS_URL = os.getenv(
     "ESMFOLD_RE_STATUS_URL",
@@ -159,11 +159,11 @@ def call_esmfold_re_api(sequence: str) -> Dict[str, Any]:
         "sequence": sequence.upper()
     }
 
-    response = requests.post(
-        url=NVIDIA_ESMFOLD_RE_URL,
+    response = _post_job(
+        NVIDIA_ESMFOLD_RE_URL,
         headers=headers,
         json=payload,
-        timeout=_read_timeout(NVIDIA_ESMFOLD_RE_URL, 60)
+        label="ESMFold",
     )
 
     if response.status_code == 200:

@@ -443,12 +443,14 @@ def addon_api_members():
 @require_addon_token("models:read")
 def addon_api_models():
     from config import Config
+    from ..helpers.model_access import filter_models
+    allowed = filter_models(get_db(), _ctx()["user_id"], [dict(m) for m in Config.get_available_models()])
     models = [{
         "id": m.get("id"), "name": m.get("name"), "short_name": m.get("short_name"),
         "description": m.get("description"), "task": m.get("task"),
         "input_modes": m.get("input_modes"), "output_extension": m.get("output_extension"),
         "parameters": m.get("custom_fields", []),
-    } for m in Config.get_available_models()]
+    } for m in allowed]
     return jsonify({"status": "success", "models": models})
 
 
@@ -513,6 +515,8 @@ def addon_api_submit_job():
     name = data.get("name")
     result = submit_job_helper(user_id=ctx["user_id"], project_id=ctx["project_id"], model_type=model_type,
                                sequence=_clean_sequence(str(data["sequence"])), name=name, custom_params=params)
+    if result.get("code") == "model_access_denied":
+        return _err("model_access_denied", 403, result["message"])
     if result.get("status") != "success":
         return _err("submit_failed", 400, result.get("message", "Job submission failed"))
     return jsonify({"status": "success", "job": {"job_id": result["job_id"], "model": model_type, "name": name,
@@ -765,6 +769,11 @@ def addon_api_cellgemma_predict():
     from . import api_cellgemma as CG
     body = request.get_json(silent=True) or {}
     db = get_db()
+    from ..helpers.model_access import denied_message
+
+    denied = denied_message(db, _ctx().get("user_id"), "cellgemma")
+    if denied:
+        return _err("model_access_denied", 403, denied)
     try:
         result = CGA.predict_for_addon(db, body)
     except ValueError as exc:

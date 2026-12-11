@@ -624,6 +624,11 @@ def register_user_model_routes(app: Flask):
                 }), 404
             model_id = resolved_model_id
 
+            from phonos_app.helpers.model_access import denied_response
+            denied = denied_response(db, user_id, f'user-model-{model_id}')
+            if denied:
+                return denied
+
             from phonos_app.helpers.custom_endpoint_runner import (
                 ensure_byom_schema,
                 execute_custom_model_job_async,

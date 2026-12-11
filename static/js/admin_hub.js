@@ -1,4 +1,4 @@
-/* Phonos Server Settings hub — tabs: overview, users, keys, models, containers, endpoints, network, updates. */
+/* Phonos Server Settings hub — tabs: overview, users, access, keys, models, containers, endpoints, network, updates. */
 (function () {
     'use strict';
 
@@ -103,7 +103,7 @@
 
         /* ---------------- tabs ---------------- */
         showTab(name) {
-            const valid = ['overview', 'users', 'keys', 'models', 'containers', 'endpoints', 'network', 'updates', 'dependencies'];
+            const valid = ['overview', 'users', 'access', 'keys', 'models', 'containers', 'endpoints', 'network', 'updates', 'dependencies'];
             if (!valid.includes(name)) name = 'overview';
             if (!STANDALONE) {  // inside the main app: switch the app view instead
                 if (window.ServerViews) window.ServerViews.open(name);
@@ -127,8 +127,9 @@
             const loaders = {
                 overview: () => { this.loadHealth(); this.healthTimer = setInterval(() => this.loadHealth(true), 15000); },
                 users: () => this.loadUsers(),
+                access: () => { if (this.loadAccess) this.loadAccess(); },
                 keys: () => { this.loadProviders(); if (this.loadFfcKeyCard) this.loadFfcKeyCard(); },
-                models: () => this.loadModels(),
+                models: () => { if (this.loadLibraryTabs) this.loadLibraryTabs(); this.loadModels(); },
                 containers: () => this.loadContainers(),
                 endpoints: () => this.loadEndpoints(),
                 network: () => this.loadNetwork(),
@@ -847,8 +848,12 @@
     };
 
     Object.assign(Hub, window.HubModels({ api, esc, toast, T, $ }));
+    // Model Library subtabs (Overview / Biotech / Ollama / Database)
+    ['HubLibraryTabs', 'HubOllama', 'HubLocalDatabases'].forEach((name) => { if (window[name]) Object.assign(Hub, window[name]({ api, esc, toast, T, $, csrf })); });
     Object.assign(Hub, window.HubContainers({ api, esc, toast, T, $ }));
     Object.assign(Hub, window.HubEndpoints({ api, esc, toast, T, $ }));
+    // Absent while an updated script meets a page rendered before the server restart.
+    if (window.HubAccess) Object.assign(Hub, window.HubAccess({ api, esc, toast, T, $ }));
     window.Hub = Hub;
 
     /* ---------------- wiring ---------------- */

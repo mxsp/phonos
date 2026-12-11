@@ -325,7 +325,18 @@ _STATIC_TEMPLATES: List[Dict[str, Any]] = [
 
 
 def templates() -> List[Dict[str, Any]]:
-    return _STATIC_TEMPLATES + _model_templates()
+    return _STATIC_TEMPLATES + _library_templates() + _model_templates()
+
+
+def _library_templates() -> List[Dict[str, Any]]:
+    """The Ollama engine and the local databases: created in the Model Library, managed like any other container."""
+    try:
+        from .library_templates import library_templates
+
+        return library_templates()
+    except Exception:  # noqa: BLE001 - a broken recipe folder must never break this module
+        logger.exception("Model Library container templates are unavailable")
+        return []
 
 
 def get_template(template_id: str) -> Optional[Dict[str, Any]]:
@@ -345,6 +356,8 @@ def public_templates() -> List[Dict[str, Any]]:
             "settings": [{k: v for k, v in st.items() if k != "apply"} for st in t.get("settings") or []],
             "recipe": bool(t.get("recipe")), "data_api": bool(t.get("data_api")),
             "registrable": bool(t.get("catalog_id")), "license_note": t.get("license_note", ""),
+            # created from its own Model Library tab, not from the generic "New from template" form
+            "library": bool(t.get("fixed_name")), "local_only": bool(t.get("local_only")),
         })
     return out
 
@@ -952,7 +965,8 @@ def validate_create(data: Dict[str, Any]) -> Dict[str, Any]:
     tpl = get_template(str(data.get("template") or ""))
     if not tpl:
         raise ValueError("Unknown template.")
-    name = str(data.get("name") or "").strip().lower()
+    # One-per-server services (Ollama engine, local databases) always use their own name.
+    name = tpl.get("fixed_name") or str(data.get("name") or "").strip().lower()
     if not NAME_RE.match(name):
         raise ValueError("Name: 2–31 characters, lowercase letters, digits and dashes, starting with a letter or digit.")
     nports = len(tpl["ports"])
@@ -981,6 +995,8 @@ def validate_create(data: Dict[str, Any]) -> Dict[str, Any]:
     expose = data.get("expose_lan", False)
     if not isinstance(expose, bool):
         raise ValueError("expose_lan must be true or false.")
+    if expose and tpl.get("local_only"):
+        raise ValueError(f"{tpl['name']} has no user accounts of its own, so Phonos keeps it on this server only.")
     settings = validate_settings(tpl, data.get("settings"))
     autostart_on = data.get("autostart", False)
     if not isinstance(autostart_on, bool):
@@ -993,7 +1009,8 @@ def validate_create(data: Dict[str, Any]) -> Dict[str, Any]:
 def _image_ref(tpl: Dict[str, Any], gpu: bool = False) -> str:
     tag = tpl["tag"]
     if tpl.get("recipe") and tpl.get("gpu") == "optional" and not tpl.get("catalog_id"):
-        tag = "cuda" if gpu else "cpu"  # one image per device for Phonos-built database recipes
+        device = "cuda" if gpu else "cpu"  # one image per device for Phonos-built database recipes
+        tag = device if tag == "latest" else f"{tag}-{device}"
     return f"{tpl['image']}:{tag}"
 
 
@@ -1110,6 +1127,9 @@ def build_create_body(spec: Dict[str, Any], actor: str = "", keep_secrets: Optio
     # itself; Phonos starts the ones in autostart when Phonos starts (helpers/autostart.py). Model servers are
     # also the first the kernel kills when memory runs out (helpers/resource_guard.py).
     host_config.update(resource_guard.host_config(spec["memory_mb"] * 1024 * 1024, model=tpl["kind"] == "model"))
+    if tpl.get("hardened"):  # nothing but its data volume is writable, and it holds no Linux capabilities
+        host_config.update(CapDrop=["ALL"], ReadonlyRootfs=True, PidsLimit=int(tpl.get("pids") or 512),
+                           Tmpfs={"/tmp": f"rw,nosuid,nodev,size={int(tpl.get('tmp_mb') or 256)}m,mode=1777"})
     if spec["gpu"]:
         host_config["DeviceRequests"] = [{"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}]
         labels["phonos.gpu"] = "true"
@@ -1474,6 +1494,14 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
                 conn["secrets"] = {k: "(shown once)" for k in conn["secrets"]}
                 conn["url"] = ""
         return out
+
+
+def newest_job(template_id: str) -> Optional[Dict[str, Any]]:
+    """The latest job of a template while it runs or when it failed (so its reason stays visible), else None."""
+    with _JOBS_LOCK:
+        jobs = [j for j in _JOBS.values() if j["template"] == template_id]
+        job = max(jobs, key=lambda j: j["started"], default=None)
+        return None if job is None or job["status"] == "done" else {k: job[k] for k in ("id", "status", "step", "error")}
 
 
 def active_jobs() -> List[Dict[str, Any]]:

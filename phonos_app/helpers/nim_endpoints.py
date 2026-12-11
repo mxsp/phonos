@@ -8,7 +8,9 @@ from typing import Dict, Iterable, Tuple
 
 from production.nim_endpoints import (  # noqa: F401
     CLOUD_BASE,
+    HOSTED_READ_TIMEOUT,
     auth_headers,
+    hosted_wait_headers,
     is_nvidia_url,
     key_missing,
     nim_url,

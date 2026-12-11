@@ -30,12 +30,13 @@ from .tools import ToolContext, ToolError, ToolSpec, _int, _schema, _text
 OPENALEX = literature.OPENALEX_API
 S2 = "https://api.semanticscholar.org/graph/v1"
 CROSSREF = literature.CROSSREF_API
-SOURCES = ("openalex", "europepmc", "s2", "crossref", "arxiv")
+CORE = "https://api.core.ac.uk/v3"
+SOURCES = ("openalex", "europepmc", "s2", "crossref", "arxiv", "core")
 DEFAULT_SOURCES = ("openalex", "europepmc", "s2")
 TYPES = ("article", "review", "preprint", "book", "book-chapter", "dataset", "dissertation", "letter", "editorial")
 SOURCE_NOTE = ("openalex (all fields, citation counts, native filters), europepmc (biomedicine incl. PubMed, PMC, "
                "preprints), s2 (Semantic Scholar: filters, one-sentence summaries), crossref (DOI metadata), arxiv "
-               "(physics, maths, CS, q-bio).")
+               "(physics, maths, CS, q-bio), core (open-access papers and theses from repositories).")
 NODE_SEARCH, NODE_NET = "pack:scholar.search", "pack:scholar.network"
 THIS_YEAR = date.today().year
 
@@ -223,8 +224,36 @@ def _search_arxiv(q: str, f: dict) -> tuple[list[dict], dict]:
     return rows, {}
 
 
+def _search_core(q: str, f: dict) -> tuple[list[dict], dict]:
+    def phrase(value: str) -> str:
+        return '"' + re.sub(r'["\\]', " ", value).strip() + '"'
+
+    parts = [f"title:{phrase(q)}" if f.get("title_only") else f"({q})"]
+    if f.get("year_from"):
+        parts.append(f"yearPublished>={f['year_from']}")
+    if f.get("year_to"):
+        parts.append(f"yearPublished<={f['year_to']}")
+    if f.get("author"):
+        parts.append(f"authors:{phrase(f['author'])}")
+    data = _get_json(f"{CORE}/search/works?" + urllib.parse.urlencode({"q": " AND ".join(parts), "limit": str(min(f["fetch"], 50))}))
+    rows = []
+    for item in data.get("results") or []:
+        kind = str(item.get("documentType") or "").lower()
+        record = literature._record(
+            source="core", title=literature._clean(item.get("title")),
+            authors=[a.get("name") for a in item.get("authors") or [] if a.get("name")], year=item.get("yearPublished"),
+            venue=literature._clean(((item.get("journals") or [{}])[0] or {}).get("title") or item.get("publisher")),
+            doi=str(item.get("doi") or "").lower(), abstract=literature._clean(item.get("abstract")),
+            url=f"https://core.ac.uk/works/{item.get('id')}", pdf_url=item.get("downloadUrl") or "",
+            open_access=bool(item.get("downloadUrl")), cited_by=item.get("citationCount") or None,
+            ids={"arxiv": item.get("arxivId"), "pmid": item.get("pubmedId")})
+        record["type"] = {"thesis": "dissertation", "research": "article"}.get(kind, "")
+        rows.append(record)
+    return rows, {}
+
+
 _RUNNERS = {"openalex": _search_openalex, "europepmc": _search_epmc, "s2": _search_s2, "crossref": _search_crossref,
-            "arxiv": _search_arxiv}
+            "arxiv": _search_arxiv, "core": _search_core}
 
 
 def _passes(record: dict, f: dict) -> str:

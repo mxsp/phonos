@@ -9,6 +9,10 @@ very address that was checked (no second DNS lookup), which closes the DNS
 rebinding gap.  Pages are reduced to their main content (``<main>``/``<article>``,
 without navigation, headers and footers); PDFs are read as text when ``pypdf``
 is installed.
+
+Requests to the scientific database APIs (``helpers/service_keys.py``) are spaced to what each service
+allows and retried once or twice when it is busy.  Their API keys are added here, on the wire only, for
+calls made by the database tools (:func:`_open`, :func:`post_json`), never for a URL the model chose.
 """
 
 from __future__ import annotations
@@ -24,8 +28,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from ..helpers import service_keys
+from . import concurrency
+
 MAX_BYTES = 10 * 1024 * 1024
 MAX_REDIRECTS = 3
+MAX_RETRIES = 2
+MAX_RETRY_WAIT_S = 10.0
+TIMEOUT_S = 20
+API_TIMEOUT_S = 45      # Ensembl and the GWAS Catalog often need more than 20 s
 USER_AGENT = "phonos-agent/1.0 (+https://phonos.fyreflysystems.de)"
 
 
@@ -116,22 +127,30 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
+def _timeout(url: str) -> int:
+    return API_TIMEOUT_S if service_keys.is_api(url) else TIMEOUT_S
+
+
 def _uses_proxy(scheme: str) -> bool:
     return bool(urllib.request.getproxies().get(scheme))
 
 
 def _pinned_get(url: str, headers: dict) -> tuple[int, dict, bytes]:
     """GET without a second DNS lookup: ``(status, headers, body)``; redirects are returned, not followed."""
+    return _pinned_request("GET", url, headers, None)
+
+
+def _pinned_request(method: str, url: str, headers: dict, data: bytes | None) -> tuple[int, dict, bytes]:
     parsed = urllib.parse.urlparse(url)
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     address = resolve_public(parsed.hostname or "", port)
     cls = _PinnedHTTPSConnection if parsed.scheme == "https" else _PinnedHTTPConnection
-    conn = cls(parsed.hostname, port=port, timeout=20, pinned=address)
+    conn = cls(parsed.hostname, port=port, timeout=_timeout(url), pinned=address)
     try:
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
-        conn.request("GET", path, headers={**headers, "Accept-Encoding": "identity"})
+        conn.request(method, path, body=data, headers={**headers, "Accept-Encoding": "identity"})
         response = conn.getresponse()
         body = response.read(MAX_BYTES + 1)
         return response.status, {k.lower(): v for k, v in response.getheaders()}, body
@@ -150,38 +169,63 @@ def _decode(body: bytes, content_type: str) -> str:
         return body.decode("utf-8", "replace")
 
 
-def _open_bytes(url: str, *, accept: str) -> tuple[bytes, str, str]:
-    """Fetch a public URL following checked redirects: ``(body, content_type_header, final_url)``."""
+def _send(url: str, headers: dict, data: bytes | None = None, *, keyed: bool = False,
+          secret: str = "") -> tuple[int, dict, bytes]:
+    """One request, redirects not followed. ``keyed`` adds the API key of the database service at ``url``.
+
+    The caller's URL stays without the key, so it can be shown, logged and compared.
+    """
+    try:
+        service_keys.throttle(url, concurrency.pause)
+    except service_keys.RateLimited as exc:
+        raise WebError(str(exc)) from exc
+    wire, headers = service_keys.authorize(url, headers, secret or None) if (keyed or secret) else (url, headers)
+    scheme = urllib.parse.urlparse(url).scheme
+    try:
+        if not _uses_proxy(scheme):
+            if data is None:
+                return _pinned_get(wire, headers)
+            return _pinned_request("POST", wire, headers, data)
+        # Behind an outbound proxy the proxy resolves the host; keep urllib's proxy support.
+        request = urllib.request.Request(wire, data=data, headers=headers)
+        try:
+            with _OPENER.open(request, timeout=_timeout(url)) as response:
+                return 200, {k.lower(): v for k, v in response.headers.items()}, response.read(MAX_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, exc.read(4000)
+    except WebError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise WebError(f"Could not fetch the page: {service_keys.redact(str(exc), secret)}") from None
+
+
+def _open_bytes(url: str, *, accept: str, keyed: bool = False, data: bytes | None = None) -> tuple[bytes, str, str]:
+    """Fetch a public URL following checked redirects: ``(body, content_type_header, final_url)``.
+
+    ``data`` sends a JSON POST instead (fixed APIs only; a POST is never redirected).
+    """
     current = _check_public_url(url)
     headers = {"User-Agent": USER_AGENT, "Accept": accept, "Accept-Language": "en,de;q=0.8"}
-    for _ in range(MAX_REDIRECTS + 1):
-        scheme = urllib.parse.urlparse(current).scheme
-        if _uses_proxy(scheme):
-            # Behind an outbound proxy the proxy resolves the host; keep urllib's proxy support.
-            request = urllib.request.Request(current, headers=headers)
-            try:
-                with _OPENER.open(request, timeout=20) as response:
-                    status, rheaders = 200, {k.lower(): v for k, v in response.headers.items()}
-                    body = response.read(MAX_BYTES + 1)
-            except urllib.error.HTTPError as exc:
-                status, rheaders, body = exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, b""
-            except Exception as exc:  # noqa: BLE001
-                raise WebError(f"Could not fetch the page: {exc}") from exc
-        else:
-            try:
-                status, rheaders, body = _pinned_get(current, headers)
-            except WebError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                raise WebError(f"Could not fetch the page: {exc}") from exc
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    hops = retries = 0
+    while hops <= MAX_REDIRECTS:
+        status, rheaders, body = _send(current, headers, data, keyed=keyed)
         if status in (301, 302, 303, 307, 308):
             location = rheaders.get("location")
-            if not location:
+            if not location or data is not None:
                 raise WebError(f"Redirect {status} without a target.")
-            current = _check_public_url(urllib.parse.urljoin(current, location))
+            current = _check_public_url(service_keys.strip_secret(urllib.parse.urljoin(current, location)))
+            hops += 1
             continue
+        if status in (429, 502, 503) and retries < MAX_RETRIES and service_keys.is_api(current):
+            wait = service_keys.retry_after(rheaders, retries)
+            if wait <= MAX_RETRY_WAIT_S:
+                retries += 1
+                concurrency.pause(wait)
+                continue
         if status >= 400:
-            raise WebError(f"The server answered with HTTP {status}.")
+            raise WebError(service_keys.explain(current, status, body))
         if len(body) > MAX_BYTES:
             raise WebError("The page is larger than 10 MB.")
         return body, rheaders.get("content-type") or "", current
@@ -189,8 +233,21 @@ def _open_bytes(url: str, *, accept: str) -> tuple[bytes, str, str]:
 
 
 def _open(url: str, *, accept: str = "text/html,application/xhtml+xml,text/plain") -> tuple[str, str]:
-    body, content_type, _final = _open_bytes(url, accept=accept)
+    """Text of a fixed public API or page; database services get their API key."""
+    body, content_type, _final = _open_bytes(url, accept=accept, keyed=True)
     return _decode(body, content_type), content_type.split(";")[0].strip().lower()
+
+
+def post_json(url: str, payload: dict) -> str:
+    """POST JSON to a fixed public API (GraphQL) and return the answer's text."""
+    body, content_type, _final = _open_bytes(url, accept="application/json", keyed=True,
+                                             data=json.dumps(payload).encode("utf-8"))
+    return _decode(body, content_type)
+
+
+def probe(url: str, secret: str) -> tuple[int, dict, bytes]:
+    """One request with a given key, whatever its status (the Test button of the settings page)."""
+    return _send(_check_public_url(url), {"User-Agent": USER_AGENT, "Accept": "application/json"}, secret=secret)
 
 
 def _main_content(page: str) -> str:

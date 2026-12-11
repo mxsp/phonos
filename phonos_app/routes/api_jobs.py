@@ -101,6 +101,7 @@ from ..helpers.batches import create_batch, add_job_to_batch
 from ..helpers.evo2_view import build_evo2_view
 
 # Import security decorators
+from ..helpers.model_access import denied_response
 from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, sanitize_html, sanitize_input, validate_sql_identifier
 from ..helpers.file_scanner import scan_upload
 from ..helpers.advanced_validation import AdvancedSanitizer
@@ -1046,6 +1047,11 @@ def _retry_user_model_job(db, job, user_id):
     if user_model_id is None:
         return None
 
+    # The job may carry a slug or name; check the model it resolves to.
+    denied = denied_response(db, user_id, f'user-model-{user_model_id}')
+    if denied:
+        return denied
+
     ensure_byom_schema(db)
     model_row = db.execute('SELECT * FROM user_models WHERE id = %s', (user_model_id,)).fetchone()
     if not model_row:
@@ -1158,6 +1164,10 @@ def retry_job(job_id):
 
     if job['status'] != 'failed':
         return jsonify({'status': 'error', 'message': 'Only failed jobs can be retried.'}), 400
+
+    denied = denied_response(db, user_id, job['model'])
+    if denied:
+        return denied
 
     model_info = Config.get_model_definition(job['model'])
     if not model_info:
@@ -3343,6 +3353,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
     ).fetchone()
     if not project:
         return jsonify({'status': 'error', 'message': 'Project not found.'}), 404
+
+    denied = denied_response(db, user_id, model_type, model_info.get('short_name') or '')
+    if denied:
+        return denied
 
     is_active, is_visible = get_model_state(db, model_type)
     if not (is_active and is_visible):

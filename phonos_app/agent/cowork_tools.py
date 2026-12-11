@@ -182,22 +182,38 @@ def ws_import_job_output(ctx: ToolContext, args: dict) -> dict:
 # ---------------------------------------------------------------------------
 # Phonos public databases (same connectors as the Databases view)
 # ---------------------------------------------------------------------------
-def _db_manager():
+def _db_source(args: dict) -> str:
+    from ..helpers.local_connectors import clean_source
+
     try:
+        return clean_source(args.get("source"))
+    except ValueError as exc:
+        raise ToolError(str(exc), kind="invalid_args") from exc
+
+
+def _db_manager(source: str = "online", database: str = ""):
+    """The online services, or with ``offline`` (and for databases without an online service) the local copies."""
+    try:
+        from ..helpers import local_connectors
         from ..routes.api_databases import get_db_manager
 
-        return get_db_manager()
+        local = local_connectors.manager_for(source, database)
+        return local if local is local_connectors.offline_manager() else get_db_manager()
     except Exception as exc:  # noqa: BLE001
         raise ToolError(f"Database integration is not available: {exc}") from exc
 
 
-DATABASE_IDS = ["pdb", "uniprot", "alphafold", "pubchem"]
+DATABASE_IDS = ["pdb", "uniprot", "alphafold", "pubchem", "ncbi_protein", "ncbi_nucleotide", "chembl",
+                "chebi", "go", "clinvar"]  # the last three exist only when installed on this server
+_SOURCE_ARG = {"type": "string", "enum": ["online", "offline"],
+               "description": "offline = only databases installed on this server, no internet (default online)"}
 # Fields the model needs from a search hit (keeps tool results small).
 _HIT_FIELDS = ("id", "title", "organism", "gene", "method", "resolution", "ligands", "uniprot_ids", "release_date",
                "entry_name", "sequence_length", "reviewed", "plddt", "uniprot_id", "formula", "molecular_weight",
-               "smiles", "xlogp")
+               "smiles", "xlogp", "max_phase", "first_approval", "molecule")
 _DETAIL_TOOLS = {"pdb": "pdb_entry", "uniprot": "uniprot_entry", "alphafold": "alphafold_entry",
-                 "pubchem": "pubchem_compound"}
+                 "pubchem": "pubchem_compound", "ncbi_protein": "ncbi_fetch", "ncbi_nucleotide": "ncbi_fetch",
+                 "chembl": "chembl_activities"}
 
 
 def _unavailable():
@@ -207,20 +223,28 @@ def _unavailable():
 
 
 def database_list(ctx: ToolContext, args: dict) -> dict:
+    from ..helpers import local_connectors
+
+    source = _db_source(args)
+    found = local_connectors.available(source, None if source == "offline" else _db_manager())
     items = [{
+        **({"installed_here": True} if d.get("local") else {}),
         "id": d["id"], "name": d["name"], "description": d["description"], "id_format": d.get("idFormat"),
         "examples": d.get("exampleQueries"), "formats": [f["id"] for f in d.get("formats") or []],
         "default_format": d.get("defaultFormat"), "filters": [f["key"] for f in d.get("filters") or []],
-    } for d in _db_manager().get_available_databases()]
+    } for d in found["databases"]]
+    if source == "offline":
+        return {"ok": True, "source": source, "databases": items,
+                "summary": found["message"] or f"{len(items)} database(s) installed on this server."}
     return {"ok": True, "databases": items, "summary": f"{len(items)} public databases available."}
 
 
 def database_search(ctx: ToolContext, args: dict) -> dict:
     database = _text(args.get("database"), 40).lower()
     query = _text(args.get("query"), 300)
+    source = _db_source(args)
     if not database or not query:
-        raise ToolError('Parameters "database" and "query" are required (database: pdb, uniprot, alphafold or '
-                        'pubchem).')
+        raise ToolError('Parameters "database" and "query" are required (database: ' + ", ".join(DATABASE_IDS) + ").")
     limit = max(1, min(_int(args.get("limit"), default=10) or 10, 25))
     offset = max(0, _int(args.get("offset"), default=0) or 0)
     filters = {}
@@ -229,7 +253,7 @@ def database_search(ctx: ToolContext, args: dict) -> dict:
     if args.get("organism"):
         filters["organism"] = str(args.get("organism"))
     try:
-        page = _db_manager().search_page(database, query, limit=limit, offset=offset, filters=filters)
+        page = _db_manager(source, database).search_page(database, query, limit=limit, offset=offset, filters=filters)
     except ValueError as exc:
         raise ToolError(str(exc), kind="invalid_args") from exc
     except _unavailable() as exc:
@@ -260,6 +284,9 @@ def database_search(ctx: ToolContext, args: dict) -> dict:
             "uniprot": "Try the gene symbol, an accession (P69905) or drop the reviewed/organism filters.",
             "alphafold": "Try the UniProt accession, or the gene with organism=9606.",
             "pubchem": "Try the common name, a CID or a formula such as C9H8O4.",
+            "ncbi_protein": "Try the accession (NP_000537.3) or protein name plus organism.",
+            "ncbi_nucleotide": "Try the accession (NM_000546.6) or gene name plus organism.",
+            "chembl": "Try the generic name or a ChEMBL id (CHEMBL941).",
         }.get(page["database"], "Try a different query.")
     return out
 
@@ -283,9 +310,16 @@ def database_import(ctx: ToolContext, args: dict) -> dict:
         raise ToolError('Parameters "database" and "identifiers" (or "identifier") are required.')
     if len(identifiers) > 10:
         raise ToolError("Import at most 10 entries per call.", kind="invalid_args")
-    manager = _db_manager()
-    if not manager.get_connector(database):
-        raise ToolError(f"Unknown database {database!r}; use one of {', '.join(DATABASE_IDS)}.", kind="invalid_args")
+    source = _db_source(args)
+    manager = _db_manager(source, database)
+    try:
+        known = manager.get_connector(database)
+    except _unavailable() as exc:
+        raise ToolError(str(exc), kind="unavailable") from exc
+    if not known:
+        raise ToolError(f"{database} is not installed on this server; database_list(source=\"offline\") shows what is."
+                        if source == "offline" or database in ("chebi", "go", "clinvar")
+                        else f"Unknown database {database!r}; use one of {', '.join(DATABASE_IDS)}.", kind="invalid_args")
     from werkzeug.utils import secure_filename
 
     from . import project_scope
@@ -736,35 +770,39 @@ COWORK_SPECS = [
 
     # Phonos public databases
     ToolSpec("database_list", "List the public databases Phonos searches and imports from (pdb, uniprot, alphafold, "
-                              "pubchem) with their ID formats, file formats and filters.",
-             _schema({}), database_list, "Databases", network=True, parallel=True),
+                              "pubchem, ncbi_protein, ncbi_nucleotide, chembl) with their ID formats, file formats and filters.",
+             _schema({"source": _SOURCE_ARG}), database_list, "Databases", network=True, parallel=True),
     ToolSpec("database_search",
              "Search one public database with the same connectors as the Databases view. pdb: words or a PDB ID "
              "(4HHB) → title, organism, method, resolution, ligands, UniProt ids. uniprot: protein/gene name, accession "
              "(P69905) or entry name (HBA_HUMAN); reviewed=true for Swiss-Prot, organism=9606/human. alphafold: "
              "accession, AF-…-F1 id or gene/protein name → mean pLDDT. pubchem: name (partial names get close "
-             "matches), CID or formula (C9H8O4). Returns total and next_offset for paging. The Databases view's "
+             "matches), CID or formula (C9H8O4). ncbi_protein / ncbi_nucleotide: words or an accession (NP_000537.3, "
+             "NM_000546.6), organism filter. chembl: drug or compound name or CHEMBL id. Returns total and next_offset for paging. The Databases view's "
              "results and selection arrive in the page context (selection items 'pdb:4HHB' = database:identifier).",
-             _schema({"database": {"type": "string", "enum": ["pdb", "uniprot", "alphafold", "pubchem"]},
+             _schema({"database": {"type": "string", "enum": DATABASE_IDS},
                       "query": {"type": "string"},
                       "limit": {"type": "integer", "description": "1-25, default 10"},
                       "offset": {"type": "integer", "description": "skip this many hits (paging)"},
                       "reviewed": {"type": "boolean", "description": "uniprot/alphafold: Swiss-Prot entries only"},
-                      "organism": {"type": "string", "description": "uniprot/alphafold: NCBI taxon id or human, "
-                                                                     "mouse, rat, yeast, ecoli"}},
+                      "organism": {"type": "string", "description": "uniprot/alphafold/ncbi: NCBI taxon id or human, "
+                                                                     "mouse, rat, yeast, ecoli"},
+                      "source": _SOURCE_ARG},
                      ["database", "query"]),
              database_search, "Databases", network=True, parallel=True),
     ToolSpec("database_import",
              "Import entries from a public database into the chat's project (folder database-imports/) as real "
              "project files usable as job input: up to 10 identifiers in one call (several structures, sequences or "
              "compounds at once). Needs Project Manager/Contributor.",
-             _schema({"database": {"type": "string", "enum": ["pdb", "uniprot", "alphafold", "pubchem"]},
+             _schema({"database": {"type": "string", "enum": DATABASE_IDS},
                       "identifiers": {"type": "array", "items": {"type": "string"},
                                       "description": "e.g. [\"4HHB\", \"1A3N\"]"},
                       "identifier": {"type": "string", "description": "one id (same as identifiers=[id])"},
                       "file_format": {"type": "string",
                                       "description": "optional: pdb|cif|xml (pdb, alphafold), fasta|txt|json "
-                                                     "(uniprot), sdf|sdf3d|mol|smiles (pubchem)"}},
+                                                     "(uniprot), sdf|sdf3d|mol|smiles (pubchem), fasta|gb (ncbi), "
+                                                     "sdf|smiles|json (chembl)"},
+                      "source": _SOURCE_ARG},
                      ["database"]),
              database_import, "Databases", network=True, mutates=True),
 

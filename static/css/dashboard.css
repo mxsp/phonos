@@ -2600,6 +2600,111 @@ tr:hover td {
 }
 
 /* Quick-Launch Workbench Strip */
+/* Copilot quick start on the landing page */
+.dash-v5-copilot {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    min-height: 330px;           /* about three times the old one-line card */
+    padding: 16px 18px;
+    background:
+        linear-gradient(160deg, rgba(16, 185, 129, 0.10) 0%, rgba(6, 182, 212, 0.05) 40%, transparent 75%),
+        var(--bg-surface);
+    border: 1px solid var(--bz-line, var(--border-color));
+    border-radius: 14px;
+}
+/* Background feed of example prompts: decorative, never interactive */
+.dash-v5-copilot-stream {
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: calc(100% - 150px);
+    padding: 14px 20px 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: 6px;
+    overflow: hidden;
+    pointer-events: none;
+    user-select: none;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 0.84rem;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 45%);
+            mask-image: linear-gradient(to bottom, transparent 0, #000 45%);
+}
+.dash-v5-copilot-line { color: var(--text-tertiary, #8b97a3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.12; transition: opacity 0.4s ease; }
+.dash-v5-copilot-line::before { content: "\203A  "; color: var(--accent-primary, #10b981); }
+.dash-v5-copilot-verb { color: var(--accent-primary, #10b981); font-weight: 600; }
+.dash-v5-copilot-line:nth-last-child(1) { opacity: 0.9; }
+.dash-v5-copilot-line:nth-last-child(2) { opacity: 0.62; }
+.dash-v5-copilot-line:nth-last-child(3) { opacity: 0.45; }
+.dash-v5-copilot-line:nth-last-child(4) { opacity: 0.32; }
+.dash-v5-copilot-line:nth-last-child(5) { opacity: 0.22; }
+.dash-v5-copilot-line:nth-last-child(6) { opacity: 0.16; }
+.dash-v5-copilot-line.is-typing::after { content: "\2588"; margin-left: 2px; color: var(--accent-primary, #10b981); animation: dash-copilot-caret 0.9s steps(1) infinite; }
+@keyframes dash-copilot-caret { 50% { opacity: 0; } }
+.dash-v5-copilot-body { position: relative; display: flex; flex-direction: column; gap: 10px; }
+.dash-v5-copilot-title { display: flex; align-items: baseline; gap: 8px; color: var(--accent-primary, #10b981); }
+.dash-v5-copilot-title svg { align-self: center; flex: none; }
+.dash-v5-copilot-title strong { color: var(--text-primary); font-size: 1rem; font-weight: 600; }
+.dash-v5-copilot-title span { color: var(--text-tertiary); font-size: 0.82rem; }
+.dash-v5-copilot-form {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .dash-v5-copilot-line.is-typing::after { animation: none; }
+}
+/* Chat state: the Copilot panel is docked into the widget (agent.js moves it into the host) */
+.dash-v5-copilot-host { display: none; }
+.dash-v5-copilot.is-chat { padding: 0; min-height: 480px; justify-content: stretch; }
+.dash-v5-copilot.is-chat .dash-v5-copilot-stream,
+.dash-v5-copilot.is-chat .dash-v5-copilot-body { display: none; }
+.dash-v5-copilot.is-chat .dash-v5-copilot-host { display: block; flex: 1; height: 480px; min-height: 0; }
+
+/* Dashboard widgets: hide/show */
+.is-widget-hidden { display: none !important; }
+.dash-widget-menu {
+    position: fixed;
+    z-index: 1300;
+    min-width: 210px;
+    padding: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--bz-line, var(--border-color));
+    border-radius: 12px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+}
+.dash-widget-menu-title { padding: 4px 8px 8px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-tertiary); }
+.dash-widget-menu-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; font-size: 0.88rem; color: var(--text-primary); cursor: pointer; }
+.dash-widget-menu-row:hover { background: rgba(255, 255, 255, 0.06); }
+.dash-widget-menu-reset { margin: 6px 8px 2px; padding: 0; font: inherit; font-size: 0.8rem; color: var(--accent-primary, #10b981); background: none; border: 0; cursor: pointer; }
+.dash-v5-copilot-input {
+    flex: 1;
+    min-width: 0;
+    padding: 9px 12px;
+    font: inherit;
+    font-size: 0.92rem;
+    color: var(--text-primary);
+    background: var(--bg-body, transparent);
+    border: 1px solid var(--bz-line, var(--border-color));
+    border-radius: 10px;
+}
+.dash-v5-copilot-input:focus { outline: none; border-color: var(--accent-primary, #10b981); }
+.dash-v5-copilot-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.dash-v5-copilot-chip {
+    padding: 5px 12px;
+    font: inherit;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid var(--bz-line, var(--border-color));
+    border-radius: 999px;
+    cursor: pointer;
+}
+.dash-v5-copilot-chip:hover { color: var(--text-primary); border-color: var(--accent-primary, #10b981); }
+
 .dash-v5-shortcuts {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));

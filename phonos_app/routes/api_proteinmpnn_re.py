@@ -10,11 +10,12 @@ from flask import jsonify, request, session, render_template
 
 from ..app import app, get_redis_connection, logger
 from ..helpers import get_db, login_required
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect
 
 
 # ProteinMPNN-RE API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, HOSTED_READ_TIMEOUT  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -148,6 +149,7 @@ def proteinmpnn_re_page():
 @app.route('/api/proteinmpnn-re/predict', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("proteinmpnn-re")
 def proteinmpnn_re_predict():
     """
     Submit a protein sequence design prediction using ProteinMPNN-RE (NVIDIA NIM).
@@ -238,7 +240,7 @@ def proteinmpnn_re_predict():
             **_auth_headers(endpoint_url, NVIDIA_API_KEY),
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "NVCF-POLL-SECONDS": "30",
+            **_wait_headers(endpoint_url),
         }
 
         payload = {
@@ -269,7 +271,7 @@ def proteinmpnn_re_predict():
             url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=(60, _read_timeout(endpoint_url, 90))
+            timeout=(60, _read_timeout(endpoint_url, HOSTED_READ_TIMEOUT))
         )
 
         if response.status_code == 200:

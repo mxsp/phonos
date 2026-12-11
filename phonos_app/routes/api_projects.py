@@ -101,6 +101,7 @@ from ..helpers import (
 )
 
 # Import security decorators
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, sanitize_html, sanitize_input, validate_sql_identifier
 from ..helpers.file_scanner import scan_upload
 from ..helpers import data_crypto
@@ -981,6 +982,7 @@ def download_project_archive(project_id):
 @app.route('/api/diffdock/submit', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("type-3")
 def diffdock_submit():
     """Submit a DiffDock molecular docking job using NVIDIA API."""
     data = request.get_json()
@@ -1146,6 +1148,7 @@ def diffdock_submit():
 @app.route('/api/simplefold/submit', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("simplefold")
 def simplefold_submit():
     data = request.get_json()
     sequence = data.get('sequence')

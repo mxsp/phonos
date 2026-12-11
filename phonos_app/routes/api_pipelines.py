@@ -39,7 +39,8 @@ def _online_models(db) -> dict:
     """Return {model_id: model} for models that are currently online."""
     models = apply_overrides_to_models(Config.SUPPORTED_MODELS, fetch_model_overrides(db))
     models = apply_runtime_status_to_models(models)
-    return {m.get("id"): m for m in models}
+    from ..helpers.model_access import filter_models
+    return {m.get("id"): m for m in filter_models(db, session.get("user_id"), models)}
 
 
 def _resolve_billing_user(db, project_id, user_id):

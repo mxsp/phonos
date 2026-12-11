@@ -340,7 +340,7 @@ window.BunchesModule = {
             return;
         }
 
-        const models = (window.PHONOS_CONFIG && window.PHONOS_CONFIG.supportedModels) || [];
+        const models = ((window.PHONOS_CONFIG && window.PHONOS_CONFIG.supportedModels) || []).filter(m => !m.access_blocked);
 
         const modalBody = document.createElement('div');
 

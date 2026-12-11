@@ -62,7 +62,8 @@ def _visible_models() -> list[dict[str, Any]]:
         models = apply_runtime_status_to_models(models)
     except Exception:
         logger.warning('model-io: runtime status unavailable', exc_info=True)
-    return models
+    from ..helpers.model_access import filter_models
+    return filter_models(get_db(), session.get('user_id'), models)
 
 
 def _decode(raw: Optional[bytes], filename: str) -> tuple[Optional[str], str]:

@@ -28,6 +28,7 @@
         'model-library': ['models', 'hub.tabs.models', 'Model Library', 'infra'],
         'server-overview': ['overview', 'hub.tabs.overview', 'Overview & Health', 'settings'],
         'server-users': ['users', 'hub.tabs.users', 'Users', 'settings'],
+        'server-access': ['access', 'hub.tabs.access', 'Access', 'settings'],
         'server-keys': ['keys', 'hub.tabs.keys', 'API Keys', 'settings'],
         'server-endpoints': ['endpoints', 'hub.tabs.endpoints', 'Endpoints', 'settings'],
         'server-network': ['network', 'hub.tabs.network', 'Network & Access', 'settings'],
@@ -38,6 +39,7 @@
     const ICONS = {
         overview: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
         users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        access: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>',
         keys: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
         endpoints: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
         network: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
@@ -60,15 +62,24 @@
         ['support', 'settings.sections.support', 'Support & Legal'],
     ];
     const ANCHOR_KEY = 'phonos-settings-anchor';
-    const SHORT = { overview: 'Overview', users: 'Users', keys: 'API Keys', endpoints: 'Endpoints', network: 'Network', updates: 'Updates', dependencies: 'Dependencies' };
+    const SHORT = { overview: 'Overview', users: 'Users', access: 'Access', keys: 'API Keys', endpoints: 'Endpoints', network: 'Network', updates: 'Updates', dependencies: 'Dependencies' };
     const icon = (name) => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${ICONS[name] || ''}</svg>`;
     const VIEW_OF_PANEL = Object.fromEntries(Object.entries(VIEWS).map(([v, d]) => [d[0], v]));
-    const CSS = ['admin_hub.css', 'admin_containers.css', 'admin_endpoints.css', 'server_views.css', 'deps_installer.css'];
-    const JS = ['hub_dialog.js', 'admin_models.js', 'admin_containers.js', 'admin_endpoints.js', 'deps_installer.js', 'admin_hub.js'];
+    const CSS = ['admin_hub.css', 'admin_containers.css', 'admin_endpoints.css', 'admin_access.css', 'admin_library.css', 'server_views.css', 'deps_installer.css'];
+    const JS = ['hub_dialog.js', 'admin_models.js', 'admin_library_tabs.js', 'admin_ollama.js', 'admin_databases.js', 'admin_containers.js', 'admin_endpoints.js', 'admin_access.js', 'deps_installer.js', 'admin_hub.js'];
     // Fallback cache-buster: this script's own query string (?m=<mtime> from url_for). The fragment
     // normally sends mtime-stamped URLs for every hub file (data-assets), so each file busts on its own.
     const OWN_QUERY = (() => { try { return new URL(document.currentScript.src).search; } catch (e) { return ''; } })();
     let scriptsReady = null;
+
+    // "#model-library/ollama": the app rewrites the address to "#model-library" when it opens the view, before the
+    // Model Library scripts are loaded. Note the wanted subtab now; admin_library_tabs.js uses it once.
+    function noteLibraryTab() {
+        const m = /^#model-library\/([a-z]+)$/.exec(window.location.hash);
+        if (m) window.PhonosLibraryWanted = m[1];
+    }
+    noteLibraryTab();
+    window.addEventListener('hashchange', noteLibraryTab, true);
 
     const isAdmin = () => !!(window.PHONOS_CONFIG && (window.PHONOS_CONFIG.isAdmin || window.PHONOS_CONFIG.systemRole === 'admin'));
     const assetUrl = (assets, dir, f) => (assets && assets[f]) || `/static/${dir}/${f}${OWN_QUERY}`;
@@ -194,7 +205,7 @@
         const assets = readAssets(html);
         await ensureCss(assets);
         if (stale()) return;
-        contentArea.innerHTML = `<div class="sv-page">${def[3] === 'settings' ? sectionTabs(view) : ''}${html}</div>`;
+        contentArea.innerHTML = `<div class="sv-page sv-page--${def[0]}">${def[3] === 'settings' ? sectionTabs(view) : ''}${html}</div>`;
         // An account tab of the shared bar leads to the Settings page: remember which section to scroll to.
         contentArea.querySelectorAll('a[data-settings-anchor]').forEach((a) => a.addEventListener('click', () => {
             try { sessionStorage.setItem(ANCHOR_KEY, a.dataset.settingsAnchor); } catch (e) { /* ignore */ }

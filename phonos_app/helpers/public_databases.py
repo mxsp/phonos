@@ -1,5 +1,6 @@
 """
-Public database connectors for Phonos: RCSB PDB, AlphaFold DB, UniProt and PubChem.
+Public database connectors for Phonos: RCSB PDB, AlphaFold DB, UniProt and PubChem
+(NCBI Protein, NCBI Nucleotide and ChEMBL are in ``public_databases_more.py``).
 
 One implementation serves the Databases view, the Copilot tools and job submission.
 Every connector offers:
@@ -28,6 +29,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 
 import requests
+
+from . import service_keys
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,12 @@ ORGANISMS = {"human": 9606, "mouse": 10090, "rat": 10116, "yeast": 559292, "ecol
 
 def _retry_pause(seconds: float) -> None:
     time.sleep(seconds)
+
+
+def _limit_pause(seconds: float) -> None:
+    from ..agent.concurrency import pause
+
+    pause(seconds)
 
 
 class DatabaseUnavailable(Exception):
@@ -107,6 +116,10 @@ def detect_identifiers(query: str) -> List[Dict]:
         out.append({"database": "pubchem", "id": CID_RE.match(text).group(1), "kind": "PubChem CID"})
     elif formula or is_formula(text):
         out.append({"database": "pubchem", "id": text, "kind": "molecular formula"})
+    if not out:
+        from .public_databases_more import detect_more
+
+        out = detect_more(text)
     for item in out:
         item["label"] = f"{item['kind']} {item['id']}"
     return out
@@ -220,9 +233,17 @@ class DatabaseConnector:
         "not found" as an empty answer; raises :class:`DatabaseUnavailable` otherwise.
         """
         last: Exception | None = None
+        # The API key of the service goes on the wire only; ``url`` stays clean for messages.
+        wire, headers = service_keys.authorize(url, kwargs.pop("headers", None) or {})
+        if headers:
+            kwargs["headers"] = headers
         for attempt in range(max_retries + 1):
             try:
-                response = self.session.request(method, url, timeout=timeout, **kwargs)
+                service_keys.throttle(url, _limit_pause)
+            except service_keys.RateLimited as exc:
+                raise DatabaseUnavailable(str(exc)) from exc
+            try:
+                response = self.session.request(method, wire, timeout=timeout, **kwargs)
             except requests.exceptions.RequestException as exc:
                 last = exc
             else:
@@ -910,6 +931,9 @@ class PublicDatabaseManager:
             "uniprot": uniprot,
             "pubchem": PubChemConnector(),
         }
+        from .public_databases_more import CONNECTORS
+
+        self.databases.update({cls.id: cls() for cls in CONNECTORS})
         self._search_cache = _TTLCache(self.SEARCH_TTL_S, 256)
         self._meta_cache = _TTLCache(self.META_TTL_S, 256)
 
@@ -993,7 +1017,9 @@ class PublicDatabaseManager:
         return self._require(database).default_format
 
     def get_available_databases(self) -> List[Dict]:
-        return [dict(item) for item in DATABASES_INFO if item["id"] in self.databases]
+        from .public_databases_more import DATABASES_INFO_MORE
+
+        return [dict(item) for item in (*DATABASES_INFO, *DATABASES_INFO_MORE) if item["id"] in self.databases]
 
 
 _shared_manager: Optional[PublicDatabaseManager] = None

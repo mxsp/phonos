@@ -19,6 +19,7 @@ from ..helpers import (
     get_project_assignment,
 )
 from ..helpers.analytics import track_event
+from ..helpers.model_access import flow_denied_message
 from ..helpers.security import csrf_protect, rate_limit, sanitize_input
 
 PROJECT_ROLE_CONTRIBUTOR = Config.PROJECT_ROLE_CONTRIBUTOR
@@ -412,6 +413,10 @@ def register_flow_routes(app):
             nodes = flow_data.get('nodes', [])
             if not nodes:
                 return jsonify({'error': 'Flow has no nodes to execute'}), 400
+
+            denied = flow_denied_message(db, session['user_id'], nodes)
+            if denied:
+                return jsonify({'error': denied, 'message': denied, 'code': 'model_access_denied'}), 403
 
             # Generate execution ID
             execution_id = str(uuid.uuid4())

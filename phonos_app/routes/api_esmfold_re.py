@@ -11,6 +11,7 @@ from flask import jsonify, request, session, render_template
 
 from ..app import app, get_redis_connection, logger
 from ..helpers import get_db, login_required
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect
 
 
@@ -153,6 +154,7 @@ def esmfold_re_page():
 @app.route('/api/esmfold-re/predict', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("esmfold-re")
 def esmfold_re_predict():
     """
     Predict protein structure using ESMFold-RE (NVIDIA NIM).

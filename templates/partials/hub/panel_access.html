@@ -1,0 +1,78 @@
+            <!-- ============ ACCESS ============ -->
+            <div class="hub-panel" data-panel="access" hidden>
+                <div class="hub-head">
+                    <div>
+                        <h1 data-i18n="hub.access.title">Access</h1>
+                        <p data-i18n="hub.access.desc">Decide which models each group of collaborators can run and which ones they see first. Administrators can always run everything.</p>
+                    </div>
+                    <div class="hub-head-actions">
+                        <button type="button" class="btn btn-primary" data-ac-do="add" data-i18n="hub.access.add">+ New group</button>
+                    </div>
+                </div>
+                <p class="hub-muted" id="ac-loading" role="status" data-i18n="common.loading">Loading...</p>
+                <div class="ac-layout" id="ac-body" hidden>
+                    <nav class="card ac-side" aria-labelledby="ac-side-h">
+                        <div class="card-header"><h2 class="card-title" id="ac-side-h" data-i18n="hub.access.groups">Groups</h2></div>
+                        <ul class="ac-groups" id="ac-groups"></ul>
+                    </nav>
+                    <div class="card ac-main">
+                        <div class="card-header ac-main-head">
+                            <div>
+                                <h2 class="card-title" id="ac-title"></h2>
+                                <p class="hub-muted" id="ac-help"></p>
+                            </div>
+                            <button type="button" class="btn btn-danger btn-sm" id="ac-delete" data-ac-do="remove" hidden data-i18n="hub.access.deleteGroup">Delete group</button>
+                        </div>
+                        <div class="card-body">
+                            <div id="ac-custom" hidden>
+                                <div class="hub-field">
+                                    <label class="form-label" for="ac-name" data-i18n="hub.access.name">Group name</label>
+                                    <input type="text" class="form-input" id="ac-name" maxlength="80" autocomplete="off">
+                                </div>
+                                <div class="hub-field">
+                                    <label class="form-label" for="ac-add" data-i18n="hub.access.people">People in this group</label>
+                                    <ul class="ac-members" id="ac-members"></ul>
+                                    <select class="form-select" id="ac-add"></select>
+                                </div>
+                            </div>
+                            <div class="hub-segment" role="radiogroup" aria-label="Models without a rule" data-i18n-aria="hub.access.rest">
+                                <label><input type="radio" name="ac-default" value="allow"><span><strong data-i18n="hub.access.defAllow">Block single models</strong><small data-i18n="hub.access.defAllowHelp">Everything stays available except the models you block.</small></span></label>
+                                <label><input type="radio" name="ac-default" value="block"><span><strong data-i18n="hub.access.defBlock">Allow only selected models</strong><small data-i18n="hub.access.defBlockHelp">Only models set to Allow can run. New models stay blocked until you allow them.</small></span></label>
+                            </div>
+                            <div class="ac-tools">
+                                <input type="search" class="form-input" id="ac-search" placeholder="Search models" data-i18n-placeholder="hub.models.search" aria-label="Search models">
+                                <select class="form-select" id="ac-bulk" aria-label="Change all shown models">
+                                    <option value="" data-i18n="hub.access.bulk">Set all shown to…</option>
+                                    <option value="allow" data-i18n="hub.access.allow">Allow</option>
+                                    <option value="block" data-i18n="hub.access.block">Block</option>
+                                    <option value="clear" data-i18n="hub.access.noRule">No rule</option>
+                                </select>
+                                <label class="aa-check"><input type="checkbox" id="ac-all"> <span data-i18n="hub.access.showAll">Include models that are not installed</span></label>
+                                <span class="ml-muted" id="ac-count" aria-live="polite"></span>
+                            </div>
+                            <div class="ac-table-wrap">
+                                <table class="table hub-table ac-table">
+                                    <thead><tr>
+                                        <th data-i18n="hub.access.colModel">Model</th>
+                                        <th data-i18n="hub.access.colAccess">Access</th>
+                                        <th data-i18n="hub.access.colOrder">Position in lists</th>
+                                    </tr></thead>
+                                    <tbody id="ac-tbody"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div class="ac-savebar">
+                            <span class="ml-muted" id="ac-state" aria-live="polite"></span>
+                            <button type="button" class="btn btn-secondary" id="ac-discard" data-ac-do="discard" hidden data-i18n="hub.access.discard">Discard</button>
+                            <button type="button" class="btn btn-primary" id="ac-save" data-ac-do="save" disabled data-i18n="hub.access.save">Save changes</button>
+                        </div>
+                    </div>
+                    <div class="card ac-checkcard">
+                        <div class="card-header"><h2 class="card-title" data-i18n="hub.access.checkTitle">What can this person run?</h2></div>
+                        <div class="card-body">
+                            <select class="form-select" id="ac-user" aria-label="Account"></select>
+                            <div id="ac-check" aria-live="polite"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>

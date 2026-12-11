@@ -453,6 +453,7 @@ const BreadcrumbManager = {
         'model-library': 'Model Library',
         'server-overview': 'Overview & Health',
         'server-users': 'Users',
+        'server-access': 'Access',
         'server-keys': 'API Keys',
         'server-endpoints': 'Endpoints',
         'server-network': 'Network & Access',
@@ -2780,8 +2781,10 @@ const ModelRegistry = {
     listVisible() {
         return this.list()
             .filter(m => !m.alias_of && (!this.loaded || m._api))
-            .sort((a, b) => this.localityRank(a) - this.localityRank(b));
+            .sort((a, b) => this.orderRank(a) - this.orderRank(b) || this.localityRank(a) - this.localityRank(b));
     },
+    /** Position an administrator gave the model for this account (Server Settings → Access). */
+    orderRank(m) { return { first: 0, last: 2 }[m && m.access_order] ?? 1; },
     state(id) { const m = this.get(id); return m ? m.ui_state : 'active'; },
     isRetired(id) { return this.state(id) === 'retired'; },
     label(id) {
@@ -3751,6 +3754,10 @@ const Views = {
                         <p class="dash-v5-hero-sub">${totalProjects} ${totalProjects === 1 ? 'project' : 'projects'} · ${totalJobs} total ${totalJobs === 1 ? 'job' : 'jobs'}${activeJobsCount > 0 ? ` · ${activeJobsCount} running` : ''}${successPct !== null ? ` · ${successPct}% success rate` : ''}</p>
                     </div>
                     <div class="dash-v5-hero-actions">
+                        <button type="button" class="dash-v5-btn" id="dash-widgets-btn" onclick="App.openDashWidgetMenu(event)" title="Show or hide dashboard widgets" aria-haspopup="true">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect></svg>
+                            <span>Widgets</span>
+                        </button>
                         <button type="button" class="dash-v5-btn" onclick="${refreshCmd}" title="Refresh Data">
                             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"></path><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
                             <span>Refresh</span>
@@ -3767,7 +3774,7 @@ const Views = {
                 </header>
 
                 <!-- KPI Strip -->
-                <section class="dash-v5-kpis" aria-label="Workspace metrics">
+                <section class="dash-v5-kpis" data-dash-widget="kpis" aria-label="Workspace metrics">
                     <article class="dash-v5-kpi clickable" style="--kpi-c:#3b82f6;--kpi-c2:#2563eb;" onclick="Views.load('projects')">
                         <div class="dash-v5-kpi-head">
                             <span class="dash-v5-kpi-label">Total Projects</span>
@@ -3804,7 +3811,7 @@ const Views = {
                 </section>
 
                 <!-- Quick-Launch Workbench Strip -->
-                <section class="dash-v5-shortcuts" aria-label="Quick launch tools">
+                <section class="dash-v5-shortcuts" data-dash-widget="shortcuts" aria-label="Quick launch tools">
                     <button type="button" class="dash-v5-shortcut" style="--sc-c:#10b981;--sc-c2:#059669;" onclick="Views.load('submit-job')">
                         <span class="dash-v5-shortcut-icon" aria-hidden="true">
                             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
@@ -3842,8 +3849,32 @@ const Views = {
                 <div class="dash-v5-grid">
                     <!-- Primary Column -->
                     <div class="dash-v5-main">
+                        ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
+                        <!-- Copilot quick start: a background feed of example prompts above the input -->
+                        <section class="dash-v5-copilot" data-dash-widget="copilot" aria-label="Start Copilot">
+                            <div class="dash-v5-copilot-stream" id="dash-copilot-stream" aria-hidden="true"></div>
+                            <div class="dash-v5-copilot-body">
+                                <div class="dash-v5-copilot-title">
+                                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                                    <strong>Copilot</strong>
+                                    <span>Say what you want shown or done.</span>
+                                </div>
+                                <form class="dash-v5-copilot-form" onsubmit="App.startCopilotFromWidget(event)">
+                                    <input type="text" id="dash-copilot-input" class="dash-v5-copilot-input" autocomplete="off" maxlength="2000"
+                                           placeholder="Show me… / Do… / Find… / Compare…" aria-label="Ask Copilot">
+                                    <button type="submit" class="dash-v5-btn dash-v5-btn--primary">Start</button>
+                                </form>
+                                <div class="dash-v5-copilot-chips">
+                                    <button type="button" class="dash-v5-copilot-chip" onclick="App.startCopilot('What can I do in this workspace, and what should I do first?')">What can I do here?</button>
+                                    <button type="button" class="dash-v5-copilot-chip" onclick="App.startCopilot('Which bio-models can I run right now, and what is each good for?')">Which models can I run?</button>
+                                    <button type="button" class="dash-v5-copilot-chip" onclick="App.startCopilot('Summarize my recent jobs and tell me what needs attention.')">Review my jobs</button>
+                                </div>
+                            </div>
+                            <div class="dash-v5-copilot-host" id="dash-copilot-host"></div>
+                        </section>` : ''}
+
                         <!-- Activity & Live Jobs -->
-                        <section class="dash-v5-panel">
+                        <section class="dash-v5-panel" data-dash-widget="activity">
                             <div class="dash-v5-panel-head">
                                 <div class="dash-v5-panel-title-wrap">
                                     <h2>Activity &amp; Jobs</h2>
@@ -3863,7 +3894,7 @@ const Views = {
                         </section>
 
                         <!-- Analytics Row -->
-                        <div class="dash-v5-analytics">
+                        <div class="dash-v5-analytics" data-dash-widget="trends">
                             <section class="dash-v5-panel dash-v5-chart-card">
                                 <div class="dash-v5-panel-head">
                                     <h2>Usage Trends <span class="dash-v5-sub-tag">30d</span></h2>
@@ -3884,7 +3915,7 @@ const Views = {
                         </div>
 
                         <!-- Recent Results -->
-                        <section class="dash-v5-panel">
+                        <section class="dash-v5-panel" data-dash-widget="results">
                             <div class="dash-v5-panel-head">
                                 <h2>Recent Results</h2>
                                 <button type="button" class="dash-v5-link-btn" onclick="Views.load('jobs')">All Jobs →</button>
@@ -3898,7 +3929,7 @@ const Views = {
                         <div id="dash-invitations-slot">${App.renderInvitationsPanelHTML(invitations)}</div>
 
                         <!-- Performance Snapshot -->
-                        <section class="dash-v5-panel">
+                        <section class="dash-v5-panel" data-dash-widget="performance">
                             <div class="dash-v5-panel-head">
                                 <h2>Performance</h2>
                             </div>
@@ -3927,7 +3958,7 @@ const Views = {
                         </section>` : ''}
 
                         <!-- Recent Projects -->
-                        <section class="dash-v5-panel">
+                        <section class="dash-v5-panel" data-dash-widget="projects">
                             <div class="dash-v5-panel-head">
                                 <h2>Recent Projects</h2>
                                 <button type="button" class="dash-v5-link-btn" onclick="Views.load('projects')">View All →</button>
@@ -3962,6 +3993,8 @@ const Views = {
 
         this.renderActivityFeed(jobsData || []);
         this.renderRecentResults(jobsData || []);
+        App.applyDashWidgets();
+        App.startDashCopilotStream();
     } catch (error) {
         console.error('Dashboard render error:', error);
         if (this.contentArea) {
@@ -4746,7 +4779,7 @@ const Views = {
         let models = window.PHONOS_CONFIG.supportedModels || [];
         const hiddenModelIds = new Set(['type-5', 'boltz2-enhanced']);
         const greyedModelIds = new Set();
-        models = models.filter(m => !hiddenModelIds.has(m.id));
+        models = models.filter(m => !hiddenModelIds.has(m.id) && !m.access_blocked);
 
         // Dynamic model availability — driven entirely by backend runtime status.
         // Models with 0 workers or endpoint down are already marked
@@ -35117,7 +35150,8 @@ const App = {
             const allModels = models;
             const availableModels = allModels
                 .filter(m => ModelRegistry.isReady(m))
-                .sort((a, b) => ModelRegistry.localityRank(a) - ModelRegistry.localityRank(b));
+                .sort((a, b) => ModelRegistry.orderRank(a) - ModelRegistry.orderRank(b)
+                    || ModelRegistry.localityRank(a) - ModelRegistry.localityRank(b));
             const selfHostedBuiltins = availableModels.filter(m => ModelRegistry.localityRank(m) < 2);
             const cloudBuiltins = availableModels.filter(m => ModelRegistry.localityRank(m) >= 2);
 
@@ -35190,6 +35224,7 @@ const App = {
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:6px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
                                 ${escapeHtml(m.task.replace(/_/g, ' '))}
                             </span>
+                            ${m.access_order === 'first' ? `<span class="model-preferred-badge" title="Your lab administrator recommends this model">Recommended</span>` : ''}
                             ${ModelRegistry.locationBadge(m)}
                             ${Array.isArray(m.execution_backends) && m.execution_backends.length > 1
                                 ? `<span title="Multiple backends available — choose which worker/backend to use in Step 2" style="display:inline-flex;align-items:center;padding:6px 10px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.35);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:#38bdf8;">${m.execution_backends.length} backends</span>`
@@ -41149,6 +41184,203 @@ const App = {
             console.error('Download failed:', error);
             Toast.error('Failed to download file');
         }
+    },
+
+    // Landing-page Copilot widget: open the panel with a fresh chat and send the question right away.
+    startCopilot(text) {
+        if (typeof window.PhonosCopilotStart === 'function') {
+            window.PhonosCopilotStart(text);
+        } else {
+            Toast.error('Copilot is still loading, try again in a moment.');
+        }
+    },
+
+    startCopilotFromWidget(event) {
+        if (event && event.preventDefault) event.preventDefault();
+        const input = document.getElementById('dash-copilot-input');
+        const text = input ? input.value.trim() : '';
+        this.startCopilot(text);
+        if (input) input.value = '';
+    },
+
+    // ---- Dashboard widgets: which ones are shown is a per-browser choice -----------------------------
+    DASH_WIDGETS: [
+        { id: 'copilot', label: 'Copilot', needsCopilot: true },
+        { id: 'kpis', label: 'Metrics' },
+        { id: 'shortcuts', label: 'Quick launch' },
+        { id: 'activity', label: 'Activity & Jobs' },
+        { id: 'trends', label: 'Usage charts' },
+        { id: 'results', label: 'Recent results' },
+        { id: 'performance', label: 'Performance' },
+        { id: 'projects', label: 'Recent projects' },
+    ],
+    DASH_WIDGETS_KEY: 'phonos.dashboard.hidden_widgets',
+
+    getHiddenDashWidgets() {
+        try {
+            const raw = JSON.parse(localStorage.getItem(this.DASH_WIDGETS_KEY) || '[]');
+            return Array.isArray(raw) ? raw.map(String) : [];
+        } catch (_) { return []; }
+    },
+
+    applyDashWidgets() {
+        const hidden = this.getHiddenDashWidgets();
+        document.querySelectorAll('[data-dash-widget]').forEach((el) => {
+            el.classList.toggle('is-widget-hidden', hidden.indexOf(el.getAttribute('data-dash-widget')) >= 0);
+        });
+    },
+
+    setDashWidgetVisible(id, visible) {
+        if (id === 'copilot' && !visible && window.PhonosCopilot && window.PhonosCopilot.floatWidgetChat) {
+            window.PhonosCopilot.floatWidgetChat();   // keep a running widget chat alive as a floating window
+        }
+        const hidden = this.getHiddenDashWidgets().filter((x) => x !== id);
+        if (!visible) hidden.push(id);
+        try { localStorage.setItem(this.DASH_WIDGETS_KEY, JSON.stringify(hidden)); } catch (_) { /* ignore */ }
+        this.applyDashWidgets();
+        // Charts drawn while hidden have no size: let them measure again once they are shown.
+        if (visible) window.dispatchEvent(new Event('resize'));
+    },
+
+    closeDashWidgetMenu() {
+        const menu = document.getElementById('dash-widget-menu');
+        if (menu) menu.remove();
+        document.removeEventListener('mousedown', this._dashMenuOutside, true);
+        document.removeEventListener('keydown', this._dashMenuKey, true);
+    },
+
+    openDashWidgetMenu(event) {
+        if (event && event.stopPropagation) event.stopPropagation();
+        if (document.getElementById('dash-widget-menu')) { this.closeDashWidgetMenu(); return; }
+        const btn = document.getElementById('dash-widgets-btn');
+        if (!btn) return;
+        const hasCopilot = !!(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot);
+        const hidden = this.getHiddenDashWidgets();
+        const menu = document.createElement('div');
+        menu.id = 'dash-widget-menu';
+        menu.className = 'dash-widget-menu';
+        menu.setAttribute('role', 'dialog');
+        menu.setAttribute('aria-label', 'Dashboard widgets');
+        const title = document.createElement('div');
+        title.className = 'dash-widget-menu-title';
+        title.textContent = 'Dashboard widgets';
+        menu.appendChild(title);
+        this.DASH_WIDGETS.forEach((w) => {
+            if (w.needsCopilot && !hasCopilot) return;
+            const row = document.createElement('label');
+            row.className = 'dash-widget-menu-row';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = hidden.indexOf(w.id) < 0;
+            box.addEventListener('change', () => App.setDashWidgetVisible(w.id, box.checked));
+            const text = document.createElement('span');
+            text.textContent = w.label;
+            row.appendChild(box);
+            row.appendChild(text);
+            menu.appendChild(row);
+        });
+        const reset = document.createElement('button');
+        reset.type = 'button';
+        reset.className = 'dash-widget-menu-reset';
+        reset.textContent = 'Show all';
+        reset.addEventListener('click', () => {
+            try { localStorage.removeItem(App.DASH_WIDGETS_KEY); } catch (_) { /* ignore */ }
+            App.applyDashWidgets();
+            window.dispatchEvent(new Event('resize'));
+            menu.querySelectorAll('input[type="checkbox"]').forEach((b) => { b.checked = true; });
+        });
+        menu.appendChild(reset);
+        document.body.appendChild(menu);
+        const r = btn.getBoundingClientRect();
+        menu.style.top = Math.round(r.bottom + 6) + 'px';
+        menu.style.left = Math.max(8, Math.round(Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))) + 'px';
+        this._dashMenuOutside = (e) => { if (!menu.contains(e.target) && e.target !== btn && !btn.contains(e.target)) App.closeDashWidgetMenu(); };
+        this._dashMenuKey = (e) => { if (e.key === 'Escape') App.closeDashWidgetMenu(); };
+        document.addEventListener('mousedown', this._dashMenuOutside, true);
+        document.addEventListener('keydown', this._dashMenuKey, true);
+    },
+
+    // ---- Dashboard Copilot widget: a background feed of example prompts, typed out line by line -------
+    // [verb, rest]. Purely decorative: it never reacts to the mouse and is hidden from screen readers.
+    DASH_PROMPT_EXAMPLES: [
+        ['Show me', 'the best structure of human EGFR kinase'],
+        ['Show me', 'which of my jobs failed this week and why'],
+        ['Show me', 'the pocket residues of my last docking result'],
+        ['Show me', 'papers on KRAS G12C inhibitors from 2024'],
+        ['Show me', 'how much compute I used this month'],
+        ['Show me', 'the top-ranked pose in 3D, coloured by confidence'],
+        ['Show me', 'every model I can run right now'],
+        ['Show me', 'what changed in my project since yesterday'],
+        ['Do', 'a variant effect scan on BRCA1 with AlphaGenome'],
+        ['Do', 'a ProteinMPNN redesign of chain A and rank the sequences'],
+        ['Do', 'an ADMET profile for this list of SMILES'],
+        ['Do', 'a literature review on PROTAC linkers and save the key papers'],
+        ['Do', 'a batch of five designs and wait for the results'],
+        ['Do', 'a perturbation prediction for a MYC knockout with CellGemma'],
+        ['Fold', 'this sequence with Boltz-2 and compare it to ESMFold'],
+        ['Dock', 'these ligands against 6LU7 and rank them by score'],
+        ['Compare', 'my last two jobs and plot the scores'],
+        ['Design', 'sgRNAs for a TP53 knockout and plan the off-target check'],
+        ['Find', 'the UniProt entry for the insulin receptor and import it'],
+        ['Find', 'pockets on this protein with P2Rank'],
+        ['Score', 'this mutation list for stability with ThermoMPNN'],
+        ['Generate', 'molecules similar to this scaffold with MolMIM'],
+        ['Open', 'the notebook and plot RMSD for my trajectory'],
+        ['Open', 'the Model Library and tell me what is ready to deploy'],
+        ['Explain', 'this pLDDT plot in plain words'],
+        ['Draft', 'a report with references from my research journal'],
+        ['Summarize', 'my project and suggest the next experiment'],
+        ['Build', 'a knowledge graph of my project\'s proteins and papers'],
+        ['Check', 'this ligand against the Lipinski rules'],
+        ['Search', 'the web for the latest AlphaFold 3 benchmarks'],
+    ],
+
+    startDashCopilotStream() {
+        const host = document.getElementById('dash-copilot-stream');
+        if (!host) return;
+        const bank = this.DASH_PROMPT_EXAMPLES.slice();
+        for (let i = bank.length - 1; i > 0; i--) {   // shuffle, so the feed differs per visit
+            const j = Math.floor(Math.random() * (i + 1));
+            const t = bank[i]; bank[i] = bank[j]; bank[j] = t;
+        }
+        const MAX_LINES = 7;
+        let next = 0;
+        const makeLine = (pair) => {
+            const line = document.createElement('div');
+            line.className = 'dash-v5-copilot-line';
+            const verb = document.createElement('span');
+            verb.className = 'dash-v5-copilot-verb';
+            verb.textContent = pair[0];
+            const rest = document.createElement('span');
+            line.appendChild(verb);
+            line.appendChild(rest);
+            host.appendChild(line);
+            while (host.children.length > MAX_LINES) host.removeChild(host.firstChild);
+            return { line, rest };
+        };
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            for (let i = 0; i < MAX_LINES; i++) makeLine(bank[i % bank.length]).rest.textContent = ' ' + bank[i % bank.length][1];
+            return;
+        }
+        const step = () => {
+            if (!host.isConnected) return;                        // the dashboard was left: stop
+            if (document.hidden || !host.offsetParent) { setTimeout(step, 1000); return; }   // tab in background or widget hidden: wait
+            const pair = bank[next++ % bank.length];
+            const { line, rest } = makeLine(pair);
+            line.classList.add('is-typing');
+            const text = ' ' + pair[1];
+            let n = 0;
+            const type = () => {
+                if (!host.isConnected) return;
+                n += 1;
+                rest.textContent = text.slice(0, n);
+                if (n < text.length) { setTimeout(type, 18 + Math.random() * 22); return; }
+                line.classList.remove('is-typing');
+                setTimeout(step, 900 + Math.random() * 700);
+            };
+            type();
+        };
+        step();
     },
 
     async showJobDetails(jobId) {

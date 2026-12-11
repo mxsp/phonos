@@ -188,6 +188,52 @@
 
 .pa-panel[hidden] { display: none; }
 
+/* page drawers beside the panel: while the floating panel is open (agent.js sets --pa-panel-w on <html>),
+   right-hand drawers such as the job details sidebar stop at its left edge instead of sliding under it */
+html.pa-panel-open .job-sidebar,
+html.pa-panel-open .ui-panel {
+    max-width: max(280px, calc(100vw - var(--pa-panel-w, 0px)));
+}
+html.pa-panel-open .job-sidebar.open { right: var(--pa-panel-w, 0px); }
+html.pa-panel-open .ui-panel-overlay.ui-panel-open .ui-panel { right: var(--pa-panel-w, 0px); }
+
+/* Dashboard widget chat. agent.js moves the one panel element between three homes: the sidebar (default),
+   the dashboard widget (.is-inline) and a floating, draggable window over any page (.is-blob). */
+#pa-panel.pa-compact.is-inline,
+#pa-panel.pa-compact.is-inline.has-frame,
+#pa-panel.pa-compact.is-inline.is-frame-overlay.has-frame {
+    position: relative;
+    top: auto; right: auto; bottom: auto; left: auto;
+    width: 100%;
+    height: 100%;
+    z-index: auto;
+    border-radius: 14px;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    -webkit-backdrop-filter: none;
+            backdrop-filter: none;
+}
+#pa-panel.pa-compact.is-blob,
+#pa-panel.pa-compact.is-blob.has-frame,
+#pa-panel.pa-compact.is-blob.is-frame-overlay.has-frame {
+    position: fixed;
+    top: auto; left: auto; right: 24px; bottom: 96px;
+    width: min(400px, calc(100vw - 16px));
+    height: min(600px, calc(100vh - 120px));
+    z-index: 1260;
+    border-radius: 20px;
+    border: 1px solid var(--pa-line-strong, rgba(255, 255, 255, 0.22)) !important;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6) !important;
+    overflow: hidden;
+}
+#pa-panel.is-blob .pa-compact-header { cursor: grab; user-select: none; touch-action: none; }
+#pa-panel.is-blob.is-dragging, #pa-panel.is-blob.is-dragging .pa-compact-header { cursor: grabbing; }
+#pa-panel.is-blob.is-dragging { transition: none; }
+#pa-panel.is-inline .pa-compact-header { padding-top: 10px; }
+.pa-chat-switch.is-static { pointer-events: none; }
+.pa-chat-switch.is-static svg { display: none; }
+
 .pa-panel.is-mobile { width: 100vw; }
 
 .pa-panel-header {
@@ -3947,6 +3993,41 @@ details.pa-tool-summary > summary {
     border-color: #0A84FF !important;
     box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.30) !important;
     outline: none;
+}
+.pa-settings-shell .pa-dbkey-about {
+    grid-column: 1 / -1;
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+}
+.pa-settings-shell .pa-dbkey-name {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 10px;
+}
+.pa-settings-shell .pa-dbkey-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 32px;
+    height: 32px;
+    border-radius: 8px;
+}
+.pa-settings-shell .pa-dbkey-title {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    min-width: 0;
+}
+.pa-settings-shell .pa-dbkey-title > strong {
+    font-weight: 600;
+    color: #F5F5F7;
+    line-height: 1.3;
+}
+.pa-settings-shell .pa-dbkey-loading {
+    margin: 0;
+    padding: 13px 15px;
 }
 .pa-settings-shell .pa-key-save {
     background: rgba(10, 132, 255, 0.14) !important;

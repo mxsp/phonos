@@ -1,0 +1,240 @@
+{
+  "comment": "Databases offered in Model Library -> Database. Read by Phonos (cards) and by the container (downloads). Sizes in bytes; download sizes checked 2026-12-11, disk sizes are estimates until a database is installed.",
+  "allowed_hosts": [
+    "ftp.uniprot.org",
+    "files.wwpdb.org",
+    "ftp.ebi.ac.uk",
+    "ftp.ncbi.nlm.nih.gov",
+    "purl.obolibrary.org",
+    "current.geneontology.org",
+    "release.geneontology.org"
+  ],
+  "packs": [
+    {
+      "id": "uniprot_sprot",
+      "database": "uniprot",
+      "name": "UniProtKB/Swiss-Prot",
+      "group": "Proteins",
+      "description": "All reviewed UniProt entries: sequence, function, location and cross-references for more than 570,000 proteins.",
+      "offline": "Search by protein, gene, organism or accession. Full entry and FASTA.",
+      "indexer": "uniprot",
+      "files": [
+        {
+          "name": "uniprot_sprot.dat.gz",
+          "url": "https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/uniprot_sprot.dat.gz",
+          "checksum": {
+            "kind": "metalink",
+            "url": "https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/RELEASE.metalink"
+          }
+        }
+      ],
+      "download_bytes": 700400000,
+      "disk_bytes": 1700000000,
+      "peak_bytes": 2500000000,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_url": "https://www.uniprot.org/"
+    },
+    {
+      "id": "pdb_index",
+      "database": "pdb",
+      "name": "PDB catalogue and sequences",
+      "group": "Structures",
+      "description": "Title, method, resolution, organism and the sequence of every chain of all entries in the Protein Data Bank.",
+      "offline": "Search all entries and export sequences. Structure files are available for entries you mark \"Keep offline\" while online.",
+      "indexer": "pdb",
+      "files": [
+        {
+          "name": "entries.idx",
+          "url": "https://files.wwpdb.org/pub/pdb/derived_data/index/entries.idx"
+        },
+        {
+          "name": "pdb_seqres.txt.gz",
+          "url": "https://files.wwpdb.org/pub/pdb/derived_data/pdb_seqres.txt.gz"
+        }
+      ],
+      "download_bytes": 127200000,
+      "disk_bytes": 350000000,
+      "peak_bytes": 600000000,
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "source_url": "https://www.wwpdb.org/"
+    },
+    {
+      "id": "afdb_ecoli",
+      "database": "alphafold",
+      "name": "AlphaFold DB: E. coli",
+      "group": "Structures",
+      "description": "Predicted structures of the proteome of Escherichia coli K12.",
+      "offline": "Search by protein, gene or accession. PDB and mmCIF files.",
+      "indexer": "alphafold",
+      "files": [
+        {
+          "name": "UP000000625_83333_ECOLI_v6.tar",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/alphafold/v6/UP000000625_83333_ECOLI_v6.tar"
+        }
+      ],
+      "download_bytes": 477900000,
+      "disk_bytes": 485000000,
+      "peak_bytes": 500000000,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_url": "https://alphafold.ebi.ac.uk/download"
+    },
+    {
+      "id": "afdb_yeast",
+      "database": "alphafold",
+      "name": "AlphaFold DB: yeast",
+      "group": "Structures",
+      "description": "Predicted structures of the proteome of Saccharomyces cerevisiae.",
+      "offline": "Search by protein, gene or accession. PDB and mmCIF files.",
+      "indexer": "alphafold",
+      "files": [
+        {
+          "name": "UP000002311_559292_YEAST_v6.tar",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/alphafold/v6/UP000002311_559292_YEAST_v6.tar"
+        }
+      ],
+      "download_bytes": 1024000000,
+      "disk_bytes": 1035000000,
+      "peak_bytes": 1060000000,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_url": "https://alphafold.ebi.ac.uk/download"
+    },
+    {
+      "id": "afdb_human",
+      "database": "alphafold",
+      "name": "AlphaFold DB: human",
+      "group": "Structures",
+      "description": "Predicted structures of the human proteome.",
+      "offline": "Search by protein, gene or accession. PDB and mmCIF files.",
+      "indexer": "alphafold",
+      "files": [
+        {
+          "name": "UP000005640_9606_HUMAN_v6.tar",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/alphafold/v6/UP000005640_9606_HUMAN_v6.tar"
+        }
+      ],
+      "download_bytes": 5177500000,
+      "disk_bytes": 5200000000,
+      "peak_bytes": 5250000000,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_url": "https://alphafold.ebi.ac.uk/download"
+    },
+    {
+      "id": "afdb_swissprot",
+      "database": "alphafold",
+      "name": "AlphaFold DB: all of Swiss-Prot",
+      "group": "Structures",
+      "description": "Predicted structures of every reviewed UniProt protein, all organisms.",
+      "offline": "Search by protein or accession. PDB files.",
+      "indexer": "alphafold",
+      "files": [
+        {
+          "name": "swissprot_pdb_v6.tar",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/alphafold/v6/swissprot_pdb_v6.tar"
+        }
+      ],
+      "download_bytes": 28580100000,
+      "disk_bytes": 28800000000,
+      "peak_bytes": 29000000000,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_url": "https://alphafold.ebi.ac.uk/download"
+    },
+    {
+      "id": "chebi",
+      "database": "chebi",
+      "name": "ChEBI",
+      "group": "Compounds",
+      "description": "Manually checked small molecules of biological interest: names, synonyms, formula, SMILES and structure.",
+      "offline": "Search by name, synonym, formula, CAS number or InChIKey. SDF, MOL and SMILES.",
+      "indexer": "chebi",
+      "files": [
+        {
+          "name": "chebi_3_stars.sdf.gz",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/chebi/SDF/chebi_3_stars.sdf.gz"
+        }
+      ],
+      "download_bytes": 60100000,
+      "disk_bytes": 180000000,
+      "peak_bytes": 300000000,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_url": "https://www.ebi.ac.uk/chebi/"
+    },
+    {
+      "id": "chembl",
+      "database": "chembl",
+      "name": "ChEMBL 37 structures",
+      "group": "Compounds",
+      "description": "SMILES and InChIKey of about 2.9 million bioactive molecules.",
+      "offline": "Look up a ChEMBL ID, InChIKey or exact SMILES. This download has no compound names, so names are not searchable.",
+      "indexer": "chembl",
+      "files": [
+        {
+          "name": "chembl_37_chemreps.txt.gz",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/releases/chembl_37/chembl_37_chemreps.txt.gz",
+          "checksum": {
+            "kind": "sha256sums",
+            "url": "https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/releases/chembl_37/checksums.txt"
+          }
+        }
+      ],
+      "download_bytes": 292500000,
+      "disk_bytes": 1200000000,
+      "peak_bytes": 1600000000,
+      "license": "CC BY-SA 3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source_url": "https://www.ebi.ac.uk/chembl/"
+    },
+    {
+      "id": "go",
+      "database": "go",
+      "name": "Gene Ontology",
+      "group": "Annotation",
+      "description": "Terms for molecular function, biological process and cellular component, with definitions and parents.",
+      "offline": "Search terms by name, synonym, definition or GO ID.",
+      "indexer": "go",
+      "files": [
+        {
+          "name": "go-basic.obo",
+          "url": "https://purl.obolibrary.org/obo/go/go-basic.obo"
+        }
+      ],
+      "download_bytes": 32200000,
+      "disk_bytes": 60000000,
+      "peak_bytes": 120000000,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_url": "https://geneontology.org/"
+    },
+    {
+      "id": "clinvar",
+      "database": "clinvar",
+      "name": "ClinVar variants",
+      "group": "Annotation",
+      "description": "Human variants with their reported clinical significance, gene and condition (GRCh38 positions). For research, not for medical decisions.",
+      "offline": "Search by gene, variant name, condition, ClinVar ID or rs number.",
+      "indexer": "clinvar",
+      "files": [
+        {
+          "name": "variant_summary.txt.gz",
+          "url": "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/tab_delimited/variant_summary.txt.gz",
+          "checksum": {
+            "kind": "md5",
+            "url": "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/tab_delimited/variant_summary.txt.gz.md5"
+          }
+        }
+      ],
+      "download_bytes": 459400000,
+      "disk_bytes": 3200000000,
+      "peak_bytes": 4000000000,
+      "license": "Public domain (NCBI)",
+      "license_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/",
+      "source_url": "https://www.ncbi.nlm.nih.gov/clinvar/"
+    }
+  ]
+}

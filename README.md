@@ -1,6 +1,8 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
-> **Beta Release (`v1.9.225`):** Phonos is currently in active Beta (indicated by the top `Beta` banner across web views). Core workflows are functional and tested, while self-hosted GPU model containers and new discovery integrations continue to evolve rapidly.  
+> [!CAUTION]
+> **ACTIVE BETA RELEASE (`v1.9.450`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
+
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
 
@@ -216,6 +218,7 @@ phonos admin-gui   # Requires Tk (sudo apt install python3-tk)
 |---|---|
 | **Overview & Health** | Database status, CPU/RAM/disk usage, Redis/worker status, API-key health, LAN URLs |
 | **Users** | Add, edit, reset passwords, unlock lockouts, disable accounts, sign out sessions, audit log |
+| **Access** | Which models each group of accounts may run (`Everyone`, a lab role, or your own groups) and which are listed first. A rule covers the built-in and the self-hosted version of a model; own groups win over roles, roles over `Everyone`; administrators are never blocked |
 | **API Keys** | Encrypted storage & live connection tests for NVIDIA NIM, Hugging Face, Wolfram Engine, and IBM Quantum |
 | **Model Library** | Hardware fit detection, container deploy/start/stop/logs/remove (`Use` / `Stop using`), remote SSH/TCP Docker targets, LAN port scanning |
 | **Containers** | Large reference database (`ColabFold / MMseqs2` `:8120`) and mounted-weight runtime (`AlphaFold 3` `:8111`) |

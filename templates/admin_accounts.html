@@ -13,6 +13,8 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_hub.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_containers.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_endpoints.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_access.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin_library.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/deps_installer.css') }}">
     {% include '_i18n_scripts.html' %}
 </head>
@@ -29,6 +31,7 @@
             <div class="hub-tablist" role="tablist" aria-label="Server settings sections">
                 <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="overview"><span class="hub-dot" id="nav-dot-overview"></span><span data-i18n="hub.tabs.overview">Overview &amp; Health</span></button>
                 <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="users"><span class="hub-dot"></span><span data-i18n="hub.tabs.users">Users</span></button>
+                <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="access"><span class="hub-dot"></span><span data-i18n="hub.tabs.access">Access</span></button>
                 <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="keys"><span class="hub-dot" id="nav-dot-keys"></span><span data-i18n="hub.tabs.keys">API Keys</span></button>
                 <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="models"><span class="hub-dot"></span><span data-i18n="hub.tabs.models">Model Library</span></button>
                 <button type="button" class="hub-tab" role="tab" aria-selected="false" data-tab="containers"><span class="hub-dot" id="nav-dot-containers"></span><span data-i18n="hub.tabs.containers">Containers</span></button>
@@ -44,6 +47,8 @@
             {% include 'partials/hub/panel_overview.html' %}
 
             {% include 'partials/hub/panel_users.html' %}
+
+            {% include 'partials/hub/panel_access.html' %}
 
             {% include 'partials/hub/panel_keys.html' %}
 
@@ -66,8 +71,12 @@
     <script>window.HUB_CSRF = {{ csrf_token|tojson }}; window.HUB_ME = {{ (session.get('user_id') or 0)|int }};</script>
     <script src="{{ url_for('static', filename='js/hub_dialog.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_models.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_library_tabs.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_ollama.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_databases.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_containers.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_endpoints.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/admin_access.js') }}"></script>
     <script src="{{ url_for('static', filename='js/deps_installer.js') }}"></script>
     <script src="{{ url_for('static', filename='js/admin_hub.js') }}"></script>
 {% include '_phonos_shell.html' %}

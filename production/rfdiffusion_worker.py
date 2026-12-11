@@ -60,9 +60,9 @@ HEARTBEAT_INTERVAL = 30
 
 # NVIDIA API configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url, post_read_timeout as _read_timeout, post_job as _post_job
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url, post_read_timeout as _read_timeout, post_job as _post_job
 NVIDIA_API_BASE = _nim_url((), "RFDIFFUSION_API_BASE", "https://health.api.nvidia.com/v1/biology")
 RFDIFFUSION_ENDPOINT = _nim_url(("type-12",), "RFDIFFUSION_API_URL", f"{NVIDIA_API_BASE}/ipd/rfdiffusion/generate")
 NVIDIA_STATUS_ENDPOINT = os.environ.get("RFDIFFUSION_STATUS_URL", "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status")
@@ -304,11 +304,12 @@ def call_rfdiffusion_api(
     # until the designs are done, which can take far longer, so it gets the self-hosted limit (3 h by default).
     post_timeout = _read_timeout(RFDIFFUSION_ENDPOINT, 600)
     try:
-        response = requests.post(
+        response = _post_job(
             RFDIFFUSION_ENDPOINT,
             headers=headers,
             json=payload,
-            timeout=post_timeout
+            label="RFdiffusion",
+            read_timeout=600,
         )
 
         # Check for async task (202 Accepted)

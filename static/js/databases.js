@@ -1,5 +1,5 @@
 /**
- * Databases view: search and import from PDB, UniProt, AlphaFold DB and PubChem.
+ * Databases view: search and import from PDB, UniProt, AlphaFold DB, PubChem, NCBI and ChEMBL.
  *
  * Interaction
  * - Enter or Search runs a search; a pause while typing (3+ characters) runs it too. Only the
@@ -10,6 +10,8 @@
  * - Tick cards (or press x on a focused card) and import them into a project in one go.
  * - Details open in a drawer (Esc closes) with cross-links and "Ask Copilot".
  * - Keyboard: "/" focuses the search box, Enter on a card opens its details.
+ * - Online / Offline: Offline lists only the databases installed on this server (Model Library → Database)
+ *   and sends source=offline with every request; the server then never contacts an outside service.
  *
  * The Copilot reads the database, query, visible results, selection and the open entry
  * through window.PhonosViewContext.databases (see agent-context.js).
@@ -19,6 +21,8 @@
 
 const DatabasesModule = {
     state: {
+        source: 'online',
+        offlineMessage: '',
         currentDatabase: 'pdb',
         searchQuery: '',
         results: [],
@@ -41,12 +45,19 @@ const DatabasesModule = {
     _globalBound: false,
     STORE_KEY: 'db_view_state',
     PROJECT_KEY: 'db_import_project',
+    SOURCE_KEY: 'phonos-db-source',
 
     databaseIcons: {
         pdb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>',
         uniprot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
         alphafold: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/><circle cx="12" cy="12" r="2"/></svg>',
-        pubchem: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><line x1="15" y1="12" x2="17" y2="12"/><line x1="7" y1="12" x2="9" y2="12"/><line x1="12" y1="9" x2="12" y2="7"/><line x1="12" y1="15" x2="12" y2="17"/></svg>'
+        pubchem: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><line x1="15" y1="12" x2="17" y2="12"/><line x1="7" y1="12" x2="9" y2="12"/><line x1="12" y1="9" x2="12" y2="7"/><line x1="12" y1="15" x2="12" y2="17"/></svg>',
+        ncbi_protein: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17c3 0 3-10 6-10s3 10 6 10 3-10 6-10"/></svg>',
+        ncbi_nucleotide: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3c0 6 10 6 10 12v6"/><path d="M17 3c0 6-10 6-10 12v6"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="18" x2="16" y2="18"/></svg>',
+        chebi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3l5 3v6l-5 3-5-3V6z"/><path d="M14 12l6 3v4"/></svg>',
+        go: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="4" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 6v5M12 11l-6 6M12 11l6 6"/></svg>',
+        clinvar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 8L9 4l-3 8H2"/></svg>',
+        chembl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7.8 4.5v9L12 21l-7.800-4.500v-9z"/><circle cx="12" cy="12" r="3"/></svg>'
     },
 
     icons: {
@@ -69,11 +80,31 @@ const DatabasesModule = {
     // ------------------------------------------------------------------
     async init() {
         this._restore();
-        const [projects, available] = await Promise.all([
+        const [projects] = await Promise.all([
             API.get('/api/projects').catch(function () { return []; }),
-            API.get('/api/databases/available').catch(function () { return null; })
+            this._loadDatabases()
         ]);
         this.state.projects = Array.isArray(projects) ? projects : (projects && projects.projects) || [];
+        this._bindGlobal();
+        this._registerAgentContext();
+    },
+
+    /** The database list of the chosen source. Offline has no built-in fallback list: what the server does not
+     *  confirm as installed here is not shown. */
+    async _loadDatabases() {
+        if (this.state.source === 'offline') {
+            let answer = null;
+            let message = '';
+            try {
+                answer = await API.get('/api/databases/available?source=offline', { silent: true, cacheTTL: 0, skipCache: true });
+            } catch (e) { message = e.message || ''; }
+            const confirmed = !!answer && answer.source === 'offline';  // an older server ignores the parameter
+            this.state.databases = confirmed ? (answer.databases || []) : [];
+            this.state.offlineMessage = confirmed ? (answer.message || '') : (message || 'This server has to be restarted once before offline databases work.');
+            if (!this._db(this.state.currentDatabase) && this.state.databases.length) this.state.currentDatabase = this.state.databases[0].id;
+            return;
+        }
+        const available = await API.get('/api/databases/available').catch(function () { return null; });
         const apiDatabases = Array.isArray(available) ? available : ((available && available.databases) || []);
         const defaults = this.getDefaultDatabases();
         const merged = defaults.map(function (def) {
@@ -89,8 +120,6 @@ const DatabasesModule = {
         if (!merged.find(function (d) { return d.id === DatabasesModule.state.currentDatabase; })) {
             this.state.currentDatabase = merged[0].id;
         }
-        this._bindGlobal();
-        this._registerAgentContext();
     },
 
     getDefaultDatabases() {
@@ -125,8 +154,18 @@ const DatabasesModule = {
             case 'uniprot': return 'https://www.uniprot.org/uniprotkb/' + enc + '/entry';
             case 'alphafold': return 'https://alphafold.ebi.ac.uk/entry/' + encodeURIComponent(String(id).replace(/^AF-/i, '').split('-')[0]);
             case 'pubchem': return 'https://pubchem.ncbi.nlm.nih.gov/compound/' + enc;
+            case 'ncbi_protein': return 'https://www.ncbi.nlm.nih.gov/protein/' + enc;
+            case 'ncbi_nucleotide': return 'https://www.ncbi.nlm.nih.gov/nuccore/' + enc;
+            case 'chembl': return 'https://www.ebi.ac.uk/chembl/explore/compound/' + enc;
             default: return null;
         }
+    },
+
+    _phase(value) {
+        // ChEMBL: 4 = approved, 0.5 = early phase 1, -1 = unknown, null = preclinical.
+        const phase = Number(value);
+        if (value == null || isNaN(phase) || phase < 0) return '';
+        return phase === 4 ? 'Approved' : 'Phase ' + phase;
     },
 
     _filters(dbId) {
@@ -152,6 +191,7 @@ const DatabasesModule = {
     _restore() {
         if (this._restored) return;
         this._restored = true;
+        try { if (localStorage.getItem(this.SOURCE_KEY) === 'offline') this.state.source = 'offline'; } catch (e) { /* ignore */ }
         try {
             const saved = JSON.parse(sessionStorage.getItem(this.STORE_KEY) || 'null');
             if (!saved) return;
@@ -172,13 +212,21 @@ const DatabasesModule = {
     // ------------------------------------------------------------------
     render(container) {
         this.state.container = container;
+        if (this.state.source === 'offline' && !(this.state.databases || []).length) {
+            container.innerHTML = '<div class="databases-container">' + this.renderHero() +
+                '<div class="db-top-row db-top-row-alone">' + this.renderSourceSwitch() + '</div>' +
+                '<div class="databases-content" id="databases-content">' + this.renderNothingOffline() + '</div></div>';
+            this._bindSource(container);
+            return;
+        }
         const hasResults = this.state.results.length > 0 || !!this.state.lastSearchError;
         container.innerHTML = '<div class="databases-container' + (hasResults ? ' db-has-results' : '') + '">' +
-            this.renderHero() + this.renderTabs() + this.renderSearchBar() +
+            this.renderHero() + '<div class="db-top-row">' + this.renderTabs() + this.renderSourceSwitch() + '</div>' + this.renderSearchBar() +
             '<div class="databases-content" id="databases-content" aria-live="polite">' + this._contentHtml() + '</div>' +
             '<div class="db-bulk-bar" id="db-bulk-bar" hidden></div>' +
             '</div>';
         this.bindEvents();
+        this._bindSource(container);
         this._renderBulkBar();
         if (this._pendingRestore && !this.state.results.length && this.state.searchQuery) {
             this._pendingRestore = false;
@@ -195,13 +243,14 @@ const DatabasesModule = {
     },
 
     renderHero() {
-        return '<div class="databases-hero">' +
+        const offline = this.state.source === 'offline';
+        return '<div class="databases-hero' + (offline ? ' is-offline' : '') + '">' +
             '<div class="databases-hero-bg"></div>' +
             '<div class="databases-hero-content">' +
             '<div class="databases-hero-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></div>' +
             '<div class="databases-hero-text">' +
-            '<h1 class="databases-hero-title">Public Databases</h1>' +
-            '<p class="databases-hero-description">Search PDB, UniProt, AlphaFold and PubChem, then import structures, sequences and compounds into your projects. Press <kbd>/</kbd> to search.</p>' +
+            '<h1 class="databases-hero-title">' + (offline ? 'Databases on this server' : 'Public Databases') + '</h1>' +
+            '<p class="databases-hero-description">' + (offline ? 'Search the databases installed here. Nothing you search leaves this server. Press <kbd>/</kbd> to search.</p>' : 'Search PDB, UniProt, AlphaFold, PubChem, NCBI and ChEMBL, then import structures, sequences and compounds into your projects. Press <kbd>/</kbd> to search.</p>') +
             '</div></div></div>';
     },
 
@@ -216,6 +265,7 @@ const DatabasesModule = {
                 ' aria-selected="' + (isActive ? 'true' : 'false') + '" tabindex="' + (isActive ? '0' : '-1') + '" title="' + self.escapeHtml(db.description || db.name) + '">';
             html += '<span class="database-tab-icon" style="color: ' + (isActive ? 'white' : self.escapeHtml(db.color)) + ';">' + (self.databaseIcons[db.id] || '') + '</span>';
             html += '<span class="database-tab-name">' + self.escapeHtml(db.shortName || db.name) + '</span>';
+            if (db.local && self.state.source === 'online') html += '<span class="db-tab-local" role="img" aria-label="also installed on this server" title="Also installed on this server"></span>';
             if (count) html += '<span class="db-tab-count" title="' + count + ' selected">' + count + '</span>';
             html += '</button>';
         });
@@ -349,7 +399,7 @@ const DatabasesModule = {
         return '<div class="databases-loading">' +
             '<div class="databases-loading-visual"><div class="databases-loading-spinner"></div><div class="databases-loading-glow"></div></div>' +
             '<p class="databases-loading-text">Searching ' + this.escapeHtml(this.getCurrentDatabase().name) + '…</p>' +
-            '<p class="databases-loading-hint">Results come straight from the source; this can take a few seconds.</p>' +
+            '<p class="databases-loading-hint">' + (this.state.source === 'offline' ? 'Searching the copy on this server.' : 'Results come straight from the source; this can take a few seconds.') + '</p>' +
             '</div>';
     },
 
@@ -358,7 +408,10 @@ const DatabasesModule = {
         if (this.state.results.length === 0) {
             const retry = '<button type="button" class="databases-search-btn" data-action="retry" style="margin-top:12px;">Try again</button>';
             if (this.state.lastSearchError) {
-                return '<div class="databases-empty"><span class="databases-empty-icon">' + this.icons.alert + '</span><h3 class="databases-empty-title">Search failed</h3><p class="databases-empty-description">' + this.escapeHtml(this.state.lastSearchError) + '</p>' + retry + '</div>';
+                const here = this.getCurrentDatabase();
+                const local = this.state.source === 'online' && here.local && !here.localOnly
+                    ? ' <button type="button" class="databases-search-btn" data-action="search-local" style="margin-top:12px;">Search the local copy</button>' : '';
+                return '<div class="databases-empty"><span class="databases-empty-icon">' + this.icons.alert + '</span><h3 class="databases-empty-title">Search failed</h3><p class="databases-empty-description">' + this.escapeHtml(this.state.lastSearchError) + '</p>' + retry + local + '</div>';
             }
             const db = this.getCurrentDatabase();
             const hasFilters = Object.keys(this._filters()).some(k => this._filters()[k]);
@@ -376,6 +429,7 @@ const DatabasesModule = {
         html += '<span class="databases-summary-count"><strong>' + total.toLocaleString() + '</strong> result' + (total === 1 ? '' : 's') + ' for “' + query + '”';
         if (total > this.state.results.length) html += ' <span class="db-summary-shown">· showing ' + this.state.results.length.toLocaleString() + '</span>';
         if (this.state.matched) html += ' <span class="db-summary-note">· ' + this.escapeHtml(this.state.matched) + '</span>';
+        if (this.state.source === 'offline') html += ' <span class="db-summary-note">· from this server</span>';
         if (this.state.via === 'uniprot') html += ' <span class="db-summary-note">· found via UniProt</span>';
         html += '</span></div>';
         html += '<div class="databases-summary-actions">';
@@ -428,6 +482,15 @@ const DatabasesModule = {
 
     renderBadges(result, dbId) {
         const out = [];
+        if (dbId === 'pdb' && (result.offline_formats || []).some(f => f !== 'fasta')) {
+            out.push('<span class="db-badge db-badge-good" title="The structure file is stored on this server">Structure here</span>');
+        }
+        if (dbId === 'clinvar' && result.significance) {
+            const s = String(result.significance);
+            const cls = /^(likely )?benign/i.test(s) ? 'db-badge-good' : /pathogenic/i.test(s) && !/conflicting/i.test(s) ? 'db-badge-low' : 'db-badge-ok';
+            out.push('<span class="db-badge ' + cls + '" title="Reported clinical significance">' + this.escapeHtml(s.split(/[;|]/)[0]) + '</span>');
+        }
+        if (dbId === 'go' && result.obsolete) out.push('<span class="db-badge db-badge-low">Obsolete</span>');
         if (dbId === 'pdb' && result.resolution) {
             const r = Number(result.resolution);
             out.push('<span class="db-badge ' + (r <= 2 ? 'db-badge-good' : r <= 3 ? 'db-badge-ok' : 'db-badge-low') + '" title="Resolution">' + this.escapeHtml(r.toFixed(2)) + ' \u00C5</span>');
@@ -467,6 +530,27 @@ const DatabasesModule = {
             add(result.formula, 'Formula', true);
             add(result.molecular_weight ? result.molecular_weight + ' g/mol' : '', 'Molecular weight');
             add(result.xlogp != null ? 'XLogP ' + result.xlogp : '', 'XLogP');
+        } else if (dbId === 'ncbi_protein' || dbId === 'ncbi_nucleotide') {
+            add(result.organism, 'Organism');
+            add(result.sequence_length ? Number(result.sequence_length).toLocaleString() + ' ' + (result.unit || '') : '', 'Length');
+            add(result.molecule, 'Molecule');
+            add(result.source, 'Source');
+        } else if (dbId === 'chembl') {
+            add(result.formula, 'Formula', true);
+            add(result.molecular_weight ? result.molecular_weight + ' g/mol' : '', 'Molecular weight');
+            add(this._phase(result.max_phase), 'Development phase');
+            add(result.first_approval, 'First approval');
+            if (!result.formula) add(result.inchikey, 'InChIKey', true);
+        } else if (dbId === 'chebi') {
+            add(result.formula, 'Formula', true);
+            add(result.molecular_weight ? result.molecular_weight + ' g/mol' : '', 'Molecular weight');
+            add((result.cas || [])[0], 'CAS number', true);
+        } else if (dbId === 'go') {
+            add(this._titleCase(result.namespace || ''), 'Ontology');
+        } else if (dbId === 'clinvar') {
+            add(result.gene, 'Gene');
+            add((result.conditions || [])[0], 'Condition');
+            add(result.rs, 'dbSNP', true);
         } else {
             add(result.organism, 'Organism');
         }
@@ -661,6 +745,7 @@ const DatabasesModule = {
             case 'save': e.stopPropagation(); this.toggleProjectDropdown(id, btn); break;
             case 'copy': this._copy(id); break;
             case 'retry': this.search(this.state.searchQuery, 1, { explicit: true }); break;
+            case 'search-local': this.setSource('offline', this.state.searchQuery); break;
             case 'clear-filters':
                 this.state.filters[this.state.currentDatabase] = {};
                 this._persist();
@@ -835,7 +920,7 @@ const DatabasesModule = {
             if (more) { more.disabled = true; more.textContent = 'Loading…'; }
         }
         const filters = this._filters(dbId);
-        let url = '/api/databases/' + encodeURIComponent(dbId) + '/search?query=' + encodeURIComponent(text) + '&limit=20&page=' + currentPage;
+        let url = '/api/databases/' + encodeURIComponent(dbId) + '/search?query=' + encodeURIComponent(text) + '&limit=20&page=' + currentPage + this._src('&');
         Object.keys(filters).forEach(function (key) {
             const value = filters[key];
             if (value === true) url += '&' + encodeURIComponent(key) + '=true';
@@ -889,7 +974,7 @@ const DatabasesModule = {
         const db = this._db(database) || this.getCurrentDatabase();
         const fmt = format || db.defaultFormat;
         const link = document.createElement('a');
-        link.href = '/api/databases/' + encodeURIComponent(database) + '/' + encodeURIComponent(entryId) + '/download?format=' + encodeURIComponent(fmt);
+        link.href = '/api/databases/' + encodeURIComponent(database) + '/' + encodeURIComponent(entryId) + '/download?format=' + encodeURIComponent(fmt) + this._src('&');
         link.rel = 'noopener';
         document.body.appendChild(link);
         link.click();
@@ -938,7 +1023,8 @@ const DatabasesModule = {
             const response = await API.post('/api/databases/' + encodeURIComponent(database) + '/import', {
                 project_id: parseInt(projectId, 10),
                 identifier: entryId,
-                file_format: format || db.defaultFormat
+                file_format: format || db.defaultFormat,
+                source: this.state.source
             });
             if (response.status !== 'success') throw new Error(response.message || 'Import failed');
             const project = response.file && response.file.project_name ? response.file.project_name : 'the project';
@@ -962,7 +1048,8 @@ const DatabasesModule = {
                 const response = await API.post('/api/databases/' + encodeURIComponent(this.state.currentDatabase) + '/import', {
                     project_id: parseInt(projectId, 10),
                     identifiers: ids.slice(0, 20),
-                    file_format: formatSelect ? formatSelect.value : undefined
+                    file_format: formatSelect ? formatSelect.value : undefined,
+                    source: this.state.source
                 });
                 const failed = response.failed || [];
                 if (typeof Toast !== 'undefined') {
@@ -1018,7 +1105,8 @@ const DatabasesModule = {
         if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
         this._returnFocus = document.activeElement;
         try {
-            const response = await API.get('/api/databases/' + encodeURIComponent(database) + '/preview/' + encodeURIComponent(entryId), { silent: true });
+            const response = await API.get('/api/databases/' + encodeURIComponent(database) + '/preview/' + encodeURIComponent(entryId) + this._src('?'),
+                this.state.source === 'offline' ? { silent: true, cacheTTL: 0 } : { silent: true });
             if (response.status === 'success') this.renderModal(response.metadata || {}, entryId, database);
             else if (typeof Toast !== 'undefined') Toast.error(response.message || 'Failed to load details');
         } catch (e) {
@@ -1043,9 +1131,10 @@ const DatabasesModule = {
         if (existing) { this.destroyViewer(); existing.remove(); }
 
         const dbId = dbIdArg || this.state.currentDatabase;
-        const dbConfig = this._db(dbId) || this.getCurrentDatabase();
+        const dbConfig = this._drawerConfig(this._db(dbId) || this.getCurrentDatabase(), metadata);
         const entityId = String(identifier || metadata.id || 'Unknown');
-        const has3D = ['pdb', 'alphafold', 'pubchem'].includes(dbId);
+        const stored = metadata.offline_formats;  // only for PDB entries of the local copy
+        const has3D = ['pdb', 'alphafold', 'pubchem'].includes(dbId) && (!stored || stored.includes('pdb') || stored.includes('cif'));
         const sequence = metadata.sequence || '';
         const title = this._titleCase(metadata.title || entityId);
         this.state.openEntry = { database: dbId, id: entityId, title: String(metadata.title || entityId).slice(0, 120) };
@@ -1111,6 +1200,8 @@ const DatabasesModule = {
         html += '<select class="db-expand-select" id="db-download-format" aria-label="File format">' + this._formatOptions(dbConfig) + '</select>';
         if (this.state.projects.length) html += this._projectSelectHtml('db-expand-project-select');
         html += '</div><div class="db-expand-actions">';
+        if (this._canKeep(dbId)) html += '<button type="button" class="db-expand-btn" id="db-btn-keep" title="Store the structure file on this server so that it is available without internet">' + this.icons.save + 'Keep offline</button>';
+        else if (this.state.source === 'offline' && has3D && stored && this._isAdmin()) html += '<button type="button" class="db-expand-btn" id="db-btn-unkeep">' + this.icons.close + 'Remove offline structure</button>';
         html += '<button type="button" class="db-expand-btn" id="db-btn-ask">' + this.icons.spark + 'Ask Copilot</button>';
         html += '<button type="button" class="db-expand-btn" id="db-btn-view-source">' + this.icons.external + 'Source</button>';
         html += '<button type="button" class="db-expand-btn" id="db-btn-save-project"' + (this.state.projects.length ? '' : ' disabled title="Create a project first"') + '>' + this.icons.save + 'Import</button>';
@@ -1215,6 +1306,45 @@ const DatabasesModule = {
             html += item('IUPAC name', metadata.iupac_name);
             html += item('SMILES', metadata.isomeric_smiles || metadata.smiles, true);
             html += item('InChIKey', metadata.inchikey, true);
+        } else if (dbId === 'ncbi_protein' || dbId === 'ncbi_nucleotide') {
+            html += item('Organism', metadata.organism);
+            html += item('Length', metadata.sequence_length ? Number(metadata.sequence_length).toLocaleString() + ' ' + (metadata.unit || '') : null);
+            html += item('Molecule', metadata.molecule);
+            html += item('Source', metadata.source);
+            html += item('Updated', metadata.release_date);
+        } else if (dbId === 'chembl') {
+            html += item('Development phase', this._phase(metadata.max_phase));
+            html += item('First approval', metadata.first_approval);
+            html += item('Formula', metadata.formula, true);
+            html += item('Molecular weight', metadata.molecular_weight ? metadata.molecular_weight + ' g/mol' : null);
+            html += item('ALogP', metadata.xlogp);
+            html += item('TPSA', metadata.tpsa != null ? metadata.tpsa + ' \u00C5\u00B2' : null);
+            html += item('QED', metadata.qed);
+            html += item('Rule-of-five violations', metadata.ro5_violations);
+            html += item('Synonyms', (metadata.synonyms || []).slice(0, 8).join(', '));
+            html += item('SMILES', metadata.smiles, true);
+            html += item('InChIKey', metadata.inchikey, true);
+        } else if (dbId === 'chebi') {
+            html += item('Formula', metadata.formula, true);
+            html += item('Molecular weight', metadata.molecular_weight ? metadata.molecular_weight + ' g/mol' : null);
+            html += item('Synonyms', (metadata.synonyms || []).slice(0, 8).join(', '));
+            html += item('IUPAC name', metadata.iupac_name);
+            html += item('CAS number', (metadata.cas || []).join(', '), true);
+            html += item('SMILES', metadata.smiles, true);
+            html += item('InChIKey', metadata.inchikey, true);
+        } else if (dbId === 'go') {
+            html += item('Ontology', this._titleCase(metadata.namespace || ''));
+            html += item('Synonyms', (metadata.synonyms || []).join(', '));
+            html += item('Parents', (metadata.parents || []).map(p => p.name ? p.name + ' (' + p.id + ')' : p.id).join(', '));
+        } else if (dbId === 'clinvar') {
+            html += item('Significance', metadata.significance);
+            html += item('Review status', metadata.review_status);
+            html += item('Conditions', (metadata.conditions || []).join(', '));
+            html += item('Gene', metadata.gene);
+            html += item('Type', metadata.variant_type);
+            html += item('Position (GRCh38)', metadata.chromosome && metadata.start ? metadata.chromosome + ':' + metadata.start + (metadata.stop !== metadata.start ? '-' + metadata.stop : '') : null, true);
+            html += item('dbSNP', metadata.rs, true);
+            html += item('Last evaluated', metadata.last_evaluated);
         } else {
             let count = 0;
             Object.keys(metadata).forEach(function (k) {
@@ -1267,6 +1397,8 @@ const DatabasesModule = {
             const format = document.getElementById('db-download-format');
             await this._withBusy(e.currentTarget, 'Importing…', () => this.saveToProject(entityId, projectSelect.value, format ? format.value : null, dbId));
         });
+        const keepBtn = document.getElementById('db-btn-keep') || document.getElementById('db-btn-unkeep');
+        if (keepBtn) keepBtn.addEventListener('click', () => this._withBusy(keepBtn, 'Working…', () => this.keepOffline(entityId, keepBtn.id === 'db-btn-keep')));
         document.getElementById('db-btn-ask').addEventListener('click', () => {
             const db = this._db(dbId) || this.getCurrentDatabase();
             const label = metadata.title ? ' (' + String(metadata.title).slice(0, 80) + ')' : '';
@@ -1312,7 +1444,7 @@ const DatabasesModule = {
             this.viewer = PhonosViewer.create(canvas, { alphafoldView: isAlphafold, hideControls: true, sequencePanel: false, focusPanel: false });
             this.viewerSpinning = false;
             const requested = dbId === 'pubchem' ? 'sdf3d' : 'pdb';
-            const res = await API.get('/api/databases/' + encodeURIComponent(dbId) + '/content/' + encodeURIComponent(entityId) + '?format=' + requested, { silent: true });
+            const res = await API.get('/api/databases/' + encodeURIComponent(dbId) + '/content/' + encodeURIComponent(entityId) + '?format=' + requested + this._src('&'), { silent: true });
             if (!(res.status === 'success' && res.content)) throw new Error(res.message || 'No structural content available');
             const served = (res.format || requested).replace('sdf3d', 'sdf');
             const format = served === 'cif' ? 'mmcif' : served;
@@ -1416,7 +1548,10 @@ const DatabasesModule = {
     agentContext() {
         if (!this._isMounted()) return null;
         const db = this.getCurrentDatabase();
-        const out = { settings: { database: db.id }, facts: [], selection: [] };
+        const out = { settings: { source: this.state.source }, facts: [], selection: [] };
+        if (!db) { out.facts.push('Offline databases: ' + (this.state.offlineMessage || 'none installed')); return out; }
+        out.settings.database = db.id;
+        if (this.state.source === 'offline') out.facts.push('Offline view: use source=offline in database_search / database_import');
         if (this.state.searchQuery) out.settings.query = this.state.searchQuery.slice(0, 80);
         const filters = this._filters();
         Object.keys(filters).forEach(function (k) { if (filters[k]) out.settings['filter_' + k] = filters[k] === true ? true : String(filters[k]); });
@@ -1437,6 +1572,86 @@ const DatabasesModule = {
             out.entity = { type: 'db_entry', id: this.state.openEntry.database + ':' + this.state.openEntry.id, label: this.state.openEntry.title };
         }
         return out;
+    },
+
+    // ------------------------------------------------------------------
+    // online / offline
+    // ------------------------------------------------------------------
+    _isAdmin() {
+        const c = window.PHONOS_CONFIG || {};
+        return !!(c.isAdmin || c.systemRole === 'admin');
+    },
+
+    _src(joiner) {
+        return this.state.source === 'offline' ? joiner + 'source=offline' : '';
+    },
+
+    renderSourceSwitch() {
+        const self = this;
+        const option = function (id, label, hint) {
+            const on = self.state.source === id;
+            return '<button type="button" class="db-source-option' + (on ? ' active' : '') + '" data-source="' + id + '" aria-pressed="' + on + '" title="' + hint + '"><span class="db-source-dot"></span>' + label + '</button>';
+        };
+        return '<div class="db-source-switch" role="group" aria-label="Where to search">' +
+            option('online', 'Online', 'Search all databases at their source') +
+            option('offline', 'Offline', 'Search only the databases installed on this server') + '</div>';
+    },
+
+    renderNothingOffline() {
+        const link = this._isAdmin()
+            ? '<a class="databases-search-btn db-offline-link" href="#model-library/database">Open Model Library → Database</a>' : '';
+        return '<div class="databases-empty"><span class="databases-empty-icon">' + this.icons.empty + '</span>' +
+            '<h3 class="databases-empty-title">No offline database available</h3>' +
+            '<p class="databases-empty-description">' + this.escapeHtml(this.state.offlineMessage || 'Nothing is installed on this server yet.') + '</p>' + link + '</div>';
+    },
+
+    _bindSource(root) {
+        root.querySelectorAll('[data-source]').forEach(btn => {
+            btn.addEventListener('click', () => { if (btn.dataset.source !== this.state.source) this.setSource(btn.dataset.source); });
+        });
+    },
+
+    async setSource(source, query) {
+        const keep = query !== undefined ? String(query) : this.state.searchQuery;
+        this._seq += 1;  // an answer of the other source must not arrive here
+        this.closeDrawer();
+        Object.assign(this.state, {
+            source: source === 'offline' ? 'offline' : 'online', databases: null, results: [], searchQuery: keep, pagination: null,
+            suggestions: [], matched: null, via: null, lastSearchError: null, isLoading: false
+        });
+        try { localStorage.setItem(this.SOURCE_KEY, this.state.source); } catch (e) { /* ignore */ }
+        const seq = this._seq;
+        await this._loadDatabases();
+        if (seq !== this._seq || !this.state.container || !document.body.contains(this.state.container)) return;
+        this.render(this.state.container);
+        const active = this.state.container.querySelector('.db-source-option.active');
+        if (active) active.focus();
+        this._notifyContext();
+        if (keep && (this.state.databases || []).length) this.search(keep, 1);
+    },
+
+    /** Offline PDB entries offer only the formats that are really stored. */
+    _drawerConfig(db, metadata) {
+        if (!metadata.offline_formats) return db;
+        const formats = this._formats(db).filter(f => metadata.offline_formats.includes(f.id));
+        return Object.assign({}, db, { formats: formats.length ? formats : db.formats });
+    },
+
+    _canKeep(dbId) {
+        const db = this._db('pdb');
+        return dbId === 'pdb' && this.state.source === 'online' && this._isAdmin() && !!(db && db.local);
+    },
+
+    async keepOffline(pdbId, on) {
+        const url = '/api/admin/local-databases/structures/' + encodeURIComponent(pdbId);
+        try {
+            const r = on ? await API.put(url, {}) : await API.delete(url);
+            if (r.status !== 'success') throw new Error(r.message || 'Failed');
+            if (typeof Toast !== 'undefined') Toast.success(on ? pdbId + ' is now available offline' : 'The offline structure of ' + pdbId + ' was removed');
+            if (!on) { this.closeDrawer(); if (this.state.searchQuery) this.search(this.state.searchQuery, 1); }
+        } catch (e) {
+            if (typeof Toast !== 'undefined') Toast.error(e.message || 'That did not work');
+        }
     },
 
     _registerAgentContext() {

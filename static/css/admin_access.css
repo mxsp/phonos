@@ -1,0 +1,64 @@
+/* Server Settings → Access (static/js/admin_access.js). Same tokens as admin_hub.css: hard borders, no radius. */
+.ac-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--ff-gap, 32px); align-items: start; }
+.ac-checkcard { grid-column: 2; }
+.hub-panel .ac-main { overflow: visible; }  /* .card clips, which would stop the save bar from sticking */
+.ac-groups { list-style: none; margin: 0; padding: 0; }
+.ac-group { display: block; width: 100%; padding: 10px var(--ff-pad, 16px); text-align: left; cursor: pointer;
+    background: transparent; border: 0; border-left: 3px solid transparent; border-bottom: 1px solid var(--bz-line); }
+.ac-groups li:last-child .ac-group { border-bottom: 0; }
+.ac-group b { display: block; font-size: 14px; font-weight: 500; color: var(--text-primary); overflow-wrap: anywhere; }
+.ac-group small { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); }
+.ac-group:hover { background: rgba(255, 255, 255, .03); }
+.ac-group[aria-current="true"] { border-left-color: var(--accent-primary, #0F9960); background: rgba(16, 185, 129, .07); }
+.ac-group:focus-visible, .ac-member button:focus-visible { outline: 2px solid var(--color-warning); outline-offset: -2px; }
+
+.hub-panel .ac-main-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.ac-main-head .hub-muted { margin: 4px 0 0; }
+.ac-main-head .btn { flex: none; }
+
+.ac-members { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.ac-member { display: inline-flex; align-items: center; gap: 6px; padding-left: 10px; border: 1px solid var(--bz-line-strong); color: var(--text-primary); }
+.ac-member small { color: var(--text-muted); }
+.ac-member button { width: 28px; height: 28px; border: 0; background: transparent; color: var(--text-secondary); font-size: 16px; line-height: 1; cursor: pointer; }
+.ac-member button:hover { color: #f87171; }
+
+.ac-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin: 16px 0 12px; font-size: 13px; }
+.ac-tools #ac-search { width: 220px; min-height: 36px; box-sizing: border-box; }
+.ac-tools #ac-bulk { width: auto; }
+.ac-tools #ac-count { margin-left: auto; }
+.ac-table-wrap { border: 1px solid var(--bz-line); overflow-x: auto; }
+.ac-table td { padding-top: 8px; padding-bottom: 8px; }
+.ac-table .hub-user small { display: block; }
+.ac-table tr.ac-blocked .hub-user b { color: var(--text-muted); text-decoration: line-through; }
+.ac-table .ac-order { width: auto; min-width: 150px; }
+
+.ac-seg { display: inline-flex; border: 1px solid var(--bz-line-strong); }
+.ac-opt { position: relative; cursor: pointer; }
+.ac-opt + .ac-opt { border-left: 1px solid var(--bz-line-strong); }
+.ac-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ac-opt span { display: block; padding: 6px 12px; font-size: 13px; white-space: nowrap; color: var(--text-secondary); }
+.ac-opt:hover span { color: var(--text-primary); }
+.ac-opt input:focus-visible + span { outline: 2px solid var(--color-warning); outline-offset: -2px; }
+.ac-opt--none input:checked + span { background: rgba(255, 255, 255, .08); color: var(--text-primary); }
+.ac-opt--allow input:checked + span { background: rgba(16, 185, 129, .2); color: #34d399; }
+.ac-opt--block input:checked + span { background: rgba(239, 68, 68, .2); color: #f87171; }
+
+/* Stays in view while a long model list scrolls, so a change is never left unsaved by accident. */
+.ac-savebar { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 12px;
+    padding: 12px var(--ff-pad, 16px); background: var(--bg-surface); border-top: 1px solid var(--bz-line); }
+
+/* The app scrolls inside .content-area, whose bottom padding would leave a strip of table under the bar. */
+.sv-page .ac-savebar { bottom: -24px; }
+
+.ac-check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 24px; margin-top: 16px; }
+.ac-check-h { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.ac-check-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; color: var(--text-secondary); }
+.ac-check-list li { padding-left: 10px; border-left: 2px solid var(--bz-line-strong); }
+.ac-check-list li.ok { border-left-color: #10b981; }
+.ac-check-list li.no { border-left-color: #ef4444; }
+.ac-check-list small { color: var(--text-muted); }
+
+@media (max-width: 1000px) {
+    .ac-layout { grid-template-columns: minmax(0, 1fr); }
+    .ac-checkcard { grid-column: auto; }
+}

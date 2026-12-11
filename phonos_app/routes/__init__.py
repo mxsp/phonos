@@ -7,11 +7,14 @@ from .api_accounts import *  # noqa: F401,F403 - Account management routes
 from . import api_lab_accounts  # noqa: F401 - Gimel-style Lab Account Manager, Setup Wizard & Updater
 from . import api_system_health  # noqa: F401 - Server Settings: system health, network & TLS cert download
 from . import api_model_library  # noqa: F401 - Server Settings: model library, auto-detection & deploy
+from . import api_model_access  # noqa: F401 - Server Settings: which groups may run which models
 from . import api_remote_workers  # noqa: F401 - Local Remote Workers: LAN discovery, pairing, heartbeat
 from . import api_cloud_gpus  # noqa: F401 - Cloud GPUs: VMs set up over SSH and paired as Remote Workers
 from . import api_fyrefly_cloud  # noqa: F401 - FyreFly Cloud GPU: public gateway (API keys) + LAN-only admin
 from . import api_cellgemma  # noqa: F401 - CellGemma Studio page and its relay to the self-hosted model
 from . import api_containers  # noqa: F401 - Server Settings: database / notebook / model containers
+from . import api_ollama  # noqa: F401 - Model Library: Ollama engine and open language models
+from . import api_local_databases  # noqa: F401 - Model Library: downloadable databases
 from . import api_shell  # noqa: F401 - Phonos Shell: terminal drawer + resettable CLI container
 from . import api_dependencies  # noqa: F401 - Server Settings / setup wizard: install & relaunch dependencies
 from .api_admin import *  # noqa: F401,F403 - Admin and stats routes

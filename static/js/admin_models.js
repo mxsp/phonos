@@ -231,7 +231,9 @@ window.HubModels = function (util) {
             const totStr = fmtBytes(item.total_bytes);
             const sizeText = dlStr && totStr ? `${dlStr} / ${totStr}` : (dlStr || '');
             const pctText = pct !== null ? `${Math.round(pct)}%` : '';
-            const actionBtn = item.job_id
+            const actionBtn = item.kind === 'ollama' || item.kind === 'database'
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-lib-goto="${esc(item.kind)}">${esc(T('hub.library.show', 'Show'))}</button>`
+                : item.job_id
                 ? `<button type="button" class="btn btn-secondary btn-sm" data-m-job="${esc(item.job_id)}">${esc(T('hub.models.progress', 'Show progress'))}</button>`
                 : `<button type="button" class="btn btn-secondary btn-sm" data-m-action="logs" data-m-id="${esc(item.model_id)}">${esc(T('hub.models.logs', 'Logs'))}</button>`;
             return `<div class="ml-dl-item" style="--ml-c:${theme.c};--ml-c2:${theme.c2};--ml-g:${theme.g};">
@@ -656,8 +658,10 @@ window.HubModels = function (util) {
 
     async function refresh(isAuto) {
         // no-store: GET API answers carry "max-age=30", and this view must show a change (approval, opt-in, deploy) at once
+        const first = !lib.data;
         lib.data = await api('/api/admin/models', { cache: 'no-store' });
         clearServerOffline();
+        if (first && window.Hub.refreshLibraryTiles) window.Hub.refreshLibraryTiles();  // the Biotech tile has its numbers now
         renderDownloads();
         renderHardware();
         renderWorkerRequests();
@@ -1528,6 +1532,24 @@ window.HubModels = function (util) {
             if (panel && !panel.hidden) autoRefresh();
         }, delay);
     }
+
+    window.PhonosLibraryAreas = window.PhonosLibraryAreas || {};
+    window.PhonosLibraryAreas.biotech = {
+        summary() {
+            const models = (lib.data && lib.data.models) || [];
+            const running = models.filter((m) => (m.deployment && m.deployment.status === 'running') || m.active_url).length;
+            const problem = models.filter((m) => (m.health || {}).state === 'error').length;
+            return {
+                label: T('hub.library.tab.biotech', 'Biotech'),
+                value: models.length ? String(running) : '…',
+                sub: models.length
+                    ? T('hub.library.biotechSub', 'models in use, {n} in the catalog', { n: models.length })
+                        + (problem ? ' · ' + T('hub.library.withError', '{n} with an error', { n: problem }) : '')
+                    : T('common.loading', 'Loading...'),
+                state: problem ? 'error' : (running ? 'ok' : ''),
+            };
+        },
+    };
 
     return {
         async loadModels() {

@@ -21,6 +21,7 @@
 .hub-dot.ok { background: #10b981; } .hub-dot.warn { background: #f59e0b; } .hub-dot.error { background: #ef4444; }
 
 .hub-main { padding: var(--ff-cell, 32px) var(--ff-cell, 32px) 64px; max-width: 1280px; width: 100%; min-width: 0; }
+.hub-main:has(> .hub-panel[data-panel="models"]:not([hidden])) { max-width: 1760px; }
 @media (max-width: 640px) { .hub-main { padding: 16px 12px 48px; } }
 .hub-panel { display: grid; gap: var(--ff-gap, 32px); }
 /* Scoped: this stylesheet is also loaded inside the main app (server_views.js). */

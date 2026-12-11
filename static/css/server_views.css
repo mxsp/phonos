@@ -8,6 +8,9 @@
     margin: 0 auto;
     padding-bottom: 84px;
 }
+/* The Model Library is a card grid and Access a wide table: both use the window instead of the reading width. */
+.sv-page--models { max-width: 1760px; }
+.sv-page--access { max-width: 1280px; }
 .sv-page > .settings-subnav { margin: 0 0 18px; }
 /* All section tabs fit at desktop widths: no fade-out mask over the trailing link there. Narrower
    screens keep the Settings bar's fade, which hints that the row scrolls sideways. */

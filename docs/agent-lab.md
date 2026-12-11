@@ -288,6 +288,37 @@ Key resolution for an endpoint (`settings.provider()`):
 still override the main endpoint. Secrets are sealed with `helpers.data_crypto`
 and never returned. Model lists are cached for ten minutes per endpoint and key.
 
+### Scientific databases: keys and limits (`phonos_app/helpers/service_keys.py`)
+
+Copilot's database tools work without keys at the public limits. Under **Copilot settings → Scientific
+databases** an administrator can store one key per service for the whole server (Save / Test / Remove;
+`/api/agent/db-keys`). Keys are encrypted like the model provider keys (`production/vault_crypto.py`,
+rows `dbkey:<service>`), never returned, and win over the environment variable. A server without an
+encryption key refuses to store them.
+
+| Service | Environment variable | Without | With |
+|---|---|---|---|
+| NCBI (PubMed, Gene, ClinVar, GenBank, GEO, SRA) | `NCBI_API_KEY` | 3 requests/s | 10 requests/s |
+| OpenAlex | `OPENALEX_API_KEY` | small daily budget shared per IP address | own free daily budget, ten times larger |
+| Semantic Scholar | `SEMANTIC_SCHOLAR_API_KEY` | shared pool, often HTTP 429 | 1 request/s of your own |
+| CORE | `CORE_API_KEY` | 10 requests/min | larger allowance |
+| Crossref + Unpaywall | `PHONOS_CONTACT_EMAIL` (an address, not a key) | 1 search/s, no Unpaywall | 3 searches/s, Unpaywall PDFs |
+| openFDA | `OPENFDA_API_KEY` | 1,000 requests/day | 120,000 requests/day |
+| BioGRID | `BIOGRID_API_KEY` | – | required |
+| OMIM | `OMIM_API_KEY` | – | required |
+
+`agent/websearch.py` and `helpers/public_databases.py` apply this by host. Requests are spaced to the
+service's limit for the whole process, HTTP 429/502/503 is retried twice with the service's `Retry-After`, and the key
+is added on the wire only: over https, for the service's own host, and never for a URL the model chose
+(`fetch_url`). It does not appear in tool results, error messages or redirects. The limit is per
+process; several server processes share one key without knowing of each other.
+
+The tools behind it (`agent/biodb_tools.py`) hang on the tool tree under `omics`: `omics.genes` (`ncbi_gene`,
+`ncbi_search`, `ncbi_fetch`, `gene_expression`, `gene_constraint`), `omics.variants` (`clinvar_search`,
+`variant_annotate`, `gwas_associations`), `omics.pathways` (`reactome_lookup`, `kegg_lookup`, `go_annotations`,
+`protein_domains`), `omics.drugs` (`opentargets_search`, `clinical_trials`, `drug_label`, `bindingdb_ligands`)
+and `omics.interactions` (`biogrid_interactions`, `omim_search`). KEGG's API is free for academic use only.
+
 ### Harness (`phonos_app/agent/harness.py`)
 
 The system prompt is assembled per turn from: the **harness instruction**

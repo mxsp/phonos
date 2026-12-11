@@ -3,18 +3,22 @@
 Built-in model jobs (``helpers/inprocess_runner``) and Copilot background runs (``agent/bgruns``)
 run in threads of the server process. When that process stops, the threads die with it and the
 database keeps saying "processing"/"running". Each such piece of work therefore *claims* a row
-here with its owner, ``host:pid:start`` of the process running it, and releases it when it ends.
+here with its owner, ``host:pid/image:start`` of the process running it, and releases it when it ends.
 At startup :mod:`helpers.startup_recovery` treats a claim whose owner process is gone as cut off.
 
 Liveness is only judged on the same host: a claim from another host (several servers on one
 PostgreSQL database) is never treated as dead. On Linux the process start time from ``/proc``
-guards against a reused pid; without ``/proc`` only this process counts as alive.
+guards against a reused pid; without ``/proc`` only this process counts as alive. The in-app restart
+(``helpers/restart``) re-executes the server under the same pid *and* start time, so ``image``, a random id
+that does not survive exec, tells the running server from the one it replaced.
 """
 from __future__ import annotations
 
 import logging
 import os
 import socket
+import sys
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +27,12 @@ INPROCESS_JOB = "inprocess_job"  # a built-in model job run by helpers/inprocess
 AGENT_RUN = "agent_run"  # a Copilot background run (agent/bgruns), ref = phonos_agent_runs.id
 _DDL = (f"CREATE TABLE IF NOT EXISTS {TABLE} (kind TEXT NOT NULL, ref TEXT NOT NULL, owner TEXT NOT NULL, "
         "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (kind, ref))")
+
+
+# Kept on ``sys`` so that a second copy of this module in the same process agrees on it.
+if not hasattr(sys, "_phonos_process_image"):
+    sys._phonos_process_image = uuid.uuid4().hex[:8]
+IMAGE = sys._phonos_process_image
 
 
 def _start_ticks(pid: int | str) -> str | None:
@@ -37,9 +47,9 @@ def _start_ticks(pid: int | str) -> str | None:
 
 
 def owner_token() -> str:
-    """``host:pid:start`` of the calling process (computed per call: gunicorn forks workers)."""
+    """``host:pid/image:start`` of the calling process (computed per call: gunicorn forks workers)."""
     pid = os.getpid()
-    return f"{socket.gethostname()}:{pid}:{_start_ticks(pid) or '0'}"
+    return f"{socket.gethostname()}:{pid}/{IMAGE}:{_start_ticks(pid) or '0'}"
 
 
 def owner_alive(owner: str) -> bool:
@@ -52,6 +62,9 @@ def owner_alive(owner: str) -> bool:
         return True
     if owner == owner_token():
         return True
+    pid = pid.partition("/")[0]
+    if pid == str(os.getpid()):
+        return False  # this pid, but not this program image: the server this one replaced
     if not os.path.isdir("/proc"):
         return False  # no way to check another process here; at startup it is a previous one
     current = _start_ticks(pid)

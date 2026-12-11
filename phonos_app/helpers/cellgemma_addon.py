@@ -515,6 +515,11 @@ def start_run_for_addon(app_obj, db, project_id: int, user_id: int, get_safe_pro
     Project/Dashboard job lists, and returns in milliseconds without holding an HTTP connection
     open or blocking the eventlet hub.
     """
+    from .model_access import denied_message
+
+    denied = denied_message(db, user_id, "cellgemma")
+    if denied:
+        raise cg_routes.CellGemmaError(denied, 403)
     url = _url(db)
     if not url:
         raise cg_routes.CellGemmaError(cg_routes.server_status("")["detail"], 503)

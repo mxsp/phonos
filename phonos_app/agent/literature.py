@@ -23,12 +23,14 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
-from . import websearch
+from ..helpers import service_keys
+from . import concurrency, websearch
 
 ARXIV_API = "https://export.arxiv.org/api/query"
 EPMC_API = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 OPENALEX_API = "https://api.openalex.org"
 CROSSREF_API = "https://api.crossref.org"
+UNPAYWALL_API = "https://api.unpaywall.org/v2"
 
 SOURCES = ("arxiv", "europepmc", "preprints", "openalex")
 ATOM = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom",
@@ -48,7 +50,7 @@ class LiteratureError(Exception):
 # ---------------------------------------------------------------------------
 def _get(url: str, accept: str = "application/json") -> str:
     try:
-        text, _ctype = websearch._open(url, accept=accept)
+        text, _ctype = concurrency.offload(websearch._open, url, accept=accept)
     except websearch.WebError as exc:
         raise LiteratureError(str(exc)) from exc
     return text
@@ -558,6 +560,15 @@ def pdf_sections(url: str) -> list[tuple[str, str]]:
     return out
 
 
+def unpaywall_pdf(doi: str) -> str:
+    """The open-access PDF of a DOI according to Unpaywall (``""`` when there is none or no address is set)."""
+    if not doi or not service_keys.key("contact"):
+        return ""
+    data = _json(f"{UNPAYWALL_API}/{urllib.parse.quote(doi, safe='/')}")
+    places = [data.get("best_oa_location") or {}, *(data.get("oa_locations") or [])]
+    return next((p["url_for_pdf"] for p in places if p.get("url_for_pdf")), "")
+
+
 def full_text(record: dict) -> tuple[list[tuple[str, str]], str]:
     """Open-access full text for a record: ``(sections, how)``; ``([], reason)`` when there is none."""
     ids = record.get("ids") or {}
@@ -579,4 +590,13 @@ def full_text(record: dict) -> tuple[list[tuple[str, str]], str]:
             errors.append(f"{name}: no usable text")
         except LiteratureError as exc:
             errors.append(f"{name}: {exc}")
+    try:
+        pdf = unpaywall_pdf(str(record.get("doi") or ""))
+        if pdf and pdf != record.get("pdf_url"):
+            sections = pdf_sections(pdf)
+            if sum(len(t) for _s, t in sections) > 1000:
+                return sections, "unpaywall-pdf"
+            errors.append("unpaywall: no usable text")
+    except LiteratureError as exc:
+        errors.append(f"unpaywall: {exc}")
     return [], ("; ".join(errors) if errors else "no open-access full text is known for this paper")

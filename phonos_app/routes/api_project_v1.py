@@ -262,8 +262,10 @@ def project_api_members():
 def project_api_models():
     """List available models and the parameters (custom_fields) each accepts."""
     from config import Config
+    from ..helpers.model_access import filter_models
     models = []
-    for m in Config.get_available_models():
+    for m in filter_models(get_db(), request.proj_ctx["user_id"],
+                           [dict(x) for x in Config.get_available_models()]):
         models.append({
             "id": m.get("id"),
             "name": m.get("name"),
@@ -338,6 +340,8 @@ def project_api_submit_job():
 
     if result.get("status") != "success":
         msg = result.get("message", "Job submission failed")
+        if result.get("code") == "model_access_denied":
+            return _err("model_access_denied", 403, msg)
         return _err("submit_failed", 400, msg)
 
     job_uuid = result["job_id"]

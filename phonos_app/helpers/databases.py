@@ -10,6 +10,17 @@ class DatabaseIntegrationError(Exception):
     pass
 
 
+def _ncbi_get(url: str, *, params: dict, timeout: int):
+    """GET from NCBI with the stored API key, spaced to NCBI's limit."""
+    from . import service_keys
+    from ..agent.concurrency import pause
+
+    service_keys.refresh()
+    service_keys.throttle(url, pause)
+    wire, headers = service_keys.authorize(url, {})
+    return requests.get(wire, params=params, headers=headers, timeout=timeout)
+
+
 def _require_openbabel():
     """Lazily import the optional OpenBabel dependency.
 
@@ -337,7 +348,7 @@ class GenBankIntegration:
             "retmode": "xml"
         }
 
-        response = requests.get(url, params=params, timeout=30)
+        response = _ncbi_get(url, params=params, timeout=30)
 
         if response.status_code != 200:
             raise DatabaseIntegrationError(f"Failed to fetch GenBank entry {genbank_id}: {response.status_code}")
@@ -355,7 +366,7 @@ class GenBankIntegration:
             "retmode": "text"
         }
 
-        response = requests.get(url, params=params, timeout=30)
+        response = _ncbi_get(url, params=params, timeout=30)
 
         if response.status_code != 200:
             raise DatabaseIntegrationError(f"Failed to fetch sequence for {genbank_id}: {response.status_code}")
@@ -374,7 +385,7 @@ class GenBankIntegration:
             "retmode": "json"
         }
 
-        response = requests.get(search_url, params=search_params, timeout=30)
+        response = _ncbi_get(search_url, params=search_params, timeout=30)
 
         if response.status_code != 200:
             raise DatabaseIntegrationError(f"GenBank search failed: {response.status_code}")
@@ -392,7 +403,7 @@ class GenBankIntegration:
                 "retmode": "json"
             }
 
-            summary_response = requests.get(summary_url, params=summary_params, timeout=30)
+            summary_response = _ncbi_get(summary_url, params=summary_params, timeout=30)
             if summary_response.status_code == 200:
                 summary_data = summary_response.json()
                 results.append(summary_data.get("result", {}).get(genbank_id, {}))

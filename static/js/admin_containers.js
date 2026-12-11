@@ -105,7 +105,7 @@ window.HubContainers = function (util) {
         if (c.autostart !== null && c.autostart !== undefined && !c.core) {
             b.push(`<button class="btn btn-secondary btn-sm${c.autostart ? ' active' : ''}" data-ct-autostart="${c.autostart ? '0' : '1'}" data-ct-id="${id}" aria-pressed="${c.autostart ? 'true' : 'false'}" title="${esc(T('hub.containers.autostartHelp', 'Off: it only runs when you start it. On: Phonos starts it whenever Phonos starts. Docker never starts it by itself.'))}">${esc(c.autostart ? T('hub.containers.autostartOn', 'Autostart: on') : T('hub.containers.autostartOff', 'Autostart: off'))}</button>`);
         }
-        if (c.kind === 'model' && c.state === 'running') {
+        if (c.kind === 'model' && c.state === 'running' && c.template !== 'ollama') {
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-register="${id}" title="${esc(T('hub.containers.registerHelp', 'Register as a runnable Custom Model'))}">${esc(T('hub.containers.register', 'Use in Phonos'))}</button>`);
         }
         if (c.core) {
@@ -150,7 +150,7 @@ window.HubContainers = function (util) {
                     <td class="hub-mono">${cpu}</td><td class="hub-mono ct-mem">${mem}</td>
                     <td>${ports(c)}</td><td>${actions(c)}</td></tr>`; }).join('')}</tbody></table>`
             : `<div class="hub-empty">${esc(avail ? T('hub.containers.none', 'No containers yet.') : T('hub.containers.noneNoDocker', 'Nothing to show while Docker is unavailable.'))}</div>`;
-        const tpls = (d.templates || []).filter((t) => t.kind === kind);
+        const tpls = (d.templates || []).filter((t) => t.kind === kind && !t.library);
         if (kind === 'other' && !rows.length) return '';
         return `<div class="card ct-section" data-ct-kind="${esc(kind)}">
             <div class="card-header ct-section-head">
@@ -320,7 +320,7 @@ window.HubContainers = function (util) {
     }
 
     function openCreate(kind, templateId) {
-        const tpls = st.data.templates.filter((t) => t.kind === kind);
+        const tpls = st.data.templates.filter((t) => t.kind === kind && !t.library);
         $('mc-template').innerHTML = tpls.map((t) => `<option value="${esc(t.id)}" ${t.id === templateId ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
         $('f-ct-create').reset();
         if (templateId) $('mc-template').value = templateId;

@@ -1,6 +1,8 @@
 """Server Settings → Model Library: catalog, hardware detection, auto-detection, deploy jobs."""
 from __future__ import annotations
 
+import logging
+
 from flask import jsonify, request, session
 
 from ..app import app
@@ -12,6 +14,8 @@ from ..helpers import model_deploy as dep
 from ..helpers import hf_access
 from ..helpers import model_licenses as lic
 from ..helpers import remote_workers as rw
+
+logger = logging.getLogger(__name__)
 
 
 def _err(msg: str, code: int = 400):
@@ -92,6 +96,21 @@ def _deployment_health(db, deployments: dict) -> dict:
     return out
 
 
+def _other_downloads() -> list:
+    """Language models and databases being installed, for the one progress strip above all subtabs."""
+    from ..helpers import local_databases, ollama_engine
+
+    rows = []
+    try:
+        for p in ollama_engine.active_pulls():
+            rows.append(dict(p, kind="ollama", model_id=p["name"], model_name=p["label"], category="", job_id=None, detail=""))
+        for p in local_databases.downloads():
+            rows.append(dict(p, kind="database", model_id=p["id"], model_name=p["name"], category="", job_id=None, detail=""))
+    except Exception as exc:  # noqa: BLE001 - the library page must load regardless
+        logger.warning("Could not read the running downloads: %s", exc)
+    return rows
+
+
 @app.route("/api/admin/models", methods=["GET"])
 @admin_required
 def api_model_library():
@@ -159,6 +178,7 @@ def api_model_library():
                 "total_bytes": prog.get("total_bytes", 0),
                 "detail": prog.get("detail") or "",
             })
+    downloads += dep._offload_io(_other_downloads)
     return jsonify({
         "status": "success",
         "categories": cat.CATEGORIES,

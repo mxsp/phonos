@@ -23,6 +23,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from ..helpers.library_templates import ollama_port
+
 ANTHROPIC_VERSION = "2023-06-01"
 USER_AGENT = "phonos-copilot/2.0"
 
@@ -71,7 +73,7 @@ def flavor_for(base_url: str) -> str:
         return "openrouter"
     if host == "opencode.ai" or host.endswith(".opencode.ai"):
         return "opencode"
-    if port == 11434 or host == "ollama":
+    if port in (11434, ollama_port()) or host == "ollama":
         return "ollama"
     return "openai"
 

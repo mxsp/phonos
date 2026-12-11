@@ -9,11 +9,12 @@ from flask import jsonify, request, session
 
 from ..app import app, logger
 from ..helpers import get_db, login_required
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect
 
 
 # MSA-Search API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout, HOSTED_READ_TIMEOUT  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
@@ -135,6 +136,7 @@ def _cloudflare_error(status_code: int = 502) -> tuple:
 @app.route('/api/msa-search/predict', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("msa-search")
 def msa_search_predict():
     """
     Run Multiple Sequence Alignment search using ColabFold MSA-Search (NVIDIA NIM).
@@ -276,7 +278,7 @@ def msa_search_predict():
             url=endpoint_url,
             headers=headers,
             json=payload,
-            timeout=_read_timeout(endpoint_url, 180)  # MSA searches can take a while
+            timeout=_read_timeout(endpoint_url, HOSTED_READ_TIMEOUT)  # MSA searches can take a while
         )
 
         if response.status_code != 200:

@@ -8,6 +8,7 @@ from flask import jsonify, request, session
 
 from ..app import app, logger
 from ..helpers import get_db, login_required
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect
 
 try:
@@ -175,6 +176,7 @@ def alphagenome_metadata():
 @app.route("/api/alphagenome/predict", methods=["POST"])
 @login_required
 @csrf_protect
+@model_access_required("alphagenome")
 def alphagenome_predict():
     """Run an AlphaGenome regulatory genomics prediction or scoring analysis directly."""
     endpoint_url = current_alphagenome_api_url()

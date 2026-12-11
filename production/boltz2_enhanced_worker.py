@@ -30,9 +30,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job, is_nvidia_url as _is_nvidia_url
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job, is_nvidia_url as _is_nvidia_url
 NVIDIA_BOLTZ2_URL = _nim_url(('boltz2-enhanced', 'type-9'), "BOLTZ2_API_URL", "https://health.api.nvidia.com/v1/biology/mit/boltz2/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "BOLTZ2_STATUS_URL",
@@ -323,7 +323,10 @@ def call_boltz2_api_enhanced(
         enhanced_params["ensemble_size"] = min(max(1, ensemble_size), 5)
         enhanced_params["diffusion_samples"] = min(max(1, diffusion_samples), 5)
     
-    payload.update(enhanced_params)
+    # NVIDIA's hosted API rejects unknown fields (its schema sets additionalProperties: false), so only a
+    # self-hosted endpoint gets the extra parameters.
+    if not _is_nvidia_url(NVIDIA_BOLTZ2_URL):
+        payload.update(enhanced_params)
 
     # Add ligands if present
     if ligands:
@@ -345,11 +348,13 @@ def call_boltz2_api_enhanced(
     response = None
     for attempt in range(1, BOLTZ2_INITIAL_REQUEST_RETRIES + 1):
         try:
-            response = requests.post(
-                url=NVIDIA_BOLTZ2_URL,
+            response = _post_job(
+                NVIDIA_BOLTZ2_URL,
                 headers=headers,
                 json=payload,
-                timeout=(BOLTZ2_INITIAL_CONNECT_TIMEOUT, _read_timeout(NVIDIA_BOLTZ2_URL, BOLTZ2_INITIAL_READ_TIMEOUT))
+                label="Boltz-2",
+                connect_timeout=BOLTZ2_INITIAL_CONNECT_TIMEOUT,
+                read_timeout=BOLTZ2_INITIAL_READ_TIMEOUT,
             )
             # Retry transient gateway/proxy responses from upstream.
             if response.status_code in (502, 503, 504):

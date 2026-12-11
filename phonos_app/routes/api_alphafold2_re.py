@@ -10,6 +10,7 @@ from flask import jsonify, request, session, render_template
 
 from ..app import app, get_redis_connection, logger
 from ..helpers import get_db, login_required
+from ..helpers.model_access import model_access_required
 from ..helpers.security import csrf_protect
 
 
@@ -388,6 +389,7 @@ def alphafold2_re_page():
 @app.route('/api/alphafold2-re/predict', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("alphafold2-re")
 def alphafold2_re_predict():
     """
     Predict protein structure using AlphaFold2-RE (monomer).
@@ -633,6 +635,7 @@ def alphafold2_re_status(task_id):
 @app.route('/api/alphafold2-re-multimer/predict', methods=['POST'])
 @login_required
 @csrf_protect
+@model_access_required("alphafold2-re-multimer")
 def alphafold2_re_multimer_predict():
     """
     Predict protein complex structure using AlphaFold2-RE Multimer.

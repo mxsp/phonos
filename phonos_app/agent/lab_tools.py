@@ -80,6 +80,11 @@ def _cellgemma_markdown(result: dict, request: dict) -> str:
 
 
 def cellgemma_predict(ctx: ToolContext, args: dict) -> dict:
+    from ..helpers.model_access import denied_message
+
+    denied = denied_message(ctx.db, ctx.user_id, "cellgemma")
+    if denied:
+        raise ToolError(denied)
     cg = _cellgemma()
     url = cg.endpoint_url(ctx.db)
     if not url:

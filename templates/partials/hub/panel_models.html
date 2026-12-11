@@ -6,12 +6,19 @@
                         <p data-i18n="hub.models.desc">Open-source, downloadable models. Download and deploy them with Docker on this server or another machine in your network, or connect servers that already run.</p>
                     </div>
                     <div class="hub-head-actions">
+                        <button type="button" class="btn btn-secondary" onclick="Hub.showTab('access')" title="Choose which groups can run which models"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span data-i18n="hub.access.who">Who can run what</span></button>
                         <a class="btn btn-primary" href="/model-library/custom-models" title="Manage Custom Models &amp; Bring-Your-Own-Model endpoints">
                             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
                             <span data-i18n="hub.nav.models">Custom Models</span>
                         </a>
                         <button class="btn btn-secondary" id="ml-scan-btn" onclick="Hub.scanModels(this)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg><span data-i18n="hub.models.rescan">Scan again</span></button>
                     </div>
+                </div>
+                <div class="lib-tabs" id="lib-tabs" role="tablist" aria-label="Model Library sections">
+                    <button type="button" class="lib-tab" role="tab" id="lib-tab-overview" data-lib-tab="overview" aria-controls="lib-pane-overview" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg><span data-i18n="hub.library.tab.overview">Overview</span><span class="lib-tab-count" id="lib-count-overview" hidden></span></button>
+                    <button type="button" class="lib-tab" role="tab" id="lib-tab-biotech" data-lib-tab="biotech" aria-controls="lib-pane-biotech" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 2v7.5L4.5 19a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 9.5V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg><span data-i18n="hub.library.tab.biotech">Biotech</span><span class="lib-tab-count" id="lib-count-biotech" hidden></span></button>
+                    <button type="button" class="lib-tab" role="tab" id="lib-tab-ollama" data-lib-tab="ollama" aria-controls="lib-pane-ollama" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span data-i18n="hub.library.tab.ollama">Ollama</span><span class="lib-tab-count" id="lib-count-ollama" hidden></span></button>
+                    <button type="button" class="lib-tab" role="tab" id="lib-tab-database" data-lib-tab="database" aria-controls="lib-pane-database" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg><span data-i18n="hub.library.tab.database">Database</span><span class="lib-tab-count" id="lib-count-database" hidden></span></button>
                 </div>
                 <div class="hub-restart-note" id="ml-restart" hidden>
                     <span data-i18n="hub.models.restartNeeded">Built-in model pages use the change after a server restart. Custom Models can run it right away.</span>
@@ -25,6 +32,8 @@
                     <button type="button" class="btn btn-secondary btn-sm" id="ml-conn-retry" data-i18n="common.retry">Retry now</button>
                 </div>
                 <section class="ml-downloads" id="ml-downloads" aria-live="polite" hidden></section>
+                <div class="lib-pane" id="lib-pane-overview" data-lib-pane="overview" role="tabpanel" aria-labelledby="lib-tab-overview">
+                <div class="hub-tiles lib-summary" id="lib-summary" aria-live="polite"></div>
                 <div class="card">
                     <div class="card-header"><h2 class="card-title" data-i18n="hub.models.detected">Detected model servers</h2></div>
                     <div class="card-body" id="ml-found"></div>
@@ -100,6 +109,8 @@
                     <div class="card-header"><h2 class="card-title" data-i18n="hub.models.hfTitle">Hugging Face access</h2></div>
                     <div class="card-body" id="ml-hf"></div>
                 </div>
+                </div>
+                <div class="lib-pane" id="lib-pane-biotech" data-lib-pane="biotech" role="tabpanel" aria-labelledby="lib-tab-biotech" hidden>
                 <div class="ml-toolbar">
                     <label class="aa-check"><input type="checkbox" id="ml-only-open" checked> <span data-i18n="hub.models.onlyOpen">Only open source with free weights</span></label>
                     <select class="form-select ml-cat" id="ml-cat" aria-label="Model family"><option value="all" data-i18n="hub.models.allCats">All model families</option></select>
@@ -111,5 +122,12 @@
                         <span class="ml-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
                         <span class="ml-loading-label" data-i18n="hub.models.loading">Loading models…</span>
                     </div>
+                </div>
+                </div>
+                <div class="lib-pane" id="lib-pane-ollama" data-lib-pane="ollama" role="tabpanel" aria-labelledby="lib-tab-ollama" hidden>
+                <div id="ol-root"></div>
+                </div>
+                <div class="lib-pane" id="lib-pane-database" data-lib-pane="database" role="tabpanel" aria-labelledby="lib-tab-database" hidden>
+                <div id="ld-root"></div>
                 </div>
             </div>

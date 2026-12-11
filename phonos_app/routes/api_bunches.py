@@ -117,6 +117,12 @@ def create_project_bunch(project_id: int):
     if not model_info:
         return jsonify({'status': 'error', 'message': f'Unknown model: {model}'}), 400
 
+    from ..helpers.model_access import denied_response
+    from flask import session
+    denied = denied_response(get_db(), session['user_id'], model, model_info.get('short_name') or '')
+    if denied:
+        return denied
+
     # Validate items
     for idx, item in enumerate(items):
         if not isinstance(item, dict):

@@ -28,9 +28,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 NVIDIA_EVO2_URL = _nim_url(('evo2', 'type-8'), "EVO2_API_URL", "https://health.api.nvidia.com/v1/biology/arc/evo2-40b/generate")
 NVIDIA_STATUS_URL = os.getenv(
     "EVO2_STATUS_URL",
@@ -221,11 +221,13 @@ def call_evo2_api(
     response = None
     for attempt in range(1, EVO2_INITIAL_REQUEST_RETRIES + 1):
         try:
-            response = requests.post(
-                url=NVIDIA_EVO2_URL,
+            response = _post_job(
+                NVIDIA_EVO2_URL,
                 headers=headers,
                 json=payload,
-                timeout=(EVO2_INITIAL_CONNECT_TIMEOUT, _read_timeout(NVIDIA_EVO2_URL, EVO2_INITIAL_READ_TIMEOUT))
+                label="Evo 2",
+                connect_timeout=EVO2_INITIAL_CONNECT_TIMEOUT,
+                read_timeout=EVO2_INITIAL_READ_TIMEOUT,
             )
             break
         except requests.exceptions.ReadTimeout:

@@ -940,6 +940,11 @@ def submit_agent_job():
 
         custom_db_id = int(custom_item["id"])
         canonical_model = f"user-model-{custom_db_id}"
+        from ..helpers.model_access import denied_message
+
+        denied = denied_message(db, user["id"], canonical_model, custom_item.get("model_name") or "")
+        if denied:
+            return _error(denied, 403)
         import uuid as _uuid
         from datetime import datetime as _dt, timezone as _tz
         from ..helpers.custom_endpoint_runner import ensure_byom_schema, execute_custom_model_job_async
@@ -1375,8 +1380,8 @@ def update_chat_prefs(chat_id: int):
         updates["superadmin"] = want_sa
     if "tour_mode" in payload:
         tm = str(payload.get("tour_mode") or "").strip().lower()
-        if tm not in ("", "onboarding"):
-            return _error("tour_mode must be empty or onboarding.", 422)
+        if tm not in ("", "onboarding", "guide"):
+            return _error("tour_mode must be empty, onboarding or guide.", 422)
         updates["tour_mode"] = tm
     if "work_mode" in payload:
         wm = str(payload.get("work_mode") or "semi").strip().lower()

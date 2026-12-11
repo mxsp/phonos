@@ -15,6 +15,10 @@ TESTS=(
   tests/test_redis_bootstrap.py
   tests/test_dependencies.py
   tests/test_model_library_more.py
+  tests/test_ollama_engine.py
+  tests/test_local_databases.py
+  tests/test_databases_offline.py
+  tests/test_nim_hosted_post.py
   tests/test_server_views.py
   tests/test_auto_update.py
   tests/test_usage_limits.py

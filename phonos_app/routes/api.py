@@ -98,6 +98,7 @@ from ..helpers import (
 )
 
 # Import security decorators
+from ..helpers.model_access import denied_response
 from ..helpers.security import csrf_protect, rate_limit, sanitize_json_inputs, sanitize_html, sanitize_input, validate_sql_identifier
 from ..helpers.file_scanner import scan_upload
 from ..helpers import rfdiffusion_params
@@ -174,6 +175,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
     ).fetchone()
     if not project:
         return jsonify({'status': 'error', 'message': 'Project not found.'}), 404
+
+    denied = denied_response(db, user_id, model_type, model_info.get('short_name') or '')
+    if denied:
+        return denied
 
     is_active, is_visible = get_model_state(db, model_type)
     if not (is_active and is_visible):

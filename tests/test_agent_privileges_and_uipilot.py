@@ -187,6 +187,28 @@ def test_onboarding_mode_restricts_toolset_and_uses_onboarding_harness():
     assert "ui_annotate" in prompt
 
 
+def test_guide_mode_is_a_tour_with_its_own_harness():
+    from phonos_app.agent import autonomy
+
+    assert autonomy.tour_mode({"tour_mode": "Guide"}) == "guide"
+    assert autonomy.tour_mode({"tour_mode": "bogus"}) == ""
+    assert autonomy.is_tour({"tour_mode": "guide"}) and autonomy.is_tour({"tour_mode": "onboarding"})
+    assert not autonomy.is_tour({"tour_mode": ""}) and not autonomy.is_tour(None)
+
+    # Guide mode shares the visual-only toolset: it cannot click, type or run anything.
+    names = {s.name for s in tools.available_specs(is_admin=True, privilege_level="ui_pilot", onboarding_mode=True)}
+    assert {"ui_navigate", "ui_inspect", "ui_highlight", "see_page"} <= names
+    assert "ui_click" not in names
+
+    prompt = harness.build(
+        _DummyDB(), {"id": 1, "username": "max", "is_admin": False}, {"id": 1}, None,
+        settings={}, prefs={"tour_mode": "guide"}, tools=[],
+    )
+    assert "Page Guide" in prompt
+    assert "Interactive Onboarding Guide Mode" not in prompt
+    assert "Full Copilot" in prompt
+
+
 def test_work_modes_prompt_injection_and_store_key():
     from phonos_app.agent import store
 

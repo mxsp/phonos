@@ -262,6 +262,11 @@ def start_bunch(bunch_id: str, user_id: int) -> Dict[str, Any]:
     if not model_info:
         return {'status': 'error', 'message': f'Unknown model: {model_type}'}
 
+    from .model_access import denied_message
+    denied = denied_message(db, user_id, model_type, model_info.get('short_name') or '')
+    if denied:
+        return {'status': 'error', 'message': denied}
+
     # Get pending items
     items_result = db.execute("""
         SELECT * FROM job_bunch_items

@@ -646,6 +646,10 @@ def run_stream(
     has_fallback = bool(fb_model) and (fb_model != model or fb_profile != profile_id)
     using_fallback = False
 
+    if web_enabled:
+        from ..helpers import service_keys
+
+        service_keys.refresh(db)  # database API keys, read once here: lookups run in threads without a connection
     extras.update({
         "web_enabled": web_enabled,
         "shell_enabled": shell_enabled,

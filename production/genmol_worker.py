@@ -32,9 +32,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 NVIDIA_GENMOL_URL = _nim_url(('genmol',), "GENMOL_API_URL", "https://health.api.nvidia.com/v1/biology/nvidia/genmol/generate")
 NVIDIA_STATUS_URL = os.getenv(
     "GENMOL_STATUS_URL",
@@ -224,11 +224,11 @@ def call_genmol_api(params: dict) -> Dict[str, Any]:
     if params.get('step_size') not in (None, ''):
         payload["step_size"] = min(max(1, int(float(params.get('step_size', 1)))), 10)
 
-    response = requests.post(
-        url=NVIDIA_GENMOL_URL,
+    response = _post_job(
+        NVIDIA_GENMOL_URL,
         headers=headers,
         json=payload,
-        timeout=_read_timeout(NVIDIA_GENMOL_URL, 120)
+        label="GenMol",
     )
 
     if response.status_code == 200:

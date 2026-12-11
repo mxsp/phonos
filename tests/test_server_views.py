@@ -13,7 +13,7 @@ sys.path.insert(0, ROOT)
 
 from tests.test_container_manager import _client, flask_app  # noqa: E402,F401
 
-PANELS = ("overview", "users", "keys", "models", "containers", "endpoints", "network", "updates", "dependencies")
+PANELS = ("overview", "users", "access", "keys", "models", "containers", "endpoints", "network", "updates", "dependencies")
 
 
 @pytest.mark.parametrize("panel", PANELS)
@@ -47,7 +47,7 @@ def test_hub_scripts_are_embeddable():
     # standalone-only behaviour is guarded; panels can be mounted again after re-insertion
     assert "const STANDALONE = !!document.querySelector('.hub-shell');" in hub
     assert "mount(name)" in hub and "if (STANDALONE) {" in hub
-    for f in ("admin_models.js", "admin_containers.js", "admin_endpoints.js"):
+    for f in ("admin_models.js", "admin_containers.js", "admin_endpoints.js", "admin_access.js"):
         src = open(os.path.join(ROOT, "static/js", f)).read()
         assert "panel.dataset.wired" in src and ".wired = true" not in src, f
     css = open(os.path.join(ROOT, "static/css/admin_hub.css")).read()
@@ -58,7 +58,7 @@ def test_main_app_knows_the_new_views():
     app_js = open(os.path.join(ROOT, "static/js/app.js")).read()
     views = open(os.path.join(ROOT, "static/js/server_views.js")).read()
     dash = open(os.path.join(ROOT, "templates/dashboard.html")).read()
-    for v in ("containers", "model-library", "server-overview", "server-users", "server-keys", "server-endpoints",
+    for v in ("containers", "model-library", "server-overview", "server-users", "server-access", "server-keys", "server-endpoints",
               "server-network", "server-updates"):
         assert f"'{v}':" in app_js, v  # breadcrumb label -> valid hash route
         assert f"'{v}'" in views or f"{v}:" in views, v
@@ -69,7 +69,7 @@ def test_main_app_knows_the_new_views():
 def test_no_native_dialogs_in_server_settings():
     """window.confirm/prompt are suppressed by some browsers and embedded views (they answer
     "cancel"), which made Model Library → Remove silently do nothing."""
-    for f in ("admin_hub.js", "admin_models.js", "admin_containers.js", "admin_endpoints.js", "server_views.js"):
+    for f in ("admin_hub.js", "admin_models.js", "admin_containers.js", "admin_endpoints.js", "admin_access.js", "server_views.js"):
         src = open(os.path.join(ROOT, "static/js", f)).read()
         assert not re.search(r"(?<![\w.])(confirm|prompt)\(", src), f
     views = open(os.path.join(ROOT, "static/js/server_views.js")).read()

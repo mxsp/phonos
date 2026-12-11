@@ -492,6 +492,20 @@ def _endpoint_for(model_id: str) -> tuple[str, str]:
         return "unknown", ""
 
 
+def _access(ctx: ToolContext):
+    """This user's model access rules (read once per tool context); None when they cannot be read at all."""
+    from ..helpers import model_access
+
+    cached = ctx.__dict__.get("_model_access")
+    if cached is None:
+        try:
+            cached = model_access.Access(ctx.db, ctx.user_id)
+        except Exception:  # noqa: BLE001 - the submission path checks again and refuses
+            return None
+        ctx.__dict__["_model_access"] = cached
+    return cached
+
+
 def execution_info(ctx: ToolContext, model: dict, *, key_present: bool | None = None) -> dict:
     """How (and whether) a built-in model can run right now.
 
@@ -521,6 +535,11 @@ def execution_info(ctx: ToolContext, model: dict, *, key_present: bool | None = 
         "mode": "unavailable", "endpoint": kind, "endpoint_host": host, "workers": workers,
         "worker_runtime_status": model.get("runtime_status"), "ready": False, "note": "",
     }
+    access = _access(ctx)
+    if access is not None and not access.allowed(model_id):
+        info["note"] = (f"a lab administrator has not enabled {name} for this user. Do not work around it; use a "
+                        "model that is ready or tell the user to ask an administrator.")
+        return info
     if not active:
         reason = model.get("offline_reason") or "the model is switched off or retired"
         info["note"] = f"{name} is not active: {reason}."
@@ -575,6 +594,11 @@ def fleet_rows(ctx: ToolContext) -> list[dict]:
         if key is None and _endpoint_for(str(item.get("id")))[0] == "nvidia_cloud":
             key = _nvidia_key_state(ctx)
         rows.append({"model": item, "exec": execution_info(ctx, item, key_present=key)})
+    access = _access(ctx)
+    if access is not None and access.active:
+        rows.sort(key=lambda row: access.rank(row["model"].get("id")))
+        for row in rows:
+            row["preferred"] = access.rank(row["model"].get("id")) == 0
     return rows
 
 
@@ -594,7 +618,8 @@ def fleet_block(ctx: ToolContext) -> str:
         role = play.get("role") or str(item.get("task") or "").replace("_", " ")
         flag = "ready" if state["ready"] else "NOT READY"
         lines.append(f"- {item.get('id')} {item.get('short_name') or item.get('name')}: {role}; "
-                     f"{flag} ({state['mode']}{', ' + state['endpoint'] if state['ready'] else ''})")
+                     f"{flag} ({state['mode']}{', ' + state['endpoint'] if state['ready'] else ''})"
+                     + ("; preferred by this lab, choose it over equivalents" if row.get("preferred") and state["ready"] else ""))
 
     # Also surface deployed local Model Library containers & total catalog availability
     try:

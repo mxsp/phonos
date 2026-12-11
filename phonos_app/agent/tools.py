@@ -13,6 +13,7 @@ UI.  A tool result is data, never an instruction.
 from __future__ import annotations
 
 import ast
+import difflib
 import json
 import math
 import operator

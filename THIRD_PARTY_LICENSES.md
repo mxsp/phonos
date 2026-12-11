@@ -155,6 +155,24 @@ Databases and services used by the models:
 | Google DeepMind AlphaGenome API (`gdmscience.googleapis.com`) | [AlphaGenome Model Terms of Use](https://deepmind.google.com/science/alphagenome/model-terms) (non-commercial research only); operator brings their own `ALPHAGENOME_API_KEY` from https://deepmind.google.com/science/alphagenome |
 | Hugging Face Hub | https://huggingface.co/terms-of-service plus per-repo terms for gated models |
 
+### Ollama engine and open language models (`deploy/ollama`, Model Library → Ollama)
+
+Built only when an administrator installs it. The image unpacks the unmodified official Ollama release (MIT, https://github.com/ollama/ollama) after checking its published SHA-256. **No model is included.** Each language model is downloaded on request from the Ollama library or Hugging Face under its own licence, which the card shows; models with special terms (Llama, Gemma, MedGemma) must be accepted first, and the acceptance is recorded.
+
+### Downloadable databases (`deploy/databases/library`, Model Library → Database)
+
+No data is part of Phonos or of the image. Each database is downloaded on request from its original source and keeps its own licence. Cite the sources when you publish results.
+
+| Database | License | Source |
+|---|---|---|
+| UniProtKB/Swiss-Prot | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | https://www.uniprot.org/ |
+| PDB catalogue and sequences | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | https://www.wwpdb.org/ |
+| AlphaFold DB: E. coli, AlphaFold DB: yeast, AlphaFold DB: human, AlphaFold DB: all of Swiss-Prot | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | https://alphafold.ebi.ac.uk/download |
+| ChEBI | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | https://www.ebi.ac.uk/chebi/ |
+| ChEMBL 37 structures | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) | https://www.ebi.ac.uk/chembl/ |
+| Gene Ontology | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | https://geneontology.org/ |
+| ClinVar variants | [Public domain (NCBI)](https://www.ncbi.nlm.nih.gov/home/about/policies/) | https://www.ncbi.nlm.nih.gov/clinvar/ |
+
 ### Copilot voice models (`deploy/voice`, built only when an admin presses Prepare voice)
 
 Downloaded at image build time from the original sources and checked against SHA-256 (`deploy/voice/fetch_models.py`); not in the repository.

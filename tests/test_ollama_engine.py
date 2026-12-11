@@ -208,7 +208,7 @@ def test_install_is_refused_when_the_disk_would_fill(docker, monkeypatch):
     monkeypatch.setattr(library_storage, "usage", lambda folder="": {
         "free_bytes": 4.2 * GB, "total_bytes": 250 * GB, "limited_by": "C:", "usable_bytes": 0.2 * GB, "reserve_bytes": 4 * GB})
     with pytest.raises(library_storage.NotEnoughSpace, match="on C:"):
-        engine.install({})
+        engine.install({"memory_mb": 4096})
     assert not docker._find("phonos-model-ollama") and not docker.builds
 
 

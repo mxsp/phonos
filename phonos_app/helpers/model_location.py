@@ -37,6 +37,12 @@ def _endpoint_ids(mid: str) -> list:
     return ids
 
 
+# Self-hosted models that are not in ENDPOINT_SPECS but read their URL from the environment.
+SELF_HOSTED_ENDPOINT_ENV = {
+    "cellgemma": ("PHONOS_CELLGEMMA_URL", "CELLGEMMA_API_URL"),
+}
+
+
 TUNNEL_LOCATION = {
     "kind": "self-hosted",
     "label": "Remote worker (Cloudflare Tunnel)",
@@ -181,6 +187,56 @@ def _endpoint_overrides() -> Tuple[Dict[str, str], str]:
         return nim_endpoints._load()  # noqa: SLF001 - cached read of the admin overrides
     except Exception:
         return {}, ""
+
+
+def _related_model_ids(mid: str) -> list:
+    """Built-in ids that can carry an endpoint override for ``mid`` (aliases + catalog card ids)."""
+    ids = list(_endpoint_ids(mid))
+    try:
+        from .model_catalog import CATALOG
+
+        for entry in CATALOG:
+            builtin_ids = [str(b) for b in (entry.get("builtin_ids") or []) if b]
+            if mid in builtin_ids:
+                ids.extend(builtin_ids)
+    except Exception:  # noqa: BLE001 - endpoint detection must never break a status page
+        pass
+    return list(dict.fromkeys(str(i) for i in ids if i))
+
+
+def has_configured_endpoint(model_id: str, overrides: Optional[Dict[str, str]] = None,
+                            nim_base: Optional[str] = None, env=None) -> bool:
+    """True when an admin/operator explicitly configured a URL for a built-in model.
+
+    Counts environment overrides (``ENDPOINT_SPECS`` and self-hosted models such as
+    CellGemma), the endpoint-override table (including catalog aliases) and a
+    non-NVIDIA NIM base URL.  It does *not* count the built-in NVIDIA cloud default:
+    a self-hosted model with no deployment and no configured URL is not online.
+    """
+    import os
+
+    mid = str(model_id or "").strip()
+    if not mid:
+        return False
+    if overrides is None or nim_base is None:
+        o, b = _endpoint_overrides()
+        overrides = o if overrides is None else overrides
+        nim_base = b if nim_base is None else nim_base
+    env = os.environ if env is None else env
+
+    spec = ENDPOINT_SPECS.get(mid)
+    if spec and str(env.get(str(spec.get("env") or "")) or "").strip():
+        return True
+    for var in SELF_HOSTED_ENDPOINT_ENV.get(mid, ()):
+        if str(env.get(var) or "").strip():
+            return True
+    for related in _related_model_ids(mid):
+        if str((overrides or {}).get(related) or "").strip():
+            return True
+    if spec and spec.get("provider_id", "nvidia-nim") == "nvidia-nim" and nim_base:
+        if _host_kind(nim_base) != "nvidia":
+            return True
+    return False
 
 
 def locality_rank(model: Dict[str, Any]) -> int:

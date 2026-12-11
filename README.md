@@ -1,7 +1,7 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
 > [!CAUTION]
-> **ACTIVE BETA RELEASE (`v1.9.453`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
+> **ACTIVE BETA RELEASE (`v1.9.454`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
 
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).

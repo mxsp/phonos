@@ -179,6 +179,41 @@ def list_deployments(db) -> Dict[str, Dict[str, Any]]:
     return d if isinstance(d, dict) else {}
 
 
+def deployment_for_builtin(db, model_id: str) -> Optional[Dict[str, Any]]:
+    """Deployment record that serves a built-in model id.
+
+    The Model Library stores a record under the catalog id (``cellgemma``, ``esmfold``),
+    while the built-in card may use another id (``type-0``, ``esmfold-re``).  Try the
+    direct key first, then any catalog entry that lists ``model_id`` in ``builtin_ids``.
+    """
+    if not model_id:
+        return None
+    deps = list_deployments(db)
+    direct = deps.get(model_id)
+    if isinstance(direct, dict):
+        return direct
+    try:
+        for entry in CATALOG:
+            if model_id not in (entry.get("builtin_ids") or []):
+                continue
+            record = deps.get(str(entry.get("id")))
+            if isinstance(record, dict):
+                return record
+    except Exception:  # noqa: BLE001 - a status probe must never break the caller
+        pass
+    return None
+
+
+def deployment_running(deployment: Optional[Dict[str, Any]]) -> bool:
+    """True only when a deployment record says its container/model is actually up."""
+    if not isinstance(deployment, dict):
+        return False
+    if str(deployment.get("status") or "").strip().lower() != "running":
+        return False
+    # reconcile_deployments keeps the last known status but flags an unreachable target.
+    return not bool(deployment.get("target_unreachable"))
+
+
 def _save_deployment(db, model_id: str, data: Optional[Dict[str, Any]]) -> None:
     with _STORE_LOCK:
         deps = list_deployments(db)

@@ -264,13 +264,19 @@ def rate_limit(limit: int = 5, window: int = 300, action: str = 'general'):
 class AccountLockout:
     """Track and manage account lockouts after failed login attempts."""
 
-    @staticmethod
-    def record_failed_login(username: str, ip_address: str):
-        """Record a failed login attempt."""
-        _ensure_account_lockouts_table()
-        db = get_db()
-        now = datetime.utcnow()
+    MAX_FAILED_ATTEMPTS = 5
+    LOCKOUT_MINUTES = 15
+    # A second, account-wide row used for internet-facing deployments (preview tunnel), where
+    # limiting only by (username, IP) would let an attacker rotate IPs; "__global__" is not a
+    # valid IP so it can never collide with a real per-client record.
+    GLOBAL_SCOPE_IP = "__global__"
 
+    @staticmethod
+    def _normalise_username(username: str) -> str:
+        return (username or "").strip().lower()
+
+    @staticmethod
+    def _record_once(db, username: str, ip_address: str, now: datetime) -> None:
         record = db.execute(
             'SELECT * FROM account_lockouts WHERE username = %s AND ip_address = %s',
             (username, ip_address)
@@ -282,54 +288,53 @@ class AccountLockout:
                 'VALUES (%s, %s, 1, %s, %s)',
                 (username, ip_address, now, now)
             )
-        else:
-            failed_attempts = record['failed_attempts'] + 1
-            first_failed_at = _coerce_datetime(record['first_failed_at'], now)
+            return
 
-            # Reset counter if last failed attempt was more than 1 hour ago
-            one_hour_ago = now - timedelta(hours=1)
-            if first_failed_at < one_hour_ago:
-                failed_attempts = 1
-                first_failed_at = now
+        failed_attempts = record['failed_attempts'] + 1
+        first_failed_at = _coerce_datetime(record['first_failed_at'], now)
 
-            # Lock account after 5 failed attempts
-            locked_until = None
-            if failed_attempts >= 5:
-                locked_until = now + timedelta(minutes=15)
+        # Reset counter if the first failure was more than 1 hour ago
+        one_hour_ago = now - timedelta(hours=1)
+        if first_failed_at < one_hour_ago:
+            failed_attempts = 1
+            first_failed_at = now
 
-            db.execute(
-                'UPDATE account_lockouts SET failed_attempts = %s, first_failed_at = %s, '
-                'last_failed_at = %s, locked_until = %s WHERE username = %s AND ip_address = %s',
-                (failed_attempts, first_failed_at, now, locked_until, username, ip_address)
-            )
+        locked_until = None
+        if failed_attempts >= AccountLockout.MAX_FAILED_ATTEMPTS:
+            locked_until = now + timedelta(minutes=AccountLockout.LOCKOUT_MINUTES)
 
-        db.commit()
+        db.execute(
+            'UPDATE account_lockouts SET failed_attempts = %s, first_failed_at = %s, '
+            'last_failed_at = %s, locked_until = %s WHERE username = %s AND ip_address = %s',
+            (failed_attempts, first_failed_at, now, locked_until, username, ip_address)
+        )
 
     @staticmethod
-    def is_locked(username: str, ip_address: str) -> tuple[bool, Optional[int]]:
-        """
-        Check if an account is locked.
-
-        Returns:
-            Tuple of (is_locked, minutes_remaining)
-        """
+    def record_failed_login(username: str, ip_address: str, *, global_scope: bool = False):
+        """Record a failed login attempt (optionally also account-wide)."""
         _ensure_account_lockouts_table()
         db = get_db()
         now = datetime.utcnow()
+        username = AccountLockout._normalise_username(username)
+        AccountLockout._record_once(db, username, ip_address, now)
+        if global_scope:
+            AccountLockout._record_once(db, username, AccountLockout.GLOBAL_SCOPE_IP, now)
+        db.commit()
 
+    @staticmethod
+    def _is_locked_once(db, username: str, ip_address: str, now: datetime):
         record = db.execute(
             'SELECT locked_until FROM account_lockouts WHERE username = %s AND ip_address = %s',
             (username, ip_address)
         ).fetchone()
 
         if not record or not record['locked_until']:
-            return False, None
+            return False, None, False
 
         locked_until = _coerce_datetime(record['locked_until'], now)
-
         if locked_until > now:
             minutes_remaining = int((locked_until - now).total_seconds() / 60) + 1
-            return True, minutes_remaining
+            return True, minutes_remaining, False
 
         # Lockout expired - clear it
         db.execute(
@@ -337,20 +342,57 @@ class AccountLockout:
             'WHERE username = %s AND ip_address = %s',
             (username, ip_address)
         )
-        db.commit()
+        return False, None, True
 
+    @staticmethod
+    def is_locked(username: str, ip_address: str, *, global_scope: bool = False) -> tuple[bool, Optional[int]]:
+        """
+        Check if an account is locked.
+
+        Args:
+            username: Username or email entered on the login form.
+            ip_address: Client address (or the 2FA namespaced lockout key).
+            global_scope: Also check the account-wide lock used by the preview tunnel.
+
+        Returns:
+            Tuple of (is_locked, minutes_remaining)
+        """
+        _ensure_account_lockouts_table()
+        db = get_db()
+        now = datetime.utcnow()
+        username = AccountLockout._normalise_username(username)
+        targets = [ip_address]
+        if global_scope:
+            targets.append(AccountLockout.GLOBAL_SCOPE_IP)
+
+        changed = False
+        for target in targets:
+            locked, minutes, cleared = AccountLockout._is_locked_once(db, username, target, now)
+            changed = changed or cleared
+            if locked:
+                if changed:
+                    db.commit()
+                return True, minutes
+        if changed:
+            db.commit()
         return False, None
 
     @staticmethod
-    def clear_lockout(username: str, ip_address: str):
+    def clear_lockout(username: str, ip_address: str, *, global_scope: bool = False):
         """Clear lockout after successful login."""
         _ensure_account_lockouts_table()
         db = get_db()
+        username = AccountLockout._normalise_username(username)
 
         db.execute(
             'DELETE FROM account_lockouts WHERE username = %s AND ip_address = %s',
             (username, ip_address)
         )
+        if global_scope:
+            db.execute(
+                'DELETE FROM account_lockouts WHERE username = %s AND ip_address = %s',
+                (username, AccountLockout.GLOBAL_SCOPE_IP)
+            )
         db.commit()
 
 

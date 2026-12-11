@@ -24,6 +24,7 @@ from ..helpers.login_history import is_known_device, record_login
 from ..helpers.trusted_tester import gate_enabled, initial_access_tier
 from ..helpers.collaboration import get_pending_invitations
 from ..helpers.security import AccountLockout, csrf_protect
+from ..helpers.preview_guard import is_preview_request
 from ..helpers.worker_runtime import apply_runtime_status_to_models
 from ..helpers.persistent_auth import (
     REMEMBER_COOKIE,
@@ -540,9 +541,13 @@ def login():
 
         ip_address = request.remote_addr or 'unknown'
         user_agent = request.user_agent.string
+        # On the public preview tunnel, a lockout also applies account-wide so rotating
+        # client IPs cannot multiply the five allowed password guesses.
+        preview_scope = is_preview_request()
 
-        # Brute-force protection: reject while the (username, IP) pair is locked.
-        is_account_locked, lock_minutes = AccountLockout.is_locked(username_or_email, ip_address)
+        # Brute-force protection: reject while the account is locked.
+        is_account_locked, lock_minutes = AccountLockout.is_locked(
+            username_or_email, ip_address, global_scope=preview_scope)
         if is_account_locked:
             logger.warning(f"Login blocked (locked out): {username_or_email} from {ip_address}")
             return render_template(
@@ -574,7 +579,7 @@ def login():
         elif user_query['is_active'] is not None and not bool(user_query['is_active']):
             constant_time_burn(password_raw)
             logger.warning(f"Deactivated account login rejected: {username_or_email}")
-            AccountLockout.record_failed_login(username_or_email, ip_address)
+            AccountLockout.record_failed_login(username_or_email, ip_address, global_scope=preview_scope)
             return render_template('login.html', error='Invalid email/username or password')
         else:
             logger.info(f"User found: {user_query['username']}, email_verified: {user_query['email_verified']}")
@@ -604,7 +609,7 @@ def login():
                 user_id = user_query['id']
 
                 # Successful password auth clears any failed-attempt lockout.
-                AccountLockout.clear_lockout(username_or_email, ip_address)
+                AccountLockout.clear_lockout(username_or_email, ip_address, global_scope=preview_scope)
 
                 # Per-user security toggles (defensive defaults: remember on, 2FA-trust off).
                 remember_pref, trust_pref = _get_login_prefs(db, user_id)
@@ -724,8 +729,8 @@ def login():
                 logger.error(f"Login error after password verification: {e}", exc_info=True)
                 return render_template('login.html', error='An error occurred during login. Please try again.')
         else:
-            # Wrong username/password — count it toward the (username, IP) lockout.
-            AccountLockout.record_failed_login(username_or_email, ip_address)
+            # Wrong username/password — count it toward the lockout (account-wide on preview).
+            AccountLockout.record_failed_login(username_or_email, ip_address, global_scope=preview_scope)
             return render_template('login.html', error='Invalid email/username or password')
     return render_template('login.html')
 
@@ -749,8 +754,9 @@ def verify_2fa():
         # username/password lockouts, reusing AccountLockout's existing table
         # and 5-attempts/15-minute policy rather than adding a new one.
         lockout_key = f"2fa:{user_id}"
+        preview_scope = is_preview_request()
 
-        is_code_locked, lock_minutes = AccountLockout.is_locked(lockout_key, ip_address)
+        is_code_locked, lock_minutes = AccountLockout.is_locked(lockout_key, ip_address, global_scope=preview_scope)
         if is_code_locked:
             logger.warning(f"2FA verification blocked (locked out): user_id={user_id} from {ip_address}")
             return render_template(
@@ -759,7 +765,7 @@ def verify_2fa():
             )
 
         if '2fa_code' in session and code == session['2fa_code']:
-            AccountLockout.clear_lockout(lockout_key, ip_address)
+            AccountLockout.clear_lockout(lockout_key, ip_address, global_scope=preview_scope)
 
             db = get_db()
             user = db.execute('SELECT * FROM users WHERE id = %s', (user_id,)).fetchone()
@@ -808,7 +814,7 @@ def verify_2fa():
 
             return resp
         else:
-            AccountLockout.record_failed_login(lockout_key, ip_address)
+            AccountLockout.record_failed_login(lockout_key, ip_address, global_scope=preview_scope)
             return render_template('verify_2fa.html', error='Invalid 2FA code.')
     return render_template('verify_2fa.html')
 

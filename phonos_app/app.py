@@ -297,6 +297,12 @@ def enforce_localnet_only():
     return None
 
 
+# Strict per-client limits for the on-demand public preview tunnel. A no-op for every
+# other Host header, so the local/LAN instance is unaffected.
+from .helpers.preview_guard import register_preview_guard
+register_preview_guard(app)
+
+
 # Register geoblocking middleware (disabled by default in self-hosted LOCAL_LAB_MODE)
 from .helpers.geoblocking import register_geoblocking
 _geoblock_enabled = os.environ.get('GEOBLOCK_ENABLED', 'false' if getattr(Config, 'LOCAL_LAB_MODE', True) else 'true').lower() == 'true'

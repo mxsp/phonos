@@ -283,6 +283,15 @@ def _build_worker_model_entries(
         from ..helpers.model_location import resolve_run_location
     except Exception:
         resolve_run_location = None
+    try:
+        from ..helpers.model_deploy import deployment_for_builtin, deployment_running
+    except Exception:  # pragma: no cover - Model Library helpers always import in the app
+        deployment_for_builtin = None
+        deployment_running = lambda _dep: False
+    try:
+        from ..helpers.model_location import has_configured_endpoint
+    except Exception:  # pragma: no cover
+        has_configured_endpoint = lambda *_a, **_k: False
 
     entries: list[dict[str, Any]] = []
     for model in supported_models:
@@ -311,7 +320,14 @@ def _build_worker_model_entries(
         endpoint_kind = str(loc.get("kind") or "cloud")
         data_leaves = bool(loc.get("data_leaves", endpoint_kind in ("cloud", "self-hosted")))
         dep_info = _find_deployment_for_model(model_id, deployments, ep_row)
+        if dep_info is None and deployment_for_builtin is not None:
+            try:
+                dep_info = deployment_for_builtin(db, model_id)
+            except Exception:  # noqa: BLE001 - a status probe must not break /api/workers
+                dep_info = None
         dep_status = str((dep_info or {}).get("status") or "").lower()
+        deployment_up = bool(deployment_running(dep_info))
+        configured_endpoint = bool(has_configured_endpoint(model_id, overrides=overrides, nim_base=nim_base))
         lib = ep_row.get("library") or {}
         needs_key = bool(ep_row.get("needs_key")) or (endpoint_kind == "cloud" and is_active)
         key_provider = str(ep_row.get("key_provider") or ("alphagenome" if model_id == "alphagenome" else "nvidia-nim"))
@@ -353,12 +369,15 @@ def _build_worker_model_entries(
             }
             execution_mode = mode_map.get(endpoint_kind, "self_hosted")
             location_label = loc.get("label") or "Self-hosted"
-            container_down = bool(dep_info and dep_status in ("stopped", "exited", "error") and ep_row.get("source") != "env")
+            # Any deployment state other than "running" means the container is down.
+            # An explicit env URL is operator-configured and wins over a stale record.
+            container_down = bool(dep_info and not deployment_up and ep_row.get("source") != "env")
+            backend_configured = bool(deployment_up or configured_endpoint)
             if status_override:
                 status = status_override
                 runtime_status = status_override
-                ready = status_override != "offline" and not container_down
-            elif container_down:
+                ready = status_override != "offline" and not container_down and backend_configured
+            elif container_down or not backend_configured:
                 ready = False
                 status = "offline"
                 runtime_status = "offline"
@@ -883,7 +902,7 @@ def get_admin_stats():
     external_keys_active = sum(1 for k in external_workers if k.get("is_active"))
 
     for dep_item in deployments_summary:
-        if str(dep_item.get("status")).lower() in ("stopped", "exited", "error"):
+        if str(dep_item.get("status")).lower() not in ("running", "unknown", ""):
             health_issues.append(
                 f"Self-hosted container for {dep_item.get('model_id')} is {dep_item.get('status')}."
             )

@@ -15,6 +15,11 @@ from ..app import get_redis_connection, logger
 
 _QUEUE_PREFIX = "queue:job:"
 
+# A built-in model that runs on self-hosted hardware needs a live worker, a running
+# Model Library deployment or an explicitly configured endpoint.  Without one of those
+# it is offline, even though its config says ``is_active: True``.
+_SELF_HOSTED_KINDS = {"local-container", "lan", "self-hosted"}
+
 # ── NIM endpoint health pool ─────────────────────────────────────────────
 # Tracks NVIDIA NIM API health per endpoint. Each probe adjusts the pool
 # score: +1 on success (capped at NIM_POOL_MAX), -2 on failure (floored at
@@ -256,9 +261,52 @@ def _extract_job_model(active_job_state: dict[str, Any]) -> str:
     return None
 
 
+def _self_hosted_backend_states(models_by_id: dict[str, dict[str, Any]]) -> dict[str, bool]:
+    """``{model_id: backend_up}`` for built-in models that run on self-hosted hardware.
+
+    ``backend_up`` means a running Model Library deployment or an explicitly configured
+    endpoint exists.  Models that run in the cloud are omitted.  Any failure is treated
+    as "unknown" (omitted) rather than turning a model offline by accident.
+    """
+    states: dict[str, bool] = {}
+    if not models_by_id:
+        return states
+    try:
+        db = None
+        try:
+            from flask import has_app_context
+
+            if has_app_context():
+                from .database import get_db
+
+                db = get_db()
+        except Exception:  # noqa: BLE001 - outside a request/app context there is no deployment table
+            db = None
+
+        from .model_deploy import deployment_for_builtin, deployment_running
+        from .model_location import _endpoint_overrides, has_configured_endpoint, resolve_run_location
+
+        overrides, nim_base = _endpoint_overrides()
+        for model_id, model in models_by_id.items():
+            location = resolve_run_location(dict(model, worker_count=0), overrides=overrides, nim_base=nim_base)
+            kind = str((location or {}).get("kind") or "")
+            if kind not in _SELF_HOSTED_KINDS:
+                continue
+            deployment = deployment_for_builtin(db, model_id) if db is not None else None
+            states[model_id] = bool(
+                deployment_running(deployment)
+                or has_configured_endpoint(model_id, overrides=overrides, nim_base=nim_base)
+            )
+    except Exception as exc:  # noqa: BLE001 - a runtime probe must never break model listing
+        logger.debug("Could not resolve self-hosted backend state: %s", exc)
+    return states
+
+
 def collect_model_runtime_status(models: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Build runtime health/usage metrics keyed by model identifier."""
-    model_ids = {str(model.get("id")) for model in models if model.get("id")}
+    models = list(models)
+    model_by_id = {str(model.get("id")): model for model in models if model.get("id")}
+    model_ids = set(model_by_id)
     now = time.time()
     heartbeat_timeout = int(getattr(Config, "WORKER_HEARTBEAT_TIMEOUT", 120) or 120)
     stale_cutoff = now - heartbeat_timeout
@@ -339,6 +387,7 @@ def collect_model_runtime_status(models: Iterable[dict[str, Any]]) -> dict[str, 
 
     # ── NIM health pool (disabled — probes are unreliable) ──────────────
     nim_available = {mid: True for mid in model_ids}
+    self_hosted_states = _self_hosted_backend_states(model_by_id)
 
     for model_id, model_runtime in runtime.items():
         worker_count = int(model_runtime["worker_count"])
@@ -364,6 +413,18 @@ def collect_model_runtime_status(models: Iterable[dict[str, Any]]) -> dict[str, 
         else:
             status = "offline"
             runtime_avail = False
+
+        backend_up = self_hosted_states.get(model_id)
+        if backend_up is not None and worker_count == 0:
+            # A running deployment / configured endpoint keeps a self-hosted model online
+            # without workers; without one it is offline no matter what its config says.
+            if backend_up:
+                status = "busy" if (active_jobs > 0 or queue_depth > 0) else "online"
+                runtime_avail = True
+            else:
+                status = "offline"
+                runtime_avail = False
+            model_runtime["self_hosted_backend"] = backend_up
 
         avg_uptime = model_runtime["uptime_seconds_total"] / worker_count if worker_count else 0.0
         usage_ratio = (active_jobs / worker_count) if worker_count else None
@@ -409,17 +470,24 @@ def apply_runtime_status_to_models(models: list[dict[str, Any]]) -> list[dict[st
             declared_active = declared_available
 
         runtime_available = normalized["runtime_available"]
+        self_hosted_down = runtime_info.get("self_hosted_backend") is False
         if runtime_managed:
             normalized["available"] = bool(declared_available and runtime_available)
             normalized["is_active"] = bool(bool(declared_active) and runtime_available)
         # Models with explicit is_active: True in config (e.g. NIM-direct
         # models with no workers) stay active regardless of worker status.
-        elif explicitly_active:
+        # A self-hosted model is not active without a deployment or endpoint.
+        elif explicitly_active and not self_hosted_down:
             normalized["available"] = declared_available
             normalized["is_active"] = True
         else:
             normalized["available"] = bool(declared_available and runtime_available)
             normalized["is_active"] = bool(bool(declared_active) and runtime_available)
+
+        if self_hosted_down and not normalized.get("offline_reason"):
+            normalized["offline_reason"] = (
+                "No running deployment or configured endpoint for this self-hosted model"
+            )
 
         if normalized.get("greyed_out"):
             normalized["available"] = False

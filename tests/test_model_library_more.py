@@ -759,6 +759,101 @@ def test_save_deployment_ignores_a_caller_supplied_updated_at():
     assert dep.list_deployments(db)["esm2"]["updated_at"] != "1999-01-01"
 
 
+def test_deployment_for_builtin_follows_catalog_aliases():
+    db = _SettingsDb()
+    dep._save_deployment(db, "cellgemma", {"status": "running"})
+    dep._save_deployment(db, "esmfold", {"status": "missing"})
+    assert dep.deployment_for_builtin(db, "cellgemma")["status"] == "running"
+    assert dep.deployment_for_builtin(db, "type-0")["status"] == "missing"
+    assert dep.deployment_for_builtin(db, "not-a-model") is None
+
+
+def test_deployment_running_requires_a_running_untouched_record():
+    assert dep.deployment_running({"status": "running"})
+    assert not dep.deployment_running({"status": "missing"})
+    assert not dep.deployment_running({"status": "failed"})
+    assert not dep.deployment_running({"status": "running", "target_unreachable": True})
+    assert not dep.deployment_running(None)
+
+
+def test_has_configured_endpoint_detects_overrides_and_self_hosted_env():
+    assert not loc.has_configured_endpoint("cellgemma", overrides={}, nim_base="", env={})
+    assert loc.has_configured_endpoint("cellgemma", overrides={"cellgemma": "http://127.0.0.1:8119/x"},
+                                       nim_base="", env={})
+    assert loc.has_configured_endpoint("cellgemma", overrides={}, nim_base="",
+                                       env={"CELLGEMMA_API_URL": "http://127.0.0.1:8119"})
+    # NVIDIA's default URL is not an explicit endpoint; an alias override is.
+    assert not loc.has_configured_endpoint("type-9", overrides={}, nim_base="", env={})
+    assert loc.has_configured_endpoint("type-9", overrides={"boltz2-enhanced": "http://127.0.0.1:8103/x"},
+                                       nim_base="", env={})
+
+
+def test_apply_runtime_status_marks_self_hosted_model_offline_without_backend(monkeypatch):
+    from phonos_app.helpers import worker_runtime
+
+    monkeypatch.setattr(worker_runtime, "collect_model_runtime_status", lambda models: {
+        "cellgemma": {"worker_count": 0, "active_jobs": 0, "queue_depth": 0, "status": "offline",
+                      "runtime_available": False, "nim_available": True, "self_hosted_backend": False}})
+    out = worker_runtime.apply_runtime_status_to_models(
+        [{"id": "cellgemma", "is_active": True, "available": True}])[0]
+    assert out["is_active"] is False and out["available"] is False
+    assert "self-hosted" in out["offline_reason"].lower()
+
+
+def test_workers_report_self_hosted_model_offline_without_a_deployment(flask_app, monkeypatch):  # noqa: F811
+    from config import Config
+    from phonos_app.helpers import get_db
+    from phonos_app.helpers.lab_accounts import set_lab_setting
+    from phonos_app.helpers.model_providers import ensure_provider_schema
+    from phonos_app.routes import api_admin
+
+    monkeypatch.delenv("CELLGEMMA_API_URL", raising=False)
+    monkeypatch.delenv("PHONOS_CELLGEMMA_URL", raising=False)
+    monkeypatch.setattr(api_admin, "collect_model_runtime_status", lambda models: {
+        str(m.get("id")): {"worker_count": 0, "active_jobs": 0, "queue_depth": 0,
+                           "avg_uptime_seconds": 0.0, "uptime_seconds_max": 0.0, "usage_ratio": None}
+        for m in models})
+    cellgemma = dict(Config.get_model_definition("cellgemma"))
+    with flask_app.app_context():
+        db = get_db()
+        ensure_provider_schema(db)
+        db.execute("DELETE FROM phonos_model_endpoint_overrides")
+        set_lab_setting(db, "model_deployments", "{}")
+        db.commit()
+        entries, _ = api_admin._build_worker_model_entries(db, [cellgemma])
+        entry = entries[0]
+        assert entry["ready"] is False and entry["status"] == "offline"
+        assert entry["execution_mode"] == "remote_endpoint"
+
+        dep._save_deployment(db, "cellgemma", {"target": "local", "status": "running", "port": 8119})
+        entries, _ = api_admin._build_worker_model_entries(db, [cellgemma])
+        entry = entries[0]
+        assert entry["ready"] is True and entry["status"] == "online"
+
+
+def test_workers_report_a_stopped_deployment_as_offline(flask_app, monkeypatch):  # noqa: F811
+    from config import Config
+    from phonos_app.helpers import get_db
+    from phonos_app.helpers.model_providers import ensure_provider_schema
+    from phonos_app.routes import api_admin
+
+    monkeypatch.delenv("CELLGEMMA_API_URL", raising=False)
+    monkeypatch.delenv("PHONOS_CELLGEMMA_URL", raising=False)
+    monkeypatch.setattr(api_admin, "collect_model_runtime_status", lambda models: {
+        str(m.get("id")): {"worker_count": 0, "active_jobs": 0, "queue_depth": 0,
+                           "avg_uptime_seconds": 0.0, "uptime_seconds_max": 0.0, "usage_ratio": None}
+        for m in models})
+    cellgemma = dict(Config.get_model_definition("cellgemma"))
+    with flask_app.app_context():
+        db = get_db()
+        ensure_provider_schema(db)
+        db.execute("DELETE FROM phonos_model_endpoint_overrides")
+        dep._save_deployment(db, "cellgemma", {"target": "local", "status": "missing", "port": 8119})
+        entries, _ = api_admin._build_worker_model_entries(db, [cellgemma])
+        entry = entries[0]
+        assert entry["ready"] is False and entry["status"] == "offline"
+
+
 def test_concurrent_deploys_do_not_lose_each_others_record():
     import threading
 

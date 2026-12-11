@@ -149,12 +149,17 @@ def annotate_models_readiness(
     """Annotate built-in model dicts in place with ``ready``, ``not_ready_reason``,
     ``missing_key_provider``, and license metadata.
     """
-    from .model_location import _endpoint_overrides, _host_kind, resolve_endpoint
+    from .model_location import _endpoint_overrides, _host_kind, has_configured_endpoint, resolve_endpoint
 
     keys = _resolve_provider_keys(db, user_id=user_id)
     deployments = _load_deployments_safe(db)
     cat_map = _builtin_to_catalog_map()
     overrides, nim_base = _endpoint_overrides()
+    try:
+        from .model_deploy import deployment_for_builtin, deployment_running
+    except Exception:  # pragma: no cover - Model Library helpers always import in the app
+        deployment_for_builtin = None
+        deployment_running = lambda _dep: False
 
     try:
         from .inprocess_runner import RUNNERS, enabled as inprocess_enabled
@@ -182,6 +187,9 @@ def annotate_models_readiness(
         workers = int(m.get("worker_count") or 0)
         runs_on = m.get("runs_on") if isinstance(m.get("runs_on"), dict) else {}
         loc_kind = str(runs_on.get("kind") or "")
+        dep_info = deployment_for_builtin(db, mid) if deployment_for_builtin else None
+        dep_live = bool(deployment_running(dep_info))
+        endpoint_configured = bool(has_configured_endpoint(mid, overrides, nim_base))
 
         if m.get("retired") or ui_state == "retired":
             ready = False
@@ -197,11 +205,20 @@ def annotate_models_readiness(
             can_inproc = inproc_on and (mid in inproc_runners)
             if workers <= 0:
                 if m.get("runtime_managed"):
-                    ready = False
-                    reason = "No live worker is online for this model"
+                    if not (dep_live or endpoint_configured):
+                        ready = False
+                        reason = "No live worker is online for this model"
                 elif not can_inproc:
                     ready = False
                     reason = "No live worker is online and server in-process execution is unavailable"
+
+        if ready and workers <= 0 and loc_kind in ("local-container", "lan", "self-hosted"):
+            # A self-hosted card is only runnable with a live deployment or an explicit URL.
+            if not (dep_live or endpoint_configured):
+                ready = False
+                reason = m.get("offline_reason") or (
+                    "No running deployment or configured endpoint for this self-hosted model"
+                )
 
         if ready:
             # Determine endpoint host kind to check required cloud API keys or stopped local containers
@@ -243,10 +260,8 @@ def annotate_models_readiness(
         res_ep = resolve_endpoint(mid, overrides, nim_base)
         ep_url = (res_ep or {}).get("url") or ""
         ep_host_kind = _host_kind(ep_url) if ep_url else ""
-        dep_info = deployments.get(cat_id) if cat_id else None
-        dep_stopped = bool(dep_info and str(dep_info.get("status") or "").lower() in _STOPPED_DEPLOY_STATES)
         has_self_hosted = (
-            not dep_stopped
+            (dep_live or endpoint_configured)
             and (
                 ep_host_kind in ("local", "lan", "tunnel", "ssh", "fyrefly", "remote")
                 or loc_kind in ("local-container", "lan", "self-hosted")
@@ -293,6 +308,10 @@ def annotate_user_models_readiness(
     """Annotate user/custom model dicts in place with ``ready``, ``not_ready_reason``, and license info."""
     deployments = _load_deployments_safe(db)
     custom_cat_map = _load_custom_catalog_map(db)
+    try:
+        from .model_deploy import deployment_running
+    except Exception:  # pragma: no cover
+        deployment_running = lambda _dep: False
 
     for um in user_models:
         if not isinstance(um, dict):
@@ -310,8 +329,9 @@ def annotate_user_models_readiness(
             ready = False
             reason = "Custom model is disabled"
         elif cat_id and cat_id in deployments:
-            dep_status = str((deployments[cat_id] or {}).get("status") or "").lower()
-            if dep_status in _STOPPED_DEPLOY_STATES:
+            dep = deployments.get(cat_id)
+            if not deployment_running(dep):
+                dep_status = str((dep or {}).get("status") or "missing").lower()
                 ready = False
                 reason = f"Self-hosted container is {dep_status}"
         elif str(um.get("endpoint_mode") or "direct_http").lower() == "direct_http" and not str(um.get("worker_endpoint_url") or "").strip():

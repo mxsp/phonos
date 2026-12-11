@@ -546,6 +546,26 @@ def execution_info(ctx: ToolContext, model: dict, *, key_present: bool | None = 
         if model.get("replacement"):
             info["note"] += f" Replacement: {model['replacement']}."
         return info
+    if workers <= 0:
+        # A self-hosted model needs a running deployment or an explicitly configured URL,
+        # even when its config still says is_active: True (e.g. CellGemma with no container).
+        try:
+            from ..helpers.model_deploy import deployment_for_builtin, deployment_running
+            from ..helpers.model_location import has_configured_endpoint, resolve_run_location
+
+            location = resolve_run_location(dict(model, worker_count=0))
+            if str((location or {}).get("kind") or "") in ("local-container", "lan", "self-hosted"):
+                deployment = deployment_for_builtin(ctx.db, model_id)
+                if not (deployment_running(deployment) or has_configured_endpoint(model_id)):
+                    info["note"] = (
+                        f"{name} is self-hosted but no deployment is running and no endpoint is configured."
+                    )
+                    return info
+        except Exception:  # noqa: BLE001 - a readiness probe must never break a turn
+            try:
+                ctx.db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
     try:
         from ..helpers.inprocess_runner import RUNNERS, should_run_in_process
 

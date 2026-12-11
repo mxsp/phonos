@@ -6,6 +6,33 @@
                         <p data-i18n="hub.updates.desc">Name this lab and install verified releases from GitHub.</p>
                     </div>
                 </div>
+                <div class="upd-channel-picker" id="upd-channel-picker" role="radiogroup" aria-label="Release channel">
+                    <button type="button" class="upd-channel-btn is-active" id="btn-channel-stable" data-channel="stable" role="radio" aria-checked="true" onclick="Hub.selectReleaseChannel('stable')">
+                        <div class="upd-channel-icon is-stable" aria-hidden="true">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                        </div>
+                        <div class="upd-channel-copy">
+                            <div class="upd-channel-title">
+                                <strong data-i18n="hub.updates.stableTitle">Stable Release</strong>
+                                <span class="upd-channel-pill" data-channel-pill="stable">Active</span>
+                            </div>
+                            <small data-i18n="hub.updates.stableHint">Verified production releases from GitHub. Recommended for everyday lab use.</small>
+                        </div>
+                    </button>
+                    <button type="button" class="upd-channel-btn" id="btn-channel-nightly" data-channel="prerelease" role="radio" aria-checked="false" onclick="Hub.selectReleaseChannel('prerelease')">
+                        <div class="upd-channel-icon is-nightly" aria-hidden="true">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                        </div>
+                        <div class="upd-channel-copy">
+                            <div class="upd-channel-title">
+                                <strong data-i18n="hub.updates.nightlyTitle">Nightly Release</strong>
+                                <span class="upd-channel-pill" data-channel-pill="prerelease" hidden>Active</span>
+                            </div>
+                            <small data-i18n="hub.updates.nightlyHint">Pre-releases, nightly builds &amp; release candidates. Get the newest features first.</small>
+                        </div>
+                    </button>
+                    <input type="checkbox" id="upd-prerelease" hidden>
+                </div>
                 <div class="hub-grid-2">
                     <div class="card">
                         <div class="card-header"><h2 class="card-title" data-i18n="hub.updates.instance">Instance</h2></div>

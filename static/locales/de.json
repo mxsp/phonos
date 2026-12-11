@@ -3566,6 +3566,9 @@
       "modeNotify": "Täglich prüfen und melden",
       "modeAuto": "Täglich installieren und neu starten",
       "hour": "Zu dieser Stunde (Serverzeit)",
+      "prereleaseLabel": "Vorabversionen (Beta) einbeziehen",
+      "prereleaseHint": "Auch GitHub-Vorabversionen und Release Candidates berücksichtigen. Beta-Builds können instabil sein.",
+      "prereleaseBadge": "Vorabversion",
       "autoHelp": "Es werden nur veröffentlichte Releases installiert. Automatische Installationen führen aus, was das Repository veröffentlicht – nur aktivieren, wenn Sie ihm vertrauen. Funktioniert beim Produktionsserver, der vom Phonos-Launcher oder systemd gestartet wurde; Container werden auf dem Docker-Host aktualisiert.",
       "lastRun": "Letzter automatischer Lauf: {at} – {detail}",
       "autoSaved": "Update-Zeitplan gespeichert."

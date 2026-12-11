@@ -734,6 +734,7 @@
                 if (u.auto) {
                     $('upd-mode').value = u.auto.mode;
                     $('upd-hour').value = String(u.auto.hour);
+                    this.syncReleaseChannelUI(Boolean(u.auto.prerelease));
                     const last = u.auto.last_run || {};
                     $('upd-lastrun').textContent = last.at
                         ? T('hub.updates.lastRun', 'Last automatic run: {at} — {detail}', { at: last.at.replace('T', ' '), detail: last.detail || '…' })
@@ -774,6 +775,9 @@
                 return;
             }
             el.innerHTML = '<ul class="hub-list">' + list.map((r) => {
+                const preBadge = r.prerelease
+                    ? `<span class="hub-badge warn">${esc(T('hub.updates.prereleaseBadge', 'Pre-release'))}</span>`
+                    : '';
                 const badge = r.is_current
                     ? '<span class="hub-badge ok">Installed</span>'
                     : (r.relation === 'newer'
@@ -785,14 +789,50 @@
                 const dt = r.published_at ? r.published_at.slice(0, 10) : '';
                 return `<li>
                     <span style="flex:1"><code>${esc(r.tag_name)}</code> <small>${esc(r.name !== r.tag_name ? r.name : '')} ${dt ? '· ' + esc(dt) : ''}</small></span>
-                    ${badge} ${btn}
+                    ${preBadge} ${badge} ${btn}
                 </li>`;
             }).join('') + '</ul>';
         },
 
+        syncReleaseChannelUI(isPrerelease) {
+            const pre = $('upd-prerelease');
+            if (pre) pre.checked = Boolean(isPrerelease);
+            const btnStable = $('btn-channel-stable');
+            const btnNightly = $('btn-channel-nightly');
+            if (btnStable) {
+                btnStable.classList.toggle('is-active', !isPrerelease);
+                btnStable.setAttribute('aria-checked', String(!isPrerelease));
+                const p = btnStable.querySelector('[data-channel-pill]');
+                if (p) p.hidden = Boolean(isPrerelease);
+            }
+            if (btnNightly) {
+                btnNightly.classList.toggle('is-active', Boolean(isPrerelease));
+                btnNightly.setAttribute('aria-checked', String(Boolean(isPrerelease)));
+                const p = btnNightly.querySelector('[data-channel-pill]');
+                if (p) p.hidden = !isPrerelease;
+            }
+        },
+
+        async selectReleaseChannel(channel) {
+            const isPre = channel === 'prerelease';
+            this.syncReleaseChannelUI(isPre);
+            try {
+                await api('/api/accounts/lab-settings', {
+                    method: 'POST',
+                    body: JSON.stringify({ update_prerelease: isPre }),
+                });
+                toast(isPre
+                    ? T('hub.updates.nightlySelected', 'Switched to Nightly Release channel — checking GitHub…')
+                    : T('hub.updates.stableSelected', 'Switched to Stable Release channel — checking GitHub…'));
+                await this.checkUpdates(true);
+            } catch (e) {
+                toast(e.message || 'Could not switch release channel.', true);
+            }
+        },
+
         async saveAutoUpdate() {
             try {
-                await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({ update_mode: $('upd-mode').value, update_hour: Number($('upd-hour').value) }) });
+                await api('/api/accounts/lab-settings', { method: 'POST', body: JSON.stringify({ update_mode: $('upd-mode').value, update_hour: Number($('upd-hour').value), update_prerelease: Boolean($('upd-prerelease') && $('upd-prerelease').checked) }) });
                 toast(T('hub.updates.autoSaved', 'Update schedule saved.'));
             } catch (e) { toast(e.message, true); }
         },

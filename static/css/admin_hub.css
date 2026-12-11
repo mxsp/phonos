@@ -1106,3 +1106,97 @@
 .ml-dl-icon {
     border-radius: 12px;
 }
+
+/* Prominent Stable Release vs Nightly Release channel buttons atop Updates panel */
+.upd-channel-picker {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
+}
+@media (max-width: 720px) {
+    .upd-channel-picker {
+        grid-template-columns: 1fr;
+    }
+}
+.upd-channel-btn {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    padding: 16px 18px;
+    border-radius: 14px;
+    border: 1.5px solid var(--color-border, rgba(148, 163, 184, 0.25));
+    background: var(--color-bg-secondary, rgba(255, 255, 255, 0.03));
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.18s ease, background 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease;
+}
+.upd-channel-btn:hover {
+    transform: translateY(-1px);
+    border-color: rgba(56, 189, 248, 0.55);
+}
+.upd-channel-btn[data-channel="stable"].is-active {
+    border-color: rgba(16, 185, 129, 0.85);
+    background: rgba(16, 185, 129, 0.09);
+    box-shadow: 0 8px 24px rgba(16, 185, 129, 0.14);
+}
+.upd-channel-btn[data-channel="prerelease"].is-active {
+    border-color: rgba(245, 158, 11, 0.88);
+    background: rgba(245, 158, 11, 0.10);
+    box-shadow: 0 8px 24px rgba(245, 158, 11, 0.16);
+}
+.upd-channel-icon {
+    flex: 0 0 auto;
+    width: 46px;
+    height: 46px;
+    border-radius: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.upd-channel-icon.is-stable {
+    background: rgba(16, 185, 129, 0.16);
+    color: #10b981;
+}
+.upd-channel-icon.is-nightly {
+    background: rgba(245, 158, 11, 0.18);
+    color: #f59e0b;
+}
+.upd-channel-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.upd-channel-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+.upd-channel-title strong {
+    font-size: 15.5px;
+    font-weight: 700;
+}
+.upd-channel-copy small {
+    display: block;
+    font-size: 12.5px;
+    line-height: 1.4;
+    opacity: 0.78;
+}
+.upd-channel-pill {
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    background: rgba(16, 185, 129, 0.22);
+    color: #10b981;
+}
+.upd-channel-btn[data-channel="prerelease"] .upd-channel-pill {
+    background: rgba(245, 158, 11, 0.24);
+    color: #f59e0b;
+}
+.upd-channel-pill[hidden] {
+    display: none;
+}

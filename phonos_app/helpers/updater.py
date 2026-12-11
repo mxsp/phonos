@@ -65,6 +65,8 @@ class UpdateStatus:
     can_auto_apply: bool = False
     install_reason: str = ""
     command_hint: str = ""
+    channel: str = "stable"
+    prerelease: bool = False
     git_info: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -90,7 +92,7 @@ class UpdateResult:
         return asdict(self)
 
 
-_cache: tuple[str, UpdateStatus] | None = None
+_cache: tuple[str, bool, UpdateStatus] | None = None
 _releases_cache: tuple[str, float, list[dict]] | None = None
 _progress_lock = threading.Lock()
 _progress_state: dict = {
@@ -365,22 +367,47 @@ def list_releases(*, limit: int = 8, force: bool = False, repo: str | None = Non
     return items[:limit]
 
 
-def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateStatus:
+def _pick_latest_release(releases: object) -> dict | None:
+    """Return the highest SemVer release from a GitHub releases listing (pre-releases included)."""
+    if not isinstance(releases, list):
+        return None
+    best: tuple[tuple | None, dict] | None = None
+    for raw in releases:
+        if not isinstance(raw, dict) or raw.get("draft"):
+            continue
+        tag = str(raw.get("tag_name") or "").strip()
+        parsed = parse_semver(tag.lstrip("v")) if tag else None
+        if parsed is None:
+            continue
+        if best is None or parsed > best[0]:  # type: ignore[operator]
+            best = (parsed, raw)
+    return best[1] if best else None
+
+
+def check_for_update(*, force: bool = False, repo: str | None = None,
+                     include_prerelease: bool = False) -> UpdateStatus:
     global _cache
     target_repo = (repo or configured_repo()).strip("/")
     now = time.time()
     if not force and _cache is not None:
-        cached_repo, cached_status = _cache
-        if cached_repo == target_repo and (now - cached_status.checked_at) < CACHE_TTL_SECONDS:
+        cached_repo, cached_pre, cached_status = _cache
+        if (cached_repo == target_repo and cached_pre == bool(include_prerelease)
+                and (now - cached_status.checked_at) < CACHE_TTL_SECONDS):
             return cached_status
 
     kind = detect_install_kind()
     api_url = f"https://api.github.com/repos/{target_repo}/releases/latest"
+    releases_api = f"https://api.github.com/repos/{target_repo}/releases?per_page=20"
     releases_page = f"https://github.com/{target_repo}/releases"
     can_auto, install_reason, cmd_hint, git_info = _assess_install_capability(kind, None, "")
 
     try:
-        payload = _http_get_json(api_url)
+        if include_prerelease:
+            payload = _pick_latest_release(_http_get_json(releases_api))
+            if payload is None:
+                raise urllib.error.HTTPError(releases_api, 404, "No GitHub Release published yet.", None, None)
+        else:
+            payload = _http_get_json(api_url)
     except urllib.error.HTTPError as exc:
         err_msg = "No GitHub Release published yet." if exc.code == 404 else f"GitHub API error (HTTP {exc.code})."
         status_obj = UpdateStatus(
@@ -396,10 +423,11 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
             can_auto_apply=can_auto,
             install_reason=install_reason,
             command_hint=cmd_hint,
+            channel="prerelease" if include_prerelease else "stable",
             git_info=git_info,
         )
         if exc.code == 404:
-            _cache = (target_repo, status_obj)
+            _cache = (target_repo, bool(include_prerelease), status_obj)
         return status_obj
     except Exception as exc:
         return UpdateStatus(
@@ -415,6 +443,7 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
             can_auto_apply=can_auto,
             install_reason=install_reason,
             command_hint=cmd_hint,
+            channel="prerelease" if include_prerelease else "stable",
             git_info=git_info,
         )
 
@@ -432,6 +461,7 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
             can_auto_apply=can_auto,
             install_reason=install_reason,
             command_hint=cmd_hint,
+            channel="prerelease" if include_prerelease else "stable",
             git_info=git_info,
         )
 
@@ -471,9 +501,11 @@ def check_for_update(*, force: bool = False, repo: str | None = None) -> UpdateS
         can_auto_apply=can_auto,
         install_reason=install_reason,
         command_hint=cmd_hint,
+        channel="prerelease" if include_prerelease else "stable",
+        prerelease=bool(payload.get("prerelease")),
         git_info=git_info,
     )
-    _cache = (target_repo, status_obj)
+    _cache = (target_repo, bool(include_prerelease), status_obj)
     return status_obj
 
 
@@ -946,12 +978,13 @@ def apply_update(
     target_tag: str | None = None,
     auto_restart: bool = True,
     allow_downgrade: bool = False,
+    include_prerelease: bool = False,
 ) -> UpdateResult:
     kind = detect_install_kind()
     _set_progress(active=True, phase="checking", percent=5, message="Checking release metadata...",
                   target_tag=target_tag or "", verified=False, sha256="", error="")
     try:
-        status_obj = check_for_update(force=True)
+        status_obj = check_for_update(force=True, include_prerelease=include_prerelease)
         to_ver = (target_tag or status_obj.latest_tag or APP_VERSION).lstrip("v")
         tag = target_tag or status_obj.latest_tag or ""
 

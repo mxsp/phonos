@@ -128,6 +128,20 @@ def test_bad_schedule_values_are_rejected():
         auto_update.save_settings(None, {"update_mode": "always"})
 
 
+def test_prerelease_setting_roundtrip(monkeypatch):
+    stored = {"update_mode": "off", "update_hour": "3"}
+    monkeypatch.setattr(auto_update, "get_lab_setting",
+                        lambda db, key, default="": stored.get(key, default))
+    monkeypatch.setattr(auto_update, "set_lab_setting",
+                        lambda db, key, value: stored.__setitem__(key, value))
+    assert auto_update.get_settings(None)["prerelease"] is False
+    auto_update.save_settings(None, {"update_prerelease": True})
+    assert stored["update_prerelease"] == "1"
+    assert auto_update.get_settings(None)["prerelease"] is True
+    auto_update.save_settings(None, {"update_prerelease": False})
+    assert auto_update.get_settings(None)["prerelease"] is False
+
+
 # --- standalone binary updates -------------------------------------------------
 
 def _release_archive(tmp_path, payload=b"new-binary"):
@@ -209,6 +223,52 @@ def test_semver_prerelease_ordering():
     assert updater.is_newer_version("1.2.0-beta.2", "v1.2.0-rc.1") is True
     assert updater.is_newer_version("1.2.0-rc.1", "v1.2.0") is True
     assert updater.is_newer_version("1.2.0", "v1.2.0-rc.1") is False
+
+
+def test_prerelease_channel_selects_highest_release(monkeypatch):
+    listing = [
+        {"tag_name": "v9.0.0", "draft": False, "prerelease": False, "assets": [], "body": ""},
+        {"tag_name": "v9.1.0-beta.2", "draft": False, "prerelease": True, "assets": [], "body": ""},
+        {"tag_name": "v9.1.0-rc.1", "draft": False, "prerelease": True, "assets": [], "body": ""},
+        {"tag_name": "v10.0.0-beta.1", "draft": True, "prerelease": True, "assets": [], "body": ""},
+    ]
+    urls = []
+
+    def fake_get(url, timeout=12.0):
+        urls.append(url)
+        return listing
+
+    monkeypatch.setattr(updater, "_http_get_json", fake_get)
+    monkeypatch.setattr(updater, "detect_install_kind", lambda: "package")
+    updater.clear_cache()
+    try:
+        status = updater.check_for_update(force=True, include_prerelease=True)
+    finally:
+        updater.clear_cache()
+    assert "/releases?per_page=" in urls[0]
+    assert status.latest_tag == "v9.1.0-rc.1"
+    assert status.channel == "prerelease"
+    assert status.prerelease is True
+    assert status.update_available is True
+
+
+def test_stable_channel_asks_github_for_latest(monkeypatch):
+    urls = []
+
+    def fake_get(url, timeout=12.0):
+        urls.append(url)
+        return {"tag_name": "v9.0.0", "prerelease": False, "assets": [], "body": ""}
+
+    monkeypatch.setattr(updater, "_http_get_json", fake_get)
+    monkeypatch.setattr(updater, "detect_install_kind", lambda: "package")
+    updater.clear_cache()
+    try:
+        status = updater.check_for_update(force=True, include_prerelease=False)
+    finally:
+        updater.clear_cache()
+    assert urls[0].endswith("/releases/latest")
+    assert status.channel == "stable"
+    assert status.prerelease is False
 
 
 def test_verify_against_checksums_returns_digest(tmp_path, monkeypatch):

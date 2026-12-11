@@ -727,11 +727,17 @@ def api_updates_status():
     include_releases = request.args.get("releases", "false").lower() in ("1", "true", "yes")
     state = get_user_auth_state(get_db(), session.get("user_id"))
     allow_force = bool(force and state.get("is_admin"))
-    payload = updater.check_for_update(force=allow_force).to_dict()
-    payload["progress"] = updater.get_update_progress()
+    auto_cfg = None
     if state.get("is_admin"):
         from ..helpers import auto_update
-        payload["auto"] = auto_update.get_settings(get_db())
+        auto_cfg = auto_update.get_settings(get_db())
+    payload = updater.check_for_update(
+        force=allow_force,
+        include_prerelease=bool(auto_cfg and auto_cfg.get("prerelease")),
+    ).to_dict()
+    payload["progress"] = updater.get_update_progress()
+    if auto_cfg is not None:
+        payload["auto"] = auto_cfg
         if include_releases:
             payload["releases"] = updater.list_releases(force=allow_force)
     return jsonify(payload)
@@ -764,11 +770,14 @@ def api_updates_apply():
     target_tag = (data.get("tag") or "").strip() or None
     auto_restart = bool(data.get("auto_restart", True))
     allow_downgrade = bool(data.get("allow_downgrade", False))
+    from ..helpers import auto_update
+    include_prerelease = bool(auto_update.get_settings(get_db()).get("prerelease"))
     try:
         res = updater.apply_update(
             target_tag=target_tag,
             auto_restart=auto_restart,
             allow_downgrade=allow_downgrade,
+            include_prerelease=include_prerelease,
         )
     except Exception as exc:
         return jsonify({"status": "error", "message": f"Update failed: {exc}"}), 500

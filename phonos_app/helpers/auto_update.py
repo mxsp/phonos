@@ -28,15 +28,23 @@ def get_settings(db) -> Dict[str, Any]:
         hour = int(get_lab_setting(db, "update_hour", str(DEFAULT_HOUR)))
     except ValueError:
         hour = DEFAULT_HOUR
+    prerelease = str(get_lab_setting(db, "update_prerelease", "0")).strip().lower() in (
+        "1", "true", "yes", "on",
+    )
     try:
         last = json.loads(get_lab_setting(db, "update_last_run", "") or "{}")
     except ValueError:
         last = {}
-    return {"mode": mode if mode in MODES else "off", "hour": hour % 24, "last_run": last}
+    return {
+        "mode": mode if mode in MODES else "off",
+        "hour": hour % 24,
+        "prerelease": prerelease,
+        "last_run": last,
+    }
 
 
 def save_settings(db, data: Dict[str, Any]) -> None:
-    """Persist ``update_mode`` / ``update_hour`` if present. Raises ``ValueError`` on bad input."""
+    """Persist ``update_mode`` / ``update_hour`` / ``update_prerelease`` if present."""
     if "update_mode" in data:
         if data["update_mode"] not in MODES:
             raise ValueError("Update mode must be off, notify or auto.")
@@ -46,6 +54,13 @@ def save_settings(db, data: Dict[str, Any]) -> None:
         if not 0 <= hour <= 23:
             raise ValueError("Update hour must be between 0 and 23.")
         set_lab_setting(db, "update_hour", str(hour))
+    if "update_prerelease" in data:
+        raw = data["update_prerelease"]
+        if isinstance(raw, str):
+            enabled = raw.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            enabled = bool(raw)
+        set_lab_setting(db, "update_prerelease", "1" if enabled else "0")
 
 
 def is_due(mode: str, hour: int, now: datetime, last_run: Dict[str, Any]) -> bool:
@@ -65,7 +80,7 @@ def run_if_due(db, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
     set_lab_setting(db, "update_last_run", json.dumps(result))
     db.commit()
     try:
-        status = updater.check_for_update(force=True)
+        status = updater.check_for_update(force=True, include_prerelease=cfg["prerelease"])
         result["available"] = status.latest_tag if status.update_available else None
         if status.error:
             result["detail"] = status.error
@@ -74,7 +89,7 @@ def run_if_due(db, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
         elif cfg["mode"] == "notify":
             result["detail"] = f"Update {status.latest_tag} is available."
         else:
-            applied = updater.apply_update(auto_restart=True)
+            applied = updater.apply_update(auto_restart=True, include_prerelease=cfg["prerelease"])
             result.update(installed=applied.ok, detail=applied.detail)
             record_account_audit(db, actor="auto-update", action="system_update", target_user_id=None,
                                  detail=applied.to_dict())

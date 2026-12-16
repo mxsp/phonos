@@ -646,19 +646,22 @@ def test_provider_connection(provider_id: str, user_id: Optional[int] = None, db
             ms = int((time.monotonic() - t0) * 1000)
             return {"ok": False, "latency_ms": ms, "error": f"AlphaGenome server at {clean_base} is unreachable."}
 
-        # Hosted Google DeepMind AlphaGenome API (gRPC over TLS on gdmscience.googleapis.com:443).
+        # Hosted Google DeepMind AlphaGenome 2 API (gRPC over TLS on gdmscience.googleapis.com:443).
         try:
             from production.alphagenome_worker import ensure_alphagenome_client
 
-            dna_client, _genome = ensure_alphagenome_client()
+            dna_client, _genome = ensure_alphagenome_client(api_version="v2")
         except Exception:
             try:
-                from alphagenome.models.v1 import dna_client  # type: ignore
+                from alphagenome.models.v2 import dna_client  # type: ignore
             except ImportError:
                 try:
-                    from alphagenome.models import dna_client  # type: ignore
+                    from alphagenome.models.v1 import dna_client  # type: ignore
                 except ImportError:
-                    dna_client = None
+                    try:
+                        from alphagenome.models import dna_client  # type: ignore
+                    except ImportError:
+                        dna_client = None
 
         if dna_client is None:
             import socket
@@ -690,7 +693,11 @@ def test_provider_connection(provider_id: str, user_id: Optional[int] = None, db
             port = parsed.port or 443
             address = f"dns:///{host}:{port}"
             client = dna_client.create(api_key=api_key, address=address)
-            if hasattr(client, "output_metadata"):
+            if hasattr(client, "supported_conditions"):
+                client.supported_conditions(dna_client.Organism.HOMO_SAPIENS)
+            elif hasattr(client, "observed_metadata"):
+                client.observed_metadata(dna_client.Organism.HOMO_SAPIENS)
+            elif hasattr(client, "output_metadata"):
                 client.output_metadata(dna_client.Organism.HOMO_SAPIENS)
             ms = int((time.monotonic() - t0) * 1000)
             return {
@@ -698,11 +705,11 @@ def test_provider_connection(provider_id: str, user_id: Optional[int] = None, db
                 "status_code": 200,
                 "latency_ms": ms,
                 "key_source": creds["key_source"],
-                "detail": f"Google DeepMind AlphaGenome API key verified ({host}).",
+                "detail": f"Google DeepMind AlphaGenome 2 API key verified ({host}).",
             }
         except Exception as exc:
             ms = int((time.monotonic() - t0) * 1000)
-            return {"ok": False, "latency_ms": ms, "error": f"AlphaGenome API verification failed: {exc}"}
+            return {"ok": False, "latency_ms": ms, "error": f"AlphaGenome 2 API verification failed: {exc}"}
 
     if auth_type == "ibm_iam":
         # Validate IBM Cloud API key via IBM Cloud IAM OAuth token exchange

@@ -933,3 +933,42 @@ Project members can collaborate in real time inside each project's **Chat** tab 
   - Optionally runs an LLM semantic pass (`use_ai=true`) when a Copilot provider is configured.
 - **UI**: Triggered via the **Auto-Map** button in `static/js/phonos_graph.js` (Project → **Graph** tab).
 - **Tests**: Covered by `tests/test_project_coworking.py` and `tests/test_graph_policy.py`.
+
+---
+
+## 18. Phonos Pandora: Harness², Helios, Scientific Teams, Campaigns & Model Access (Dec 2026)
+
+Discovery Copilot is now branded **Phonos Pandora** across `/agent` and the sidebar, adding four major subsystems (see [`docs/pandora-harness.md`](./pandora-harness.md) for deep technical details):
+
+### Harness², Backpropagation Judge & Deterministic Verifier
+- **Deterministic Scientific Verifier (`agent/verifier.py`)**: Runs with zero LLM tokens before the hindsight review and on Team Lead deliverables, auditing identifier provenance (`PMID`, `DOI`, `PDB`, `UniProt`, `ChEMBL`, `CID`, `NCT`, `job_id`, `art_`), RDKit SMILES validity + PAINS alerts, mutation wild-type residue indices against fetched sequences, `job_logs` status reconciliation, epistemic overclaims, and calibration controls.
+- **Hindsight (Backpropagation) Reviewer (`agent/hindsight.py`)**: A dedicated second model reviews finished turns backwards (`output → evidence → steps → request`) with injection defense, audit-retry on bare approvals, wrap-up review, and answer fingerprinting.
+- **Harness Lessons & Prompt Proposer (`agent/lessons.py`, `agent/harness_edit.py`, `scripts/propose_harness.py`)**: Recurring generalizable lessons persist in `phonos_agent_lessons` (global + project-scoped via `record_project_lesson`) and are injected as bounded advice. Admin endpoints:
+  - `GET /api/agent/harness/lessons` — List stored & active lessons.
+  - `DELETE /api/agent/harness/lessons[/<lesson_id>]` — Clear one or all lessons.
+  - `POST /api/agent/harness/propose` — Read-only Harness² Propose–Probe–Compose candidate prompt diff preview (CLI: `python3 scripts/propose_harness.py --propose [--probe] [--apply]`).
+- **Thinking-Model & Tool-Calling Hardening (`agent/llm.py`, `agent/runner.py`, `agent/toolcalls.py`)**: Preserves `reasoning_content` across active-turn tool loops, handles parallel tool-call index collisions and leaked DSML tags, parses JSON-string nested objects and grouped numbers, and enforces `math.isfinite` and enum validation.
+
+### Helios Parallel Session Visualizer (`agent/helios.py`)
+- Dedicated parallel visualizer agent that renders a live, versioned, pure HTML5 + CSS3 + inline SVG session canvas (no `<script>`, no external URLs, safe inside `<iframe sandbox="">`).
+- Configurable modes (`auto`, `always`, `off`); in `auto` mode, yields cleanly when the orchestrator creates its own primary visual artifact or calls `helios_control`.
+- On-demand endpoint: `POST /api/agent/chats/<chat_id>/helios`.
+- Versioned artifact comparison endpoint: `GET /api/agent/artifacts/<uid>/diff`.
+
+### Long-Horizon Scientific Campaigns & 3-Tier Hierarchical Teams
+- **Hierarchical Teams (`agent/teams.py`, `agent/routing.py`, `agent/session_graph.py`)**: Principal Investigator (Tier 0) charters persistent specialist Team Leads (Tier 1: `literature_lead`, `modeling_lead`, `analysis_lead`, `genomics_lead`, `red_team_lead` routed to an independent model family when available) via `spawn_team_lead`, `spawn_team_parallel`, and `message_team_lead`. Team Leads work in an isolated staging jail (`teams/<lead_id>/`, promoted via `promote_team_files`) and may spawn Tier-2 read-only leaf subagents (hard depth cap = 2).
+- **Compaction-Proof Campaign State (`agent/campaign.py`, `agent/playbooks.py`)**:
+  - **Shared Scientific Blackboard** (`blackboard_post`, `blackboard_read`) with automatic high/critical peer update injection.
+  - **Candidate, Control & Dead-End Ledger** (`ledger_record`, `ledger_query`, `pareto_rank`) with `L1..L5` epistemic tiers and non-dominated Pareto front ranking.
+  - **Branching Hypothesis Tree** (`hypothesis_add`, `hypothesis_update`, `hypothesis_tree`) with pre-registered `kill_criterion` rules.
+  - **Phase Milestones & Park-and-Wake** (`campaign_start`, `campaign_milestone`, `campaign_park`) that automatically resume chats via `msgqueue` when queued bio-model jobs finish.
+  - **Dynamic Scientific Playbooks** (`load_playbook`): `protein_binder_design`, `hit_to_lead_small_molecule`, `regulatory_genomics_vus`, `enzyme_stability_engineering`, and `systematic_literature_synthesis`.
+
+### LLM Access Controls, Custom Model Aliases, User Profile & Sandbox Management
+- **Non-Admin Model Allowlist (`agent/llm_access.py`)**: Restrict non-admin model selection in **Settings → Pandora → Models for users** while always preserving the admin orchestrator default.
+- **Custom Model Aliases (`agent/model_aliases.py`)**: Admin-managed `alias:<slug>` pointers (e.g., `Smart`, `Fast`, `Judge`, `Helios`) resolved across orchestrator, subagents, hindsight judge, and Helios; non-admins see redacted labels only.
+- **Research Profile Context (`helpers/welcome_profile.py`, `routes/api_welcome.py`)**: First-login welcome wizard stores role, field, references, and `pandora_mode` / `submit_mode` preferences and injects them into Pandora strictly marked as data, never instructions.
+- **Sandbox Container Lifecycle Route**: `POST /api/agent/runtime/sandbox/<deploy|remove>` (admin-only).
+
+### Tests
+`tests/test_agent_hindsight.py`, `tests/test_agent_lessons.py`, `tests/test_agent_subagent_compose.py`, `tests/test_agent_harness_hardening.py`, `tests/test_harness_propose.py`, `tests/test_pandora_upgrades.py`, `tests/test_agent_helios.py`, `tests/test_agent_scientific_teams.py`, `tests/test_agent_model_utilization.py`, `tests/test_llm_access.py`, `tests/test_welcome_profile.py`.

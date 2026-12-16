@@ -22,7 +22,7 @@ Output (Stage 1): ranked ``+GENE`` (up) / ``-GENE`` (down) residual DEGs relativ
 earlier = larger residual. Stage 2 (dataset ExpressionDecoder) turns them into expression / LFC vectors.
 
 This module is pure Python (no PyTorch, NumPy, Flask, or DB imports) so it can be shared by the Phonos web
-app, the classic job worker, the CellGemma Live add-on, Copilot tools, unit tests and the self-hosted
+app, the classic job worker, the CellGemma Live add-on, Pandora tools, unit tests and the self-hosted
 ``deploy/models/cellgemma`` container.
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ MEAN_GLOBAL_TASK_ONE_HOT = [0.0] * 7 + [1.0]
 
 DEFAULT_TOP_K = 1000
 DEFAULT_TEMPERATURE = 0.7       # model card "Sampling Parameters" (matches the evaluation setup)
-DEFAULT_MAX_NEW_TOKENS = 8192   # full ranked list; smaller budgets truncate it (see TRUNCATED_LIST_FLOOR)
+DEFAULT_MAX_NEW_TOKENS = 2048   # owner 2026-12-12: faster default; 8192 = full ranked list (see TRUNCATED_LIST_FLOOR)
 # When generation stops at max_new_tokens the list is cut short. The official Space then feeds the
 # decoder list lengths of at least 550 so ranks keep the scale of a complete prediction.
 TRUNCATED_LIST_FLOOR = 550

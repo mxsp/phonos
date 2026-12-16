@@ -2379,16 +2379,19 @@
 
             tree.innerHTML = entries.map((e, idx) => {
                 const opPct = Math.round((typeof e.opacity === 'number' ? e.opacity : 1) * 100);
-                const swatchColor = e.color || views.molVisOverlayPalette[Math.max(0, idx - 1) % views.molVisOverlayPalette.length];
+                const swatchColor = e.color || (e.isPrimary
+                    ? (views.molVisDefaultLayerColors.cartoon || '#3b82f6')
+                    : views.molVisOverlayPalette[Math.max(0, idx - 1) % views.molVisOverlayPalette.length]);
                 const optsHtml = styleOpts.map(([val, lbl]) =>
                     `<option value="${val}"${e.style === val ? ' selected' : ''}>${lbl}</option>`
                 ).join('');
                 const rmsdHtml = e.alignment
                     ? `<span class="mv-rmsd-pill" title="Cα RMSD across ${e.alignment.pairs} matched residues">RMSD ${e.alignment.rmsd.toFixed(2)} Å · ${e.alignment.pairs} Cα</span>`
                     : '';
+                const activeId = (v && typeof v.getActiveEntryId === 'function') ? v.getActiveEntryId() : null;
 
                 return `
-                    <div class="mv-scene-item">
+                    <div class="mv-scene-item${e.id === activeId ? ' is-active' : ''}" data-scene-row="${esc(e.id)}">
                         <div class="mv-scene-item-top">
                             <input type="checkbox" data-scene-vis="${esc(e.id)}" ${e.visible !== false ? 'checked' : ''} title="Show / hide" style="accent-color:#10b981;">
                             <div style="min-width:0;">
@@ -2404,13 +2407,12 @@
                                 ${e.isPrimary ? '' : `<button type="button" class="mv-btn mv-btn-sm mv-btn-danger" data-scene-remove="${esc(e.id)}" title="Remove">×</button>`}
                             </div>
                         </div>
-                        ${e.isPrimary ? '' : `
                         <div class="mv-scene-controls">
-                            <input type="color" class="mv-color-swatch" data-scene-color="${esc(e.id)}" value="${esc(swatchColor)}" title="Overlay color">
+                            <input type="color" class="mv-color-swatch" data-scene-color="${esc(e.id)}" value="${esc(swatchColor)}" title="Structure color">
                             <select class="mv-select" data-scene-style="${esc(e.id)}" style="padding:3px 6px;font-size:10px;">${optsHtml}</select>
                             <input type="range" data-scene-op="${esc(e.id)}" min="10" max="100" value="${opPct}" style="height:3px;accent-color:#10b981;">
                             <span data-scene-opval="${esc(e.id)}" style="font-family:var(--font-mono);font-size:9px;color:var(--mv-muted);text-align:right;">${opPct}%</span>
-                        </div>`}
+                        </div>
                     </div>`;
             }).join('');
 

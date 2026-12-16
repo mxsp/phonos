@@ -218,6 +218,49 @@ def test_evo2_passes_generation_parameters():
     assert calls == {"prompt_seqs": ["ATG"], "n_tokens": 8, "temperature": 0.5, "top_k": 4}
 
 
+def test_evo2_reports_per_base_confidence_from_a_forward_pass():
+    """The local Evo 2 API has no sampled_probs: one forward pass over prompt+generated supplies them."""
+    torch = pytest.importorskip("torch")
+    server = load_server("evo2")
+
+    class Tok:
+        code = {"A": 0, "C": 1, "G": 2, "T": 3}
+
+        def tokenize(self, seq):
+            return [self.code[ch] for ch in seq]
+
+    class Net(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.zeros(1))
+
+    class Fake:
+        tokenizer = Tok()
+        model = Net()
+
+        def generate(self, **kwargs):
+            return types.SimpleNamespace(sequences=["ATGCC"])
+
+        def forward(self, ids):
+            length = ids.shape[1]
+            logits = torch.full((1, length, 8), -6.0)
+            logits[0, torch.arange(length - 1), ids[0, 1:]] = 6.0
+            return logits, None
+
+    server.MODEL["model"] = Fake()
+    out = server.infer({"sequence": "atg", "num_tokens": "2", "enable_sampled_probs": True})
+    assert len(out["sampled_probs"]) == 2                     # only the two generated bases
+    assert all(0.9 < p <= 1.0 for p in out["sampled_probs"])
+
+    class NoForward(Fake):
+        def forward(self, ids):
+            raise RuntimeError("no forward here")
+
+    server.MODEL["model"] = NoForward()
+    out = server.infer({"sequence": "atg", "num_tokens": "2", "enable_sampled_probs": True})
+    assert out["sampled_probs"] == [] and out["sequence"] == "ATGCC"   # a missing score never fails a job
+
+
 def test_esmfold_validates_input():
     server = load_server("esmfold")
     pytest.importorskip("torch")
@@ -1078,3 +1121,55 @@ def test_bioemu2_infer_filters_physicality_and_falls_back(monkeypatch):
     fallback = server.infer({"sequence": "NLYIQ", "num_samples": 2})
     assert fallback["num_passed"] == 0 and fallback["all_frames_failed_physicality"] is True
     assert fallback["ensemble_stats"]["num_frames"] == 2 and fallback["pdbs"][0].count("MODEL        ") == 2
+
+
+def test_phonos_server_set_progress_accepts_downloading_kwarg(monkeypatch):
+    """Regression: alphafold3/server.py and alphagenome/server.py pass downloading=True/False to set_progress."""
+    if "fastapi" not in sys.modules:
+        fake_fa = types.ModuleType("fastapi")
+        fake_fa.Body = lambda *a, **k: None
+        fake_fa.FastAPI = type("FastAPI", (), {})
+        fake_fa.HTTPException = RuntimeError
+        fake_resp = types.ModuleType("fastapi.responses")
+        fake_resp.JSONResponse = dict
+        monkeypatch.setitem(sys.modules, "fastapi", fake_fa)
+        monkeypatch.setitem(sys.modules, "fastapi.responses", fake_resp)
+    spec = importlib.util.spec_from_file_location("real_phonos_server", MODELS / "common" / "phonos_server.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.set_progress(phase="Downloading AlphaFold 3 parameters…", downloaded_bytes=50, total_bytes=100, percent=50.0, downloading=True)
+    assert mod._PROGRESS["downloading"] is True and mod._PROGRESS["percent"] == 50.0
+    mod.set_progress(phase="AlphaFold 3 weights ready", percent=100, downloading=False)
+    assert mod._PROGRESS["downloading"] is False and mod._PROGRESS["percent"] == 100
+
+
+def test_dockerfile_build_regression_guards():
+    """Guards for container bughunt fixes across deploy/models/*/Dockerfile."""
+    # LigandMPNN compiles ProDy from source -> must install build-essential and patch removed np.int/bool aliases
+    lig = (MODELS / "ligandmpnn" / "Dockerfile").read_text()
+    assert "build-essential" in lig and "/opt/LigandMPNN/openfold" in lig
+
+    # ADMET-AI (torch>=2.8) and Boltz-2 (cuequivariance torch>=2.11) must upgrade cu124 -> cu126
+    for mid in ("admet-ai", "boltz2"):
+        txt = (MODELS / mid / "Dockerfile").read_text()
+        assert "cu126" in txt and 'if [ "$CUDA_IDX" = "cu124" ]' in txt, mid
+
+    # OpenFold3 upstream requires Python >= 3.12
+    of3 = (MODELS / "openfold3" / "Dockerfile").read_text()
+    assert "FROM python:3.12-slim" in of3
+
+    # RFdiffusion must not point at dead data.dgl.ai and must pin e3nn/torch
+    rfd = (MODELS / "rfdiffusion" / "Dockerfile").read_text()
+    rfd_code = "\n".join(ln for ln in rfd.splitlines() if not ln.lstrip().startswith("#"))
+    assert "data.dgl.ai" not in rfd_code
+    assert "dglteam/label/th24_cu124" in rfd_code
+    assert "e3nn==" in rfd_code and "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1" in rfd_code
+    assert "TORCH_CUDA" not in rfd_code  # cu124 DGL binary is not Blackwell-ready
+
+    # AlphaFold 3 HMMER build applies patches -> must install `patch` and not swallow failures with `|| true`
+    af3 = (MODELS / "alphafold3" / "Dockerfile").read_text()
+    assert " patch " in af3 and "|| true" not in af3
+
+    # Legacy checkpoints on PyTorch 2.6+ need TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
+    for mid in ("proteinmpnn", "omegafold", "ligandmpnn"):
+        assert "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1" in (MODELS / mid / "Dockerfile").read_text(), mid

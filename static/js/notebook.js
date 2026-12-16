@@ -249,7 +249,7 @@ window.NotebookModule = {
         }
         
         this.kernel = new KernelManager(this);
-        this.terminal = new TerminalConnection(this);
+        this.terminal = new KernelConsole(this);
 
         // Initialise the kernel button so the dot has the correct class and
         // the text reads "Disconnected" instead of the template default
@@ -1448,12 +1448,12 @@ window.NotebookModule = {
             contentDiv.appendChild(tbToggle);
         }
 
-        // One click hands the error to Copilot, which can read the cell, fix it and re-run it.
+        // One click hands the error to Pandora, which can read the cell, fix it and re-run it.
         if (typeof window.PhonosCopilotAsk === 'function') {
             var askBtn = document.createElement('button');
             askBtn.className = 'output-collapse-toggle nb-ask-copilot';
             askBtn.type = 'button';
-            askBtn.textContent = 'Ask Copilot to fix';
+            askBtn.textContent = 'Ask Pandora to fix';
             var failedCell = o.cell_id || (window.NotebookModule && window.NotebookModule.activeCellId) || '';
             askBtn.addEventListener('click', function() {
                 window.PhonosCopilotAsk('Cell ' + failedCell + ' in this notebook failed with ' + (o.ename || 'an error')
@@ -3382,13 +3382,27 @@ window.NotebookModule = {
         document.getElementById('split-save-btn')?.addEventListener('click', () => this._saveSplitFile());
         this._initSplitResize();
 
-        // Terminal Buttons
+        // Kernel console buttons
         document.getElementById('new-terminal-btn')?.addEventListener('click', () => {
             if (!this.terminal.term) this.terminal.init('terminal-container');
-            this.terminal.connect({ force: true });
-            setTimeout(() => this.terminal.fit(), 100);
+            this.terminal.restart();
         });
         document.getElementById('kill-terminal-btn')?.addEventListener('click', () => this.terminal.disconnect());
+        document.getElementById('nb-terminal-reconnect')?.addEventListener('click', async () => {
+            if (!this.terminal.term) this.terminal.init('terminal-container');
+            if (this.terminal.running) {
+                this.terminal.interrupt();
+                return;
+            }
+            var hadKernel = !!(this.kernel && this.kernel.sessionId);
+            if (!hadKernel) {
+                var started = await this.ensureKernelReady();
+                if (!started) return;
+                this.terminal.connect();
+                return;
+            }
+            this.terminal.connect({ force: true });
+        });
 
         // Stop All Kernels button
         document.getElementById('stop-all-kernels-btn')?.addEventListener('click', () => this.stopAllSessions());
@@ -6122,7 +6136,10 @@ window.NotebookModule = {
         try {
             var res = await fetch('/api/files/' + tab.fileId + '/content', {
                 method: 'PUT',
-                headers: {'Content-Type': 'application/json'},
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': this._getCsrfToken()
+                },
                 body: JSON.stringify({ content: tab.cm.getValue() })
             });
             if (res.ok) {
@@ -6616,59 +6633,94 @@ window.NotebookModule = {
         }
     },
 
+    // Debounced entry point: typing in the filter box should never do DOM work
+    // on every keystroke. The actual pass runs once per animation frame.
     _filterFileTree: function(query) {
+        var self = this;
+        this._fileFilter = (query || '').toLowerCase();
+        if (this._filterRaf) {
+            try { cancelAnimationFrame(this._filterRaf); } catch (e) { /* ignore */ }
+        }
+        this._filterRaf = requestAnimationFrame(function () {
+            self._filterRaf = null;
+            self._applyFileFilter();
+        });
+    },
+
+    // Searching must see files that have not been rendered yet. Expand every
+    // lazy chunk first; browsing stays cheap and the one-time cost is paid only
+    // when the user actually searches a very large list.
+    _expandAllFileChunks: function() {
+        var guard = 0;
+        var btn = document.querySelector('#file-tree .nb-show-more');
+        while (btn && guard < 500) {
+            btn.click();
+            guard += 1;
+            btn = document.querySelector('#file-tree .nb-show-more');
+        }
+    },
+
+    _applyFileFilter: function() {
         const tree = document.getElementById('file-tree');
-        const items = document.querySelectorAll('#file-tree .file-item');
-        query = (query || '').toLowerCase();
+        if (!tree) return;
+        const query = this._fileFilter || '';
+        if (query) this._expandAllFileChunks();
+
+        const items = tree.querySelectorAll('.file-item');
         // Remembered so a refresh (upload, delete, sort change) can re-apply the
         // filter instead of dumping the user back into the unfiltered tree.
-        this._fileFilter = query;
+        const matchesBySection = {};
         let matches = 0;
-        let visibleBySection = {}; // sectionEl -> count of visible children
+
         items.forEach(item => {
-            // Match against the file-name text, not the first span (which
-            // may be the selection checkbox).
-            const nameEl = item.querySelector('.file-name');
-            const name = (nameEl ? nameEl.textContent : (item.textContent || '')).toLowerCase();
-            const visible = !query || name.includes(query);
+            // Prefer the cached lowercase name written at render time. Reading
+            // textContent for every row on every keystroke is a large part of
+            // the cost on projects with hundreds of files.
+            let name = item.dataset.nameLc;
+            if (name === undefined) {
+                const nameEl = item.querySelector('.file-name');
+                name = (nameEl ? nameEl.textContent : (item.textContent || '')).toLowerCase();
+            }
+            const visible = !query || name.indexOf(query) !== -1;
             item.style.display = visible ? '' : 'none';
-            if (visible) matches++;
-            // Track visibility per enclosing section by walking up to the
-            // section header that precedes this item.
-            let sib = item.previousElementSibling;
-            while (sib && !sib.classList.contains('file-section-header')) {
-                sib = sib.previousElementSibling;
-            }
-            if (sib) {
-                visibleBySection[sib.dataset.section || ''] = (visibleBySection[sib.dataset.section || ''] || 0) + (visible ? 1 : 0);
-                sib._visibleCount = (sib._visibleCount || 0) + (visible ? 1 : 0);
+            if (visible) {
+                matches += 1;
+                const section = item.dataset.section || '';
+                matchesBySection[section] = (matchesBySection[section] || 0) + 1;
             }
         });
-        // Hide section headers that have no visible children (previously this
-        // was computed but never applied, leaving empty sections visible).
-        const sections = document.querySelectorAll('#file-tree .file-section-header');
+
+        // Section lookup is O(1) via data-section; the previous implementation
+        // walked previousElementSibling for every item, which was O(N²) inside
+        // long sections.
+        const sections = tree.querySelectorAll('.file-section-header');
         sections.forEach(section => {
-            const total = section._visibleCount || 0;
+            const key = section.dataset.section || '';
+            const total = matchesBySection[key] || 0;
             section.style.display = total > 0 ? '' : 'none';
-            section._visibleCount = 0; // reset for next invocation
         });
+
+        // The workspace wrapper also holds breadcrumbs and a toolbar, so hide
+        // the whole block when a search excludes every workspace file.
+        const wsSection = document.getElementById('nb-ws-files-section');
+        if (wsSection) {
+            wsSection.style.display = (query && !matchesBySection['workspace']) ? 'none' : '';
+        }
 
         // Hiding every section used to leave a blank panel with no explanation.
         // Say so instead.
-        if (tree) {
-            let empty = tree.querySelector('.nb-filter-empty');
-            if (query && matches === 0) {
-                if (!empty) {
-                    empty = document.createElement('div');
-                    empty.className = 'nb-empty-state nb-filter-empty';
-                    tree.appendChild(empty);
-                }
-                empty.textContent = window.i18n
-                    ? window.i18n.t('notebook.noFilesMatchFilter')
-                    : 'No files match this filter';
-            } else if (empty) {
-                empty.remove();
+        let empty = tree.querySelector('.nb-filter-empty');
+        if (query && matches === 0) {
+            if (!empty) {
+                empty = document.createElement('div');
+                empty.className = 'nb-empty-state nb-filter-empty';
+                tree.appendChild(empty);
             }
+            empty.textContent = window.i18n
+                ? window.i18n.t('notebook.noFilesMatchFilter')
+                : 'No files match this filter';
+        } else if (empty) {
+            empty.remove();
         }
     },
 
@@ -6753,12 +6805,15 @@ window.NotebookModule = {
                     <span class="nb-file-count">${notebooks.length}</span>
                 `;
                 container.appendChild(nbHeader);
-                
+
+                const nbFragment = document.createDocumentFragment();
                 notebooks.forEach((nb, nbIdx) => {
                     const item = document.createElement('div');
                     item.className = 'file-item notebook-item';
                     item.dataset.notebookId = String(nb.id);
                     item.dataset.notebookIndex = String(nbIdx);
+                    item.dataset.section = 'notebooks';
+                    item.dataset.nameLc = String(nb.name || '').toLowerCase();
                     item.innerHTML = `
                         <span class="nb-select-checkbox" title="Select"></span>
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -6802,8 +6857,9 @@ window.NotebookModule = {
                         }
                         this.handleNotebookContextMenu(e, nb);
                     };
-                    container.appendChild(item);
+                    nbFragment.appendChild(item);
                 });
+                container.appendChild(nbFragment);
             }
 
             const uploads = files.filter(f => f.type !== 'output' && f.type !== 'artifact');
@@ -6811,6 +6867,12 @@ window.NotebookModule = {
 
             // Track flat file index across sections for shift+click range selection.
             let fileIndex = -1;
+
+            // Render large sections incrementally. A project can hold hundreds
+            // of files and a workspace can hold thousands; building every row
+            // up front makes the first paint and filtering sluggish. The first
+            // chunk renders immediately and further chunks are added on demand.
+            const FILE_CHUNK = 200;
 
             const renderFileSection = (title, sectionFiles, sectionKey) => {
                 if (sectionFiles.length === 0) return;
@@ -6830,9 +6892,16 @@ window.NotebookModule = {
                 `;
                 container.appendChild(header);
 
-                sortedFiles.forEach((f) => {
-                    fileIndex += 1;
-                    const idx = fileIndex;
+                // Reserve a contiguous block of global indices for this
+                // section so shift-click ranges stay correct even when later
+                // chunks are rendered after the initial paint.
+                const sectionBaseIndex = fileIndex + 1;
+                fileIndex += sortedFiles.length;
+
+                let renderedCount = 0;
+                let showMoreBtn = null;
+
+                const buildFileItem = (f, idx) => {
                     const item = document.createElement('div');
                     item.className = 'file-item';
                     const isDirectory = !!f.is_dir || f.type === 'directory';
@@ -6972,8 +7041,38 @@ window.NotebookModule = {
                         this.handleFileContextMenu(e, f);
                     };
 
-                    container.appendChild(item);
-                });
+                    item.dataset.section = sectionKey;
+                    item.dataset.nameLc = fname.toLowerCase();
+                    return item;
+                };
+
+                const renderNextChunk = () => {
+                    if (showMoreBtn) {
+                        showMoreBtn.remove();
+                        showMoreBtn = null;
+                    }
+                    const end = Math.min(renderedCount + FILE_CHUNK, sortedFiles.length);
+                    const frag = document.createDocumentFragment();
+                    for (let i = renderedCount; i < end; i += 1) {
+                        frag.appendChild(buildFileItem(sortedFiles[i], sectionBaseIndex + i));
+                    }
+                    container.appendChild(frag);
+                    renderedCount = end;
+
+                    if (renderedCount < sortedFiles.length) {
+                        const remaining = sortedFiles.length - renderedCount;
+                        showMoreBtn = document.createElement('button');
+                        showMoreBtn.type = 'button';
+                        showMoreBtn.className = 'nb-show-more';
+                        showMoreBtn.innerHTML =
+                            '<span>' + (window.i18n ? window.i18n.t('notebook.showMore') : 'Show more') + '</span>' +
+                            '<span class="nb-file-count">' + remaining + '</span>';
+                        showMoreBtn.addEventListener('click', renderNextChunk);
+                        container.appendChild(showMoreBtn);
+                    }
+                };
+
+                renderNextChunk();
             };
 
             renderFileSection(window.i18n ? window.i18n.t('notebook.projectFiles') : 'Project Files', uploads, 'files');
@@ -7147,9 +7246,35 @@ window.NotebookModule = {
             list.appendChild(empty);
         } else {
             var self = this;
-            files.forEach(function(f) {
-                list.appendChild(self._buildWorkspaceRow(f));
-            });
+            // Workspace folders can contain far more entries than the project
+            // list. Render the first page immediately and add more on demand so
+            // switching notebooks never blocks on a huge folder.
+            var WS_CHUNK = 200;
+            var shown = 0;
+            var moreBtn = null;
+            var renderMore = function() {
+                if (moreBtn) {
+                    moreBtn.remove();
+                    moreBtn = null;
+                }
+                var end = Math.min(shown + WS_CHUNK, files.length);
+                var frag = document.createDocumentFragment();
+                for (var i = shown; i < end; i += 1) {
+                    frag.appendChild(self._buildWorkspaceRow(files[i]));
+                }
+                list.appendChild(frag);
+                shown = end;
+                if (shown < files.length) {
+                    moreBtn = document.createElement('button');
+                    moreBtn.type = 'button';
+                    moreBtn.className = 'nb-show-more';
+                    moreBtn.innerHTML = '<span>' + NbT('showMore', 'Show more') + '</span>' +
+                        '<span class="nb-file-count">' + (files.length - shown) + '</span>';
+                    moreBtn.addEventListener('click', renderMore);
+                    list.appendChild(moreBtn);
+                }
+            };
+            renderMore();
         }
         section.appendChild(list);
 
@@ -7162,6 +7287,8 @@ window.NotebookModule = {
         var row = document.createElement('div');
         row.className = 'file-item ws-file-item' + (f.is_dir ? ' folder-item' : '');
         row.dataset.path = f.path;
+        row.dataset.section = 'workspace';
+        row.dataset.nameLc = String(f.name || '').toLowerCase();
         row.title = f.path + ' · ' + this._formatFileSize(f.size || 0) +
             (f.modified ? ' · ' + f.modified.replace('T', ' ').slice(0, 19) : '');
 
@@ -8450,21 +8577,35 @@ window.NotebookModule = {
         const newName = prompt(window.i18n ? window.i18n.t('notebook.newFilename') : "New filename:");
         if (!newName) return;
         try {
-            await fetch(`/api/files/${fileId}/rename`, {
+            const res = await fetch(`/api/files/${fileId}/rename`, {
                 method: 'PATCH',
-                headers: {'Content-Type': 'application/json'},
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': this._getCsrfToken()
+                },
                 body: JSON.stringify({name: newName})
             });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `HTTP ${res.status}`);
+            }
             this.refreshFileExplorer(true);
-        } catch (e) { alert(window.i18n ? window.i18n.t('notebook.renameFailed') : 'Rename failed'); }
+        } catch (e) { alert((window.i18n ? window.i18n.t('notebook.renameFailed') : 'Rename failed') + (e && e.message ? ': ' + e.message : '')); }
     },
 
     deleteFile: async function(fileId) {
         if (!confirm(window.i18n ? window.i18n.t('notebook.deleteFileConfirm') : "Delete this file?")) return;
         try {
-            await fetch(`/api/files/${fileId}`, { method: 'DELETE' });
+            const res = await fetch(`/api/files/${fileId}`, {
+                method: 'DELETE',
+                headers: { 'X-CSRF-Token': this._getCsrfToken() }
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || err.error || `HTTP ${res.status}`);
+            }
             this.refreshFileExplorer(true);
-        } catch (e) { alert(window.i18n ? window.i18n.t('notebook.deleteFailed') : 'Delete failed'); }
+        } catch (e) { alert((window.i18n ? window.i18n.t('notebook.deleteFailed') : 'Delete failed') + (e && e.message ? ': ' + e.message : '')); }
     },
 
     downloadFile: function(fileId) {
@@ -9422,7 +9563,17 @@ window.NotebookModule = {
             return;
         }
         try {
-            const res = await fetch(`/api/notebooks/kernel/${sessionId}/restart`, { method: 'POST' });
+            let res = await fetch(`/api/notebooks/kernel/${sessionId}/restart`, {
+                method: 'POST',
+                headers: { 'X-CSRF-Token': this._getCsrfToken() }
+            });
+            if (res.status === 404) {
+                // Fallback when /restart route is unavailable: stop the runtime cleanly so next run starts fresh
+                res = await fetch(`/api/notebooks/kernel/${sessionId}/stop`, {
+                    method: 'POST',
+                    headers: { 'X-CSRF-Token': this._getCsrfToken() }
+                });
+            }
             if (res.ok) {
                 this.showToast(window.i18n ? window.i18n.t('notebook.runtimeRestarted') : 'Runtime restarted');
             } else {
@@ -10576,7 +10727,16 @@ window.NotebookModule = {
 // TERMINAL CONNECTION
 // ============================================================================
 
-class TerminalConnection {
+/**
+ * Kernel console for the Terminal panel.
+ *
+ * This is not a shell inside the container: every submitted block is an
+ * execute_request on the notebook kernel, so imports, variables, the working
+ * directory and the kernel's streams are shared with the cells. Input is
+ * edited locally (history, cursor movement, multi-line blocks) and only
+ * complete blocks are sent, which keeps the kernel channel clean.
+ */
+class KernelConsole {
     constructor(module) {
         this.module = module;
         this.socket = null;
@@ -10584,62 +10744,303 @@ class TerminalConnection {
         this.fitAddon = null;
         this.container = null;
         this.connected = false;
+        this.connecting = false;
+        this.sessionId = null;
+        this.running = false;
+        this.activeMsgId = null;
         this.resizeObserver = null;
+        this._handlers = null;
+        this._fitTimer = null;
+        this._writeRaf = null;
+        this._pending = [];
+        this._line = '';
+        this._cursor = 0;
+        this._pendingLines = [];
+        this._history = [];
+        this._historyPos = -1;
+        this._historyDraft = '';
+        this._promptText = 'In [ ]: ';
+        this._executionCount = 0;
+        this._inputMode = null;
+        this._atLineStart = true;
+        this._lastNotice = null;
+        this._retrySocket = null;
+        this._onKernelJoin = null;
+        this._onWindowResize = null;
+        this._finishTimer = null;
+        this._safetyTimer = null;
+        this._startTimer = null;
+        this._interruptTimer = null;
+        // The input row(s) are drawn inside the terminal buffer. Tracking how
+        // many rows they occupy lets the console erase them exactly before
+        // writing asynchronous output or redrawing on resize, which keeps long
+        // (wrapped) lines and background prints from corrupting the prompt.
+        this._inputDrawn = false;
+        this._inputRows = 1;
+        this._inputCursorRow = 0;
+    }
+
+    _t(key, fallback) {
+        try {
+            if (window.i18n && typeof window.i18n.t === 'function') {
+                var full = 'notebook.' + key;
+                var v = window.i18n.t(full);
+                if (v && v !== full) return v;
+            }
+        } catch (e) { /* fall through */ }
+        return fallback;
+    }
+
+    // Status bar lives next to the xterm surface in templates/notebook.html.
+    // Keeping it in the DOM (instead of echoing state into the console) makes
+    // the connection state readable at a glance and survives a cleared screen.
+    setStatus(state, label) {
+        var wrap = document.getElementById('nb-terminal-state');
+        if (wrap) wrap.dataset.state = state || 'idle';
+        var lbl = document.getElementById('nb-terminal-state-label');
+        if (lbl && label) lbl.textContent = label;
+    }
+
+    _setActionLabel(label) {
+        var btn = document.getElementById('nb-terminal-reconnect');
+        if (btn && label) btn.textContent = label;
+    }
+
+    _panelActive() {
+        var panel = document.getElementById('panel-terminal');
+        return !!(panel && panel.classList.contains('active'));
+    }
+
+    _visible() {
+        return !!(this.container && this.term && this.container.offsetParent !== null &&
+            this.container.clientWidth > 1 && this.container.clientHeight > 1);
     }
 
     init(containerId) {
         this.container = document.getElementById(containerId);
         if (!this.container) return;
 
-        // Clean up previous instance if any
-        if (this.term) {
-            this.term.dispose();
-        }
+        this._teardownSurface();
+
+        var theme = {
+            background: '#0d1015',
+            foreground: '#d7dce4',
+            cursor: '#0a84ff',
+            cursorAccent: '#0d1015',
+            selectionBackground: 'rgba(10, 132, 255, 0.30)',
+            black: '#1b1f27', red: '#ff6b6b', green: '#10b981', yellow: '#f5c451',
+            blue: '#0a84ff', magenta: '#c084fc', cyan: '#22d3ee', white: '#d7dce4',
+            brightBlack: '#6b7280', brightRed: '#ff8787', brightGreen: '#34d399',
+            brightYellow: '#fcd34d', brightBlue: '#60a5fa', brightMagenta: '#d8b4fe',
+            brightCyan: '#67e8f9', brightWhite: '#f8fafc'
+        };
 
         this.term = new Terminal({
             cursorBlink: true,
-            theme: {
-                background: '#09090b',
-                foreground: '#f8f8f2',
-                cursor: '#f8f8f2',
-                selection: 'rgba(255, 255, 255, 0.3)'
-            },
-            fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+            cursorStyle: 'bar',
+            scrollback: 4000,
+            fontFamily: '"JetBrains Mono", "Fira Code", Menlo, Consolas, monospace',
             fontSize: 13,
-            lineHeight: 1.2
+            lineHeight: 1.25,
+            theme: theme,
+            allowProposedApi: false
         });
 
         this.fitAddon = new FitAddon.FitAddon();
         this.term.loadAddon(this.fitAddon);
         this.term.open(this.container);
-        this.fitAddon.fit();
 
-        this.term.onData(data => {
-            if (this.socket && this.connected) {
-                this.socket.emit('terminal:input', { data: data });
+        // Shift+Enter starts a new line; Enter submits the block.
+        this.term.attachCustomKeyEventHandler((ev) => {
+            if (ev.type === 'keydown' && ev.key === 'Enter' && (ev.shiftKey || ev.altKey)) {
+                this._insertNewline();
+                return false;
             }
+            return true;
         });
 
-        // Handle resize
-        this.resizeObserver = new ResizeObserver(() => {
-            if (this.fitAddon) {
-                this.fitAddon.fit();
-                if (this.socket && this.connected) {
-                    this.socket.emit('terminal:resize', {
-                        cols: this.term.cols,
-                        rows: this.term.rows
-                    });
-                }
-            }
-        });
+        this.term.onData((data) => this._handleInput(data));
+
+        // Coalesce resize storms (panel drag, window resize, tab switch) into
+        // one fit instead of one per observed pixel.
+        this.resizeObserver = new ResizeObserver(() => this._scheduleFit(120));
         this.resizeObserver.observe(this.container);
+
+        this._onWindowResize = () => this._scheduleFit(120);
+        window.addEventListener('resize', this._onWindowResize);
+
+        this.setStatus(this.connected ? 'connected' : 'idle',
+            this.connected
+                ? this._t('terminalConnected', 'Connected')
+                : this._t('terminalNotConnected', 'Not connected'));
+        this._scheduleFit(0);
+    }
+
+    _teardownSurface() {
+        if (this.resizeObserver) {
+            try { this.resizeObserver.disconnect(); } catch (e) { /* ignore */ }
+            this.resizeObserver = null;
+        }
+        if (this._onWindowResize) {
+            window.removeEventListener('resize', this._onWindowResize);
+            this._onWindowResize = null;
+        }
+        if (this._fitTimer) {
+            clearTimeout(this._fitTimer);
+            this._fitTimer = null;
+        }
+        if (this._writeRaf) {
+            try { cancelAnimationFrame(this._writeRaf); } catch (e) { /* ignore */ }
+            this._writeRaf = null;
+        }
+        this._pending.length = 0;
+        if (this.term) {
+            try { this.term.dispose(); } catch (e) { /* ignore */ }
+            this.term = null;
+        }
+        this.fitAddon = null;
+    }
+
+    _scheduleFit(delay) {
+        var self = this;
+        if (this._fitTimer) clearTimeout(this._fitTimer);
+        this._fitTimer = setTimeout(function () {
+            self._fitTimer = null;
+            self.fit();
+        }, typeof delay === 'number' ? delay : 60);
+    }
+
+    // Queue writes and flush once per animation frame. A loop printing in the
+    // kernel produces hundreds of small chunks; writing them one at a time
+    // makes xterm re-layout far more than needed.
+    _write(text) {
+        if (!text || !this.term) return;
+        this._pending.push(text);
+        if (this._writeRaf) return;
+        // rAF does not fire in a hidden tab. A long job running in the
+        // background would otherwise grow the buffer without bound, so flush
+        // synchronously while hidden.
+        if (document.hidden) {
+            this._flushWrites();
+            return;
+        }
+        var self = this;
+        this._writeRaf = requestAnimationFrame(function () {
+            self._writeRaf = null;
+            self._flushWrites();
+        });
+    }
+
+    _flushWrites() {
+        if (!this.term) { this._pending.length = 0; return; }
+        var chunk = this._pending.join('');
+        this._pending.length = 0;
+        if (!chunk) return;
+        this._atLineStart = /[\r\n]$/.test(chunk);
+        try { this.term.write(chunk); } catch (e) { /* disposed mid-write */ }
+    }
+
+    _notice(message) {
+        if (!message || this._lastNotice === message) return;
+        this._lastNotice = message;
+        var hadInput = this._inputDrawn;
+        this._clearDrawnInput();
+        this._write('\x1b[2m' + message + '\x1b[0m\r\n');
+        this._atLineStart = true;
+        if (hadInput && this.connected && !this.running) this._redrawInput();
+    }
+
+    _ensureNewline() {
+        if (!this._atLineStart) {
+            this._write('\r\n');
+            this._atLineStart = true;
+        }
+    }
+
+    _unbindSocket() {
+        if (!this.socket || !this._handlers) {
+            this._handlers = null;
+            return;
+        }
+        var h = this._handlers;
+        try {
+            this.socket.off('console:started', h.started);
+            this.socket.off('console:error', h.error);
+            this.socket.off('disconnect', h.disconnect);
+        } catch (e) { /* ignore */ }
+        this._handlers = null;
+    }
+
+    _bindSocket(socket) {
+        this._unbindSocket();
+        this.socket = socket;
+        var self = this;
+        var h = {
+            started: function (data) {
+                if (!data || !data.msg_id) return;
+                if (!self.running) return;
+                if (self._startTimer) {
+                    clearTimeout(self._startTimer);
+                    self._startTimer = null;
+                }
+                self.activeMsgId = data.msg_id;
+                if (typeof data.execution_count === 'number') {
+                    self._executionCount = data.execution_count;
+                }
+                self.setStatus('busy', self._t('terminalRunning', 'Running…'));
+            },
+            error: function (data) {
+                var msg = (data && data.message) ? data.message : 'Console is not available';
+                if (self.running) {
+                    self._finishRun(null, msg);
+                } else {
+                    self.setStatus('error', self._t('terminalError', 'Error'));
+                    self._notice(msg);
+                }
+            },
+            disconnect: function () {
+                self.connected = false;
+                self.running = false;
+                self.activeMsgId = null;
+                self._inputMode = null;
+                self.setStatus('error', self._t('terminalDisconnected', 'Disconnected'));
+                self._notice('Connection lost — waiting for the kernel socket…');
+            }
+        };
+        this._handlers = h;
+        socket.on('console:started', h.started);
+        socket.on('console:error', h.error);
+        socket.on('disconnect', h.disconnect);
+    }
+
+    // While the kernel is still starting there is no socket to attach to yet.
+    // Wait for the session to join, then attach if the panel is open.
+    _scheduleRetryOnKernel() {
+        var kernel = this.module && this.module.kernel;
+        var sock = kernel && kernel.socket;
+        if (!sock || this._retrySocket === sock) return;
+        this._clearKernelRetry();
+        this._retrySocket = sock;
+        var self = this;
+        this._onKernelJoin = function () {
+            self._clearKernelRetry();
+            if (self._panelActive()) self.connect();
+        };
+        try { sock.on('notebook:joined', this._onKernelJoin); } catch (e) { /* ignore */ }
+    }
+
+    _clearKernelRetry() {
+        if (this._retrySocket && this._onKernelJoin) {
+            try { this._retrySocket.off('notebook:joined', this._onKernelJoin); } catch (e) { /* ignore */ }
+        }
+        this._retrySocket = null;
+        this._onKernelJoin = null;
     }
 
     connect(opts = {}) {
         const force = Boolean(opts && opts.force);
 
-        // Do not start a backend shell before the xterm UI is mounted (otherwise
-        // the initial shell prompt is dropped and this.connected blocks later connects).
+        // Do not attach before the xterm UI is mounted.
         if (!this.term) return;
 
         const activeSessionId = this.module.kernel && this.module.kernel.sessionId;
@@ -10648,121 +11049,723 @@ class TerminalConnection {
         if (!activeSocket || !activeSocket.connected) {
             this.connected = false;
             this.connecting = false;
-            this.term.writeln('\r\n\x1b[33mWaiting for kernel socket connection...\x1b[0m\r\n');
+            this.setStatus('waiting', this._t('terminalWaiting', 'Waiting for kernel'));
+            this._notice('Waiting for the kernel connection…');
+            this._scheduleRetryOnKernel();
             return;
         }
 
         if (!activeSessionId) {
             this.connected = false;
             this.connecting = false;
-            this.term.writeln('\r\n\x1b[33mNo active kernel session. Start a kernel first.\x1b[0m\r\n');
+            this.setStatus('idle', this._t('terminalNoKernel', 'No kernel'));
+            this._setActionLabel(this._t('terminalStartKernel', 'Start kernel'));
+            this._notice('No active kernel. Start a kernel to use the console.');
             return;
         }
 
-        if (force || (this.sessionId && this.sessionId !== activeSessionId)) {
-            if (this.connected || this.connecting) {
-                this.disconnect({ silent: true });
-            }
-        } else if (this.connected || this.connecting) {
-            this.term.focus();
+        if (!force && this.connected && this.sessionId === activeSessionId) {
+            this.fit();
+            if (this.term) this.term.focus();
             return;
         }
 
-        this.socket = activeSocket;
+        if (this.sessionId && this.sessionId !== activeSessionId) {
+            // A different kernel means a different namespace; the scrollback
+            // of the old one would be misleading.
+            this._resetConsole();
+        }
+
         this.sessionId = activeSessionId;
-        this.connecting = true;
-        this.connected = false;
-
-        // Register listeners BEFORE emitting terminal:start so fast responses are never missed.
-        this.socket.off('terminal:output');
-        this.socket.off('terminal:ready');
-        this.socket.off('terminal:error');
-        this.socket.off('terminal:closed');
-        if (this._onSocketDisconnect) {
-            this.socket.off('disconnect', this._onSocketDisconnect);
-        }
-
-        this.socket.on('terminal:output', (data) => {
-            if (this.term && data && typeof data.data === 'string') {
-                this.term.write(data.data);
-            }
-        });
-
-        this.socket.on('terminal:ready', () => {
-            this.connecting = false;
-            this.connected = true;
-            if (this.term) {
-                this.term.writeln('\x1b[32mTerminal connected.\x1b[0m\r\n');
-                if (this.fitAddon) {
-                    try { this.fitAddon.fit(); } catch (e) { /* ignore */ }
-                    this.socket.emit('terminal:resize', {
-                        cols: this.term.cols || 80,
-                        rows: this.term.rows || 24
-                    });
-                }
-                this.term.focus();
-            }
-        });
-
-        this.socket.on('terminal:error', (data) => {
-            this.connecting = false;
-            this.connected = false;
-            const msg = (data && data.message) ? data.message : 'Unable to connect to terminal';
-            if (this.term) this.term.writeln(`\r\n\x1b[31mError: ${msg}\x1b[0m\r\n`);
-        });
-
-        this.socket.on('terminal:closed', (data) => {
-            this.connecting = false;
-            this.connected = false;
-            const reason = (data && data.reason) ? data.reason : 'Terminal closed';
-            if (this.term) this.term.writeln(`\r\n\x1b[33m${reason}. Click + to reconnect.\x1b[0m\r\n`);
-        });
-
-        this._onSocketDisconnect = () => {
-            this.connecting = false;
-            this.connected = false;
-        };
-        this.socket.on('disconnect', this._onSocketDisconnect);
-
-        if (this.fitAddon) {
-            try { this.fitAddon.fit(); } catch (e) { /* ignore */ }
-        }
-        this.term.writeln('\r\n\x1b[32mConnecting to terminal...\x1b[0m');
-
-        this.socket.emit('terminal:start', {
-            session_id: activeSessionId,
-            cols: this.term.cols || 80,
-            rows: this.term.rows || 24
-        });
-    }
-
-    disconnect(opts = {}) {
-        const silent = Boolean(opts && opts.silent);
-        if (this.socket) {
-            this.socket.emit('terminal:stop');
-            this.socket.off('terminal:output');
-            this.socket.off('terminal:ready');
-            this.socket.off('terminal:error');
-            this.socket.off('terminal:closed');
-            if (this._onSocketDisconnect) {
-                this.socket.off('disconnect', this._onSocketDisconnect);
-            }
-        }
+        this._bindSocket(activeSocket);
+        var reattach = force && this.connected;
+        this.connected = true;
         this.connecting = false;
-        this.connected = false;
-        if (!silent && this.term) {
-            this.term.writeln('\r\n\x1b[33mTerminal disconnected.\x1b[0m\r\n');
+
+        // A forced attach clears a stuck run (e.g. reply lost after a network
+        // hiccup) without discarding the visible scrollback.
+        if (force) {
+            this.running = false;
+            this.activeMsgId = null;
+            this._inputMode = null;
+            this._pendingLines = [];
+            this._line = '';
+            this._cursor = 0;
+            this._clearFinishTimers();
+        }
+
+        this._clearKernelRetry();
+        this._setActionLabel(this._t('terminalReconnect', 'Reconnect'));
+        this.setStatus('connected', this._t('terminalConnected', 'Connected'));
+        this._lastNotice = null;
+        this._banner(reattach);
+        this._showPrompt();
+        this.fit();
+        if (this.term) this.term.focus();
+    }
+
+    _banner(reattach) {
+        this._clearDrawnInput();
+        this._ensureNewline();
+        if (reattach) {
+            this._write('\x1b[2mReattached to the kernel console.\x1b[0m\r\n');
+            return;
+        }
+        this._write('\x1b[1mPhonos kernel console\x1b[0m ' +
+            '\x1b[2m— runs in your notebook kernel, sharing its variables\x1b[0m\r\n');
+        this._write('\x1b[2mEnter runs · Shift+Enter new line · ↑/↓ history · ' +
+            'Ctrl+C interrupt · Ctrl+L clear\x1b[0m\r\n');
+    }
+
+    _resetConsole() {
+        this.running = false;
+        this.activeMsgId = null;
+        this._inputMode = null;
+        this._pendingLines = [];
+        this._line = '';
+        this._cursor = 0;
+        this._history = [];
+        this._historyPos = -1;
+        this._executionCount = 0;
+        this._clearFinishTimers();
+        this._inputDrawn = false;
+        this._inputRows = 1;
+        this._inputCursorRow = 0;
+        if (this.term) {
+            try { this.term.reset(); } catch (e) { /* ignore */ }
+        }
+        this._atLineStart = true;
+    }
+
+    _clearFinishTimers() {
+        if (this._finishTimer) {
+            clearTimeout(this._finishTimer);
+            this._finishTimer = null;
+        }
+        if (this._safetyTimer) {
+            clearTimeout(this._safetyTimer);
+            this._safetyTimer = null;
+        }
+        if (this._startTimer) {
+            clearTimeout(this._startTimer);
+            this._startTimer = null;
+        }
+        if (this._interruptTimer) {
+            clearTimeout(this._interruptTimer);
+            this._interruptTimer = null;
         }
     }
-    
+
+    // Called when the notebook kernel becomes ready (including after a socket
+    // reconnect) and when the user switches back to the Terminal tab.
+    onKernelReady() {
+        if (!this.term || !this._panelActive()) return;
+        if (this.connected && this.sessionId === (this.module.kernel && this.module.kernel.sessionId)) return;
+        this.connect();
+    }
+
+    reconnectIfActive() {
+        if (!this.term || !this._panelActive()) return;
+        this.connect({ force: true });
+    }
+
+    restart() {
+        if (!this.term) return;
+        if (!this._panelActive()) return;
+        this._resetConsole();
+        this.connect({ force: true });
+    }
+
+    disconnect() {
+        this._unbindSocket();
+        this.socket = null;
+        this.connected = false;
+        this.connecting = false;
+        this.running = false;
+        this.activeMsgId = null;
+        this._inputMode = null;
+        this._pendingLines = [];
+        this._line = '';
+        this._cursor = 0;
+        this._inputDrawn = false;
+        this._inputRows = 1;
+        this._inputCursorRow = 0;
+        this._clearFinishTimers();
+        this.setStatus('idle', this._t('terminalDisconnected', 'Disconnected'));
+        this._setActionLabel(this._t('terminalReconnect', 'Reconnect'));
+        this._notice('Detached from the kernel console.');
+    }
+
     fit() {
-        if (this.fitAddon) this.fitAddon.fit();
+        if (!this.term || !this.fitAddon) return;
+        // A hidden panel reports a zero-size box; fitting then would collapse
+        // the console to 1×1 and it would stay broken when reopened.
+        if (!this._visible()) return;
+        // The drawn input row is positioned with the *old* column count.
+        // Erase it before the reflow and redraw it afterwards with the new
+        // geometry, otherwise the cursor lands in the wrong place.
+        var hadInput = this._inputDrawn;
+        if (hadInput) {
+            this._clearDrawnInput();
+            this._flushWrites();
+        }
+        try {
+            this.fitAddon.fit();
+        } catch (e) { /* ignore */ }
+        if (hadInput) this._redrawInput();
+    }
+
+    // ------------------------------------------------------------------
+    // Input
+    // ------------------------------------------------------------------
+
+    _handleInput(data) {
+        if (!this.term || !this.connected || !data) return;
+
+        if (this._inputMode) {
+            this._handleInputReplyKeys(data);
+            return;
+        }
+        if (this.running) {
+            // The kernel is busy. Ctrl+C interrupts, everything else waits.
+            if (data === '\x03') this._interrupt();
+            return;
+        }
+
+        // A pasted block with newlines becomes one multi-line submission
+        // instead of being executed line by line.
+        if (data.length > 1 && /[\r\n]/.test(data)) {
+            this._insertPastedBlock(data);
+            return;
+        }
+
+        // A paste without newlines is inserted in one step. Only plain text
+        // qualifies: escape sequences (arrows, Home/End, Delete) also arrive as
+        // multi-character chunks and must reach the key handler below.
+        if (data.length > 1 && !/[\x00-\x1f]/.test(data)) {
+            this._insertPastedText(data);
+            return;
+        }
+
+        for (var i = 0; i < data.length; i += 1) {
+            var ch = data[i];
+            if (ch === '\x1b') {
+                var consumed = this._handleEscape(data.slice(i, i + 4));
+                if (consumed > 0) { i += consumed - 1; continue; }
+            }
+            if (ch === '\r' || ch === '\n') { this._submit(); continue; }
+            if (ch === '\x7f' || ch === '\b') { this._backspace(); continue; }
+            if (ch === '\x03') { this._clearLine(); continue; }
+            if (ch === '\x0c') {
+                try { this.term.clear(); } catch (e) { /* ignore */ }
+                this._inputDrawn = false;
+                this._inputRows = 1;
+                this._inputCursorRow = 0;
+                this._write('\r');
+                this._redrawInput();
+                continue;
+            }
+            if (ch === '\x01') { this._cursor = 0; this._redrawInput(); continue; }
+            if (ch === '\x05') { this._cursor = this._line.length; this._redrawInput(); continue; }
+            if (ch === '\x15') {
+                this._line = this._line.slice(this._cursor);
+                this._cursor = 0;
+                this._redrawInput();
+                continue;
+            }
+            if (ch < ' ') continue;
+            this._insertText(ch);
+        }
+    }
+
+    _handleEscape(seq) {
+        if (seq.indexOf('\x1b[A') === 0) { this._historyPrev(); return 3; }
+        if (seq.indexOf('\x1b[B') === 0) { this._historyNext(); return 3; }
+        if (seq.indexOf('\x1b[C') === 0) {
+            if (this._cursor < this._line.length) { this._cursor += 1; this._redrawInput(); }
+            return 3;
+        }
+        if (seq.indexOf('\x1b[D') === 0) {
+            if (this._cursor > 0) { this._cursor -= 1; this._redrawInput(); }
+            return 3;
+        }
+        if (seq.indexOf('\x1b[H') === 0) {
+            this._cursor = 0;
+            this._redrawInput();
+            return 3;
+        }
+        if (seq.indexOf('\x1b[1~') === 0) {
+            this._cursor = 0;
+            this._redrawInput();
+            return 4;
+        }
+        if (seq.indexOf('\x1b[F') === 0) {
+            this._cursor = this._line.length;
+            this._redrawInput();
+            return 3;
+        }
+        if (seq.indexOf('\x1b[4~') === 0) {
+            this._cursor = this._line.length;
+            this._redrawInput();
+            return 4;
+        }
+        if (seq.indexOf('\x1b[3~') === 0) { this._deleteForward(); return 4; }
+        return 0;
+    }
+
+    _promptForLine() {
+        if (this._inputMode) return this._inputMode.prompt || '';
+        if (this._pendingLines.length) return '   ...: ';
+        return this._promptText;
+    }
+
+    _redrawInput() {
+        if (!this.term) return;
+        this._clearDrawnInput();
+        var m = this._inputMetrics();
+        this._write(m.prompt + m.value);
+        // After writing, the cursor sits at the end of the text. Move it to
+        // the logical editing position row by row instead of assuming the
+        // text fits on one line.
+        if (m.rows > 1) this._write('\x1b[' + (m.rows - 1) + 'A');
+        if (m.targetRow > 0) this._write('\x1b[' + m.targetRow + 'B');
+        this._write('\r');
+        if (m.targetCol > 0) this._write('\x1b[' + m.targetCol + 'C');
+        this._inputDrawn = true;
+        this._inputRows = m.rows;
+        this._inputCursorRow = m.targetRow;
+        this._atLineStart = false;
+    }
+
+    // The visible value differs from the stored one while a password is
+    // requested, so masking lives in one place.
+    _inputValue() {
+        if (this._inputMode && this._inputMode.password) {
+            return new Array(this._line.length + 1).join('*');
+        }
+        return this._line;
+    }
+
+    _inputMetrics() {
+        var prompt = this._promptForLine();
+        var value = this._inputValue();
+        var cols = Math.max(1, (this.term && this.term.cols) || 80);
+        var width = prompt.length + value.length;
+        var rows = Math.max(1, Math.ceil(width / cols));
+        var logical = prompt.length + this._cursor;
+        var targetRow = Math.min(rows - 1, Math.floor(logical / cols));
+        var targetCol = logical % cols;
+        return {
+            prompt: prompt,
+            value: value,
+            rows: rows,
+            targetRow: targetRow,
+            targetCol: targetCol
+        };
+    }
+
+    _clearDrawnInput() {
+        if (!this._inputDrawn) return;
+        var rows = Math.max(1, this._inputRows || 1);
+        var curRow = Math.min(rows - 1, Math.max(0, this._inputCursorRow || 0));
+        // Get to the last input row, then to the first, then erase downward.
+        if (curRow !== rows - 1) this._write('\x1b[' + (rows - 1 - curRow) + 'B');
+        if (rows > 1) this._write('\x1b[' + (rows - 1) + 'A');
+        this._write('\r\x1b[J');
+        this._inputDrawn = false;
+        this._inputRows = 1;
+        this._inputCursorRow = 0;
+        this._atLineStart = true;
+    }
+
+    _insertText(text) {
+        this._line = this._line.slice(0, this._cursor) + text + this._line.slice(this._cursor);
+        this._cursor += text.length;
+        this._redrawInput();
+    }
+
+    _insertNewline() {
+        if (!this.connected || this.running || this._inputMode) return;
+        var prompt = this._promptForLine();
+        var row = this._line;
+        this._pendingLines.push(row);
+        this._line = '';
+        this._cursor = 0;
+        this._clearDrawnInput();
+        this._write(prompt + row + '\r\n');
+        this._redrawInput();
+    }
+
+    _insertPastedBlock(text) {
+        if (!this.connected || this.running || this._inputMode) return;
+        var normalized = text.replace(/\r\n?/g, '\n');
+        var parts = normalized.split('\n');
+        if (parts.length && parts[parts.length - 1] === '') parts.pop();
+        if (!parts.length) return;
+
+        // The first pasted line continues the row the cursor is on; rows
+        // already committed above the cursor are drawn and must not be
+        // reprinted, or the block would appear twice.
+        if (this._line) parts[0] = this._line + parts[0];
+        var firstNew = this._pendingLines.length;
+        var allPending = this._pendingLines.concat(parts.slice(0, -1));
+        this._pendingLines = allPending;
+        this._line = parts[parts.length - 1];
+        this._cursor = this._line.length;
+
+        this._clearDrawnInput();
+        for (var i = firstNew; i < allPending.length; i += 1) {
+            this._write((i === 0 ? this._promptText : '   ...: ') + allPending[i] + '\r\n');
+        }
+        this._redrawInput();
+    }
+
+    _insertPastedText(text) {
+        if (!this.connected || this.running || this._inputMode) return;
+        var clean = String(text).replace(/[\x00-\x1f]/g, '');
+        if (!clean) return;
+        if (this._cursor === this._line.length) {
+            this._line += clean;
+        } else {
+            this._line = this._line.slice(0, this._cursor) + clean + this._line.slice(this._cursor);
+        }
+        this._cursor += clean.length;
+        this._redrawInput();
+    }
+
+    _backspace() {
+        if (this._cursor > 0) {
+            this._line = this._line.slice(0, this._cursor - 1) + this._line.slice(this._cursor);
+            this._cursor -= 1;
+            this._redrawInput();
+            return;
+        }
+        // At column 0 there is nothing left to delete on this row. Joining it
+        // with the block line above is deliberately not supported: the row
+        // above is already drawn, so the block would be submitted twice.
+    }
+
+    _deleteForward() {
+        if (this._cursor < this._line.length) {
+            this._line = this._line.slice(0, this._cursor) + this._line.slice(this._cursor + 1);
+            this._redrawInput();
+        }
+    }
+
+    _clearLine() {
+        this._line = '';
+        this._cursor = 0;
+        this._redrawInput();
+    }
+
+    _historyPrev() {
+        if (!this._history.length) return;
+        // ↑/↓ only edit the current line. Recalling while a multi-line block
+        // is open would leave the already-drawn block above the cursor and
+        // the next Enter would submit both.
+        if (this._pendingLines.length) return;
+        if (this._historyPos === -1) {
+            this._historyDraft = this._line;
+            this._historyPos = this._history.length - 1;
+        } else if (this._historyPos > 0) {
+            this._historyPos -= 1;
+        }
+        this._recallHistory(this._history[this._historyPos] || '');
+    }
+
+    _historyNext() {
+        if (this._pendingLines.length) return;
+        if (this._historyPos === -1) return;
+        this._historyPos += 1;
+        if (this._historyPos >= this._history.length) {
+            this._historyPos = -1;
+            this._recallHistory(this._historyDraft || '');
+        } else {
+            this._recallHistory(this._history[this._historyPos] || '');
+        }
+    }
+
+    _recallHistory(code) {
+        if (code.indexOf('\n') === -1) {
+            this._line = code;
+            this._cursor = code.length;
+            this._redrawInput();
+            return;
+        }
+        // A multi-line entry is drawn as a fresh block so the continuation
+        // lines are visible and Enter submits it exactly once.
+        this._clearLine();
+        this._insertPastedBlock(code + '\n');
+    }
+
+    _rememberHistory(code) {
+        if (!code) return;
+        if (this._history[this._history.length - 1] !== code) {
+            this._history.push(code);
+            if (this._history.length > 200) this._history.shift();
+        }
+        this._historyPos = -1;
+        this._historyDraft = '';
+    }
+
+    _submit() {
+        var lines = this._pendingLines.concat([this._line]);
+        var code = lines.join('\n');
+        var blank = !this._pendingLines.length && !this._line.trim();
+        var prompt = this._promptText;
+        this._pendingLines = [];
+        this._line = '';
+        this._cursor = 0;
+        this._clearDrawnInput();
+
+        if (blank) {
+            this._showPrompt();
+            return;
+        }
+
+        // Echo the submitted block exactly as it was edited. Redrawing it (and
+        // not just emitting a newline) keeps the scrollback consistent when
+        // the line wrapped or was pasted as a block.
+        for (var i = 0; i < lines.length; i += 1) {
+            this._write((i === 0 ? prompt : '   ...: ') + lines[i] + '\r\n');
+        }
+        this._rememberHistory(code);
+        this.running = true;
+        this.activeMsgId = null;
+        this._atLineStart = true;
+        this.setStatus('busy', this._t('terminalRunning', 'Running…'));
+        this._setActionLabel(this._t('terminalInterrupt', 'Interrupt'));
+
+        var self = this;
+        // A bounded watchdog: if the kernel dies mid-run without an
+        // execute_reply the prompt must come back instead of locking the
+        // panel forever.
+        this._safetyTimer = setTimeout(function () {
+            self._safetyTimer = null;
+            if (self.running) {
+                self._finishRun(null, 'No reply from the kernel. The run may still be executing.');
+            }
+        }, 15 * 60 * 1000);
+
+        // The backend acknowledges a console line immediately (before the
+        // kernel runs it). No acknowledgement means the service does not
+        // support the console at all, so fail fast instead of hanging.
+        this._startTimer = setTimeout(function () {
+            self._startTimer = null;
+            if (self.running && !self.activeMsgId) {
+                self._finishRun(null, 'No response from the kernel console service.');
+            }
+        }, 8000);
+
+        try {
+            this.socket.emit('console:execute', { session_id: this.sessionId, code: code });
+        } catch (e) {
+            this._finishRun(null, 'Console is not connected.');
+        }
+    }
+
+    _showPrompt() {
+        this._line = '';
+        this._cursor = 0;
+        this._pendingLines = [];
+        var next = (this._executionCount || 0) + 1;
+        this._promptText = 'In [' + next + ']: ';
+        this.setStatus('connected', this._t('terminalReady', 'Ready'));
+        this._setActionLabel(this._t('terminalReconnect', 'Reconnect'));
+        this._redrawInput();
+    }
+
+    _finishRun(executionCount, errorMessage) {
+        this._clearFinishTimers();
+        this.running = false;
+        this.activeMsgId = null;
+        this._inputMode = null;
+        if (typeof executionCount === 'number' && executionCount >= 0) {
+            this._executionCount = executionCount;
+        }
+        this._ensureNewline();
+        if (errorMessage) {
+            this._write('\x1b[31m' + String(errorMessage) + '\x1b[0m');
+            this._write('\r\n');
+        }
+        this._showPrompt();
+    }
+
+    _interrupt() {
+        if (!this.connected || !this.sessionId) return;
+        this._write('^C\r\n');
+        this._atLineStart = true;
+        this._inputMode = null;
+        this.setStatus('waiting', this._t('terminalInterrupting', 'Interrupting…'));
+        try {
+            this.socket.emit('notebook:interrupt', { session_id: this.sessionId });
+        } catch (e) { /* socket went away */ }
+
+        // Interrupts are normally confirmed by the kernel's execute_reply. If
+        // that reply never arrives (dead kernel, lost socket) the panel must
+        // not stay locked on "Interrupting…" until the 15 minute watchdog.
+        var self = this;
+        if (this._interruptTimer) clearTimeout(this._interruptTimer);
+        this._interruptTimer = setTimeout(function () {
+            self._interruptTimer = null;
+            if (self.running) {
+                self._finishRun(null, 'The kernel did not confirm the interrupt. Use "Restart console" if it stays stuck.');
+            }
+        }, 10000);
+    }
+
+    // Public: the status-bar button turns into "Interrupt" while a line runs.
+    interrupt() {
+        this._interrupt();
+    }
+
+    // ------------------------------------------------------------------
+    // Kernel input() / getpass() requests
+    // ------------------------------------------------------------------
+
+    _handleInputReplyKeys(data) {
+        if (data === '\r' || data === '\n') {
+            var value = this._line;
+            this._inputMode = null;
+            this._line = '';
+            this._cursor = 0;
+            this._write('\r\n');
+            try {
+                this.socket.emit('notebook:input_reply', {
+                    session_id: this.sessionId,
+                    value: value
+                });
+            } catch (e) {
+                this._finishRun(null, 'Console is not connected.');
+            }
+            return;
+        }
+        if (data === '\x7f' || data === '\b') {
+            if (this._cursor > 0) {
+                this._line = this._line.slice(0, this._cursor - 1) + this._line.slice(this._cursor);
+                this._cursor -= 1;
+                if (this._inputMode.password) this._write('\b \b');
+                else this._redrawInput();
+            }
+            return;
+        }
+        if (data === '\x03') { this._interrupt(); return; }
+        var text = data.replace(/[\x00-\x1f]/g, '');
+        if (!text) return;
+        this._line += text;
+        this._cursor = this._line.length;
+        if (this._inputMode.password) {
+            // Mask the value: still echo something so the user sees that the
+            // keystrokes arrived (a fully silent prompt looks broken).
+            this._write(new Array(text.length + 1).join('*'));
+        } else {
+            this._redrawInput();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Output routing (called by KernelManager before cell handling)
+    // ------------------------------------------------------------------
+
+    handleOutput(data) {
+        if (!data) return false;
+        if (this.running && this.activeMsgId) {
+            if (data.msg_id !== this.activeMsgId) return false;
+            // While the kernel is waiting for input() the prompt row is drawn;
+            // output printed in that window must not overwrite it.
+            var redraw = this._inputDrawn;
+            if (redraw) {
+                this._clearDrawnInput();
+                this._ensureNewline();
+            }
+            this._renderOutput(data);
+            if (redraw) this._redrawInput();
+            return true;
+        }
+        // Output a console run produced after its execute_reply (a background
+        // thread printing, a logging handler). There is no cell to route it
+        // to, so show it above the prompt instead of dropping it.
+        if (!this.running && data.console_run && this.connected && !this._inputMode) {
+            this._clearDrawnInput();
+            this._ensureNewline();
+            this._renderOutput(data);
+            this._redrawInput();
+            return true;
+        }
+        return false;
+    }
+
+    handleReply(data) {
+        if (!this.running || !this.activeMsgId) return false;
+        if (!data || data.msg_id !== this.activeMsgId) return false;
+        if (this._finishTimer) return true;
+
+        // IOPub output can arrive just after the shell reply. Hold the prompt
+        // for a beat so a trailing traceback/stream is not cut off.
+        var self = this;
+        var count = (typeof data.execution_count === 'number')
+            ? data.execution_count
+            : this._executionCount;
+        this._finishTimer = setTimeout(function () {
+            self._finishTimer = null;
+            if (!self.running) return;
+            self._finishRun(count, null);
+        }, 200);
+        return true;
+    }
+
+    handleInputRequest(data) {
+        if (!this.running || !this.activeMsgId) return false;
+        if (!data || data.msg_id !== this.activeMsgId) return false;
+
+        this._inputMode = {
+            prompt: data.prompt || 'Input: ',
+            password: Boolean(data.password)
+        };
+        this._line = '';
+        this._cursor = 0;
+        this._ensureNewline();
+        this._redrawInput();
+        this._atLineStart = false;
+        this.setStatus('waiting', this._t('terminalAwaitingInput', 'Waiting for input…'));
+        return true;
+    }
+
+    _renderOutput(data) {
+        var type = data.output_type;
+
+        if (type === 'stream') {
+            var text = data.text || '';
+            var out = text.replace(/\r?\n/g, '\r\n');
+            if (data.name === 'stderr' && out.indexOf('\x1b') === -1) {
+                out = '\x1b[31m' + out + '\x1b[0m';
+            }
+            this._write(out);
+            return;
+        }
+
+        if (type === 'execute_result' || type === 'display_data') {
+            var payload = data.data || {};
+            if (payload['text/plain'] !== undefined) {
+                this._write(String(payload['text/plain']).replace(/\r?\n/g, '\r\n') + '\r\n');
+            } else {
+                var mimes = Object.keys(payload);
+                this._write('\x1b[2m[' + (mimes[0] || 'output') + ']\x1b[0m\r\n');
+            }
+            return;
+        }
+
+        if (type === 'error') {
+            var tb = data.traceback;
+            if (Array.isArray(tb) && tb.length) {
+                this._write(tb.join('\r\n').replace(/\r?\n/g, '\r\n') + '\r\n');
+            } else {
+                this._write('\x1b[31m' + (data.ename || 'Error') + ': ' +
+                    (data.evalue || '') + '\x1b[0m\r\n');
+            }
+        }
     }
 }
-
-// ============================================================================ 
-// KERNEL MANAGER
-// ============================================================================ 
 
 class KernelManager {
     constructor(module) {
@@ -11050,9 +12053,15 @@ class KernelManager {
 
         this.socket.on('notebook:joined', (data) => {
             console.log('Joined kernel session:', data);
+            this.reconnectAttempts = 0;
             this.connectionStatus = 'connected';
             this._resolveJoinWait();
             this.updateUI('idle');
+            // If the Terminal tab was opened while the kernel was still
+            // starting, attach the shell now that the session is live.
+            if (this.module && this.module.terminal && this.module.terminal.onKernelReady) {
+                this.module.terminal.onKernelReady();
+            }
             this.module.showToast(window.i18n ? window.i18n.t('notebook.kernelReady') : 'Kernel ready', 2000);
         });
 
@@ -11108,12 +12117,24 @@ class KernelManager {
             }
         });
         
-        this.socket.on('reconnect', () => {
+        const onReconnect = () => {
             console.log('Socket reconnected');
+            this.reconnectAttempts = 0;
             if (this.sessionId) {
                 this.socket.emit('notebook:join', { session_id: this.sessionId });
             }
-        });
+            // Re-attach the console to the same kernel; a running console line
+            // keeps executing server-side and its reply is delivered after the
+            // rejoin.
+            if (this.module && this.module.terminal && this.module.terminal.reconnectIfActive) {
+                this.module.terminal.reconnectIfActive();
+            }
+        };
+        if (this.socket.io && typeof this.socket.io.on === 'function') {
+            this.socket.io.on('reconnect', onReconnect);
+        } else {
+            this.socket.on('reconnect', onReconnect);
+        }
         
         this.socket.on('notebook:execute_started', (data) => {
             this.pendingExecutions.set(data.msg_id, data.cell_id);
@@ -11171,6 +12192,12 @@ class KernelManager {
         });
 
         this.socket.on('notebook:output', (data) => {
+            // A kernel-console run streams to the Terminal panel; it has no
+            // cell, so it must not fall through to the cell router.
+            if (this.module && this.module.terminal && this.module.terminal.handleOutput &&
+                this.module.terminal.handleOutput(data)) {
+                return;
+            }
             // Prefer pendingExecutions (active execution), fall back to
             // data.cell_id for replayed buffered outputs after reconnect.
             const cellId = this.pendingExecutions.get(data.msg_id) || data.cell_id;
@@ -11192,6 +12219,13 @@ class KernelManager {
         });
 
         this.socket.on('notebook:execute_reply', (data) => {
+            if (this.module && this.module.terminal && this.module.terminal.handleReply &&
+                this.module.terminal.handleReply(data)) {
+                if (window.NotebookModule && NotebookModule._scheduleWorkspaceRefresh) {
+                    NotebookModule._scheduleWorkspaceRefresh();
+                }
+                return;
+            }
             const msgId = data.msg_id;
             const cellId = this.pendingExecutions.get(msgId) || data.cell_id;
             this.pendingExecutions.delete(msgId);
@@ -11261,6 +12295,10 @@ class KernelManager {
         });
 
         this.socket.on('notebook:input_request', (data) => {
+            if (this.module && this.module.terminal && this.module.terminal.handleInputRequest &&
+                this.module.terminal.handleInputRequest(data)) {
+                return;
+            }
             this.module.showInputDialog(data);
         });
 
@@ -12189,14 +13227,14 @@ const CollaborationManager = {
             // stale in-memory cells and its next 30s autosave would silently
             // overwrite the restore. Reload the restored cells locally and
             // clear the dirty flag so autosave has nothing stale to save.
-            // Copilot changed cells (notebook_edit): show them now, so this tab's autosave cannot undo the
+            // Pandora changed cells (notebook_edit): show them now, so this tab's autosave cannot undo the
             // edit. The previous version is a restore point in History.
             this.socket.on('notebook:copilot_edit', (data) => {
                 if (!data || String(data.notebook_id) !== String(this.notebookId)) return;
                 if (window.NotebookModule && typeof NotebookModule.loadCells === 'function' && data.cells) {
                     NotebookModule.loadCells(data.cells);
                 }
-                var msg = 'Copilot changed this notebook' + (data.summary ? ': ' + data.summary : '') + ' (undo in History).';
+                var msg = 'Pandora changed this notebook' + (data.summary ? ': ' + data.summary : '') + ' (undo in History).';
                 if (window.Toast) { Toast.info ? Toast.info(msg) : Toast.success(msg); } else { console.info('[Collab]', msg); }
             });
 
@@ -12975,7 +14013,7 @@ const HistoryManager = {
                     <textarea id="commit-message-input" placeholder="${NbT('commitMessagePlaceholder', 'Describe your changes...')}" rows="3" style="width:100%;background:var(--bg-secondary);color:var(--text-primary);border:1px solid var(--border-color);border-radius: var(--r-ui, 0px);padding:8px;resize:vertical;"></textarea>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn btn-secondary" onclick="this.closest('.modal-overlay').remove()">${window.i18n ? window.i18n.t('cancel') : 'Cancel'}</button>
+                    <button class="btn btn-secondary" onclick="this.closest('.modal-overlay').remove()">${window.i18n ? window.i18n.t('common.cancel') : 'Cancel'}</button>
                     <button class="btn btn-primary" id="commit-confirm-btn">${NbT('commit', 'Commit')}</button>
                 </div>
             </div>
@@ -13087,7 +14125,7 @@ const HistoryManager = {
                         </div>
                     </div>
                     <div class="modal-footer">
-                        <button class="btn btn-secondary" onclick="this.closest('.modal-overlay').remove()">${window.i18n ? window.i18n.t('close') : 'Close'}</button>
+                        <button class="btn btn-secondary" onclick="this.closest('.modal-overlay').remove()">${window.i18n ? window.i18n.t('common.close') : 'Close'}</button>
                         <button class="btn btn-primary restore-commit-btn" data-hash="${entry.commit_hash}" style="background:#d97706;">${NbT('restoreThisVersion', 'Restore this version')}</button>
                     </div>
                 </div>
@@ -13222,7 +14260,7 @@ const HistoryManager = {
                             </div>
                         </div>
                         <div class="modal-footer">
-                            <button class="btn btn-secondary" onclick="this.closest('.modal-overlay').remove()">${window.i18n ? window.i18n.t('close') : 'Close'}</button>
+                            <button class="btn btn-secondary" onclick="this.closest('.modal-overlay').remove()">${window.i18n ? window.i18n.t('common.close') : 'Close'}</button>
                             <button class="btn btn-primary" id="nb-history-compare-restore" data-hash="${this.compareTarget}" style="background:#d97706;">${NbT('restoreTargetVersion', 'Restore target version')}</button>
                         </div>
                     </div>
@@ -13288,8 +14326,8 @@ window.HistoryManager = HistoryManager;
 })();
 
 
-// What Copilot sees on this page (agent-context.js): the open notebook, the selected cell and the kernel state.
-// No cell outputs or file contents: Copilot reads those with notebook_read when it needs them.
+// What Pandora sees on this page (agent-context.js): the open notebook, the selected cell and the kernel state.
+// No cell outputs or file contents: Pandora reads those with notebook_read when it needs them.
 window.PhonosNotebookContext = function () {
     var nb = window.NotebookModule;
     if (!nb || !nb.notebook || !nb.notebookId) return null;

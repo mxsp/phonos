@@ -22,14 +22,17 @@ SANDBOX_DIR = Path(__file__).resolve().parents[1] / "deploy" / "sandbox"
 
 
 @pytest.fixture
-def docker():
+def docker(monkeypatch):
     fake = FakeDocker()
     cm.set_client(fake)
+    monkeypatch.setattr(sbx, "_shared", lambda: None)  # no shared (Redis) clock in these tests
     sbx._last_used.clear()
     sbx._building.update({"thread": None, "error": "", "image": ""})
+    sbx.configure({})
     yield fake
     cm.set_client(None)
     sbx._last_used.clear()
+    sbx.configure({})
 
 
 def test_recipe_is_scientific_python_and_ships_the_repl():
@@ -55,6 +58,7 @@ def test_create_body_is_locked_down():
 
 
 def test_nothing_is_built_until_an_admin_prepares_it(docker):
+    sbx.configure({"sandbox_deploy": "on_demand"})  # the operator turned automatic deployment off
     with pytest.raises(sbx.SandboxNotPrepared, match="Prepare sandbox"):
         sbx.ensure(3)
     assert docker.builds == []  # explicit start: no automatic image build

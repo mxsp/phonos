@@ -319,6 +319,17 @@ class CSSAssetTestCase(unittest.TestCase):
     def test_standalone_templates_load_new_css(self):
         self.assertIn('custom-models-spa.css', self._read('templates/custom_models.html'))
 
+    def test_model_pickers_request_other_users_public_models(self):
+        """/api/user-models leaves other users' public models out unless asked
+        (include_public=true). The pickers filter on is_public, so they must ask,
+        or a model shared by someone else never shows up for anyone but its owner."""
+        app_js = self._read('static/js/app.js')
+        self.assertIn("fetch('/api/user-models?include_public=true'", app_js)  # ModelRegistry.load
+        self.assertIn("API.get('/api/user-models?include_public=true')", app_js)  # submit-job view
+        self.assertIn("API.get('/api/user-models?include_public=true')",
+                      self._read('static/js/flows_module.js'))
+        self.assertIn('include_public=True', self._read('phonos_app/routes/api_notebooks.py'))
+
 
 if __name__ == '__main__':
     unittest.main()

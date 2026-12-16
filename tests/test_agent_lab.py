@@ -269,8 +269,9 @@ def test_copilot_ui_shown_by_default_and_can_be_hidden(agent_client, monkeypatch
     monkeypatch.delenv("PHONOS_SHOW_COPILOT", raising=False)
     page = client.get("/dashboard").get_data(as_text=True)
     assert 'copilot: "on"' in page
-    assert 'aria-label="Copilot"' in page
+    assert 'aria-label="Pandora"' in page
     assert 'id="phonos-agent-root"' in page and "js/agent.js" in page and "css/agent.css" in page
+    assert "js/copilot-prompt-examples.js" in page   # the rotating example feed is shared with /agent
     assert 'id="pa-header-toggle"' in page
 
     monkeypatch.setenv("PHONOS_SHOW_COPILOT", "0")
@@ -278,4 +279,6 @@ def test_copilot_ui_shown_by_default_and_can_be_hidden(agent_client, monkeypatch
     assert 'copilot: ""' in page
     assert 'aria-label="Copilot"' not in page
     assert 'id="phonos-agent-root"' not in page and "js/agent.js" not in page
-    assert client.get("/agent").status_code == 200  # the page itself still works
+    agent_page = client.get("/agent")
+    assert agent_page.status_code == 200  # the page itself still works
+    assert "js/copilot-prompt-examples.js" in agent_page.get_data(as_text=True)

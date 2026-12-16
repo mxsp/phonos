@@ -76,12 +76,12 @@ _MAX_BUFFERED_OUTPUTS = 500  # Max output messages to buffer per session
 # when the msg_id is not in its pendingExecutions map (e.g. after page refresh).
 _msg_to_cell: dict[str, str] = {}
 
-# Copilot runs cells through the same path as the browser (register_notebook_socket_handlers fills this).
+# Pandora runs cells through the same path as the browser (register_notebook_socket_handlers fills this).
 _AGENT: dict = {}
 
 
 def agent_execute(user: dict, session_id: str, cell_id: str, code: str, cell_type: str = 'code') -> str:
-    """Run a cell for Copilot in the user's live kernel; returns the msg_id (outputs go to the session buffer
+    """Run a cell for Pandora in the user's live kernel; returns the msg_id (outputs go to the session buffer
     and to every open notebook tab, as for a browser run). Raises RuntimeError with a readable reason."""
     fn = _AGENT.get('execute')
     if fn is None:
@@ -120,7 +120,7 @@ def session_outputs(session_id: str) -> dict:
 
 def _ensure_kernel_listeners(socketio, session_id: str, room: str, session) -> None:
     """Start the reply reader, reply drainer and IOPub listener for a session once (shared by
-    ``notebook:join`` and Copilot runs, so outputs are captured even when no tab is open)."""
+    ``notebook:join`` and Pandora runs, so outputs are captured even when no tab is open)."""
     if session is not None and getattr(session, 'is_virtual', False):
         return
     if not session or not session._reply_reader_started:
@@ -187,9 +187,19 @@ def _clear_cell_buffer(session_id: str, cell_id: str):
 
 
 def _emit_and_buffer(socketio, event: str, data: dict, room: str, session_id: Optional[str] = None):
-    """Emit a SocketIO event and buffer it for replay if a session_id is provided."""
+    """Emit a SocketIO event and buffer it for replay if a session_id is provided.
+
+    Console runs (see ``_console_msgs``) are streamed but never buffered: they
+    belong to no cell, so replaying them after a reload would only evict real
+    cell output from the bounded buffer. They are tagged so a client can route
+    freestanding output that arrives after the execute_reply (background
+    threads, logging) into the console instead of dropping it.
+    """
+    is_console = isinstance(data, dict) and data.get('msg_id') in _console_msgs
+    if is_console:
+        data['console_run'] = True
     socketio.emit(event, data, room=room, namespace='/notebook')
-    if session_id:
+    if session_id and not is_console:
         _buffer_output(session_id, event, data)
 
 
@@ -264,6 +274,12 @@ def _handle_execute_reply(
         'execution_count': execution_count,
         'duration_ms': duration_ms
     }, room=room, session_id=session_id)
+
+    # Keep console attribution for a short while after the reply: a background
+    # thread started by the console line may still print to stdout, and that
+    # output must be routed to the console and kept out of the cell replay
+    # buffer. Entries are pruned by TTL and by the registry cap.
+    _prune_console_msgs()
 
 
 def get_user_from_session():
@@ -342,11 +358,9 @@ def register_notebook_socket_handlers(socketio):
         if sid in _output_tasks:
             del _output_tasks[sid]
 
-        # Clean up any terminal exec process attached to this socket. Without
-        # this, closing the tab / refreshing / a network drop leaves the
-        # docker-exec'd bash process, its pty, and the background stream
-        # listener greenlet running forever inside the kernel container.
-        _close_terminal_socket(sid)
+        # The kernel console has no server-side process of its own: a running
+        # console line is an execute_request on the user's kernel and finishes
+        # (or is interrupted) there, so there is nothing to tear down here.
 
         # Clean up collaboration presence for this socket (sid-keyed).
         # Removing by sid means a user's other open tabs/sessions stay alive.
@@ -536,7 +550,7 @@ def register_notebook_socket_handlers(socketio):
 
     def _dispatch_kernel_cell(user, session, session_record, session_id, cell_id, code, raw_code):
         """Send one cell to a (local-Python or Jupyter) kernel and record it; returns the msg_id.
-        Shared by the browser (notebook:execute) and Copilot (agent_execute)."""
+        Shared by the browser (notebook:execute) and Pandora (agent_execute)."""
         # Zero-Docker Local Python Kernel sessions execute via HTTP subprocess worker
         if (getattr(session, 'connection_info', None) or {}).get('local_python'):
             return _handle_local_python_cell(user, session, session_record, cell_id, code, raw_code)
@@ -599,7 +613,7 @@ def register_notebook_socket_handlers(socketio):
 
     def _agent_execute(user, session_id, cell_id, code, cell_type='code'):
         if cell_type == 'wolfram':
-            raise RuntimeError('Copilot cannot run Wolfram cells; run them in the notebook.')
+            raise RuntimeError('Pandora cannot run Wolfram cells; run them in the notebook.')
         raw_code = code
         if cell_type in LANG_CELL_TYPES:
             code = _make_lang_shim(cell_type, raw_code)
@@ -615,7 +629,7 @@ def register_notebook_socket_handlers(socketio):
         if not session or session.status == 'dead':
             raise RuntimeError('The kernel session is gone. Ask the user to restart the kernel in the notebook.')
         if getattr(session, 'runtime_level', None) == 'wolfram' or getattr(session, 'is_virtual', False):
-            raise RuntimeError('Copilot cannot run cells in a Wolfram session.')
+            raise RuntimeError('Pandora cannot run cells in a Wolfram session.')
         _ensure_kernel_listeners(socketio, session_id, f'notebook:{session_id}', session)
         return _dispatch_kernel_cell(user, session, session_record, session_id, cell_id, code, raw_code)
 
@@ -1350,157 +1364,92 @@ def register_notebook_socket_handlers(socketio):
         finally:
             loop.close()
 
-    @socketio.on('terminal:start', namespace='/notebook')
+    # ============================================================================
+    # KERNEL CONSOLE (Terminal panel)
+    # ============================================================================
+    # The Terminal panel is a console onto the notebook kernel, not an OS
+    # shell. Each submitted line is an execute_request on the same kernel the
+    # cells run on, so imports, variables and the working directory are shared
+    # with the notebook. Outputs travel over the normal notebook pipeline
+    # (room ``notebook:<session>``) and the client matches them by msg_id.
+
+    @socketio.on('console:execute', namespace='/notebook')
     @notebook_auth_required
-    def handle_terminal_start(user, data):
-        """Start a terminal session in the kernel container"""
-        session_id = data.get('session_id')
-        cols = data.get('cols', 80)
-        rows = data.get('rows', 24)
+    def handle_console_execute(user, data):
+        """Run console input on the user's live notebook kernel."""
+        payload = data or {}
+        session_id = payload.get('session_id')
+        code = payload.get('code')
 
         if not session_id:
-            emit('terminal:error', {'message': 'No session ID provided'})
+            emit('console:error', {'message': 'No session ID provided'})
+            return
+        if not isinstance(code, str) or not code.strip():
+            emit('console:error', {'message': 'Nothing to run'})
+            return
+        if len(code) > _CONSOLE_MAX_CODE:
+            emit('console:error', {'message': 'Console input is too long'})
             return
 
-        session = kernel_manager.get_session(session_id)
-        if not session:
-            emit('terminal:error', {'message': 'Session not active'})
+        session, error = _resolve_console_session(session_id, user['id'])
+        if error:
+            emit('console:error', {'message': error})
+            return
+        if session.status == 'dead':
+            emit('console:error', {'message': 'Kernel is not running'})
+            return
+        if not session.container_ip or not session.connection_info:
+            emit('console:error', {'message': 'Kernel is still starting'})
             return
 
-        if session.user_id != user['id']:
-            logger.warning(
-                f"User {user['id']} attempted to open a terminal on session "
-                f"{session_id} owned by user {session.user_id}"
-            )
-            emit('terminal:error', {'message': 'Session not active'})
-            return
+        # Console runs are deliberately not attached to a cell. The cell id is
+        # only used for logging/attribution inside the kernel manager.
+        cell_id = f'console:{request.sid}'
 
-        if getattr(session, 'is_virtual', False):
-            # The zero-Docker local Python runtime has no container, but it does
-            # run on this server: give it a shell in the notebook workspace.
-            if (session.connection_info or {}).get('local_python'):
-                _start_local_terminal(session, socketio, cols=cols, rows=rows)
-                return
-            emit('terminal:error', {'message': 'Terminal is not available for Wolfram/cloud sessions'})
-            return
-
-        # A previous terminal is still attached to this socket (duplicate
-        # start, e.g. a fast double-click on the Terminal tab before
-        # 'terminal:ready' came back, or a stale entry from a session we
-        # never got a clean 'terminal:stop'/disconnect for). Close it first
-        # instead of overwriting the dict entry and orphaning the old
-        # docker exec process + stream listener greenlet.
-        _close_terminal_socket(request.sid)
+        # The console can be used right after the kernel starts, before the
+        # client's notebook:join has round-tripped. Joining here (idempotent)
+        # and making sure the listeners run guarantees the reply and streams
+        # for this very first console line are not dropped.
+        room = f'notebook:{session_id}'
+        try:
+            join_room(room)
+        except Exception:  # noqa: BLE001 - room join is best effort
+            pass
+        try:
+            _ensure_kernel_listeners(socketio, session_id, room, session)
+        except Exception as e:  # noqa: BLE001 - never block a run on listener setup
+            logger.warning(f"Console listener setup failed for {session_id}: {e}")
 
         try:
-            # Create exec instance using the low-level Docker API to obtain a raw TTY socket.
-            client = getattr(kernel_manager, 'docker_client', None)
-            if client is None or not hasattr(client, 'api'):
-                emit('terminal:error', {'message': 'Docker client is not available for container terminal'})
-                return
-            api = client.api
-            term_env = {
-                'TERM': 'xterm-256color',
-                'COLORTERM': 'truecolor',
-                'COLUMNS': str(int(cols or 80)),
-                'LINES': str(int(rows or 24)),
-            }
-
-            exec_id = None
-            last_err = None
-            attempts = (
-                (['/bin/bash', '-i'], 'notebook'),
-                (['/bin/bash', '-i'], None),
-                (['/bin/sh', '-i'], 'notebook'),
-                (['/bin/sh', '-i'], None),
-            )
-            for cmd, exec_user in attempts:
-                try:
-                    kwargs = dict(cmd=cmd, stdin=True, tty=True, environment=term_env)
-                    if exec_user:
-                        kwargs['user'] = exec_user
-                    exec_id = api.exec_create(session.container_id, **kwargs)['Id']
-                    break
-                except Exception as exc:
-                    last_err = exc
-                    continue
-
-            if not exec_id:
-                raise RuntimeError(f"Could not start shell in container: {last_err}")
-
-            # Start exec and get raw duplex socket
-            sock = api.exec_start(
-                exec_id,
-                detach=False,
-                tty=True,
-                socket=True
-            )
-
-            # Store socket + eventlet-safe queue for this user session
-            if not hasattr(kernel_manager, 'terminal_sockets'):
-                kernel_manager.terminal_sockets = {}
-
-            info = {
-                'socket': sock,
-                'exec_id': exec_id,
-                'out_queue': _real_queue.Queue(maxsize=512),
-                'closed': False,
-            }
-            kernel_manager.terminal_sockets[request.sid] = info
-
-            # Resize terminal (best effort — container shell may still be initializing)
-            try:
-                api.exec_resize(exec_id, height=int(rows or 24), width=int(cols or 80))
-            except Exception as resize_err:
-                logger.debug(f"Initial terminal resize skipped: {resize_err}")
-
-            # Read blocking Docker socket in a real OS thread and drain into SocketIO
-            # from an eventlet greenlet so neither the hub nor emits ever block/drop.
-            _real_threading.Thread(
-                target=_terminal_stream_listener,
-                args=(info, request.sid, socketio),
-                daemon=True,
-                name=f"terminal-docker-{request.sid[:8]}",
-            ).start()
-            socketio.start_background_task(_terminal_output_drainer, info, request.sid, socketio)
-
-            emit('terminal:ready', {'session_id': session_id})
-            logger.info(f"Terminal started for session {session_id}")
-
-        except Exception as e:
-            logger.error(f"Failed to start terminal: {e}")
-            emit('terminal:error', {'message': str(e)})
-
-    @socketio.on('terminal:input', namespace='/notebook')
-    def handle_terminal_input(data):
-        """Handle input from client terminal"""
-        input_data = data.get('data')
-        if not input_data:
+            msg_id = kernel_manager.execute_code_sync(session_id, code, cell_id)
+        except Exception as e:  # noqa: BLE001 - surfaced to the console
+            logger.error(f"Console execute failed for session {session_id}: {e}")
+            emit('console:error', {'message': str(e)})
             return
 
-        if hasattr(kernel_manager, 'terminal_sockets') and request.sid in kernel_manager.terminal_sockets:
-            try:
-                _terminal_write(kernel_manager.terminal_sockets[request.sid],
-                                input_data.encode('utf-8'))
-            except Exception as e:
-                logger.error(f"Terminal input error: {e}")
+        # Keep console output out of the cell replay buffer: a browser reload
+        # must not replay shell history into unrelated cells.
+        now = time.time()
+        _console_msgs[msg_id] = now
+        _prune_console_msgs(now)
 
-    @socketio.on('terminal:resize', namespace='/notebook')
-    def handle_terminal_resize(data):
-        """Resize terminal"""
-        cols = data.get('cols')
-        rows = data.get('rows')
-        
-        if hasattr(kernel_manager, 'terminal_sockets') and request.sid in kernel_manager.terminal_sockets:
-            try:
-                _terminal_resize(kernel_manager.terminal_sockets[request.sid], rows, cols)
-            except Exception as e:
-                logger.error(f"Terminal resize error: {e}")
+        emit('console:started', {
+            'msg_id': msg_id,
+            'execution_count': session.execution_count,
+        })
 
-    @socketio.on('terminal:stop', namespace='/notebook')
-    def handle_terminal_stop():
-        """Stop terminal session"""
-        _close_terminal_socket(request.sid)
+    @socketio.on('terminal:start', namespace='/notebook')
+    def handle_legacy_terminal_start(data=None):
+        """Answer pre-update clients that still ask for an OS shell.
+
+        notebook.js is served with a long-lived cache entry, so a browser can
+        keep the old TerminalConnection for a while after the server upgrade.
+        Without this handler that client would wait forever for
+        ``terminal:ready``; tell it to reload instead.
+        """
+        emit('terminal:error', {
+            'message': 'Reload the page (hard refresh) to use the kernel console'
+        })
 
     # ============================================================================
     # NOTEBOOK REAL-TIME COLLABORATION EVENTS
@@ -1710,240 +1659,50 @@ def register_notebook_socket_handlers(socketio):
     logger.info("Notebook socket handlers registered")
 
 
-def _start_local_terminal(session, socketio, cols=80, rows=24) -> None:
-    """Open a shell for the zero-Docker local Python runtime.
+# Console runs are not attached to a cell. Their msg_ids are tracked so the
+# output pipeline can skip the cell replay buffer while still streaming to the
+# room, and so late output (a background thread printing after the reply) can
+# still be routed to the console. Values are insertion timestamps used to expire
+# stale entries; the cap bounds the dict when a kernel dies mid-run.
+_console_msgs: dict[str, float] = {}
+_MAX_CONSOLE_MSGS = 200
+_CONSOLE_MSG_TTL = 300
+_CONSOLE_MAX_CODE = 100_000
 
-    The kernel already runs arbitrary Python as this server's user, so a shell
-    in the notebook workspace grants no extra access. On POSIX a real PTY is
-    used, so prompts, echo, colours and Ctrl-C behave like a normal terminal;
-    Windows falls back to a pipe-backed shell.
+
+def _prune_console_msgs(now: Optional[float] = None) -> None:
+    """Drop expired console markers and enforce the registry cap."""
+    now = time.time() if now is None else now
+    expired = [mid for mid, ts in _console_msgs.items()
+               if not isinstance(ts, (int, float)) or now - ts > _CONSOLE_MSG_TTL]
+    for mid in expired:
+        _console_msgs.pop(mid, None)
+    while len(_console_msgs) > _MAX_CONSOLE_MSGS:
+        _console_msgs.pop(next(iter(_console_msgs)), None)
+
+
+def _resolve_console_session(session_id: str, user_id):
+    """Validate a console request.
+
+    Returns ``(session, None)`` when it may run, ``(None, reason)`` otherwise.
+    Keeps the authorization rules in one place so the socket handler stays a
+    thin wrapper.
     """
-    import subprocess
-
-    sid = request.sid
-    _close_terminal_socket(sid)
-    workspace = session.workspace_path or os.getcwd()
     try:
-        os.makedirs(workspace, exist_ok=True)
-    except OSError:
-        pass
-
-    term_env = dict(os.environ)
-    term_env.setdefault('TERM', 'xterm-256color')
-    term_env.setdefault('COLORTERM', 'truecolor')
-    term_env['COLUMNS'] = str(int(cols or 80))
-    term_env['LINES'] = str(int(rows or 24))
-
-    info = {
-        'proc': None,
-        'fd': None,
-        'pty': False,
-        'out_queue': _real_queue.Queue(maxsize=512),
-        'closed': False,
-    }
-    if os.name != 'nt':
-        master = slave = None
-        try:
-            import pty
-            master, slave = pty.openpty()
-            shell_bin = os.environ.get('SHELL') or '/bin/bash'
-            if not os.path.exists(shell_bin):
-                shell_bin = '/bin/sh'
-            proc = subprocess.Popen(
-                [shell_bin, '-i'],
-                cwd=workspace, env=term_env, stdin=slave, stdout=slave, stderr=slave,
-                start_new_session=True, close_fds=True)
-            info.update(proc=proc, fd=master, pty=True)
-            master = None  # ownership moved to info
-        except Exception as e:  # noqa: BLE001 - fall back to pipes
-            logger.warning(f"PTY terminal unavailable, falling back to pipes: {e}")
-        finally:
-            for fd in (slave, master):
-                if fd is not None:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
-
-    if info['proc'] is None:
-        shell = [os.environ.get('COMSPEC', 'cmd.exe')] if os.name == 'nt' else ['/bin/sh']
-        info['proc'] = subprocess.Popen(
-            shell, cwd=workspace, env=term_env, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
-
-    if not hasattr(kernel_manager, 'terminal_sockets'):
-        kernel_manager.terminal_sockets = {}
-    kernel_manager.terminal_sockets[sid] = info
-    try:
-        _terminal_resize(info, int(rows or 24), int(cols or 80))
-    except Exception:
-        pass
-    _real_threading.Thread(target=_terminal_stream_listener, args=(info, sid, socketio),
-                           daemon=True, name=f"terminal-{sid[:8]}").start()
-    socketio.start_background_task(_terminal_output_drainer, info, sid, socketio)
-    emit('terminal:ready', {'session_id': session.session_id})
-    logger.info(f"Local terminal started for session {session.session_id[:8]}")
-
-
-def _close_terminal_socket(sid: str) -> None:
-    """Close and forget any terminal exec socket attached to ``sid``.
-
-    Shared by 'terminal:stop', a fresh 'terminal:start' on the same sid
-    (duplicate-start guard), and socket disconnect, so there is exactly one
-    place that tears down the docker-exec'd process instead of three
-    slightly different copies of the same cleanup.
-    """
-    if not hasattr(kernel_manager, 'terminal_sockets'):
-        return
-    info = kernel_manager.terminal_sockets.pop(sid, None)
-    if not info:
-        return
-    info['closed'] = True
-    out_q = info.get('out_queue')
-    if out_q is not None:
-        try:
-            out_q.put_nowait(None)
-        except Exception:
-            pass
-    try:
-        proc = info.get('proc')
-        if proc is not None:
-            if proc.poll() is None:
-                if info.get('pty'):
-                    # Interactive shells can ignore SIGTERM; hang up the whole
-                    # session (we started it with start_new_session=True).
-                    import signal
-                    try:
-                        os.killpg(proc.pid, signal.SIGHUP)
-                    except OSError:
-                        proc.terminate()
-                else:
-                    proc.terminate()
-            if info.get('pty'):
-                try:
-                    os.close(info['fd'])
-                except OSError:
-                    pass
-        elif info.get('pty'):
-            os.close(info['fd'])
-        else:
-            info['socket'].close()
-    except Exception as e:
-        logger.error(f"Terminal stop error: {e}")
-
-
-def _terminal_write(info, payload: bytes) -> None:
-    """Send keystrokes to a Docker exec socket, a local PTY or a local pipe."""
-    if info.get('pty'):
-        os.write(info['fd'], payload)
-    elif info.get('proc') is not None:
-        info['proc'].stdin.write(payload)
-        info['proc'].stdin.flush()
-    else:
-        sock = info['socket']
-        # docker-py wraps the raw socket in a requests-style object
-        if hasattr(sock, '_sock'):
-            sock._sock.send(payload)
-        else:
-            sock.send(payload)
-
-
-def _terminal_resize(info, rows, cols) -> None:
-    """Resize the terminal where the backend supports it (PTY / docker exec)."""
-    if info.get('pty'):
-        import fcntl
-        import struct
-        import termios
-        fcntl.ioctl(info['fd'], termios.TIOCSWINSZ, struct.pack('HHHH', rows or 24, cols or 80, 0, 0))
-    elif info.get('proc') is None:
-        kernel_manager.docker_client.api.exec_resize(info['exec_id'], height=rows, width=cols)
-    # Pipe-backed local shells have no TTY to resize.
-
-
-def _terminal_output_drainer(info, sid, socketio):
-    """Eventlet-safe greenlet that drains terminal chunks from the OS reader thread."""
-    out_q = info.get('out_queue')
-    if out_q is None:
-        return
-    try:
-        while True:
-            chunks = []
-            try:
-                while True:
-                    item = out_q.get_nowait()
-                    if item is None:
-                        if chunks:
-                            socketio.emit('terminal:output', {'data': ''.join(chunks)}, room=sid, namespace='/notebook')
-                        socketio.emit('terminal:closed', {'reason': 'Terminal session ended'}, room=sid, namespace='/notebook')
-                        return
-                    chunks.append(item)
-                    if len(chunks) >= 32:
-                        break
-            except _real_queue.Empty:
-                pass
-
-            if chunks:
-                socketio.emit('terminal:output', {'data': ''.join(chunks)}, room=sid, namespace='/notebook')
-            elif info.get('closed'):
-                return
-            socketio.sleep(0.015)
-    except Exception as e:
-        logger.debug(f"Terminal drainer stopped for {sid}: {e}")
-
-
-def _terminal_stream_listener(info, sid, socketio):
-    """Read terminal output (Docker socket, PTY or local pipe) in a real OS thread."""
-    import codecs
-    import socket as pysocket
-    # A stateful incremental decoder so a multi-byte UTF-8 character split
-    # across two 4096-byte reads (very easy with unicode prompts, git log,
-    # colored output, man pages, etc.) is buffered and completed on the next
-    # chunk instead of being mangled into a '�' replacement character.
-    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
-    out_q = info.get('out_queue')
-    try:
-        while not info.get('closed'):
-            try:
-                if info.get('pty'):
-                    data = os.read(info['fd'], 4096)
-                elif info.get('proc') is not None:
-                    data = info['proc'].stdout.read(4096)
-                else:
-                    # Read from socket - handling raw socket or requests socket wrapper
-                    sock = info['socket']
-                    data = sock._sock.recv(4096) if hasattr(sock, '_sock') else sock.recv(4096)
-
-                if not data:
-                    break
-
-                text = decoder.decode(data)
-                if text:
-                    if out_q is not None:
-                        try:
-                            out_q.put(text, timeout=2.0)
-                        except Exception:
-                            break
-                    else:
-                        socketio.emit('terminal:output', {'data': text}, room=sid, namespace='/notebook')
-            except pysocket.timeout:
-                continue
-            except Exception:
-                break
-    except Exception as e:
-        logger.error(f"Terminal stream error: {e}")
-    finally:
-        tail = decoder.decode(b'', final=True)
-        if tail and out_q is not None:
-            try:
-                out_q.put_nowait(tail)
-            except Exception:
-                pass
-        if out_q is not None:
-            try:
-                out_q.put_nowait(None)
-            except Exception:
-                pass
-        _close_terminal_socket(sid)
+        session = kernel_manager.get_session(session_id)
+    except Exception:  # noqa: BLE001 - treat a lookup failure as "no session"
+        session = None
+    if not session:
+        return None, 'Session not active'
+    if getattr(session, 'user_id', None) != user_id:
+        logger.warning(
+            f"User {user_id} attempted to open a kernel console on session "
+            f"{session_id} owned by {getattr(session, 'user_id', '?')}"
+        )
+        return None, 'Session not active'
+    if getattr(session, 'is_virtual', False):
+        return None, 'This session runs on the lightweight runtime and has no container kernel'
+    return session, None
 
 
 async def _listen_and_broadcast(session_id: str, room: str, socketio):

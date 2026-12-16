@@ -6,12 +6,14 @@ ARG DEVICE=cpu
 ARG TORCH_CUDA=cu124
 # The upstream checkpoints are plain tensors and dicts; newer PyTorch refuses non-"weights only" files by default.
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
-RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates && rm -rf /var/lib/apt/lists/*
+# ProDy ships as an sdist with C/C++ extensions (rtbtools, tnt); build-essential provides gcc/g++.
+RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/*
 RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
     pip install torch --index-url "$IDX"
 # Upstream pins numpy 1.23 / ProDy 2.4; stay on numpy 1.x so ProDy's compiled parts load.
 RUN pip install "numpy<2" scipy biopython ProDy ml-collections dm-tree "fastapi>=0.110" "uvicorn[standard]>=0.29"
-RUN git clone --depth 1 https://github.com/dauparas/LigandMPNN.git /opt/LigandMPNN
+RUN git clone --depth 1 https://github.com/dauparas/LigandMPNN.git /opt/LigandMPNN && \
+    python -c 'import pathlib, re; [p.write_text(re.sub(r"\bnp\.(int|bool|object|float)\b", r"\1", p.read_text())) for p in pathlib.Path("/opt/LigandMPNN/openfold").rglob("*.py")]'
 WORKDIR /app
 COPY common/phonos_server.py ligandmpnn/server.py /app/
 VOLUME ["/cache"]

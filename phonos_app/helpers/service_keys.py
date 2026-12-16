@@ -2,7 +2,7 @@
 
 Most of these services work without a key but allow far more with one (NCBI/PubMed: 3 requests a
 second without, 10 with); a few answer only with a key (BioGRID, OMIM).  An administrator stores the
-keys once, under Copilot settings → Scientific databases; they are encrypted like the model provider keys
+keys once, under Pandora settings → Scientific databases; they are encrypted like the model provider keys
 (``production.vault_crypto``: ``PHONOS_DATA_KEYS``, else ``ENCRYPTION_KEY``) in ``phonos_agent_settings``
 (rows ``dbkey:<service>``) and never returned; without an encryption key nothing is stored.  Without a stored key the
 environment variable of the service is used.
@@ -33,7 +33,7 @@ from production.vault_crypto import is_sealed, open_secret, seal_secret
 PREFIX = "dbkey:"
 SNAPSHOT_SECONDS = 30
 MAX_WAIT_S = 30.0
-WHERE = "Copilot settings → Scientific databases"
+WHERE = "Pandora settings → Scientific databases"
 
 
 class ServiceKeyError(Exception):

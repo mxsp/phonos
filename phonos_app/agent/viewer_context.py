@@ -1,4 +1,4 @@
-"""Ephemeral 3D/sequence snapshot for the Copilot.
+"""Ephemeral 3D/sequence snapshot for the Pandora.
 
 The browser owns the Mol* viewer and the sequence panel.  When the user has a
 structure open (or has selected residues/ligands), the page posts a snapshot

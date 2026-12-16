@@ -234,18 +234,21 @@ def hardware_preflight():
 _PROGRESS = {"phase": "", "downloaded_bytes": 0, "total_bytes": 0, "percent": None, "detail": ""}
 
 
-def set_progress(*, phase="", downloaded_bytes=0, total_bytes=0, percent=None, detail=""):
+def set_progress(*, phase="", downloaded_bytes=0, total_bytes=0, percent=None, detail="", downloading=None, **_extra):
     """Update startup / weight-download progress surfaced by ``GET /v1/health/ready``."""
     pct = percent
     if pct is None and total_bytes and total_bytes > 0:
         pct = min(100.0, round(downloaded_bytes * 100.0 / total_bytes, 1))
-    _PROGRESS.update({
+    update = {
         "phase": str(phase or ""),
         "downloaded_bytes": int(downloaded_bytes or 0),
         "total_bytes": int(total_bytes or 0),
         "percent": pct,
         "detail": str(detail or ""),
-    })
+    }
+    if downloading is not None:
+        update["downloading"] = bool(downloading)
+    _PROGRESS.update(update)
 
 
 GIB = 1024 ** 3

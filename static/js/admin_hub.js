@@ -889,7 +889,7 @@
 
     Object.assign(Hub, window.HubModels({ api, esc, toast, T, $ }));
     // Model Library subtabs (Overview / Biotech / Ollama / Database)
-    ['HubLibraryTabs', 'HubOllama', 'HubLocalDatabases'].forEach((name) => { if (window[name]) Object.assign(Hub, window[name]({ api, esc, toast, T, $, csrf })); });
+    ['HubLibraryTabs', 'HubOllama', 'HubLocalDatabases', 'HubFyreflyCloud'].forEach((name) => { if (window[name]) Object.assign(Hub, window[name]({ api, esc, toast, T, $, csrf })); });
     Object.assign(Hub, window.HubContainers({ api, esc, toast, T, $ }));
     Object.assign(Hub, window.HubEndpoints({ api, esc, toast, T, $ }));
     // Absent while an updated script meets a page rendered before the server restart.

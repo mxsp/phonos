@@ -20,6 +20,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from typing import Any, Dict, Iterable, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -31,14 +32,62 @@ _cache: Optional[Tuple[Dict[str, str], str]] = None
 _thread_state = threading.local()
 
 
+def _mirror_thread_state(attr: str, value: Any) -> None:
+    """Keep thread-local state in sync if loaded as both ``nim_endpoints`` and ``production.nim_endpoints``."""
+    import sys
+
+    setattr(_thread_state, attr, value)
+    for mod_name in ("nim_endpoints", "production.nim_endpoints"):
+        other = sys.modules.get(mod_name)
+        ts = getattr(other, "_thread_state", None) if other is not None else None
+        if ts is not None and ts is not _thread_state:
+            setattr(ts, attr, value)
+
+
 def set_backend_override(mode: Optional[str]) -> None:
     """Set a per-thread backend preference ('nvidia_nim', 'self_hosted', or None)."""
     val = str(mode or "").strip().lower()
-    _thread_state.backend_override = val if val in ("nvidia_nim", "self_hosted") else None
+    _mirror_thread_state("backend_override", val if val in ("nvidia_nim", "self_hosted") else None)
 
 
 def get_backend_override() -> Optional[str]:
     return getattr(_thread_state, "backend_override", None)
+
+
+def set_job_context(job_id: Optional[str] = None, user_id: Optional[int] = None,
+                    project_id: Optional[int] = None) -> None:
+    """Set per-thread Phonos job attribution headers for local FyreFly Cloud forwarders."""
+    if job_id is None and user_id is None and project_id is None:
+        _mirror_thread_state("job_context", None)
+        return
+    ctx: Dict[str, str] = {}
+    if job_id:
+        ctx["X-Phonos-Job-Id"] = str(job_id).strip()[:128]
+    if user_id is not None and str(user_id).strip().isdigit():
+        ctx["X-Phonos-User-Id"] = str(int(user_id))
+    if project_id is not None and str(project_id).strip().isdigit():
+        ctx["X-Phonos-Project-Id"] = str(int(project_id))
+    _mirror_thread_state("job_context", ctx or None)
+
+
+def get_job_context() -> Dict[str, str]:
+    return dict(getattr(_thread_state, "job_context", None) or {})
+
+
+def is_loopback_url(url: str) -> bool:
+    """True when ``url`` points to loopback (127.0.0.1 / localhost)."""
+    try:
+        parsed = urlparse(str(url or ""))
+    except ValueError:
+        return False
+    return (parsed.hostname or "").lower() in ("127.0.0.1", "localhost")
+
+
+def job_context_headers(url: str) -> Dict[str, str]:
+    """Internal Phonos job headers, attached ONLY on loopback URLs (never sent externally)."""
+    if not is_loopback_url(url):
+        return {}
+    return get_job_context()
 
 
 def _query(sql: str, params: tuple = ()):  # pragma: no cover - thin DB shim
@@ -187,14 +236,39 @@ def post_job(url: str, *, headers: Dict[str, str], json: Any, label: str, connec
              read_timeout: float = HOSTED_READ_TIMEOUT, attempts: int = HOSTED_ATTEMPTS) -> Any:
     """POST a prediction. NVIDIA's cloud gets the full wait, and 429/502/503/504 are retried.
 
-    Raises :class:`NimServiceError` when the hosted service keeps failing. Any other answer, and every answer
-    of a self-hosted endpoint, is returned for the caller to handle; network errors are raised unchanged.
+    Self-hosted / FyreFly Cloud endpoints safely retry ``ConnectionError``, ``429`` and ``503`` (never ``504``
+    or ``ReadTimeout`` to avoid duplicate GPU billing) and receive loopback-only job attribution headers.
     """
     import requests
 
     if not is_nvidia_url(url):
-        return requests.post(url=url, headers=headers, json=json,
-                             timeout=(connect_timeout, post_read_timeout(url, read_timeout)))
+        call_headers = dict(headers or {})
+        for k, v in job_context_headers(url).items():
+            call_headers.setdefault(k, v)
+        if is_loopback_url(url) and not any(k.lower() == "idempotency-key" for k in call_headers):
+            call_headers["Idempotency-Key"] = f"nim-{uuid.uuid4().hex}"
+        timeout = (connect_timeout, post_read_timeout(url, read_timeout))
+        local_attempts = max(1, int(attempts))
+        response = None
+        for attempt in range(1, local_attempts + 1):
+            try:
+                response = requests.post(url=url, headers=call_headers, json=json, timeout=timeout)
+            except requests.exceptions.ConnectionError as exc:
+                if attempt < local_attempts:
+                    delay = min(10.0, 2.0 * attempt)
+                    logger.warning("%s connection error on %s (attempt %s/%s: %s), retrying in %.0fs",
+                                   label, url, attempt, local_attempts, exc, delay)
+                    time.sleep(delay)
+                    continue
+                raise
+            if response.status_code in (429, 503) and attempt < local_attempts:
+                delay = _retry_delay(response, attempt)
+                logger.warning("%s answered HTTP %s (attempt %s/%s), next attempt in %.0fs",
+                               label, response.status_code, attempt, local_attempts, delay)
+                time.sleep(delay)
+                continue
+            return response
+        return response
     headers = {**headers, **hosted_wait_headers(url)}
     timeout = (connect_timeout, max(read_timeout, HOSTED_READ_TIMEOUT))
     for attempt in range(1, attempts + 1):
@@ -246,3 +320,8 @@ def nim_url(model_ids: Iterable[str] | str, env_var: str, default: str) -> str:
     """Return the effective URL for a built-in NIM model (see module docstring)."""
     overrides, base = _load()
     return resolve_url(model_ids, env_var, default, overrides, base)
+
+
+import sys as _sys  # noqa: E402
+_sys.modules.setdefault("nim_endpoints", _sys.modules[__name__])
+_sys.modules.setdefault("production.nim_endpoints", _sys.modules[__name__])

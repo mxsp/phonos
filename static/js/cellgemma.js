@@ -160,7 +160,7 @@
     function payload() {
         const body = {
             kind: state.kind, dataset: $('cg-dataset').value, cell_idx: Number($('cg-cell').value),
-            temperature: Number($('cg-temp').value), max_new_tokens: Number($('cg-tokens').value) || 8192,
+            temperature: Number($('cg-temp').value), max_new_tokens: Number($('cg-tokens').value) || 2048,
         };
         if (state.kind === 'drug') {
             body.drug_name = $('cg-drug-name').value.trim();
@@ -365,7 +365,7 @@
         const first = (state.boot.presets || [])[0];
         if (first) applyPreset(first);
         $('cg-temp').value = 0; updateTemp();
-        $('cg-tokens').value = 8192;
+        $('cg-tokens').value = 2048;
         $('cg-control').value = '';
         $('cg-verdict').textContent = 'Awaiting simulation — choose a preset and run CellGemma';
         $('cg-verdict-sub').textContent = '';

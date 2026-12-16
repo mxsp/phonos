@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <title>FyreFly Cloud API v1</title>
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/fyrefly_cloud_console.css') }}">
+</head>
+<body class="ffc-body">
+<main class="ffc-doc">
+    <header class="ffc-doc-head">
+        <p class="ffc-eyebrow">FyreFly Cloud · API v1</p>
+        <h1>{{ spec.info.title }}</h1>
+        <p class="ffc-lead">{{ spec.info.description }}</p>
+        <p class="ffc-muted">Base path <code>{{ spec.servers[0].url }}</code> · machine-readable spec:
+            <a href="{{ spec.servers[0].url }}/openapi.json">openapi.json</a> · version {{ spec.info.version }}</p>
+    </header>
+
+    <section class="ffc-card">
+        <h2>Quick start</h2>
+<pre><code>KEY=ffc_xxxxxxxx_…            # from your FyreFly contact, shown once
+BASE={{ request.url_root.rstrip('/') }}{{ spec.servers[0].url }}
+
+curl -H "Authorization: Bearer $KEY" $BASE/account
+curl -H "Authorization: Bearer $KEY" $BASE/models/boltz2/price
+curl -X POST -H "Authorization: Bearer $KEY" $BASE/models/boltz2/warm      # rent a GPU now (optional)
+
+# run: same path and body as the model's own API; 503 + Retry-After while the GPU starts
+curl -i -X POST $BASE/run/boltz2/biology/mit/boltz2/predict \
+     -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+     -H "Idempotency-Key: job-42" -H "X-FFC-Client-Tag: user7/projectA" \
+     -d @input.json
+# 202 + X-FFC-Request-Id when it takes longer than ~50 s: poll $BASE/result/&lt;id&gt;
+
+curl -H "Authorization: Bearer $KEY" "$BASE/usage?group_by=model"</code></pre>
+        <p class="ffc-muted">Phonos does all of this for you: Server Settings → Model Library → FyreFly Cloud GPU, then pick
+            “FyreFly Cloud GPU” when you deploy a model.</p>
+    </section>
+
+    <section class="ffc-card">
+        <h2>How you are charged</h2>
+        <ul class="ffc-list">
+            <li>Billing is by GPU time only, never per job: you pay for the GPU seconds your calls used, at the GPU's price per hour (Nebius spot price plus your account's agreed rate). The amount is in the <code>X-FFC-Cost-USD</code> header of every answer.</li>
+            <li>A GPU also runs while it starts, loads the model and waits idle before it is deleted. When the GPU is deleted, that time is shared among the keys that used it, by their GPU seconds; it shows up in <code>/requests</code> as <code>kind: overhead</code>.</li>
+            <li>Keys can have a total budget, a monthly budget (resets on the 1st, UTC) and your account a monthly budget; when one is used up, calls answer <code>402</code>.</li>
+        </ul>
+    </section>
+
+    <section class="ffc-card">
+        <h2>Endpoints</h2>
+        {% for path, ops in spec.paths.items() %}{% for method, op in ops.items() %}
+        <article class="ffc-ep">
+            <div class="ffc-ep-line"><span class="ffc-method ffc-m-{{ method }}">{{ method|upper }}</span><code>{{ path }}</code>
+                {% if op.security is defined and not op.security %}<span class="ffc-chip">no key</span>{% endif %}</div>
+            <p>{{ op.summary }}</p>
+            {% if op.parameters %}<table class="ffc-table ffc-table-tight"><thead><tr><th>Parameter</th><th>In</th><th>Notes</th></tr></thead><tbody>
+                {% for p in op.parameters %}<tr><td><code>{{ p.name }}</code></td><td>{{ p['in'] }}</td><td>{{ p.description or '' }}{% if p.example %} e.g. <code>{{ p.example }}</code>{% endif %}</td></tr>{% endfor %}
+            </tbody></table>{% endif %}
+            <p class="ffc-muted">Answers: {{ op.responses.keys()|join(', ') }}</p>
+        </article>
+        {% endfor %}{% endfor %}
+    </section>
+
+    <section class="ffc-card">
+        <h2>Errors</h2>
+        <p>Every error has the same shape; programs should look at <code>error.code</code>:</p>
+<pre><code>{"status": "error", "message": "…", "error": {"code": "monthly_budget_exhausted", "message": "…"}}</code></pre>
+        <table class="ffc-table"><thead><tr><th>Code</th><th>HTTP</th><th>Meaning</th></tr></thead><tbody>
+            {% for code, v in errors.items() %}<tr><td><code>{{ code }}</code></td><td>{{ v[0] }}</td><td>{{ v[1] }}</td></tr>{% endfor %}
+        </tbody></table>
+    </section>
+</main>
+</body>
+</html>

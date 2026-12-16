@@ -1,4 +1,4 @@
-"""Keep heavy containers (self-hosted models, Copilot sandboxes) from taking the whole machine down.
+"""Keep heavy containers (self-hosted models, Pandora sandboxes) from taking the whole machine down.
 
 A model such as CellGemma can load 16–32 GB of weights.  Without limits that is enough to freeze a desktop
 PC, and with Docker's ``unless-stopped`` restart policy the container starts again at every boot and

@@ -21,7 +21,7 @@ POST /biology/google/cellgemma/predict
    # baseline cell, one of:
    "cell_index": 0,                                     # a control cell from controls_sample.json (tahoe, k562)
    "control_expression": {"GAPDH": 5.1, ...} or "GAPDH 5.1\\nACTB 4.8",   # log1p-normalised pseudobulk values
-   "temperature": 0.7, "max_new_tokens": 8192, "seed": 42, "decode": true, "top_n": 50,
+   "temperature": 0.7, "max_new_tokens": 2048, "seed": 42, "decode": true, "top_n": 50,
    "return_prompt": true, "all_genes": true}
 -> {"up_genes": [...], "down_genes": [...], "raw_output": "+GENE -GENE ...", "truncated": false,
     "changes": [{"gene": "MYC", "direction": "down", "rank": 0, "emit_rank": 1, "control": 3.2, "mean_baseline": 3.0,
@@ -36,11 +36,15 @@ warns that changing them degrades predictions). Sampling follows the card (tempe
 defaults to 8192 for the full ranked list, and smaller budgets that cut the list short are decoded with the Space's correction.
 """
 import json
+import logging
 import os
 import re
 import threading
+import time
 
 from phonos_server import DEVICE, create_app
+
+log = logging.getLogger("cellgemma")
 
 try:
     from fastapi import Body, HTTPException
@@ -65,8 +69,10 @@ PREAMBLE = ("Examine how the single-cell sample, captured in 'Source:', responds
             "under the stated experimental conditions. You are given the dataset-wide average prediction in "
             "'Mean Global prediction:' and you need to predict the residual from that mean to the true final expression.")
 TOP_K = 1000
+FAST = {"enabled": os.environ.get("CELLGEMMA_FAST", "1") not in ("0", "false", "no"), "error": ""}
+STATS = {}
 MAX_NEW_TOKENS = 8192
-DEFAULT_NEW_TOKENS = 8192
+DEFAULT_NEW_TOKENS = 2048  # owner 2026-12-12: ~900 strongest genes in ~1/4 of the 8192 time
 TRUNCATED_LIST_FLOOR = 550  # official Space: list lengths fed to the decoder when generation hit the budget
 TASK_ONE_HOT = [0.0] * 7 + [1.0]  # mean_global residual task
 MODEL = {}
@@ -330,6 +336,8 @@ def parse(body):
         "seed": None if seed in (None, "") else _number(body, "seed", 0, 0, 2 ** 31 - 1, int),
         "decode": str(body.get("decode", True)).lower() not in ("0", "false", "no"),
         "top_n": _number(body, "top_n", 50, 1, 2000, int),
+        # compiled generation with a static KV cache (faster on a GPU); "fast": false forces the plain loop
+        "fast": str(body.get("fast", True)).lower() not in ("0", "false", "no"),
     }
 
 
@@ -542,8 +550,24 @@ def generate(prompt, spec):
         kwargs.update(do_sample=False)
     if spec["seed"] is not None:
         torch.manual_seed(spec["seed"])
+    # Speed (owner 2026-12-12: "CellGemma so slow on an RTX 6000"): the plain generate loop is bound by Python launching
+    # small kernels per token (~22 tokens/s, one CPU core at 100 %, the GPU mostly waiting). A static KV cache lets
+    # transformers compile the decoding step (CUDA graphs). If this model or version cannot, fall back once and remember.
+    fast = spec.get("fast", True) and FAST["enabled"] and device.type == "cuda"
+    t0 = time.time()
     with torch.no_grad():
-        out = model.generate(**enc, **kwargs)
+        out = None
+        if fast:
+            try:
+                out = model.generate(**enc, **kwargs, cache_implementation="static")
+            except Exception as exc:  # noqa: BLE001
+                FAST.update(enabled=False, error=f"{type(exc).__name__}: {exc}"[:300])
+                log.warning("CellGemma: compiled generation failed, using the plain loop from now on: %s", FAST["error"])
+                fast = False
+        if out is None:
+            out = model.generate(**enc, **kwargs)
+    STATS.update(last_seconds=round(time.time() - t0, 2), last_tokens=int(out.shape[1] - enc["input_ids"].shape[1]),
+                 last_fast=bool(fast), last_prompt_tokens=int(enc["input_ids"].shape[1]))
     new_tokens = out[0, enc["input_ids"].shape[1]:]
     n_new = int(new_tokens.shape[0])
     ended = n_new > 0 and int(new_tokens[-1]) in eos
@@ -576,6 +600,10 @@ def infer(body):
               "expressed_genes": sum(1 for v in ctrl if v > 0), "total_genes": len(genes), "changes": [],
               "perturbation_text": spec["perturbation_text"], "perturbations": spec["perturbations"],
               "generated_tokens": n_new, "max_new_tokens": spec["max_new_tokens"], "truncated": truncated,
+              "generation": {"seconds": STATS.get("last_seconds"), "fast": STATS.get("last_fast"),
+                             "prompt_tokens": STATS.get("last_prompt_tokens"),
+                             "tokens_per_s": round(n_new / STATS["last_seconds"], 1) if STATS.get("last_seconds") else None,
+                             "fast_error": FAST["error"] or None},
               "temperature": spec["temperature"], "seed": spec["seed"], "warnings": list(spec.get("warnings", []))}
     if str(body.get("return_prompt", "")).lower() in ("1", "true", "yes"):
         result["prompt"] = prompt

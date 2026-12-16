@@ -300,7 +300,8 @@ def has_live_builtin(model: Dict[str, Any]) -> bool:
     return False
 
 
-def _register_custom_model(db, model: Dict[str, Any], url: str, actor_id: Optional[int]) -> Optional[int]:
+def _register_custom_model(db, model: Dict[str, Any], url: str, actor_id: Optional[int],
+                           label: str = "self-hosted") -> Optional[int]:
     """Create or refresh the shared custom model that runs this endpoint. Never fails the caller."""
     spec = RUN_SPECS.get(model["id"])
     if not spec or not actor_id:
@@ -311,8 +312,19 @@ def _register_custom_model(db, model: Dict[str, Any], url: str, actor_id: Option
         _deactivate_custom_model(db, model["id"])
         return None
     from .user_models import create_user_model, update_user_model
+    try:
+        from .library_cards import CARD_MODELS
+
+        card_desc = CARD_MODELS.get(model["id"])
+    except Exception:  # noqa: BLE001
+        card_desc = None
+    desc = f"{card_desc}." if card_desc and not card_desc.endswith(".") else (
+        card_desc or f"{model['task']}. Managed by Server Settings -> Model Library."
+    )
 
     fields = {
+        "model_name": f"{model['name']} ({label})",
+        "model_description": desc,
         "worker_endpoint_url": url,
         "input_schema": spec["schema"],
         "output_format": spec["output"],
@@ -330,8 +342,6 @@ def _register_custom_model(db, model: Dict[str, Any], url: str, actor_id: Option
             return int(known["id"])
         created = create_user_model(
             user_id=int(actor_id),
-            model_name=f"{model['name']} (self-hosted)",
-            model_description=f"{model['task']}. Managed by Server Settings -> Model Library.",
             **fields,
         )
         registry[model["id"]] = {"id": created["id"], "owner": int(actor_id)}
@@ -417,15 +427,38 @@ def sync_managed_custom_model_schemas(db) -> None:
                 pass
             continue
         try:
-            row = db.execute("SELECT input_schema FROM user_models WHERE id = %s", (int(info["id"]),)).fetchone()
+            row = db.execute(
+                "SELECT input_schema, model_name, worker_endpoint_url FROM user_models WHERE id = %s",
+                (int(info["id"]),),
+            ).fetchone()
             if not row:
                 continue
             raw_cur = row["input_schema"] if hasattr(row, "keys") else row[0]
+            cur_name = str((row["model_name"] if hasattr(row, "keys") else row[1]) or "")
+            cur_url = str((row["worker_endpoint_url"] if hasattr(row, "keys") else row[2]) or "")
             expected = json.dumps(spec["schema"])
-            if raw_cur != expected:
+            expected_name = cur_name
+            if model and cur_url:
+                from .model_location import resolve_custom_run_location
+                from . import fyrefly_cloud_client as fcc
+
+                loc = resolve_custom_run_location(cur_url, "direct_http")
+                loc_label = loc.get("label") if isinstance(loc, dict) else ""
+                dep_rec = fcc.dep_record(db, mid) or {}
+                is_fyrefly = (
+                    loc_label in ("FyreFly Cloud GPU", "FyreFly Cloud CPU")
+                    or dep_rec.get("target") == fcc.TARGET_ID
+                )
+                if is_fyrefly:
+                    ff_label = loc_label if loc_label in ("FyreFly Cloud GPU", "FyreFly Cloud CPU") else fcc.model_label(db, mid)
+                    expected_name = f"{model['name']} ({ff_label})"
+                elif cur_name.endswith(" (FyreFly Cloud GPU)") or cur_name.endswith(" (FyreFly Cloud CPU)"):
+                    expected_name = f"{model['name']} (self-hosted)"
+            if raw_cur != expected or (expected_name and expected_name != cur_name):
                 db.execute(
-                    "UPDATE user_models SET input_schema = %s, output_format = %s, response_output_path = %s, estimated_runtime_seconds = %s WHERE id = %s",
-                    (expected, spec["output"], spec["result_path"], spec["runtime_s"], int(info["id"])),
+                    "UPDATE user_models SET model_name = %s, input_schema = %s, output_format = %s, "
+                    "response_output_path = %s, estimated_runtime_seconds = %s WHERE id = %s",
+                    (expected_name or cur_name, expected, spec["output"], spec["result_path"], spec["runtime_s"], int(info["id"])),
                 )
                 updated = True
         except Exception:  # noqa: BLE001
@@ -687,6 +720,26 @@ def _docker_inspect(target: Dict[str, Any], name: str) -> Optional[Dict[str, Any
         "exit_code": exit_code,
         "oom_killed": parts[3].strip().lower() == "true",
     }
+
+
+def _container_host_port(target: Dict[str, Any], name: str) -> Optional[int]:
+    if not shutil.which("docker"):
+        return None
+    try:
+        out = subprocess.run(
+            _docker(
+                target, "inspect", "--format",
+                f'{{{{with index .HostConfig.PortBindings "{CONTAINER_PORT}/tcp"}}}}{{{{(index . 0).HostPort}}}}{{{{end}}}}',
+                name,
+            ),
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        raw = (out.stdout or "").strip()
+        if out.returncode == 0 and raw.isdigit():
+            return int(raw)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return None
 
 
 def _adopt_containers(db, deps: Dict[str, Dict[str, Any]]) -> bool:
@@ -1152,12 +1205,24 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
         return dict(j, log=log, log_total=total, log_start=total - len(log))
 
 
-def active_job_for(model_id: str) -> Optional[str]:
+def active_job_for(model_id: str, target_id: Optional[str] = None) -> Optional[str]:
+    """A running deploy of ``model_id`` (on ``target_id`` only, when given)."""
     with _JOBS_LOCK:
         for jid, j in _JOBS.items():
-            if j["model_id"] == model_id and j["state"] in ("queued", "running"):
+            if j["model_id"] == model_id and j["state"] in ("queued", "running") and (
+                    target_id is None or j.get("target") == target_id):
                 return jid
     return None
+
+
+def _pool_target(db, target_id: str) -> bool:
+    """A FyreFly Cloud pool GPU (relay): each account has its own, so one model may build on several at once."""
+    try:
+        from . import cloud_pool
+
+        return any(v.get("target_id") == target_id for v in cloud_pool.vms(db).values())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _parse_memory_gb(value: Any) -> Optional[float]:
@@ -1195,16 +1260,41 @@ def committed_memory(target: Dict[str, Any], exclude: str = "") -> int:
     return total
 
 
+def stop_containers_on_target(db, target_id: Optional[str], timeout: int = 15) -> int:
+    """Gracefully stop all running Phonos model containers on ``target_id`` (e.g. before Nebius VM stop)."""
+    if not target_id or not shutil.which("docker"):
+        return 0
+    target = get_target(db, target_id)
+    if not target:
+        return 0
+    stopped = 0
+    for c in docker_ps(target):
+        if (c.get("state") or "").lower() != "running" or not c.get("name"):
+            continue
+        try:
+            res = subprocess.run(_docker(target, "stop", "-t", str(int(timeout)), c["name"]),
+                                 capture_output=True, text=True, timeout=timeout + 20, check=False)
+            if res.returncode == 0:
+                stopped += 1
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return stopped
+
+
 def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, use_gpu: Optional[bool],
                  port: Optional[int], actor_id: Optional[int], options: Optional[Dict[str, Any]] = None,
-                 autostart: bool = False, memory_gb: Any = None) -> str:
+                 autostart: bool = False, memory_gb: Any = None, start: Optional[str] = None,
+                 reuse_existing: bool = False, image_registry: str = "", image_tag: str = "cu128",
+                 allow_build_fallback: bool = True, shared_fs_cache: bool = False,
+                 weights_s3_uri: str = "", weights_s3_endpoint: str = "") -> str:
     model = CATALOG_BY_ID.get(model_id)
     if not model or not model.get("deployable"):
         raise ValueError("This model cannot be deployed automatically yet.")
     from . import fyrefly_cloud_client as fcc
 
     if target_id == fcc.TARGET_ID:  # runs on the FyreFly Cloud relay's GPUs: nothing is built here
-        return fcc.deploy_model(app, db, model, actor_id)
+        # start: "job" = boot a GPU only on a submitted job; "manual"/"phonos" = boot now; None = saved setting
+        return fcc.deploy_model(app, db, model, actor_id, on_job=None if start is None else start == "job")
     memory_gb = _parse_memory_gb(memory_gb)
     from .model_catalog import validate_options
 
@@ -1242,7 +1332,7 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
         expose_lan = False
     elif target["id"] != "local" and not expose_lan:
         raise ValueError("Models on another machine must be exposed to the LAN so Phonos can reach them.")
-    if active_job_for(model_id):
+    if active_job_for(model_id, target_id if _pool_target(db, target_id) else None):
         raise ValueError("A deployment for this model is already running.")
     port = int(port or model["default_port"])
     if not 1024 <= port <= 65535:
@@ -1285,7 +1375,12 @@ def start_deploy(app, db, model_id: str, target_id: str, *, expose_lan: bool, us
     th = threading.Thread(
         target=_run_deploy, name=f"deploy-{model_id}",
         args=(app, job_id, model, target, expose_lan, use_gpu, port, actor_id, env_options, hf_token, options or {}),
-        kwargs={"autostart": bool(autostart), "memory_gb": memory_gb, "forward_port": forward_port},
+        kwargs={"autostart": bool(autostart), "memory_gb": memory_gb, "forward_port": forward_port,
+                "reuse_existing": bool(reuse_existing), "image_registry": str(image_registry or "").strip().rstrip("/"),
+                "image_tag": str(image_tag or "cu128").strip() or "cu128",
+                "allow_build_fallback": bool(allow_build_fallback), "shared_fs_cache": bool(shared_fs_cache),
+                "weights_s3_uri": str(weights_s3_uri or "").strip(),
+                "weights_s3_endpoint": str(weights_s3_endpoint or "").strip()},
         daemon=True,
     )
     th.start()
@@ -1347,6 +1442,55 @@ def _stream(job_id: str, cmd: List[str], timeout: float, env: Optional[Dict[str,
     return code
 
 
+_BUILDKIT_PREFIX_RE = re.compile(r"^#\d+\s+(?:\d+(?:\.\d+)?\s+)?")
+_ERROR_LINE_RE = re.compile(
+    r"(?:^|\b)(?:ERROR:|error:|fatal:|Failed to build|No matching distribution|ResolutionImpossible|"
+    r"requires a different Python|No such file or directory|No space left on device|Permission denied|"
+    r"Unable to locate package|Could not find a version|cannot open shared object|SyntaxError|ModuleNotFoundError|"
+    r"ImportError|OSError|RuntimeError)",
+)
+_NOISE_LINE_RE = re.compile(
+    r"^(?:[-=]{4,}|\[notice\]|\[end of output\]|note:\s+This error originates|Dockerfile:\d+|"
+    r"\d+\s*\||>\s*\[|WARNING:\s+Running pip as the 'root' user|To update, run:|"
+    r"Failed:\s+docker\s+(?:build|run)\s+failed\s*\(exit\s+\d+\)\.?$)",
+    re.IGNORECASE,
+)
+_GENERIC_SOLVE_RE = re.compile(
+    r"^(?:ERROR:\s*)?(?:failed to solve:\s*)?process\s+\".*\"\s+did not complete successfully:\s*exit code:\s*\d+",
+    re.IGNORECASE,
+)
+
+
+def summarize_deploy_error(lines: List[str], *, limit: int = 240) -> str:
+    """Extract the most informative error line from a ``docker build`` / ``docker run`` log."""
+    tail = [ln.strip() for ln in (lines or [])[-160:] if ln and ln.strip()]
+    cleaned: List[str] = []
+    for raw in tail:
+        s = _BUILDKIT_PREFIX_RE.sub("", raw).strip()
+        if not s or _NOISE_LINE_RE.match(s):
+            continue
+        cleaned.append(s)
+    # Prefer a concrete compiler/pip/apt/Python error over BuildKit's generic "process ... did not complete" wrapper.
+    specific = [s for s in cleaned if _ERROR_LINE_RE.search(s) and not _GENERIC_SOLVE_RE.match(s)]
+    if specific:
+        # Include an earlier root cause (e.g. missing gcc) alongside a trailing pip summary when both fit.
+        last = specific[-1]
+        for prev in reversed(specific[:-1]):
+            if prev != last and ("No such file or directory" in prev or "error:" in prev.lower()) and prev.lower() not in last.lower():
+                combined = f"{prev} | {last}"
+                return combined[:limit]
+        return last[:limit]
+    generic = [s for s in cleaned if _GENERIC_SOLVE_RE.match(s)]
+    if generic:
+        return generic[-1][:limit]
+    return cleaned[-1][:limit] if cleaned else ""
+
+
+def _job_log_snapshot(job_id: str) -> List[str]:
+    with _JOBS_LOCK:
+        return list((_JOBS.get(job_id) or {}).get("log") or [])
+
+
 def _log_hardware(job_id: str, health: Dict[str, Any]) -> None:
     """Write what the model server found on its machine (device, CPU tier, self-test result, GPUs) to the job log."""
     hw = (health or {}).get("hardware") or {}
@@ -1374,9 +1518,73 @@ def _tail_container_logs(target: Dict[str, Any], name: str, tail: int = 30) -> s
         return ""
 
 
+def _try_cloud_registry_login(app, target: Dict[str, Any], registry: str) -> None:
+    """For Nebius cloud workers, refresh Docker IAM login to Nebius Container Registry via VM metadata."""
+    if not registry or target.get("kind") != "worker" or "nebius.cloud" not in registry.lower():
+        return
+    try:
+        from . import cloud_workers
+        from .database import get_db
+        import shlex
+
+        with app.app_context():
+            rec = cloud_workers.record_for_target(get_db(), target["id"])
+        if rec and rec.get("host"):
+            cloud_workers.capture_remote(
+                rec,
+                f"[ -x /usr/local/bin/phonos-registry-login ] && /usr/local/bin/phonos-registry-login {shlex.quote(registry)} || true\n",
+                timeout=30,
+            )
+    except Exception as exc:  # noqa: BLE001 - best effort; public registries need no login
+        logger.debug("Cloud registry login helper skipped: %s", exc)
+
+
+def _try_cloud_weights_sync(app, target: Dict[str, Any], model_id: str, s3_uri: str, s3_endpoint: str) -> str:
+    """Hydrate regional model weights from Nebius Object Storage (s5cmd/aws) onto the cloud worker if configured."""
+    if not s3_uri or target.get("kind") != "worker":
+        return ""
+    try:
+        from . import cloud_workers
+        from .database import get_db
+        import shlex
+
+        with app.app_context():
+            rec = cloud_workers.record_for_target(get_db(), target["id"])
+        if not (rec and rec.get("host")):
+            return ""
+        src = f"{s3_uri.rstrip('/')}/{model_id}/"
+        ep = f"--endpoint-url {shlex.quote(s3_endpoint)}" if s3_endpoint else ""
+        vol = cache_volume(model_id)
+        script = (
+            "set -e\n"
+            f"docker volume create {shlex.quote(vol)} >/dev/null\n"
+            f"MNT=$(docker volume inspect --format '{{{{.Mountpoint}}}}' {shlex.quote(vol)})\n"
+            "S='sudo -n'; SE='sudo -n -E'; [ \"$(id -u)\" = 0 ] && S='' && SE=''\n"
+            "if $S test -f \"$MNT/.phonos_cached\"; then echo synced=local; exit 0; fi\n"
+            f"if command -v s5cmd >/dev/null 2>&1; then\n"
+            f"  ($SE s5cmd {ep} --no-sign-request cp {shlex.quote(src + '*')} \"$MNT/\" 2>/dev/null || "
+            f"$SE s5cmd {ep} cp {shlex.quote(src + '*')} \"$MNT/\") && $S touch \"$MNT/.phonos_cached\" && echo synced=s3\n"
+            f"elif command -v aws >/dev/null 2>&1; then\n"
+            f"  ($SE aws s3 sync {ep} {shlex.quote(src)} \"$MNT/\" --only-show-errors 2>/dev/null || "
+            f"$S aws s3 sync {ep} --no-sign-request {shlex.quote(src)} \"$MNT/\" --only-show-errors) && "
+            f"[ -n \"$($S ls -A \"$MNT\" 2>/dev/null)\" ] && $S touch \"$MNT/.phonos_cached\" && echo synced=s3\n"
+            "fi\n"
+        )
+        rc, out = cloud_workers.capture_remote(rec, script, timeout=600)
+        if rc == 0:
+            for ln in out:
+                if ln.startswith("synced="):
+                    return ln.split("=", 1)[1].strip()
+    except Exception as exc:  # noqa: BLE001 - container falls back to normal origin weight download
+        logger.debug("Cloud weights sync for %s skipped: %s", model_id, exc)
+    return ""
+
+
 def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                 env_options=None, hf_token="", options=None, *, autostart=False,
-                memory_gb=None, forward_port=0) -> None:  # pragma: no cover - needs Docker
+                memory_gb=None, forward_port=0, reuse_existing=False, image_registry="",
+                image_tag="cu128", allow_build_fallback=True, shared_fs_cache=False,
+                weights_s3_uri="", weights_s3_endpoint="") -> None:  # pragma: no cover - needs Docker
     from . import resource_guard
     from .database import get_db
     from .model_catalog import detect_gpus
@@ -1384,6 +1592,8 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
     mid = model["id"]
     name = f"phonos-model-{mid}"
     image = f"phonos/model-{mid}:latest"
+    registry = (image_registry or os.environ.get("PHONOS_MODEL_REGISTRY", "")).strip().rstrip("/")
+    tag = (image_tag or os.environ.get("PHONOS_MODEL_REGISTRY_TAG", "cu128")).strip() or "cu128"
     try:
         _log(job_id, f"Target: {target['name']} {target.get('docker_host') or '(local Docker)'}", step="Checking Docker", state="running")
         info = target_docker_info(target)
@@ -1418,44 +1628,96 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         if plan.get("warning"):
             _log(job_id, f"Warning: {plan['warning']}")
 
-        torch_cuda = torch_cuda_for(target_compute_capability(app, target)) if gpu else "cu124"
-        if gpu and torch_cuda != "cu124":
-            _log(job_id, f"Blackwell-class GPU: building with PyTorch for CUDA {torch_cuda[2:4]}.{torch_cuda[4:]}")
-        _log(job_id, "", step="Building container (downloads code and libraries)")
-        rc = _stream(job_id, _docker(target, "build", "--pull", "-t", image, "--build-arg", f"DEVICE={device}",
-                                     "--build-arg", f"TORCH_CUDA={torch_cuda}",
-                                     "-f", recipe_dockerfile(mid), recipes_root()), 3 * 3600)
-        if rc != 0:
-            raise RuntimeError(f"docker build failed (exit {rc}).")
+        # Tier 1 (Warm Wake): reuse the stopped container already baked on a hibernated VM's boot disk.
+        reused = False
+        if reuse_existing:
+            existing = _docker_inspect(target, name)
+            bound_port = _container_host_port(target, name) if existing else None
+            if (existing and existing.get("state") in ("running", "exited", "created", "paused")
+                    and bound_port is not None and bound_port == port):
+                _log(job_id, f"Warm wake: reusing cached container {name} (skipping build & weight download)",
+                     step="Starting container")
+                estate = existing["state"]
+                if estate == "paused":
+                    rc = _stream(job_id, _docker(target, "unpause", name), 120)
+                    reused = (rc == 0)
+                elif estate == "running":
+                    # Restart in case reuse_existing was triggered after health-check failure on a wedged container.
+                    rc = _stream(job_id, _docker(target, "restart", name), 180)
+                    reused = (rc == 0)
+                else:
+                    rc = _stream(job_id, _docker(target, "start", name), 180)
+                    reused = (rc == 0)
 
-        _check_cancelled(job_id)
-        _log(job_id, "", step="Starting container")
-        subprocess.run(_docker(target, "rm", "-f", name), capture_output=True, timeout=60, check=False)
-        bind = "0.0.0.0" if expose_lan else "127.0.0.1"
-        run = ["run", "-d", "--name", name, *resource_guard.docker_run_args(plan, autostart=autostart),
-               "-p", f"{bind}:{port}:{CONTAINER_PORT}",
-               "-v", f"phonos-model-{mid}-cache:/cache", "--label", f"phonos.model={mid}", "-e", f"PHONOS_DEVICE={device}",
-               "--add-host", "host.docker.internal:host-gateway"]
-        if gpu and model.get("min_compute_capability"):
-            run += ["-e", f"PHONOS_MIN_COMPUTE_CAPABILITY={model['min_compute_capability']}"]
-        for k, v in sorted((env_options or {}).items()):
-            run += ["-e", f"{k}={v}"]
-        run_env = None
-        if hf_token:
-            # "-e HF_TOKEN" (no value) copies it from this process, so it stays out of the command line.
-            run += ["-e", "HF_TOKEN"]
-            run_env = dict(os.environ, HF_TOKEN=hf_token)
-        if gpu:
-            run += ["--gpus", "all"]
-        rc = _stream(job_id, _docker(target, *run, image), 600, env=run_env)
-        if rc != 0:
-            raise RuntimeError(f"docker run failed (exit {rc}).")
+        if not reused:
+            # Tier 2 (Prebuilt Registry Pull): pull prebuilt cu128 image instead of building from scratch on the GPU.
+            pulled = False
+            if registry and gpu:
+                reg_image = f"{registry}/phonos-model-{mid}:{tag}"
+                _log(job_id, f"Pulling prebuilt image {reg_image} (skips docker build)", step="Pulling prebuilt image")
+                _try_cloud_registry_login(app, target, registry)
+                rc_pull = _stream(job_id, _docker(target, "pull", reg_image), 1200)
+                if rc_pull == 0:
+                    image = reg_image
+                    pulled = True
+                elif not allow_build_fallback:
+                    raise RuntimeError(f"Prebuilt image {reg_image} could not be pulled (exit {rc_pull}) and build fallback is off.")
+                else:
+                    _log(job_id, f"Prebuilt image {reg_image} not available; falling back to docker build.")
+
+            # Tier 3 (Build Fallback): build from local Dockerfile recipe.
+            if not pulled:
+                torch_cuda = torch_cuda_for(target_compute_capability(app, target)) if gpu else "cu124"
+                if gpu and torch_cuda != "cu124":
+                    _log(job_id, f"Blackwell-class GPU: building with PyTorch for CUDA {torch_cuda[2:4]}.{torch_cuda[4:]}")
+                _log(job_id, "", step="Building container (downloads code and libraries)")
+                rc = _stream(job_id, _docker(target, "build", "--pull", "-t", image, "--build-arg", f"DEVICE={device}",
+                                             "--build-arg", f"TORCH_CUDA={torch_cuda}",
+                                             "-f", recipe_dockerfile(mid), recipes_root()), 3 * 3600)
+                if rc != 0:
+                    detail = summarize_deploy_error(_job_log_snapshot(job_id))
+                    raise RuntimeError(f"docker build failed (exit {rc}): {detail}" if detail else f"docker build failed (exit {rc}).")
+
+            _check_cancelled(job_id)
+            weights_cached = False
+            if weights_s3_uri and not shared_fs_cache:
+                synced = _try_cloud_weights_sync(app, target, mid, weights_s3_uri, weights_s3_endpoint)
+                if synced:
+                    weights_cached = True
+                    _log(job_id, f"Hydrated model weights from regional cache ({synced}).")
+
+            _log(job_id, "", step="Starting container")
+            subprocess.run(_docker(target, "rm", "-f", name), capture_output=True, timeout=60, check=False)
+            bind = "0.0.0.0" if expose_lan else "127.0.0.1"
+            cache_mount = f"/mnt/phonos-cache/{mid}:/cache:ro" if shared_fs_cache else f"phonos-model-{mid}-cache:/cache"
+            if shared_fs_cache:
+                weights_cached = True
+            run = ["run", "-d", "--name", name, *resource_guard.docker_run_args(plan, autostart=autostart),
+                   "-p", f"{bind}:{port}:{CONTAINER_PORT}",
+                   "-v", cache_mount, "--label", f"phonos.model={mid}", "-e", f"PHONOS_DEVICE={device}",
+                   "-e", "PHONOS_SKIP_WARMUP_IF_CACHED=1",
+                   "--add-host", "host.docker.internal:host-gateway"]
+            if gpu and model.get("min_compute_capability"):
+                run += ["-e", f"PHONOS_MIN_COMPUTE_CAPABILITY={model['min_compute_capability']}"]
+            for k, v in sorted((env_options or {}).items()):
+                run += ["-e", f"{k}={v}"]
+            run_env = None
+            if hf_token:
+                # "-e HF_TOKEN" (no value) copies it from this process, so it stays out of the command line.
+                run += ["-e", "HF_TOKEN"]
+                run_env = dict(os.environ, HF_TOKEN=hf_token)
+            if gpu:
+                run += ["--gpus", "all"]
+            rc = _stream(job_id, _docker(target, *run, image), 600, env=run_env)
+            if rc != 0:
+                detail = summarize_deploy_error(_job_log_snapshot(job_id))
+                raise RuntimeError(f"docker run failed (exit {rc}): {detail}" if detail else f"docker run failed (exit {rc}).")
 
         # Remote worker: the model listens on the worker's localhost; Phonos talks to it through its local
         # forwarder (mutual TLS to the worker, then CONNECT to the model port).
         base = f"http://127.0.0.1:{forward_port}" if forward_port else f"http://{_url_host(target['address'])}:{port}"
-        _log(job_id, f"Waiting for {base}{HEALTH_PATH} (first start downloads the model weights — can take a while)",
-             step="Downloading weights / warming up")
+        _log(job_id, f"Waiting for {base}{HEALTH_PATH}" + (" (warm wake)" if reused else " (first start downloads the model weights — can take a while)"),
+             step="Warming up" if reused else "Downloading weights / warming up")
         deadline = time.monotonic() + 3 * 3600
         seen_log_lines: set[str] = set()
         last_log_poll = 0.0
@@ -1503,7 +1765,7 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                     if stripped and stripped not in seen_log_lines:
                         seen_log_lines.add(stripped)
                         _log(job_id, stripped)
-            for _ in range(8):  # notice a removal within a second
+            for _ in range(2):  # fast 2s poll (still notices a removal within a second)
                 _check_cancelled(job_id)
                 time.sleep(1)
         else:

@@ -415,7 +415,7 @@ UI_PILOT_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "ui_toast",
-        "Display a sleek, non-intrusive Copilot status banner/toast on the Phonos page to narrate progress "
+        "Display a sleek, non-intrusive Pandora status banner/toast on the Phonos page to narrate progress "
         "during a multi-step UI workflow.",
         _schema({
             "message": {"type": "string", "description": "Short status message (<= 160 chars)."},

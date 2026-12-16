@@ -91,11 +91,7 @@ def register_preview_guard(app) -> None:
     if os.environ.get("PHONOS_PREVIEW_GUARD", "1").strip().lower() in ("0", "false", "no", "off"):
         return
 
-    rate_limit = _int_env("PHONOS_PREVIEW_RATE_LIMIT", DEFAULT_RATE_LIMIT)
-    api_limit = _int_env("PHONOS_PREVIEW_API_RATE_LIMIT", DEFAULT_API_RATE_LIMIT)
     login_limit = _int_env("PHONOS_PREVIEW_LOGIN_LIMIT", DEFAULT_LOGIN_LIMIT)
-    global_limit = _int_env("PHONOS_PREVIEW_GLOBAL_LIMIT", DEFAULT_GLOBAL_LIMIT)
-    window = _int_env("PHONOS_PREVIEW_RATE_WINDOW", DEFAULT_WINDOW)
     login_window = _int_env("PHONOS_PREVIEW_LOGIN_WINDOW", DEFAULT_LOGIN_WINDOW)
 
     @app.before_request
@@ -107,22 +103,10 @@ def register_preview_guard(app) -> None:
         if request.path.startswith("/static/") or request.path == "/favicon.ico":
             return None
 
-        ip = client_ip()
-        limited, retry = _check("preview:global", global_limit, window, "preview_global")
-        if limited:
-            return _limited_response(retry)
-
+        # Only the login is throttled. Page, API and global caps were removed
+        # (2026-12-11): they made switching between pages return 429.
         if request.method == "POST" and request.path == "/login":
-            limited, retry = _check(f"preview:login:{ip}", login_limit, login_window, "preview_login")
+            limited, retry = _check(f"preview:login:{client_ip()}", login_limit, login_window, "preview_login")
             if limited:
                 return _limited_response(retry)
-
-        if request.path.startswith("/api/"):
-            limited, retry = _check(f"preview:api:{ip}", api_limit, window, "preview_api")
-            if limited:
-                return _limited_response(retry)
-
-        limited, retry = _check(f"preview:http:{ip}", rate_limit, window, "preview_http")
-        if limited:
-            return _limited_response(retry)
         return None

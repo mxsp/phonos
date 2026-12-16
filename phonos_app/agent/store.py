@@ -1,4 +1,4 @@
-"""Chat storage and history shaping for Phonos Copilot."""
+"""Chat storage and history shaping for Phonos Pandora."""
 
 from __future__ import annotations
 
@@ -282,12 +282,12 @@ def _public_result(result):
 
 
 def trim_result(result: dict) -> str:
-    """Serialize a tool result bounded to ``MAX_TOOL_CHARS`` while keeping valid JSON."""
+    """Serialize a tool result bounded to ``MAX_TOOL_CHARS`` while keeping valid compact JSON."""
     result = _public_result(result)
     try:
-        text = json.dumps(result, ensure_ascii=False, default=str)
+        text = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
     except Exception:  # noqa: BLE001
-        return json.dumps({"ok": False, "error": "The tool result could not be serialised."})
+        return json.dumps({"ok": False, "error": "The tool result could not be serialised."}, separators=(",", ":"))
     if len(text) <= MAX_TOOL_CHARS:
         return text
     # Try shrinking large string/list fields first so key metadata (ok, summary, error, ids) stays intact.
@@ -297,7 +297,7 @@ def trim_result(result: dict) -> str:
             isinstance(x, dict) and ("sub_id" in x or "codename" in x) for x in result["results"]
         ):
             compact_rows = []
-            per_answer = max(800, (MAX_TOOL_CHARS - 3500) // max(1, len(result["results"])))
+            per_answer = max(800, (MAX_TOOL_CHARS - 5000) // max(1, len(result["results"])))
             for row in result["results"]:
                 if not isinstance(row, dict):
                     continue
@@ -314,7 +314,7 @@ def trim_result(result: dict) -> str:
                 ans = str(row.get("answer") or "")
                 if len(ans) > per_answer:
                     ans = ans[:per_answer] + f"\n… (truncated {len(ans) - per_answer} chars)"
-                compact_rows.append({
+                compact_row = {
                     "sub_id": row.get("sub_id"),
                     "codename": row.get("codename"),
                     "role": row.get("role"),
@@ -327,21 +327,26 @@ def trim_result(result: dict) -> str:
                     "steps": row.get("steps"),
                     "duration_s": row.get("duration_s"),
                     "model": row.get("model"),
-                })
+                }
+                if row.get("fallback"):
+                    compact_row["fallback"] = row["fallback"]
+                if row.get("artifact_uid"):
+                    compact_row["artifact_uid"] = row["artifact_uid"]
+                compact_rows.append(compact_row)
             shrunk_sub = {
                 "ok": bool(result.get("ok", True)),
                 "summary": str(result.get("summary") or "")[:1000],
                 "results": compact_rows,
                 "_truncated": True,
             }
-            for k in ("artifacts", "error"):
+            for k in ("artifacts", "error", "verification", "hint"):
                 if result.get(k):
                     shrunk_sub[k] = result[k]
             try:
                 cand = json.dumps(shrunk_sub, ensure_ascii=False, default=str)
                 if len(cand) <= MAX_TOOL_CHARS:
                     return cand
-                # Still over limit? Drop tool_traces summaries and keep tools_used + answers
+                # Still over limit? Drop tool_traces summaries and keep tools_used, verification, hint + answers
                 for r in shrunk_sub["results"]:
                     r.pop("tool_traces", None)
                     if len(r["answer"]) > 1200:
@@ -411,6 +416,13 @@ def rewind(db, user_id: int, chat_id: int, message_id: int) -> dict:
         "UPDATE phonos_agent_chats SET updated_at = CURRENT_TIMESTAMP WHERE id = %s",
         (chat_id,),
     )
+    try:
+        db.execute(
+            "UPDATE phonos_agent_chat_prefs SET summary = NULL, updated_at = CURRENT_TIMESTAMP WHERE chat_id = %s",
+            (chat_id,),
+        )
+    except Exception:  # noqa: BLE001 - older schema without summary column
+        pass
     db.commit()
     return {"ok": True, "hidden": cursor.rowcount or 0, "message_id": message_id}
 
@@ -422,76 +434,197 @@ def _number(value) -> float:
         return 0.0
 
 
-def stats(db, user_id: int, days: int = 30) -> dict:
+def update_message_usage(db, message_id: int, extra: dict) -> None:
+    """Merge role/judge/subagent usage metadata into an existing assistant message's ``usage`` JSON."""
+    if not message_id or not isinstance(extra, dict) or not extra:
+        return
+    ensure_schema(db)
+    row = db.execute("SELECT usage FROM phonos_agent_messages WHERE id = %s", (int(message_id),)).fetchone()
+    if not row:
+        return
+    current = load_json((as_dict(row) or {}).get("usage"), {})
+    if not isinstance(current, dict):
+        current = {}
+    merged = {**current, **extra}
+    db.execute(
+        "UPDATE phonos_agent_messages SET usage = %s WHERE id = %s",
+        (json.dumps(merged, ensure_ascii=False), int(message_id)),
+    )
+    db.commit()
+
+
+def _extract_usage_counts(usage: dict) -> dict:
+    if not isinstance(usage, dict):
+        return {"prompt": 0, "completion": 0, "total": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0, "cost": 0.0}
+    prompt = int(_number(usage.get("prompt_tokens") or usage.get("input_tokens")))
+    completion = int(_number(usage.get("completion_tokens") or usage.get("output_tokens")))
+    total = int(_number(usage.get("total_tokens"))) or (prompt + completion)
+    prompt_details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    completion_details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+    cache_read = int(_number(
+        usage.get("cache_read_tokens")
+        or prompt_details.get("cached_tokens")
+        or usage.get("cache_read_input_tokens")
+    ))
+    cache_write = int(_number(
+        usage.get("cache_write_tokens")
+        or usage.get("cache_creation_input_tokens")
+        or prompt_details.get("cache_creation_tokens")
+    ))
+    reasoning = int(_number(
+        usage.get("reasoning_tokens")
+        or completion_details.get("reasoning_tokens")
+    ))
+    cost = _number(usage.get("cost"))
+    return {
+        "prompt": prompt, "completion": completion, "total": total,
+        "cache_read": cache_read, "cache_write": cache_write, "reasoning": reasoning, "cost": cost,
+    }
+
+
+def _blank_role_bucket() -> dict:
+    return {
+        "rounds": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+        "cache_read": 0, "cache_write": 0, "reasoning_tokens": 0, "cost": 0.0,
+    }
+
+
+def stats(db, user_id: int, days: int = 30, *, chat_id: int | None = None) -> dict:
     ensure_schema(db)
     days = 0 if int(days or 0) <= 0 else max(1, min(int(days), 3650))
     params: list[Any] = [user_id]
     where = "c.user_id = %s"
+    if chat_id is not None:
+        where += " AND c.id = %s"
+        params.append(int(chat_id))
     if days:
         cutoff = _now() - timedelta(days=days)
         where += " AND m.created_at >= %s"
         params.append(cutoff)
     rows = db.execute(
-        "SELECT m.model, m.usage, m.created_at, c.id AS chat_id, c.title AS chat_title "
+        "SELECT m.model, m.usage, m.created_at, c.id AS chat_id, c.title AS chat_title, c.project_id "
         "FROM phonos_agent_messages m JOIN phonos_agent_chats c ON c.id = m.chat_id "
-        "WHERE " + where + " AND m.role = 'assistant' ORDER BY m.created_at ASC",
+        "WHERE " + where + " AND m.role = 'assistant' AND m.hidden_at IS NULL ORDER BY m.created_at ASC",
         tuple(params),
     ).fetchall()
     totals = {
         "rounds": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
-        "cache_read": 0, "reasoning_tokens": 0, "cost": 0.0,
+        "cache_read": 0, "cache_write": 0, "reasoning_tokens": 0, "cost": 0.0,
+        "cache_hit_rate": 0.0, "avg_tokens_per_round": 0,
+    }
+    by_role = {
+        "orchestrator": _blank_role_bucket(),
+        "subagents": _blank_role_bucket(),
+        "judge": _blank_role_bucket(),
+        "helios": _blank_role_bucket(),
     }
     by_model: dict[str, dict] = {}
     by_day: dict[str, dict] = {}
     by_chat: dict[int, dict] = {}
+
+    def _add(role_key: str, model_name: str, counts: dict, day: str, cid: int, ctitle: str, pid, rounds_inc: int = 1):
+        if not (counts["prompt"] or counts["completion"] or counts["total"]):
+            return
+        totals["rounds"] += rounds_inc
+        totals["input_tokens"] += counts["prompt"]
+        totals["output_tokens"] += counts["completion"]
+        totals["total_tokens"] += counts["total"]
+        totals["cache_read"] += counts["cache_read"]
+        totals["cache_write"] += counts["cache_write"]
+        totals["reasoning_tokens"] += counts["reasoning"]
+        totals["cost"] += counts["cost"]
+
+        rb = by_role[role_key]
+        rb["rounds"] += rounds_inc
+        rb["input_tokens"] += counts["prompt"]
+        rb["output_tokens"] += counts["completion"]
+        rb["total_tokens"] += counts["total"]
+        rb["cache_read"] += counts["cache_read"]
+        rb["cache_write"] += counts["cache_write"]
+        rb["reasoning_tokens"] += counts["reasoning"]
+        rb["cost"] += counts["cost"]
+
+        mkey = str(model_name or "unknown")
+        me = by_model.setdefault(mkey, {
+            "model": mkey, "rounds": 0, "input_tokens": 0, "output_tokens": 0,
+            "total_tokens": 0, "cache_read": 0, "reasoning_tokens": 0, "cost": 0.0,
+        })
+        me["rounds"] += rounds_inc
+        me["input_tokens"] += counts["prompt"]
+        me["output_tokens"] += counts["completion"]
+        me["total_tokens"] += counts["total"]
+        me["cache_read"] += counts["cache_read"]
+        me["reasoning_tokens"] += counts["reasoning"]
+        me["cost"] += counts["cost"]
+
+        de = by_day.setdefault(day, {
+            "day": day, "tokens": 0, "input_tokens": 0, "output_tokens": 0,
+            "cache_read": 0, "rounds": 0, "cost": 0.0,
+        })
+        de["tokens"] += counts["total"]
+        de["input_tokens"] += counts["prompt"]
+        de["output_tokens"] += counts["completion"]
+        de["cache_read"] += counts["cache_read"]
+        de["rounds"] += rounds_inc
+        de["cost"] += counts["cost"]
+
+        ce = by_chat.setdefault(cid, {
+            "chat_id": cid, "title": ctitle, "project_id": pid,
+            "tokens": 0, "input_tokens": 0, "output_tokens": 0,
+            "cache_read": 0, "rounds": 0, "cost": 0.0,
+        })
+        ce["tokens"] += counts["total"]
+        ce["input_tokens"] += counts["prompt"]
+        ce["output_tokens"] += counts["completion"]
+        ce["cache_read"] += counts["cache_read"]
+        ce["rounds"] += rounds_inc
+        ce["cost"] += counts["cost"]
+
     for row in rows:
         item = as_dict(row) or {}
         usage = load_json(item.get("usage"), {})
         if not isinstance(usage, dict):
             usage = {}
-        prompt = int(_number(usage.get("prompt_tokens") or usage.get("input_tokens")))
-        completion = int(_number(usage.get("completion_tokens") or usage.get("output_tokens")))
-        total = int(_number(usage.get("total_tokens"))) or (prompt + completion)
-        if not (prompt or completion or total):
-            continue
-        model = str(item.get("model") or "unknown")
-        cost = _number(usage.get("cost"))
-        totals["rounds"] += 1
-        totals["input_tokens"] += prompt
-        totals["output_tokens"] += completion
-        totals["total_tokens"] += total
-        totals["cache_read"] += int(_number(
-            (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-            if isinstance(usage.get("prompt_tokens_details"), dict) else 0
-        ))
-        totals["reasoning_tokens"] += int(_number(
-            (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-            if isinstance(usage.get("completion_tokens_details"), dict) else 0
-        ))
-        totals["cost"] += cost
-        for bucket, key in ((by_model, model),):
-            entry = bucket.setdefault(key, {"model": key, "rounds": 0, "input_tokens": 0,
-                                            "output_tokens": 0, "total_tokens": 0, "cost": 0.0})
-            entry["rounds"] += 1
-            entry["input_tokens"] += prompt
-            entry["output_tokens"] += completion
-            entry["total_tokens"] += total
-            entry["cost"] += cost
         created = item.get("created_at")
         day = created.date().isoformat() if hasattr(created, "date") else str(created)[:10]
-        entry = by_day.setdefault(day, {"day": day, "tokens": 0, "cost": 0.0})
-        entry["tokens"] += total
-        entry["cost"] += cost
-        chat_entry = by_chat.setdefault(
-            int(item.get("chat_id") or 0),
-            {"chat_id": item.get("chat_id"), "title": item.get("chat_title"),
-             "tokens": 0, "cost": 0.0},
-        )
-        chat_entry["tokens"] += total
-        chat_entry["cost"] += cost
+        cid = int(item.get("chat_id") or 0)
+        ctitle = str(item.get("chat_title") or "")
+        pid = item.get("project_id")
+        model = str(item.get("model") or "unknown")
+        _add("orchestrator", model, _extract_usage_counts(usage), day, cid, ctitle, pid, rounds_inc=1)
+        # Fold persisted subagent & backprop judge usage into totals, role breakdown, and model table.
+        for sub_item in (usage.get("_subagents") if isinstance(usage.get("_subagents"), list) else []):
+            if isinstance(sub_item, dict):
+                _add("subagents", str(sub_item.get("model") or model),
+                     _extract_usage_counts(sub_item), day, cid, ctitle, pid,
+                     rounds_inc=max(1, int(_number(sub_item.get("rounds") or 1))))
+        for judge_item in (usage.get("_judge") if isinstance(usage.get("_judge"), list) else []):
+            if isinstance(judge_item, dict):
+                _add("judge", str(judge_item.get("model") or model),
+                     _extract_usage_counts(judge_item), day, cid, ctitle, pid, rounds_inc=1)
+        for helios_item in (usage.get("_helios") if isinstance(usage.get("_helios"), list) else []):
+            if isinstance(helios_item, dict):
+                _add("helios", str(helios_item.get("model") or model),
+                     _extract_usage_counts(helios_item), day, cid, ctitle, pid, rounds_inc=1)
+
+    if totals["input_tokens"] > 0:
+        totals["cache_hit_rate"] = round((totals["cache_read"] / totals["input_tokens"]) * 100.0, 1)
+    if totals["rounds"] > 0:
+        totals["avg_tokens_per_round"] = int(round(totals["total_tokens"] / totals["rounds"]))
+    totals["cost"] = round(totals["cost"], 6)
+    for rb in by_role.values():
+        rb["cost"] = round(rb["cost"], 6)
+    for me in by_model.values():
+        me["cost"] = round(me["cost"], 6)
+    for de in by_day.values():
+        de["cost"] = round(de["cost"], 6)
+    for ce in by_chat.values():
+        ce["cost"] = round(ce["cost"], 6)
     return {
         "days": days or "all",
+        "chat_id": chat_id,
         "totals": totals,
+        "by_role": by_role,
         "by_model": sorted(by_model.values(), key=lambda item: item["total_tokens"], reverse=True),
         "by_day": sorted(by_day.values(), key=lambda item: item["day"]),
         "top_chats": sorted(by_chat.values(), key=lambda item: item["tokens"], reverse=True)[:12],
@@ -513,7 +646,8 @@ def auto_title(chat: dict, prompt: str) -> str:
 PREF_KEYS = (
     "permission", "effort", "profile", "plan", "transcript", "checkpoint",
     "tools_loaded", "agent_graph", "privilege_level", "superadmin", "tour_mode", "work_mode",
-    "sub_profile", "sub_model",
+    "sub_profile", "sub_model", "judge_profile", "judge_model",
+    "helios", "helios_profile", "helios_model", "helios_artifact_uid",
 )
 
 

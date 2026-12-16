@@ -1,4 +1,4 @@
-"""Copilot tools for reading PDFs closely: papers, supplements, manuscripts, scanned reports.
+"""Pandora tools for reading PDFs closely: papers, supplements, manuscripts, scanned reports.
 
 ``pdf_open`` gives the map of a document (pages, sections, figures and tables, scanned pages); ``pdf_read``
 reads pages or a named section as text in reading order; ``pdf_search`` finds where something is said;

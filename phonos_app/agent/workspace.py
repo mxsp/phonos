@@ -1,4 +1,4 @@
-"""The Copilot workspace: a private folder per user that the assistant may change.
+"""The Pandora workspace: a private folder per user that the assistant may change.
 
 Everything else Phonos stores (projects, jobs, files) stays read-only for the
 model.  Here it can draft scripts, FASTA sets, notes, CSV tables and reports.
@@ -93,7 +93,7 @@ def _pid(owner):
 
 def _require_writable(owner) -> None:
     if _is_scope(owner) and not owner.writable:
-        raise WorkspaceError("Your role in this project is read-only (viewer); Copilot cannot write files here.")
+        raise WorkspaceError("Your role in this project is read-only (viewer); Pandora cannot write files here.")
 
 
 def _registered(db, owner, full: str) -> int | None:

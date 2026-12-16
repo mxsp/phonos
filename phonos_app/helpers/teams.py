@@ -1,6 +1,7 @@
 """Team domain helpers."""
 from __future__ import annotations
 
+import os
 import re
 import psycopg2
 import logging
@@ -252,4 +253,85 @@ def ensure_personal_team(db, user_id: int) -> int:
         logger.error(
             "Failed to create personal team for user %s.", user_id, exc_info=True
         )
+        return None
+
+
+DEFAULT_HELLO_WORLD_PROJECT_NAME = "Hello World"
+DEFAULT_HELLO_WORLD_PROJECT_DESC = "Default starter project for getting started with Phonos and Pandora."
+
+
+def ensure_default_hello_world_project(db, user_id: int) -> Optional[int]:
+    """Ensure a newly created user has a default private 'Hello World' project in their personal workspace."""
+    if not user_id:
+        return None
+    try:
+        from config import Config
+        from .paths import get_safe_project_path
+
+        project_role_manager = getattr(Config, "PROJECT_ROLE_MANAGER", "Project Manager")
+        team_id = ensure_personal_team(db, user_id)
+
+        existing = db.execute(
+            """
+            SELECT p.id
+            FROM projects p
+            JOIN project_assignments pa ON pa.project_id = p.id
+            WHERE pa.user_id = %s AND LOWER(p.name) = LOWER(%s)
+            LIMIT 1
+            """,
+            (user_id, DEFAULT_HELLO_WORLD_PROJECT_NAME),
+        ).fetchone()
+        if existing:
+            return int(existing["id"] if hasattr(existing, "keys") else existing[0])
+
+        project_columns = {
+            (row["column_name"] if hasattr(row, "keys") else row[0])
+            for row in db.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'projects'"
+            ).fetchall()
+        }
+
+        insert_columns = ["team_id", "name", "description", "is_private"]
+        insert_values = [team_id, DEFAULT_HELLO_WORLD_PROJECT_NAME, DEFAULT_HELLO_WORLD_PROJECT_DESC, 1]
+
+        if "organization_id" in project_columns:
+            insert_columns.insert(1, "organization_id")
+            insert_values.insert(1, team_id)
+        if "creator_id" in project_columns:
+            insert_columns.append("creator_id")
+            insert_values.append(user_id)
+        if "display_anonymous" in project_columns:
+            insert_columns.append("display_anonymous")
+            insert_values.append(0)
+
+        placeholders = ", ".join("%s" for _ in insert_columns)
+        column_clause = ", ".join(insert_columns)
+        cur = db.execute(
+            f"INSERT INTO projects ({column_clause}) VALUES ({placeholders}) RETURNING id",
+            tuple(insert_values),
+        )
+        fetched = cur.fetchone()
+        project_id = int((fetched["id"] if hasattr(fetched, "keys") else fetched[0]) if fetched else cur.lastrowid)
+
+        db.execute(
+            "INSERT INTO project_assignments (project_id, user_id, role) VALUES (%s, %s, %s)",
+            (project_id, user_id, project_role_manager),
+        )
+        db.commit()
+
+        try:
+            project_path = get_safe_project_path(project_id, team_id)
+            if project_path:
+                os.makedirs(os.path.join(project_path, "uploads"), exist_ok=True)
+                os.makedirs(os.path.join(project_path, "jobs"), exist_ok=True)
+        except Exception as dir_exc:
+            logger.debug("Could not pre-create directories for Hello World project %s: %s", project_id, dir_exc)
+
+        return project_id
+    except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.warning("Could not create default Hello World project for user %s: %s", user_id, exc)
         return None

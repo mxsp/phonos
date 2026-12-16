@@ -1,48 +1,194 @@
-/* Evo2 job output view — templates/partials/_evo2_*.html, static/js/evo2_output.js */
+/* Evo 2 job output view — Apple HIG dark-mode presentation
+   Templates: templates/partials/_evo2_overview.html, _evo2_sequence.html
+   Script:    static/js/evo2_output.js */
+
+/* ---- tab shell polish (scoped to Evo 2 output card) ------------------ */
+
+.evo2-card-shell .tabs-header {
+    background: var(--bg-surface, #1C1C1E);
+    border-bottom: 1px solid var(--border-color);
+    padding: 8px 20px;
+    gap: 6px;
+}
+.evo2-card-shell .tab-btn {
+    border-radius: var(--radius-sm, 8px);
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+.evo2-card-shell .tab-btn:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+}
+.evo2-card-shell .tab-btn.active {
+    background: var(--accent-primary, #0A84FF);
+    color: #fff;
+    box-shadow: none;
+}
+
+/* ---- root container + palette tokens --------------------------------- */
 
 .evo2-view {
-    /* Probability bins: two warm steps below 50 %, two green steps above.
-       Tints for base backgrounds, solid versions for chart bars and the strip. */
-    --evo2-bin-0: rgba(217, 130, 43, 0.55);
-    --evo2-bin-1: rgba(217, 130, 43, 0.22);
-    --evo2-bin-2: rgba(15, 153, 96, 0.24);
-    --evo2-bin-3: rgba(15, 153, 96, 0.58);
-    --evo2-bin-solid-0: #D9822B;
-    --evo2-bin-solid-1: #8f6a3f;
-    --evo2-bin-solid-2: #2f7d5c;
-    --evo2-bin-solid-3: #14b876;
-    --evo2-seed: rgba(175, 189, 204, 0.18);
-    --evo2-nt-A: #3fb950;
-    --evo2-nt-C: #58a6ff;
-    --evo2-nt-G: #e3b341;
-    --evo2-nt-T: #f47067;
+    /* Probability bins: two amber steps below 50%, two green steps above.
+       Tints keep >= 5.5:1 contrast with #F5F5F7 text over #141416 wells. */
+    --evo2-bin-0: rgba(255, 159, 10, 0.42);
+    --evo2-bin-1: rgba(255, 159, 10, 0.18);
+    --evo2-bin-2: rgba(48, 209, 88, 0.20);
+    --evo2-bin-3: rgba(48, 209, 88, 0.46);
+    --evo2-bin-solid-0: #FF9F0A;
+    --evo2-bin-solid-1: #C28329;
+    --evo2-bin-solid-2: #2D9C6A;
+    --evo2-bin-solid-3: #30D158;
+
+    --evo2-seed: rgba(255, 255, 255, 0.07);
+    --evo2-seed-solid: #48484A;
+
+    /* HIG-harmonized nucleotide hues */
+    --evo2-nt-A: #30D158;
+    --evo2-nt-C: #64D2FF;
+    --evo2-nt-G: #FFB340;
+    --evo2-nt-T: #FF6961;
+    --evo2-nt-N: #8E8E93;
+
+    --evo2-surface: rgba(255, 255, 255, 0.028);
+    --evo2-surface-strong: rgba(255, 255, 255, 0.045);
+    --evo2-well: var(--bg-body, #141416);
+
+    width: 100%;
+    max-width: 1180px;
+    margin: 0 auto;
     display: flex;
     flex-direction: column;
     gap: 16px;
     color: var(--text-primary);
+    min-width: 0;
 }
 
-/* ---- intro + actions ------------------------------------------------- */
+.evo2-view .btn.evo2-copied {
+    background: rgba(48, 209, 88, 0.16);
+    border-color: rgba(48, 209, 88, 0.42);
+    color: #30D158;
+}
 
-.evo2-intro {
+/* ---- hero header ----------------------------------------------------- */
+
+.evo2-hero {
+    background: var(--evo2-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg, 14px);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.evo2-hero-top {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 16px;
     flex-wrap: wrap;
 }
-.evo2-lede {
-    margin: 0;
-    max-width: 70ch;
-    font-size: 14px;
-    line-height: 1.55;
+.evo2-hero-copy {
+    flex: 1 1 360px;
+    min-width: 0;
+}
+.evo2-eyebrow {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.evo2-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background: rgba(255, 255, 255, 0.04);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    line-height: 1.45;
+}
+.evo2-pill.is-model {
+    color: var(--text-primary);
+    background: rgba(10, 132, 255, 0.14);
+    border-color: rgba(10, 132, 255, 0.34);
+}
+.evo2-pill.is-scored {
+    color: #30D158;
+    background: rgba(48, 209, 88, 0.12);
+    border-color: rgba(48, 209, 88, 0.28);
+}
+.evo2-pill.is-unscored {
     color: var(--text-secondary);
 }
-.evo2-lede span:first-child { color: var(--text-primary); font-weight: 600; }
-.evo2-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.evo2-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.evo2-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+}
+.evo2-pill.is-unscored .evo2-dot {
+    background: var(--text-tertiary);
+}
 
-/* ---- stat tiles ------------------------------------------------------ */
+.evo2-title {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
+    color: var(--text-primary);
+}
+.evo2-lede {
+    margin: 5px 0 0;
+    max-width: 72ch;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
+.evo2-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+}
+.evo2-actions .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.evo2-params-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-color);
+}
+.evo2-param-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: var(--radius-xs, 6px);
+    background: var(--evo2-well);
+    border: 1px solid var(--border-color);
+    font-size: 12px;
+    color: var(--text-tertiary);
+}
+.evo2-param-chip b {
+    font-weight: 500;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- KPI stat strip -------------------------------------------------- */
 
 .evo2-stats {
     display: grid;
@@ -50,58 +196,291 @@
     gap: 12px;
 }
 .evo2-stat {
-    background: var(--bg-body);
+    background: var(--evo2-surface);
     border: 1px solid var(--border-color);
-    border-radius: var(--r-ui, 0px);
-    padding: 12px 14px;
+    border-radius: var(--radius-md, 10px);
+    padding: 13px 15px;
+    min-width: 0;
 }
 .evo2-stat-label {
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--text-tertiary);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    letter-spacing: -0.005em;
 }
 .evo2-stat-value {
     margin-top: 4px;
     font-size: 24px;
-    font-weight: 700;
+    font-weight: 600;
+    letter-spacing: -0.025em;
     font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    line-height: 1.2;
 }
-.evo2-unit { margin-left: 4px; font-size: 13px; font-weight: 500; color: var(--text-tertiary); }
-.evo2-stat-sub { margin-top: 2px; font-size: 12px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.evo2-unit {
+    margin-left: 4px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+}
+.evo2-unit-tight {
+    margin-left: 1px;
+}
+.evo2-stat-sub {
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.evo2-delta {
+    color: var(--text-secondary);
+}
 
-/* ---- cards ----------------------------------------------------------- */
+/* ---- cards & grids --------------------------------------------------- */
 
 .evo2-card {
-    background: var(--bg-body);
+    background: var(--evo2-surface);
     border: 1px solid var(--border-color);
-    border-radius: var(--r-ui, 0px);
-    padding: 14px 16px;
+    border-radius: var(--radius-lg, 14px);
+    padding: 16px 18px;
+    min-width: 0;
 }
 .evo2-card-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px 14px;
     flex-wrap: wrap;
     margin-bottom: 12px;
 }
+.evo2-card-title-group {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
 .evo2-card-head h4 {
     margin: 0;
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--text-secondary);
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+    text-transform: none;
+}
+.evo2-muted-meta {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
 }
 .evo2-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
     gap: 16px;
 }
-.evo2-chart { position: relative; height: 220px; }
-.evo2-hint, .evo2-note { margin: 10px 0 0; font-size: 12px; color: var(--text-tertiary); }
-.evo2-note a { color: var(--accent-primary-light, #34d399); }
+.evo2-chart {
+    position: relative;
+    height: 220px;
+}
+.evo2-chart-sm {
+    height: 165px;
+}
+.evo2-hint, .evo2-note {
+    margin: 10px 0 0;
+    font-size: 12px;
+    color: var(--text-tertiary);
+    line-height: 1.45;
+}
+.evo2-note a {
+    color: var(--accent-primary-light, #409CFF);
+    text-decoration: none;
+    font-weight: 500;
+}
+.evo2-note a:hover {
+    text-decoration: underline;
+}
+
+/* ---- inline sequence preview (Overview) ------------------------------ */
+
+.evo2-preview-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.evo2-span-bar-wrap {
+    margin-bottom: 10px;
+}
+.evo2-span-bar {
+    display: flex;
+    height: 20px;
+    border-radius: var(--radius-xs, 6px);
+    overflow: hidden;
+    gap: 2px;
+    background: var(--evo2-well);
+}
+.evo2-span-seed, .evo2-span-gen {
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    min-width: 3px;
+}
+.evo2-span-seed {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text-secondary);
+}
+.evo2-span-gen {
+    background: rgba(10, 132, 255, 0.24);
+    color: #93C5FD;
+}
+
+.evo2-preview-seq {
+    background: var(--evo2-well);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md, 10px);
+    padding: 12px 14px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 13px;
+    line-height: 1.65;
+    letter-spacing: 0.03em;
+    word-break: break-all;
+    max-height: 210px;
+    overflow-y: auto;
+}
+.evo2-ssr-seed {
+    color: var(--text-tertiary);
+}
+.evo2-ssr-gen {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+.evo2-preview-chunk {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 4px;
+}
+.evo2-preview-ellipsis {
+    display: inline-block;
+    padding: 0 6px;
+    margin: 0 4px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-tertiary);
+    font-family: var(--font-sans, sans-serif);
+    font-size: 11px;
+    letter-spacing: 0;
+}
+.evo2-preview-junction {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2px;
+    height: 18px;
+    margin: 0 4px;
+    border-radius: 2px;
+    background: var(--accent-primary, #0A84FF);
+    vertical-align: middle;
+}
+.evo2-pb {
+    display: inline-block;
+    width: 1.25ch;
+    padding: 2px 0;
+    text-align: center;
+    border-radius: 3px;
+    cursor: pointer;
+}
+.evo2-pb.is-seed {
+    color: var(--text-tertiary);
+    background: var(--evo2-seed);
+}
+.evo2-pb:hover {
+    box-shadow: inset 0 0 0 1px var(--text-secondary);
+}
+.evo2-preview-seq[data-color="prob"] .evo2-pb.evo2-bin-0 { background: var(--evo2-bin-0); }
+.evo2-preview-seq[data-color="prob"] .evo2-pb.evo2-bin-1 { background: var(--evo2-bin-1); }
+.evo2-preview-seq[data-color="prob"] .evo2-pb.evo2-bin-2 { background: var(--evo2-bin-2); }
+.evo2-preview-seq[data-color="prob"] .evo2-pb.evo2-bin-3 { background: var(--evo2-bin-3); }
+.evo2-preview-seq[data-color="base"] .evo2-pb:not(.is-seed) { font-weight: 600; }
+.evo2-preview-seq[data-color="base"] .evo2-nt-text-A:not(.is-seed) { color: var(--evo2-nt-A); }
+.evo2-preview-seq[data-color="base"] .evo2-nt-text-C:not(.is-seed) { color: var(--evo2-nt-C); }
+.evo2-preview-seq[data-color="base"] .evo2-nt-text-G:not(.is-seed) { color: var(--evo2-nt-G); }
+.evo2-preview-seq[data-color="base"] .evo2-nt-text-T:not(.is-seed),
+.evo2-preview-seq[data-color="base"] .evo2-nt-text-U:not(.is-seed) { color: var(--evo2-nt-T); }
+
+.evo2-preview-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+}
+.evo2-preview-note {
+    font-size: 12px;
+    color: var(--text-tertiary);
+}
+
+/* ---- calm info callout (when sampled_probs omitted) ------------------ */
+
+.evo2-callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: var(--radius-md, 10px);
+    border: 1px solid var(--border-color);
+    background: rgba(10, 132, 255, 0.06);
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+.evo2-callout svg {
+    flex: 0 0 auto;
+    margin-top: 2px;
+    color: var(--accent-primary-light, #409CFF);
+}
+
+/* ---- probability distribution breakdown ------------------------------ */
+
+.evo2-bins-bar {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-color);
+}
+.evo2-bin-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 10px;
+    border-radius: var(--radius-xs, 6px);
+    background: var(--evo2-well);
+    border: 1px solid var(--border-color);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.evo2-bin-range {
+    color: var(--text-secondary);
+}
+.evo2-bin-val {
+    margin-left: auto;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.evo2-bin-val small {
+    font-weight: 400;
+    color: var(--text-tertiary);
+}
 
 /* ---- legend ---------------------------------------------------------- */
 
@@ -113,28 +492,61 @@
     font-size: 12px;
     color: var(--text-tertiary);
 }
-.evo2-legend > span { display: inline-flex; align-items: center; gap: 6px; }
-.evo2-legend[hidden] { display: none; }
-.evo2-swatch { display: inline-block; width: 14px; height: 10px; border-radius: var(--r-ui, 0px); }
+.evo2-legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.evo2-legend[hidden] {
+    display: none;
+}
+.evo2-swatch {
+    display: inline-block;
+    width: 12px;
+    height: 9px;
+    border-radius: 3px;
+}
 .evo2-swatch.evo2-bin-0 { background: var(--evo2-bin-solid-0); }
 .evo2-swatch.evo2-bin-1 { background: var(--evo2-bin-solid-1); }
 .evo2-swatch.evo2-bin-2 { background: var(--evo2-bin-solid-2); }
 .evo2-swatch.evo2-bin-3 { background: var(--evo2-bin-solid-3); }
-.evo2-seed-swatch { background: var(--evo2-seed); outline: 1px dashed var(--text-tertiary); outline-offset: -1px; }
-.evo2-line { display: inline-block; width: 16px; height: 2px; background: var(--text-primary); }
+.evo2-seed-swatch {
+    background: var(--evo2-seed);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.evo2-line {
+    display: inline-block;
+    width: 16px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--text-primary);
+}
 
 /* ---- composition ----------------------------------------------------- */
 
-.evo2-comp-row { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 12px; margin-bottom: 10px; }
-.evo2-comp-label { font-size: 13px; color: var(--text-secondary); }
-.evo2-comp-label small { color: var(--text-tertiary); margin-left: 4px; }
+.evo2-comp-row {
+    display: grid;
+    grid-template-columns: 118px 1fr;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+.evo2-comp-label {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+}
+.evo2-comp-label small {
+    color: var(--text-tertiary);
+    margin-left: 4px;
+    font-variant-numeric: tabular-nums;
+}
 .evo2-comp-bar {
     display: flex;
     height: 24px;
-    border-radius: var(--r-ui, 0px);
+    border-radius: var(--radius-xs, 6px);
     overflow: hidden;
     gap: 2px;
-    background: var(--bg-card);
+    background: var(--evo2-well);
 }
 .evo2-comp-bar span {
     display: flex;
@@ -143,124 +555,497 @@
     min-width: 2px;
     font-size: 11px;
     font-weight: 600;
-    color: #0d1117;
+    color: #0D0D0F;
     white-space: nowrap;
     overflow: hidden;
+    font-variant-numeric: tabular-nums;
 }
 .evo2-nt-A { background: var(--evo2-nt-A); }
 .evo2-nt-C { background: var(--evo2-nt-C); }
 .evo2-nt-G { background: var(--evo2-nt-G); }
-.evo2-nt-T { background: var(--evo2-nt-T); }
+.evo2-nt-T, .evo2-nt-U { background: var(--evo2-nt-T); }
+.evo2-nt-N { background: var(--evo2-nt-N); }
 
-/* ---- lowest-probability table ---------------------------------------- */
-
-.evo2-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-.evo2-table th {
-    text-align: left;
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--text-tertiary);
-    padding: 0 8px 6px;
-    border-bottom: 1px solid var(--border-color);
+.evo2-base-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 12px;
 }
-.evo2-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-color); }
-.evo2-table tr:last-child td { border-bottom: none; }
-.evo2-table .num { text-align: right; }
-.evo2-table tbody tr { cursor: pointer; }
-.evo2-table tbody tr:hover, .evo2-table tbody tr:focus-visible { background: var(--bg-card-hover); outline: none; }
-.evo2-mono { font-family: var(--font-mono, 'JetBrains Mono', monospace); letter-spacing: 0.04em; }
-.evo2-table mark { color: #0d1117; border-radius: var(--r-ui, 0px); padding: 0 2px; font-weight: 700; }
+.evo2-base-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--evo2-well);
+    border: 1px solid var(--border-color);
+    font-variant-numeric: tabular-nums;
+}
+.evo2-base-cell.is-zero {
+    opacity: 0.58;
+}
+.evo2-base-tag {
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
+    font-weight: 700;
+}
+.evo2-base-cnt {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.25;
+}
+.evo2-base-pct {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+}
+.evo2-base-delta {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+}
 
-/* ---- sequence toolbar ------------------------------------------------ */
+/* ---- key-value properties & motifs ----------------------------------- */
 
-.evo2-toolbar {
+.evo2-kv {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+}
+.evo2-kv > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--border-color);
+    font-size: 13px;
+}
+.evo2-kv > div:last-child {
+    border-bottom: none;
+}
+.evo2-kv dt {
+    color: var(--text-secondary);
+}
+.evo2-kv dd {
+    margin: 0;
+    font-weight: 500;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+.evo2-kv dd small {
+    font-weight: 400;
+    color: var(--text-tertiary);
+}
+
+.evo2-motifs-row {
     display: flex;
     align-items: center;
-    gap: 12px;
     flex-wrap: wrap;
-    justify-content: space-between;
+    gap: 6px;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-color);
 }
+.evo2-motifs-label {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    margin-right: 2px;
+}
+.evo2-motif-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background: var(--evo2-well);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+.evo2-motif-chip code {
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    color: var(--text-primary);
+}
+.evo2-motif-chip:hover:not(:disabled) {
+    border-color: var(--border-color-light);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+}
+.evo2-motif-chip.is-zero,
+.evo2-motif-chip:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+/* ---- tables (lowest prob + ORFs) ------------------------------------- */
+
+.evo2-table-wrap {
+    overflow-x: auto;
+}
+.evo2-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+}
+.evo2-table th {
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+    padding: 0 8px 7px;
+    border-bottom: 1px solid var(--border-color);
+    white-space: nowrap;
+}
+.evo2-table td {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-primary);
+    white-space: nowrap;
+}
+.evo2-table tr:last-child td {
+    border-bottom: none;
+}
+.evo2-table .num {
+    text-align: right;
+}
+.evo2-table tbody tr.evo2-jump {
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+.evo2-table tbody tr.evo2-jump:hover,
+.evo2-table tbody tr.evo2-jump:focus-visible {
+    background: rgba(255, 255, 255, 0.05);
+    outline: none;
+}
+.evo2-mono {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.03em;
+}
+.evo2-table mark {
+    color: #0D0D0F;
+    border-radius: 3px;
+    padding: 0 3px;
+    font-weight: 700;
+}
+.evo2-prob-tag {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+.evo2-prob-tag.is-low { background: rgba(255, 159, 10, 0.20); color: #FFB340; }
+.evo2-prob-tag.is-mid { background: rgba(255, 159, 10, 0.10); color: #E2B05E; }
+.evo2-prob-tag.is-ok { background: rgba(48, 209, 88, 0.14); color: #30D158; }
+
+.evo2-frame-tag {
+    font-family: var(--font-mono, monospace);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.evo2-status-tag {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+}
+.evo2-status-tag.is-complete {
+    background: rgba(48, 209, 88, 0.14);
+    color: #30D158;
+}
+.evo2-status-tag.is-partial {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-secondary);
+}
+.evo2-orf-aa {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.evo2-empty-inline {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    color: var(--text-tertiary);
+}
+
+/* ---- exports & collapsible details ----------------------------------- */
+
+.evo2-exports-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.evo2-exports-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.evo2-exports-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+    margin-right: 2px;
+}
+.evo2-exports-chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.evo2-export-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm, 8px);
+    border: 1px solid var(--border-color);
+    background: var(--evo2-well);
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-decoration: none;
+    cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+.evo2-export-chip em {
+    font-style: normal;
+    font-family: var(--font-mono, monospace);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(10, 132, 255, 0.14);
+    color: var(--accent-primary-light, #409CFF);
+}
+.evo2-export-chip:hover {
+    border-color: var(--border-color-light);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+}
+
+.evo2-details {
+    border-top: 1px solid var(--border-color);
+    padding-top: 10px;
+}
+.evo2-card-details {
+    background: var(--evo2-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md, 10px);
+    padding: 10px 14px;
+}
+.evo2-details summary {
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    user-select: none;
+}
+.evo2-details summary:hover {
+    color: var(--text-primary);
+}
+.evo2-pre {
+    margin: 10px 0 0;
+    padding: 12px;
+    border-radius: var(--radius-sm, 8px);
+    border: 1px solid var(--border-color);
+    background: var(--evo2-well);
+    font-family: var(--font-mono, monospace);
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    max-height: 320px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* ---- segmented controls (HIG inset pill) ----------------------------- */
+
 .evo2-seg {
     display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    gap: 2px;
     border: 1px solid var(--border-color);
-    border-radius: var(--r-ui, 0px);
-    overflow: hidden;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--evo2-well);
 }
 .evo2-seg button {
     background: transparent;
     border: none;
+    border-radius: 6px;
     color: var(--text-secondary);
     font-size: 12px;
-    padding: 6px 12px;
+    font-weight: 500;
+    padding: 3px 10px;
     cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease, color 140ms ease;
 }
-.evo2-seg button + button { border-left: 1px solid var(--border-color); }
-.evo2-seg button[aria-checked="true"] { background: var(--accent-primary); color: #fff; }
-.evo2-seg button:focus-visible { outline: 2px solid var(--border-color-focus); outline-offset: -2px; }
+.evo2-seg-sm button {
+    font-size: 11.5px;
+    padding: 3px 9px;
+}
+.evo2-seg button:hover:not([aria-checked="true"]) {
+    color: var(--text-primary);
+}
+.evo2-seg button[aria-checked="true"] {
+    background: var(--bg-elevated, #2C2C2E);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.32);
+}
+.evo2-seg button:focus-visible {
+    outline: 2px solid var(--border-color-focus);
+    outline-offset: -1px;
+}
+
+/* ---- sequence tab toolbar & subbar ----------------------------------- */
+
+.evo2-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px 12px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+}
+.evo2-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
 .evo2-find {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    flex: 1 1 260px;
-    max-width: 420px;
+    flex: 1 1 240px;
+    max-width: 400px;
     color: var(--text-tertiary);
 }
 .evo2-find input {
     flex: 1;
     min-width: 0;
-    background: var(--bg-body);
-    border: 1px solid var(--border-color);
-    border-radius: var(--r-ui, 0px);
-    color: var(--text-primary);
-    padding: 6px 10px;
+    padding: 5px 10px;
     font-family: var(--font-mono, monospace);
     font-size: 12px;
     text-transform: uppercase;
 }
-.evo2-find input::placeholder { text-transform: none; font-family: var(--font-sans, sans-serif); }
-.evo2-find input:focus { outline: none; border-color: var(--border-color-focus); }
-.evo2-find-count { font-size: 12px; min-width: 64px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.evo2-find input::placeholder {
+    text-transform: none;
+    font-family: var(--font-sans, sans-serif);
+}
+.evo2-find-count {
+    font-size: 12px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    padding: 0 2px;
+}
+.evo2-find-count:empty {
+    display: none;
+}
 
-/* ---- strip + sequence grid ------------------------------------------- */
+.evo2-seq-subbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    flex-wrap: wrap;
+}
+.evo2-quick-motifs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
 
-.evo2-strip { width: 100%; height: 14px; border-radius: var(--r-ui, 0px); cursor: pointer; display: block; }
+/* ---- minimap strip + sequence grid ----------------------------------- */
+
+.evo2-strip {
+    width: 100%;
+    height: 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--evo2-well);
+    cursor: pointer;
+    display: block;
+}
 
 .evo2-seq {
-    background: var(--bg-body);
+    background: var(--evo2-well);
     border: 1px solid var(--border-color);
-    border-radius: var(--r-ui, 0px);
-    padding: 12px 8px;
-    max-height: 460px;
+    border-radius: var(--radius-md, 10px);
+    padding: 14px 10px;
+    max-height: 480px;
     overflow: auto;
-    font-family: var(--font-mono, 'JetBrains Mono', monospace);
+    font-family: var(--font-mono, ui-monospace, monospace);
     font-size: 13px;
     line-height: 1;
 }
-.evo2-seq:focus-visible { outline: 2px solid var(--border-color-focus); }
-.evo2-row { display: flex; align-items: center; gap: 12px; padding: 2px 0; white-space: nowrap; }
+.evo2-seq:focus-visible {
+    outline: 2px solid var(--border-color-focus);
+}
+.evo2-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 2px 0;
+    white-space: nowrap;
+}
 .evo2-row-pos, .evo2-row-end {
     flex: 0 0 auto;
-    width: 5ch;
+    min-width: 5ch;
     color: var(--text-tertiary);
     font-size: 11px;
     text-align: right;
     font-variant-numeric: tabular-nums;
     user-select: none;
 }
-.evo2-row-end { text-align: left; }
-.evo2-row-bases { display: inline-flex; gap: 10px; }
-.evo2-group { display: inline-flex; }
+.evo2-row-end {
+    text-align: left;
+}
+.evo2-row-bases {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+.evo2-group {
+    display: inline-flex;
+    align-items: center;
+}
 .evo2-b {
     display: inline-block;
-    width: 1.25ch;
+    width: 1.45ch;
     padding: 4px 0;
     text-align: center;
-    border-radius: var(--r-ui, 0px);
+    border-radius: 3px;
     cursor: pointer;
+    box-sizing: border-box;
 }
-.evo2-b.is-seed { color: var(--text-tertiary); background: var(--evo2-seed); }
+.evo2-b.is-seed {
+    color: var(--text-tertiary);
+    background: var(--evo2-seed);
+}
+.evo2-seq-junction {
+    display: inline-block;
+    width: 2px;
+    height: 18px;
+    margin: 0 3px;
+    border-radius: 2px;
+    background: var(--accent-primary, #0A84FF);
+    flex: 0 0 auto;
+}
+.evo2-seq-junction.is-gap {
+    margin: 0 -2px;
+}
 
 /* colour modes */
 .evo2-seq[data-color="prob"] .evo2-b.evo2-bin-0 { background: var(--evo2-bin-0); }
@@ -268,37 +1053,114 @@
 .evo2-seq[data-color="prob"] .evo2-b.evo2-bin-2 { background: var(--evo2-bin-2); }
 .evo2-seq[data-color="prob"] .evo2-b.evo2-bin-3 { background: var(--evo2-bin-3); }
 .evo2-seq[data-color="base"] .evo2-b:not(.is-seed) { font-weight: 600; }
-.evo2-seq[data-color="base"] .evo2-nt-text-A:not(.is-seed), .evo2-legend .evo2-nt-text-A { color: var(--evo2-nt-A); }
-.evo2-seq[data-color="base"] .evo2-nt-text-C:not(.is-seed), .evo2-legend .evo2-nt-text-C { color: var(--evo2-nt-C); }
-.evo2-seq[data-color="base"] .evo2-nt-text-G:not(.is-seed), .evo2-legend .evo2-nt-text-G { color: var(--evo2-nt-G); }
-.evo2-seq[data-color="base"] .evo2-nt-text-T:not(.is-seed), .evo2-legend .evo2-nt-text-T { color: var(--evo2-nt-T); }
+.evo2-seq[data-color="base"] .evo2-nt-text-A:not(.is-seed), .evo2-legend .evo2-nt-text-A, .evo2-base-tag.evo2-nt-text-A { color: var(--evo2-nt-A); }
+.evo2-seq[data-color="base"] .evo2-nt-text-C:not(.is-seed), .evo2-legend .evo2-nt-text-C, .evo2-base-tag.evo2-nt-text-C { color: var(--evo2-nt-C); }
+.evo2-seq[data-color="base"] .evo2-nt-text-G:not(.is-seed), .evo2-legend .evo2-nt-text-G, .evo2-base-tag.evo2-nt-text-G { color: var(--evo2-nt-G); }
+.evo2-seq[data-color="base"] .evo2-nt-text-T:not(.is-seed), .evo2-seq[data-color="base"] .evo2-nt-text-U:not(.is-seed), .evo2-legend .evo2-nt-text-T, .evo2-base-tag.evo2-nt-text-T { color: var(--evo2-nt-T); }
 
-.evo2-b:hover { box-shadow: inset 0 0 0 1px var(--text-secondary); }
-.evo2-b.is-match { box-shadow: inset 0 -2px 0 var(--accent-info, #06b6d4); }
-.evo2-b.is-match-current { background: var(--accent-info, #06b6d4) !important; color: #0d1117; }
-.evo2-b.is-selected { box-shadow: inset 0 0 0 2px var(--text-primary); }
+.evo2-b:hover {
+    box-shadow: inset 0 0 0 1px var(--text-secondary);
+}
+.evo2-b.is-match {
+    box-shadow: inset 0 -2px 0 var(--accent-cyan, #64D2FF);
+}
+.evo2-b.is-match-current {
+    background: var(--accent-cyan, #64D2FF) !important;
+    color: #0D0D0F !important;
+    font-weight: 700;
+}
+.evo2-b.is-selected {
+    box-shadow: inset 0 0 0 1.5px var(--text-primary);
+}
 
 /* ---- info bar -------------------------------------------------------- */
 
 .evo2-info {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 10px 18px;
     flex-wrap: wrap;
-    min-height: 36px;
-    padding: 8px 12px;
+    min-height: 40px;
+    padding: 9px 14px;
     border: 1px solid var(--border-color);
-    border-radius: var(--r-ui, 0px);
-    background: var(--bg-body);
+    border-radius: var(--radius-md, 10px);
+    background: var(--evo2-surface);
     font-size: 13px;
     font-variant-numeric: tabular-nums;
 }
-.evo2-info.is-pinned { border-color: var(--border-color-light); }
-.evo2-info-empty { color: var(--text-tertiary); }
-.evo2-info-ctx { color: var(--text-secondary); }
+.evo2-info.is-pinned {
+    border-color: var(--border-color-light);
+}
+.evo2-info-empty {
+    color: var(--text-tertiary);
+}
+.evo2-info-main {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+.evo2-info-meta {
+    color: var(--text-secondary);
+    font-size: 12.5px;
+}
+.evo2-info-ctx {
+    color: var(--text-secondary);
+    font-size: 12.5px;
+}
+.evo2-info-ctx b {
+    color: var(--text-primary);
+    background: rgba(10, 132, 255, 0.22);
+    border-radius: 3px;
+    padding: 0 3px;
+}
 
-@media (max-width: 640px) {
+/* ---- six-frame translation ------------------------------------------- */
+
+.evo2-frames {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+}
+.evo2-frame-row {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: var(--radius-xs, 6px);
+    background: var(--evo2-well);
+    border: 1px solid var(--border-color);
+}
+.evo2-frame-id {
+    font-family: var(--font-mono, monospace);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    padding-top: 2px;
+}
+.evo2-frame-seq {
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    word-break: break-all;
+}
+.evo2-aa-start {
+    color: #30D158;
+    font-weight: 700;
+}
+.evo2-aa-stop {
+    color: #FF6961;
+    font-weight: 700;
+}
+
+@media (max-width: 680px) {
+    .evo2-card-shell .tabs-header { padding: 8px 12px; }
+    .evo2-hero { padding: 14px 16px; }
+    .evo2-card { padding: 14px; }
+    .evo2-grid { grid-template-columns: 1fr; }
     .evo2-comp-row { grid-template-columns: 1fr; gap: 4px; }
+    .evo2-base-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .evo2-seq { font-size: 12px; }
     .evo2-row-bases { gap: 6px; }
 }

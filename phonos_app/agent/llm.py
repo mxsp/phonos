@@ -1,4 +1,4 @@
-"""Streaming chat client for Copilot (stdlib only, eventlet friendly).
+"""Streaming chat client for Pandora (stdlib only, eventlet friendly).
 
 ``stream_completion`` speaks two wire formats (see ``providers.py``):
 
@@ -55,6 +55,7 @@ from .settings import provider as provider_config
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
 RETRY_DELAYS = (1.5, 4.0, 8.0)
+MAX_TIMEOUT_RETRIES = 1
 MAX_RETRY_WAIT_S = 30.0
 DEFAULT_MAX_TOKENS = 8192
 NO_RETRY_CODES = {"auth", "context", "tools_unsupported", "not_found"}
@@ -97,6 +98,8 @@ def _code_for(status: int, body: str) -> str:
         return "overloaded"
     if status == 404:
         return "not_found"
+    if status in (408, 504) or re.search(r"\btimed?\s*out\b|\btimeout\b", text, re.I):
+        return "timeout"
     return ""
 
 
@@ -149,7 +152,8 @@ def _send(info: dict, payload: dict, *, timeout: int, url: str = "") -> Iterator
         except ProviderError as exc:
             http = exc.http_status
             retryable = http is not None and (http in RETRY_STATUS or http == 0) and exc.code not in NO_RETRY_CODES
-            if not retryable or attempt >= len(RETRY_DELAYS):
+            max_retries = MAX_TIMEOUT_RETRIES if exc.code == "timeout" else len(RETRY_DELAYS)
+            if not retryable or attempt >= max_retries:
                 raise
             delay = retry_delay(attempt, exc.headers)
             if waited + delay > MAX_RETRY_WAIT_S * 2:
@@ -250,9 +254,23 @@ def anthropic_user_blocks(message: dict) -> list[dict]:
 def _strip_private(messages: list[dict]) -> list[dict]:
     """Remove adapter-private keys (``_raw``) before sending OpenAI-format messages.
 
+    Assistant messages in the active user turn (after the last real non-``[harness]`` user message)
+    that carry ``tool_calls`` and ``_reasoning`` re-emit ``reasoning_content`` on the wire so
+    thinking models (e.g. DeepSeek V3.2/V4) keep their chain-of-thought across multi-step tool loops;
+    ``_reasoning`` from earlier turns is stripped.
+
     Chat Completions accepts images only in user messages, so images from tool results follow the batch of
     tool messages as one user message with ``image_url`` parts.
     """
+    active_turn_start = 0
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        if not _content_text(msg.get("content")).startswith("[harness]"):
+            active_turn_start = idx + 1
+            break
+
     chosen = select_images(messages)
     out: list[dict] = []
     pending: list[dict] = []
@@ -268,10 +286,22 @@ def _strip_private(messages: list[dict]) -> list[dict]:
     for index, message in enumerate(messages):
         if message.get("role") != "tool":
             flush()
+        reasoning = (
+            message.get("_reasoning")
+            if (
+                index >= active_turn_start
+                and message.get("role") == "assistant"
+                and message.get("tool_calls")
+                and message.get("_reasoning")
+            )
+            else ""
+        )
         if message.get("role") == "user" and message.get("_attachments"):
             message = {**message, "content": openai_user_content(message)}
         if any(key.startswith("_") for key in message):
             message = {k: v for k, v in message.items() if not k.startswith("_")}
+        if reasoning:
+            message = {**message, "reasoning_content": str(reasoning)}
         out.append(message)
         pending.extend(chosen.get(index, []))
     flush()
@@ -282,18 +312,25 @@ def _call_slot(calls: dict[int, dict], call: dict, position: int) -> int:
     """Which accumulated tool call a streamed fragment belongs to.
 
     OpenAI-style servers send ``index``. Gemini's OpenAI layer sends none and puts each
-    parallel call, complete with its own ``id``, in a separate chunk, so the id decides:
-    a new id starts a new call, a fragment without id or index continues the last one.
+    parallel call, complete with its own ``id``, in a separate chunk; some proxies also
+    reuse ``index: 0`` for a second parallel call with a new ``id``. When a non-empty
+    ``id`` arrives, an existing slot with that id wins, and a different id never collides
+    with an already-claimed slot at ``index``.
     """
-    index = call.get("index")
-    if isinstance(index, int):
-        return index
+    raw_index = call.get("index")
+    index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else None
     call_id = str(call.get("id") or "")
     if call_id:
         for key, slot in calls.items():
             if slot.get("id") == call_id:
                 return key
-        return (max(calls) + 1) if calls else position
+        if index is not None and (index not in calls or not calls[index].get("id")):
+            return index
+        return (max(calls) + 1) if calls else (index if index is not None else position)
+    if index is not None:
+        # If a proxy reused ``index`` for a newly allocated slot (different id), follow the newest slot for it.
+        matching = [key for key, slot in calls.items() if slot.get("_index") == index]
+        return max(matching) if matching else index
     return max(calls) if calls else position
 
 
@@ -356,7 +393,7 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
     optional = ("stream_options", "reasoning_effort", "temperature", "tool_choice", "max_completion_tokens",
                 "max_tokens")
     response = None
-    for _ in range(len(optional) + 1):
+    for _ in range(len(optional) + 2):
         try:
             response = yield from _send(info, payload, timeout=timeout)
             break
@@ -367,15 +404,36 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
             detail = exc.detail.lower()
             dropped = False
             for field in optional:
-                key = field.replace("_effort", "")
-                if field in payload and (field in detail or key in detail):
+                if field not in payload:
+                    continue
+                if field == "reasoning_effort":
+                    matched = "reasoning_effort" in detail or (
+                        "reasoning" in detail and "reasoning_content" not in detail
+                    )
+                else:
+                    matched = field in detail
+                if matched:
                     payload.pop(field, None)
                     dropped = True
                     break
+            if not dropped and "reasoning_content" in detail and re.search(
+                r"(unknown|unexpected|invalid|unsupported|extra|unrecognized|not allowed|not permitted)", detail
+            ):
+                if any("reasoning_content" in m for m in payload.get("messages") or []):
+                    payload["messages"] = [
+                        {k: v for k, v in m.items() if k != "reasoning_content"}
+                        if "reasoning_content" in m else m
+                        for m in payload["messages"]
+                    ]
+                    dropped = True
             if not dropped:
-                # Unknown 400: try once with the bare minimum before giving up.
-                if any(f in payload for f in optional):
-                    for field in optional:
+                # Unknown 400: try once with the bare minimum before giving up (never drop tool_choice="none").
+                droppable = [
+                    f for f in optional
+                    if f in payload and not (f == "tool_choice" and payload.get("tool_choice") == "none")
+                ]
+                if droppable:
+                    for field in droppable:
                         payload.pop(field, None)
                     continue
                 raise
@@ -431,6 +489,9 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
                         continue
                     index = _call_slot(calls, call, position)
                     slot = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                    raw_idx = call.get("index")
+                    if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+                        slot["_index"] = raw_idx
                     if call.get("id"):
                         slot["id"] = str(call["id"])
                     if isinstance(call.get("extra_content"), dict):
@@ -439,9 +500,10 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
                         slot["extra_content"] = call["extra_content"]
                     fn = call.get("function") or {}
                     if fn.get("name"):
-                        # Most servers send the name once; a few repeat it in every fragment.
+                        # Most servers send the name once or in delta chunks; a few repeat the full name
+                        # in every fragment. Only skip when the incoming name equals what is already there.
                         name = str(fn["name"])
-                        if not slot["name"].endswith(name):
+                        if slot["name"] != name:
                             slot["name"] += name
                     args = fn.get("arguments")
                     if isinstance(args, dict):  # some servers send parsed objects
@@ -453,7 +515,8 @@ def _stream_openai(info: dict, *, model, messages, tools, temperature, timeout, 
         exc.mid_stream = True
         raise
     except Exception as exc:  # noqa: BLE001
-        error = ProviderError(f"The provider stream failed: {exc}", 502)
+        code = "timeout" if isinstance(exc, TimeoutError) or _code_for(0, str(exc)) == "timeout" else ""
+        error = ProviderError(f"The provider stream failed: {exc}", 504 if code == "timeout" else 502, code)
         error.mid_stream = True
         raise error from exc
 
@@ -595,8 +658,12 @@ def _stream_responses(info: dict, *, model, messages, tools, timeout, reasoning_
             if named:
                 payload.pop(named, None)
                 continue
-            if any(f in payload for f in optional):
-                for field in optional:
+            droppable = [
+                f for f in optional
+                if f in payload and not (f == "tool_choice" and payload.get("tool_choice") == "none")
+            ]
+            if droppable:
+                for field in droppable:
                     payload.pop(field, None)
                 continue
             raise
@@ -663,7 +730,8 @@ def _stream_responses(info: dict, *, model, messages, tools, timeout, reasoning_
         exc.mid_stream = True
         raise
     except Exception as exc:  # noqa: BLE001
-        error = ProviderError(f"The provider stream failed: {exc}", 502)
+        code = "timeout" if isinstance(exc, TimeoutError) or _code_for(0, str(exc)) == "timeout" else ""
+        error = ProviderError(f"The provider stream failed: {exc}", 504 if code == "timeout" else 502, code)
         error.mid_stream = True
         raise error from exc
 
@@ -978,7 +1046,8 @@ def _stream_anthropic(info: dict, *, model, messages, tools, timeout, reasoning_
         exc.mid_stream = True
         raise
     except Exception as exc:  # noqa: BLE001
-        error = ProviderError(f"The provider stream failed: {exc}", 502)
+        code = "timeout" if isinstance(exc, TimeoutError) or _code_for(0, str(exc)) == "timeout" else ""
+        error = ProviderError(f"The provider stream failed: {exc}", 504 if code == "timeout" else 502, code)
         error.mid_stream = True
         raise error from exc
 
@@ -1057,13 +1126,13 @@ def stream_completion(
         info = {**info, "session_id": session_id}
     if not info.get("api_key") and not info.get("keyless"):
         raise ProviderError(
-            "No API key is configured for this endpoint. Add one in Copilot → Settings → API keys, "
+            "No API key is configured for this endpoint. Add one in Pandora → Settings → API keys, "
             "or choose a local keyless preset (Ollama / LM Studio / vLLM).",
             400,
             "auth",
         )
     if not (model or "").strip():
-        raise ProviderError("No model is selected. Pick one in the composer or in Copilot settings.", 400)
+        raise ProviderError("No model is selected. Pick one in the composer or in Pandora settings.", 400)
     timeout = max(15, min(int(timeout_s or 180), 900))
     started = time.monotonic()
     limit = float(deadline_s) if deadline_s else None

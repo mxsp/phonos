@@ -1,4 +1,4 @@
-"""Copilot ↔ Notebook IDE: read cells and live outputs, edit cells, run a cell in the user's live kernel.
+"""Pandora ↔ Notebook IDE: read cells and live outputs, edit cells, run a cell in the user's live kernel.
 
 * ``notebook_read`` returns the cells with their *live* outputs (the kernel session's replay buffer: what the
   user sees after their last runs) or the saved ones, plus the kernel state.
@@ -8,7 +8,7 @@
   so the output appears live in the user's notebook too, and returns the outputs (text, errors, and images,
   which the model can look at when its endpoint supports vision).
 
-Copilot never starts a kernel (explicit start): with no running kernel it asks the user to start one.
+Pandora never starts a kernel (explicit start): with no running kernel it asks the user to start one.
 Edits and runs need the user's approval and write access to the notebook.
 """
 
@@ -272,7 +272,7 @@ def notebook_edit(ctx: ToolContext, args: dict) -> dict:
         changed.append(cid)
     if len(cells) > MAX_CELLS:
         raise ToolError(f"A notebook holds at most {MAX_CELLS} cells.", kind="invalid_args")
-    message = str(args.get("message") or "Copilot edit")[:200]
+    message = str(args.get("message") or "Pandora edit")[:200]
     commit = None
     try:
         from ..helpers.notebook_history import create_notebook_snapshot
@@ -284,7 +284,7 @@ def notebook_edit(ctx: ToolContext, args: dict) -> dict:
     ctx.db.execute("UPDATE notebooks SET cells = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
                    (json.dumps(cells), nid))
     ctx.db.commit()
-    _broadcast(nid, cells, message, _username(ctx) or "Copilot")
+    _broadcast(nid, cells, message, _username(ctx) or "Pandora")
     result = {"ok": True, "notebook_id": nid, "changed": changed, "inserted": inserted, "cell_count": len(cells),
               "summary": f"Applied {len(ops)} change(s) to \"{nb.get('name')}\""
                          + (f"; new cell id(s): {', '.join(inserted)}" if inserted else "")
@@ -305,7 +305,7 @@ def notebook_run(ctx: ToolContext, args: dict) -> dict:
         raise ToolError("That is a markdown cell; nothing to run.", kind="invalid_args")
     token, status = _live_session(ctx, nid)
     if not token:
-        raise ToolError(f"The notebook has {status}. Copilot does not start kernels: ask the user to start the "
+        raise ToolError(f"The notebook has {status}. Pandora does not start kernels: ask the user to start the "
                         "kernel in the notebook (Run ▶ or Kernel → Start), then try again.", kind="unavailable")
     timeout = max(5, min(RUN_TIMEOUT_MAX, _int(args.get("timeout_s"), default=RUN_TIMEOUT_DEFAULT)
                          or RUN_TIMEOUT_DEFAULT))
@@ -359,7 +359,7 @@ NOTEBOOK_SPECS = [
                       "message": {"type": "string", "description": "Short description of the change."}},
                      ["operations"]), notebook_edit, "Notebooks", approval=True, mutates=True),
     ToolSpec("notebook_run", "Run one cell in the notebook's running kernel (same as the Run button; the user "
-             "sees the output live) and return its output. Copilot never starts kernels. The user approves.",
+             "sees the output live) and return its output. Pandora never starts kernels. The user approves.",
              _schema({"notebook_id": {"type": "integer"}, "cell_id": {"type": "string"},
                       "timeout_s": {"type": "integer", "description": "Wait up to this long (default 60, max 600)."}},
                      ["cell_id"]), notebook_run, "Notebooks", approval=True, mutates=True),

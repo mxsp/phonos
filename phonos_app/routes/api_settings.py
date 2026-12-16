@@ -13,7 +13,7 @@ import psycopg2
 import time
 import uuid
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
 import bcrypt
@@ -883,58 +883,152 @@ def drawing_board_layout():
 NOTIFICATION_WINDOW_DAYS = 30
 
 
-@app.route('/api/notifications', methods=['GET'])
-@login_required
-def get_notifications():
-    db = get_db()
-    user_id = session['user_id']
-    ensure_notifications_table(db)
-    limit = request.args.get('limit', 20)
-    try:
-        limit = max(1, min(int(limit), 100))
-    except (TypeError, ValueError):
-        limit = 20
-
+def _visible_notifications_where(db, user_id):
     # Keep notifications for a month: invitations and job results must still be there
     # when someone comes back (this used to be a 20-minute window).
     notification_cutoff = datetime.utcnow() - timedelta(days=NOTIFICATION_WINDOW_DAYS)
     user = db.execute('SELECT notifications_last_cleared FROM users WHERE id = %s', (user_id,)).fetchone()
     last_cleared_time = parse_sqlite_timestamp(user['notifications_last_cleared']) if user and user['notifications_last_cleared'] else None
 
-    query = 'SELECT id, title, message, category, related_job_id, is_read, created_at, metadata FROM notifications WHERE user_id = %s AND created_at > %s'
+    where = 'user_id = %s AND created_at > %s'
     params = [user_id, notification_cutoff]
-
     if last_cleared_time:
-        query += ' AND created_at > %s'
+        where += ' AND created_at > %s'
         params.append(last_cleared_time)
+    return where, params
 
-    query += ' ORDER BY created_at DESC LIMIT %s'
-    params.append(limit)
 
-    rows = db.execute(query, tuple(params)).fetchall()
+def _count_unread_notifications(db, user_id):
+    where, params = _visible_notifications_where(db, user_id)
+    row = db.execute(
+        f'SELECT COUNT(*) as count FROM notifications WHERE {where} AND is_read = 0',
+        tuple(params),
+    ).fetchone()
+    return row['count'] if row else 0
 
-    unread_query = 'SELECT COUNT(*) as count FROM notifications WHERE user_id = %s AND is_read = 0 AND created_at > %s'
-    unread_params = [user_id, notification_cutoff]
-    if last_cleared_time:
-        unread_query += ' AND created_at > %s'
-        unread_params.append(last_cleared_time)
 
-    unread_count = db.execute(unread_query, tuple(unread_params)).fetchone()['count']
+def _serialize_notification_timestamp(value):
+    parsed = parse_sqlite_timestamp(value)
+    if parsed is not None:
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc)
+        return parsed.strftime('%Y-%m-%dT%H:%M:%SZ')
+    return value
 
-    notifications = [
-        {
+
+def _parse_notification_metadata(raw):
+    if not raw:
+        return None
+    if isinstance(raw, dict):
+        return raw
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+@app.route('/api/notifications', methods=['GET'])
+@login_required
+def get_notifications():
+    db = get_db()
+    user_id = session['user_id']
+    ensure_notifications_table(db)
+    limit = request.args.get('limit', 30)
+    try:
+        limit = max(1, min(int(limit), 100))
+    except (TypeError, ValueError):
+        limit = 30
+
+    offset = request.args.get('offset', 0)
+    try:
+        offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        offset = 0
+
+    where, base_params = _visible_notifications_where(db, user_id)
+
+    rows = db.execute(
+        f'SELECT id, title, message, category, related_job_id, is_read, created_at, metadata '
+        f'FROM notifications WHERE {where} ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s',
+        (*base_params, limit, offset),
+    ).fetchall()
+
+    counts = db.execute(
+        f'SELECT COUNT(*) as total, '
+        f'COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) as unread '
+        f'FROM notifications WHERE {where}',
+        tuple(base_params),
+    ).fetchone()
+    total_count = int(counts['total'] or 0) if counts else 0
+    unread_count = int(counts['unread'] or 0) if counts else 0
+
+    notifications = []
+    invitation_ids = []
+    team_invite_tokens = []
+    for row in rows:
+        meta = _parse_notification_metadata(row['metadata'])
+        category = row['category'] or 'system'
+        if meta and meta.get('invitation_id') is not None:
+            try:
+                invitation_ids.append(int(meta['invitation_id']))
+            except (TypeError, ValueError):
+                pass
+        elif category == 'organization' and meta and meta.get('invitation_token'):
+            team_invite_tokens.append(str(meta['invitation_token']))
+        notifications.append({
             'id': row['id'],
             'title': row['title'],
             'message': row['message'],
-            'category': row['category'],
+            'category': category,
             'related_job_id': row['related_job_id'],
             'is_read': bool(row['is_read']),
-            'created_at': row['created_at'],
-            'metadata': json.loads(row['metadata']) if row['metadata'] else None
-        }
-        for row in rows
-    ]
-    return jsonify({'notifications': notifications, 'unread_count': unread_count})
+            'created_at': _serialize_notification_timestamp(row['created_at']),
+            'metadata': meta,
+        })
+
+    if invitation_ids:
+        unique_inv_ids = sorted(set(invitation_ids))
+        placeholders = ','.join('%s' for _ in unique_inv_ids)
+        try:
+            inv_rows = db.execute(
+                f'SELECT id, status FROM invitations WHERE id IN ({placeholders})',
+                tuple(unique_inv_ids),
+            ).fetchall()
+            inv_status_map = {int(r['id']): r['status'] for r in inv_rows}
+            for item in notifications:
+                meta = item.get('metadata')
+                if meta and meta.get('invitation_id') is not None:
+                    try:
+                        inv_id = int(meta['invitation_id'])
+                    except (TypeError, ValueError):
+                        continue
+                    item['invitation_status'] = inv_status_map.get(inv_id, 'expired')
+        except Exception:
+            pass
+
+    if team_invite_tokens:
+        unique_tokens = sorted(set(team_invite_tokens))
+        placeholders = ','.join('%s' for _ in unique_tokens)
+        try:
+            ti_rows = db.execute(
+                f'SELECT token, status FROM team_invitations WHERE token IN ({placeholders})',
+                tuple(unique_tokens),
+            ).fetchall()
+            ti_status_map = {str(r['token']): r['status'] for r in ti_rows}
+            for item in notifications:
+                meta = item.get('metadata')
+                if item.get('category') == 'organization' and meta and meta.get('invitation_token'):
+                    item['invitation_status'] = ti_status_map.get(str(meta['invitation_token']), 'expired')
+        except Exception:
+            pass
+
+    return jsonify({
+        'notifications': notifications,
+        'unread_count': unread_count,
+        'total_count': total_count,
+        'has_more': (offset + len(notifications)) < total_count,
+    })
 
 
 @app.route('/api/notifications/clear', methods=['POST'])
@@ -943,9 +1037,28 @@ def get_notifications():
 def clear_notifications():
     db = get_db()
     user_id = session['user_id']
+    ensure_notifications_table(db)
+    db.execute('UPDATE notifications SET is_read = 1 WHERE user_id = %s AND is_read = 0', (user_id,))
     db.execute('UPDATE users SET notifications_last_cleared = CURRENT_TIMESTAMP WHERE id = %s', (user_id,))
     db.commit()
-    return jsonify({'status': 'success', 'message': 'Notifications cleared.'})
+    return jsonify({'status': 'success', 'message': 'Notifications cleared.', 'unread_count': 0})
+
+
+@app.route('/api/notifications/<int:notification_id>', methods=['DELETE'])
+@login_required
+@csrf_protect
+def delete_notification(notification_id):
+    db = get_db()
+    user_id = session['user_id']
+    ensure_notifications_table(db)
+    db.execute(
+        'DELETE FROM notifications WHERE id = %s AND user_id = %s',
+        (notification_id, user_id),
+    )
+    db.commit()
+    unread_count = _count_unread_notifications(db, user_id)
+    return jsonify({'status': 'success', 'unread_count': unread_count})
+
 
 @app.route('/api/notifications/mark_read', methods=['POST'])
 @login_required
@@ -957,9 +1070,14 @@ def mark_notifications_read():
     data = request.get_json(silent=True) or {}
     mark_all = data.get('all')
     ids = data.get('ids') or []
+    target_read = 1 if data.get('is_read', True) else 0
 
     if mark_all:
-        db.execute('UPDATE notifications SET is_read = 1 WHERE user_id = %s', (user_id,))
+        if target_read:
+            db.execute('UPDATE notifications SET is_read = 1 WHERE user_id = %s', (user_id,))
+        else:
+            where, params = _visible_notifications_where(db, user_id)
+            db.execute(f'UPDATE notifications SET is_read = 0 WHERE {where}', tuple(params))
     elif isinstance(ids, list) and ids:
         try:
             ids = [int(i) for i in ids]
@@ -967,17 +1085,14 @@ def mark_notifications_read():
             return jsonify({'status': 'error', 'message': 'Invalid notification identifiers.'}), 400
         placeholders = ','.join('%s' for _ in ids)
         db.execute(
-            f'UPDATE notifications SET is_read = 1 WHERE user_id = %s AND id IN ({placeholders})',
-            (user_id, *ids)
+            f'UPDATE notifications SET is_read = %s WHERE user_id = %s AND id IN ({placeholders})',
+            (target_read, user_id, *ids)
         )
     else:
         return jsonify({'status': 'error', 'message': 'No notifications specified.'}), 400
 
     db.commit()
-    unread_count = db.execute(
-        'SELECT COUNT(*) as count FROM notifications WHERE user_id = %s AND is_read = 0',
-        (user_id,)
-    ).fetchone()['count']
+    unread_count = _count_unread_notifications(db, user_id)
     return jsonify({'status': 'success', 'unread_count': unread_count})
 
 @app.route('/api/jobs/<job_id>/output_content', methods=['GET', 'PUT'])

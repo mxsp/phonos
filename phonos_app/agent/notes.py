@@ -52,7 +52,7 @@ def _where(project_id: int | None, *, shared: bool = True) -> tuple[str, list]:
     """Each project has its own notes, and chats without a project have theirs.
 
     ``shared`` adds the notes the user marked "use in every project".  Only the user can set that mark
-    (in the Memory tab), never Copilot, so nothing a project chat learned shows up elsewhere.
+    (in the Memory tab), never Pandora, so nothing a project chat learned shows up elsewhere.
     """
     own, params = ("project_id IS NULL", []) if project_id is None else ("project_id = %s", [int(project_id)])
     return (f"({own} OR everywhere = 1)" if shared else own), params

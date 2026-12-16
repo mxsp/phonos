@@ -115,7 +115,7 @@ window.HubContainers = function (util) {
         } else if (c.managed_by === 'model_library') {
             b.push(`<button class="btn btn-secondary btn-sm" data-ct-goto="models" title="${esc(T('hub.containers.fromLibrary', 'Deployed by Model Library'))}">${esc(T('hub.tabs.models', 'Model Library'))}</button>`);
         } else if (c.managed_by === 'notebook_sandbox') {
-            b.push(`<span class="hub-badge env" title="${esc(T('hub.containers.notebookSandboxHelp', 'Isolated Python sandbox container for Copilot & notebook code'))}">${esc(T('hub.containers.notebookSandbox', 'Python sandbox'))}</span>`);
+            b.push(`<span class="hub-badge env" title="${esc(T('hub.containers.notebookSandboxHelp', 'Isolated Python sandbox container for Pandora & notebook code'))}">${esc(T('hub.containers.notebookSandbox', 'Python sandbox'))}</span>`);
         } else if (c.managed_by === 'notebook_kernel') {
             if (c.notebook_id) {
                 b.push(`<a class="btn btn-secondary btn-sm" href="/notebook?id=${encodeURIComponent(c.notebook_id)}" target="_blank" rel="noopener" title="${esc(T('hub.containers.openNotebook', 'Open notebook session'))}">${esc(T('hub.containers.notebook', 'Notebook'))} #${esc(c.notebook_id)}</a>`);
@@ -178,15 +178,116 @@ window.HubContainers = function (util) {
         $('ct-sections').innerHTML = SECTIONS.map(([k, t, ds]) => renderSection(k, t(), ds())).join('');
     }
 
+    /* ---------- models that wait for their first job (on-demand / dynamic FyreFly Cloud) ---------- */
+    const od = { data: null };
+
+    async function loadOndemand() {
+        try { od.data = await api('/api/admin/model-ondemand'); } catch (e) { od.data = null; }
+        renderOndemand();
+    }
+
+    function odWhen(ts) {
+        if (!ts) return '—';
+        const d = new Date(Number(ts) * 1000);
+        return isNaN(d.getTime()) ? '—' : d.toLocaleString();
+    }
+
+    function renderOndemand() {
+        const box = $('ct-ondemand');
+        if (!box) return;
+        const w = (od.data && od.data.waiting) || { models: [], counts: {} };
+        const rows = w.models || [];
+        const c = w.counts || {};
+        const STATE = {
+            asleep: ['env', T('hub.containers.odAsleep', 'Waiting for first job')],
+            not_built: ['warn', T('hub.containers.odNotBuilt', 'Waiting — not built yet')],
+            starting: ['warn', T('hub.containers.odStarting', 'Starting now…')],
+            awake: ['ok', T('hub.containers.odAwake', 'Running (auto-stops)')],
+            cloud: ['env', T('hub.containers.odCloud', 'GPU/VM boots on a job')],
+        };
+        const chips = `<span class="hub-badge none">${esc(T('hub.containers.odWaitingChip', '{n} waiting', { n: c.waiting || 0 }))}</span>
+            <span class="hub-badge warn">${esc(T('hub.containers.odStartingChip', '{n} starting', { n: c.starting || 0 }))}</span>
+            <span class="hub-badge ok">${esc(T('hub.containers.odAwakeChip', '{n} running', { n: c.awake || 0 }))}</span>`;
+        const head = `<div class="card-header ct-section-head"><div>
+                <h2 class="card-title">${esc(T('hub.containers.odTitle', 'Waiting for the first job'))} ${chips}</h2>
+                <p class="hub-muted">${esc(T('hub.containers.odDesc', 'Models that are listed as available but not running yet: a container starts, or a cloud GPU/VM boots, when a job is submitted. Remove the waiting if a job should no longer start it.'))}</p>
+            </div></div>`;
+        if (!rows.length) {
+            box.innerHTML = `<div class="card ct-section" data-ct-kind="ondemand">${head}
+                <div class="card-body hub-empty">${esc(T('hub.containers.odNone', 'No model is waiting for a job right now.'))}</div></div>`;
+            return;
+        }
+        box.innerHTML = `<div class="card ct-section" data-ct-kind="ondemand">${head}
+            <div class="card-body hub-table-wrap"><table class="table hub-table ct-table">
+                <thead><tr>
+                    <th>${esc(T('hub.od.model', 'Model'))}</th>
+                    <th>${esc(T('hub.containers.odWhere', 'Starts on'))}</th>
+                    <th>${esc(T('hub.od.state', 'State'))}</th>
+                    <th>${esc(T('hub.containers.odIdle', 'Idle stop / next stop'))}</th>
+                    <th>${esc(T('hub.containers.odLast', 'Last job'))}</th>
+                    <th></th>
+                </tr></thead><tbody>
+                ${rows.map((r) => {
+                    const [cls, label] = STATE[r.state] || ['none', r.state || '—'];
+                    const idle = r.state === 'cloud' ? T('hub.containers.odRelayIdle', 'relay idle time')
+                        : r.state === 'awake'
+                            ? (r.next_stop_min != null ? T('hub.containers.odNextStop', 'in {n} min', { n: r.next_stop_min }) : T('hub.containers.odAfterLast', 'after the last job'))
+                            : (r.idle_minutes ? T('hub.containers.odAfterIdle', 'after {n} min idle', { n: r.idle_minutes }) : '—');
+                    const acts = [];
+                    if (r.state === 'awake') acts.push(`<button class="btn btn-secondary btn-sm" data-od-sleep="${esc(r.id)}">${esc(T('hub.containers.odSleepNow', 'Stop now'))}</button>`);
+                    if (r.state === 'asleep' || (r.state === 'not_built' && r.deploy_if_missing))
+                        acts.push(`<button class="btn btn-secondary btn-sm" data-od-wake="${esc(r.id)}">${esc(T('hub.od.start', 'Start now'))}</button>`);
+                    acts.push(`<button class="btn btn-danger btn-sm" data-od-cancel="${esc(r.id)}">${esc(T('hub.containers.odCancel', 'Remove waiting'))}</button>`);
+                    const note = r.state === 'not_built' && !r.deploy_if_missing
+                        ? `<div class="ml-muted" style="font-size:11px">${esc(T('hub.containers.odNoBuild', 'Not built on the target; jobs will fail until it is deployed or "build if missing" is on.'))}</div>` : '';
+                    return `<tr>
+                        <td><b>${esc(r.name)}</b><br><small class="ml-muted">${esc(r.id)}${r.running_jobs ? ' · ' + esc(T('hub.od.jobs', '{n} job(s)', { n: r.running_jobs })) : ''}</small></td>
+                        <td>${esc(r.target_name)}<br><small class="ml-muted">${esc(r.how === 'gpu' ? T('hub.containers.odGpu', 'cloud GPU on demand') : T('hub.containers.odContainer', 'container starts on a job'))}</small></td>
+                        <td><span class="hub-badge ${cls}">${esc(label)}</span>${note}</td>
+                        <td>${esc(idle)}</td>
+                        <td>${esc(odWhen(r.last_used))}</td>
+                        <td class="ct-actions">${acts.join('')}</td>
+                    </tr>`;
+                }).join('')}
+                </tbody></table></div></div>`;
+    }
+
+    async function odAct(mid, verb, btn) {
+        if (btn) btn.disabled = true;
+        try {
+            await post('/api/admin/model-ondemand/' + encodeURIComponent(mid) + '/' + verb);
+            toast(verb === 'start' ? T('hub.od.starting', 'Starting… (building can take a while)') : T('hub.od.stopped2', 'Stopped.'));
+        } catch (e) { toast(e.message, true); }
+        if (btn) btn.disabled = false;
+        await loadOndemand();
+    }
+
+    async function odCancel(mid, btn) {
+        const row = (((od.data || {}).waiting || {}).models || []).find((r) => r.id === mid) || {};
+        let msg = T('hub.containers.odCancelConfirm', 'Remove the waiting for {name}? A submitted job will no longer start it on {where}. The deployment and its weights stay, so you can still start it by hand.', { name: row.name || mid, where: row.target_name || '' });
+        if (row.state === 'starting') msg += ' ' + T('hub.containers.odCancelBuild', 'A deploy that is running now is cancelled.');
+        if (row.state === 'awake') msg += ' ' + T('hub.containers.odCancelRunning', 'It is running now and keeps running until you stop it.');
+        const ok = typeof hubConfirm === 'function' ? await hubConfirm(msg, { danger: true, ok: T('hub.containers.odCancel', 'Remove waiting') }) : window.confirm(msg);
+        if (!ok) return;
+        if (btn) btn.disabled = true;
+        try {
+            await post('/api/admin/model-ondemand/' + encodeURIComponent(mid) + '/cancel');
+            toast(T('hub.containers.odCancelled', 'Waiting removed. A submitted job no longer starts this model.'));
+        } catch (e) { toast(e.message, true); }
+        if (btn) btn.disabled = false;
+        await loadOndemand();
+    }
+
     async function refresh(quiet) {
         const remote = refreshRemote();  // remote workers answer more slowly: load them alongside
+        const waiting = loadOndemand();
         try {
             st.data = await api('/api/admin/containers?stats=1');
             render();
         } catch (e) {
             if (!quiet) $('ct-sections').innerHTML = `<div class="hub-empty">${esc(e.message)}</div>`;
         }
-        await remote;
+        await Promise.allSettled([remote, waiting]);
     }
 
     /* ---------- containers on paired Local Remote Workers ---------- */
@@ -582,7 +683,10 @@ window.HubContainers = function (util) {
             const t = e.target.closest('button');
             if (!t) return;
             const d = t.dataset;
-            if (d.ctRact) remoteAct(d.ctTid, d.ctCname, d.ctRact, t);
+            if (d.odWake) odAct(d.odWake, 'start', t);
+            else if (d.odSleep) odAct(d.odSleep, 'stop', t);
+            else if (d.odCancel) odCancel(d.odCancel, t);
+            else if (d.ctRact) remoteAct(d.ctTid, d.ctCname, d.ctRact, t);
             else if (d.ctAct) act(d.ctId, d.ctAct, t);
             else if (d.ctAutostart) setAutostart(d.ctId, d.ctAutostart === '1', t);
             else if (d.ctLogs) openLog(d.ctLogs, d.ctName);

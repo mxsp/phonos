@@ -1,9 +1,9 @@
-"""``.mxt`` — Phonos Copilot transcripts saved inside the project.
+"""``.mxt`` — Phonos Pandora transcripts saved inside the project.
 
 After every turn of a project chat the conversation is written to
 ``<project folder>/chat/<title>-<chat id>.mxt`` and registered as a project
 file, so it appears in the project's Files next to the data it talks about,
-can be downloaded, shared with the project and opened again in Copilot.
+can be downloaded, shared with the project and opened again in Pandora.
 
 Format (UTF-8 JSON)::
 
@@ -102,7 +102,7 @@ def save(db, chat: dict, scope, username: str = "") -> dict | None:
     with open(tmp, "wb") as handle:
         handle.write(data)
     os.replace(tmp, path)
-    file_id = project_scope.register_file(db, scope, path, notes="Phonos Copilot chat transcript (.mxt)")
+    file_id = project_scope.register_file(db, scope, path, notes="Phonos Pandora chat transcript (.mxt)")
     info = {"path": path, "file_id": file_id, "name": os.path.basename(path)}
     store.set_prefs(db, scope.user_id, chat["id"], {"transcript": info})
     return info
@@ -114,7 +114,7 @@ def load_file(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as handle:
         data = json.load(handle)
     if not isinstance(data, dict) or data.get("format") != FORMAT:
-        raise ValueError("This file is not a Phonos Copilot transcript.")
+        raise ValueError("This file is not a Phonos Pandora transcript.")
     return data
 
 

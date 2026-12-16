@@ -1,0 +1,629 @@
+/* Custom & Model Library Output Page Styles (templates/view_user_model_output.html)
+ * Uses design tokens from static/css/variables.css.
+ */
+
+/* Keep left sidebar Collapse toggle pinned cleanly at bottom without clipping */
+body[data-page="view-user-model-output"] .dashboard-sidebar-content {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+body[data-page="view-user-model-output"] .sidebar-content-inner {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+body[data-page="view-user-model-output"] .sidebar-collapse-toggle {
+    flex-shrink: 0;
+}
+
+/* Restore card headers for non-3D custom model views (FASTA, SDF, JSON, Failed) */
+body[data-page="view-user-model-output"] .dashboard-main:not(:has(.viz-panel)) {
+    padding: 20px 24px 36px;
+    gap: 16px;
+}
+
+body[data-page="view-user-model-output"] .dashboard-main > .dashboard-card:not(:has(.viz-panel)) {
+    flex: 0 0 auto;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+}
+
+body[data-page="view-user-model-output"] .dashboard-main > .dashboard-card:not(:has(.viz-panel)) > .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border-color);
+    background: rgba(255, 255, 255, 0.02);
+}
+
+body[data-page="view-user-model-output"] .dashboard-main > .dashboard-card:not(:has(.viz-panel)) > .card-body {
+    padding: 18px 20px;
+}
+
+/* Slightly wider viz-sidebar when sidecar scores/metadata are present */
+body[data-page="view-user-model-output"] .viz-panel.has-sidecar {
+    grid-template-columns: 1fr 290px;
+}
+
+body[data-page="view-user-model-output"] .viz-sidebar {
+    overflow-y: auto;
+}
+
+/* Shared structured view components */
+.cmo-root {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.cmo-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color);
+    background: var(--bg-body);
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.cmo-banner.is-info {
+    border-color: rgba(10, 132, 255, 0.30);
+    background: rgba(10, 132, 255, 0.08);
+}
+
+.cmo-banner.is-warn {
+    border-color: rgba(255, 159, 10, 0.35);
+    background: rgba(255, 159, 10, 0.10);
+    color: var(--accent-warning-light);
+}
+
+.cmo-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+}
+
+.cmo-kpi-card {
+    background: var(--bg-body);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    min-width: 0;
+}
+
+.cmo-kpi-label {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-tertiary);
+    margin-bottom: 4px;
+}
+
+.cmo-kpi-value {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.25;
+    word-break: break-word;
+}
+
+.cmo-kpi-value.is-mono {
+    font-family: var(--font-mono);
+    font-size: 14px;
+}
+
+.cmo-kpi-sub {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    margin-top: 3px;
+    word-break: break-word;
+}
+
+.cmo-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cmo-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.cmo-section-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.cmo-section-count {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+    background: rgba(255, 255, 255, 0.06);
+    padding: 2px 7px;
+    border-radius: var(--radius-full);
+}
+
+.cmo-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.cmo-input,
+.cmo-select {
+    padding: 6px 10px;
+    font-size: 12px;
+    background: var(--bg-body);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-xs);
+    color: var(--text-primary);
+}
+
+.cmo-input {
+    min-width: 190px;
+}
+
+.cmo-input:focus,
+.cmo-select:focus {
+    outline: none;
+    border-color: var(--border-color-focus);
+}
+
+/* Crisp bordered data tables with OPAQUE sticky headers */
+.cmo-table-wrap {
+    overflow: auto;
+    max-height: 460px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--bg-body);
+}
+
+.cmo-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.cmo-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    text-align: left;
+    padding: 8px 10px;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-weight: 600;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border-bottom: 1px solid var(--border-color-light);
+    white-space: nowrap;
+}
+
+.cmo-table thead th.is-sortable {
+    cursor: pointer;
+    user-select: none;
+}
+
+.cmo-table thead th.is-sortable:hover {
+    color: var(--accent-primary-light);
+}
+
+.cmo-table tbody td {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border-color);
+    vertical-align: middle;
+}
+
+.cmo-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.cmo-table tbody tr:hover {
+    background: rgba(255, 255, 255, 0.035);
+}
+
+.cmo-table tbody tr.is-active {
+    background: var(--accent-primary-muted);
+}
+
+.cmo-mono {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+}
+
+.cmo-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    font-size: 11px;
+    font-weight: 600;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+}
+
+.cmo-pill.is-good {
+    background: rgba(48, 209, 88, 0.14);
+    color: var(--accent-success);
+}
+
+.cmo-pill.is-warn {
+    background: rgba(255, 159, 10, 0.14);
+    color: var(--accent-warning);
+}
+
+.cmo-pill.is-bad {
+    background: rgba(255, 69, 58, 0.14);
+    color: var(--accent-danger-light);
+}
+
+.cmo-pill.is-accent {
+    background: rgba(10, 132, 255, 0.14);
+    color: var(--accent-primary-light);
+}
+
+.cmo-pill.is-neutral {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-secondary);
+}
+
+.cmo-btn-mini {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    font-size: 11px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-color);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s, border-color 0.12s;
+    white-space: nowrap;
+}
+
+.cmo-btn-mini:hover {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border-color: var(--border-color-light);
+}
+
+.cmo-btn-mini.is-active {
+    background: var(--accent-primary-muted);
+    color: var(--accent-primary-light);
+    border-color: rgba(10, 132, 255, 0.45);
+}
+
+/* ThermoMPNN Site-Saturation Mutagenesis (SSM) ddG Heatmap */
+.cmo-heatmap-card {
+    background: var(--bg-body);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 14px;
+}
+
+.cmo-heatmap-legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--text-tertiary);
+    margin-bottom: 10px;
+}
+
+.cmo-heatmap-bar {
+    width: 140px;
+    height: 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border-color);
+    background: linear-gradient(90deg, #0071E3 0%, #30D158 32%, #2C2C2E 50%, #FF9F0A 72%, #FF453A 100%);
+}
+
+.cmo-heatmap-scroll {
+    overflow-x: auto;
+    padding-bottom: 6px;
+}
+
+.cmo-heatmap-table {
+    border-collapse: separate;
+    border-spacing: 1px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+}
+
+.cmo-heatmap-table th {
+    padding: 2px 3px;
+    color: var(--text-tertiary);
+    font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.cmo-heatmap-table th.is-aa {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--bg-body);
+    padding-right: 6px;
+    text-align: right;
+    color: var(--text-secondary);
+}
+
+.cmo-heatmap-cell {
+    width: 18px;
+    min-width: 18px;
+    height: 16px;
+    border-radius: 2px;
+    text-align: center;
+    line-height: 16px;
+    cursor: pointer;
+    transition: transform 0.08s, outline 0.08s;
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 9px;
+}
+
+.cmo-heatmap-cell:hover {
+    transform: scale(1.25);
+    outline: 1.5px solid #fff;
+    position: relative;
+    z-index: 3;
+}
+
+.cmo-heatmap-cell.is-wt {
+    background: #1C1C1E;
+    color: var(--text-tertiary);
+    cursor: default;
+}
+
+.cmo-heatmap-readout {
+    margin-top: 10px;
+    padding: 8px 12px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+/* Molecule Cards Grid (REINVENT 4 / ADMET-AI) */
+.cmo-mol-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 12px;
+}
+
+.cmo-mol-card {
+    background: var(--bg-body);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cmo-mol-img-wrap {
+    height: 140px;
+    border-radius: var(--radius-xs);
+    background: #0d1117;
+    border: 1px solid var(--border-color);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.cmo-mol-img-wrap img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+}
+
+.cmo-mol-smiles {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: var(--bg-surface);
+    padding: 5px 7px;
+    border-radius: var(--radius-xs);
+    word-break: break-all;
+    max-height: 44px;
+    overflow: hidden;
+}
+
+.cmo-mol-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+}
+
+.cmo-mol-stat {
+    background: var(--bg-surface);
+    border-radius: var(--radius-xs);
+    padding: 5px 6px;
+    text-align: center;
+}
+
+.cmo-mol-stat-k {
+    font-size: 9px;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+}
+
+.cmo-mol-stat-v {
+    font-size: 12px;
+    font-weight: 600;
+    font-family: var(--font-mono);
+    color: var(--text-primary);
+}
+
+/* Probability / percentile bar */
+.cmo-bar-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.cmo-bar-track {
+    flex: 1;
+    min-width: 60px;
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+
+.cmo-bar-fill {
+    height: 100%;
+    border-radius: 3px;
+    background: var(--accent-primary);
+}
+
+/* FASTA Sequence Cards */
+.cmo-fasta-card {
+    background: var(--bg-body);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cmo-fasta-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.cmo-fasta-body {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.65;
+    word-break: break-all;
+    color: var(--text-secondary);
+}
+
+/* Embedded 3D Viewer for SDF Poses (GNINA / DiffDock custom) */
+.cmo-sdf-viewer-wrap {
+    position: relative;
+    height: 360px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color);
+    background: #0a0a0c;
+    overflow: hidden;
+}
+
+/* Sidecar metadata inside 3D .viz-sidebar */
+.cmo-sidecar-panel {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cmo-sidecar-kv {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 11.5px;
+    padding: 4px 6px;
+    border-radius: var(--radius-xs);
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.cmo-sidecar-k {
+    color: var(--text-tertiary);
+    text-transform: capitalize;
+}
+
+.cmo-sidecar-v {
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-weight: 600;
+    text-align: right;
+    word-break: break-word;
+}
+
+.cmo-raw-details {
+    margin-top: 6px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--bg-body);
+}
+
+.cmo-raw-details > summary {
+    padding: 10px 14px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    user-select: none;
+}
+
+.cmo-raw-details > pre {
+    margin: 0;
+    padding: 12px 14px;
+    border-top: 1px solid var(--border-color);
+    max-height: 360px;
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.cmo-note-footer {
+    padding: 8px 12px;
+    font-size: 11px;
+    color: var(--text-tertiary);
+    border-top: 1px solid var(--border-color);
+    background: var(--bg-surface);
+}
+
+.cmo-code-box {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.65;
+    padding: 10px 12px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-color);
+    background: var(--bg-body);
+    color: var(--text-secondary);
+    word-break: break-all;
+}

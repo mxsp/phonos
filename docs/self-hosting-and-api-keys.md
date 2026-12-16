@@ -61,6 +61,7 @@ Phonos generates high-entropy (`secrets.token_urlsafe(32)`) platform keys in [`p
 | **`mk_`** | Model-specific BYOM | `POST /api/user-models/<model_id>/api-keys` | Scoped strictly to one `user_model_id`; configurable `rate_limit_per_minute` (`1–1000`) |
 | **`pj_`** | Project-wide access | `POST /api/projects/<project_id>/api-keys` | Scoped to models accessible within `project_id` |
 | **`wk_`** | External Worker Bridge | `/api/worker-api-keys` / admin | Pulls pending jobs, sends heartbeats, posts results; supports **AES-256-GCM** encrypted payloads (`PBKDF2-HMAC-SHA256`, 100,000 iterations) and mandatory **HMAC-SHA256** signatures (`X-Timestamp`, `X-Signature`) when `encryption_enabled` is enabled |
+| **`ffc_`** | FyreFly Cloud GPU API | `POST /api/admin/fyrefly-cloud/keys` | Authenticates client Phonos instances or programmatic callers (`Authorization: Bearer ffc_<id>_<secret>`) against `/api/cloud/v1/*`, with per-key scopes (`run`, `read`), IP allowlists, model allowlists, total/monthly USD budgets, and zero-downtime key rotation (`/keys/<id>/rotate`) |
 
 ---
 
@@ -150,3 +151,32 @@ Opened via the admin terminal drawer (`Socket.IO /shell` + Docker container imag
   - `phonos whoami`, `phonos routes [filter]`, `phonos describe <route_name>`
   - `phonos call <route_name> [k=v k:=json ...]`
   - `phonos get|post|put|patch|delete <path> ...` and `phonos download <path> -o <file>`
+
+---
+
+## 9. FyreFly Cloud GPU Pool, Console, OpenAPI v1 & Cost Ledger
+
+Relay servers running with Nebius Cloud credentials (`pip install -e ".[cloud]"`) can operate an on-demand GPU/CPU model pool shared across Phonos labs or external API clients (`phonos_app/routes/api_fyrefly_cloud.py`, `phonos_app/helpers/cloud_pool.py`, `phonos_app/helpers/ffc_ledger.py`):
+
+- **Operator Console & Live Docs**:
+  - **`/fyrefly-cloud/console`** — Real-time operator dashboard for active GPU VMs (stop / wake / delete), market pricing, TTFR metrics, customer accounts, `ffc_` API keys & rotation, CSV cost export, invoice reconciliation, and alert acknowledgement.
+  - **`/api/cloud/docs`** & **`/api/cloud/v1/openapi.json`** (`phonos_app/helpers/ffc_openapi.py`) — Interactive API reference and OpenAPI 3.1 specification for `/api/cloud/v1/*` (`hello`, `healthz`, `account`, `models`, `models/{model}/warm|hold|price`, `run/{model}/{path}`, `result/{id}`, `usage`, `requests`).
+- **GPU-Time Billing & Cost Accounting (`ffc_ledger.py`)**:
+  - Requests are billed strictly by actual GPU seconds (`X-FFC-Cost-USD`, `X-FFC-GPU-Seconds`, `X-FFC-Region`, `X-FFC-Compute`), never per job; boot and idle overhead is split proportionally across keys when a VM session closes (`kind: overhead`).
+  - Supports `Idempotency-Key` (24 h dedupe), `X-FFC-Client-Tag` (grouped usage attribution), `X-FFC-No-Start: 1`, fair queueing (`X-FFC-Ticket`), per-key/monthly/account USD budgets (`402` on exhaustion), and CSV ledger export (`/api/admin/fyrefly-cloud/costs.csv`).
+- **Automatic Self-Healing (`phonos_app/helpers/cloud_health.py`)**:
+  - Periodic background tick + `GET /api/cloud/v1/healthz` probe every active model's `/v1/health/ready`, reopen lost forwarders after relay restarts, prune stale VM records, and surface broken worker links before users hit connection errors.
+
+---
+
+## 10. Backend Priority Routing, On-Demand Containers & Dynamic Timeouts
+
+- **Backend Router (`phonos_app/helpers/backend_router.py`)**:
+  - Routes eligible models in configurable priority order — defaulting to **`local → FyreFly Cloud GPU → NVIDIA NIM`** (AlphaGenome always remains on Google's API).
+  - With `auto_dynamic: true` (default), every model offered by a connected FyreFly Cloud relay appears ready in Phonos and boots a GPU automatically on first job submission (default 3-minute idle window), while admins can pin individual models or set explicit `keep_minutes` holds via `/api/admin/fyrefly-cloud/connection/backends`.
+- **On-Demand Model Containers (`phonos_app/helpers/ondemand.py`)**:
+  - Allows non-running catalog models to stay listed and start containers automatically on job submission on `local`, a paired Remote Worker, or `fyrefly-cloud`, with configurable idle auto-stop (`/api/admin/model-ondemand`).
+- **Curated Model Library Job Cards (`phonos_app/helpers/library_cards.py`)**:
+  - Automatically syncs 13 curated catalog models (`omegafold`, `gnina`, `p2rank`, `chai1`, `ligandmpnn`, `admet-ai`, `thermompnn`, `amplify`, `dnabert2`, `reinvent4`, `chemberta`, `esm2`, `foldseek`) into **New Job → Advanced** whenever a connected FyreFly Cloud relay offers them.
+- **Adaptive Call Timeouts (`phonos_app/helpers/dynamic_timeout.py`)**:
+  - Tracks per-model runtime EMA and peak duration in `lab_settings` (`model_time_stats`) and automatically expands limits up to `COLD_START_S` (45 min) after cold-start timeouts/refusals, preventing premature timeouts during GPU provisioning and weight downloads.

@@ -10,13 +10,17 @@ from production.nim_endpoints import (  # noqa: F401
     CLOUD_BASE,
     HOSTED_READ_TIMEOUT,
     auth_headers,
+    get_job_context,
     hosted_wait_headers,
+    is_loopback_url,
     is_nvidia_url,
+    job_context_headers,
     key_missing,
     nim_url,
     post_read_timeout,
     reset_cache,
     resolve_url,
+    set_job_context,
     upstream_key,
 )
 

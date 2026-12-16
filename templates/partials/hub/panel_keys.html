@@ -11,6 +11,7 @@
                     <div class="card-body">
                         <p class="hub-muted" data-i18n="hub.ffc.keyIntro">Your FyreFly Systems key: models deployed to "FyreFly Cloud GPU" run on GPUs FyreFly rents for you on demand (spot, outside the US, deleted when idle). Pick it under "Run on" in the Model Library.</p>
                         <div id="kffc-status" class="ml-ffc-status" aria-live="polite"></div>
+                        <p class="hub-muted"><a href="#model-library/cloud" onclick="event.preventDefault(); if (window.ServerViews) { location.hash = '#model-library/cloud'; } else { Hub.showTab('models'); Hub.showLibraryTab('cloud'); }" data-i18n="hub.fc.openConsole">Open the FyreFly Cloud console (budget, GPUs, costs, requests)</a></p>
                         <form id="f-kffc" class="ml-form" autocomplete="off">
                             <input type="url" class="form-input hub-mono" id="kffc-url" placeholder="https://cloud.fyreflysystems.de" aria-label="FyreFly Cloud address">
                             <input type="password" class="form-input hub-mono" id="kffc-key" placeholder="ffc_…" aria-label="FyreFly Cloud API key" spellcheck="false">

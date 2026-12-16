@@ -1831,9 +1831,12 @@ def get_available_models():
             model for model in models
             if model.get('is_visible', True) and model.get('id') not in hidden_model_ids
         ]
-        # Self-hosted CellGemma appears only while its container is up and running.
+        # Self-hosted CellGemma appears only while its container is up and running (unless it starts on demand).
+        from ..helpers import ondemand
         from .api_cellgemma import hide_unless_running
-        models = hide_unless_running(db, models)
+        od = ondemand.on_demand_ids(db)
+        if "cellgemma" not in od:
+            models = hide_unless_running(db, models)
         # Mark greyed-out models so the UI can render them as disabled
         for model in models:
             if model.get('id') in greyed_model_ids:
@@ -1842,6 +1845,10 @@ def get_available_models():
                 model['greyed_out'] = True
 
         models = apply_runtime_status_to_models(models)
+        models = ondemand.mark_available(db, models)  # listed even while their container is stopped
+        # A model FyreFly Cloud boots for its first job is selectable like any other (no GPU need be up yet).
+        from ..helpers import backend_router
+        models = backend_router.mark_available(db, models)
         models = [Config.public_model_view(model) for model in models]
         from ..helpers.model_location import annotate_models, locality_rank
         from ..helpers.model_readiness import annotate_models_readiness
@@ -1901,6 +1908,8 @@ def get_models_readiness_summary():
                 model['greyed_out'] = True
 
         models = apply_runtime_status_to_models(models)
+        from ..helpers import backend_router
+        models = backend_router.mark_available(db, models)  # FyreFly-booted models stay selectable
         models = [Config.public_model_view(model) for model in models]
         from ..helpers.model_location import annotate_models
         from ..helpers.model_readiness import annotate_models_readiness, build_readiness_summary

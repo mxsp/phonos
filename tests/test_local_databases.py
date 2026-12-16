@@ -375,6 +375,17 @@ def test_two_packs_of_one_database_are_one_list(srv):
     assert len(ids) == len(set(ids)) and "Q11111" in ids
 
 
+def test_empty_search_lists_every_entry(srv):
+    _install(srv, "afdb_ecoli")
+    everything = srv.search("alphafold", "", 100, 0, None)
+    ids = [r["id"] for r in everything["results"]]
+    assert everything["total"] == len(ids) == len(set(ids)) > 1 and {r["pack"] for r in everything["results"]} == {"afdb_ecoli"}
+    first = srv.search("alphafold", "", 1, 0, None)
+    assert [r["id"] for r in first["results"]] == ids[:1] and first["total"] == everything["total"]
+    assert [r["id"] for r in srv.search("alphafold", "", 100, 1, None)["results"]] == ids[1:]
+    assert srv.search("alphafold", "", 100, 0, 1)["total"] == 0  # the organism filter applies
+
+
 def test_search_text_is_never_an_operator(srv):
     _install(srv, "chebi")
     for q in ('"', "a AND", "NEAR(", "x* OR y", "name:caffeine", "'; DROP TABLE entries; --", "%", "()", "\\", "caffeine" * 60):

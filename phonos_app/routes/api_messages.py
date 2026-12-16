@@ -104,7 +104,7 @@ from ..helpers.file_scanner import scan_upload
 IMAGE_ALLOWED_EXTENSIONS = Config.IMAGE_ALLOWED_EXTENSIONS
 PROJECT_ALLOWED_EXTENSIONS = Config.PROJECT_ALLOWED_EXTENSIONS
 
-_COPILOT_MENTION_RE = re.compile(r"(?:^|[\s(\[.,;:!?])@copilot\b", re.IGNORECASE)
+_COPILOT_MENTION_RE = re.compile(r"(?:^|[\s(\[.,;:!?])@(?:pandora|copilot)\b", re.IGNORECASE)  # @copilot = old name
 _CHAT_IMAGE_EXTS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'}
 _CHAT_VISION_MIME = {
     'png': 'image/png',
@@ -275,7 +275,7 @@ def _collect_project_chat_context(db, project_id: int, prompt_message: dict) -> 
     if recent:
         lines.append("\nRecent team chat:")
         for r in recent:
-            who = 'Phonos Copilot' if r.get('message_type') == 'copilot' else (r.get('username') or 'Member')
+            who = 'Phonos Pandora' if r.get('message_type') == 'copilot' else (r.get('username') or 'Member')
             lines.append(f"- {who}: {str(r.get('content') or '')[:450]}")
 
     return "\n".join(lines), vision_images
@@ -292,7 +292,7 @@ def _build_local_copilot_fallback(db, project_id: int, prompt_message: dict, rea
     ref_file = prompt_message.get('referenced_file')
 
     bits = [
-        f"I received your `@copilot` request in **{project.get('name') or f'Project #{project_id}'}** "
+        f"I received your `@pandora` request in **{project.get('name') or f'Project #{project_id}'}** "
         f"({file_count} file{'s' if file_count != 1 else ''}, {job_count} job{'s' if job_count != 1 else ''}).",
     ]
     if att_names:
@@ -300,16 +300,16 @@ def _build_local_copilot_fallback(db, project_id: int, prompt_message: dict, rea
     if ref_file and ref_file.get('name'):
         bits.append(f"Referenced project file: `{ref_file['name']}`.")
     if reason:
-        bits.append(f"\n> **Copilot LLM is not ready yet:** {reason}")
+        bits.append(f"\n> **Pandora LLM is not ready yet:** {reason}")
     bits.append(
-        "\nConfigure an LLM provider and API key (or local Ollama/vLLM endpoint) under **Copilot → Settings** "
+        "\nConfigure an LLM provider and API key (or local Ollama/vLLM endpoint) under **Pandora → Settings** "
         "to enable live AI & vision responses right inside Project Chat."
     )
     return "\n".join(bits)
 
 
 def _generate_project_copilot_reply(project_id: int, user_id: int, prompt_message: dict) -> dict:
-    """Invoke Phonos Copilot with project + reference image context and save its reply into project_messages."""
+    """Invoke Phonos Pandora with project + reference image context and save its reply into project_messages."""
     from ..helpers.messages import create_project_message
     from ..agent import llm as agent_llm
     from ..agent import settings as agent_settings
@@ -328,7 +328,7 @@ def _generate_project_copilot_reply(project_id: int, user_id: int, prompt_messag
         if not has_provider:
             reply_text = _build_local_copilot_fallback(
                 db, project_id, prompt_message,
-                reason="No active Copilot provider key or local model endpoint is configured.",
+                reason="No active Pandora provider key or local model endpoint is configured.",
             )
         else:
             context_text, vision_images = _collect_project_chat_context(db, project_id, prompt_message)
@@ -337,7 +337,7 @@ def _generate_project_copilot_reply(project_id: int, user_id: int, prompt_messag
             sender_name = prompt_message.get('sender_username') or 'A team member'
 
             system_prompt = (
-                "You are Phonos Copilot participating directly inside a shared scientific Project Chat with multiple team members. "
+                "You are Phonos Pandora participating directly inside a shared scientific Project Chat with multiple team members. "
                 "Be concise, scientifically accurate, and actionable. Reference the project's actual files, jobs, structures, "
                 "reference images, and knowledge graph when relevant. Use clean Markdown formatting."
             )

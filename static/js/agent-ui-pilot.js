@@ -1,7 +1,7 @@
-/* Phonos Copilot — Level 3 UI Pilot executor, interactive tour & live HUD.
+/* Phonos Pandora — Level 3 UI Pilot executor, interactive tour & live HUD.
  *
  * Runs inside the active Phonos browser tab (dashboard, notebook, etc.) when
- * Copilot is in Privilege Level 3 (UI Pilot). Receives tool_call events from
+ * Pandora is in Privilege Level 3 (UI Pilot). Receives tool_call events from
  * agent.js, executes DOM inspection / navigation / highlighting / interactive
  * multi-step tours / clicks / inputs / batch form fills / waits / scrolling /
  * toasts, and POSTs structured results back to POST /api/agent/ui-pilot/result.
@@ -32,7 +32,7 @@
     function isOwnOverlay(el) {
         if (!el || !el.closest) return false;
         return !!el.closest(
-            '#pa-panel, #pa-orb, #pa-welcome-pop, #phonos-agent-root, '
+            '#pa-panel, #pa-orb, #pa-header-toggle, #pa-welcome-pop, #phonos-agent-root, '
             + '.pa-uipilot-ring, .pa-uipilot-tip, .pa-uipilot-pulse, '
             + '.pa-uipilot-tour, .pa-uipilot-hud, .pa-uipilot-toast, '
             + '.pa-uipilot-annot-box, .pa-uipilot-annot-pin, .pa-uipilot-annot-clear'
@@ -162,6 +162,58 @@
     let toastTimer = null;
     let activeAnnotations = [];
     let annotClearBtn = null;
+    let activeRingEl = null;     // the element the spotlight ring points at
+    let activeRingPage = '';     // the page it was drawn on
+    let staleTimer = null;
+
+    // Which page the dashboard shows. Views switch with history.pushState (no event), so the address is
+    // compared instead of listening for one.
+    function pageKey() {
+        return window.location.pathname + (window.location.hash || '').split('?')[0];
+    }
+
+    function isShown(el) {
+        if (!el || !el.isConnected) return false;
+        if (el.getClientRects().length === 0) return false;   // display:none or inside a hidden view
+        const style = window.getComputedStyle(el);
+        return style.visibility !== 'hidden';
+    }
+
+    // Removes spotlight and annotations that belong to a page the user has left, or whose element is gone.
+    function sweepStale() {
+        const page = pageKey();
+        if ((activeRing || activeTip || activeTourCard) && activeRingPage && activeRingPage !== page) {
+            clearHighlight();
+        } else if (activeRing && activeRingEl && !isShown(activeRingEl)) {
+            clearHighlight();
+        }
+        const keep = [];
+        activeAnnotations.forEach(function (a) {
+            if (a.page !== page || !isShown(a.el)) {
+                if (a.box && a.box.parentNode) a.box.parentNode.removeChild(a.box);
+                if (a.pin && a.pin.parentNode) a.pin.parentNode.removeChild(a.pin);
+            } else {
+                keep.push(a);
+            }
+        });
+        if (keep.length !== activeAnnotations.length) {
+            activeAnnotations = keep;
+            syncAnnotClearBtn();
+        }
+        watchStale();
+    }
+
+    function watchStale() {
+        const busy = activeRing || activeTip || activeTourCard || activeAnnotations.length;
+        if (busy && !staleTimer) {
+            staleTimer = setInterval(sweepStale, 300);
+        } else if (!busy && staleTimer) {
+            clearInterval(staleTimer);
+            staleTimer = null;
+        }
+    }
+    window.addEventListener('hashchange', sweepStale);
+    window.addEventListener('popstate', sweepStale);
 
     function clearAnnotations() {
         activeAnnotations.forEach(function (a) {
@@ -223,6 +275,9 @@
         activeRing = null;
         activeTip = null;
         activeTourCard = null;
+        activeRingEl = null;
+        activeRingPage = '';
+        watchStale();
     }
 
     function placeRingOver(el) {
@@ -255,9 +310,14 @@
     function showHighlight(el, caption, durationMs) {
         clearHighlight();
         el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        const page = pageKey();
         setTimeout(function () {
+            if (pageKey() !== page || !isShown(el)) return;   // the user moved on before it was drawn
             const placed = placeRingOver(el);
             activeRing = placed.ring;
+            activeRingEl = el;
+            activeRingPage = page;
+            watchStale();
             if (caption) {
                 const tip = document.createElement('div');
                 tip.className = 'pa-uipilot-tip';
@@ -328,9 +388,12 @@
     }
 
     function setOrbState(stateName) {
-        const orb = document.getElementById('pa-orb');
-        if (!orb) return;
-        orb.dataset.state = stateName || 'idle';
+        const next = stateName || 'idle';
+        const targets = document.querySelectorAll('#pa-orb, #pa-header-toggle, [data-agent-open="panel"]');
+        if (!targets.length) return;
+        targets.forEach(function (el) {
+            if (el && el.dataset) el.dataset.state = next;
+        });
     }
 
     // ---------------------------------------------------------------------
@@ -518,7 +581,7 @@
     function execTour(args) {
         const steps = Array.isArray(args && args.steps) ? args.steps : [];
         if (!steps.length) return { ok: false, error: 'Tour requires at least one step.' };
-        const tourTitle = clip((args && args.title) || 'Phonos Copilot Tour', 80);
+        const tourTitle = clip((args && args.title) || 'Phonos Pandora Tour', 80);
         let idx = 0;
 
         function renderStep(i) {
@@ -533,6 +596,7 @@
                     setTimeout(function () {
                         const placed = placeRingOver(el);
                         activeRing = placed.ring;
+                        activeRingEl = el;
                         mountCard(placed.rect, step);
                     }, 180);
                 } else {
@@ -581,6 +645,8 @@
             document.body.appendChild(card);
             positionPopover(card, rect);
             activeTourCard = card;
+            activeRingPage = pageKey();   // this step's page; leaving it ends the tour
+            watchStale();
         }
 
         renderStep(0);
@@ -753,7 +819,7 @@
 
     function execToast(args) {
         showToast(args && args.message, args && args.tone, args && args.duration_ms);
-        return { ok: true, summary: 'Displayed Copilot status toast.' };
+        return { ok: true, summary: 'Displayed Pandora status toast.' };
     }
 
     function execAnnotate(args) {
@@ -797,7 +863,7 @@
             pin.appendChild(close);
             document.body.appendChild(pin);
 
-            const rec = { el: el, box: box, pin: pin };
+            const rec = { el: el, box: box, pin: pin, page: pageKey() };
             close.addEventListener('click', function () {
                 if (box.parentNode) box.parentNode.removeChild(box);
                 if (pin.parentNode) pin.parentNode.removeChild(pin);
@@ -809,6 +875,7 @@
         });
         setTimeout(repositionAnnotations, 160);
         syncAnnotClearBtn();
+        watchStale();
         return {
             ok: pinned.length > 0,
             summary: 'Pinned ' + pinned.length + ' annotation(s)' + (missed.length ? ' (' + missed.length + ' target(s) not found).' : '.'),
@@ -861,7 +928,7 @@
     function execute(callId, toolName, args) {
         if (!UI_TOOLS.has(toolName)) return Promise.resolve();
         setOrbState('acting');
-        showHud('Phonos Copilot · ' + hudLabelFor(toolName, args));
+        showHud('Phonos Pandora · ' + hudLabelFor(toolName, args));
         let work;
         try {
             if (toolName === 'ui_inspect') work = Promise.resolve(execInspect(args));

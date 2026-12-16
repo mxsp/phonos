@@ -1,4 +1,4 @@
-"""Files attached directly to a Copilot message.
+"""Files attached directly to a Pandora message.
 
 The composer uploads each file into the chat's workspace (``attachments/chat-<id>/``) and sends the
 paths with the message. Here they are checked, listed in the stored message (so later turns and the

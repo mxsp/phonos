@@ -1,7 +1,7 @@
-/* Phonos Copilot — first-time setup dialog.
+/* Phonos Pandora — first-time setup dialog.
  *
  * Three short steps: connect a model (tested with a real reply before anything is saved), choose how
- * freely Copilot works (Smart is preselected, so "Continue" is enough), and start. Administrators get
+ * freely Pandora works (Smart is preselected, so "Continue" is enough), and start. Administrators get
  * all three; everyone else starts at the second step.
  *
  * agent.js creates it with its own helpers: PhonosCopilotSetup.create({ root, h, icon, button, clear, api, hooks }).
@@ -10,10 +10,10 @@
     'use strict';
 
     const LEVELS = [
-        ['smart', 'Smart', 'Recommended', 'Everything is available. Local jobs, sandboxed code and lookups just run. Copilot asks before anything leaves this server, changes your notebook or uses a control on your page.'],
+        ['smart', 'Smart', 'Recommended', 'Everything is available. Local jobs, sandboxed code and lookups just run. Pandora asks before anything leaves this server, changes your notebook or uses a control on your page.'],
         ['ask', 'Ask first', '', 'Every job, code run and change waits for your click.'],
         ['auto', 'Auto-run', '', 'Jobs, code and commands run without asking, cloud models included.'],
-        ['ui_pilot', 'UI Pilot', '', 'Like Auto-run, and Copilot also clicks and types in the Phonos page.'],
+        ['ui_pilot', 'UI Pilot', '', 'Like Auto-run, and Pandora also clicks and types in the Phonos page.'],
     ];
     const CLOUD_ORDER = ['gemini', 'anthropic', 'openai', 'openrouter'];
 
@@ -76,7 +76,7 @@
             nav = h('ol', { class: 'pa-setup-steps', 'aria-label': 'Setup steps' });
             const shut = button('', 'pa-icon-btn', close, 'close');
             shut.setAttribute('aria-label', 'Close the setup');
-            const card = h('div', { class: 'pa-setup-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Set up Copilot' }, [
+            const card = h('div', { class: 'pa-setup-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Set up Pandora' }, [
                 h('div', { class: 'pa-setup-head' }, [nav, shut]), body,
             ]);
             overlay = h('div', { class: 'pa-setup', id: 'pa-setup' }, [card]);
@@ -112,14 +112,14 @@
 
         // -- 1. model ---------------------------------------------------------
         function renderModel() {
-            body.appendChild(h('h2', { text: info.ready ? 'Copilot has a model' : 'Connect a model' }));
+            body.appendChild(h('h2', { text: info.ready ? 'Pandora has a model' : 'Connect a model' }));
             if (info.env_locked) {
                 body.appendChild(h('p', { text: 'The model endpoint is set in the server environment: ' + info.provider_label + ' · ' + (info.model || 'no model') + '. Change it there.' }));
                 body.appendChild(h('div', { class: 'pa-setup-actions' }, [button('Continue', 'pa-btn pa-btn-primary', function () { go('level'); })]));
                 return;
             }
             if (info.ready) { renderConnected(); }
-            else body.appendChild(h('p', { text: 'Copilot needs a language model. Use one that runs on this server, or a cloud provider with your API key.' }));
+            else body.appendChild(h('p', { text: 'Pandora needs a language model. Use one that runs on this server, or a cloud provider with your API key.' }));
 
             const chooser = h('div', { class: 'pa-setup-choose' });
             const foundHost = h('div', { class: 'pa-setup-found' });
@@ -244,12 +244,12 @@
                 h('span', { text: info.provider_label + ' · ' + info.model })]));
             const status = h('p', { class: 'pa-setup-status', role: 'status' });
             const fields = h('div', { class: 'pa-setup-fields' });
-            const main = h('select', { class: 'pa-select', 'aria-label': 'Copilot model' });
+            const main = h('select', { class: 'pa-select', 'aria-label': 'Pandora model' });
             const sub = h('select', { class: 'pa-select', 'aria-label': 'Subagent model' });
             const fill = function () {
                 clear(main);
                 clear(sub);
-                sub.appendChild(h('option', { value: '', text: 'Same as Copilot' }));
+                sub.appendChild(h('option', { value: '', text: 'Same as Pandora' }));
                 const ids = models.map(function (m) { return m.id; });
                 if (ids.indexOf(info.model) < 0) ids.unshift(info.model);
                 ids.forEach(function (id) {
@@ -274,11 +274,11 @@
                 try {
                     await api('PUT', '/settings', { subagent_profile: sub.value ? 'default' : '', subagent_model: sub.value });
                     info = (await api('GET', '/setup')).setup;
-                    status.textContent = sub.value ? 'Subagents use ' + sub.value + '.' : 'Subagents use the same model as Copilot.';
+                    status.textContent = sub.value ? 'Subagents use ' + sub.value + '.' : 'Subagents use the same model as Pandora.';
                     if (hooks.connected) hooks.connected(info);
                 } catch (err) { status.classList.add('is-error'); status.textContent = err.message; }
             });
-            fields.appendChild(labelled('Copilot model', main));
+            fields.appendChild(labelled('Pandora model', main));
             fields.appendChild(labelled('Subagent model', sub, 'Helpers that research in parallel. A faster, cheaper model works well.'));
             body.appendChild(fields);
             body.appendChild(status);
@@ -289,10 +289,19 @@
 
         // -- 2. level -----------------------------------------------------------
         function renderLevel() {
-            body.appendChild(h('h2', { text: 'How freely should Copilot work?' }));
-            body.appendChild(h('p', { text: 'Smart is ready to go. You can change this for any chat in the options next to the message box.' }));
-            const cards = h('div', { class: 'pa-setup-levels', role: 'radiogroup', 'aria-label': 'How freely Copilot works' });
-            LEVELS.forEach(function (item) {
+            const allowed = (hooks.allowedLevels && hooks.allowedLevels())
+                || (info && !info.can_configure && Array.isArray(info.user_levels) && info.user_levels.length ? info.user_levels : null);
+            const visibleLevels = allowed
+                ? LEVELS.filter(function (item) { return allowed.indexOf(item[0]) >= 0; })
+                : LEVELS;
+            const choices = visibleLevels.length ? visibleLevels : LEVELS;
+            if (!choices.some(function (item) { return item[0] === level; })) {
+                level = choices.some(function (item) { return item[0] === 'smart'; }) ? 'smart' : choices[0][0];
+            }
+            body.appendChild(h('h2', { text: 'How freely should Pandora work?' }));
+            body.appendChild(h('p', { text: 'Choose how freely Pandora works. You can change this for any chat in the options next to the message box.' }));
+            const cards = h('div', { class: 'pa-setup-levels', role: 'radiogroup', 'aria-label': 'How freely Pandora works' });
+            choices.forEach(function (item) {
                 const input = h('input', { type: 'radio', name: 'pa-setup-level', value: item[0] });
                 input.checked = level === item[0];
                 if (input.checked) input.dataset.focus = '1';
@@ -303,7 +312,7 @@
             });
             body.appendChild(cards);
             body.appendChild(h('p', { class: 'pa-setup-baller' }, [icon('bolt', 16),
-                h('span', { text: 'Need a long, hard campaign done? The Baller switch next to the message box gives one chat full autonomy, up to 8 parallel subagents and a much larger step budget.' })]));
+                h('span', { text: 'New chats start in Baller mode: full autonomy, up to 8 parallel subagents and a much larger step budget. Switch it off next to the message box (Standard or Expert interface) when a chat should check in more often.' })]));
             let everyone = null;
             if (info.can_configure) {
                 everyone = h('input', { type: 'checkbox' });
@@ -328,13 +337,13 @@
         function renderReady() {
             if (!info.ready) {
                 body.appendChild(h('h2', { text: 'Almost there' }));
-                body.appendChild(h('p', { text: info.can_configure ? 'Your choice is saved. Copilot still needs a model before it can answer.'
-                    : 'Your choice is saved. An administrator still needs to connect a model before Copilot can answer.' }));
+                body.appendChild(h('p', { text: info.can_configure ? 'Your choice is saved. Pandora still needs a model before it can answer.'
+                    : 'Your choice is saved. An administrator still needs to connect a model before Pandora can answer.' }));
                 body.appendChild(h('div', { class: 'pa-setup-actions' }, [info.can_configure
                     ? button('Connect a model', 'pa-btn pa-btn-primary', function () { go('model'); }) : button('Close', 'pa-btn pa-btn-primary', close)]));
                 return;
             }
-            body.appendChild(h('h2', { text: 'Copilot is ready' }));
+            body.appendChild(h('h2', { text: 'Pandora is ready' }));
             body.appendChild(h('p', { text: 'Start with one of these, or ask your own question.' }));
             const list = h('div', { class: 'pa-setup-prompts' });
             ['What can I do in this project, and what should I do first?',
@@ -350,11 +359,11 @@
                 on.addEventListener('change', async function () {
                     try {
                         info.enabled = (await api('POST', '/enabled', { enabled: on.checked })).enabled;
-                        status.textContent = info.enabled ? 'Every signed-in user can use Copilot now.' : 'Only administrators see Copilot.';
+                        status.textContent = info.enabled ? 'Every signed-in user can use Pandora now.' : 'Only administrators see Pandora.';
                         if (hooks.connected) hooks.connected(info);
                     } catch (err) { on.checked = !on.checked; status.classList.add('is-error'); status.textContent = err.message; }
                 });
-                body.appendChild(h('label', { class: 'pa-check' }, [on, h('span', { text: 'Let every signed-in user use Copilot' })]));
+                body.appendChild(h('label', { class: 'pa-check' }, [on, h('span', { text: 'Let every signed-in user use Pandora' })]));
             }
             const start = button('Start chatting', 'pa-btn pa-btn-primary', function () { close(); hooks.start(); });
             start.dataset.focus = '1';

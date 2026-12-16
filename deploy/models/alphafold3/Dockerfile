@@ -12,7 +12,7 @@ ARG AF3_REF=main
 ARG DEVICE=cuda
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1
 RUN apt-get update --quiet && \
-    apt-get install --yes --quiet python3.12 python3.12-dev git wget gcc g++ make zlib1g-dev zstd curl ca-certificates && \
+    apt-get install --yes --quiet python3.12 python3.12-dev git wget gcc g++ make patch zlib1g-dev zstd curl ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /uvx /bin/
 ENV UV_COMPILE_BYTECODE=1 UV_PROJECT_ENVIRONMENT=/alphafold3_venv
@@ -28,7 +28,7 @@ RUN mkdir /hmmer_build /hmmer && \
     (cd /hmmer_build && tar zxf hmmer-3.4.tar.gz && rm hmmer-3.4.tar.gz) && \
     cp /app/alphafold/docker/*.patch /hmmer_build/ && \
     (cd /hmmer_build && for p in jackhmmer_seq_limit.patch easel_fast_fasta_parsing.patch jackhmmer_parallel_fasta.patch; do \
-        [ -f "$p" ] && patch -p0 < "$p" || true; done) && \
+        if [ -f "$p" ]; then patch -p0 < "$p"; fi; done) && \
     (cd /hmmer_build/hmmer-3.4 && ./configure --prefix /hmmer && make -j && make install && cd easel && make install) && \
     rm -R /hmmer_build
 

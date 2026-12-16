@@ -227,11 +227,17 @@ def europepmc_search(query: str, limit: int = 10, *, preprints_only: bool = Fals
 
 def europepmc_get(kind: str, value: str) -> dict:
     field = {"pmid": "EXT_ID", "pmcid": "PMCID", "ppr": "EXT_ID", "doi": "DOI"}[kind]
-    q = f'{field}:"{value}"' + (" AND SRC:MED" if kind == "pmid" else "") + (" AND SRC:PPR" if kind == "ppr" else "")
-    rows = europepmc_search(q, 1)
-    if not rows:
-        raise LiteratureError(f"Europe PMC has no record for {kind}:{value}.")
-    return rows[0]
+    suffix = (" AND SRC:MED" if kind == "pmid" else "") + (" AND SRC:PPR" if kind == "ppr" else "")
+    queries = (
+        [f"{field}:{value}{suffix}", f'{field}:"{value}"{suffix}']
+        if kind in ("pmid", "pmcid", "ppr")
+        else [f'{field}:"{value}"{suffix}']
+    )
+    for q in queries:
+        rows = europepmc_search(q, 1)
+        if rows:
+            return rows[0]
+    raise LiteratureError(f"Europe PMC has no record for {kind}:{value}.")
 
 
 def _jats_sections(xml_text: str) -> list[tuple[str, str]]:
@@ -447,7 +453,12 @@ def get(identifier: str) -> dict:
     if kind == "arxiv":
         return arxiv_get(value)
     if kind in ("pmid", "pmcid", "ppr"):
-        return europepmc_get(kind, value)
+        try:
+            return europepmc_get(kind, value)
+        except LiteratureError:
+            if kind in ("pmid", "pmcid"):
+                return openalex_get(kind, value)
+            raise
     if kind == "openalex":
         return openalex_get(kind, value)
     # DOI: OpenAlex has most, Crossref has the rest; Europe PMC adds PMCID for full text.

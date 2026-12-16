@@ -21,7 +21,7 @@
         </a>
         <nav class="cg-nav" aria-label="Phonos">
             <a href="{{ url_for('dashboard') }}">Workspace</a>
-            <a href="/agent">Copilot</a>
+            <a href="/agent">Pandora</a>
             {% if current_user.is_admin %}<a href="/admin/settings#models">Model Library</a>{% endif %}
         </nav>
     </header>
@@ -110,7 +110,7 @@
                 </label>
                 <label class="cg-field">
                     <span class="cg-label">Maximum output tokens</span>
-                    <input id="cg-tokens" class="cg-input" type="number" min="32" max="8192" step="32" value="8192">
+                    <input id="cg-tokens" class="cg-input" type="number" min="32" max="8192" step="32" value="2048" title="2048 ≈ 1.5 min on a GPU (strongest ~900 genes); 8192 = full ranked list, ≈ 6 min">
                 </label>
             </details>
 

@@ -1,4 +1,4 @@
-"""Knowledge graph for Copilot: a property graph per project (or personal scope).
+"""Knowledge graph for Pandora: a property graph per project (or personal scope).
 
 Two backends:
 
@@ -6,7 +6,7 @@ Two backends:
   (``phonos_agent_graph_nodes`` / ``phonos_agent_graph_edges``).  Works on
   SQLite and PostgreSQL, needs nothing else, feeds the Graph tab.
 * **Neo4j** (optional): when an administrator configures a Neo4j HTTP endpoint
-  in Copilot Settings → Connections, every write is mirrored there (best
+  in Pandora Settings → Connections, every write is mirrored there (best
   effort, by scope) and the read-only ``graph_cypher`` tool can query it.  The
   password is sealed with ``data_crypto`` and never returned to the browser.
 
@@ -483,7 +483,7 @@ def get_node(db, scope: str, key: str) -> dict | None:
 
 
 def audit(db, scope: str, *, limit: int = 50) -> dict:
-    """Relationships Copilot recorded without evidence or with low confidence (imports excluded)."""
+    """Relationships Pandora recorded without evidence or with low confidence (imports excluded)."""
     ensure_schema(db)
     base = "FROM phonos_agent_graph_edges WHERE scope_key = %s AND COALESCE(source, '') <> 'phonos'"
     total = int((as_dict(db.execute("SELECT COUNT(*) AS n " + base, (scope,)).fetchone()) or {}).get("n") or 0)
@@ -1002,11 +1002,11 @@ def auto_map_project(db, project_id: int, *, use_ai: bool = True, limit: int = 5
 
     1. Imports core Phonos entities (Project, Jobs, Models, Files, Pipelines, Flows).
     2. Extracts rich scientific & coworking links:
-       - Project members, Notebooks, Copilot artifacts, Paper library, Research journal
+       - Project members, Notebooks, Pandora artifacts, Paper library, Research journal
        - Job input/output file links and campaign chaining
        - PDB/mmCIF structures & ligands, FASTA proteins/genes/organisms, SMILES/ChEMBL/PubChem compounds
        - Scientific identifiers (PDB, UniProt, PMID, DOI, arXiv, ChEMBL, CID) across notes & project chat
-    3. Optionally enriches with semantic relationships via Copilot's configured LLM.
+    3. Optionally enriches with semantic relationships via Pandora's configured LLM.
     """
     ensure_schema(db)
     base = build_from_project(db, project_id, limit=limit)
@@ -1253,7 +1253,7 @@ def auto_map_project(db, project_id: int, *, use_ai: bool = True, limit: int = 5
         scan_text_entities(blob, jkey, f"job:{jid}")
         digest_lines.append(f"Job {job.get('name') or jid} ({job.get('model')}, {job.get('status')})")
 
-    # 6. Project Chat discussions (extract shared scientific references & link Copilot findings)
+    # 6. Project Chat discussions (extract shared scientific references & link Pandora findings)
     try:
         chat_rows = as_dicts(db.execute(
             "SELECT id, content, message_type, file_id FROM project_messages "
@@ -1537,7 +1537,7 @@ def sync_from_tool_result(
             for jk in created_jkeys:
                 _add_edge(jk, wkey, "USED_INPUT")
 
-    # 3. Copilot artifacts
+    # 3. Pandora artifacts
     if tool_name in ("create_artifact", "update_artifact", "artifact_from_job", "artifact_from_workspace",
                      "make_chart", "research_report"):
         art = res.get("artifact") if isinstance(res.get("artifact"), dict) else {}
@@ -1873,7 +1873,7 @@ def neo4j_run(db, statement: str, parameters: dict | None = None, *, write: bool
     """Run one Cypher statement over Neo4j's HTTP transactional API."""
     cfg = neo4j_config(db, with_secret=True)
     if not cfg.get("url"):
-        raise GraphError("No Neo4j endpoint is configured (Copilot Settings → Connections).")
+        raise GraphError("No Neo4j endpoint is configured (Pandora Settings → Connections).")
     url = f"{cfg['url']}/db/{cfg['database']}/tx/commit"
     body = json.dumps({"statements": [{"statement": statement, "parameters": parameters or {},
                                        "resultDataContents": ["row"]}]}).encode("utf-8")

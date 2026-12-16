@@ -1,6 +1,6 @@
-"""Per-user Copilot interface preferences (interface level and display toggles).
+"""Per-user Pandora interface preferences (interface level and display toggles).
 
-Copilot starts simple: only the chat.  Users who want more choose a higher
+Pandora starts simple: only the chat.  Users who want more choose a higher
 *interface level* (``simple`` → ``standard`` → ``expert``) or switch single
 parts on and off.  The browser keeps a copy in localStorage for an instant first
 paint; this table makes the choice follow the user to other computers.
@@ -31,15 +31,20 @@ OPTIONS: dict[str, dict] = {
     "composer_inline": {"type": "bool", "levels": {"simple": False, "standard": False, "expert": True},
                         "label": "Model, effort and voice controls always visible (full page)"},
     "auto_open_artifacts": {"type": "bool", "levels": {"simple": True, "standard": True, "expert": True},
-                            "label": "Open what Copilot shows in the side frame automatically"},
+                            "label": "Open what Pandora shows in the side frame automatically"},
     "model_label": {"type": "bool", "levels": {"simple": False, "standard": True, "expert": True},
                     "label": "Show which model wrote each answer"},
+    # Baller mode is on by default; the simple interface keeps it but hides the switch.
+    "baller_switch": {"type": "bool", "levels": {"simple": False, "standard": True, "expert": True},
+                      "label": "Baller switch next to the message box"},
+    "hindsight": {"type": "bool", "levels": {"simple": False, "standard": True, "expert": True},
+                  "label": "Show the hindsight reviewer's verdict under answers"},
 }
 
 DEFAULT = {"level": "simple", "overrides": {}}
 
-# Sections of the right-hand sidebar on the full Copilot page.  Each is opted in (True) or
-# out (False); a missing key means the default: the plan opens itself when Copilot makes
+# Sections of the right-hand sidebar on the full Pandora page.  Each is opted in (True) or
+# out (False); a missing key means the default: the plan opens itself when Pandora makes
 # one, the tool list stays closed until the user opens it.
 RAIL_SECTIONS = ("plan", "tools")
 
@@ -48,8 +53,9 @@ class UiPrefsError(ValueError):
     pass
 
 
-# What the user's new chats start with (chosen in the setup or the composer). Baller mode and Superadmin
-# are never defaults: they are switched on for one chat at a time.
+# What the user's new chats start with (chosen in the setup or the composer). Baller mode is the server's
+# default for new chats (``work_mode_default``), so only the opt-outs are stored here; Superadmin is never a
+# default: an administrator switches it on for one chat at a time.
 CHAT_DEFAULTS = ("privilege_level", "work_mode", "sub_profile", "sub_model")
 
 

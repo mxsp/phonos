@@ -1,3 +1,14 @@
+function _of3T(key, fallback, params) {
+    if (window.i18n && typeof window.i18n.t === 'function') {
+        var prefixed = 'openfold3.' + key;
+        var v = window.i18n.t(prefixed, params);
+        if (v && v !== prefixed) return v;
+        v = window.i18n.t(key, params);
+        if (v && v !== key) return v;
+    }
+    return fallback;
+}
+
 /**
  * OpenFold3 Structure Prediction UI
  * Handles user interactions, API calls, and 3D visualization
@@ -118,17 +129,17 @@ function setupProjectLigandPicker() {
             projects.forEach(function (p) {
                 var o = document.createElement('option');
                 o.value = p.id;
-                o.textContent = p.name || (window.i18n ? window.i18n.t('project_prefix', {id: p.id}) : 'Project ' + p.id);
+                o.textContent = p.name || (_of3T('project_prefix', 'Project ', {id: p.id}) + p.id);
                 projSel.appendChild(o);
             });
         })
         .catch(function () {});
 
     projSel.addEventListener('change', function () {
-        fileSel.innerHTML = '<option value="">' + (window.i18n ? window.i18n.t('select_file') : 'Select file…') + '</option>';
+        fileSel.innerHTML = '<option value="">' + (_of3T('select_file', 'Select file…')) + '</option>';
         fileSel.disabled = true;
         if (!projSel.value) return;
-        setStatus(window.i18n ? window.i18n.t('loading_files') : 'Loading files…');
+        setStatus(_of3T('loading_files', 'Loading files…'));
         fetch('/api/projects/' + encodeURIComponent(projSel.value) + '/files', { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (data) {
@@ -139,7 +150,7 @@ function setupProjectLigandPicker() {
                     return LIG_EXT.test(nm) && (f.type === 'upload' || f.type === undefined);
                 });
                 if (!ligands.length) {
-                    setStatus(window.i18n ? window.i18n.t('no_sdf_mol_files') : 'No SDF/MOL files in this project.');
+                    setStatus(_of3T('no_sdf_mol_files', 'No SDF/MOL files in this project.'));
                     return;
                 }
                 ligands.forEach(function (f) {
@@ -149,14 +160,14 @@ function setupProjectLigandPicker() {
                     fileSel.appendChild(o);
                 });
                 fileSel.disabled = false;
-                setStatus(window.i18n ? window.i18n.t('ligand_files_found', {count: ligands.length}) : ligands.length + ' ligand file(s) found.');
+                setStatus(_of3T('ligand_files_found', ligands.length + ' ligand file(s) found.', {count: ligands.length}));
             })
-            .catch(function () { setStatus(window.i18n ? window.i18n.t('could_not_load_files') : 'Could not load project files.', true); });
+            .catch(function () { setStatus(_of3T('could_not_load_files', 'Could not load project files.'), true); });
     });
 
     fileSel.addEventListener('change', function () {
         if (!fileSel.value) return;
-        setStatus(window.i18n ? window.i18n.t('converting_to_smiles') : 'Converting to SMILES…');
+        setStatus(_of3T('converting_to_smiles', 'Converting to SMILES…'));
         fetch('/api/ligand/sdf-to-smiles', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
@@ -165,7 +176,7 @@ function setupProjectLigandPicker() {
             .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
             .then(function (res) {
                 if (!res.ok || !res.body.success || !res.body.smiles) {
-                    setStatus((res.body && res.body.error) || (window.i18n ? window.i18n.t('conversion_failed') : 'Conversion failed.'), true);
+                    setStatus((res.body && res.body.error) || (_of3T('conversion_failed', 'Conversion failed.')), true);
                     return;
                 }
                 var smInput = document.getElementById('ligand-smiles-input');
@@ -174,9 +185,9 @@ function setupProjectLigandPicker() {
                 currentLigandType = 'smiles';
                 var smBtn = document.querySelector('.ligand-btn[data-ligand="smiles"]');
                 if (smBtn && !smBtn.classList.contains('active')) smBtn.click();
-                setStatus(window.i18n ? window.i18n.t('loaded_smiles_from', {name: fileSel.options[fileSel.selectedIndex].textContent}) : 'Loaded SMILES from ' + fileSel.options[fileSel.selectedIndex].textContent + '.');
+                setStatus(_of3T('loaded_smiles_from', 'Loaded SMILES from ', {name: fileSel.options[fileSel.selectedIndex].textContent}) + fileSel.options[fileSel.selectedIndex].textContent + '.');
             })
-            .catch(function () { setStatus(window.i18n ? window.i18n.t('conversion_request_failed') : 'Conversion request failed.', true); });
+            .catch(function () { setStatus(_of3T('conversion_request_failed', 'Conversion request failed.'), true); });
     });
 }
 
@@ -215,7 +226,7 @@ function showLoading() {
 
     var submitBtn = document.getElementById('submit-btn');
     submitBtn.disabled = true;
-    submitBtn.textContent = window.i18n ? window.i18n.t('predicting') : 'Predicting...';
+    submitBtn.textContent = _of3T('predicting', 'Predicting...');
 }
 
 function hideLoading() {
@@ -239,7 +250,7 @@ function hideLoading() {
     svg.appendChild(path1);
     svg.appendChild(path2);
     submitBtn.appendChild(svg);
-    submitBtn.appendChild(document.createTextNode(window.i18n ? window.i18n.t('predict_structure') : ' Predict Structure'));
+    submitBtn.appendChild(document.createTextNode(_of3T('predict_structure', ' Predict Structure')));
 }
 
 // ============================================================================
@@ -284,7 +295,7 @@ function initializeMultimerToggle() {
     if (addBtn) {
         addBtn.addEventListener('click', function() {
             if (multimerChains.length >= 12) {
-                showError(window.i18n ? window.i18n.t('max_chains') : 'Maximum 12 chains allowed');
+                showError(_of3T('max_chains', 'Maximum 12 chains allowed'));
                 return;
             }
             addChainEntry();
@@ -352,7 +363,7 @@ function addChainEntry() {
     badge.style.background = color;
     badge.textContent = chainId;
 
-    var labelText = document.createTextNode(window.i18n ? window.i18n.t('chain_label', {id: chainId}) : ' Chain ' + chainId);
+    var labelText = document.createTextNode(_of3T('chain_label', ' Chain ', {id: chainId}) + chainId);
     labelSpan.appendChild(badge);
     labelSpan.appendChild(labelText);
 
@@ -366,7 +377,7 @@ function addChainEntry() {
     for (var t = 0; t < types.length; t++) {
         var opt = document.createElement('option');
         opt.value = types[t];
-        opt.textContent = window.i18n ? window.i18n.t('chain_type_' + types[t]) : types[t].charAt(0).toUpperCase() + types[t].slice(1);
+        opt.textContent = _of3T('chain_type_' + types[t], types[t].charAt(0).toUpperCase() + types[t].slice(1));
         typeSelect.appendChild(opt);
     }
     typeSelect.addEventListener('change', function() {
@@ -380,7 +391,7 @@ function addChainEntry() {
     var removeBtn = document.createElement('button');
     removeBtn.type = 'button';
     removeBtn.className = 'chain-remove-btn';
-    removeBtn.textContent = window.i18n ? window.i18n.t('remove') : 'Remove';
+    removeBtn.textContent = _of3T('remove', 'Remove');
     removeBtn.dataset.chainIndex = chainIndex;
     removeBtn.addEventListener('click', function() {
         removeChainEntry(parseInt(this.dataset.chainIndex));
@@ -396,7 +407,9 @@ function addChainEntry() {
     var textarea = document.createElement('textarea');
     textarea.className = 'chain-sequence-input';
     textarea.dataset.chainIndex = chainIndex;
-    textarea.placeholder = window.i18n ? (chainIndex === 0 ? window.i18n.t('chain_placeholder_first') : window.i18n.t('chain_placeholder_additional')) : 'Enter ' + (chainIndex === 0 ? 'first' : 'additional') + ' chain sequence...';
+    textarea.placeholder = chainIndex === 0
+        ? _of3T('chain_placeholder_first', 'Enter first chain sequence...')
+        : _of3T('chain_placeholder_additional', 'Enter additional chain sequence...');
     textarea.addEventListener('input', function() {
         var idx = parseInt(this.dataset.chainIndex);
         if (multimerChains[idx]) {
@@ -419,7 +432,7 @@ function addChainEntry() {
 
 function removeChainEntry(index) {
     if (multimerChains.length <= 2) {
-        showError(window.i18n ? window.i18n.t('multimer_min_chains') : 'Multimer requires at least 2 chains');
+        showError(_of3T('multimer_min_chains', 'Multimer requires at least 2 chains'));
         return;
     }
 
@@ -464,11 +477,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
             var seq = document.getElementById('sequence');
             if (currentMoleculeType === 'protein') {
-                seq.placeholder = window.i18n ? window.i18n.t('protein_placeholder') : 'Enter protein sequence (amino acids) or paste FASTA format...\n\nExample: GIVEQCCTSICSLYQLENYCN';
+                seq.placeholder = _of3T('protein_placeholder', 'Enter protein sequence (amino acids) or paste FASTA format...\n\nExample: GIVEQCCTSICSLYQLENYCN');
             } else if (currentMoleculeType === 'dna') {
-                seq.placeholder = window.i18n ? window.i18n.t('dna_placeholder') : 'Enter DNA sequence (A, C, G, T)...\n\nExample: ATCGATCGATCG';
+                seq.placeholder = _of3T('dna_placeholder', 'Enter DNA sequence (A, C, G, T)...\n\nExample: ATCGATCGATCG');
             } else {
-                seq.placeholder = window.i18n ? window.i18n.t('rna_placeholder') : 'Enter RNA sequence (A, C, G, U)...\n\nExample: AUCGAUCGAUCG';
+                seq.placeholder = _of3T('rna_placeholder', 'Enter RNA sequence (A, C, G, U)...\n\nExample: AUCGAUCGAUCG');
             }
 
             var msaSection = document.getElementById('msa-section');
@@ -560,7 +573,7 @@ document.addEventListener('DOMContentLoaded', function() {
             var cleaned = parseFASTA(sequenceInput.value);
             var label = document.getElementById('seq-length-label');
             if (label) {
-                label.textContent = window.i18n ? window.i18n.t('sequence_length', {length: cleaned.length}) : cleaned.length + ' / 1000';
+                label.textContent = _of3T('sequence_length', cleaned.length + ' / 1000', {length: cleaned.length});
                 label.style.color = cleaned.length > 1000 ? '#ef4444' : '#52525b';
             }
         });
@@ -627,7 +640,7 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('ligand-ccd-panel').classList.add('hidden');
             document.getElementById('ligand-smiles-panel').classList.add('hidden');
 
-            showSuccess(window.i18n ? window.i18n.t('loaded_example', {name: this.querySelector('.example-title').textContent}) : 'Loaded: ' + this.querySelector('.example-title').textContent);
+            showSuccess(_of3T('loaded_example', 'Loaded: ', {name: this.querySelector('.example-title').textContent}) + this.querySelector('.example-title').textContent);
         });
     }
 });
@@ -636,13 +649,13 @@ document.addEventListener('DOMContentLoaded', function() {
 async function submitPrediction() {
     // Validate ligand
     if (currentLigandType === 'ccd' && !selectedLigandCCD) {
-        showError(window.i18n ? window.i18n.t('select_ligand_or_none') : 'Please select a ligand or choose "None"');
+        showError(_of3T('select_ligand_or_none', 'Please select a ligand or choose "None"'));
         return;
     }
     if (currentLigandType === 'smiles') {
         var smilesVal = document.getElementById('ligand-smiles-input').value.trim();
         if (!smilesVal) {
-            showError(window.i18n ? window.i18n.t('enter_smiles_or_none') : 'Please enter a SMILES string or choose "None"');
+            showError(_of3T('enter_smiles_or_none', 'Please enter a SMILES string or choose "None"'));
             return;
         }
     }
@@ -665,11 +678,11 @@ async function submitPrediction() {
             var chain = multimerChains[i];
             var seq = parseFASTA(chain.sequence);
             if (!seq) {
-                showError(window.i18n ? window.i18n.t('chain_enter_sequence', {id: chain.id}) : 'Chain ' + chain.id + ': Please enter a sequence');
+                showError(_of3T('chain_enter_sequence', 'Chain ', {id: chain.id}) + chain.id + ': Please enter a sequence');
                 return;
             }
             if (seq.length > 1000) {
-                showError(window.i18n ? window.i18n.t('chain_sequence_too_long', {id: chain.id, length: seq.length}) : 'Chain ' + chain.id + ': Sequence too long (' + seq.length + '). Max 1000 residues.');
+                showError(_of3T('chain_sequence_too_long', 'Chain ', {id: chain.id, length: seq.length}) + chain.id + ': Sequence too long (' + seq.length + '). Max 1000 residues.');
                 return;
             }
             chains.push({
@@ -679,7 +692,7 @@ async function submitPrediction() {
             });
         }
         if (chains.length < 2) {
-            showError(window.i18n ? window.i18n.t('multimer_min_chains') : 'Multimer requires at least 2 chains');
+            showError(_of3T('multimer_min_chains', 'Multimer requires at least 2 chains'));
             return;
         }
         payload.chains = chains;
@@ -688,16 +701,16 @@ async function submitPrediction() {
         // --- Monomer mode ---
         var rawSequence = document.getElementById('sequence').value.trim();
         if (!rawSequence) {
-            showError(window.i18n ? window.i18n.t('enter_sequence') : 'Please enter a sequence');
+            showError(_of3T('enter_sequence', 'Please enter a sequence'));
             return;
         }
         var cleanedSequence = parseFASTA(rawSequence);
         if (!cleanedSequence) {
-            showError(window.i18n ? window.i18n.t('no_valid_sequence') : 'No valid sequence found after cleaning');
+            showError(_of3T('no_valid_sequence', 'No valid sequence found after cleaning'));
             return;
         }
         if (cleanedSequence.length > 1000) {
-            showError(window.i18n ? window.i18n.t('sequence_too_long', {length: cleanedSequence.length}) : 'Sequence too long (' + cleanedSequence.length + '). OpenFold3 supports up to 1000 residues.');
+            showError(_of3T('sequence_too_long', 'Sequence too long (', {length: cleanedSequence.length}) + cleanedSequence.length + '). OpenFold3 supports up to 1000 residues.');
             return;
         }
         payload.sequence = cleanedSequence;
@@ -766,7 +779,7 @@ async function submitPrediction() {
 
         if (result.error) {
             hideLoading();
-            showError(result.message || (window.i18n ? window.i18n.t('prediction_failed') : 'Prediction failed'));
+            showError(result.message || (_of3T('prediction_failed', 'Prediction failed')));
             return;
         }
 
@@ -782,10 +795,10 @@ async function submitPrediction() {
     } catch (error) {
         hideLoading();
         if (error.name === 'AbortError') {
-            showError(window.i18n ? window.i18n.t('request_timed_out') : 'Request timed out. Please try again.');
+            showError(_of3T('request_timed_out', 'Request timed out. Please try again.'));
         } else {
             console.error('Prediction error:', error);
-            showError(window.i18n ? window.i18n.t('network_error') : 'Network error. Please try again.');
+            showError(_of3T('network_error', 'Network error. Please try again.'));
         }
     }
 }
@@ -819,7 +832,7 @@ async function submitBatchPrediction() {
     if (!payload) return; // validation failed; onError already fired
 
     var submitBtn = document.getElementById('submit-btn');
-    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = window.i18n ? window.i18n.t('submitting_batch') : 'Submitting batch...'; }
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = _of3T('submitting_batch', 'Submitting batch...'); }
 
     try {
         var response = await fetch('/api/batch/jobs', {
@@ -834,15 +847,15 @@ async function submitBatchPrediction() {
 
         if (result.status === 'success' || (result.jobs_count && result.jobs_count > 0)) {
             var created = result.jobs_count != null ? result.jobs_count : payload.items.length;
-            showSuccess((window.i18n ? window.i18n.t('batch_submitted', {count: created}) : 'Batch submitted: ' + created + ' job(s) queued.') +
-                (result.errors_count ? (window.i18n ? window.i18n.t('batch_failed_count', {count: result.errors_count}) : ' ' + result.errors_count + ' failed.') : ''));
+            showSuccess((_of3T('batch_submitted', 'Batch submitted: ', {count: created}) + created + ' job(s) queued.') +
+                (result.errors_count ? (_of3T('batch_failed_count', ' ', {count: result.errors_count}) + result.errors_count + ' failed.') : ''));
             setTimeout(function() { window.location.href = '/dashboard'; }, 1800);
         } else {
-            showError(result.message || (window.i18n ? window.i18n.t('batch_submission_failed') : 'Batch submission failed'));
+            showError(result.message || (_of3T('batch_submission_failed', 'Batch submission failed')));
         }
     } catch (err) {
         console.error('Batch submission error:', err);
-        showError(window.i18n ? window.i18n.t('failed_to_submit_batch', {message: err.message}) : 'Failed to submit batch: ' + err.message);
+        showError(_of3T('failed_to_submit_batch', 'Failed to submit batch: ', {message: err.message}) + err.message);
     } finally {
         if (submitBtn) { submitBtn.disabled = false; }
         hideLoading();
@@ -857,7 +870,7 @@ async function pollPredictionStatus(taskId, startTime) {
         var elapsed = Math.floor((Date.now() - startTime) / 1000);
         var loadingText = document.querySelector('.loading-text');
         if (loadingText) {
-            loadingText.textContent = window.i18n ? window.i18n.t('predicting_elapsed', {seconds: elapsed}) : 'Predicting structure... (' + elapsed + 's)';
+            loadingText.textContent = _of3T('predicting_elapsed', 'Predicting structure... (', {seconds: elapsed}) + elapsed + 's)';
         }
 
         await new Promise(function(resolve) { setTimeout(resolve, pollInterval); });
@@ -870,7 +883,7 @@ async function pollPredictionStatus(taskId, startTime) {
 
             if (statusData.error) {
                 hideLoading();
-                showError(statusData.message || (window.i18n ? window.i18n.t('prediction_failed') : 'Prediction failed'));
+                showError(statusData.message || (_of3T('prediction_failed', 'Prediction failed')));
                 return;
             }
 
@@ -888,7 +901,7 @@ async function pollPredictionStatus(taskId, startTime) {
     }
 
     hideLoading();
-    showError(window.i18n ? window.i18n.t('prediction_timed_out') : 'Prediction timed out after 16 minutes. Please try again or use a shorter sequence.');
+    showError(_of3T('prediction_timed_out', 'Prediction timed out after 16 minutes. Please try again or use a shorter sequence.'));
 }
 
 function handlePredictionResult(result) {
@@ -993,7 +1006,7 @@ function displayMetrics(result) {
     var meanPlddt = extractMeanPlddt(extractStructureData(result));
     if (meanPlddt !== null) {
         metrics.push({
-            label: window.i18n ? window.i18n.t('metric_confidence') : 'Confidence (avg pLDDT)',
+            label: _of3T('metric_confidence', 'Confidence (avg pLDDT)'),
             value: meanPlddt.toFixed(1) + '%',
             cssClass: meanPlddt >= 70 ? 'good' : meanPlddt >= 50 ? 'medium' : ''
         });
@@ -1006,7 +1019,7 @@ function displayMetrics(result) {
     if (result.confidence_scores && result.confidence_scores.length > 0) {
         var ranking = result.confidence_scores[0];
         metrics.push({
-            label: window.i18n ? window.i18n.t('metric_ranking_score') : 'Ranking Score',
+            label: _of3T('metric_ranking_score', 'Ranking Score'),
             value: ranking.toFixed(3),
             cssClass: ''
         });
@@ -1019,7 +1032,7 @@ function displayMetrics(result) {
         var ptmLabel = ptm > 1.0 ? '' : '%';
         var normPtm = ptm > 1.0 ? ptm / 100 : ptm;
         metrics.push({
-            label: window.i18n ? window.i18n.t('metric_ptm_score') : 'PTM Score',
+            label: _of3T('metric_ptm_score', 'PTM Score'),
             value: ptmValue + ptmLabel,
             cssClass: normPtm > 0.8 ? 'good' : normPtm > 0.6 ? 'medium' : ''
         });
@@ -1032,7 +1045,7 @@ function displayMetrics(result) {
         var iptmLabel = iptm > 1.0 ? '' : '%';
         var normIptm = iptm > 1.0 ? iptm / 100 : iptm;
         metrics.push({
-            label: window.i18n ? window.i18n.t('metric_iptm') : 'iPTM',
+            label: _of3T('metric_iptm', 'iPTM'),
             value: iptmValue + iptmLabel,
             cssClass: normIptm > 0.8 ? 'good' : normIptm > 0.6 ? 'medium' : ''
         });
@@ -1040,7 +1053,7 @@ function displayMetrics(result) {
 
     // Output format
     metrics.push({
-            label: window.i18n ? window.i18n.t('metric_format') : 'Format',
+            label: _of3T('metric_format', 'Format'),
         value: currentOutputFormat.toUpperCase(),
         cssClass: ''
     });
@@ -1057,7 +1070,7 @@ function displayMetrics(result) {
     }
     if (totalLength > 0) {
         metrics.push({
-            label: isMultimer ? (window.i18n ? window.i18n.t('metric_total_residues') : 'Total Residues') : (window.i18n ? window.i18n.t('metric_sequence_length') : 'Sequence Length'),
+            label: isMultimer ? (_of3T('metric_total_residues', 'Total Residues')) : (_of3T('metric_sequence_length', 'Sequence Length')),
             value: String(totalLength),
             cssClass: ''
         });
@@ -1143,13 +1156,13 @@ function toggleColorMode() {
 
 function downloadStructure() {
     if (!currentStructure) {
-        showError(window.i18n ? window.i18n.t('no_structure_download') : 'No structure to download');
+        showError(_of3T('no_structure_download', 'No structure to download'));
         return;
     }
 
     var structureData = extractStructureData(currentStructure);
     if (!structureData) {
-        showError(window.i18n ? window.i18n.t('no_structure_data') : 'No structure data available');
+        showError(_of3T('no_structure_data', 'No structure data available'));
         return;
     }
 
@@ -1164,5 +1177,5 @@ function downloadStructure() {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
 
-    showSuccess(window.i18n ? window.i18n.t('structure_downloaded') : 'Structure downloaded');
+    showSuccess(_of3T('structure_downloaded', 'Structure downloaded'));
 }

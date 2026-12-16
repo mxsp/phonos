@@ -18,7 +18,7 @@
                     <button type="button" class="lib-tab" role="tab" id="lib-tab-overview" data-lib-tab="overview" aria-controls="lib-pane-overview" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg><span data-i18n="hub.library.tab.overview">Overview</span><span class="lib-tab-count" id="lib-count-overview" hidden></span></button>
                     <button type="button" class="lib-tab" role="tab" id="lib-tab-biotech" data-lib-tab="biotech" aria-controls="lib-pane-biotech" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 2v7.5L4.5 19a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 9.5V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg><span data-i18n="hub.library.tab.biotech">Biotech</span><span class="lib-tab-count" id="lib-count-biotech" hidden></span></button>
                     <button type="button" class="lib-tab" role="tab" id="lib-tab-ollama" data-lib-tab="ollama" aria-controls="lib-pane-ollama" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span data-i18n="hub.library.tab.ollama">Ollama</span><span class="lib-tab-count" id="lib-count-ollama" hidden></span></button>
-                    <button type="button" class="lib-tab" role="tab" id="lib-tab-database" data-lib-tab="database" aria-controls="lib-pane-database" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg><span data-i18n="hub.library.tab.database">Database</span><span class="lib-tab-count" id="lib-count-database" hidden></span></button>
+                    <button type="button" class="lib-tab" role="tab" id="lib-tab-cloud" data-lib-tab="cloud" aria-controls="lib-pane-cloud" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg><span data-i18n="hub.library.tab.cloud">FyreFly Cloud</span><span class="lib-tab-count" id="lib-count-cloud" hidden></span></button>
                 </div>
                 <div class="hub-restart-note" id="ml-restart" hidden>
                     <span data-i18n="hub.models.restartNeeded">Built-in model pages use the change after a server restart. Custom Models can run it right away.</span>
@@ -78,23 +78,6 @@
                         </div>
                     </div>
                 </div>
-                <div class="card" id="ml-ffc-card">
-                    <div class="card-header"><h2 class="card-title" data-i18n="hub.ffc.title">FyreFly Cloud GPU</h2></div>
-                    <div class="card-body">
-                        <p class="hub-muted" data-i18n="hub.ffc.intro">Run models on GPUs FyreFly rents for you on demand (cheapest spot GPU outside the US, deleted after a few idle minutes). Enter your FyreFly Cloud API key; then pick "FyreFly Cloud GPU" under "Run on" when you deploy a model. The first job after a pause waits a few minutes while a GPU starts.</p>
-                        <div id="ffc-status" class="ml-ffc-status" aria-live="polite"></div>
-                        <form id="f-ffc" class="ml-form" autocomplete="off">
-                            <input type="url" class="form-input hub-mono" id="ffc-url" placeholder="https://cloud.fyreflysystems.de" aria-label="Relay address">
-                            <input type="password" class="form-input hub-mono" id="ffc-key" placeholder="ffc_…" aria-label="FyreFly Cloud API key" spellcheck="false">
-                            <button type="submit" class="btn btn-primary btn-sm" data-i18n="hub.ffc.connect">Connect</button>
-                            <button type="button" class="btn btn-secondary btn-sm" id="ffc-disconnect" hidden data-i18n="hub.ffc.disconnect">Disconnect</button>
-                        </form>
-                        <details class="hub-help" id="ffc-relay" hidden>
-                            <summary data-i18n="hub.ffc.relay">Relay: API keys, GPUs and limits (this server rents the GPUs)</summary>
-                            <div id="ffc-relay-body"></div>
-                        </details>
-                    </div>
-                </div>
                 <div class="card" id="ml-cloud-card">
                     <div class="card-header ml-cloud-head">
                         <h2 class="card-title" data-i18n="hub.cloud.title">Cloud GPUs</h2>
@@ -126,6 +109,38 @@
                 </div>
                 <div class="lib-pane" id="lib-pane-ollama" data-lib-pane="ollama" role="tabpanel" aria-labelledby="lib-tab-ollama" hidden>
                 <div id="ol-root"></div>
+                </div>
+                <div class="lib-pane" id="lib-pane-cloud" data-lib-pane="cloud" role="tabpanel" aria-labelledby="lib-tab-cloud" hidden>
+                <div id="fc-root" class="fc-root" aria-live="polite"></div>
+                <div class="card" id="ml-ffc-card">
+                    <div class="card-header"><h2 class="card-title" data-i18n="hub.ffc.title">FyreFly Cloud GPU</h2></div>
+                    <div class="card-body">
+                        <p class="hub-muted" data-i18n="hub.ffc.intro">Run models on GPUs FyreFly rents for you on demand (cheapest spot GPU outside the US, deleted after a few idle minutes). Enter your FyreFly Cloud API key; then pick "FyreFly Cloud GPU" under "Run on" when you deploy a model. The first job after a pause waits a few minutes while a GPU starts.</p>
+                        <div id="ffc-status" class="ml-ffc-status" aria-live="polite"></div>
+                        <form id="f-ffc" class="ml-form" autocomplete="off">
+                            <select class="form-input" id="ffc-preset" aria-label="Relay address preset" style="max-width:340px"></select>
+                            <input type="url" class="form-input hub-mono" id="ffc-url" placeholder="" aria-label="Relay address">
+                            <input type="password" class="form-input hub-mono" id="ffc-key" placeholder="ffc_…" aria-label="FyreFly Cloud API key" spellcheck="false">
+                            <button type="submit" class="btn btn-primary btn-sm" data-i18n="hub.ffc.connect">Connect</button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="ffc-disconnect" hidden data-i18n="hub.ffc.disconnect">Disconnect</button>
+                        </form>
+                        <details class="hub-help" id="ffc-usage" hidden>
+                            <summary data-i18n="hub.ffc.usage">Costs on this server: who used how much, and limits per user</summary>
+                            <div id="ffc-usage-body"></div>
+                        </details>
+                        <details class="hub-help" id="ffc-backends" hidden open>
+                            <summary data-i18n="hub.ffc.backends">Models on FyreFly Cloud and which backend runs each model</summary>
+                            <div id="ffc-backends-body"></div>
+                        </details>
+                        <details class="hub-help" id="ffc-autostart" hidden>
+                            <summary data-i18n="hub.ffc.autostart">Autostart: who may start a cloud GPU when they submit a job</summary>
+                            <div id="ffc-autostart-body"></div>
+                        </details>
+                        <div id="ffc-relay" class="ml-ffc-relay" hidden>
+                            <div id="ffc-relay-body"></div>
+                        </div>
+                    </div>
+                </div>
                 </div>
                 <div class="lib-pane" id="lib-pane-database" data-lib-pane="database" role="tabpanel" aria-labelledby="lib-tab-database" hidden>
                 <div id="ld-root"></div>

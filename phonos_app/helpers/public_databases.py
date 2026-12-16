@@ -2,7 +2,7 @@
 Public database connectors for Phonos: RCSB PDB, AlphaFold DB, UniProt and PubChem
 (NCBI Protein, NCBI Nucleotide and ChEMBL are in ``public_databases_more.py``).
 
-One implementation serves the Databases view, the Copilot tools and job submission.
+One implementation serves the Databases view, the Pandora tools and job submission.
 Every connector offers:
 
 * ``search_page(query, limit, offset, filters)`` -> ``{"results": [...], "total": int}``.
@@ -922,6 +922,8 @@ class PublicDatabaseManager:
 
     SEARCH_TTL_S = 600
     META_TTL_S = 1800
+    BROWSE = False            # an empty query lists entries (only the local copies can do that)
+    MAX_OFFSET = MAX_OFFSET
 
     def __init__(self):
         uniprot = UniProtConnector()
@@ -960,10 +962,10 @@ class PublicDatabaseManager:
         """One page of results with the total; raises ValueError or DatabaseUnavailable."""
         connector = self._require(database)
         text = _clean(query, MAX_QUERY)
-        if len(text) < 2:
+        if len(text) < 2 and not (self.BROWSE and not text):
             raise ValueError("Enter at least 2 characters.")
         limit = max(1, min(int(limit or 20), MAX_PAGE))
-        offset = max(0, min(int(offset or 0), MAX_OFFSET))
+        offset = max(0, min(int(offset or 0), self.MAX_OFFSET))
         clean = connector.clean_filters(filters)
         key = json.dumps([connector.id, text.lower(), limit, offset, clean], sort_keys=True)
         cached = self._search_cache.get(key)
@@ -981,7 +983,7 @@ class PublicDatabaseManager:
             "total": total,
             "offset": offset,
             "limit": limit,
-            "has_more": offset + len(results) < min(total, MAX_OFFSET) and len(results) > 0,
+            "has_more": offset + len(results) < min(total, self.MAX_OFFSET) and len(results) > 0,
             "suggestions": [s for s in detect_identifiers(text) if s["database"] != connector.id],
         }
         self._search_cache.put(key, out)

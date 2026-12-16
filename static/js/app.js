@@ -223,9 +223,21 @@ const HeaderManager = {
         resultsContainer.style.display = 'block';
 
         try {
-            const response = await fetch(`/api/search/global?q=${encodeURIComponent(query)}`);
+            const response = await fetch(`/api/search/unified?q=${encodeURIComponent(query)}`);
             if (!response.ok) throw new Error('Search failed');
-            const results = await response.json();
+            const payload = await response.json();
+            const raw = payload && payload.results ? payload.results : payload;
+            const results = Array.isArray(raw) ? raw : [
+                ...((raw && raw.local_files) || []).map(f => ({
+                    type: 'file', id: f.id, title: f.filename || f.name, meta: f.project_name || f.file_type || 'File'
+                })),
+                ...((raw && raw.pdb) || []).map(p => ({
+                    type: 'pdb', id: p.pdb_id, title: `${p.pdb_id}: ${p.title || ''}`, meta: 'PDB'
+                })),
+                ...((raw && raw.pubchem) || []).map(cid => ({
+                    type: 'compound', id: cid, title: `PubChem CID ${cid}`, meta: 'PubChem'
+                }))
+            ];
 
             if (results.length === 0) {
                 resultsContainer.innerHTML = '<div class="search-no-results">No results found</div>';
@@ -527,7 +539,8 @@ const BreadcrumbManager = {
         const topLevelViews = new Set([
             'dashboard', 'projects', 'jobs', 'submit-job', 'databases', 'files',
             'usage', 'visualizer', 'settings', 'user-models', 'api-docs', 'bunches',
-            'flows', 'teams', 'search', 'api-tokens', 'admin', 'addons', 'addon'
+            'flows', 'teams', 'search', 'api-tokens', 'admin', 'containers', 'model-library',
+            'addons', 'addon'
         ]);
 
         // Check if navigating back to an existing item
@@ -839,12 +852,12 @@ const API = {
 
         const runRequest = (async () => {
         const config = {
+            ...options,
             headers: {
                 'Content-Type': 'application/json',
                 'X-CSRF-Token': window.PHONOS_CONFIG?.csrfToken || '',
-                ...options.headers
-            },
-            ...options
+                ...(options.headers || {})
+            }
         };
 
         // Remove custom options before passing to fetch
@@ -2362,6 +2375,9 @@ const Socket = {
 
         this.socket.on('disconnect', (reason) => {
             console.log('[Socket] Disconnected:', reason);
+            if (reason === 'io server disconnect') {
+                this.socket.connect();
+            }
         });
 
         this.socket.on('connect_error', (error) => {
@@ -2750,7 +2766,7 @@ const ModelRegistry = {
         this.seed(cfg.supportedModels);
         this._promise = Promise.all([
             fetch('/api/available_models', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : []).catch(() => []),
-            fetch('/api/user-models', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : []).catch(() => [])
+            fetch('/api/user-models?include_public=true', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : []).catch(() => [])
         ])
             .then(([list, userRes]) => {
                 const arr = Array.isArray(list) ? list : (list && list.models) || [];
@@ -2810,22 +2826,71 @@ const ModelRegistry = {
         }
         return '#6b7280';
     },
+    LIBRARY_THEMES: {
+        'admet-ai':   { n: 'ADMET',   c: 'pink',   g: 'molecule', d: 'ADMET & toxicity screening',  task: 'admet prediction',    author: 'Swanson et al. (Stanford)' },
+        'amplify':    { n: 'AMPLIFY', c: 'indigo', g: 'align',    d: 'Protein language model',      task: 'protein embeddings',  author: 'Chandar Research Lab (Mila)' },
+        'chemberta':  { n: 'CHEMB',   c: 'pink',   g: 'molecule', d: 'Small-molecule embeddings',   task: 'molecule embeddings', author: 'DeepChem / Ahmad et al.' },
+        'dnabert2':   { n: 'DNAB2',   c: 'orange', g: 'dna',      d: 'DNA foundation model',        task: 'dna embeddings',      author: 'MAGICS Lab / Zhou et al.' },
+        'ligandmpnn': { n: 'LIGMPNN', c: 'indigo', g: 'design',   d: 'Ligand-aware sequence design', task: 'protein design',     author: 'IPD / Dauparas et al.' },
+        'omegafold':  { n: 'OMEGA',   c: 'green',  g: 'fold',     d: 'Single-sequence folding',     task: 'structure prediction', author: 'HeliXon / Wu et al.' },
+        'p2rank':     { n: 'P2RANK',  c: 'green',  g: 'dock',     d: 'Binding-pocket prediction',   task: 'pocket detection',    author: 'Krivák & Hoksza (Charles Univ.)' },
+        'reinvent4':  { n: 'RINV4',   c: 'pink',   g: 'molecule', d: 'Generative drug design',      task: 'molecule generation', author: 'AstraZeneca / Loeffler et al.' },
+        'thermompnn': { n: 'THMPNN',  c: 'orange', g: 'design',   d: 'Stability & ddG prediction',  task: 'stability prediction', author: 'Kuhlman Lab / Dieckhaus et al.' },
+        'gnina':      { n: 'GNINA',   c: 'green',  g: 'dock',     d: 'CNN-scored molecular docking', task: 'molecular docking',  author: 'Koes Lab / McNutt et al.' },
+        'chai1':      { n: 'CHAI-1',  c: 'teal',   g: 'fold',     d: 'Multimodal complex folding',  task: 'structure prediction', author: 'Chai Discovery' },
+        'esm2':       { n: 'ESM-2',   c: 'indigo', g: 'align',    d: 'Protein language model',      task: 'protein embeddings',  author: 'Meta FAIR / Lin et al.' },
+        'foldseek':   { n: 'FOLDK',   c: 'teal',   g: 'align',    d: 'Fast structure search',       task: 'structure search',    author: 'Steinegger Lab / van Kempen et al.' },
+    },
+    libraryTheme(um) {
+        const libId = String((um && um.library_id) || '').toLowerCase();
+        const spec = this.LIBRARY_THEMES[libId];
+        if (spec) {
+            const pal = this.PALETTE[spec.c] || this.PALETTE.cyan;
+            const glyph = this.GLYPHS[spec.g] || this.GLYPHS.generic;
+            return {
+                c: pal[0],
+                g: 'linear-gradient(135deg,' + pal[0] + ',' + pal[1] + ')',
+                n: spec.n,
+                d: spec.d,
+                task: spec.task,
+                author: spec.author,
+                p: glyph.pattern.replace(/"C"/g, '"' + pal[0] + '"'),
+                icon: glyph.icon,
+            };
+        }
+        const catMap = {
+            structure: ['teal', 'fold', 'Structure prediction'],
+            complex: ['green', 'fold', 'Complex prediction'],
+            design: ['indigo', 'design', 'Sequence design'],
+            docking: ['green', 'dock', 'Docking & pockets'],
+            molecules: ['pink', 'molecule', 'Small molecules'],
+            embeddings: ['indigo', 'align', 'Sequence embeddings'],
+            genomics: ['orange', 'dna', 'Genomics'],
+            cells: ['purple', 'hex', 'Single-cell'],
+        };
+        const cat = String((um && um.library_category) || '').toLowerCase();
+        const cm = catMap[cat];
+        const pal = this.PALETTE[cm ? cm[0] : 'cyan'] || this.PALETTE.cyan;
+        const glyph = this.GLYPHS[cm ? cm[1] : 'generic'] || this.GLYPHS.generic;
+        return {
+            c: pal[0],
+            g: 'linear-gradient(135deg,' + pal[0] + ',' + pal[1] + ')',
+            n: cm ? cat.toUpperCase() : 'BYOM',
+            d: cm ? cm[2] : 'Custom analysis pipeline',
+            task: cm ? cm[2].toLowerCase() : 'custom analysis',
+            author: 'Scientific Community',
+            p: glyph.pattern.replace(/"C"/g, '"' + pal[0] + '"'),
+            icon: glyph.icon,
+        };
+    },
     /** Everything a card needs: c (colour), g (gradient), n (chip), d (tagline), p (SVG pattern), icon. */
     theme(id) {
         const m = this.get(id);
         if (!m) {
             const um = this.getCustom(id);
-            if (um || this.parseUserModelId(id) !== null) {
-                const pal = this.PALETTE.cyan || this.PALETTE.indigo;
-                const glyph = this.GLYPHS.generic;
-                return {
-                    c: pal[0],
-                    g: 'linear-gradient(135deg,' + pal[0] + ',' + pal[1] + ')',
-                    n: 'BYOM',
-                    d: (um && (um.model_name || um.description)) || 'Custom Model',
-                    p: glyph.pattern.replace(/"C"/g, '"' + pal[0] + '"'),
-                    icon: glyph.icon
-                };
+            if (um) return this.libraryTheme(um);
+            if (this.parseUserModelId(id) !== null) {
+                return this.libraryTheme(null);
             }
         }
         const ui = (m && m.ui) || {};
@@ -2875,7 +2940,8 @@ const ModelRegistry = {
         if (!loc) return '';
         const compact = opts && opts.compact;
         const title = loc.detail || loc.label;
-        return '<span class="run-loc run-loc--' + escapeHtml(loc.kind) + '" title="' + escapeHtml(title) + '">'
+        const isCpu = loc.compute === 'cpu' || loc.label === 'FyreFly Cloud CPU';
+        return '<span class="run-loc run-loc--' + escapeHtml(loc.kind) + (isCpu ? ' run-loc--cloud-cpu' : '') + '" title="' + escapeHtml(title) + '">'
             + '<span class="run-loc__dot" aria-hidden="true"></span>'
             + (compact ? '' : '<span class="run-loc__k">' + escapeHtml(this._t('models.loc.runs', 'Runs on')) + '</span>')
             + '<span class="run-loc__v">' + escapeHtml(loc.label) + '</span></span>';
@@ -2924,6 +2990,7 @@ const ModelRegistry = {
         if (!idOrModel) return false;
         const obj = typeof idOrModel === 'object' ? idOrModel : (this.get(idOrModel) || this.getCustom(idOrModel));
         const loc = (obj && obj.runs_on && obj.runs_on.kind) ? obj.runs_on : this.runsOn(obj || idOrModel);
+        if (loc && loc.kind === 'cloud') return false;
         if (loc && ['local-worker', 'local-container', 'lan', 'self-hosted'].includes(loc.kind)) return true;
         if (obj) {
             const url = String(obj.worker_endpoint_url || '').toLowerCase();
@@ -3637,6 +3704,8 @@ const Views = {
             'notebook': 'Notebook IDE',
             'user-models': 'Custom Models',
             'my-education': 'My Education',
+            'containers': 'Containers',
+            'model-library': 'Model Library',
             'addons': 'Add Ons',
             'addon': 'Add-on'
         };
@@ -3850,18 +3919,18 @@ const Views = {
                     <!-- Primary Column -->
                     <div class="dash-v5-main">
                         ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
-                        <!-- Copilot quick start: a background feed of example prompts above the input -->
-                        <section class="dash-v5-copilot" data-dash-widget="copilot" aria-label="Start Copilot">
+                        <!-- Pandora quick start: a background feed of example prompts above the input -->
+                        <section class="dash-v5-copilot" data-dash-widget="copilot" aria-label="Start Pandora">
                             <div class="dash-v5-copilot-stream" id="dash-copilot-stream" aria-hidden="true"></div>
                             <div class="dash-v5-copilot-body">
                                 <div class="dash-v5-copilot-title">
                                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-                                    <strong>Copilot</strong>
+                                    <strong>Pandora</strong>
                                     <span>Say what you want shown or done.</span>
                                 </div>
                                 <form class="dash-v5-copilot-form" onsubmit="App.startCopilotFromWidget(event)">
                                     <input type="text" id="dash-copilot-input" class="dash-v5-copilot-input" autocomplete="off" maxlength="2000"
-                                           placeholder="Show me… / Do… / Find… / Compare…" aria-label="Ask Copilot">
+                                           placeholder="Show me… / Do… / Find… / Compare…" aria-label="Ask Pandora">
                                     <button type="submit" class="dash-v5-btn dash-v5-btn--primary">Start</button>
                                 </form>
                                 <div class="dash-v5-copilot-chips">
@@ -5090,7 +5159,7 @@ const Views = {
             } else {
                 ownershipClass = 'project-edu-student';
                 ownershipStyle = 'border-left: 4px solid #C53030; background: linear-gradient(135deg, rgba(197, 48, 48, 0.10) 0%, transparent 100%);';
-                ownerBadgeHtml = `<span class="badge" style="font-size: 10px; background: #C53030; color: white;">${window.i18n ? window.i18n.t('projects.student') + ' · ' : 'Student · '}${escapeHtml(ownerName)}</span>`;
+                ownerBadgeHtml = `<span class="badge" style="font-size: 10px; background: #C53030; color: white;">${(() => { const v = window.i18n ? window.i18n.t('projects.student') : ''; return (v && v !== 'projects.student' ? v : 'Student') + ' · '; })()}${escapeHtml(ownerName)}</span>`;
                 iconColor = '#C53030';
             }
         } else {
@@ -5447,13 +5516,13 @@ const Views = {
                         </div>
                         <div class="pchat-header__meta">
                             <h3 class="pchat-header__title">${escapeHtml(dedicated ? projectName : 'Project Chat')}</h3>
-                            <p class="pchat-header__sub" id="pchat-subtitle-${projectId}">Direct team channel · Share reference images &amp; tag @copilot</p>
+                            <p class="pchat-header__sub" id="pchat-subtitle-${projectId}">Direct team channel · Share reference images &amp; tag @pandora</p>
                         </div>
                     </div>
                     <div class="pchat-header__right">
                         <div class="pchat-members-stack" id="pchat-members-${projectId}" title="Project members"></div>
-                        <span class="pchat-copilot-status-pill" id="pchat-copilot-pill-${projectId}" title="Tag @copilot in any message to invoke AI with project context">
-                            <span class="pchat-copilot-dot"></span>@copilot
+                        <span class="pchat-copilot-status-pill" id="pchat-copilot-pill-${projectId}" title="Tag @pandora in any message to invoke AI with project context">
+                            <span class="pchat-copilot-dot"></span>@pandora
                         </span>
                         <input type="search" class="pchat-search-input" id="pchat-search-${projectId}"
                                placeholder="Filter messages…" aria-label="Filter project chat messages"
@@ -5465,9 +5534,9 @@ const Views = {
                             </button>
                         ` : `
                             ${showCopilotTab ? `
-                            <div class="pchat-mode-switch" role="group" aria-label="Switch between Project Chat and Copilot">
+                            <div class="pchat-mode-switch" role="group" aria-label="Switch between Project Chat and Pandora">
                                 <span class="pchat-mode-switch__seg is-active">Chat</span>
-                                <button type="button" class="pchat-mode-switch__seg" onclick="App.switchProjectTabToCopilot(${projectId})" title="Switch to Project Copilot">Copilot</button>
+                                <button type="button" class="pchat-mode-switch__seg" onclick="App.switchProjectTabToCopilot(${projectId})" title="Switch to Project Pandora">Pandora</button>
                             </div>` : ''}
                             <button type="button" class="pchat-header-btn" onclick="App.openDedicatedChat(${projectId})" title="Open in dedicated full-window Team Chat">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
@@ -5511,14 +5580,14 @@ const Views = {
                                 </svg>
                                 <span>Project File</span>
                             </button>
-                            <button type="button" class="pchat-tool-btn pchat-tool-btn--copilot" onclick="App.insertProjectChatCopilotMention(${projectId})" title="Ask Phonos Copilot in this shared chat">
+                            <button type="button" class="pchat-tool-btn pchat-tool-btn--copilot" onclick="App.insertProjectChatCopilotMention(${projectId})" title="Ask Phonos Pandora in this shared chat">
                                 <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
-                                <span>@copilot</span>
+                                <span>@pandora</span>
                             </button>
                         </div>
                         <div class="pchat-composer-row">
                             <textarea class="pchat-input" id="project-chat-input-${projectId}" rows="1"
-                                      placeholder="Message teammates, paste an image, or type @copilot to ask AI…"
+                                      placeholder="Message teammates, paste an image, or type @pandora to ask AI…"
                                       onkeydown="App.handleProjectChatKeyDown(event, ${projectId})"
                                       oninput="App.handleProjectChatInput(event, ${projectId})"
                                       onpaste="App.handleProjectChatPaste(event, ${projectId})"></textarea>
@@ -5596,10 +5665,10 @@ const Views = {
                 <aside class="pchat-channels" aria-label="Project chat channels">
                     <div class="pchat-channels__top">
                         ${showCopilot ? `
-                        <div class="pchat-mode-switch pchat-mode-switch--full" role="group" aria-label="Switch between Copilot and Team Chat">
-                            <a class="pchat-mode-switch__seg" id="pchat-switch-copilot-link" href="${copilotHref}" title="Switch to Phonos Copilot">
+                        <div class="pchat-mode-switch pchat-mode-switch--full" role="group" aria-label="Switch between Pandora and Team Chat">
+                            <a class="pchat-mode-switch__seg" id="pchat-switch-copilot-link" href="${copilotHref}" title="Switch to Phonos Pandora">
                                 <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
-                                <span>Copilot</span>
+                                <span>Pandora</span>
                             </a>
                             <span class="pchat-mode-switch__seg is-active" aria-current="page">
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transform: rotate(180deg);"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -5619,7 +5688,7 @@ const Views = {
                         ? this.buildProjectChatMarkup(activeId, { dedicated: true, project: activeProject })
                         : `<div class="pchat-stage-empty">
                                <h3>No project channels yet</h3>
-                               <p>Create or join a project to chat with teammates, share reference images, and invoke <code>@copilot</code>.</p>
+                               <p>Create or join a project to chat with teammates, share reference images, and invoke <code>@pandora</code>.</p>
                                <button type="button" class="btn btn-primary" onclick="Views.load('projects')">Go to Projects</button>
                            </div>`
                     }
@@ -5729,9 +5798,9 @@ const Views = {
                             Upload
                         </button>
                         ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
-                        <a class="btn btn-secondary" href="/agent?project=${projectId}" title="Open Copilot for this project in its own tab" target="_blank" rel="noopener">
+                        <a class="btn btn-secondary" href="/agent?project=${projectId}" title="Open Pandora for this project in its own tab" target="_blank" rel="noopener">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                            Copilot
+                            Pandora
                         </a>` : ''}
                         <button class="btn btn-primary" onclick="App.submitJobForProject(${projectId})">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -5835,7 +5904,7 @@ const Views = {
                     <div class="tab-v2" data-tab="copilot" style="--tab-accent: #22d3ee;"
                          onclick="(function(){var f=document.getElementById('project-copilot-frame-${projectId}'); if(f && !f.getAttribute('src')) f.setAttribute('src', f.dataset.src);})()">
                         <img src="/static/img/copilot-protein.svg" class="tab-v2-icon pchat-protein-tab-icon" alt="" aria-hidden="true">
-                        Copilot
+                        Pandora
                     </div>` : ''}
                     <div class="tab-v2" data-tab="history" style="--tab-accent: #f59e0b;">
                         <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #f59e0b;">
@@ -5970,7 +6039,7 @@ const Views = {
                                                                 </svg>
                                                             `}
                                                             <span>${escapeHtml(f.filename)}</span>
-                                                            ${(ext === 'mxt' && window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `<a class="badge badge-sm" href="/agent/transcript/${f.id}" target="_blank" rel="noopener" title="Open this Copilot chat" style="background:#22d3ee20;color:#22d3ee;border:1px solid #22d3ee40;text-decoration:none;">Open in Copilot</a>` : ''}
+                                                            ${(ext === 'mxt' && window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `<a class="badge badge-sm" href="/agent/transcript/${f.id}" target="_blank" rel="noopener" title="Open this Pandora chat" style="background:#22d3ee20;color:#22d3ee;border:1px solid #22d3ee40;text-decoration:none;">Open in Pandora</a>` : ''}
                                                         </div>
                                                     </td>
                                                     <td>
@@ -6247,17 +6316,17 @@ const Views = {
                         <div class="project-copilot-bar">
                             <div class="project-copilot-bar__left">
                                 <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
-                                <span class="project-copilot-bar__title">Project Copilot</span>
+                                <span class="project-copilot-bar__title">Project Pandora</span>
                             </div>
                             <div class="project-copilot-bar__right">
-                                <div class="pchat-mode-switch" role="group" aria-label="Switch between Project Chat and Copilot">
+                                <div class="pchat-mode-switch" role="group" aria-label="Switch between Project Chat and Pandora">
                                     <button type="button" class="pchat-mode-switch__seg" onclick="App.switchProjectTabToChat(${projectId})" title="Switch to Project Team Chat">
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transform: rotate(180deg);"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                                         <span>Chat</span>
                                     </button>
                                     <span class="pchat-mode-switch__seg is-active">
                                         <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
-                                        <span>Copilot</span>
+                                        <span>Pandora</span>
                                     </span>
                                 </div>
                                 <button type="button" class="pchat-header-btn" onclick="App.openDedicatedChat(${projectId})" title="Open dedicated Team Chat window">
@@ -6267,12 +6336,12 @@ const Views = {
                             </div>
                         </div>
                         <div class="project-copilot-frame-wrap" style="height: calc(100vh - 268px); min-height: 540px; border: 1px solid var(--color-border, rgba(255,255,255,.15)); border-radius: 12px; overflow: hidden;">
-                            <iframe id="project-copilot-frame-${projectId}" title="Phonos Copilot for this project"
+                            <iframe id="project-copilot-frame-${projectId}" title="Phonos Pandora for this project"
                                 data-src="/agent?project=${projectId}&embed=1"
                                 style="width: 100%; height: 100%; border: 0; display: block;"
                                 allow="microphone; clipboard-write"></iframe>
                         </div>
-                        <p class="text-xs text-muted" style="margin-top: 6px;">Copilot works inside this project: its chats are saved to <code>chat/*.mxt</code>, its files to <code>copilot/</code>, database imports to <code>database-imports/</code>.</p>
+                        <p class="text-xs text-muted" style="margin-top: 6px;">Pandora works inside this project: its chats are saved to <code>chat/*.mxt</code>, its files to <code>copilot/</code>, database imports to <code>database-imports/</code>.</p>
                     </div>` : ''}
                     <div class="tab-pane" data-pane="team" style="display: none;">
                         <div class="grid grid-2" style="gap: var(--space-4);">
@@ -6643,7 +6712,7 @@ const Views = {
                     pane.style.display = pane.dataset.pane === tabName ? 'block' : 'none';
                 });
 
-                // Keep the bottom-right quick-action FAB out of the way in Chat/Copilot tabs
+                // Keep the bottom-right quick-action FAB out of the way in Chat/Pandora tabs
                 const quickFab = document.getElementById('quick-action-fab');
                 if (quickFab) {
                     quickFab.style.display = (tabName === 'chat' || tabName === 'copilot') ? 'none' : '';
@@ -10474,7 +10543,7 @@ console.log(data);`
                         <span class="status-pill-dot"></span>
                         ${job.status}
                     </span>
-                    ${isRunningStatus(job.status) ? '<div class="job-progress-bar"></div>' : ''}
+                    ${isRunningStatus(job.status) ? App.jobProgressHtml(job) : ''}
                 </td>
                 <td>
                     <div>
@@ -11015,7 +11084,7 @@ console.log(data);`
                         <span class="status-pill-dot"></span>
                         ${job.status}
                     </span>
-                    ${isRunningStatus(job.status) ? '<div class="job-progress-bar"></div>' : ''}
+                    ${isRunningStatus(job.status) ? App.jobProgressHtml(job) : ''}
                 </td>
                 <td>
                     <div>
@@ -12059,7 +12128,7 @@ console.log(data);`
     // Admin View
     async renderAdmin() {
         const seq = this._loadSeq;
-        if (!window.PHONOS_CONFIG.isAdmin) {
+        if (!(window.PHONOS_CONFIG.isAdmin || window.PHONOS_CONFIG.systemRole === 'admin')) {
             this.contentArea.innerHTML = `
                 <div class="empty-state">
                     <h3 class="empty-state-title">Access Denied</h3>
@@ -14991,7 +15060,8 @@ if signature == expected:
         try {
             const response = await API.get('/api/user-models');
             if (this.isStaleLoad(seq)) return;
-            const models = response.status === 'success' ? response.models : [];
+            const rawModels = response.status === 'success' ? (response.models || []) : [];
+            const models = rawModels.filter(m => !m.is_library_managed && !(m.runs_on && (m.runs_on.label === 'FyreFly Cloud GPU' || m.runs_on.label === 'FyreFly Cloud CPU')));
 
             const totalRuns = models.reduce((sum, m) => sum + (parseInt(m.total_jobs_run) || 0), 0);
             const activeModels = models.filter(m => m.is_active !== false).length;
@@ -24489,6 +24559,17 @@ if signature == expected:
 
         const sceneTree = document.getElementById('mol-vis-scene-tree');
         if (sceneTree) {
+            const markActive = (id) => {
+                const v = state.viewer;
+                if (!v || typeof v.setActiveEntry !== 'function') return;
+                if (!v.setActiveEntry(id)) return;
+                sceneTree.querySelectorAll('[data-scene-row]').forEach((row) => {
+                    row.classList.toggle('is-active', row.dataset.sceneRow === id);
+                });
+                // The appearance panel edits one structure; re-render so its controls
+                // reflect the entry that is now being edited.
+                this.refreshMolVisAppearancePanel();
+            };
             sceneTree.addEventListener('change', (e) => {
                 const v = state.viewer;
                 if (!v) return;
@@ -24499,22 +24580,29 @@ if signature == expected:
                 }
                 const styleSel = e.target.closest('[data-scene-style]');
                 if (styleSel && typeof v.setStructureStyle === 'function') {
+                    markActive(styleSel.dataset.sceneStyle);
                     v.setStructureStyle(styleSel.dataset.sceneStyle, { style: styleSel.value });
                     return;
                 }
                 const colorInp = e.target.closest('[data-scene-color]');
-                if (colorInp && typeof v.setStructureStyle === 'function') {
-                    v.setStructureStyle(colorInp.dataset.sceneColor, { color: colorInp.value });
+                if (colorInp && typeof v.setStructureColor === 'function') {
+                    markActive(colorInp.dataset.sceneColor);
+                    v.setStructureColor(colorInp.dataset.sceneColor, colorInp.value);
                 }
             });
             sceneTree.addEventListener('input', (e) => {
                 const v = state.viewer;
                 const opRange = e.target.closest('[data-scene-op]');
-                if (v && opRange && typeof v.setStructureStyle === 'function') {
+                if (v && opRange) {
                     const pct = Math.max(5, Math.min(100, parseInt(opRange.value, 10) || 100));
                     const valLbl = sceneTree.querySelector(`[data-scene-opval="${CSS.escape(opRange.dataset.sceneOp)}"]`);
                     if (valLbl) valLbl.textContent = `${pct}%`;
-                    v.setStructureStyle(opRange.dataset.sceneOp, { opacity: pct / 100 });
+                    markActive(opRange.dataset.sceneOp);
+                    if (typeof v.setStructureOpacity === 'function') {
+                        v.setStructureOpacity(opRange.dataset.sceneOp, pct / 100);
+                    } else if (typeof v.setStructureStyle === 'function') {
+                        v.setStructureStyle(opRange.dataset.sceneOp, { opacity: pct / 100 });
+                    }
                 }
             });
             sceneTree.addEventListener('click', async (e) => {
@@ -24522,6 +24610,7 @@ if signature == expected:
                 if (!v) return;
                 const focusBtn = e.target.closest('[data-scene-focus]');
                 if (focusBtn && typeof v.focusStructure === 'function') {
+                    markActive(focusBtn.dataset.sceneFocus);
                     v.focusStructure(focusBtn.dataset.sceneFocus);
                     return;
                 }
@@ -24529,7 +24618,11 @@ if signature == expected:
                 if (rmBtn && typeof v.removeStructure === 'function') {
                     await v.removeStructure(rmBtn.dataset.sceneRemove);
                     this.refreshMolVisSceneTree();
+                    return;
                 }
+                // Clicking anywhere else on the row selects it as the edit target.
+                const row = e.target.closest('[data-scene-row]');
+                if (row) markActive(row.dataset.sceneRow);
             });
         }
 
@@ -28601,11 +28694,12 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             });
         });
         backdrop.querySelector('#mol-vis-modal-pdb-add')?.addEventListener('click', async (e) => {
-            const wasEmpty = !state.currentStructureText;
             e.target.disabled = true;
             const ok = await this.appendMolVisFromPdbId(pdbInput?.value, { replace: false });
             e.target.disabled = false;
-            if (ok && wasEmpty) closeModal();
+            // Close on success: the structure is in the scene and the dialog was
+            // otherwise left covering the viewport after every add.
+            if (ok) closeModal();
         });
         backdrop.querySelector('#mol-vis-modal-pdb-replace')?.addEventListener('click', async (e) => {
             e.target.disabled = true;
@@ -28632,14 +28726,17 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             ['cartoon', 'Cartoon'], ['surface', 'Surface'], ['gaussian-surface', 'Gaussian'],
             ['ball-and-stick', 'Ball & Stick'], ['spacefill', 'Spacefill'], ['line', 'Lines'], ['backbone', 'Backbone']
         ];
+        const activeId = (v && typeof v.getActiveEntryId === 'function') ? v.getActiveEntryId() : null;
         tree.innerHTML = entries.map((e, idx) => {
             const opPct = Math.round((typeof e.opacity === 'number' ? e.opacity : 1) * 100);
-            const swatchColor = e.color || this.molVisOverlayPalette[Math.max(0, idx - 1) % this.molVisOverlayPalette.length];
+            const swatchColor = e.color || (e.isPrimary
+                ? (this.molVisDefaultLayerColors.cartoon || '#3b82f6')
+                : this.molVisOverlayPalette[Math.max(0, idx - 1) % this.molVisOverlayPalette.length]);
             const optsHtml = styleOpts.map(([val, lbl]) =>
                 `<option value="${val}"${e.style === val ? ' selected' : ''}>${lbl}</option>`
             ).join('');
             return `
-                <div class="mol-vis-scene-item">
+                <div class="mol-vis-scene-item${e.id === activeId ? ' is-active' : ''}" data-scene-row="${escapeHtml(e.id)}">
                     <input type="checkbox" data-scene-vis="${escapeHtml(e.id)}" ${e.visible !== false ? 'checked' : ''} title="Show / hide" style="accent-color:var(--accent-primary,#10b981);">
                     <div style="min-width:0;">
                         <div class="mol-vis-scene-item-name" title="${escapeHtml(e.label)}">${escapeHtml(e.label)}</div>
@@ -28649,13 +28746,12 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                         <button type="button" class="lid-toolbar-btn" data-scene-focus="${escapeHtml(e.id)}" title="Zoom to structure">Fit</button>
                         ${e.isPrimary ? '' : `<button type="button" class="lid-toolbar-btn" data-scene-remove="${escapeHtml(e.id)}" title="Remove from scene" style="color:#f87171;">×</button>`}
                     </div>
-                    ${e.isPrimary ? '' : `
                     <div class="mol-vis-scene-controls">
-                        <input type="color" class="mol-vis-scene-color" data-scene-color="${escapeHtml(e.id)}" value="${escapeHtml(swatchColor)}" title="Overlay color">
+                        <input type="color" class="mol-vis-scene-color" data-scene-color="${escapeHtml(e.id)}" value="${escapeHtml(swatchColor)}" title="Structure color">
                         <select class="form-select" data-scene-style="${escapeHtml(e.id)}" style="font-size:10px;padding:3px 6px;">${optsHtml}</select>
                         <input type="range" data-scene-op="${escapeHtml(e.id)}" min="10" max="100" value="${opPct}" title="Opacity" style="height:3px;accent-color:var(--accent-primary,#10b981);">
                         <span data-scene-opval="${escapeHtml(e.id)}" style="font-size:9px;color:var(--color-text-muted);text-align:right;">${opPct}%</span>
-                    </div>`}
+                    </div>
                 </div>`;
         }).join('');
     },
@@ -28892,6 +28988,12 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const activeKeys = this.molVisLayerOrder.filter((k) => layers[k].on);
         const single = activeKeys[0];
         const hasLigand = !!(ld && ld.on !== false) || (state.structureLigands && state.structureLigands.length > 0);
+        // Appearance edits follow the structure selected in SCENE. With more than
+        // one structure loaded the native preset path is off-limits: it reloads the
+        // whole scene and would wipe every overlay, so always rebuild the target
+        // structure's representations instead.
+        const entryId = typeof v.getActiveEntryId === 'function' ? v.getActiveEntryId() : null;
+        const multiEntry = (typeof v.getSceneEntries === 'function' ? v.getSceneEntries().length : 0) > 1;
 
         // The slow raw-rep "overlay" path is needed in any of these cases:
         //   - user stacked multiple polymer layers (e.g. cartoon + surface)
@@ -28907,27 +29009,33 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         // to the fast native preset, which is significantly cheaper.
         const hasCustom = (l) => l && (l.color || (l.opacity != null && l.opacity < 0.999));
         const ligandCustom = ld && (hasCustom(ld) || (ld.style && ld.style !== 'ball-and-stick'));
-        const needsOverlay = activeKeys.length > 1
+        const needsOverlay = multiEntry
+            || activeKeys.length > 1
             || activeKeys.some((k) => hasCustom(layers[k]))
             || ligandCustom
             || (single && single !== 'cartoon' && hasLigand);
 
         if (needsOverlay && typeof v.supportsDisplayLayers === 'function' && v.supportsDisplayLayers()) {
-            // When skipStyleReload is true AND overlay reps already exist,
-            // update the theme in-place via Mol*'s representation transform API
-            // instead of clearing and rebuilding everything from scratch.
-            if (opts.skipStyleReload && v._layerReps && Object.keys(v._layerReps).length > 0) {
-                try { v.updateDisplayLayerColorTheme(scheme, layers, ld); return; }
-                catch (e) { console.warn('[MolVis] updateDisplayLayerColorTheme failed, rebuilding', e); }
+            // When skipStyleReload is true AND overlay reps already exist for the
+            // structure being edited, update the theme in-place via Mol*'s
+            // representation transform API instead of clearing and rebuilding.
+            if (opts.skipStyleReload && typeof v.hasDisplayLayer === 'function') {
+                const reps = v._activeLayerReps ? v._activeLayerReps() : null;
+                if (reps && Object.keys(reps).length > 0) {
+                    try { v.updateDisplayLayerColorTheme(scheme, layers, ld); return; }
+                    catch (e) { console.warn('[MolVis] updateDisplayLayerColorTheme failed, rebuilding', e); }
+                }
             }
             const layerArr = this.molVisLayerOrder.map((k) => ({
                 type: k, on: !!layers[k].on, opacity: layers[k].opacity, color: layers[k].color
             }));
-            try { v.setDisplayLayers(layerArr, ld, scheme); return; }
+            try { v.setDisplayLayers(layerArr, ld, scheme, entryId); return; }
             catch (e) { console.warn('[MolVis] setDisplayLayers failed, using native path', e); }
         }
 
-        // Fast native path (single render).
+        // Fast native path (single render). Only safe with a single structure: a
+        // reload would destroy every overlay, so multi-structure scenes were
+        // handled by the overlay branch above.
         if (!opts.skipStyleReload) {
             try {
                 if (!single) {
@@ -28996,20 +29104,33 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     applyMolVisColorScheme(scheme) {
         const v = this.molecularVisualizerState.viewer;
         if (!v) return;
+        const after = (p) => {
+            // Overpaint-based schemes (chain / pLDDT / rainbow / …) are applied via
+            // Mol*'s global select and therefore also paint matching residues in
+            // overlay structures. Rebuild the other entries afterwards so each
+            // structure keeps its own colouring.
+            if (!v || typeof v._restoreOtherEntryAppearance !== 'function') return;
+            Promise.resolve(p).catch(() => {}).then(() => {
+                try { v._restoreOtherEntryAppearance(v.getActiveEntry()); } catch (e) {}
+            });
+        };
         try {
-            if (scheme === 'plddt') v.applyConfidenceColoring();
-            else if (scheme === 'chainid' || scheme === 'chain') v.applyChainColoring();
+            let p = null;
+            if (scheme === 'plddt') p = v.applyConfidenceColoring();
+            else if (scheme === 'chainid' || scheme === 'chain') p = v.applyChainColoring();
             else if (scheme === 'secondary' || scheme === 'secondary_structure') {
-                if (typeof v.applySecondaryStructureColoring === 'function') v.applySecondaryStructureColoring();
+                if (typeof v.applySecondaryStructureColoring === 'function') p = v.applySecondaryStructureColoring();
             } else if (scheme === 'bfactor') {
-                if (typeof v.applyBFactorColoring === 'function') v.applyBFactorColoring();
+                if (typeof v.applyBFactorColoring === 'function') p = v.applyBFactorColoring();
             } else if (scheme === 'charge') {
-                if (typeof v.applyChargeColoring === 'function') v.applyChargeColoring();
+                if (typeof v.applyChargeColoring === 'function') p = v.applyChargeColoring();
             } else if (scheme === 'rainbow' || scheme === 'hydrophobicity') {
                 this.applyMolVisResidueColorScheme(scheme);
+                return;
             } else {
-                v.applyDefaultColoring();
+                p = v.applyDefaultColoring();
             }
+            after(p);
         } catch (e) {
             console.warn('[MolVis] color scheme apply failed:', scheme, e);
         }
@@ -29034,7 +29155,14 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         });
         // persist:true so the viewer replays this exact overpaint after a restyle
         // reload instead of reverting rainbow/hydrophobicity to the default coloring.
-        if (data.length) v.selectResidues(data, '#3a3a40', { persist: true });
+        if (data.length) {
+            const p = v.selectResidues(data, '#3a3a40', { persist: true });
+            // The overpaint also hits matching residues in overlay structures —
+            // restore their own appearance once it has been applied.
+            Promise.resolve(p).catch(() => {}).then(() => {
+                try { v._restoreOtherEntryAppearance(v.getActiveEntry()); } catch (e) {}
+            });
+        }
     },
 
     // HSL rainbow from blue (t=0, N-terminus) to red (t=1, C-terminus).
@@ -29404,8 +29532,20 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     },
 
     // Parse the loaded structure text into ordered per-chain residue lists.
-    buildMolVisSequenceData() {
-        const text = this.molecularVisualizerState.currentStructureText || '';
+    // Follows the structure selected in SCENE: overlay structures carry their own
+    // raw data, so the sequence bar, motif search and 2D map analyse the structure
+    // being edited instead of always the primary one.
+    buildMolVisSequenceData(entryId) {
+        const state = this.molecularVisualizerState;
+        const v = state.viewer;
+        let entry = null;
+        if (v && typeof v.getActiveEntry === 'function') {
+            entry = entryId && typeof v.getSceneEntry === 'function'
+                ? v.getSceneEntry(entryId) : v.getActiveEntry();
+        }
+        const text = (entry && !entry.isPrimary && entry.rawData)
+            ? String(entry.rawData)
+            : (state.currentStructureText || '');
         if (!text.trim()) return [];
         const map = this.molVisThree2One;
         const chains = new Map(); // chain -> Map(resi -> {resi,resName,aa})
@@ -29644,17 +29784,22 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
     },
 
-    // Gather every atom from the base structure + any added ligands.
+    // Gather every atom from the structure being edited (+ any added ligands).
     collectMolVisAllAtoms() {
         const state = this.molecularVisualizerState;
-        const base = state.currentStructureText || '';
+        const v = state.viewer;
+        let entry = null;
+        if (v && typeof v.getActiveEntry === 'function') entry = v.getActiveEntry();
+        const base = (entry && !entry.isPrimary && entry.rawData)
+            ? String(entry.rawData)
+            : (state.currentStructureText || '');
         // Parsing a large complex (tens of thousands of atoms) is the single most
         // expensive step in the interactions/contacts code, and it was re-run on
         // every diagram render, ligand-chip click and cutoff-slider drag — which
         // froze the viewer. Memoize on a cheap signature of the inputs so repeated
         // calls with unchanged structure + ligands reuse the parsed atom list.
         const ligs = state.addedLigands || [];
-        const sig = `${base.length}|${state.currentStructureName || ''}|` +
+        const sig = `${entry ? entry.id : 'primary'}|${base.length}|${state.currentStructureName || ''}|` +
             ligs.map((l) => `${l.format}:${(l.text || '').length}`).join(',');
         if (state._atomCache && state._atomCache.sig === sig) {
             return state._atomCache.atoms;
@@ -34297,9 +34442,26 @@ const App = {
                 statusBadge.textContent = job.status.charAt(0).toUpperCase() + job.status.slice(1);
             }
 
-            // Remove active progress bars once terminal
+            // Remove active progress bars and labels once terminal, or update in-place while running
             if (isTerminal) {
-                element.querySelectorAll('.job-progress-bar, .job-card-progress').forEach(el => el.remove());
+                element.querySelectorAll('.job-progress-bar, .job-progress-label, .job-card-progress').forEach(el => el.remove());
+            } else if (job.progress) {
+                const existingBar = element.querySelector('.job-progress-bar');
+                const existingLabel = element.querySelector('.job-progress-label');
+                const html = Views.jobProgressHtml ? Views.jobProgressHtml(job) : '';
+                if (html && existingBar) {
+                    const tmp = document.createElement('div');
+                    tmp.innerHTML = html;
+                    const nextBar = tmp.querySelector('.job-progress-bar');
+                    const nextLabel = tmp.querySelector('.job-progress-label');
+                    if (nextBar) existingBar.replaceWith(nextBar);
+                    if (nextLabel) {
+                        if (existingLabel) existingLabel.replaceWith(nextLabel);
+                        else if (nextBar) nextBar.insertAdjacentElement('afterend', nextLabel);
+                    } else if (existingLabel) {
+                        existingLabel.remove();
+                    }
+                }
             }
 
             // Update any status-specific content
@@ -35056,64 +35218,51 @@ const App = {
         }
     },
 
-    // Simple mode task category mapping for the job wizard
-    SIMPLE_MODE_CATEGORIES: [
-        {
-            id: 'folding',
-            label: 'Folding',
-            description: 'Predict 3D structure from sequence',
-            color: '#10b981',
-            gradient: 'linear-gradient(135deg, #10b981, #0A6B43)',
-            icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>',
-            defaultModelId: 'type-9',
-            fallbackModelIds: ['openfold3', 'esmfold-re', 'alphafold2-re', 'type-0'],
-            inputType: 'sequence'
-        },
-        {
-            id: 'docking',
-            label: 'Docking',
-            description: 'Predict protein-ligand binding poses',
-            color: '#a855f7',
-            gradient: 'linear-gradient(135deg, #a855f7, #9333ea)',
-            icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>',
-            defaultModelId: 'type-3',
-            fallbackModelIds: ['diffdock-re'],
-            inputType: 'file'
-        },
-        {
-            id: 'design',
-            label: 'Design',
-            description: 'Generate novel protein structures',
-            color: '#8b5cf6',
-            gradient: 'linear-gradient(135deg, #8b5cf6, #7c3aed)',
-            icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M12 3c-3 2-5 5-5 9s2 7 5 9c3-2 5-5 5-9s-2-7-5-9z"/><path d="M12 3v18"/><circle cx="12" cy="8" r="1.5" fill="white"/><circle cx="12" cy="16" r="1.5" fill="white"/></svg>',
-            defaultModelId: 'type-12',
-            fallbackModelIds: ['proteinmpnn-re', 'type-4'],
-            inputType: 'file'
-        },
-        {
-            id: 'generation',
-            label: 'Generation',
-            description: 'Generate DNA sequences with Evo2',
-            color: '#f97316',
-            gradient: 'linear-gradient(135deg, #f97316, #ea580c)',
-            icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M6 3c0 3 2 5 6 5s6-2 6-5"/><path d="M6 21c0-3 2-5 6-5s6 2 6 5"/><path d="M6 12c0-2 2-3.5 6-3.5s6 1.5 6 3.5c0 2-2 3.5-6 3.5s-6-1.5-6-3.5"/><line x1="6" y1="3" x2="6" y2="21"/><line x1="18" y1="3" x2="18" y2="21"/></svg>',
-            defaultModelId: 'evo2',
-            fallbackModelIds: ['type-8'],
-            inputType: 'sequence'
-        },
-        {
-            id: 'molecules',
-            label: 'Molecules',
-            description: 'Generate and optimize small molecules',
-            color: '#ec4899',
-            gradient: 'linear-gradient(135deg, #ec4899, #db2777)',
-            icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><circle cx="8" cy="8" r="3"/><circle cx="16" cy="16" r="3"/><line x1="10" y1="10" x2="14" y2="14"/><circle cx="16" cy="8" r="2" fill="white" opacity="0.3"/></svg>',
-            defaultModelId: 'molmim',
-            fallbackModelIds: [],
-            inputType: 'smiles'
-        }
-    ],
+    /** Running job: a filling bar while a FyreFly Cloud GPU or a model container starts (jobs.progress, owner
+     *  2026-12-12 "loading bar for VM + model"), else the moving bar as before. */
+    jobProgressHtml(job) {
+        var p = null;
+        try { p = job && job.progress ? (typeof job.progress === 'string' ? JSON.parse(job.progress) : job.progress) : null; } catch (e) { p = null; }
+        if (!p || !p.label) return '<div class="job-progress-bar"></div>';
+        if (p.kind === 'gpu') App.loadFfcUsage();  // the contingent line appears from the next refresh on
+        var hasPct = typeof p.pct === 'number';
+        var pct = hasPct ? Math.max(0, Math.min(100, p.pct)) : 0;
+        var eta = p.eta_s ? ' · about ' + Math.max(1, Math.round(p.eta_s / 60)) + ' min left' : '';
+        var label = escapeHtml(String(p.label)) + (hasPct ? ' · ' + pct + ' %' : '') + eta;
+        var usage = App._ffcUsageLine ? ' · ' + escapeHtml(App._ffcUsageLine) : '';
+        return '<div class="job-progress-bar' + (hasPct ? ' determinate' : '') + '" role="progressbar" aria-label="' + label + '"'
+            + (hasPct ? ' aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"' : '') + '>'
+            + (hasPct ? '<span style="width:' + pct + '%"></span>' : '') + '</div>'
+            + '<div class="job-progress-label">' + label + (p.kind === 'gpu' ? usage : '') + '</div>';
+    },
+
+    /** "1.2 of 5 GPU h this month" for the signed-in user (FyreFly Cloud contingent), fetched once per page. */
+    loadFfcUsage() {
+        if (App._ffcUsageLoaded) return;
+        App._ffcUsageLoaded = true;
+        API.get('/api/fyrefly-cloud/my-usage').then(function (u) {
+            if (!u || !u.connected) return;
+            var h = Number(u.gpu_hours_used || 0).toFixed(2);
+            App._ffcUsageLine = u.gpu_hours_limit ? (h + ' of ' + u.gpu_hours_limit + ' GPU h used this month') : (h + ' GPU h used this month');
+        }).catch(function () {});
+    },
+
+    // Simple mode task list for the job wizard. The data lives in static/js/simple_tasks.js
+    // (docs/model-lists-simple-advanced.md); this getter keeps the old name working.
+    get SIMPLE_MODE_CATEGORIES() {
+        return (window.SimpleTasks && window.SimpleTasks.TASKS) || [];
+    },
+
+    /** Where a model runs, for Simple mode: this server / LAN first, then FyreFly Cloud GPU, then NVIDIA/Google cloud. */
+    simpleRunRank(model) {
+        var loc = (model && model.runs_on) || {};
+        var kind = String(loc.kind || '');
+        var label = String(loc.label || '');
+        if (/FyreFly/i.test(label)) return 1;
+        if (kind === 'local-container' || kind === 'local-worker' || kind === 'lan' || kind === 'self-hosted') return 0;
+        if (kind === 'cloud') return 2;
+        return 1;
+    },
 
     async submitJobForProject(projectId, cardElement = null) {
         if (!projectId || String(projectId).trim() === '') {
@@ -35131,7 +35280,7 @@ const App = {
             const [modelsResponse, filesResponse, userModelsResponse] = await Promise.all([
                 API.get('/api/available_models'),
                 API.get(`/api/projects/${projectId}/files`),
-                API.get('/api/user-models').catch(() => [])
+                API.get('/api/user-models?include_public=true').catch(() => [])
             ]);
 
             const models = Array.isArray(modelsResponse) ? modelsResponse : (modelsResponse.models || []);
@@ -35161,12 +35310,21 @@ const App = {
                 if (projectId != null && um.project_id != null && parseInt(um.project_id) === parseInt(projectId)) return true;
                 return um.project_id == null;
             });
+            const isFyreFlyOrCloudHosted = (um) => {
+                const loc = um && um.runs_on;
+                if (loc && (loc.label === 'FyreFly Cloud GPU' || loc.label === 'FyreFly Cloud CPU' || loc.kind === 'cloud')) return true;
+                if (/\(FyreFly Cloud (?:GPU|CPU)\)/i.test(um && um.model_name || '')) return true;
+                return false;
+            };
             const isSelfHostedCustom = (um) => {
+                if (isFyreFlyOrCloudHosted(um)) return false;
                 const kind = um && um.runs_on && um.runs_on.kind;
-                return kind === 'local-container' || kind === 'lan' || kind === 'local-worker' || kind === 'self-hosted';
+                if (kind === 'local-container' || kind === 'lan' || kind === 'local-worker' || kind === 'self-hosted') return true;
+                return Boolean(um && (um.is_library_managed || um.library_id));
             };
             const selfHostedCustom = scopedUserModels.filter(isSelfHostedCustom);
-            const otherCustom = scopedUserModels.filter(um => !isSelfHostedCustom(um));
+            const cloudHostedCustom = scopedUserModels.filter(isFyreFlyOrCloudHosted);
+            const otherCustom = scopedUserModels.filter(um => !isSelfHostedCustom(um) && !isFyreFlyOrCloudHosted(um));
             const hasAnyReadyModels = availableModels.length > 0 || scopedUserModels.length > 0;
             const isAdminUser = Boolean(window.PHONOS_CONFIG?.isAdmin);
             const missingKeyCount = allModels.filter(m => !ModelRegistry.isReady(m) && m.missing_key_provider).length;
@@ -35207,7 +35365,7 @@ const App = {
                 return `<div class="model-selection-card ${!m.is_active ? 'disabled' : ''}" data-model-id="${m.id}" onclick="${m.is_active ? `App.selectModelCard(this, ${projectId})` : ''}" tabindex="0" role="button" style="position:relative;padding:0;height:100%;border:none;border-radius: var(--r-ui, 0px);transition:all 0.3s cubic-bezier(0.4,0,0.2,1);overflow:hidden;background:var(--color-bg-secondary);box-shadow:0 4px 6px -1px rgba(0,0,0,0.1),0 2px 4px -1px rgba(0,0,0,0.06);${!m.is_active ? 'opacity:0.5;cursor:not-allowed;' : 'cursor:pointer;'}">
                     <svg style="position:absolute;top:0;right:0;width:100px;height:100px;opacity:1;" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet">${pattern}</svg>
                     <div style="position:absolute;inset:0;background:${cfg.g};opacity:0.12;"></div>
-                    <div style="position:relative;z-index:1;padding:24px;">
+                    <div style="position:relative;z-index:1;padding:24px;width:100%;height:100%;display:flex;flex-direction:column;">
                         <div style="margin-bottom:20px;">
                             <div style="display:inline-block;padding:8px 14px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);margin-bottom:12px;">
                                 <span style="font-size:12px;font-weight:700;color:${cfg.c};text-transform:uppercase;letter-spacing:0.05em;">${cfg.n}</span>
@@ -35219,7 +35377,7 @@ const App = {
                             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">${cfg.icon}</svg>
                         </div>
                         <p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">${escapeHtml(m.description)}</p>
-                        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;">
                             <span style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:6px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
                                 ${escapeHtml(m.task.replace(/_/g, ' '))}
@@ -35279,7 +35437,7 @@ const App = {
                         <div class="inline-job-steps" role="tablist" aria-label="Form steps">
                             <div class="inline-job-step active" data-step="1" onclick="App.goToStep(${projectId}, 1)" role="tab" aria-selected="true" tabindex="0" title="Select Model">
                                 <div class="step-number">1</div>
-                                <div class="step-label" id="step1-label-${projectId}">Select Task</div>
+                                <div class="step-label" id="step1-label-${projectId}">Select Model</div>
                             </div>
                             <div class="inline-job-step-connector"></div>
                             <div class="inline-job-step" data-step="2" onclick="App.goToStep(${projectId}, 2)" role="tab" aria-selected="false" tabindex="0" title="Configure Parameters">
@@ -35294,9 +35452,10 @@ const App = {
                         </div>
 
                         <div class="inline-job-mode-wrap">
-                            <div class="wizard-mode-toggle" id="wizard-mode-toggle-${projectId}" role="group" aria-label="Wizard mode">
-                                <button type="button" class="wizard-mode-btn active" data-mode="simple" onclick="App.toggleWizardMode(${projectId}, 'simple')">Simple</button>
-                                <button type="button" class="wizard-mode-btn" data-mode="advanced" onclick="App.toggleWizardMode(${projectId}, 'advanced')">Advanced</button>
+                            <span class="wizard-mode-caption">Mode</span>
+                            <div class="wizard-mode-toggle wizard-mode-toggle--highlighted" id="wizard-mode-toggle-${projectId}" role="group" aria-label="Wizard mode">
+                                <button type="button" class="wizard-mode-btn" data-mode="simple" onclick="App.toggleWizardMode(${projectId}, 'simple')">Simple</button>
+                                <button type="button" class="wizard-mode-btn active" data-mode="advanced" onclick="App.toggleWizardMode(${projectId}, 'advanced')">Advanced <span class="wizard-mode-rec-tag">Recommended</span></button>
                             </div>
                         </div>
                     </div>
@@ -35305,7 +35464,7 @@ const App = {
                         <!-- Step 1: Model Selection -->
                         <div class="inline-job-step-content active" data-step-content="1" role="tabpanel">
                             <!-- Simple Mode: Category Cards -->
-                            <div id="simple-mode-step1-${projectId}">
+                            <div id="simple-mode-step1-${projectId}" style="display: none;">
                                 <div class="inline-job-step-head">
                                     <h3>What do you want to do?</h3>
                                     <p class="text-secondary">Pick a task and we'll choose the best model for you.</p>
@@ -35314,7 +35473,7 @@ const App = {
                             </div>
 
                             <!-- Advanced Mode: Full Model Grid -->
-                            <div id="advanced-mode-step1-${projectId}" style="display: none;">
+                            <div id="advanced-mode-step1-${projectId}">
                             <div class="inline-job-step-head">
                                 <h3>Choose an Analysis Pipeline</h3>
                                 <p class="text-secondary">Select the best model for your biological question.</p>
@@ -35329,24 +35488,25 @@ const App = {
                                         </h4>
                                     </div>
                                     ${selfHostedBuiltins.map(renderBuiltinCard).join('')}
-                                    ${selfHostedCustom.length > 0 ? this.renderUserModelCards(selfHostedCustom, projectId, { skipHeader: true, skipEmpty: true }) : ''}
+                                    ${selfHostedCustom.length > 0 ? this.renderUserModelCards(selfHostedCustom, projectId, { skipHeader: true, skipEmpty: true, asNormalCard: true }) : ''}
                                 ` : ''}
 
-                                ${cloudBuiltins.length > 0 ? `
+                                ${(cloudBuiltins.length > 0 || cloudHostedCustom.length > 0) ? `
                                     <div style="grid-column: 1 / -1; margin-top: ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'var(--space-4)' : '0'}; padding-top: ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'var(--space-4)' : '0'}; ${(selfHostedBuiltins.length > 0 || selfHostedCustom.length > 0) ? 'border-top: 1px solid var(--color-border);' : ''}">
                                         <h4 style="font-size: 14px; font-weight: 600; color: var(--color-text-secondary); margin: 0; display: flex; align-items: center; gap: 8px;">
                                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-                                            Cloud API &amp; NVIDIA NIM Models
+                                            Hosted &amp; Cloud Models
                                         </h4>
                                     </div>
                                     ${cloudBuiltins.map(renderBuiltinCard).join('')}
+                                    ${cloudHostedCustom.length > 0 ? this.renderUserModelCards(cloudHostedCustom, projectId, { skipHeader: true, skipEmpty: true, asNormalCard: true }) : ''}
                                 ` : ''}
 
                                 ${!hasAnyReadyModels ? renderNoReadyModelsHtml() : ''}
 
                                 ${otherCustom.length > 0
                                     ? this.renderUserModelCards(otherCustom, projectId, { skipEmpty: true })
-                                    : (hasAnyReadyModels && selfHostedCustom.length === 0 ? this.renderUserModelCards([], projectId) : '')}
+                                    : (hasAnyReadyModels && selfHostedCustom.length === 0 && cloudHostedCustom.length === 0 ? this.renderUserModelCards([], projectId) : '')}
                             </div>
                             </div><!-- /advanced-mode-step1 -->
 
@@ -35506,7 +35666,7 @@ const App = {
 
             // Store models data for later use
             window._inlineJobData = window._inlineJobData || {};
-            const savedWizardMode = sessionStorage.getItem('job-wizard-mode') || 'simple';
+            const savedWizardMode = sessionStorage.getItem('job-wizard-mode') || localStorage.getItem('phonos.submit_mode') || 'advanced';
             window._inlineJobData[projectId] = {
                 models: availableModels,
                 allModels: allModels,
@@ -35522,6 +35682,7 @@ const App = {
             // Render simple mode category cards and apply saved mode
             this.renderSimpleModeCategories(projectId, availableModels);
             this.toggleWizardMode(projectId, savedWizardMode);
+            this.showModelInteractionTipOnce(projectId);
 
             // Hide other content when form is shown in project workspace
             if (projectWorkspace) {
@@ -35851,19 +36012,20 @@ const App = {
             ]
         },
         'alphagenome': {
-            name: 'AlphaGenome',
-            author: 'Google DeepMind / Avsec et al. (Nature 2026)',
+            name: 'AlphaGenome 2',
+            author: 'Google DeepMind (AlphaGenome 2 / Nature 2026)',
             paper_url: 'https://doi.org/10.1038/s41586-025-10014-0',
-            github_url: 'https://github.com/google-deepmind/alphagenome_research',
+            github_url: 'https://github.com/google-deepmind/alphagenome',
             api_url: 'https://deepmind.google.com/science/alphagenome',
             docs_url: 'https://www.alphagenomedocs.com/',
             hf_url: 'https://huggingface.co/google/alphagenome-all-folds',
             terms_url: 'https://deepmind.google.com/science/alphagenome/model-terms',
-            full_description: 'AlphaGenome is Google DeepMind\'s unified regulatory genomics model predicting thousands of functional tracks — RNA-seq, CAGE, PRO-cap, DNase-seq, ATAC-seq, histone & TF ChIP, splicing sites/usage/junctions, and 3D contact maps — across up to 1 Mb of DNA at single-base resolution. Runs via the hosted Google DeepMind AlphaGenome API (configure ALPHAGENOME_API_KEY in Server Settings → API Keys) or locally as a self-hosted Model Library container.',
+            full_description: 'AlphaGenome 2 is Google DeepMind\'s next-generation condition-specific regulatory genomics foundation model. Predicts RNA-seq, CAGE, DNase, ATAC, ChIP histone/TF, condition-specific splicing, 3D contact maps, CpG DNA methylation, and single-cell scRNA-seq/scATAC across up to 1 Mb of DNA, plus quantitative variant & interval scoring, ISM logos, enhancer-to-gene input gradients, and single-cell expression conditioning (up to 256 cells). Runs on AlphaGenome 2 API v2 by default (configure ALPHAGENOME_API_KEY in Server Settings → API Keys) or locally as a self-hosted container.',
             help_tips: [
-                'Sequence mode predicts regulatory tracks directly from any pasted or uploaded DNA sequence (auto-padded to 16 kb–1 Mb).',
-                'Interval & Variant modes score reference hg38/mm10 genomic coordinates and Ref-vs-Alt variant effects.',
-                'Filter tracks with UBERON, CL, or EFO ontology CURIEs (e.g. UBERON:0001157) to focus on specific tissues.',
+                'Uses AlphaGenome 2 (API v2) by default — specify one or multiple biological conditions (e.g. EFO:0002067 or composite UBERON:0000178_CL:0001054) to compare cell types side-by-side.',
+                'Variant & Batch Scoring modes quantify effects across up to 23 scorers including CpG Methylation, Polyadenylation (paQTL), Splicing, and Single-Cell Expression.',
+                'Gradients mode runs AlphaGenome 2 enhancer-to-gene attribution with Gaussian-smoothed candidate enhancer calls around a target Ensembl gene TSS.',
+                'Expression Conditioning & Encode Cells accept raw integer single-cell UMI counts (.h5ad / CSV / TSV / JSON) to unlock denoised scRNA-seq and cell embeddings.',
                 'Non-commercial research use only; see Google DeepMind AlphaGenome Model Terms of Use.'
             ]
         },
@@ -35893,7 +36055,12 @@ const App = {
     _selectModelFromCard(projectId, modelId) {
         const card = document.querySelector(`#inline-job-form-${projectId} .model-selection-card[data-model-id="${modelId}"]`);
         if (card && !card.classList.contains('disabled')) {
-            this.selectModelCard(card, projectId);
+            if (card.dataset.userModel === 'true' || String(modelId).startsWith('user-')) {
+                const uid = parseInt(String(modelId).replace(/^user-/, ''), 10);
+                if (Number.isFinite(uid)) this.selectUserModelCard(card, projectId, uid);
+            } else {
+                this.selectModelCard(card, projectId);
+            }
             if (typeof card.scrollIntoView === 'function') {
                 card.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
@@ -35914,21 +36081,53 @@ const App = {
             return;
         }
 
+        const isUserId = String(resolvedId).startsWith('user-');
+        const umObj = isUserId
+            ? (data.userModels || []).find(u => String(u.id) === String(resolvedId).replace(/^user-/, ''))
+            : null;
         const pool = [].concat(data.allModels || [], data.models || []);
-        const model = pool.find(m => m.id === resolvedId) || {};
-        const theme = this._modelCardTheme(resolvedId);
-        const metadata = this.MODEL_METADATA[resolvedId] || {
-            name: model.short_name || model.name || resolvedId,
-            author: 'Scientific Community',
-            full_description: model.description || 'No detailed description available.',
-            help_tips: ['No specific help tips available for this model.']
-        };
+        const model = umObj || pool.find(m => m.id === resolvedId) || {};
+        const theme = umObj ? ModelRegistry.libraryTheme(umObj) : this._modelCardTheme(resolvedId);
+        let metadata;
+        if (umObj) {
+            const lm = umObj.library_meta || {};
+            const cleanNm = String(umObj.model_name || 'Custom Model').replace(/\s*\((?:FyreFly Cloud (?:GPU|CPU)|self-hosted)\)\s*$/i, '');
+            const cleanDesc = String(umObj.model_description || lm.task || 'Hosted analysis model.').replace(/\s*Managed by Server Settings -> Model Library\.?\s*$/i, '');
+            const fullDesc = [cleanDesc, lm.notes].filter(Boolean).join(' ');
+            const tips = [];
+            if (lm.cpu_note) tips.push(lm.cpu_note);
+            const reqFields = (umObj.input_schema || []).filter(f => f && f.required).map(f => f.label || f.name);
+            if (reqFields.length) tips.push('Required input: ' + reqFields.join(', ') + '.');
+            if (umObj.output_format) tips.push('Produces structured ' + String(umObj.output_format).toUpperCase() + ' output viewable directly in Phonos.');
+            if (lm.citation) tips.push('Citation: ' + lm.citation);
+            if (!tips.length) tips.push('Configure the input parameters in Step 2 and launch your job.');
+            const weightsUrl = lm.weights_url || '';
+            metadata = {
+                name: cleanNm,
+                author: theme.author || 'Scientific Community',
+                full_description: fullDesc,
+                help_tips: tips,
+                paper_url: lm.paper_url || '',
+                github_url: lm.github_url || '',
+                hf_url: /huggingface\.co/i.test(weightsUrl) ? weightsUrl : '',
+                terms_url: lm.terms_url || '',
+            };
+        } else {
+            metadata = this.MODEL_METADATA[resolvedId] || {
+                name: model.short_name || model.name || resolvedId,
+                author: 'Scientific Community',
+                full_description: model.description || 'No detailed description available.',
+                help_tips: ['No specific help tips available for this model.']
+            };
+        }
 
         // Live runtime status (matches the Step-1 grid pills).
-        const statusKey = String(model.runtime_status || (model.is_active === false ? 'offline' : 'online')).toLowerCase();
+        const statusKey = umObj
+            ? (umObj.is_active === false ? 'offline' : 'online')
+            : String(model.runtime_status || (model.is_active === false ? 'offline' : 'online')).toLowerCase();
         const loc = ModelRegistry.runsOn(model);
         let statusMeta = ({
-            online: { c: '#22c55e', l: 'Online' },
+            online: { c: '#22c55e', l: umObj ? 'Ready' : 'Online' },
             busy: { c: '#0ea5e9', l: 'Busy' },
             degraded: { c: '#f59e0b', l: 'Degraded' },
             nim_down: { c: '#ef4444', l: 'Unavailable' },
@@ -35941,12 +36140,19 @@ const App = {
         // Spec chips pulled from the live model definition.
         const titleCase = (s) => String(s).replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
         const specs = [];
-        if (model.task) specs.push({ k: 'Task', v: titleCase(model.task) });
+        const taskLabel = model.task || (umObj && theme.task);
+        if (taskLabel) specs.push({ k: 'Task', v: titleCase(taskLabel) });
+        if (loc && loc.label) specs.push({ k: 'Runs on', v: loc.label });
         if (Array.isArray(model.input_modes) && model.input_modes.length) {
             specs.push({ k: 'Inputs', v: model.input_modes.map(titleCase).join(' · ') });
+        } else if (umObj && Array.isArray(umObj.input_schema) && umObj.input_schema.length) {
+            specs.push({ k: 'Inputs', v: umObj.input_schema.filter(f => f && f.required).map(f => f.label || f.name).join(' · ') || `${umObj.input_schema.length} params` });
         }
         const outExt = model.output_extension || model.output_format;
         if (outExt) specs.push({ k: 'Output', v: String(outExt).replace(/^\./, '').toUpperCase() });
+        if (umObj && umObj.library_meta && umObj.library_meta.license_code) {
+            specs.push({ k: 'License', v: umObj.library_meta.license_code });
+        }
         const specChips = specs.map(s => `
             <div style="background: var(--color-bg); border: 1px solid var(--color-border); border-radius: var(--r-ui, 0px); padding: 10px 14px; min-width: 120px;">
                 <div style="font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-text-tertiary); margin-bottom: 4px;">${escapeHtml(s.k)}</div>
@@ -36054,6 +36260,61 @@ const App = {
         });
     },
 
+    // Explicit one-time popup recommending Advanced mode or Pandora for model interaction.
+    showModelInteractionTipOnce(projectId) {
+        const KEY = 'phonos.model_interaction_tip_seen_v1';
+        try {
+            if (localStorage.getItem(KEY) === '1') return;
+        } catch (_) { return; }
+        if (document.getElementById('phonos-model-mode-tip-modal')) return;
+
+        const dismiss = () => {
+            try { localStorage.setItem(KEY, '1'); } catch (_) { /* ignore */ }
+            const el = document.getElementById('phonos-model-mode-tip-modal');
+            if (el) el.remove();
+        };
+
+        const backdrop = document.createElement('div');
+        backdrop.id = 'phonos-model-mode-tip-modal';
+        backdrop.className = 'model-mode-tip-backdrop';
+        backdrop.setAttribute('role', 'dialog');
+        backdrop.setAttribute('aria-modal', 'true');
+        backdrop.setAttribute('aria-labelledby', 'phonos-model-mode-tip-title');
+        backdrop.innerHTML = `
+            <div class="model-mode-tip-modal">
+                <button type="button" class="model-mode-tip-close" aria-label="Close">&times;</button>
+                <div class="model-mode-tip-badge">Tip</div>
+                <h3 id="phonos-model-mode-tip-title" class="model-mode-tip-title">We recommend Advanced mode or Pandora for Model Interaction</h3>
+                <p class="model-mode-tip-text">
+                    <strong>Advanced mode</strong> gives you direct access to every hosted and built-in model card with full parameter control, while <strong>Pandora</strong> can select, configure, chain, and run SOTA bio-models for you automatically.
+                </p>
+                <div class="model-mode-tip-actions">
+                    <button type="button" class="btn btn-primary" data-tip-action="advanced">Continue in Advanced mode</button>
+                    <button type="button" class="btn btn-secondary" data-tip-action="pandora">Open Pandora</button>
+                </div>
+            </div>
+        `;
+        backdrop.addEventListener('click', (e) => {
+            if (e.target === backdrop) dismiss();
+        });
+        backdrop.querySelector('.model-mode-tip-close').addEventListener('click', dismiss);
+        backdrop.querySelector('[data-tip-action="advanced"]').addEventListener('click', () => {
+            this.toggleWizardMode(projectId, 'advanced');
+            try { localStorage.setItem('phonos.submit_mode', 'advanced'); } catch (_) { /* ignore */ }
+            dismiss();
+        });
+        backdrop.querySelector('[data-tip-action="pandora"]').addEventListener('click', () => {
+            dismiss();
+            if (window.PhonosCopilot && typeof window.PhonosCopilot.open === 'function') {
+                window.PhonosCopilot.open();
+            } else {
+                const url = '/agent?from=dashboard&title=Dashboard' + (projectId ? '&project=' + encodeURIComponent(projectId) : '');
+                window.location.href = url;
+            }
+        });
+        document.body.appendChild(backdrop);
+    },
+
     // Toggle between Simple and Advanced wizard modes
     toggleWizardMode(projectId, mode) {
         var data = window._inlineJobData?.[projectId];
@@ -36111,12 +36372,21 @@ const App = {
         }
     },
 
-    // Render simple mode category cards using safe DOM methods (ready models only)
+    // Render simple mode category cards. Categories whose model is ready are
+    // clickable; the others stay visible but greyed out with the reason, so a
+    // category never disappears silently (it used to look like a missing task).
     renderSimpleModeCategories(projectId, availableModels) {
         var container = document.getElementById('simple-categories-container-' + projectId);
         if (!container) return;
 
         var categories = this.SIMPLE_MODE_CATEGORIES;
+
+        // Unavailable cards need the full registry (ready + not ready), which
+        // the caller keeps on the wizard state.
+        var wizard = (window._inlineJobData || {})[projectId] || {};
+        var registry = Array.isArray(wizard.allModels) && wizard.allModels.length
+            ? wizard.allModels
+            : availableModels;
 
         // Clear existing content safely
         while (container.firstChild) container.removeChild(container.firstChild);
@@ -36124,18 +36394,31 @@ const App = {
         var renderedCount = 0;
 
         categories.forEach(function(cat) {
-            // Find the best READY model for this category
-            var allCandidates = [cat.defaultModelId].concat(cat.fallbackModelIds);
-            var resolvedModel = null;
+            // Find the best READY model for this category: local / FyreFly GPU before NVIDIA, then the list order
+            var allCandidates = cat.models.slice();   // the task's frontier model first, then its fallbacks (simple_tasks.js)
+            var ready = [];
             for (var i = 0; i < allCandidates.length; i++) {
                 var candidate = availableModels.find(function(m) {
                     return m.id === allCandidates[i] && ModelRegistry.isReady(m);
                 });
-                if (candidate) { resolvedModel = candidate; break; }
+                if (candidate) ready.push({ m: candidate, order: i });
             }
+            ready.sort(function(a, b) { return (App.simpleRunRank(a.m) - App.simpleRunRank(b.m)) || (a.order - b.order); });
+            var resolvedModel = ready.length ? ready[0].m : null;
 
-            // Never display unavailable/unready categories in submit-job
-            if (!resolvedModel) return;
+            if (!resolvedModel) {
+                // Nothing ready: show the first known model of the task greyed
+                // out with its status (GPU starting, cold, key missing, …).
+                var unavailable = null;
+                for (var j = 0; j < allCandidates.length; j++) {
+                    var known = registry.find(function(m) { return m && m.id === allCandidates[j]; });
+                    if (known) { unavailable = known; break; }
+                }
+                if (!unavailable) return;   // the task's models are not part of this registry at all
+                renderedCount += 1;
+                container.appendChild(App.buildUnavailableCategoryCard(cat, unavailable));
+                return;
+            }
             renderedCount += 1;
 
             var modelName = resolvedModel.short_name || resolvedModel.name;
@@ -36211,6 +36494,83 @@ const App = {
                     </div>
                 </div>`;
         }
+    },
+
+    /**
+     * Greyed-out Simple-mode card: the task exists, but its model cannot run
+     * right now (GPU being deployed, no GPU yet, provider key missing). Kept
+     * visible instead of being hidden, and not clickable.
+     */
+    buildUnavailableCategoryCard(cat, model) {
+        var reason = App.simpleUnavailableStatus(model);
+        var modelName = (model && (model.short_name || model.name)) || '';
+
+        var card = document.createElement('div');
+        card.className = 'simple-category-card is-unavailable';
+        card.dataset.categoryId = cat.id;
+        card.dataset.resolvedModel = model && model.id ? String(model.id) : '';
+        card.setAttribute('aria-disabled', 'true');
+        card.title = reason;
+
+        var bg = document.createElement('div');
+        bg.className = 'category-card-bg';
+        bg.style.background = cat.gradient;
+        card.appendChild(bg);
+
+        var inner = document.createElement('div');
+        inner.className = 'category-card-inner';
+
+        var iconDiv = document.createElement('div');
+        iconDiv.className = 'category-icon';
+        iconDiv.style.background = cat.gradient;
+        iconDiv.style.boxShadow = '0 8px 16px ' + cat.color + '30';
+        iconDiv.insertAdjacentHTML('afterbegin', cat.icon);
+        inner.appendChild(iconDiv);
+
+        var label = document.createElement('div');
+        label.className = 'category-label';
+        label.textContent = cat.label;
+        inner.appendChild(label);
+
+        var desc = document.createElement('div');
+        desc.className = 'category-desc';
+        desc.textContent = cat.description;
+        inner.appendChild(desc);
+
+        var meta = document.createElement('div');
+        meta.className = 'category-meta';
+
+        var status = document.createElement('span');
+        status.className = 'category-status';
+        status.textContent = reason;
+        meta.appendChild(status);
+
+        if (modelName) {
+            var poweredBy = document.createElement('span');
+            poweredBy.className = 'category-powered-by';
+            poweredBy.style.background = cat.color + '20';
+            poweredBy.style.color = cat.color;
+            poweredBy.textContent = 'Powered by ' + modelName;
+            meta.appendChild(poweredBy);
+        }
+
+        inner.appendChild(meta);
+        card.appendChild(inner);
+        return card;
+    },
+
+    /** Why a Simple-mode task can not be started right now, in plain words. */
+    simpleUnavailableStatus(model) {
+        if (!model) return 'Not available right now';
+        if (model.missing_key_provider) return 'API key not configured';
+        // Live FyreFly Cloud pool state, when the server provides it.
+        if (model.cloud_state === 'starting') return 'GPU starting — ready in a few minutes';
+        if (model.cloud_state === 'cold') return 'Waiting for a GPU — starts on the first job';
+        var loc = model.runs_on || {};
+        if (String(loc.kind || '') === 'cloud' && /FyreFly/i.test(String(loc.label || ''))) {
+            return 'Waiting for a GPU — starts on the first job';
+        }
+        return model.not_ready_reason || model.offline_reason || 'Not available right now';
     },
 
     /** One-time popup on #submit-job when cloud API keys are missing. */
@@ -36489,7 +36849,7 @@ const App = {
         var cat = this.SIMPLE_MODE_CATEGORIES.find(function(c) { return c.id === categoryId; });
         var jobNameInput = document.getElementById('inline-job-name-' + projectId);
         if (jobNameInput && !jobNameInput.value) {
-            jobNameInput.value = (cat ? cat.label : 'Analysis') + ' Run';
+            jobNameInput.value = (cat ? cat.label.replace(/\?$/, '') : 'Analysis').slice(0, 60);
         }
 
         var mdl = data.models.find(function(m) { return m.id === resolvedModelId; });
@@ -36512,6 +36872,13 @@ const App = {
 
         // Clear existing content safely
         while (container.firstChild) container.removeChild(container.firstChild);
+
+        // Task-driven form (static/js/simple_tasks.js). CellGemma keeps its own form below.
+        var simpleTask = window.SimpleTasks && window.SimpleTasks.byId(data.simpleCategory);
+        if (simpleTask && !simpleTask.custom) {
+            this.renderSimpleTaskForm(projectId, simpleTask, mdl, container);
+            return;
+        }
 
         // Determine model capabilities
         var files = data.files || [];
@@ -36779,6 +37146,177 @@ const App = {
         }
     },
 
+    // ------------------------------------------------------------------
+    // Simple mode: task forms rendered from SimpleTasks (static/js/simple_tasks.js).
+    // Only the task's few fields are shown; everything else keeps the model's own defaults,
+    // or the Quality preset. Submission builds the same payload the Advanced form sends.
+    // ------------------------------------------------------------------
+    getSimpleTask(projectId) {
+        var data = window._inlineJobData && window._inlineJobData[projectId];
+        if (!data || data.wizardMode !== 'simple' || !data.simpleCategory || !window.SimpleTasks) return null;
+        return window.SimpleTasks.byId(data.simpleCategory);
+    },
+
+    renderSimpleTaskForm(projectId, task, mdl, container) {
+        var data = window._inlineJobData[projectId];
+        var ST = window.SimpleTasks;
+        var files = data.files || [];
+        data.simpleQuality = data.simpleQuality || 'standard';
+
+        function el(tag, props, text) {
+            var node = document.createElement(tag);
+            Object.keys(props || {}).forEach(function(k) {
+                if (k === 'style') node.style.cssText = props[k]; else if (k === 'class') node.className = props[k]; else node.setAttribute(k, props[k]);
+            });
+            if (text !== undefined) node.textContent = text;
+            return node;
+        }
+        function fid(f) { return 'st-' + f.name + '-' + projectId; }
+
+        var intro = el('div', { style: 'margin-bottom:var(--space-4);padding:var(--space-3) var(--space-4);background:var(--color-bg-tertiary);border:1px solid var(--color-border);border-radius:var(--radius-md);font-size:13px;color:var(--color-text-secondary);' });
+        intro.appendChild(el('strong', { style: 'color:var(--color-text-primary);' }, task.label));
+        intro.appendChild(document.createTextNode(' · runs on ' + (mdl.short_name || mdl.name)));
+        container.appendChild(intro);
+
+        ST.fieldsFor(task, mdl.id).forEach(function(f) {
+            var group = el('div', { 'class': 'form-group' });
+            if (f.kind === 'boolean') {
+                var lab = el('label', { 'class': 'form-checkbox', style: 'display:flex;align-items:center;gap:10px;cursor:pointer;' });
+                var cb = el('input', { type: 'checkbox', id: fid(f), style: 'width:18px;height:18px;accent-color:var(--color-accent);' });
+                cb.checked = f.default !== false;
+                lab.appendChild(cb);
+                lab.appendChild(el('span', { style: 'font-weight:600;' }, f.label));
+                group.appendChild(lab);
+            } else {
+                var label = el('label', { 'class': 'form-label', 'for': fid(f) }, f.label);
+                if (f.required) label.appendChild(el('span', { style: 'color:#ef4444;' }, ' *'));
+                group.appendChild(label);
+                var input;
+                if (f.kind === 'sequence' || f.kind === 'smiles' || f.kind === 'ligand') {
+                    input = el('textarea', { 'class': 'form-textarea', id: fid(f), rows: f.kind === 'sequence' ? '4' : '2', placeholder: f.placeholder || '', style: 'font-family:monospace;' });
+                } else if (f.kind === 'number') {
+                    input = el('input', { 'class': 'form-input', type: 'number', id: fid(f), min: f.min, max: f.max, step: f.step || 1 });
+                    if (f.default !== undefined) input.value = f.default;
+                } else if (f.kind === 'select') {
+                    input = el('select', { 'class': 'form-select', id: fid(f) });
+                    (f.options || []).forEach(function(o) {
+                        var opt = el('option', { value: o.value }, o.label);
+                        if (o.value === f.default) opt.selected = true;
+                        input.appendChild(opt);
+                    });
+                } else if (f.kind === 'file') {
+                    input = el('select', { 'class': 'form-select', id: fid(f) });
+                    var matching = files.filter(function(file) {
+                        var ext = (fileRealName(file).split('.').pop() || '').toLowerCase();
+                        return !f.exts || f.exts.indexOf(ext) !== -1;
+                    });
+                    input.appendChild(el('option', { value: '' }, matching.length ? 'Choose a file…' : 'No matching file in this project yet'));
+                    matching.forEach(function(file) {
+                        input.appendChild(el('option', { value: String(file.id || file.file_id) }, file.filename || fileRealName(file)));
+                    });
+                } else {
+                    input = el('input', { 'class': 'form-input', type: 'text', id: fid(f), placeholder: f.placeholder || '' });
+                }
+                group.appendChild(input);
+                if (f.kind === 'sequence' && f.uniprot) {
+                    var row = el('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:8px;' });
+                    var uid = el('input', { 'class': 'form-input', type: 'text', id: 'st-uniprot-' + projectId, placeholder: 'or a UniProt ID, e.g. P69905', style: 'flex:1;text-transform:uppercase;font-family:monospace;' });
+                    var fetchBtn = el('button', { 'class': 'btn btn-secondary btn-sm', type: 'button' }, 'Fetch');
+                    fetchBtn.addEventListener('click', function() { App.simpleFetchUniProt(projectId, f.name, fetchBtn); });
+                    row.appendChild(uid); row.appendChild(fetchBtn);
+                    group.appendChild(row);
+                }
+            }
+            if (f.help) group.appendChild(el('div', { 'class': 'form-hint' }, f.help));
+            container.appendChild(group);
+        });
+
+        if (ST.hasQuality(task, mdl.id)) {
+            var qg = el('div', { 'class': 'form-group' });
+            qg.appendChild(el('label', { 'class': 'form-label' }, 'Quality'));
+            var seg = el('div', { 'class': 'wizard-mode-toggle', id: 'st-quality-' + projectId, role: 'group', 'aria-label': 'Quality' });
+            ST.QUALITY_LEVELS.forEach(function(l) {
+                var b = el('button', { type: 'button', 'class': 'wizard-mode-btn' + (data.simpleQuality === l.id ? ' active' : ''), 'data-quality': l.id, title: l.hint }, l.label);
+                b.addEventListener('click', function() {
+                    data.simpleQuality = l.id;
+                    seg.querySelectorAll('.wizard-mode-btn').forEach(function(x) { x.classList.toggle('active', x.getAttribute('data-quality') === l.id); });
+                    var cap = document.getElementById('st-quality-hint-' + projectId);
+                    if (cap) cap.textContent = l.hint;
+                });
+                seg.appendChild(b);
+            });
+            qg.appendChild(seg);
+            var qhint = ST.QUALITY_LEVELS.filter(function(l) { return l.id === data.simpleQuality; })[0];
+            qg.appendChild(el('div', { 'class': 'form-hint', id: 'st-quality-hint-' + projectId }, qhint ? qhint.hint : ''));
+            container.appendChild(qg);
+        }
+
+        var foot = el('div', { 'class': 'form-hint', style: 'margin-top:var(--space-3);' }, 'Other settings use the recommended defaults. Switch to Advanced to change them.');
+        container.appendChild(foot);
+    },
+
+    collectSimpleTaskValues(projectId, task, mdl) {
+        var vals = {};
+        window.SimpleTasks.fieldsFor(task, mdl.id).forEach(function(f) {
+            var node = document.getElementById('st-' + f.name + '-' + projectId);
+            if (!node) return;
+            if (f.kind === 'boolean') vals[f.name] = !!node.checked;
+            else if (f.kind === 'file') {
+                vals[f.name] = node.value;
+                vals['_label_' + f.name] = node.options[node.selectedIndex] ? node.options[node.selectedIndex].text : '';
+            } else vals[f.name] = node.value;
+        });
+        return vals;
+    },
+
+    validateSimpleTaskStep(projectId, task, mdl) {
+        var problem = window.SimpleTasks.validate(task, mdl, this.collectSimpleTaskValues(projectId, task, mdl));
+        if (problem) { Toast.error(problem); return false; }
+        return true;
+    },
+
+    /** Fill the sequence box from UniProt (same endpoint the Advanced chain form uses). */
+    async simpleFetchUniProt(projectId, fieldName, btn) {
+        var idEl = document.getElementById('st-uniprot-' + projectId);
+        var target = document.getElementById('st-' + fieldName + '-' + projectId);
+        var id = idEl && idEl.value.trim().toUpperCase();
+        if (!id || !target) { Toast.error('Enter a UniProt ID first'); return; }
+        var label = btn.textContent; btn.disabled = true; btn.textContent = 'Fetching…';
+        try {
+            var resp = await fetch('/api/databases/uniprot/' + encodeURIComponent(id) + '/fasta');
+            if (!resp.ok) throw new Error(resp.status === 404 ? 'UniProt ID not found' : 'Could not fetch the sequence');
+            var seq = (await resp.text()).split('\n').slice(1).join('').replace(/\s/g, '');
+            if (!seq) throw new Error('No sequence found for this ID');
+            target.value = seq;
+            Toast.success(id + ': ' + seq.length + ' amino acids');
+        } catch (e) {
+            Toast.error(e.message || 'Could not fetch the sequence');
+        } finally {
+            btn.disabled = false; btn.textContent = label;
+        }
+    },
+
+    /** Build the /submit_job payload of a Simple task. Returns {jobData} or {error}. */
+    async buildSimpleTaskJob(projectId, task, mdl) {
+        var data = window._inlineJobData[projectId];
+        var ST = window.SimpleTasks;
+        var values = this.collectSimpleTaskValues(projectId, task, mdl);
+        var ctx = { defaults: ST.defaultsOf(mdl), quality: data.simpleQuality || 'standard' };
+        if (task.needsStructureText) {
+            var fileId = values[task.needsStructureText];
+            if (!fileId) return { error: 'Please choose a structure file.' };
+            try {
+                var resp = await fetchFileContent(fileId);
+                ctx.structureText = (resp && resp.content !== undefined) ? resp.content : (resp || '');
+            } catch (e) {
+                return { error: 'Could not read the selected structure file.' };
+            }
+        }
+        var built = ST.buildJob(task, mdl, values, ctx);
+        if (built.error) return { error: built.error };
+        return { jobData: built.job };
+    },
+
     isSimpleModeFileOnlyModel(model) {
         if (!model) return false;
         if (model.id === 'type-3' || model.id === 'type-12') return true;
@@ -36936,7 +37474,7 @@ const App = {
                     </div>
                     <div class="form-group">
                         <label class="form-label">Max new tokens</label>
-                        <input type="number" step="64" min="64" max="8192" class="form-input" id="inline-param-max_new_tokens-${pid}" name="max_new_tokens" value="8192">
+                        <input type="number" step="64" min="64" max="8192" class="form-input" id="inline-param-max_new_tokens-${pid}" name="max_new_tokens" value="2048" title="2048 ≈ 1.5 min on a GPU (strongest ~900 genes); 8192 = full ranked list, ≈ 6 min">
                         <div class="form-hint">8192 = full ranked list (matches the model card).</div>
                     </div>
                     <div class="form-group">
@@ -37086,6 +37624,9 @@ const App = {
     validateSimpleModeStep2(projectId, model) {
         if (!model) return false;
 
+        var simpleTask = this.getSimpleTask(projectId);
+        if (simpleTask && !simpleTask.custom) return this.validateSimpleTaskStep(projectId, simpleTask, model);
+
         if (this.isSimpleModeFileOnlyModel(model)) {
             Toast.error('This task requires Advanced mode for file inputs.');
             return false;
@@ -37160,8 +37701,13 @@ const App = {
             const userModel = window._inlineJobData[projectId].userModels?.find(m => m.id === userModelId);
             if (userModel) {
                 window._inlineJobData[projectId].selectedUserModel = userModel;
-                // Render user model input fields in step 2
+                const bw = document.getElementById(`inline-backend-wrap-${projectId}`);
+                if (bw) bw.style.display = 'none';
+                // Render user model input fields in step 2 and update Step 3 run-location review
                 this.renderUserModelInputFields(projectId, userModel);
+                this.renderRunLocationReview(projectId, userModel);
+                const modelCardBtn = document.getElementById(`model-card-btn-${projectId}`);
+                if (modelCardBtn) modelCardBtn.style.display = 'flex';
             }
         }
     },
@@ -37186,11 +37732,12 @@ const App = {
                         </svg>
                     </div>
                     <div>
-                        <h4 style="margin: 0; font-weight: 600; color: var(--color-text-primary);">${escapeHtml(userModel.model_name)}</h4>
-                        <p style="margin: 0; font-size: 0.85rem; color: var(--color-text-secondary);">${escapeHtml(userModel.model_description || 'Custom model')}</p>
+                        <h4 style="margin: 0; font-weight: 600; color: var(--color-text-primary);">${escapeHtml(userModel.runs_on ? String(userModel.model_name || 'Custom Model').replace(/\s*\((?:FyreFly Cloud (?:GPU|CPU)|self-hosted)\)\s*$/i, '') : (userModel.model_name || 'Custom Model'))}</h4>
+                        <p style="margin: 0; font-size: 0.85rem; color: var(--color-text-secondary);">${escapeHtml(String(userModel.model_description || 'Custom model').replace(/\s*Managed by Server Settings -> Model Library\.?\s*$/i, ''))}</p>
                     </div>
                 </div>
-                <div style="display: flex; gap: var(--space-3); font-size: 0.8rem; color: var(--color-text-muted);">
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: 0.8rem; color: var(--color-text-muted);">
+                    ${userModel.runs_on ? ModelRegistry.locationBadge({ runs_on: userModel.runs_on }) : ''}
                     <span style="display: flex; align-items: center; gap: 4px;">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                         ~${userModel.estimated_runtime_seconds || 60}s
@@ -37224,11 +37771,11 @@ const App = {
                         inputHtml = `
                             <input type="number" class="form-input" id="${fieldId}" name="${field.name}"
                                 ${field.required ? 'required' : ''}
-                                value="${field.default || ''}"
+                                value="${field.default ?? ''}"
                                 ${field.min !== undefined ? `min="${field.min}"` : ''}
                                 ${field.max !== undefined ? `max="${field.max}"` : ''}
-                                ${field.step !== undefined ? `step="${field.step}"` : ''}
-                                placeholder="${field.placeholder || ''}">
+                                step="${field.step !== undefined ? field.step : 'any'}"
+                                placeholder="${escapeHtml(field.placeholder || '')}">
                         `;
                         break;
 
@@ -37245,7 +37792,7 @@ const App = {
                         const options = (field.options || []).map(opt => {
                             const optValue = typeof opt === 'object' ? opt.value : opt;
                             const optLabel = typeof opt === 'object' ? opt.label : opt;
-                            const selected = optValue === field.default ? 'selected' : '';
+                            const selected = String(optValue) === String(field.default ?? '') ? 'selected' : '';
                             return `<option value="${escapeHtml(optValue)}" ${selected}>${escapeHtml(optLabel)}</option>`;
                         }).join('');
                         inputHtml = `
@@ -37258,7 +37805,7 @@ const App = {
 
                     case 'file':
                         // Filter files based on allowed extensions
-                        const allowedExt = field.extensions || ['.pdb', '.sdf', '.mol', '.mol2', '.fasta', '.txt'];
+                        const allowedExt = field.extensions || ['.pdb', '.cif', '.mmcif', '.sdf', '.mol', '.mol2', '.smi', '.fasta', '.csv', '.txt'];
                         const filteredFiles = files.filter(f => {
                             const ext = '.' + f.filename.split('.').pop().toLowerCase();
                             return allowedExt.some(e => e.toLowerCase() === ext);
@@ -37415,22 +37962,68 @@ const App = {
             escapeHtml((opts && opts.title) || 'Your Custom Models') + '</h4></div>'
         );
 
+        const asNormalCard = Boolean(opts && opts.asNormalCard);
         userModels.forEach(um => {
+            const rawTitle = String(um.model_name || 'Custom Model');
+            const locBadge = um.runs_on ? ModelRegistry.locationBadge({ runs_on: um.runs_on }) : '';
+            const cleanTitle = (asNormalCard && locBadge)
+                ? rawTitle.replace(/\s*\((?:FyreFly Cloud (?:GPU|CPU)|self-hosted)\)\s*$/i, '')
+                : rawTitle;
+            const umName = escapeHtml(cleanTitle);
+            const umDesc = escapeHtml(String(um.model_description || 'Custom analysis pipeline').replace(/\s*Managed by Server Settings -> Model Library\.?\s*$/i, ''));
+            const paramCount = Array.isArray(um.input_schema) ? um.input_schema.length : 0;
+
+            if (asNormalCard) {
+                const cfg = ModelRegistry.libraryTheme(um);
+                const pattern = cfg.p || patternTypes[um.id % patternTypes.length](cfg.c);
+                const taskPill = cfg.task || (um.library_category || 'analysis');
+                const outFmt = String(um.output_format || 'json').toUpperCase();
+                html += `<div class="model-selection-card" data-model-id="user-${um.id}" data-user-model="true" onclick="App.selectUserModelCard(this, ${projectId}, ${um.id})" tabindex="0" role="button" style="position:relative;padding:0;height:100%;border:none;border-radius: var(--r-ui, 0px);transition:all 0.3s cubic-bezier(0.4,0,0.2,1);overflow:hidden;background:var(--color-bg-secondary);box-shadow:0 4px 6px -1px rgba(0,0,0,0.1),0 2px 4px -1px rgba(0,0,0,0.06);cursor:pointer;">
+                    <svg style="position:absolute;top:0;right:0;width:100px;height:100px;opacity:1;" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet">${pattern}</svg>
+                    <div style="position:absolute;inset:0;background:${cfg.g};opacity:0.12;"></div>
+                    <div style="position:relative;z-index:1;padding:24px;width:100%;height:100%;display:flex;flex-direction:column;">
+                        <div style="margin-bottom:20px;">
+                            <div style="display:inline-block;padding:8px 14px;background:${cfg.c}20;border-radius: var(--r-ui, 0px);margin-bottom:12px;">
+                                <span style="font-size:12px;font-weight:700;color:${cfg.c};text-transform:uppercase;letter-spacing:0.05em;">${escapeHtml(cfg.n)}</span>
+                            </div>
+                            <h3 style="font-size:20px;font-weight:800;color:var(--color-text-primary);margin:0 0 8px 0;line-height:1.2;">${umName}</h3>
+                            <p style="font-size:13px;color:var(--color-text-secondary);margin:0;line-height:1.4;">${escapeHtml(cfg.d)}</p>
+                        </div>
+                        <div style="width:60px;height:60px;background:${cfg.g};border-radius: var(--r-ui, 0px);display:flex;align-items:center;justify-content:center;margin-bottom:16px;box-shadow:0 8px 16px ${cfg.c}30;">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">${cfg.icon}</svg>
+                        </div>
+                        <p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">${umDesc}</p>
+                        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;">
+                            <span style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:6px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                                ${escapeHtml(taskPill)}
+                            </span>
+                            ${locBadge}
+                            <span style="display:inline-flex;align-items:center;padding:6px 10px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">${escapeHtml(outFmt)}</span>
+                            <span data-runtime-badge="1" style="display:inline-flex;align-items:center;padding:6px 12px;background:rgba(34,197,94,0.16);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:#22c55e;">Ready</span>
+                            ${App.researchPreviewBadge()}
+                        </div>
+                        <button type="button" class="model-card-link" data-model-id="user-${um.id}" onclick="event.stopPropagation(); App.showDetailedModelCard(${projectId}, 'user-${um.id}')" title="Open the full model card — in-depth description, usage tips and author links" style="margin-top:14px;width:100%;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:9px 12px;background:transparent;border:1px solid ${cfg.c}33;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:${cfg.c};cursor:pointer;transition:all 0.2s;letter-spacing:0.02em;" onmouseover="this.style.background='${cfg.c}14';this.style.borderColor='${cfg.c}66';" onmouseout="this.style.background='transparent';this.style.borderColor='${cfg.c}33';">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                            <span>Model card</span>
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>
+                        </button>
+                    </div>
+                </div>`;
+                return;
+            }
+
             const colorIndex = um.id % colorPalette.length;
             const patternIndex = um.id % patternTypes.length;
             const umc = colorPalette[colorIndex];
             const umg = 'linear-gradient(135deg, ' + umc + ', ' + umc + 'dd)';
             const ump = patternTypes[patternIndex](umc);
-            const umName = escapeHtml(um.model_name || 'Custom Model');
-            const umDesc = escapeHtml(um.model_description || 'Custom analysis pipeline');
             const umType = (um.model_type || 'CUSTOM').toUpperCase();
-            const locBadge = um.runs_on ? ModelRegistry.locationBadge({ runs_on: um.runs_on }) : '';
-            const paramCount = Array.isArray(um.input_schema) ? um.input_schema.length : 0;
 
             html += '<div class="model-selection-card" data-model-id="user-' + um.id + '" data-user-model="true" onclick="App.selectUserModelCard(this, ' + projectId + ', ' + um.id + ')" tabindex="0" role="button" style="position:relative;padding:0;height:100%;border:none;border-radius: var(--r-ui, 0px);transition:all 0.3s cubic-bezier(0.4,0,0.2,1);overflow:hidden;background:var(--color-bg-secondary);box-shadow:0 4px 6px -1px rgba(0,0,0,0.1),0 2px 4px -1px rgba(0,0,0,0.06);cursor:pointer;">' +
                 '<svg style="position:absolute;top:0;right:0;width:100px;height:100px;opacity:1;" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMin meet">' + ump + '</svg>' +
                 '<div style="position:absolute;inset:0;background:' + umg + ';opacity:0.12;"></div>' +
-                '<div style="position:relative;z-index:1;padding:24px;">' +
+                '<div style="position:relative;z-index:1;padding:24px;width:100%;height:100%;display:flex;flex-direction:column;">' +
                     '<div style="margin-bottom:16px;">' +
                         '<div style="display:inline-block;padding:6px 12px;background:' + umc + '20;border-radius: var(--r-ui, 0px);margin-bottom:12px;">' +
                             '<span style="font-size:11px;font-weight:700;color:' + umc + ';text-transform:uppercase;letter-spacing:0.05em;">' + umType + '</span>' +
@@ -37438,7 +38031,7 @@ const App = {
                         '<h3 style="font-size:20px;font-weight:800;color:var(--color-text-primary);margin:0 0 8px 0;line-height:1.2;">' + umName + '</h3>' +
                     '</div>' +
                     '<p style="font-size:14px;color:var(--color-text-secondary);line-height:1.6;margin:0 0 16px 0;">' + umDesc + '</p>' +
-                    '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
+                    '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;">' +
                         locBadge +
                         (paramCount > 0 ? '<span style="padding:6px 12px;background:var(--color-bg-tertiary);border-radius: var(--r-ui, 0px);font-size:12px;font-weight:600;color:var(--color-text-secondary);">' + paramCount + ' param' + (paramCount === 1 ? '' : 's') + '</span>' : '') +
                         '<span style="padding:6px 12px;background:' + umc + '20;border-radius: var(--r-ui, 0px);font-size:12px;font-weight:700;color:' + umc + ';">USER</span>' +
@@ -37842,8 +38435,10 @@ const App = {
                             || (document.getElementById(`inline-param-variant_str-${projectId}`)?.value || '').trim()
                             || (document.getElementById(`inline-param-ism_interval-${projectId}`)?.value || '').trim()
                             || (document.getElementById(`inline-param-gene_id-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-cell_conditioning_file-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-cell_conditioning_json-${projectId}`)?.value || '').trim()
                         );
-                        const isAgCoords = model.id === 'alphagenome' && ['interval', 'variant', 'score_variant', 'ism', 'gradients'].includes(String(agMode || '').toLowerCase()) && agAnyCoord;
+                        const isAgCoords = model.id === 'alphagenome' && ['interval', 'variant', 'score_variant', 'ism', 'gradients', 'encode_cells'].includes(String(agMode || '').toLowerCase()) && agAnyCoord;
                         if (validSequences.length === 0 && !isAgCoords) {
                             const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation' || model.task === 'regulatory_genomics' || model.id === 'type-8' || model.id === 'evo2' || model.id === 'alphagenome';
                             Toast.error(isDNA ? 'Please provide at least one DNA sequence' : 'Please provide at least one protein sequence');
@@ -37859,8 +38454,10 @@ const App = {
                             || (document.getElementById(`inline-param-variant_str-${projectId}`)?.value || '').trim()
                             || (document.getElementById(`inline-param-ism_interval-${projectId}`)?.value || '').trim()
                             || (document.getElementById(`inline-param-gene_id-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-cell_conditioning_file-${projectId}`)?.value || '').trim()
+                            || (document.getElementById(`inline-param-cell_conditioning_json-${projectId}`)?.value || '').trim()
                         );
-                        const isAgCoords = model.id === 'alphagenome' && ['interval', 'variant', 'score_variant', 'ism', 'gradients'].includes(String(agMode || '').toLowerCase()) && agAnyCoord;
+                        const isAgCoords = model.id === 'alphagenome' && ['interval', 'variant', 'score_variant', 'ism', 'gradients', 'encode_cells'].includes(String(agMode || '').toLowerCase()) && agAnyCoord;
                         if ((!seq || seq.trim().length === 0) && !isAgCoords) {
                             const isDNA = model.task === 'dna_sequence_generation' || model.task === 'dna_generation' || model.task === 'regulatory_genomics' || model.id === 'type-8' || model.id === 'evo2' || model.id === 'alphagenome';
                             Toast.error(isDNA ? 'Please provide a DNA sequence' : 'Please provide a protein sequence');
@@ -37981,11 +38578,15 @@ const App = {
         if (data.isUserModel && data.selectedUserModel) {
             const userModel = data.selectedUserModel;
 
-            // Update model name
+            // Update model name and run location
             const reviewModelEl = document.getElementById(`review-model-${projectId}`);
             if (reviewModelEl) {
-                reviewModelEl.textContent = userModel.model_name || 'Custom Model';
+                const rawNm = userModel.model_name || 'Custom Model';
+                reviewModelEl.textContent = userModel.runs_on
+                    ? rawNm.replace(/\s*\((?:FyreFly Cloud (?:GPU|CPU)|self-hosted)\)\s*$/i, '')
+                    : rawNm;
             }
+            this.renderRunLocationReview(projectId, userModel);
 
             // Build review summary from user model input fields
             let inputSummary = '';
@@ -38038,6 +38639,23 @@ const App = {
         // Handle official models
         const model = data.models.find(m => m.id === data.selectedModel);
         if (!model) return;
+
+        // Simple mode task: a short plain-language summary instead of the per-model review
+        const reviewTask = data.wizardMode === 'simple' ? this.getSimpleTask(projectId) : null;
+        if (reviewTask && !reviewTask.custom) {
+            const rows = window.SimpleTasks.summary(reviewTask, model, this.collectSimpleTaskValues(projectId, reviewTask, model), data.simpleQuality);
+            const reviewModelEl2 = document.getElementById(`review-model-${projectId}`);
+            if (reviewModelEl2) reviewModelEl2.textContent = model.short_name || model.name || 'Not selected';
+            this.renderRunLocationReview(projectId, model);
+            const reviewInputEl2 = document.getElementById(`review-input-${projectId}`);
+            if (reviewInputEl2) reviewInputEl2.textContent = reviewTask.label;
+            const reviewExtraEl2 = document.getElementById(`review-extra-params-${projectId}`);
+            if (reviewExtraEl2) {
+                reviewExtraEl2.innerHTML = rows.slice(1).map(r =>
+                    `<div class="review-item"><span class="review-label">${escapeHtml(r.label)}</span><span class="review-value">${escapeHtml(r.value)}</span></div>`).join('');
+            }
+            return;
+        }
 
         // Standardized form: use FormReview to build the configuration summary.
         // Falls through to the legacy per-model review only if FormBuilder doesn't
@@ -39716,8 +40334,18 @@ const App = {
             ...(selectedBackend && selectedBackend !== 'auto' ? { execution_backend: selectedBackend } : {}),
         };
 
-        // Simple mode: use default params but follow the same input-source + multi-sequence flow as advanced
-        if (data.wizardMode === 'simple') {
+        // Simple mode task (static/js/simple_tasks.js): the task builds the same payload Advanced sends
+        const simpleTask = data.wizardMode === 'simple' ? this.getSimpleTask(projectId) : null;
+        if (simpleTask && !simpleTask.custom) {
+            const builtTask = await this.buildSimpleTaskJob(projectId, simpleTask, model);
+            if (builtTask.error) {
+                Toast.error(builtTask.error);
+                return;
+            }
+            Object.assign(jobData, builtTask.jobData);
+        }
+        // Simple mode (CellGemma): use default params but follow the same input-source + multi-sequence flow as advanced
+        else if (data.wizardMode === 'simple') {
             jobData.custom_params = {};
             if (model.custom_fields) {
                 model.custom_fields.forEach(function(field) {
@@ -40133,7 +40761,7 @@ const App = {
                 jobData.custom_params.smiles_input_source = 'text';
             }
         }
-        else if (model.id === 'alphagenome') { // Google DeepMind AlphaGenome (6 official analysis modes)
+        else if (model.id === 'alphagenome') { // Google DeepMind AlphaGenome 2 (7 official analysis modes)
             jobData.input_type = 'sequence';
             jobData.custom_params = jobData.custom_params || {};
             if (data.standardized && this.FormBuilder && this.FormBuilder.getSchema(model).length > 0) {
@@ -40145,6 +40773,9 @@ const App = {
                     if (agVal !== '' && agVal !== null && agVal !== undefined) {
                         jobData.custom_params[agKey] = agVal;
                     }
+                }
+                if (!jobData.custom_params.api_version) {
+                    jobData.custom_params.api_version = 'v2';
                 }
                 const mode = String(jobData.custom_params.prediction_mode || 'variant').toLowerCase();
                 if (mode === 'sequence') {
@@ -40175,6 +40806,12 @@ const App = {
                 } else if (mode === 'gradients') {
                     if (!String(jobData.custom_params.gene_id || '').trim()) {
                         Toast.error('Please enter an Ensembl gene ID (e.g. ENSG00000188157)');
+                        return;
+                    }
+                    jobData.sequence = '';
+                } else if (mode === 'encode_cells') {
+                    if (!String(jobData.custom_params.cell_conditioning_file || '').trim() && !String(jobData.custom_params.cell_conditioning_json || '').trim()) {
+                        Toast.error('Please select a single-cell counts file (.h5ad/.csv/.tsv/.json) or paste raw UMI counts');
                         return;
                     }
                     jobData.sequence = '';
@@ -40243,13 +40880,15 @@ const App = {
                 || (window._uniprotFetched?.[projectId] || []).find(e => e.sequence)?.sequence
                 || document.getElementById(`inline-job-sequence-${projectId}`)?.value.trim();
             const isAlphaGenomeCoordMode = model.id === 'alphagenome'
-                && ['interval', 'variant', 'score_variant', 'ism', 'gradients'].includes(String(jobData.custom_params?.prediction_mode || '').toLowerCase())
+                && ['interval', 'variant', 'score_variant', 'ism', 'gradients', 'encode_cells'].includes(String(jobData.custom_params?.prediction_mode || '').toLowerCase())
                 && Boolean(
                     String(jobData.custom_params?.chromosome || '').trim()
                     || String(jobData.custom_params?.interval_str || '').trim()
                     || String(jobData.custom_params?.variant_str || '').trim()
                     || String(jobData.custom_params?.ism_interval || '').trim()
                     || String(jobData.custom_params?.gene_id || '').trim()
+                    || String(jobData.custom_params?.cell_conditioning_file || '').trim()
+                    || String(jobData.custom_params?.cell_conditioning_json || '').trim()
                 );
             if (!rawSequence && !isAlphaGenomeCoordMode) {
                 const sequenceType = this.getInlineSequenceTypeConfig(projectId, model);
@@ -41186,12 +41825,12 @@ const App = {
         }
     },
 
-    // Landing-page Copilot widget: open the panel with a fresh chat and send the question right away.
+    // Landing-page Pandora widget: open the panel with a fresh chat and send the question right away.
     startCopilot(text) {
         if (typeof window.PhonosCopilotStart === 'function') {
             window.PhonosCopilotStart(text);
         } else {
-            Toast.error('Copilot is still loading, try again in a moment.');
+            Toast.error('Pandora is still loading, try again in a moment.');
         }
     },
 
@@ -41205,7 +41844,7 @@ const App = {
 
     // ---- Dashboard widgets: which ones are shown is a per-browser choice -----------------------------
     DASH_WIDGETS: [
-        { id: 'copilot', label: 'Copilot', needsCopilot: true },
+        { id: 'copilot', label: 'Pandora', needsCopilot: true },
         { id: 'kpis', label: 'Metrics' },
         { id: 'shortcuts', label: 'Quick launch' },
         { id: 'activity', label: 'Activity & Jobs' },
@@ -41300,87 +41939,19 @@ const App = {
         document.addEventListener('keydown', this._dashMenuKey, true);
     },
 
-    // ---- Dashboard Copilot widget: a background feed of example prompts, typed out line by line -------
-    // [verb, rest]. Purely decorative: it never reacts to the mouse and is hidden from screen readers.
-    DASH_PROMPT_EXAMPLES: [
-        ['Show me', 'the best structure of human EGFR kinase'],
-        ['Show me', 'which of my jobs failed this week and why'],
-        ['Show me', 'the pocket residues of my last docking result'],
-        ['Show me', 'papers on KRAS G12C inhibitors from 2024'],
-        ['Show me', 'how much compute I used this month'],
-        ['Show me', 'the top-ranked pose in 3D, coloured by confidence'],
-        ['Show me', 'every model I can run right now'],
-        ['Show me', 'what changed in my project since yesterday'],
-        ['Do', 'a variant effect scan on BRCA1 with AlphaGenome'],
-        ['Do', 'a ProteinMPNN redesign of chain A and rank the sequences'],
-        ['Do', 'an ADMET profile for this list of SMILES'],
-        ['Do', 'a literature review on PROTAC linkers and save the key papers'],
-        ['Do', 'a batch of five designs and wait for the results'],
-        ['Do', 'a perturbation prediction for a MYC knockout with CellGemma'],
-        ['Fold', 'this sequence with Boltz-2 and compare it to ESMFold'],
-        ['Dock', 'these ligands against 6LU7 and rank them by score'],
-        ['Compare', 'my last two jobs and plot the scores'],
-        ['Design', 'sgRNAs for a TP53 knockout and plan the off-target check'],
-        ['Find', 'the UniProt entry for the insulin receptor and import it'],
-        ['Find', 'pockets on this protein with P2Rank'],
-        ['Score', 'this mutation list for stability with ThermoMPNN'],
-        ['Generate', 'molecules similar to this scaffold with MolMIM'],
-        ['Open', 'the notebook and plot RMSD for my trajectory'],
-        ['Open', 'the Model Library and tell me what is ready to deploy'],
-        ['Explain', 'this pLDDT plot in plain words'],
-        ['Draft', 'a report with references from my research journal'],
-        ['Summarize', 'my project and suggest the next experiment'],
-        ['Build', 'a knowledge graph of my project\'s proteins and papers'],
-        ['Check', 'this ligand against the Lipinski rules'],
-        ['Search', 'the web for the latest AlphaFold 3 benchmarks'],
-    ],
+    // ---- Dashboard Pandora widget: the shared rotating feed of example prompts -------------------------
+    // The bank and the typing loop live in js/copilot-prompt-examples.js so the page and side panel
+    // show the same examples. Purely decorative: hidden from screen readers and never interactive.
+    DASH_PROMPT_EXAMPLES: (window.PhonosPromptExamples && window.PhonosPromptExamples.prompts) || [],
 
     startDashCopilotStream() {
         const host = document.getElementById('dash-copilot-stream');
-        if (!host) return;
-        const bank = this.DASH_PROMPT_EXAMPLES.slice();
-        for (let i = bank.length - 1; i > 0; i--) {   // shuffle, so the feed differs per visit
-            const j = Math.floor(Math.random() * (i + 1));
-            const t = bank[i]; bank[i] = bank[j]; bank[j] = t;
-        }
-        const MAX_LINES = 7;
-        let next = 0;
-        const makeLine = (pair) => {
-            const line = document.createElement('div');
-            line.className = 'dash-v5-copilot-line';
-            const verb = document.createElement('span');
-            verb.className = 'dash-v5-copilot-verb';
-            verb.textContent = pair[0];
-            const rest = document.createElement('span');
-            line.appendChild(verb);
-            line.appendChild(rest);
-            host.appendChild(line);
-            while (host.children.length > MAX_LINES) host.removeChild(host.firstChild);
-            return { line, rest };
-        };
-        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-            for (let i = 0; i < MAX_LINES; i++) makeLine(bank[i % bank.length]).rest.textContent = ' ' + bank[i % bank.length][1];
-            return;
-        }
-        const step = () => {
-            if (!host.isConnected) return;                        // the dashboard was left: stop
-            if (document.hidden || !host.offsetParent) { setTimeout(step, 1000); return; }   // tab in background or widget hidden: wait
-            const pair = bank[next++ % bank.length];
-            const { line, rest } = makeLine(pair);
-            line.classList.add('is-typing');
-            const text = ' ' + pair[1];
-            let n = 0;
-            const type = () => {
-                if (!host.isConnected) return;
-                n += 1;
-                rest.textContent = text.slice(0, n);
-                if (n < text.length) { setTimeout(type, 18 + Math.random() * 22); return; }
-                line.classList.remove('is-typing');
-                setTimeout(step, 900 + Math.random() * 700);
-            };
-            type();
-        };
-        step();
+        if (!host || !window.PhonosPromptExamples) return;
+        window.PhonosPromptExamples.start(host, {
+            maxLines: 7,
+            lineClass: 'dash-v5-copilot-line',
+            verbClass: 'dash-v5-copilot-verb',
+        });
     },
 
     async showJobDetails(jobId) {
@@ -43907,7 +44478,7 @@ const App = {
     },
 
     // ========================================================================
-    // Project Chat (Direct Member Coworking + Reference Images + @copilot)
+    // Project Chat (Direct Member Coworking + Reference Images + @pandora)
     // ========================================================================
     _projectChatMessages: {},
     _projectChatContext: {},
@@ -43975,7 +44546,7 @@ const App = {
             const messagesEl = document.getElementById('project-chat-messages');
             if (!messagesEl || Number(messagesEl.dataset.projectId) !== pid) return;
             if (data.status === 'thinking') {
-                this._renderChatTyping(true, 'Phonos Copilot is analyzing project context…');
+                this._renderChatTyping(true, 'Phonos Pandora is analyzing project context…');
             } else {
                 this._renderChatTyping(false);
             }
@@ -44039,13 +44610,13 @@ const App = {
         }
         if (sub) {
             const countText = members.length === 1 ? '1 member' : `${members.length} members`;
-            sub.textContent = `${countText} · Share reference images, project files, or tag @copilot`;
+            sub.textContent = `${countText} · Share reference images, project files, or tag @pandora`;
         }
         if (pill && ctx && ctx.copilot) {
             pill.classList.toggle('is-ready', !!ctx.copilot.configured);
             pill.title = ctx.copilot.configured
-                ? `Copilot ready (${ctx.copilot.model || ctx.copilot.provider_label}) — tag @copilot in any message`
-                : 'Tag @copilot for project summaries (add an LLM key in Copilot Settings for full AI & vision)';
+                ? `Pandora ready (${ctx.copilot.model || ctx.copilot.provider_label}) — tag @pandora in any message`
+                : 'Tag @pandora for project summaries (add an LLM key in Pandora Settings for full AI & vision)';
         }
     },
 
@@ -44078,7 +44649,7 @@ const App = {
                             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                         </div>
                         <h4>Start the project conversation</h4>
-                        <p>Collaborate with project members, attach reference images or project files, or mention <code>@copilot</code> to analyze results together.</p>
+                        <p>Collaborate with project members, attach reference images or project files, or mention <code>@pandora</code> to analyze results together.</p>
                    </div>`;
             return;
         }
@@ -44164,8 +44735,8 @@ const App = {
         // links [text](url)
         s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
             '<a href="$2" target="_blank" rel="noopener noreferrer" class="pchat-link">$1</a>');
-        // @copilot special mention pill
-        s = s.replace(/(^|[\s(>])@(copilot)\b/gi,
+        // @pandora / @copilot special mention pill
+        s = s.replace(/(^|[\s(>])@(pandora|copilot)\b/gi,
             '$1<span class="pchat-mention pchat-mention--copilot">@$2</span>');
         // @member mentions
         s = s.replace(/(^|[\s(>])@([a-zA-Z0-9_.-]+)/g,
@@ -44180,9 +44751,9 @@ const App = {
     _renderChatMessage(msg, currentUserId, projectId) {
         const isCopilot = Boolean(msg.is_copilot || msg.message_type === 'copilot');
         const isOwn = !isCopilot && msg.sender_id === currentUserId;
-        const senderName = isCopilot ? 'Phonos Copilot' : (msg.sender_display || msg.sender_username || 'Unknown');
+        const senderName = isCopilot ? 'Phonos Pandora' : (msg.sender_display || msg.sender_username || 'Unknown');
         const avatarInner = isCopilot
-            ? '<img src="/static/img/copilot-protein.svg" class="pchat-copilot-avatar-img" alt="Phonos Copilot">'
+            ? '<img src="/static/img/copilot-protein.svg" class="pchat-copilot-avatar-img" alt="Phonos Pandora">'
             : escapeHtml(senderName.charAt(0).toUpperCase());
         const timeStr = this._formatChatTime(msg.created_at);
         const fullTime = msg.created_at ? new Date(msg.created_at).toLocaleString() : '';
@@ -44409,7 +44980,7 @@ const App = {
             bar.innerHTML = '';
             return;
         }
-        const who = msg.is_copilot ? 'Phonos Copilot' : (msg.sender_display || msg.sender_username || 'Member');
+        const who = msg.is_copilot ? 'Phonos Pandora' : (msg.sender_display || msg.sender_username || 'Member');
         const excerpt = String(msg.content || '').slice(0, 90);
         bar.hidden = false;
         bar.innerHTML = `<span>Replying to <strong>${escapeHtml(who)}</strong>: ${escapeHtml(excerpt)}</span>
@@ -44570,8 +45141,8 @@ const App = {
         const input = document.getElementById('project-chat-input-' + projectId);
         if (!input) return;
         const val = input.value;
-        if (!/(^|\s)@copilot\b/i.test(val)) {
-            input.value = val.trim() ? `@copilot ${val}` : '@copilot ';
+        if (!/(^|\s)@pandora\b/i.test(val)) {
+            input.value = val.trim() ? `@pandora ${val}` : '@pandora ';
         }
         input.focus();
         input.setSelectionRange(input.value.length, input.value.length);
@@ -44582,7 +45153,7 @@ const App = {
         const q = String(query || '').toLowerCase();
         const ctx = this._projectChatContext[projectId] || {};
         const candidates = [
-            { handle: 'copilot', label: 'Phonos Copilot', meta: 'AI assistant · project files, jobs & reference images', isCopilot: true },
+            { handle: 'pandora', label: 'Phonos Pandora', meta: 'AI assistant · project files, jobs & reference images', isCopilot: true },
         ];
         (ctx.members || []).forEach(m => {
             if (!m.username) return;
@@ -44793,7 +45364,7 @@ const App = {
             this.renderProjectChatMessages(projectId);
 
             if (response.copilot_triggered && !response.copilot_message) {
-                this._renderChatTyping(true, 'Phonos Copilot is analyzing project context…');
+                this._renderChatTyping(true, 'Phonos Pandora is analyzing project context…');
                 // Lightweight fallback poll in case WebSocket isn't active
                 const sentId = response.message && response.message.id;
                 setTimeout(async () => {
@@ -50230,7 +50801,7 @@ const App = {
         this._projectGraphs[projectId] = { host, view };
     },
 
-    // Switch to the project's Copilot tab and put the prompt in its composer.
+    // Switch to the project's Pandora tab and put the prompt in its composer.
     _askProjectCopilot(projectId, text) {
         const tab = document.querySelector('.tabs-v2 .tab-v2[data-tab="copilot"]');
         const frame = document.getElementById('project-copilot-frame-' + projectId);
@@ -53340,16 +53911,17 @@ const Chat = {
 
         _alphagenomeSchema() {
             return [
-                { name: 'prediction_mode', type: this.TYPE.SELECT, label: 'Analysis mode',
-                  help: 'Official AlphaGenome User Guide workflows: Ref/Alt variant tracks + scoring, batch scoring, genomic interval, custom DNA, ISM motif attribution, or v2 enhancer-to-gene gradients.',
+                { name: 'prediction_mode', type: this.TYPE.SELECT, label: 'Analysis mode (AlphaGenome 2)',
+                  help: 'Official AlphaGenome 2 workflows: Ref/Alt variant tracks + scoring, batch scoring, genomic interval, custom DNA (single or Ref vs Alt), ISM motif attribution, enhancer-to-gene gradients, or single-cell encoder.',
                   required: true, default: 'variant', group: 'input',
                   options: [
                       { value: 'variant', label: 'Variant tracks + quantitative scoring (Ref vs Alt)' },
                       { value: 'score_variant', label: 'Batch variant scoring only (single / multi-line)' },
                       { value: 'interval', label: 'Reference genomic interval (hg38 / mm10)' },
-                      { value: 'sequence', label: 'Custom / synthetic DNA sequence' },
+                      { value: 'sequence', label: 'Custom / synthetic DNA sequence (single or Ref vs Alt)' },
                       { value: 'ism', label: 'In silico mutagenesis (ISM sequence logo)' },
-                      { value: 'gradients', label: 'Enhancer-to-gene input gradients (API v2)' },
+                      { value: 'gradients', label: 'Enhancer-to-gene input gradients (AlphaGenome 2)' },
+                      { value: 'encode_cells', label: 'Encode single-cell RNA-seq embeddings (AlphaGenome 2)' },
                   ] },
                 { name: 'variant_str', type: this.TYPE.TEXTAREA, label: 'Genetic variant(s)',
                   help: '1-based notation chr:pos:ref>alt (e.g. chr22:36201698:A>C). Enter one variant per line in Batch Variant Scoring mode. Also accepts chr-pos-ref-alt or VCF columns.',
@@ -53364,14 +53936,47 @@ const Chat = {
                   placeholder: 'GATTACA...',
                   showWhen: { field: 'prediction_mode', equals: 'sequence' }, group: 'input', preview: 'sequence' },
                 { name: 'alt_sequence', type: this.TYPE.SEQUENCE, label: 'Alternative (mutated) DNA sequence (optional)',
-                  help: 'Paste the mutated version of the sequence above (SNVs, insertions or deletions) to compare reference vs alternative tracks, as in a variant analysis for DNA that is not in a reference genome. Up to 1,048,576 bp. Leave blank for a single prediction.',
+                  help: 'Paste the mutated version of the sequence above (SNVs, insertions or deletions) to compare reference vs alternative tracks for custom DNA. Up to 1,048,576 bp. Leave blank for a single prediction.',
                   placeholder: 'GATTACA... (same sequence with your mutation)',
                   showWhen: { field: 'prediction_mode', equals: 'sequence' }, group: 'input' },
-                { name: 'gene_id', type: this.TYPE.TEXT, label: 'Target Ensembl gene ID (v2)',
-                  help: 'Ensembl gene ID (e.g. ENSG00000188157). Interval is centered automatically on the gene median TSS.',
+                { name: 'gene_id', type: this.TYPE.TEXT, label: 'Target Ensembl gene ID(s) (AlphaGenome 2)',
+                  help: 'Ensembl gene ID (e.g. ENSG00000188157). Comma-separate up to 6 genes to batch. Interval centers automatically on each gene median TSS.',
                   placeholder: 'ENSG00000188157',
                   showWhen: { field: 'prediction_mode', equals: 'gradients' }, group: 'input' },
+                { name: 'cell_conditioning_file', type: this.TYPE.FILE, label: 'Single-cell raw UMI counts file (.h5ad / .csv / .tsv / .json)',
+                  accept: '.h5ad,.csv,.tsv,.json,.txt',
+                  help: 'Human single-cell raw integer UMI counts keyed by Ensembl gene IDs (ENSG...). Required for Encode Cells (or paste JSON below); optional in other modes to unlock expression conditioning & SC_GENE_EXPRESSION_DENOISED.',
+                  showWhen: { field: 'prediction_mode', in: ['encode_cells', 'variant', 'interval', 'sequence', 'score_variant', 'ism', 'gradients'] }, group: 'input' },
+                { name: 'cell_conditioning_json', type: this.TYPE.TEXTAREA, label: 'Single-cell raw UMI counts (JSON / TSV paste, optional)',
+                  help: 'Alternative to uploading a file: paste {"ENSG00000188157": 12, ...}, a list of cell dicts, or ENSG<tab>count lines (raw integer UMI counts).',
+                  placeholder: '{"ENSG00000188157": 12, "ENSG00000100030": 45}',
+                  showWhen: { field: 'prediction_mode', equals: 'encode_cells' }, group: 'input' },
+                { name: 'cell_condition_name', type: this.TYPE.TEXT, label: 'Expression condition name',
+                  help: 'Label attached to tracks/embeddings when using custom single-cell expression conditioning.',
+                  placeholder: 'stimulated_monocytes',
+                  showWhen: { field: 'prediction_mode', equals: 'encode_cells' }, group: 'input' },
 
+                { name: 'condition', type: this.TYPE.TEXT, label: 'Biological condition(s) — AlphaGenome 2 CURIE(s)',
+                  help: 'Required context for AlphaGenome 2: click presets below, use Live Lookup for all supported_conditions, or comma-separate up to 8 conditions (e.g. EFO:0002067, UBERON:0000178_CL:0001054) to compare cell types side-by-side. Defaults to K562 (human) or Liver (mouse) when left blank.',
+                  default: 'EFO:0002067',
+                  placeholder: 'EFO:0002067, UBERON:0000178_CL:0001054',
+                  liveLookup: 'alphagenome_conditions',
+                  showWhen: { field: 'prediction_mode', in: ['variant', 'score_variant', 'interval', 'sequence', 'ism', 'gradients'] },
+                  group: 'options',
+                  suggestions: [
+                      { value: 'EFO:0002067', label: 'K562', hint: 'K562 erythroleukemia cells — broad observed ENCODE + Hi-C + methylation' },
+                      { value: 'UBERON:0000178_CL:0001054', label: 'Blood CD14+ monocytes', hint: 'Composite v2 tissue + cell type condition' },
+                      { value: 'UBERON:0000178_CL:0000084', label: 'Blood T cells', hint: 'Composite v2 tissue + cell type condition' },
+                      { value: 'UBERON:0000178_CL:0000236', label: 'Blood B cells', hint: 'Composite v2 tissue + cell type condition' },
+                      { value: 'EFO:0001187', label: 'HepG2', hint: 'HepG2 hepatoblastoma cell line' },
+                      { value: 'EFO:0002784', label: 'GM12878', hint: 'GM12878 lymphoblastoid cell line' },
+                      { value: 'UBERON:0001157', label: 'Colon (transverse)' },
+                      { value: 'UBERON:0002107', label: 'Liver (human & mouse)' },
+                      { value: 'UBERON:0000955', label: 'Brain (human & mouse)' },
+                      { value: 'UBERON:0002048', label: 'Lung (human & mouse)' },
+                      { value: 'UBERON:0000948', label: 'Heart (human & mouse)' },
+                      { value: 'UBERON:0002113', label: 'Kidney (human & mouse)' },
+                  ] },
                 { name: 'organism', type: this.TYPE.SELECT, label: 'Organism / genome build',
                   default: 'HOMO_SAPIENS', group: 'options',
                   options: [
@@ -53379,60 +53984,49 @@ const Chat = {
                       { value: 'MUS_MUSCULUS', label: 'Mouse (Mus musculus, mm10)' },
                   ] },
                 { name: 'sequence_length', type: this.TYPE.SELECT, label: 'Context window length',
-                  help: '1 Mb gives maximum long-range accuracy; 16 kb–100 kb runs faster.',
+                  help: '1 Mb gives maximum long-range accuracy (recommended for 3D contacts & E2G gradients); 16 kb–100 kb runs faster.',
                   default: '131072', group: 'options',
+                  showWhen: { field: 'prediction_mode', in: ['variant', 'score_variant', 'interval', 'sequence', 'ism', 'gradients'] },
                   options: [
                       { value: '16384', label: '16 kb (16,384 bp — fastest)' },
                       { value: '131072', label: '100 kb (131,072 bp — balanced)' },
                       { value: '524288', label: '500 kb (524,288 bp — long-range)' },
                       { value: '1048576', label: '1 Mb (1,048,576 bp — maximum accuracy)' },
                   ] },
-                { name: 'requested_outputs', type: this.TYPE.TEXT, label: 'Output types (click to add / remove)',
-                  help: 'The 12 AlphaGenome output types, plus v2 modalities. Polyadenylation is a variant-effect score derived from RNA-seq, so it only produces results in Variant mode. You can also type comma-separated names.',
-                  default: 'RNA_SEQ,DNASE,ATAC,CAGE', placeholder: 'RNA_SEQ,DNASE,ATAC,CAGE,SPLICE_JUNCTIONS,CONTACT_MAPS',
+                { name: 'requested_outputs', type: this.TYPE.TEXT, label: 'Output modalities (click to add / remove)',
+                  help: 'AlphaGenome 2 multimodal tracks (including CpG Methylation, scRNA-seq, scATAC, 5-channel Splice Sites, and 3D Contacts). Polyadenylation is scored from RNA-seq in variant modes.',
+                  default: 'RNA_SEQ,DNASE,ATAC,CAGE,METHYLATION',
+                  placeholder: 'RNA_SEQ,DNASE,ATAC,CAGE,METHYLATION,SPLICE_JUNCTIONS,CONTACT_MAPS',
                   suggestions: [
-                      { value: 'RNA_SEQ', label: 'RNA-seq', hint: 'Gene expression tracks (stranded, per biosample)' },
-                      { value: 'POLYADENYLATION', label: 'Polyadenylation', hint: 'Poly(A) site usage / paQTL effect, scored from RNA-seq. Variant modes only.' },
-                      { value: 'CAGE', label: 'CAGE', hint: 'Transcription start site activity' },
-                      { value: 'PROCAP', label: 'PRO-cap', hint: 'Nascent transcription initiation (API v1 only)' },
+                      { value: 'RNA_SEQ', label: 'RNA-seq', hint: 'Gene expression tracks (stranded)' },
+                      { value: 'METHYLATION', label: 'Methylation (v2)', hint: 'CpG DNA methylation probabilities (AlphaGenome 2)' },
+                      { value: 'CAGE', label: 'CAGE', hint: 'Transcription start site initiation' },
                       { value: 'ATAC', label: 'ATAC-seq', hint: 'Chromatin accessibility' },
                       { value: 'DNASE', label: 'DNase-seq', hint: 'DNase I hypersensitivity' },
                       { value: 'CHIP_TF', label: 'ChIP-TF', hint: 'Transcription factor binding' },
                       { value: 'CHIP_HISTONE', label: 'ChIP-histone', hint: 'Histone modifications' },
-                      { value: 'SPLICE_SITES', label: 'Splice sites', hint: 'Donor / acceptor probability' },
-                      { value: 'SPLICE_SITE_USAGE', label: 'Splice site usage', hint: 'Splice site utilization' },
-                      { value: 'SPLICE_JUNCTIONS', label: 'Splice junctions', hint: 'Exon-exon junction signal (Sashimi arcs)' },
-                      { value: 'CONTACT_MAPS', label: '3D genome contacts', hint: 'Hi-C / Micro-C contact maps' },
-                      { value: 'METHYLATION', label: 'Methylation (v2)', hint: 'DNA methylation (API v2)' },
-                      { value: 'SC_GENE_EXPRESSION', label: 'scRNA-seq (v2)', hint: 'Single-cell gene expression (API v2)' },
-                      { value: 'SC_ATAC', label: 'scATAC (v2)', hint: 'Single-cell ATAC (API v2)' },
+                      { value: 'SPLICE_SITES', label: 'Splice sites', hint: 'Condition-specific 5-channel donor / acceptor probabilities' },
+                      { value: 'SPLICE_SITE_USAGE', label: 'Splice site usage', hint: 'Splice site utilization fraction' },
+                      { value: 'SPLICE_JUNCTIONS', label: 'Splice junctions', hint: 'Exon-exon junction counts (Sashimi arcs)' },
+                      { value: 'CONTACT_MAPS', label: '3D contacts', hint: 'Hi-C / Micro-C 2D chromatin contact maps' },
+                      { value: 'SC_GENE_EXPRESSION', label: 'scRNA-seq (v2)', hint: 'Single-cell gene expression in CPM (AlphaGenome 2)' },
+                      { value: 'SC_ATAC', label: 'scATAC (v2)', hint: 'Single-cell ATAC chromatin accessibility (AlphaGenome 2)' },
+                      { value: 'SC_GENE_EXPRESSION_DENOISED', label: 'Denoised scRNA (v2)', hint: 'Requires single-cell expression conditioning' },
+                      { value: 'POLYADENYLATION', label: 'Polyadenylation', hint: 'paQTL poly(A) site usage effect (variant modes)' },
                   ],
                   showWhen: { field: 'prediction_mode', in: ['variant', 'interval', 'sequence'] }, group: 'options' },
-                { name: 'ontology_terms', type: this.TYPE.TEXT, label: 'Tissue / cell-type ontology CURIEs or v2 condition',
-                  help: 'Examples: UBERON:0001157 (colon), UBERON:0002048 (lung), EFO:0002067 (K562), or v2 composite UBERON:0000178_CL:0001054 (blood CD14+ monocytes). Leave blank for all.',
-                  placeholder: 'UBERON:0001157, EFO:0002067', group: 'options',
-                  suggestions: [
-                      { value: 'UBERON:0001157', label: 'Colon (transverse)' },
-                      { value: 'UBERON:0002048', label: 'Lung' },
-                      { value: 'UBERON:0002107', label: 'Liver' },
-                      { value: 'UBERON:0000955', label: 'Brain' },
-                      { value: 'UBERON:0000948', label: 'Heart' },
-                      { value: 'EFO:0002067', label: 'K562' },
-                      { value: 'EFO:0001187', label: 'HepG2' },
-                      { value: 'EFO:0002784', label: 'GM12878' },
-                  ] },
                 { name: 'run_variant_scorers', type: this.TYPE.BOOLEAN, label: 'Quantitative variant scoring',
-                  checkboxLabel: 'Run official variant_scorers (tidy_scores table + downloadable TSV)',
+                  checkboxLabel: 'Run official AlphaGenome 2 variant_scorers (tidy_scores table + downloadable TSV)',
                   default: true, showWhen: { field: 'prediction_mode', equals: 'variant' }, group: 'options' },
                 { name: 'variant_scorers', type: this.TYPE.TEXT, label: 'Variant scorers (optional, click to add / remove)',
-                  help: 'Leave blank to use RECOMMENDED_VARIANT_SCORERS matching the selected output types, or enter "recommended" for all. Polyadenylation scores paQTL effects on poly(A) site usage.',
+                  help: 'Leave blank to score all selected modalities, or pick "recommended" for the full AlphaGenome 2 scorer suite (up to 23 scorers including Methylation & Polyadenylation).',
                   placeholder: 'recommended',
                   suggestions: [
-                      { value: 'recommended', label: 'Recommended set', hint: 'All recommended scorers for the organism' },
+                      { value: 'recommended', label: 'Recommended set (all)', hint: 'Full AlphaGenome 2 recommended scorer set' },
                       { value: 'RNA_SEQ', label: 'RNA-seq' },
+                      { value: 'METHYLATION', label: 'Methylation (v2)', hint: 'Per-CpG site methylation variant impact (1201 bp window)' },
                       { value: 'POLYADENYLATION', label: 'Polyadenylation', hint: 'paQTL: proximal vs distal poly(A) site usage' },
                       { value: 'CAGE', label: 'CAGE' },
-                      { value: 'PROCAP', label: 'PRO-cap' },
                       { value: 'ATAC', label: 'ATAC-seq' },
                       { value: 'DNASE', label: 'DNase-seq' },
                       { value: 'CHIP_TF', label: 'ChIP-TF' },
@@ -53440,7 +54034,9 @@ const Chat = {
                       { value: 'SPLICE_SITES', label: 'Splice sites' },
                       { value: 'SPLICE_SITE_USAGE', label: 'Splice site usage' },
                       { value: 'SPLICE_JUNCTIONS', label: 'Splice junctions' },
-                      { value: 'CONTACT_MAPS', label: '3D genome contacts' },
+                      { value: 'CONTACT_MAPS', label: '3D contacts' },
+                      { value: 'SC_GENE_EXPRESSION', label: 'scRNA-seq (v2)' },
+                      { value: 'SC_ATAC', label: 'scATAC (v2)' },
                   ],
                   showWhen: { field: 'prediction_mode', in: ['variant', 'score_variant'] }, group: 'options' },
                 { name: 'ism_interval', type: this.TYPE.TEXT, label: 'ISM target sub-interval (optional)',
@@ -53458,24 +54054,36 @@ const Chat = {
                       { value: 'ATAC', label: 'ATAC (CenterMask 501 bp)' },
                       { value: 'CAGE', label: 'CAGE (CenterMask 501 bp)' },
                       { value: 'RNA_SEQ', label: 'RNA_SEQ (GeneMask LFC)' },
+                      { value: 'METHYLATION', label: 'METHYLATION (CpG 1201 bp, v2)' },
+                      { value: 'SC_ATAC', label: 'SC_ATAC (CenterMask 1201 bp, v2)' },
+                      { value: 'SC_GENE_EXPRESSION', label: 'SC_GENE_EXPRESSION (GeneMask LFC, v2)' },
                       { value: 'CHIP_TF', label: 'CHIP_TF (CenterMask 501 bp)' },
                       { value: 'CHIP_HISTONE', label: 'CHIP_HISTONE (CenterMask 2001 bp)' },
+                      { value: 'SPLICE_SITES', label: 'SPLICE_SITES (GeneMask Splicing)' },
+                      { value: 'SPLICE_SITE_USAGE', label: 'SPLICE_SITE_USAGE (GeneMask Splicing)' },
                   ] },
-                { name: 'gradient_output', type: this.TYPE.SELECT, label: 'Gradient output modality (v2)',
+                { name: 'gradient_output', type: this.TYPE.SELECT, label: 'Gradient output modality (AlphaGenome 2)',
                   default: 'RNA_SEQ', showWhen: { field: 'prediction_mode', equals: 'gradients' }, group: 'options',
                   options: [
                       { value: 'RNA_SEQ', label: 'RNA_SEQ (Bulk RNA-seq)' },
                       { value: 'SC_GENE_EXPRESSION', label: 'SC_GENE_EXPRESSION (Single-cell)' },
-                      { value: 'SC_GENE_EXPRESSION_DENOISED', label: 'SC_GENE_EXPRESSION_DENOISED' },
+                      { value: 'SC_GENE_EXPRESSION_DENOISED', label: 'SC_GENE_EXPRESSION_DENOISED (requires cell_conditioning)' },
                   ] },
 
-                { name: 'api_version', type: this.TYPE.SELECT, label: 'API version',
-                  help: 'Auto uses v1 by default and switches to v2 whenever v2-only modalities, Observed-only filtering, composite conditions, or Gradients mode are selected.',
-                  default: 'auto', group: 'advanced',
+                { name: 'api_version', type: this.TYPE.SELECT, label: 'AlphaGenome API version',
+                  help: 'AlphaGenome 2 (v2) is used by default across all workflows. Select v1 only for legacy PRO-cap or gnomAD v1 quantile scores.',
+                  default: 'v2', group: 'advanced',
                   options: [
-                      { value: 'auto', label: 'Auto (recommended)' },
-                      { value: 'v1', label: 'AlphaGenome v1' },
-                      { value: 'v2', label: 'AlphaGenome v2' },
+                      { value: 'v2', label: 'AlphaGenome 2 (v2 — default)' },
+                      { value: 'auto', label: 'Auto (AlphaGenome 2 / v2)' },
+                      { value: 'v1', label: 'AlphaGenome 1 (v1 legacy)' },
+                  ] },
+                { name: 'model_version', type: this.TYPE.SELECT, label: 'AlphaGenome 2 checkpoint',
+                  help: 'ALL_FOLDS is the distilled production model; FOLD_1 holds out fold3/fold4 with cell-encoder leak masking for benchmarking.',
+                  default: 'ALL_FOLDS', group: 'advanced',
+                  options: [
+                      { value: 'ALL_FOLDS', label: 'ALL_FOLDS (distilled production — default)' },
+                      { value: 'FOLD_1', label: 'FOLD_1 (cross-validation held-out fold)' },
                   ] },
                 { name: 'strand', type: this.TYPE.SELECT, label: 'Strand filter',
                   help: 'Maps to AlphaGenome Output.filter_to_strand().',
@@ -53487,13 +54095,36 @@ const Chat = {
                       { value: '.', label: 'Unstranded only (.)' },
                   ] },
                 { name: 'observed_only', type: this.TYPE.BOOLEAN, label: 'Observed experimental tracks only (v2)',
-                  checkboxLabel: 'Drop imputed tracks (Output.filter_to_observed; auto-uses v2)',
+                  checkboxLabel: 'Keep only imputation_mode == "observed" tracks (Output.filter_to_observed)',
                   default: false, group: 'advanced' },
+                { name: 'include_active_scorers', type: this.TYPE.BOOLEAN, label: 'Include active-allele scorers (*_ACTIVE)',
+                  checkboxLabel: 'Also score max(REF, ALT) absolute activity alongside directional LFC/diff scores',
+                  default: false, showWhen: { field: 'prediction_mode', in: ['variant', 'score_variant'] }, group: 'advanced' },
                 { name: 'run_interval_scorers', type: this.TYPE.BOOLEAN, label: 'Interval gene scoring',
-                  checkboxLabel: 'Also run score_interval() for per-gene expression scores',
+                  checkboxLabel: 'Also run score_interval() for per-gene expression/epigenomic scores',
                   default: false, showWhen: { field: 'prediction_mode', equals: 'interval' }, group: 'advanced' },
+                { name: 'interval_scorers', type: this.TYPE.TEXT, label: 'Interval scorer modalities',
+                  help: 'Comma-separated output types for GeneMaskScorer (e.g. RNA_SEQ,ATAC,METHYLATION,SC_GENE_EXPRESSION).',
+                  placeholder: 'RNA_SEQ',
+                  showWhen: { field: 'prediction_mode', equals: 'interval' }, group: 'advanced' },
+                { name: 'interval_scorer_width', type: this.TYPE.SELECT, label: 'Interval scorer width',
+                  default: '', showWhen: { field: 'prediction_mode', equals: 'interval' }, group: 'advanced',
+                  options: [
+                      { value: '', label: 'Auto (largest valid width ≤ interval)' },
+                      { value: '501', label: '501 bp' },
+                      { value: '2001', label: '2,001 bp' },
+                      { value: '10001', label: '10,001 bp' },
+                      { value: '100001', label: '100,001 bp' },
+                      { value: '200001', label: '200,001 bp' },
+                  ] },
+                { name: 'interval_scorer_agg', type: this.TYPE.SELECT, label: 'Interval scorer aggregation',
+                  default: 'MEAN', showWhen: { field: 'prediction_mode', equals: 'interval' }, group: 'advanced',
+                  options: [
+                      { value: 'MEAN', label: 'MEAN' },
+                      { value: 'SUM', label: 'SUM' },
+                  ] },
                 { name: 'zoom_bp', type: this.TYPE.NUMBER, label: 'Variant zoom window (bp)',
-                  help: 'High-resolution Ref vs Alt track zoom window centered on the variant (default 4096 bp).',
+                  help: 'High-resolution Ref vs Alt track zoom window centered on the variant (default 4,096 bp).',
                   default: 4096, min: 256, max: 65536, step: 256,
                   showWhen: { field: 'prediction_mode', equals: 'variant' }, group: 'advanced' },
             ];
@@ -53556,7 +54187,7 @@ const Chat = {
                             placeholder="${escapeHtml(field.placeholder || '')}"
                             value="${escapeHtml(defaultVal)}"
                             style="font-family:var(--font-mono);"
-                            oninput="App.FormBuilder._onFieldInput('${projectId}','${escapeHtml(field.name)}', this)">${this._renderSuggestionChips(field, projectId, defaultVal)}`;
+                            oninput="App.FormBuilder._onFieldInput('${projectId}','${escapeHtml(field.name)}', this)">${this._renderSuggestionChips(field, projectId, defaultVal)}${this._renderLiveLookup(field, projectId)}`;
                     break;
                 }
                 case this.TYPE.TEXTAREA: {
@@ -53771,6 +54402,99 @@ const Chat = {
             if (idx >= 0) tokens.splice(idx, 1); else tokens.push(String(value));
             input.value = tokens.join(',');
             this._onFieldInput(projectId, name, input);
+            // Also sync any live lookup chips rendered for this field
+            const liveBox = document.getElementById(`fb-live-results-${name}-${projectId}`);
+            if (liveBox) {
+                const chosen = new Set(this._splitTokens(input.value).map(t => t.toUpperCase()));
+                liveBox.querySelectorAll('[data-fb-chip]').forEach(btn => {
+                    const on = chosen.has(String(btn.getAttribute('data-fb-chip')).toUpperCase());
+                    btn.classList.toggle('active', on);
+                    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+                });
+            }
+        },
+
+        _renderLiveLookup(field, projectId) {
+            if (field.liveLookup !== 'alphagenome_conditions') return '';
+            const fname = escapeHtml(field.name);
+            const pid = escapeHtml(String(projectId));
+            return `
+                <div class="fb-live-lookup" style="margin-top:8px;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <button type="button" class="btn btn-secondary btn-sm"
+                            style="font-size:11px;padding:3px 10px;"
+                            onclick="App.FormBuilder._toggleLiveLookupPanel('${pid}','${fname}')">
+                            Browse AlphaGenome 2 conditions
+                        </button>
+                        <span style="font-size:11px;color:var(--text-muted);">Search live supported biosamples &amp; composite tissue+cell-type CURIEs</span>
+                    </div>
+                    <div id="fb-live-panel-${fname}-${pid}" style="display:none;margin-top:8px;padding:10px;border:1px solid var(--border-color);border-radius:var(--radius-sm);background:var(--bg-surface);">
+                        <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+                            <input type="text" class="form-input" id="fb-live-query-${fname}-${pid}"
+                                placeholder="Filter by tissue, cell type, or CURIE (e.g. monocyte, liver, EFO:0002067)..."
+                                style="flex:1;font-size:12px;padding:5px 8px;"
+                                onkeydown="if(event.key==='Enter'){event.preventDefault();App.FormBuilder._lookupAlphaGenomeConditions('${pid}','${fname}');}">
+                            <button type="button" class="btn btn-primary btn-sm"
+                                style="font-size:11px;padding:5px 10px;"
+                                onclick="App.FormBuilder._lookupAlphaGenomeConditions('${pid}','${fname}')">Search</button>
+                        </div>
+                        <div id="fb-live-status-${fname}-${pid}" style="font-size:11px;color:var(--text-muted);margin-bottom:6px;"></div>
+                        <div id="fb-live-results-${fname}-${pid}" class="filter-chips" style="gap:6px;max-height:170px;overflow-y:auto;"></div>
+                    </div>
+                </div>`;
+        },
+
+        _toggleLiveLookupPanel(projectId, fieldName) {
+            const panel = document.getElementById(`fb-live-panel-${fieldName}-${projectId}`);
+            if (!panel) return;
+            const opening = panel.style.display === 'none';
+            panel.style.display = opening ? 'block' : 'none';
+            if (opening && !panel.dataset.loaded) {
+                panel.dataset.loaded = '1';
+                this._lookupAlphaGenomeConditions(projectId, fieldName);
+            }
+        },
+
+        async _lookupAlphaGenomeConditions(projectId, fieldName) {
+            const statusEl = document.getElementById(`fb-live-status-${fieldName}-${projectId}`);
+            const resultsEl = document.getElementById(`fb-live-results-${fieldName}-${projectId}`);
+            const qEl = document.getElementById(`fb-live-query-${fieldName}-${projectId}`);
+            if (!statusEl || !resultsEl) return;
+            const orgInput = document.getElementById(this._inputId('organism', projectId));
+            const organism = (orgInput && orgInput.value) || 'HOMO_SAPIENS';
+            const q = (qEl && qEl.value || '').trim();
+            statusEl.textContent = 'Querying AlphaGenome 2 supported conditions...';
+            resultsEl.innerHTML = '';
+            try {
+                const url = `/api/alphagenome/metadata?api_version=v2&live=1&organism=${encodeURIComponent(organism)}&q=${encodeURIComponent(q)}`;
+                const resp = await fetch(url, { credentials: 'same-origin' });
+                const data = await resp.json();
+                const items = Array.isArray(data.live_conditions) && data.live_conditions.length
+                    ? data.live_conditions
+                    : (Array.isArray(data.curated_presets) ? data.curated_presets : []);
+                const input = document.getElementById(this._inputId(fieldName, projectId));
+                const chosen = new Set(this._splitTokens(input ? input.value : '').map(t => t.toUpperCase()));
+                if (data.live_error) {
+                    statusEl.textContent = `Showing curated presets (${data.live_error})`;
+                } else if (Array.isArray(data.live_conditions) && data.live_conditions.length) {
+                    statusEl.textContent = `Showing ${items.length} of ${data.live_condition_count || items.length} live AlphaGenome 2 conditions (${organism}). Click to toggle (up to 8).`;
+                } else {
+                    statusEl.textContent = items.length ? `Showing ${items.length} curated conditions for ${organism}.` : 'No matching conditions found.';
+                }
+                resultsEl.innerHTML = items.slice(0, 80).map(item => {
+                    const curie = String(item.curie || '');
+                    const label = String(item.label || curie);
+                    const obs = Number(item.observed_count || 0);
+                    const active = chosen.has(curie.toUpperCase());
+                    const badge = obs > 0 ? ` (${obs} obs)` : '';
+                    const hint = item.biosample_type ? `${curie} — ${item.biosample_type}` : curie;
+                    return `<button type="button" class="filter-chip${active ? ' active' : ''}" data-fb-chip="${escapeHtml(curie)}"
+                        aria-pressed="${active ? 'true' : 'false'}" title="${escapeHtml(hint)}"
+                        onclick="App.FormBuilder._toggleSuggestion('${escapeHtml(String(projectId))}','${escapeHtml(fieldName)}', this.getAttribute('data-fb-chip'))">${escapeHtml(label)}${escapeHtml(badge)}</button>`;
+                }).join('');
+            } catch (err) {
+                statusEl.textContent = `Lookup failed: ${err && err.message ? err.message : 'network error'}`;
+            }
         },
 
         // Live preview panel - one per group, or one master panel

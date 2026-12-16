@@ -66,7 +66,7 @@
     const icon = (name) => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${ICONS[name] || ''}</svg>`;
     const VIEW_OF_PANEL = Object.fromEntries(Object.entries(VIEWS).map(([v, d]) => [d[0], v]));
     const CSS = ['admin_hub.css', 'admin_containers.css', 'admin_endpoints.css', 'admin_access.css', 'admin_library.css', 'server_views.css', 'deps_installer.css'];
-    const JS = ['hub_dialog.js', 'admin_models.js', 'admin_library_tabs.js', 'admin_ollama.js', 'admin_databases.js', 'admin_containers.js', 'admin_endpoints.js', 'admin_access.js', 'deps_installer.js', 'admin_hub.js'];
+    const JS = ['hub_dialog.js', 'admin_models.js', 'admin_library_tabs.js', 'admin_ollama.js', 'admin_databases.js', 'admin_cloud.js', 'admin_containers.js', 'admin_endpoints.js', 'admin_access.js', 'deps_installer.js', 'admin_hub.js'];
     // Fallback cache-buster: this script's own query string (?m=<mtime> from url_for). The fragment
     // normally sends mtime-stamped URLs for every hub file (data-assets), so each file busts on its own.
     const OWN_QUERY = (() => { try { return new URL(document.currentScript.src).search; } catch (e) { return ''; } })();
@@ -195,7 +195,10 @@
         if (pageTitle) { pageTitle.removeAttribute('data-i18n'); pageTitle.textContent = title; }
         highlight(view);
         if (!isAdmin()) {
-            contentArea.innerHTML = `<div class="sv-page"><div class="sv-denied card"><div class="card-header"><h2 class="card-title">${esc(title)}</h2></div><div class="card-body"><p>${esc(T('sv.adminOnly', 'Only lab administrators can open this page.'))}</p></div></div></div>`;
+            const extraAction = view === 'model-library'
+                ? `<a class="btn btn-primary btn-sm" href="/custom-models">${esc(T('byom.title', 'Custom Models'))}</a>`
+                : '';
+            contentArea.innerHTML = `<div class="sv-page" style="max-width:36rem;margin:0 auto;"><div class="sv-denied card"><div class="card-header"><h2 class="card-title">${esc(title)}</h2></div><div class="card-body"><p style="margin:0 0 16px;">${esc(T('sv.adminOnly', 'Only lab administrators can open this page.'))}</p><div style="display:flex;gap:8px;flex-wrap:wrap;"><a class="btn btn-secondary btn-sm" href="#dashboard">${esc(T('nav.dashboard', 'Dashboard'))}</a>${extraAction}</div></div></div></div>`;
             return;
         }
         const seq = window.Views && window.Views._loadSeq;

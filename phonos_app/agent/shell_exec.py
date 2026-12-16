@@ -1,13 +1,13 @@
 """Run commands for the assistant inside the user's Phonos Shell container.
 
-This is the bridge between Copilot and the terminal drawer: the same per-admin
+This is the bridge between Pandora and the terminal drawer: the same per-admin
 container (``phonos-shell-u<id>``), the same ``phonos`` CLI, the same user
 permissions.  Nothing runs on the Phonos host itself.
 
 A command run:
 
 1. starts the container if needed (the terminal does the same),
-2. copies the Copilot workspace in as ``~/copilot`` (tar over the Docker API),
+2. copies the Pandora workspace in as ``~/copilot`` (tar over the Docker API),
 3. runs ``bash -lc`` in ``~/copilot`` with a hard ``timeout -s KILL``, without a
    TTY, collecting stdout/stderr (capped),
 4. copies ``~/copilot`` back, so files the command wrote appear in the
@@ -284,4 +284,4 @@ def _audit(user_id: int, command: str, result: dict, container: str = "") -> Non
                      "files_changed": len(result.get("files_changed") or [])},
         )
     except Exception as exc:  # noqa: BLE001 - auditing must never break the run
-        logger.debug("Copilot shell audit failed: %s", json.dumps(str(exc)))
+        logger.debug("Pandora shell audit failed: %s", json.dumps(str(exc)))

@@ -1,12 +1,22 @@
-{# Evo2 job output — Sequence tab. Rendered by static/js/evo2_output.js from #evo2-data. #}
+{# Evo 2 job output — Sequence tab. Rendered by static/js/evo2_output.js from #evo2-data. #}
+{% set has_probs = evo2_view.has_probs %}
+{% set seed_len = evo2_view.stats.seed_length or 0 %}
+{% set total_len = evo2_view.stats.total_length or (seed_len + (evo2_view.stats.generated_length or 0)) %}
 <div class="evo2-view" id="evo2-sequence">
     <div class="evo2-toolbar">
-        <div class="evo2-seg" role="radiogroup" aria-label="Colour bases by">
-            {% if evo2_view.has_probs %}
-            <button type="button" role="radio" data-color="prob" aria-checked="true" data-i18n="viewOutput.evo2.colorProb">Probability</button>
-            {% endif %}
-            <button type="button" role="radio" data-color="base" aria-checked="{{ 'false' if evo2_view.has_probs else 'true' }}" data-i18n="viewOutput.evo2.colorBase">Base</button>
-            <button type="button" role="radio" data-color="none" aria-checked="false" data-i18n="viewOutput.evo2.colorNone">Plain</button>
+        <div class="evo2-toolbar-left">
+            <div class="evo2-seg" role="radiogroup" aria-label="Strand view">
+                <button type="button" role="radio" data-strand="dna" aria-checked="true">DNA 5'→3'</button>
+                <button type="button" role="radio" data-strand="rc" aria-checked="false" data-i18n="viewOutput.evo2.revCompShort">Rev. comp.</button>
+                <button type="button" role="radio" data-strand="rna" aria-checked="false">RNA</button>
+            </div>
+            <div class="evo2-seg" role="radiogroup" aria-label="Colour bases by">
+                {% if has_probs %}
+                <button type="button" role="radio" data-color="prob" aria-checked="true" data-i18n="viewOutput.evo2.colorProb">Probability</button>
+                {% endif %}
+                <button type="button" role="radio" data-color="base" aria-checked="{{ 'false' if has_probs else 'true' }}" data-i18n="viewOutput.evo2.colorBase">Base</button>
+                <button type="button" role="radio" data-color="none" aria-checked="false" data-i18n="viewOutput.evo2.colorNone">Plain</button>
+            </div>
         </div>
         <div class="evo2-find">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
@@ -16,32 +26,55 @@
             <button type="button" class="btn btn-secondary btn-sm" id="evo2-motif-next" aria-label="Next match" disabled>›</button>
         </div>
         <div class="evo2-actions">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.copy('full')" data-i18n="viewOutput.evo2.copyAll">Copy all</button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.copy('generated')" data-i18n="viewOutput.evo2.copyGenerated">Copy generated</button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.downloadFasta('full')" data-i18n="viewOutput.evo2.downloadFasta">Download FASTA</button>
+            {% if seed_len %}
+            <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.copy('view', this)" data-i18n="viewOutput.evo2.copyAll">Copy all</button>
+            {% endif %}
+            <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.copy('view-generated', this)" data-i18n="viewOutput.evo2.copyGenerated">Copy generated</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.downloadFasta('view')" data-i18n="viewOutput.evo2.downloadFasta">Download FASTA</button>
         </div>
     </div>
 
-    <div class="evo2-legend evo2-legend-row" id="evo2-legend-prob" aria-hidden="true">
-        {% if evo2_view.stats.seed_length %}<span><i class="evo2-swatch evo2-seed-swatch"></i><span data-i18n="viewOutput.evo2.seedInput">seed (your input)</span></span>{% endif %}
-        <span><i class="evo2-swatch evo2-bin-0"></i>&lt;30%</span>
-        <span><i class="evo2-swatch evo2-bin-1"></i>30–50%</span>
-        <span><i class="evo2-swatch evo2-bin-2"></i>50–80%</span>
-        <span><i class="evo2-swatch evo2-bin-3"></i>≥80%</span>
-    </div>
-    <div class="evo2-legend evo2-legend-row" id="evo2-legend-base" aria-hidden="true" hidden>
-        {% if evo2_view.stats.seed_length %}<span><i class="evo2-swatch evo2-seed-swatch"></i><span data-i18n="viewOutput.evo2.seedInput">seed (your input)</span></span>{% endif %}
-        <span><b class="evo2-nt-text-A">A</b></span><span><b class="evo2-nt-text-C">C</b></span>
-        <span><b class="evo2-nt-text-G">G</b></span><span><b class="evo2-nt-text-T">T</b></span>
+    <div class="evo2-seq-subbar">
+        <div class="evo2-legend evo2-legend-row" id="evo2-legend-prob" aria-hidden="true"{% if not has_probs %} hidden{% endif %}>
+            {% if seed_len %}<span><i class="evo2-swatch evo2-seed-swatch"></i><span data-i18n="viewOutput.evo2.seedInput">seed (your input)</span></span>{% endif %}
+            <span><i class="evo2-swatch evo2-bin-0"></i>&lt;30%</span>
+            <span><i class="evo2-swatch evo2-bin-1"></i>30–50%</span>
+            <span><i class="evo2-swatch evo2-bin-2"></i>50–80%</span>
+            <span><i class="evo2-swatch evo2-bin-3"></i>≥80%</span>
+        </div>
+        <div class="evo2-legend evo2-legend-row" id="evo2-legend-base" aria-hidden="true"{% if has_probs %} hidden{% endif %}>
+            {% if seed_len %}<span><i class="evo2-swatch evo2-seed-swatch"></i><span data-i18n="viewOutput.evo2.seedInput">seed (your input)</span></span>{% endif %}
+            <span><b class="evo2-nt-text-A">A</b> Adenine</span>
+            <span><b class="evo2-nt-text-C">C</b> Cytosine</span>
+            <span><b class="evo2-nt-text-G">G</b> Guanine</span>
+            <span><b class="evo2-nt-text-T" id="evo2-legend-t">T</b> <span id="evo2-legend-t-name">Thymine</span></span>
+        </div>
+        <div class="evo2-legend evo2-legend-row" id="evo2-legend-none" aria-hidden="true" hidden>
+            {% if seed_len %}<span><i class="evo2-swatch evo2-seed-swatch"></i><span data-i18n="viewOutput.evo2.seedInput">seed (your input)</span></span>{% endif %}
+            <span>{{ total_len }} bp</span>
+        </div>
+        <div class="evo2-quick-motifs">
+            {% if seed_len %}
+            <button type="button" class="evo2-motif-chip" onclick="Evo2View.jumpToJunction()">Jump to junction</button>
+            {% endif %}
+            {% for m in ['ATG', 'TAA', 'TAG', 'TGA', 'CG'] %}
+            <button type="button" class="evo2-motif-chip" onclick="Evo2View.searchMotif('{{ m }}', true)"><code>{{ m }}</code></button>
+            {% endfor %}
+        </div>
     </div>
 
-    {% if evo2_view.has_probs %}
-    <canvas id="evo2-strip" class="evo2-strip" height="14" title="Click to jump to a position"></canvas>
-    {% endif %}
+    <canvas id="evo2-strip" class="evo2-strip" height="12" title="Click to jump to a position"></canvas>
 
-    <div id="evo2-seq" class="evo2-seq" data-color="{{ 'prob' if evo2_view.has_probs else 'base' }}" tabindex="0" aria-label="Sequence"></div>
+    <div id="evo2-seq" class="evo2-seq" data-color="{{ 'prob' if has_probs else 'base' }}" tabindex="0" aria-label="Sequence"></div>
 
     <div class="evo2-info" id="evo2-info" aria-live="polite">
-        <span class="evo2-info-empty" data-i18n="viewOutput.evo2.infoHint">Hover or click a base to see its position and probability.</span>
+        <span class="evo2-info-empty" data-i18n="{{ 'viewOutput.evo2.infoHint' if has_probs else 'viewOutput.evo2.infoHintNoProb' }}">
+            {% if has_probs %}Hover or click a base to see its position and probability.{% else %}Hover or click a base to inspect its position and context.{% endif %}
+        </span>
     </div>
+
+    <details class="evo2-details evo2-card-details" id="evo2-frames-details">
+        <summary data-i18n="viewOutput.evo2.sixFrame">Six-frame translation</summary>
+        <div id="evo2-frames" class="evo2-frames"></div>
+    </details>
 </div>

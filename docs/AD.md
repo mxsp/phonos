@@ -465,11 +465,11 @@ docker-compose up -d          # Starts web + worker + database
 
 | Guide | Description |
 |-------|-------------|
-| [Quick Start](production/QUICK_START.md) | Get up and running in 5 minutes |
-| [Bridge API Reference](production/USER_MODELS_API_REFERENCE.md) | Full API spec for custom models |
-| [Bridge API Quick Reference](production/USER_MODELS_QUICK_REFERENCE.md) | One-page cheat sheet |
-| [Custom Model README](production/USER_MODELS_README.md) | Worker implementation guide |
-| [Deploy Guide](deploy/DEPLOY.md) | Self-hosted deployment instructions |
+| [Quick Start](../production/QUICK_START.md) | Get up and running in 5 minutes |
+| [Bridge API Reference](../production/USER_MODELS_API_REFERENCE.md) | Full API spec for custom models |
+| [Bridge API Quick Reference](../production/USER_MODELS_QUICK_REFERENCE.md) | One-page cheat sheet |
+| [Custom Model README](../production/USER_MODELS_README.md) | Worker implementation guide |
+| [Deploy Guide](../deploy/DEPLOY.md) | Self-hosted deployment instructions |
 
 ---
 

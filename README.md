@@ -1,7 +1,7 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
 > [!CAUTION]
-> **ACTIVE BETA RELEASE (`v1.9.454`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
+> **ACTIVE BETA RELEASE (`v1.9.999`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
 
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
@@ -36,12 +36,14 @@
 - **Dual Isolated Modes Always Included** (modeled on [Gimel](https://github.com/mxsp/gimel)):
   - **Playground (`:5040`)** — Isolated SQLite sandbox pre-seeded with a folded 3D mini-protein structure (`pLDDT` confidence B-factors) and starter RDKit/3D Python notebook (`--reset` anytime).
   - **Production (`:5041`)** — Clean laboratory database (SQLite out-of-the-box or PostgreSQL 16 + Redis 7 + ZeroMQ MRS broker via Docker Compose), encrypted API key vault, audit logs, and local-network guard (`PHONOS_LOCALNET_ONLY=1`).
-- **One-Click Self-Hosted Bio-AI Containers (`Server Settings → Model Library`)** — Detect local CPU/RAM/NVIDIA GPU resources, scan the LAN for existing model servers, or build and launch 18+ containerized open-source models locally or over SSH/TCP (`ssh://user@host`, `tcp://host:2375`) with zero code changes.
-- **Data-Locality Transparency (`Where models run`)** — Every built-in and custom model displays live routing badges (`This server`, `Lab network`, `External server`, or `NVIDIA cloud`) resolved dynamically against active workers, admin overrides, and provider base URLs. Self-hosted models automatically rank ahead of cloud NIM endpoints in job creation dropdowns.
+- **One-Click Self-Hosted Bio-AI Containers & On-Demand Routing (`Server Settings → Model Library`)** — Detect local CPU/RAM/NVIDIA GPU resources, scan the LAN for existing model servers, or build and launch 28+ containerized open-source models (34 catalog entries) locally, over SSH/TCP, on paired Remote Workers, or dynamically via **FyreFly Cloud GPU** with automatic `local → FyreFly Cloud GPU → NVIDIA` backend priority routing, on-demand boot/idle shutdown, adaptive timeouts, and curated Model Library job cards.
+- **Simple vs Advanced Job Wizard & Welcome Research Profile** — Non-specialist users can start from **9 plain-language task cards** with Fast/Standard/High quality presets ([`docs/model-lists-simple-advanced.md`](./docs/model-lists-simple-advanced.md)), while specialists get full parameter forms and per-backend controls; a first-login Welcome Wizard optionally captures research context and UI preferences.
+- **Data-Locality Transparency (`Where models run`)** — Every built-in and custom model displays live routing badges (`This server`, `Lab network`, `External server`, `FyreFly Cloud GPU`, or `NVIDIA cloud`) resolved dynamically against active workers, admin overrides, and provider base URLs. Self-hosted models automatically rank ahead of cloud NIM endpoints in job creation dropdowns.
 - **Bring Your Own Model (BYOM) & External Worker Bridge (`/custom-models`)** — Register internal endpoints via 5 protocols (`direct_http`, `nvidia_nim`, `openai_compat`, `huggingface`, `webhook_bridge`) with live endpoint probing, encrypted upstream auth headers, AES-256-GCM + HMAC-SHA256 signed pull-worker bridges (`wk_` keys), and 1-click result persistence.
-- **Zero-SMTP Local Account Manager & Local Collaboration** — Manage accounts purely via `username` + `password` through the browser First-Run Setup Wizard (`/setup`), Admin Panel (`/admin/accounts`), or CLI (`phonos accounts`), combining **4 Global Lab Roles** (`Admin`, `Scientist`, `Operator`, `Viewer`) with per-project RBAC (`Manager`, `Contributor`, `Viewer`) and zero-email local username project invitations.
-- **Zero-Docker Stateful Python Notebook & Mol\* 3D Viewer** — Execute Python (`show_smiles`, `show_structure`, Matplotlib, RDKit, BioPython) in a zero-dependency local Python kernel with seamless upgrade to Docker container isolation, paired with an interactive Mol\* 3D workspace (`pLDDT` coloring, Ångström distance ruler `M`, coordinate export `D`, and Copilot snapshot `A`).
-- **Discovery Copilot (`/agent`), Direct Project Chat & Phonos Shell** — 70+ typed scientific tools powered by local LLMs (`Ollama`, `LM Studio`, `vLLM`) or cloud providers (`Gemini`, `Anthropic`, `OpenAI`, `OpenRouter`, `Groq`), real-time **Direct Project Chat** with reference image uploads/paste/drop + fullscreen lightbox, project file links, `@copilot` shared-thread mentions, an inside-project `Chat | Copilot` switch + `Full Window` Team Chat workspace (`#chat/project/<id>`), and an integrated admin Linux shell drawer (`deploy/shell/`).
+- **FyreFly Cloud GPU Pool, Console & OpenAPI v1 (`/fyrefly-cloud/console`, `/api/cloud/docs`)** — Optional Nebius spot-GPU relay with GPU-time cost ledger, customer accounts & budgets, `ffc_` API keys with rotation, automatic self-healing health checks (`/api/cloud/v1/healthz`), and OpenAPI 3.1 documentation (`/api/cloud/v1/openapi.json`).
+- **Zero-SMTP Local Account Manager & Local Collaboration** — Manage accounts purely via `username` + `password` through the browser First-Run Setup Wizard (`/setup`), Admin Panel (`/admin/accounts`), or CLI (`phonos accounts`), combining **4 Global Lab Roles** (`Admin`, `Scientist`, `Operator`, `Viewer`) with per-project RBAC (`Manager`, `Contributor`, `Viewer`), live notifications sidebar, and zero-email local username project invitations.
+- **Zero-Docker Stateful Python Notebook, Kernel Console & Rich Output Viewers** — Execute Python (`show_smiles`, `show_structure`, Matplotlib, RDKit, BioPython) in a zero-dependency local Python kernel with live interactive kernel console and seamless upgrade to Docker container isolation, paired with an interactive Mol\* 3D workspace (`pLDDT` coloring, Ångström distance ruler `M`, coordinate export `D`, Copilot snapshot `A`) and rich output views for AlphaGenome, Arc Evo 2, ProteinMPNN, and custom models.
+- **Phonos Pandora (`/agent`), Helios, Scientific Teams & Direct Project Chat** — 100+ typed scientific tools powered by local LLMs (`Ollama`, `LM Studio`, `vLLM`) or cloud providers (`Gemini`, `Anthropic`, `OpenAI`, `OpenRouter`, `Groq`), Harness² hindsight verification & deterministic scientific verifier, **Helios** parallel HTML+SVG session visualizer, 3-tier **Hierarchical Scientific Teams** & long-horizon campaigns (shared blackboard, Pareto ledger, hypothesis tree, domain playbooks, park-and-wake), admin LLM allowlists & custom model aliases, real-time **Direct Project Chat** (`@copilot`, image attachments, `Full Window` Team Chat), and an integrated admin Linux shell drawer (`deploy/shell/`).
 - **Project Knowledge Graph & One-Click Auto-Map (`POST /api/agent/graph/auto-map`)** — Automatically extract and link project members, notebooks, PDB/mmCIF structures & ligands, FASTA UniProt/Protein/Gene/Organism records, SMILES/ChEMBL/PubChem compounds, PMID/DOI/arXiv papers, job input/output chains, and chat references into an interactive project knowledge graph (with optional LLM semantic enrichment).
 
 ---
@@ -60,9 +62,11 @@
 | **Complexes** | **OpenFold3** | `8107` | Apache-2.0 (gated HF weights) | Required (40 GB+ VRAM) | Yes (`openfold3`) | Requires `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms |
 | **Complexes** | **AlphaFold 3** | `8111` | CC-BY-NC-SA-4.0 code / GDM terms (non-commercial) | Required (40 GB+ VRAM) | Yes (`alphafold3`) + Containers tab | Runtime download of authorized weights (GCS / custom URL / private HF repo after terms acceptance) or bind-mount `af3.bin.zst` & DBs in Containers |
 | **Complexes** | **Protenix** | `8117` | Apache-2.0 | Required (24 GB+ VRAM) | Catalog / External (`Use existing server`) | Connect external Protenix endpoint |
+| **Dynamics** | **BioEmu-2** | `8135` | MIT | Required (24 GB+ VRAM, CC 7.5+) | Yes (`bioemu2`) | All-atom biomolecular conformational ensembles & co-folding |
 | **Protein Design** | **ProteinMPNN** | `8102` | MIT | Optional (fast on CPU) | Yes (`proteinmpnn`) | Weights shipped with repo (~50 MB) |
 | **Protein Design** | **RFdiffusion** | `8106` | BSD-3-Clause | Required (12 GB+ VRAM) | Yes (`rfdiffusion`) | De novo backbone design via contig maps |
 | **Protein Design** | **LigandMPNN** | `8114` | MIT | Optional (fast on CPU) | Yes (`ligandmpnn`) | ProteinMPNN that sees ligands, metals and nucleic acids; fix or redesign chains and residues |
+| **Protein Design** | **ThermoMPNN** | `8132` | MIT | Optional (CPU friendly) | Yes (`thermompnn`) | Structure-based ΔΔG stability & site-saturation mutagenesis (~46 MB bundled weights) |
 | **Protein Design** | **ProtGPT2** | `8118` | MIT / Apache-2.0 (upstream inconsistent, verify) | Optional (CPU friendly) | Yes (`protgpt2`) | Generates novel protein sequences (unconditional) |
 | **Single-cell** | **CellGemma** | `8119` | Apache-2.0 | Recommended (20 GB+ VRAM; CPU possible with ~32 GB RAM) | Yes (`cellgemma`) | Predicts transcriptional responses of single cells to drugs, CRISPR knockdowns and cytokines (Google DeepMind, Gemma 4 E4B); interactive **CellGemma Studio** at `/cellgemma` |
 | **Docking** | **DiffDock-L** | `8104` | MIT | Recommended (12 GB+ VRAM) | Yes (`diffdock`) | Ligand pose prediction from SMILES, SDF, or MOL2 |
@@ -70,12 +74,14 @@
 | **Docking** | **P2Rank** | `8129` | MIT | None (CPU Java) | Yes (`p2rank`) | Binding-pocket detection in seconds |
 | **Docking** | **AutoDock Vina** / **Uni-Mol V2** | `8115` / `8123` | Apache-2.0 / MIT | Optional / Recommended | Catalog / External | Connect external REST servers |
 | **Small Molecules** | **ChemBERTa-2** | `8131` | MIT code; no license on the Hugging Face weights page (verify) | Optional (CPU friendly) | Yes (`chemberta`) | Molecular embeddings from SMILES lists (up to 64 lines) |
+| **Small Molecules** | **ADMET-AI** | `8124` | MIT | Optional (CPU friendly) | Yes (`admet-ai`) | 41 ADMET & 11 RDKit physicochemical properties + DrugBank percentiles from SMILES/SDF |
+| **Small Molecules** | **REINVENT 4** | `8134` | Apache-2.0 | Optional (CPU friendly) | Yes (`reinvent4`) | De novo generation, Mol2Mol optimization, R-group & linker design |
 | **Small Molecules** | **GenMol** / **MolMIM** | `8109` / `8110` | NVIDIA Open Model / Proprietary | Recommended / Required | Cloud NIM / External | Cloud NVIDIA NIM (`MolMIM` non-commercial; `GenMol` NGC weights) |
 | **Genomics** | **Evo 2 (7B / 1B)** | `8105` | Apache-2.0 (code and weights) | Required (24 GB+ VRAM) | Yes (`evo2`) | DNA/RNA autoregressive sequence generation |
 | **Genomics** | **AlphaGenome** | `8121` | Apache-2.0 code / DeepMind Model Terms (non-commercial, HF gated) | Required (24 GB+ VRAM) | Yes (`alphagenome`) + Hosted API | Regulatory tracks & variant effects up to 1 Mb DNA; runs via hosted Google DeepMind API (`ALPHAGENOME_API_KEY`) or self-hosted JAX container (`google/alphagenome-all-folds`) |
 | **Genomics** | **DNABERT-2** | `8125` | Apache-2.0 (Hugging Face page declares none; verify) | Optional (CPU supported) | Yes (`dnabert2`) | DNA sequence embeddings |
 | **Genomics** | **Nucleotide Transformer v2** | `8126` | CC-BY-NC-SA-4.0 (non-commercial; terms must be accepted before deploy) | Optional (CPU supported) | Yes (`nucleotide-transformer`) | 50M / 100M / 250M / 500M genomic embeddings |
-| **Embeddings / Search** | **ESM-2** / **ProtT5-XL** | `8113` / `8130` | MIT / MIT code + AFL-3.0 weights | Optional / Recommended | Yes (`esm2`, `prott5`) | Protein language-model vector embeddings |
+| **Embeddings / Search** | **ESM-2** / **AMPLIFY** / **ProtT5-XL** | `8113` / `8133` / `8130` | MIT / MIT / MIT + AFL-3.0 | Optional / Optional / Recommended | Yes (`esm2`, `amplify`, `prott5`) | Protein language-model embeddings & zero-shot mutation scoring |
 | **Embeddings / Search** | **Foldseek** | `8127` | GPL-3.0 | None (CPU tool) | Yes (`foldseek`) | Fast structural similarity search against PDB (~1 GB auto-fetched) |
 | **Embeddings / Search** | **ProstT5** | `8116` | MIT | Recommended (8 GB+ VRAM, ~24 GB RAM) | Yes (`prostt5`) | Sequence ↔ Foldseek 3Di structure tokens, inverse folding, embeddings (~11 GB weights) |
 
@@ -306,6 +312,7 @@ Phonos issues typed API tokens (`secrets.token_urlsafe(32)`, stored only as SHA-
 | `mk_` | **Model-Specific Key** | Scoped to a single custom BYOM model (`/api/user-models/<id>/api-keys`). |
 | `pj_` | **Project-Wide Key** | Scoped to all custom models assigned to a project (`/api/projects/<id>/api-keys`). |
 | `wk_` | **External Worker Bridge Key** | Authenticates remote GPU workers polling Phonos (`webhook_bridge` or standard built-in external bridge `/api/worker/...`), supporting rate limits, **AES-256-GCM** encrypted payloads, and **HMAC-SHA256** signed headers (`X-Timestamp`, `X-Signature`). |
+| `ffc_` | **FyreFly Cloud GPU Key** | Authenticates client Phonos servers or API callers against `/api/cloud/v1/*` (`Authorization: Bearer ffc_<id>_<secret>`), with per-key scopes, model/IP allowlists, USD budgets, and zero-downtime rotation. |
 
 ---
 
@@ -356,10 +363,11 @@ Phonos eliminates mandatory SMTP mail-server setup while maintaining defense-in-
 
 ## Interactive 3D Viewer, Stateful Notebook, Copilot & Phonos Shell
 
-- **Mol\* 3D Molecular Workspace (`static/js/phonos_viewer.js`)**: Renders `.pdb`, `.mmcif`/`.cif`, `.sdf`, and `.mol2` predictions with AlphaFold/ESMFold `pLDDT` confidence coloring, binding-pocket focus, Ångström distance measurements (`M`), structure comparison, coordinate export (`D`), and 1-click snapshot sharing to Discovery Copilot (`A`).
-- **Stateful Notebook IDE (`docs/notebook_ide.md`)**: Runs Python scripts and `phonos_lib` (`get_project`, `ModelManager`, `FileManager`) with serialized per-session execution, 500-event output buffering across tab reloads, inline 3D molecule rendering, optional Docker sandbox kernels, and Wolfram Language cell evaluation.
-- **Discovery Copilot (`docs/agent-lab.md`)**: Right-hand assistant sidebar (`Ctrl+Shift+A`) and full `/agent` lab workspace with 70+ typed tools, RDKit ADMET/QED checks, saturation mutagenesis scanning, reversible write audit log, and compare-and-set execution history.
-- **Copilot artifacts, knowledge graph & workflows**: versioned artifacts (reports, CSV tables, SVG figures, code, PDB/SDF, sandboxed HTML) with an Artifacts tab; a per-project knowledge graph (built-in, optional Neo4j mirror with read-only Cypher) with a Graph tab and project importer; a Workflows tab for pipelines and flow runs; a Connections view of LLM, Docker, model containers, graph and provider-key status. Long chats are kept within a configurable context budget, and each tool call reports its duration. See section 14 of `docs/agent-lab.md`.
+- **Mol\* 3D Molecular Workspace & Domain Output Viewers (`static/js/phonos_viewer.js`)**: Renders `.pdb`, `.mmcif`/`.cif`, `.sdf`, and `.mol2` predictions with AlphaFold/ESMFold `pLDDT` confidence coloring, binding-pocket focus, Ångström distance measurements (`M`), structure comparison, coordinate export (`D`), and 1-click snapshot sharing to Pandora (`A`), alongside rich interactive viewers for AlphaGenome regulatory tracks, Arc Evo 2 sequences, ProteinMPNN backbone/sequence runs, and custom model outputs.
+- **Stateful Notebook IDE & Kernel Console (`docs/notebook_ide.md`)**: Runs Python scripts and `phonos_lib` (`get_project`, `ModelManager`, `FileManager`) with serialized per-session execution, live interactive kernel console sharing session state, 500-event output buffering across tab reloads, inline 3D molecule rendering, optional Docker sandbox kernels, and Wolfram Language cell evaluation.
+- **Phonos Pandora / Discovery Copilot (`docs/agent-lab.md`)**: Right-hand assistant sidebar (`Ctrl+Shift+A`) and full `/agent` lab workspace with 100+ typed tools, RDKit ADMET/QED checks, saturation mutagenesis scanning, admin LLM allowlists & custom model aliases, reversible write audit log, and compare-and-set execution history.
+- **Pandora artifacts, Helios, knowledge graph & workflows**: Versioned artifacts with diff inspection (`/api/agent/artifacts/<uid>/diff`); **Helios** (`agent/helios.py`) parallel sandbox-safe HTML5+SVG session visualizer; per-project knowledge graph (built-in + optional Neo4j read-only mirror) with one-click **Auto-Map**; Workflows tab; and a Connections view of LLM, Docker, model containers, graph, and provider-key status.
+- **Pandora harness, scientific teams & campaigns (`docs/pandora-harness.md`)**: Deterministic programmatic claim verifier + hindsight reviewer reading each final answer backwards against tool results; persistent global and project-scoped lessons ledger with `scripts/propose_harness.py` / `/api/agent/harness/propose`; 3-tier **Hierarchical Scientific Teams** (`PI → Team Lead → Leaf Subagent`) with shared blackboard, Pareto candidate ledger, branching hypothesis tree, park-and-wake jobs, and on-demand domain playbooks. Ports the portable parts of [Harness²](https://github.com/google-research/harness2).
 - **Phonos Shell (`deploy/shell/`)**: Admin-only Alpine Linux terminal drawer built automatically by Docker (`phonos/shell:1`) with bash completion, `curl`, `jq`, and the pre-authenticated `phonos` API CLI (`phonos routes`, `phonos call`, `phonos get/post/put/patch/delete`, `phonos download`).
 
 ---
@@ -422,28 +430,31 @@ Key environment variables (`.env.example`):
 - **[Reference Database Containers](./deploy/databases/README.md)** — `colabfold` / MMseqs2 local database container setup (`:8120`).
 - **[Remote Workers](./deploy/remote-worker/README.md)** — Pair other Docker machines as Model Library deploy targets (LAN or Cloudflare Tunnel), mutual-TLS Docker filter, setup/start scripts.
 - **[Distributed GPU Workers Guide](./deploy/workers/README.md)** — Docker Compose & Kubernetes deployment for Redis/ZeroMQ GPU worker nodes.
-- **[Discovery Copilot Architecture](./docs/agent-lab.md)** — Tool registry, streaming contract, page context sanitization, and write audit log.
-- **[Notebook IDE Guide](./docs/notebook_ide.md)** — Kernel lifecycle, serialized execution queue, 500-message replay buffer, and Wolfram sessions.
-- **[Model I/O Chaining](./docs/model_io.md)** · **[Quantum Integration](./docs/quantum.md)** · **[Permission & Security Model](./docs/PERMISSION_AND_SECURITY_FIXES.md)** · **[Trusted Tester Program](./docs/trusted_tester_program.md)** · **[Architecture Roadmap](./docs/architecture/README.md)**.
+- **[Phonos Pandora (Discovery Copilot) Architecture](./docs/agent-lab.md)** — Tool registry, streaming contract, page context sanitization, Helios, scientific teams, campaigns, and model access controls.
+- **[Pandora Harness, Hindsight & Teams Reference](./docs/pandora-harness.md)** — Backpropagation reviewer, deterministic verifier, lessons ledger, `propose_harness.py`, 3-tier scientific teams, and Helios.
+- **[Simple vs Advanced Model Lists](./docs/model-lists-simple-advanced.md)** — Task-driven Simple mode cards, Advanced mode parameter catalog, and backend routing behavior.
+- **[Notebook IDE Guide](./docs/notebook_ide.md)** — Kernel lifecycle, interactive kernel console, serialized execution queue, 500-message replay buffer, and Wolfram sessions.
+- **[Model I/O Chaining](./docs/model_io.md)** · **[Quantum Integration](./docs/quantum.md)** · **[Permission & Security Model](./docs/PERMISSION_AND_SECURITY_FIXES.md)** · **[Trusted Tester Program](./docs/trusted_tester_program.md)** · **[Architecture Roadmap](./docs/architecture/README.md)** · **Live FyreFly Cloud API Docs** (`/api/cloud/docs` & `/api/cloud/v1/openapi.json` when running).
 
 ### Repository Layout
 
 ```text
-phonos_app/           Flask + Socket.IO web app, RBAC, Notebook kernel, Model Library & Copilot
-  agent/              Discovery Copilot (local Ollama/vLLM + cloud LLMs, ADMET, pLDDT & BYOM tools)
-  helpers/            Lab accounts, crypto/provider vault, BYOM runner, model catalog/deploy, locality, updater
-  routes/             REST & Socket.IO blueprints (/api/admin, /api/models, /api/user-models, /api/shell, ...)
+phonos_app/           Flask + Socket.IO web app, RBAC, Notebook kernel, Model Library, FyreFly Cloud & Pandora
+  agent/              Phonos Pandora (Harness², hindsight judge, verifier, Helios, scientific teams, campaigns & tools)
+  helpers/            Lab accounts, crypto/provider vault, BYOM runner, model catalog/deploy, backend router, FyreFly Cloud ledger/health, updater
+  routes/             REST & Socket.IO blueprints (/api/admin, /api/models, /api/user-models, /api/cloud/v1, /api/welcome, /api/shell, ...)
   cli.py              Unified `phonos` CLI (playground, production, both, accounts, setup, update, deps, admin-gui)
   launcher.py         Dual-mode Playground (:5040) & Production (:5041) supervisor
 production/           PostgreSQL/SQLite migrations, ZeroMQ MRS broker (`mrs.py`), workers & vault crypto
 phonos_lib/           Python helper library for notebooks (`get_project`, `ModelManager`, `FileManager`)
-static/ & templates/  Mol* 3D viewer (`phonos_viewer.js`), Notebook IDE, Copilot UI, Model Library & Admin views
-deploy/               LAN installer (`install-server.sh`), 18+ model containers (`models/`), `databases/`, `workers/`, `shell/`
+phonos_mcp/           Bundled local MCP servers (RDKit chemistry, scientific statistics & platform tools)
+static/ & templates/  Mol* 3D viewer, Notebook IDE, Pandora UI, Simple/Advanced wizard, FyreFly Cloud Console & Admin views
+deploy/               LAN installer (`install-server.sh`), 28+ model containers (`models/`), `databases/`, `workers/`, `shell/`
   remote-worker/      Remote Worker setup/control scripts (`phonos-worker.sh`, `phonos-worker.ps1`)
 phonos_local_worker.py  Remote Worker process (pairing, filtered Docker API over mutual TLS, tunnel bridge)
 examples/             Reference `custom_model_server.py` BYOM HTTP starter
-docs/                 Deep technical guides, architecture notes, API key & security references
-scripts/              Zero-dependency `install-ui.py` wizard, `setup.sh` (Linux/macOS) & `setup.ps1` (Windows)
+docs/                 Deep technical guides, Pandora harness notes, API key & security references
+scripts/              Zero-dependency `install-ui.py` wizard, `setup.sh`, `setup.ps1`, `ci-tests.sh` & `propose_harness.py`
 packaging/            PyInstaller spec, Linux binary builder & Windows Inno Setup (`Phonos-Setup-x64.exe`)
 tests/                Unit & integration test suites (`pytest`)
 ```

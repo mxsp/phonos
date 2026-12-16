@@ -1,4 +1,4 @@
-"""The tool tree: every deferred Copilot tool lives at a node of one tree.
+"""The tool tree: every deferred Pandora tool lives at a node of one tree.
 
 A model that is offered 200 tool schemas on every step pays for them in tokens, latency and worse tool
 choice.  Here the tools hang on a tree (``chem.rdkit.sar``, ``docs.pdf``, ``scholar.network`` …):

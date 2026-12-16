@@ -1,4 +1,4 @@
-"""Phonos Copilot — an in-app assistant with a typed, context-aware tool catalog.
+"""Phonos Pandora — an in-app assistant with a typed, context-aware tool catalog.
 
 The package is deliberately self-contained: it uses the existing Flask app,
 session authentication and database helpers, and it adds only its own tables
@@ -12,7 +12,7 @@ __all__ = ["register_agent_routes"]
 
 
 def _unbuffer_sse(app) -> None:
-    """Send Copilot's SSE events immediately.
+    """Send Pandora's SSE events immediately.
 
     eventlet's WSGI server batches response writes until 4 KB.  A turn that waits
     for the user's approval would then never show the approval card.  eventlet

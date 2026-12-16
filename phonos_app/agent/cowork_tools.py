@@ -1,6 +1,6 @@
 """Cowork tools (mxgpt parity): workspace files, memory notes, terminal, plan, delegation.
 
-* Workspace tools change only the user's private Copilot workspace; every write
+* Workspace tools change only the user's private Pandora workspace; every write
   is logged and undoable (``workspace.py``).
 * Memory tools keep notes across chats (``notes.py``).
 * ``run_command`` / ``run_python`` / ``python_session`` run in the user's
@@ -295,7 +295,7 @@ def database_import(ctx: ToolContext, args: dict) -> dict:
     """Import entries (structures, sequences, compounds) into the chat's project."""
     scope = (ctx.extras or {}).get("scope")
     if scope is None:
-        raise ToolError("Importing needs a project chat; open Copilot inside a project.", kind="permission")
+        raise ToolError("Importing needs a project chat; open Pandora inside a project.", kind="permission")
     if not scope.writable:
         raise ToolError("Your role in this project is read-only; imports need Project Manager or Contributor.",
                         kind="permission")
@@ -365,7 +365,7 @@ def database_import(ctx: ToolContext, args: dict) -> dict:
             with open(path, "wb") as handle:
                 handle.write(content)
         file_id = project_scope.register_file(ctx.db, scope, path,
-                                              notes=f"Imported from {database.upper()}: {identifier} (Phonos Copilot)")
+                                              notes=f"Imported from {database.upper()}: {identifier} (Phonos Pandora)")
         imported.append({"identifier": identifier, "file_id": file_id, "name": os.path.basename(path),
                          "bytes": len(content)})
     if not imported:
@@ -432,13 +432,13 @@ def delete_note(ctx: ToolContext, args: dict) -> dict:
 def _shell_context(ctx: ToolContext) -> dict:
     extras = ctx.extras or {}
     if not extras.get("shell_enabled", True):
-        raise ToolError("Terminal tools are switched off in the Copilot settings.")
+        raise ToolError("Terminal tools are switched off in the Pandora settings.")
     available = shell_exec.availability(ctx.is_admin)
     if not available["available"]:
         raise ToolError(available["reason"])
     phonos_url = extras.get("phonos_url")
     if not phonos_url:
-        raise ToolError("The server address for the shell is unknown; open Copilot in the browser.")
+        raise ToolError("The server address for the shell is unknown; open Pandora in the browser.")
     return {"phonos_url": phonos_url, "username": extras.get("username") or (ctx.user or {}).get("username") or f"user{ctx.user_id}"}
 
 
@@ -668,7 +668,7 @@ def save_answers(ctx: ToolContext, results: list[dict]) -> tuple[list[dict], lis
 
     briefs, events = [], []
     for item in results:
-        if not item.get("ok") or not str(item.get("answer") or "").strip():
+        if (not item.get("ok") and not item.get("salvaged")) or not str(item.get("answer") or "").strip():
             continue
         title = f"{str(item.get('role') or 'helper').title()}: {' '.join(str(item.get('task') or '').split())}"
         try:
@@ -682,10 +682,141 @@ def save_answers(ctx: ToolContext, results: list[dict]) -> tuple[list[dict], lis
     return briefs, events
 
 
+_DOI_OR_ID = re.compile(
+    r"\b(?:10\.\d{4,9}/\S+|PMID:?\s*\d+|PDB[: ]?\s*[0-9A-Z]{4}|[OPQ][0-9][A-Z0-9]{3}[0-9]|CHEMBL\d+|job_[A-Za-z0-9_-]+)\b", re.I)
+_METRIC_CLAIM_RE = re.compile(
+    r"\b(ipTM|pTM|pLDDT|RMSD|ddG|ΔΔG|IC50|Ki|Kd|EC50|QED|p-?value|logFC|CNNscore|affinity)\s*(?:=|:|of|is|≈|~)?\s*(-?\d+(?:\.\d+)?)\s*(nM|µM|uM|mM|pM|kcal/mol|kJ/mol|Å|A|%)?",
+    re.IGNORECASE,
+)
+
+
+def _tokens(text: str) -> set[str]:
+    return {word for word in re.findall(r"[a-z]{4,}", str(text or "").lower())}
+
+
+def _metric_claims(text: str) -> dict[str, list[tuple[float, str]]]:
+    claims: dict[str, list[tuple[float, str]]] = {}
+    for m in _METRIC_CLAIM_RE.finditer(str(text or "")):
+        metric = m.group(1).lower().replace("ΔΔg", "ddg").replace("p-value", "pvalue")
+        try:
+            val = float(m.group(2))
+        except ValueError:
+            continue
+        unit = (m.group(3) or "").lower()
+        claims.setdefault(metric, []).append((val, unit))
+    return claims
+
+
+def compose(results: list[dict]) -> dict:
+    """Deterministic claim-level contrastive composer for subagents & Team Leads (Harness²-inspired).
+
+    Checks tool usage, answer length, endpoint switches, pairwise lexical overlap, shared grounded
+    identifiers, and quantitative metric divergences across helpers working on the same track.
+    """
+    helpers: list[dict] = []
+    answers: dict[str, str] = {}
+    tasks: dict[str, str] = {}
+    metrics_by_helper: dict[str, dict[str, list[tuple[float, str]]]] = {}
+    ids_by_helper: dict[str, set[str]] = {}
+    flags: list[str] = []
+    for item in results:
+        name = str(item.get("codename") or item.get("lead_id") or item.get("sub_id") or "helper")
+        tools = [str(x) for x in (item.get("tools_used") or [])]
+        answer = str(item.get("answer") or "")
+        answers[name] = answer
+        tasks[name] = str(item.get("task") or "")
+        metrics_by_helper[name] = _metric_claims(answer)
+        ids_by_helper[name] = {m.group(0).upper() for m in _DOI_OR_ID.finditer(answer)}
+        ok = bool(item.get("ok"))
+        row = {"codename": name, "role": str(item.get("role") or "general"), "ok": ok,
+               "steps": int(item.get("steps") or 0), "tools": len(tools),
+               "answer_chars": len(answer), "cites": bool(ids_by_helper[name])}
+        if item.get("tier") is not None:
+            row["tier"] = int(item["tier"])
+        if item.get("jobs_used"):
+            row["jobs_used"] = int(item["jobs_used"])
+        helpers.append(row)
+        if not ok:
+            reason = str(item.get('error') or 'no reason given')[:120]
+            if item.get("salvaged"):
+                flags.append(
+                    f"{name} stopped early ({reason}), but {len(tools)} tool result(s) and partial notes "
+                    "were salvaged in its answer — reuse them instead of repeating those lookups; "
+                    "the remaining part of the task is still open."
+                )
+            else:
+                flags.append(f"{name} failed ({reason}): its part of the task is still open.")
+            continue
+        if not tools:
+            flags.append(f"{name} used no tool: its answer rests on the brief alone, so treat its ids, "
+                         "numbers and citations as unverified.")
+        if row["answer_chars"] < 200:
+            flags.append(f"{name} returned a very short answer ({row['answer_chars']} chars): check that it "
+                         "covered the whole brief before building on it.")
+        if item.get("fallback"):
+            fb = item["fallback"] or {}
+            flags.append(f"{name} switched endpoint ({fb.get('from')} -> {fb.get('to')}): its answer came from "
+                         "a model the chat did not choose.")
+        v_rep = item.get("verification_report")
+        if isinstance(v_rep, dict) and v_rep.get("critical_issues"):
+            flags.append(f"{name} deterministic audit flagged {len(v_rep['critical_issues'])} critical issue(s): "
+                         + str(v_rep["critical_issues"][0])[:160])
+    done = [row["codename"] for row in helpers if row["ok"]]
+    pairs = []
+    numeric_divergences: list[dict] = []
+    shared_ids: set[str] = set()
+    for index, first in enumerate(done):
+        for second in done[index + 1:]:
+            a, b = _tokens(answers.get(first)), _tokens(answers.get(second))
+            if not a or not b:
+                continue
+            shared = len(a & b) / max(1, len(a | b))
+            ta, tb = _tokens(tasks.get(first)), _tokens(tasks.get(second))
+            same_track = (not ta or not tb) or (len(ta & tb) / max(1, len(ta | tb)) >= 0.25)
+            common_ids = ids_by_helper.get(first, set()) & ids_by_helper.get(second, set())
+            shared_ids |= common_ids
+            pair = {"a": first, "b": second, "overlap": round(shared, 2)}
+            if common_ids:
+                pair["shared_ids"] = sorted(common_ids)[:6]
+            if not same_track:
+                pair["distinct_tasks"] = True
+            pairs.append(pair)
+            if same_track and shared < 0.20:
+                flags.append(f"{first} and {second} barely overlap in wording: check that they answered the "
+                             "same question before merging them.")
+            # Claim-level numeric divergence detection on overlapping metrics
+            if same_track or common_ids:
+                ma, mb = metrics_by_helper.get(first, {}), metrics_by_helper.get(second, {})
+                for metric in sorted(set(ma) & set(mb)):
+                    va, ua = ma[metric][0]
+                    vb, ub = mb[metric][0]
+                    if ua == ub:
+                        scale = max(abs(va), abs(vb), 1e-6)
+                        if abs(va - vb) / scale > 0.25 and abs(va - vb) > 0.05:
+                            div = {"metric": metric, "a": first, "a_val": f"{va}{(' ' + ua) if ua else ''}",
+                                   "b": second, "b_val": f"{vb}{(' ' + ub) if ub else ''}"}
+                            numeric_divergences.append(div)
+                            flags.append(
+                                f"Numeric divergence on {metric}: {first} reported {div['a_val']} while "
+                                f"{second} reported {div['b_val']} — verify which tool result is authoritative."
+                            )
+    out: dict = {"helpers": helpers, "pairs": pairs[:6], "flags": flags[:10]}
+    if shared_ids:
+        out["shared_ids"] = sorted(shared_ids)[:12]
+    if numeric_divergences:
+        out["numeric_divergences"] = numeric_divergences[:6]
+    return out
+
+
 def delegate_result(results: list[dict], *, ctx: ToolContext | None = None, save: bool = False) -> dict:
     ok = sum(1 for item in results if item.get("ok"))
-    out = {"ok": ok > 0, "results": results,
-           "summary": f"{ok}/{len(results)} subagent(s) finished."}
+    salvaged = sum(1 for item in results if not item.get("ok") and item.get("salvaged"))
+    summary = f"{ok}/{len(results)} subagent(s) finished."
+    if salvaged:
+        summary += f" {salvaged} stopped early with partial work salvaged."
+    out = {"ok": (ok > 0) or (salvaged > 0), "results": results,
+           "summary": summary,
+           "verification": compose(results)}
     if save and ctx is not None and results:
         briefs, events = save_answers(ctx, results)
         if briefs:
@@ -699,7 +830,12 @@ def delegate_result(results: list[dict], *, ctx: ToolContext | None = None, save
 SUBAGENT_RESULT_HINT = (
     "These are helper findings, not verified facts: keep the citations and ids they give, check the numbers "
     "that matter before relying on them, and add papers they recommend with library_add before citing them. "
-    "If a helper failed or says something is missing, follow that up yourself or with another delegation."
+    "If a helper stopped early with salvaged partial work (partial/salvaged=true), reuse every verified tool "
+    "result, id, and partial note it already collected instead of wasting or repeating those calls, and only "
+    "follow up on the remaining gaps. If a helper failed with nothing salvaged, follow that up yourself or "
+    "with another delegation. Helpers that agree are not independent proof (they share your brief and model "
+    "biases): agreement supports, a contradiction means read what each helper actually checked, not a vote. "
+    "Build the answer from what the helpers verified and say plainly what none of them covered."
 )
 
 
@@ -741,12 +877,12 @@ _CONTEXT = {"type": "string", "description": "Optional material the helper needs
 
 COWORK_SPECS = [
     # workspace
-    ToolSpec("ws_list", "List files in the user's private Copilot workspace (the only place you may create or change files).",
+    ToolSpec("ws_list", "List files in the user's private Pandora workspace (the only place you may create or change files).",
              _schema({"path": {"type": "string"}, "recursive": {"type": "boolean"}}), ws_list, "Workspace"),
-    ToolSpec("ws_read", "Read a text file from the Copilot workspace, optionally a line range.",
+    ToolSpec("ws_read", "Read a text file from the Pandora workspace, optionally a line range.",
              _schema({**_PATH, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, ["path"]),
              ws_read, "Workspace"),
-    ToolSpec("ws_write", "Create or overwrite a text file in the Copilot workspace (max 1 MB). Logged and undoable by the user.",
+    ToolSpec("ws_write", "Create or overwrite a text file in the Pandora workspace (max 1 MB). Logged and undoable by the user.",
              _schema({**_PATH, "content": {"type": "string"}}, ["path", "content"]),
              ws_write, "Workspace", mutates=True),
     ToolSpec("ws_edit", "Search-and-replace inside a workspace text file. 'find' must match exactly once unless all=true. Undoable.",

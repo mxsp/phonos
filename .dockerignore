@@ -9,6 +9,7 @@ __pycache__
 .coverage
 htmlcov
 .data
+redis.json
 *.db
 *.db-wal
 *.db-shm
@@ -21,6 +22,7 @@ job_outputs
 job_outputs_fallback
 user_uploads
 production/user_uploads
+uploads
 packaging/build
 packaging/dist
 release-assets

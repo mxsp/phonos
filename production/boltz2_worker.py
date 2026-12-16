@@ -11,6 +11,7 @@ import time
 import os
 import logging
 import threading
+import uuid
 import requests
 import redis
 from datetime import datetime, timezone
@@ -31,9 +32,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, service_error as _service_error
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, service_error as _service_error, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, service_error as _service_error
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, service_error as _service_error, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
 NVIDIA_BOLTZ2_URL = _nim_url(('boltz2-enhanced', 'type-9'), "BOLTZ2_API_URL", "https://health.api.nvidia.com/v1/biology/mit/boltz2/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "BOLTZ2_STATUS_URL",
@@ -705,12 +706,16 @@ def call_boltz2_api(
     if _key_missing(NVIDIA_BOLTZ2_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
+    is_nvidia = _is_nvidia_url(NVIDIA_BOLTZ2_URL)
     headers = {
         **_auth_headers(NVIDIA_BOLTZ2_URL, NVIDIA_API_KEY),
         **_wait_headers(NVIDIA_BOLTZ2_URL),
+        **_job_context_headers(NVIDIA_BOLTZ2_URL),
         "Content-Type": "application/json",
         "Accept": "application/json"
     }
+    if not is_nvidia:
+        headers.setdefault("Idempotency-Key", f"boltz2-{uuid.uuid4().hex}")
 
     payload = {
         "polymers": polymers,
@@ -783,7 +788,11 @@ def call_boltz2_api(
                 continue
 
             # Retry transient gateway/proxy responses from upstream.
-            if response.status_code in (502, 503, 504):
+            # On NVIDIA's cloud, 504 means the hosted wait expired (no job left behind); on FyreFly Cloud /
+            # self-hosted endpoints, 504 means execution_time_exceeded (GPU time was already spent), so only
+            # retry 503 there to avoid duplicate GPU billing.
+            retryable_5xx = (502, 503, 504) if is_nvidia else (503,)
+            if response.status_code in retryable_5xx:
                 logger.warning(
                     "Initial Boltz2 request got HTTP %s "
                     f"(attempt {attempt}/{BOLTZ2_INITIAL_REQUEST_RETRIES})",

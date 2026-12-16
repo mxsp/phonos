@@ -237,6 +237,7 @@ def api_model_deploy(model_id: str):
             options=data.get("options"),
             autostart=data.get("autostart") is True,
             memory_gb=data.get("memory_gb"),
+            start=data.get("start") if data.get("start") in ("manual", "phonos", "job") else None,
         )
     except (ValueError, KeyError) as exc:
         return _err(str(exc))
@@ -460,3 +461,77 @@ def api_hf_status():
     """Token state and per-model access for gated Hugging Face repos (``?fresh=1`` skips the 5 min cache)."""
     models = [m for m in cat.public_catalog()]
     return jsonify(dict(hf_access.status(models, get_db(), fresh=request.args.get("fresh") == "1"), status="success"))
+
+
+# ---------------------------------------------------------------------------
+# On-demand model containers (helpers/ondemand, owner 2026-12-12)
+# ---------------------------------------------------------------------------
+@app.route("/api/admin/model-ondemand", methods=["GET"])
+@admin_required
+def api_admin_model_ondemand():
+    from ..helpers import ondemand
+
+    resp = jsonify({"status": "success", **ondemand.overview(get_db())})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/admin/model-ondemand", methods=["PUT"])
+@admin_required
+@csrf_protect
+def api_admin_model_ondemand_save():
+    from ..helpers import ondemand
+
+    db = get_db()
+    try:
+        ondemand.save_settings(db, request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+    invalidate_api_cache()  # model lists show on-demand models as available
+    return jsonify({"status": "success", **ondemand.overview(db)})
+
+
+@app.route("/api/admin/model-ondemand/<mid>/<action>", methods=["POST"])
+@admin_required
+@csrf_protect
+def api_admin_model_ondemand_action(mid: str, action: str):
+    """Start now (in the background: building can take long), stop now, or cancel (remove) the waiting for a first job."""
+    import threading
+
+    from ..helpers import ondemand
+
+    db = get_db()
+    if action == "cancel":
+        # "Remove waiting": the model no longer starts on a submitted job. A build that is still running is
+        # cancelled; an existing container/deployment is kept (and can still be started by hand).
+        from ..helpers import backend_router as br
+
+        dep.cancel_deploy(mid)
+        try:
+            br.set_fyrefly_mode(db, mid, "off")
+        except ValueError:
+            pass
+        ondemand.save_settings(db, {"models": {mid: None}})
+        invalidate_api_cache()
+        return jsonify({"status": "success", "state": ondemand.state(db, mid)})
+    if mid not in ondemand.settings(db)["models"]:
+        return jsonify({"status": "error", "message": "This model is not set to start on demand."}), 404
+    if action == "stop":
+        try:
+            dep.container_action(db, mid, "stop")
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"status": "error", "message": str(exc)}), 400
+        return jsonify({"status": "success", "state": ondemand.state(db, mid)})
+    if action != "start":
+        return jsonify({"status": "error", "message": "Action must be start, stop or cancel."}), 400
+
+    def run():
+        from ..helpers.database import get_db as _gdb
+
+        with app.app_context():
+            try:
+                ondemand.ensure_started(app, _gdb(), mid)
+            except Exception as exc:  # noqa: BLE001
+                app.logger.warning("On-demand start of %s failed: %s", mid, exc)
+    threading.Thread(target=run, daemon=True, name=f"ondemand-start-{mid}").start()
+    return jsonify({"status": "success", "state": "starting"})

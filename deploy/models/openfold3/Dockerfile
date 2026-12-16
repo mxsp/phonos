@@ -1,7 +1,7 @@
 # Phonos self-hosted OpenFold3. Needs an NVIDIA GPU (40+ GB VRAM) and a Hugging Face token whose account
 # accepted the terms of huggingface.co/OpenFold/OpenFold3 (Phonos passes it in as HF_TOKEN at run time).
 # Build from deploy/models:  docker build -f openfold3/Dockerfile --build-arg DEVICE=cuda -t phonos/model-openfold3 .
-FROM python:3.11-slim
+FROM python:3.12-slim
 ARG DEVICE=cuda
 # cu124 by default; Phonos passes cu128 for Blackwell GPUs (compute capability 10+)
 ARG TORCH_CUDA=cu124

@@ -1,4 +1,4 @@
-"""Preview tunnel guard: strict host-scoped rate limits."""
+"""Preview tunnel guard: host-scoped login rate limit only."""
 from flask import Flask
 
 from phonos_app.helpers import preview_guard
@@ -51,17 +51,16 @@ def test_guard_only_applies_to_preview_host(monkeypatch):
         assert client.get("/", headers=local).status_code == 200
 
 
-def test_guard_blocks_after_strict_limit(monkeypatch):
+def test_guard_does_not_limit_page_navigation(monkeypatch):
     app = _app(monkeypatch, PHONOS_PREVIEW_HOSTS="preview.example.test",
-               PHONOS_PREVIEW_RATE_LIMIT=2, PHONOS_PREVIEW_GLOBAL_LIMIT=100)
+               PHONOS_PREVIEW_RATE_LIMIT=1, PHONOS_PREVIEW_API_RATE_LIMIT=1,
+               PHONOS_PREVIEW_GLOBAL_LIMIT=1)
     _fake_limiter(monkeypatch)
     client = app.test_client()
     headers = {"Host": "preview.example.test", "CF-Connecting-IP": "1.2.3.4"}
-    assert client.get("/", headers=headers).status_code == 200
-    assert client.get("/", headers=headers).status_code == 200
-    blocked = client.get("/", headers=headers)
-    assert blocked.status_code == 429
-    assert blocked.headers["Retry-After"] == "7"
+    for _ in range(20):
+        assert client.get("/", headers=headers).status_code == 200
+        assert client.get("/api/status", headers=headers).status_code == 200
 
 
 def test_guard_limits_login_posts(monkeypatch):

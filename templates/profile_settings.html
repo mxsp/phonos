@@ -395,6 +395,7 @@
             try {
                 const response = await fetch('/upload_profile_picture', {
                     method: 'POST',
+                    headers: { 'X-CSRF-Token': '{{ csrf_token }}' },
                     body: formData
                 });
 
@@ -417,7 +418,10 @@
             try {
                 const response = await fetch('/remove_profile_picture', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' }
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': '{{ csrf_token }}'
+                    }
                 });
 
                 const result = await response.json();
@@ -441,7 +445,10 @@
             try {
                 const response = await fetch('/api/settings', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': '{{ csrf_token }}'
+                    },
                     body: JSON.stringify(Object.fromEntries(formData))
                 });
 

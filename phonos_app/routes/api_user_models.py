@@ -1003,14 +1003,16 @@ def register_user_model_routes(app: Flask):
             # Detect content format from the inline result or, for direct-HTTP / self-hosted
             # models, from the output file the runner saved (jobs.message only holds a stub then).
             from flask import current_app
-            from phonos_app.helpers.custom_output import detect_output
+            from phonos_app.helpers.custom_output import detect_output, read_sidecar_metadata
 
             import os as _os
             output_dirs = [current_app.config.get('JOB_OUTPUT_DIR'), current_app.config.get('JOB_OUTPUT_DIR_FALLBACK'),
                            _os.environ.get('JOB_OUTPUT_DIR'), _os.environ.get('JOB_OUTPUT_DIR_FALLBACK'),
                            'job_outputs', 'job_outputs_fallback']
             detected_format, detected_content = (None, None)
+            sidecar_metadata = {}
             if job['status'] == 'completed':
+                sidecar_metadata = read_sidecar_metadata(result_data, job_id, output_dirs)
                 detected_format, detected_content = detect_output(result_data, job['output_file'], output_dirs)
             if detected_format in ('json', 'text'):
                 # Not a structure/sequence: show it in the Result Data panel, keep it downloadable.
@@ -1037,6 +1039,7 @@ def register_user_model_routes(app: Flask):
                 result_data=result_data,
                 input_data=input_data,
                 metadata=metadata,
+                sidecar_metadata=sidecar_metadata,
                 detected_format=detected_format,
                 detected_content=detected_content
             )

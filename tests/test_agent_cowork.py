@@ -257,7 +257,7 @@ def test_approval_deny_and_approve(cowork, monkeypatch, fake_shell):
     for decision, expect_ran in (("deny", 0), ("approve", 1)):
         monkeypatch.setattr(runner, "stream_completion", _script(script))
         chat_id = _chat(client)
-        client.put(f"/api/agent/chats/{chat_id}/prefs", json={"privilege_level": "ask"})
+        client.put(f"/api/agent/chats/{chat_id}/prefs", json={"privilege_level": "ask", "work_mode": "semi"})
         stop = threading.Event()
         _decide_when_pending(decision, stop)
         try:
@@ -397,7 +397,7 @@ def test_profiles_and_chat_prefs(cowork):
     assert "sk-test" not in json.dumps(profiles)
     chat_id = _chat(client)
     data = client.put(f"/api/agent/chats/{chat_id}/prefs", json={"profile": "local", "effort": "high"}).get_json()
-    assert data["prefs"] == {"profile": "local", "effort": "high"}
+    assert data["prefs"] == {"profile": "local", "effort": "high", "work_mode": "baller"}
     assert client.put(f"/api/agent/chats/{chat_id}/prefs", json={"profile": "nope"}).status_code == 422
     with app.app_context():
         from phonos_app.agent import settings as s

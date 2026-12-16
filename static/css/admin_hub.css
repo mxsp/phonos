@@ -1200,3 +1200,42 @@
 .upd-channel-pill[hidden] {
     display: none;
 }
+.ml-ffc-relay { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.ml-ffc-meter { height: 4px; margin-top: 4px; background: rgba(255, 255, 255, .1); border-radius: 2px; overflow: hidden; }
+.ml-ffc-meter > span { display: block; height: 100%; background: var(--accent-primary, #0F9960); }
+.ml-ffc-meter.warn > span { background: var(--accent-orange, #f97316); }
+.ml-ffc-meter.over > span { background: #e5484d; }
+
+/* Start setting in the Download & deploy dialog (owner 2026-12-13; the card no longer has its own form) */
+.ml-start-job { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 10px; }
+.ml-start-job label { flex-direction: column; align-items: stretch; font-size: 12px; color: var(--text-secondary); }
+.ml-start-job .ml-start-check { flex-direction: row; align-items: center; grid-column: 1 / -1; }
+.ml-deploy-start { display: grid; gap: 6px; }
+.ml-deploy-start > label { display: flex; gap: 6px; align-items: center; }
+.ml-deploy-start .ml-start-job label { display: flex; gap: 6px; }
+.ml-deploy-start:has(input[value="job"]:not(:checked)) .ml-start-job { display: none; }
+
+/* ---- Model Library → FyreFly Cloud console (static/js/admin_cloud.js) ---- */
+.fc-root { display: flex; flex-direction: column; gap: 16px; margin-bottom: 16px; }
+.fc-root:empty { display: none; }
+.fc-head { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; padding: 14px 16px;
+    border: 1px solid var(--bz-line, rgba(255, 255, 255, .14)); border-left: 3px solid var(--bz-line-strong, #6b7280);
+    background: var(--bg-surface, rgba(255, 255, 255, .03)); }
+.fc-head.fc-ok { border-left-color: #10b981; } .fc-head.fc-warn { border-left-color: #f59e0b; } .fc-head.fc-error { border-left-color: #ef4444; }
+.fc-head > .hub-dot { margin-top: 7px; }
+.fc-head-text { flex: 1 1 320px; min-width: 0; }
+.fc-state { color: var(--text-secondary); margin-left: 6px; }
+.fc-meta { margin-top: 2px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.fc-msg { margin-top: 4px; font-size: 13px; color: #fca5a5; }
+.fc-head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.fc-month { display: inline-flex; gap: 6px; align-items: center; }
+.fc-month input { width: 150px; }
+.fc-tiles .hub-tile { min-height: 104px; }
+.fc-chart { width: 100%; height: auto; display: block; }
+.fc-chart text { fill: var(--text-muted, #9aa4b2); font-size: 11px; font-family: var(--font-mono, monospace); }
+.fc-chart .fc-grid { stroke: rgba(255, 255, 255, .12); stroke-width: 1; }
+.fc-chart .fc-bar { fill: #34d399; } .fc-chart .fc-bar:hover { fill: #6ee7b7; }
+.fc-scroll { overflow-x: auto; }
+.fc-table td, .fc-table th { white-space: nowrap; }
+.fc-pill { display: inline-flex; align-items: center; gap: 6px; }
+.fc-tag { font-size: 11px; padding: 1px 6px; border: 1px solid var(--bz-line-strong, #6b7280); color: var(--text-secondary); border-radius: 3px; margin-left: 4px; }

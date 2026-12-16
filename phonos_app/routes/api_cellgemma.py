@@ -16,7 +16,7 @@ The model runs in the container from ``deploy/models/cellgemma`` (Model Library 
 CellGemma → Deploy, or "Use existing server"); this module only finds its URL
 and relays requests. Nothing here downloads weights. The same helpers serve the
 classic CellGemma job (``production/cellgemma_worker.py``), the CellGemma Live
-add-on (``helpers/cellgemma_addon.py``) and Copilot (``agent/lab_tools.py``).
+add-on (``helpers/cellgemma_addon.py``) and Pandora (``agent/lab_tools.py``).
 
 Request contract (``build_request``), following the model card's "Describing Perturbations":
 ``kind`` drug (``smiles``, ``drug_name``, ``concentration_um`` / ``concentration``), crispr (``gene``,
@@ -44,7 +44,9 @@ API_PATH = "/biology/google/cellgemma/predict"
 PROMPT_PATH = "/biology/google/cellgemma/prompt"
 PREDICT_TIMEOUT_S = int(os.environ.get("PHONOS_CELLGEMMA_TIMEOUT", "900"))
 DEFAULT_TEMPERATURE = 0.7      # model card "Sampling Parameters"
-DEFAULT_MAX_NEW_TOKENS = 8192  # full ranked list matching the model card's evaluation (avoids 1024-token truncation)
+# Owner 2026-12-12: 2048 by default (~1.5 min on a GPU instead of ~6); the strongest ~900 ranked genes, truncation handled
+# like the official Space (TRUNCATED_LIST_FLOOR). 8192 = the full ranked list of the model card's evaluation, on request.
+DEFAULT_MAX_NEW_TOKENS = 2048
 KINDS = ("drug", "crispr", "cytokine", "clinical", "other")
 _KIND_ALIASES = {"knockdown": "crispr", "crispri": "crispr", "gene_knockdown": "crispr", "custom": "other"}
 
@@ -167,14 +169,22 @@ def is_running(db) -> bool:
     """True while a CellGemma container is connected and answers ready (cached for a few seconds).
 
     Model pickers list the built-in CellGemma card only then: without a running container the
-    self-hosted model would just fail every job.
+    self-hosted model would just fail every job.  The exception is FyreFly Cloud, which boots a GPU on the
+    first job: the card is offered while nothing runs, because submitting to it is how it starts.
     """
     import time
 
+    try:  # deployed to FyreFly Cloud GPU (or a forwarder route there): a GPU boots for the first job
+        from ..helpers import backend_router
+
+        if backend_router.cloud_ready(db, MODEL_ID):
+            return True
+    except Exception:  # noqa: BLE001 - no relay configured: fall back to the container check
+        pass
     url = endpoint_url(db)
     if not url:
         return False
-    try:  # deployed to FyreFly Cloud GPU: the relay starts a GPU for the first job, so offer the model
+    try:
         from ..helpers.model_deploy import list_deployments
 
         if (list_deployments(db).get(MODEL_ID) or {}).get("target") == "fyrefly-cloud":
@@ -312,7 +322,7 @@ def _drug(entry: dict, *, first: bool) -> dict:
 
 
 def build_request(payload: dict) -> dict:
-    """Validate a page / job / add-on / Copilot request and translate it to the container's API."""
+    """Validate a page / job / add-on / Pandora request and translate it to the container's API."""
     kind = _kind(payload)
     dataset = str(payload.get("dataset") or ("k562" if kind == "crispr" else "parse" if kind == "cytokine"
                                              else "tisch" if kind == "clinical" else "tahoe")).lower()
@@ -410,35 +420,148 @@ class CellGemmaError(Exception):
         self.status = status
 
 
-def _post_sync(url: str, body: dict, timeout: int) -> dict:
-    data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST",
-                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+def _cellgemma_headers(url: str) -> dict:
+    """Build headers for CellGemma POSTs, including loopback-only Phonos attribution headers."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310 - admin-configured URL
-            result = json.loads(response.read(64 * 1024 * 1024).decode("utf-8") or "{}")
-    except urllib.error.HTTPError as exc:
-        detail = ""
+        from production.nim_endpoints import is_loopback_url, job_context_headers
+
+        for k, v in job_context_headers(url).items():
+            headers.setdefault(k, v)
+        if is_loopback_url(url) and "X-Phonos-User-Id" not in headers:
+            from flask import has_request_context
+
+            if has_request_context() and session.get("user_id") is not None:
+                headers["X-Phonos-User-Id"] = str(int(session["user_id"]))
+    except Exception:  # noqa: BLE001 - best effort attribution
+        pass
+    return headers
+
+
+def _extract_error_detail(raw: bytes) -> str:
+    """Read FastAPI ``detail`` or FyreFly Cloud ``message`` / ``error.message`` from an HTTP error body."""
+    try:
+        parsed = json.loads(raw.decode("utf-8", "replace") or "{}")
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    if parsed.get("detail"):
+        return str(parsed["detail"])
+    if parsed.get("message"):
+        return str(parsed["message"])
+    err = parsed.get("error")
+    if isinstance(err, dict) and err.get("message"):
+        return str(err["message"])
+    if isinstance(err, str) and err:
+        return err
+    return ""
+
+
+def _post_sync(url: str, body: dict, timeout: int, headers: Optional[dict] = None) -> dict:
+    import socket as _socket
+    import time as _time
+    import uuid as _uuid
+
+    from production.nim_endpoints import is_loopback_url
+
+    data = json.dumps(body).encode("utf-8")
+    headers = dict(headers) if headers is not None else _cellgemma_headers(url)
+    is_local = is_loopback_url(url)
+    if is_local and "Idempotency-Key" not in headers:
+        headers["Idempotency-Key"] = f"cg-{_uuid.uuid4().hex}"
+    max_attempts = 3 if is_local else 1
+    result = None
+    for attempt in range(1, max_attempts + 1):
+        req = urllib.request.Request(url, data=data, method="POST", headers=headers)
         try:
-            detail = (json.loads(exc.read(4000).decode("utf-8", "replace")) or {}).get("detail") or ""
-        except Exception:  # noqa: BLE001
-            pass
-        status = 503 if exc.code == 503 else (400 if exc.code == 422 else 404 if exc.code == 404 else 502)
-        raise CellGemmaError(str(detail or f"The CellGemma server answered with HTTP {exc.code}."), status) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise CellGemmaError(f"Could not reach the CellGemma server: {exc}", 502) from exc
+            with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310 - admin-configured URL
+                result = json.loads(response.read(64 * 1024 * 1024).decode("utf-8") or "{}")
+            break
+        except urllib.error.HTTPError as exc:
+            if is_local and exc.code in (429, 503) and attempt < max_attempts:
+                try:
+                    wait = min(10.0, max(1.0, float((exc.headers.get("Retry-After") if exc.headers else None) or (2 * attempt))))
+                except (TypeError, ValueError):
+                    wait = float(2 * attempt)
+                exc.close()
+                _time.sleep(wait)
+                continue
+            detail = ""
+            try:
+                detail = _extract_error_detail(exc.read(4000) or b"")
+            except Exception:  # noqa: BLE001
+                pass
+            status = 503 if exc.code == 503 else (400 if exc.code == 422 else 404 if exc.code == 404 else 502)
+            raise CellGemmaError(str(detail or f"The CellGemma server answered with HTTP {exc.code}."), status) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            reason = getattr(exc, "reason", None)
+            is_timeout = isinstance(exc, (_socket.timeout, TimeoutError)) or isinstance(reason, (_socket.timeout, TimeoutError))
+            if is_local and not is_timeout and attempt < max_attempts:
+                _time.sleep(float(attempt))
+                continue
+            raise CellGemmaError(f"Could not reach the CellGemma server: {exc}", 502) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise CellGemmaError(f"Could not reach the CellGemma server: {exc}", 502) from exc
     if not isinstance(result, dict):
         raise CellGemmaError("The CellGemma server returned an unexpected answer.", 502)
     return result
 
 
 def _post(url: str, body: dict, timeout: int) -> dict:
-    return _offload(_post_sync, url, body, timeout)
+    # Capture thread-local job context and Flask session BEFORE offloading onto tpool worker thread.
+    headers = _cellgemma_headers(url)
+    return _offload(_post_sync, url, body, timeout, headers)
 
 
-def call_predict(url: str, body: dict, *, timeout: int | None = None) -> dict:
-    """POST one prediction to the container and return the enriched result (shared by the page and Copilot)."""
-    result = enrich(_post(url, body, timeout or PREDICT_TIMEOUT_S))
+def _with_db(db, fn):
+    """Run ``fn(db)`` using ``db``, the active Flask app context, or a short-lived ``app.app_context()``."""
+    if db is not None:
+        try:
+            return fn(db)
+        except Exception:  # noqa: BLE001
+            return None
+    try:
+        from flask import has_app_context
+
+        if has_app_context():
+            return fn(get_db())
+        with app.app_context():
+            return fn(get_db())
+    except Exception:  # noqa: BLE001 - no DB configured (standalone unit tests)
+        return None
+
+
+def call_predict(url: str, body: dict, *, timeout: int | None = None, db=None) -> dict:
+    """POST one prediction to the container and return the enriched result (shared by the page and Pandora).
+
+    The limit follows this model's own history (``helpers/dynamic_timeout``): slow-but-normal calls are never
+    cut, and after a failed attempt the next one gets the cold-GPU allowance (a spot VM, pull and load).
+    When targeting a FyreFly Cloud forwarder, the cold-start floor (>= COLD_START_WAIT, 2700 s) always applies.
+    """
+    import time as _time
+
+    from ..helpers import dynamic_timeout
+    from ..helpers import fyrefly_cloud_client as fcc
+
+    is_cloud_fwd = bool(_with_db(db, lambda d: fcc.is_forwarder_url(url, db=d))) or fcc.is_forwarder_url(url)
+    base_floor = max(PREDICT_TIMEOUT_S, int(fcc.COLD_START_WAIT), 2700) if is_cloud_fwd else PREDICT_TIMEOUT_S
+    if timeout is not None:
+        limit = int(timeout)
+    else:
+        dyn = _with_db(db, lambda d: dynamic_timeout.timeout_for(d, MODEL_ID, base=base_floor, cold=is_cloud_fwd))
+        limit = int(dyn or base_floor)
+    started = _time.time()
+    try:
+        result = enrich(_post(url, body, limit))
+    except CellGemmaError as exc:
+        cold = exc.status in (502, 504) or "timed out" in str(exc).lower()
+        _with_db(db, lambda d: dynamic_timeout.record(d, MODEL_ID, _time.time() - started, False, cold_failure=cold))
+        raise
+    except Exception:
+        _with_db(db, lambda d: dynamic_timeout.record(d, MODEL_ID, _time.time() - started, False, cold_failure=True))
+        raise
+    _with_db(db, lambda d: dynamic_timeout.record(d, MODEL_ID, _time.time() - started, True))
     result["request"] = {k: v for k, v in body.items() if k != "control_expression"}
     result["label"] = label_for(body)
     return result

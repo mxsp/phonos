@@ -2958,7 +2958,7 @@ def get_notebook_models():
             custom_models_raw = get_user_models(
                 user['id'],
                 project_id=project_id,
-                include_public=False
+                include_public=True  # other users' public models, as in the submit-job picker
             )
         except Exception as custom_model_error:
             err_text = str(custom_model_error).lower()

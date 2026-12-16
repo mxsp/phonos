@@ -1,41 +1,111 @@
-{# Evo2 job output — Overview tab. Data: evo2_view (phonos_app/helpers/evo2_view.py). #}
+{# Evo 2 job output — Overview tab. Data: evo2_view (phonos_app/helpers/evo2_view.py). #}
 {% set st = evo2_view.stats %}
-<div class="evo2-view" id="evo2-overview">
-    <div class="evo2-intro">
-        <p class="evo2-lede">
-            {% if st.seed_length %}
-            <span data-i18n="viewOutput.evo2.ledeSeeded" data-i18n-params='{{ {"seed": st.seed_length, "generated": st.generated_length} | tojson }}'>Evo2 extended the {{ st.seed_length }} bp seed by {{ st.generated_length }} bases.</span>
-            {% else %}
-            <span data-i18n="viewOutput.evo2.ledeUnseeded" data-i18n-params='{{ {"generated": st.generated_length} | tojson }}'>Evo2 generated {{ st.generated_length }} bases.</span>
-            {% endif %}
-            {% if evo2_view.has_probs %}
-            <span data-i18n="viewOutput.evo2.ledeProbs">Probability is how likely the model found each base it picked; low values mark places where other bases were nearly as likely.</span>
-            {% endif %}
-        </p>
-        <div class="evo2-actions">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.copy('generated')">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span data-i18n="viewOutput.evo2.copyGenerated">Copy generated</span>
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.downloadFasta('full')">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span data-i18n="viewOutput.evo2.downloadFasta">Download FASTA</span>
-            </button>
-        </div>
-    </div>
+{% set bio = evo2_view.get('biophysics') or {} %}
+{% set has_probs = evo2_view.has_probs %}
+{% set seed_len = st.seed_length or 0 %}
+{% set gen_len = st.generated_length or 0 %}
+{% set total_len = st.total_length or (seed_len + gen_len) %}
+{% set seed_share = st.get('seed_share_pct') if st.get('seed_share_pct') is not none else ((seed_len / total_len * 100)|round(1) if total_len else 0) %}
+{% set gen_share = st.get('gen_share_pct') if st.get('gen_share_pct') is not none else ((gen_len / total_len * 100)|round(1) if total_len else 0) %}
+{% set model_label = evo2_view.get('model_label') or metadata.get('model_name') or model_display_name or 'Arc Evo 2' %}
+{% set _exec_r = (job.execution_time|round|int) if job.execution_time else none %}
+{% set _exec_fmt = ('%dm %02ds'|format(_exec_r // 60, _exec_r % 60) if _exec_r and _exec_r >= 60 else ('%.2f s'|format(job.execution_time) if job.execution_time else none)) %}
+{% set elapsed_label = st.get('elapsed_label') or _exec_fmt %}
+{% set timing_is_inference = st.get('timing_is_inference') %}
+{% set total_job_label = st.get('total_job_label') %}
+{% set bases_per_sec = st.get('bases_per_sec') %}
+{% set params = evo2_view.get('params') or [] %}
+{% set requested_tokens = evo2_view.get('requested_tokens') %}
+{% set prob_bins = evo2_view.get('prob_bins') or [] %}
+{% set orfs = evo2_view.get('orfs') or {} %}
+{% set motifs = evo2_view.get('motifs') or {} %}
+{% set token_ms = evo2_view.get('token_ms') or [] %}
+{% set base_deltas = st.get('base_deltas_pp') or {} %}
+{% set gc_delta = st.get('gc_delta_pp') %}
 
+<div class="evo2-view" id="evo2-overview">
+    {# ---- Hero header ---- #}
+    <section class="evo2-hero">
+        <div class="evo2-hero-top">
+            <div class="evo2-hero-copy">
+                <div class="evo2-eyebrow">
+                    <span class="evo2-pill is-model">{{ model_label }}</span>
+                    <span class="evo2-pill">
+                        {% if seed_len %}
+                        <span data-i18n="viewOutput.evo2.modeSeeded">Seed + extension</span>
+                        {% else %}
+                        <span data-i18n="viewOutput.evo2.modeDeNovo">De novo</span>
+                        {% endif %}
+                    </span>
+                    <span class="evo2-pill {{ 'is-scored' if has_probs else 'is-unscored' }}">
+                        <i class="evo2-dot" aria-hidden="true"></i>
+                        {% if has_probs %}
+                        <span data-i18n="viewOutput.evo2.statusScored">Per-base scores</span>
+                        {% else %}
+                        <span data-i18n="viewOutput.evo2.statusUnscored">Sequence only</span>
+                        {% endif %}
+                    </span>
+                </div>
+                <h2 class="evo2-title">
+                    {% if seed_len %}
+                    <span data-i18n="viewOutput.evo2.ledeSeeded" data-i18n-params='{{ {"seed": seed_len, "generated": gen_len} | tojson }}'>Evo 2 extended the {{ seed_len }} bp seed by {{ gen_len }} bases.</span>
+                    {% else %}
+                    <span data-i18n="viewOutput.evo2.ledeUnseeded" data-i18n-params='{{ {"generated": gen_len} | tojson }}'>Evo 2 generated {{ gen_len }} bases.</span>
+                    {% endif %}
+                </h2>
+                <p class="evo2-lede">
+                    {% if has_probs %}
+                    <span data-i18n="viewOutput.evo2.ledeProbs">Probability is how likely the model found each base it picked; low values mark places where other bases were nearly as likely.</span>
+                    {% else %}
+                    <span data-i18n="viewOutput.evo2.ledeSummary" data-i18n-params='{{ {"total": total_len, "gc": st.generated.gc_pct} | tojson }}'>{{ total_len }} bp total · {{ st.generated.gc_pct }}% GC in the generated region.</span>{% if elapsed_label %} <span data-i18n="viewOutput.evo2.ledeRuntime" data-i18n-params='{{ {"time": elapsed_label} | tojson }}'>Completed in {{ elapsed_label }}</span>{% if bases_per_sec %}<span> ({{ bases_per_sec }} bp/s)</span>{% endif %}.{% endif %}
+                    {% endif %}
+                </p>
+            </div>
+            <div class="evo2-actions">
+                <button type="button" class="btn btn-primary btn-sm" onclick="Evo2View.copy('generated', this)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span data-i18n="viewOutput.evo2.copyGenerated">Copy generated</span>
+                </button>
+                {% if seed_len %}
+                <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.copy('full', this)">
+                    <span data-i18n="viewOutput.evo2.copyAll">Copy all</span>
+                </button>
+                {% endif %}
+                <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.downloadFasta('full')">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span data-i18n="viewOutput.evo2.downloadFasta">Download FASTA</span>
+                </button>
+            </div>
+        </div>
+        {% if params %}
+        <div class="evo2-params-strip" aria-label="Generation parameters">
+            {% for p in params %}
+            <span class="evo2-param-chip"><span>{{ p.label }}</span><b>{{ p.value }}</b></span>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </section>
+
+    {# ---- KPI stat strip ---- #}
     <div class="evo2-stats">
         <div class="evo2-stat">
             <div class="evo2-stat-label" data-i18n="viewOutput.evo2.generated">Generated</div>
-            <div class="evo2-stat-value">{{ st.generated_length }}<span class="evo2-unit">bp</span></div>
+            <div class="evo2-stat-value">{{ gen_len }}<span class="evo2-unit">bp</span></div>
             <div class="evo2-stat-sub">
-                {% if st.seed_length %}<span data-i18n="viewOutput.evo2.totalWithSeed" data-i18n-params='{{ {"total": st.total_length} | tojson }}'>{{ st.total_length }} bp with seed</span>{% else %}&nbsp;{% endif %}
+                {% if seed_len %}
+                <span data-i18n="viewOutput.evo2.totalWithSeed" data-i18n-params='{{ {"total": total_len} | tojson }}'>{{ total_len }} bp with seed</span>
+                {% elif requested_tokens and requested_tokens != gen_len %}
+                of {{ requested_tokens }} requested
+                {% else %}
+                {{ st.generated.acgt if st.generated.get('acgt') is not none else gen_len }} ACGT
+                {% endif %}
             </div>
         </div>
-        {% if evo2_view.has_probs %}
+
+        {% if has_probs %}
         <div class="evo2-stat">
             <div class="evo2-stat-label" data-i18n="viewOutput.evo2.meanProb">Mean probability</div>
-            <div class="evo2-stat-value">{{ st.mean_prob }}<span class="evo2-unit">%</span></div>
+            <div class="evo2-stat-value">{{ st.mean_prob }}<span class="evo2-unit evo2-unit-tight">%</span></div>
             <div class="evo2-stat-sub"><span data-i18n="viewOutput.evo2.median">median</span> {{ st.median_prob }}% · {{ st.min_prob }}–{{ st.max_prob }}%</div>
         </div>
         <div class="evo2-stat">
@@ -43,17 +113,125 @@
             <div class="evo2-stat-value">{{ st.low_count }}<span class="evo2-unit">{{ st.low_pct }}%</span></div>
             <div class="evo2-stat-sub" data-i18n="viewOutput.evo2.below50">below 50%</div>
         </div>
-        {% endif %}
+        {% if st.get('perplexity_label') %}
         <div class="evo2-stat">
-            <div class="evo2-stat-label" data-i18n="viewOutput.evo2.gcContent">GC content</div>
-            <div class="evo2-stat-value">{{ st.generated.gc_pct }}<span class="evo2-unit">%</span></div>
+            <div class="evo2-stat-label" data-i18n="viewOutput.evo2.perplexity">Perplexity</div>
+            <div class="evo2-stat-value">{{ st.perplexity_label }}</div>
+            <div class="evo2-stat-sub">mean log-p {{ '%.3f'|format(st.mean_log_prob) }}</div>
+        </div>
+        {% endif %}
+        {% elif bio %}
+        <div class="evo2-stat">
+            <div class="evo2-stat-label" data-i18n="viewOutput.evo2.entropy">Complexity (H₂)</div>
+            <div class="evo2-stat-value">
+                {% if bio.get('entropy') is not none %}{{ '%.2f'|format(bio.entropy) }}<span class="evo2-unit">/ 2.0</span>{% else %}—{% endif %}
+            </div>
             <div class="evo2-stat-sub">
-                {% if st.seed %}<span data-i18n="viewOutput.evo2.seedGc" data-i18n-params='{{ {"gc": st.seed.gc_pct} | tojson }}'>seed {{ st.seed.gc_pct }}%</span>{% else %}&nbsp;{% endif %}
+                {% if bio.get('complexity_pct') is not none %}{{ bio.complexity_pct }}% of max · {{ bio.distinct_bases }} of 4 bases{% else %}&nbsp;{% endif %}
             </div>
         </div>
+        <div class="evo2-stat">
+            <div class="evo2-stat-label" data-i18n="viewOutput.evo2.meltingTemp">Melting temp (Tₘ)</div>
+            <div class="evo2-stat-value">
+                {% if bio.get('tm_c') is not none %}{{ bio.tm_c }}<span class="evo2-unit">°C</span>{% else %}—{% endif %}
+            </div>
+            <div class="evo2-stat-sub">
+                {% if bio.get('tm_method') %}{{ bio.tm_method }} · generated{% elif gen_len < 6 %}too short (&lt;6 bp){% else %}&nbsp;{% endif %}
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="evo2-stat">
+            <div class="evo2-stat-label" data-i18n="viewOutput.evo2.gcContent">GC content</div>
+            <div class="evo2-stat-value">{{ st.generated.gc_pct }}<span class="evo2-unit evo2-unit-tight">%</span></div>
+            <div class="evo2-stat-sub">
+                {% if st.seed %}
+                <span data-i18n="viewOutput.evo2.seedGc" data-i18n-params='{{ {"gc": st.seed.gc_pct} | tojson }}'>seed {{ st.seed.gc_pct }}%</span>{% if gc_delta is not none %} · <span class="evo2-delta">{{ '%+.1f'|format(gc_delta) }} pp</span>{% endif %}
+                {% else %}
+                AT {{ (100 - st.generated.gc_pct)|round(1) if st.generated.gc_pct is not none else 0 }}%
+                {% endif %}
+            </div>
+        </div>
+
+        {% if elapsed_label %}
+        <div class="evo2-stat">
+            <div class="evo2-stat-label" data-i18n="{{ 'viewOutput.evo2.inferenceTime' if timing_is_inference else 'viewOutput.evo2.runtime' }}">{{ 'Inference' if timing_is_inference else 'Runtime' }}</div>
+            <div class="evo2-stat-value">{{ elapsed_label }}</div>
+            <div class="evo2-stat-sub" title="{% if total_job_label %}Total job including queue &amp; startup: {{ total_job_label }}{% endif %}">
+                {% if bases_per_sec %}{{ bases_per_sec }} bp/s{% if total_job_label %} · {{ total_job_label }} total{% endif %}{% else %}total job time{% endif %}
+            </div>
+        </div>
+        {% endif %}
     </div>
 
-    {% if evo2_view.has_probs %}
+    {# ---- Inline sequence preview right on Overview ---- #}
+    <section class="evo2-card evo2-preview-card">
+        <header class="evo2-card-head">
+            <div class="evo2-card-title-group">
+                <h4 data-i18n="viewOutput.evo2.sequencePreview">Sequence</h4>
+                {% if seed_len %}
+                <span class="evo2-muted-meta">1–{{ seed_len }} seed · {{ seed_len + 1 }}–{{ total_len }} generated</span>
+                {% else %}
+                <span class="evo2-muted-meta">1–{{ total_len }} bp</span>
+                {% endif %}
+            </div>
+            <div class="evo2-preview-controls">
+                {% if seed_len %}
+                <div class="evo2-seg evo2-seg-sm" role="radiogroup" aria-label="Sequence scope">
+                    <button type="button" role="radio" data-preview-scope="full" aria-checked="true" data-i18n="viewOutput.evo2.scopeFull">Seed + generated</button>
+                    <button type="button" role="radio" data-preview-scope="generated" aria-checked="false" data-i18n="viewOutput.evo2.scopeGenerated">Generated only</button>
+                    <button type="button" role="radio" data-preview-scope="rc" aria-checked="false" data-i18n="viewOutput.evo2.revCompShort">Rev. comp.</button>
+                </div>
+                {% else %}
+                <div class="evo2-seg evo2-seg-sm" role="radiogroup" aria-label="Sequence scope">
+                    <button type="button" role="radio" data-preview-scope="generated" aria-checked="true">5'→3'</button>
+                    <button type="button" role="radio" data-preview-scope="rc" aria-checked="false" data-i18n="viewOutput.evo2.revCompShort">Rev. comp.</button>
+                </div>
+                {% endif %}
+                <button type="button" class="btn btn-secondary btn-sm" onclick="Evo2View.openSequenceTab()">
+                    <span data-i18n="viewOutput.evo2.openInspector">Inspect</span> →
+                </button>
+            </div>
+        </header>
+
+        {% if seed_len %}
+        <div class="evo2-span-bar-wrap">
+            <div class="evo2-span-bar" role="img" aria-label="Seed {{ seed_len }} bp ({{ seed_share }}%), generated {{ gen_len }} bp ({{ gen_share }}%)">
+                <div class="evo2-span-seed" style="width: {{ seed_share }}%" title="Seed · {{ seed_len }} bp ({{ seed_share }}%)">
+                    {% if seed_share >= 24 %}<span>Seed · {{ seed_len }} bp</span>{% endif %}
+                </div>
+                <div class="evo2-span-gen" style="width: {{ gen_share }}%" title="Generated · {{ gen_len }} bp ({{ gen_share }}%)">
+                    {% if gen_share >= 24 %}<span>Generated · {{ gen_len }} bp</span>{% endif %}
+                </div>
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="evo2-preview-seq" id="evo2-preview-seq" data-color="{{ 'prob' if has_probs else 'base' }}">
+            {% if seed_len %}<span class="evo2-ssr-seed">{{ evo2_view.seed }}</span>{% endif %}<span class="evo2-ssr-gen">{{ evo2_view.generated }}</span>
+        </div>
+
+        <div class="evo2-preview-foot">
+            <div class="evo2-legend" id="evo2-preview-legend" aria-hidden="true">
+                {% if seed_len %}<span><i class="evo2-swatch evo2-seed-swatch"></i><span data-i18n="viewOutput.evo2.seedInput">seed</span></span>{% endif %}
+                {% if has_probs %}
+                <span><i class="evo2-swatch evo2-bin-0"></i>&lt;30%</span>
+                <span><i class="evo2-swatch evo2-bin-1"></i>30–50%</span>
+                <span><i class="evo2-swatch evo2-bin-2"></i>50–80%</span>
+                <span><i class="evo2-swatch evo2-bin-3"></i>≥80%</span>
+                {% else %}
+                <span><b class="evo2-nt-text-A">A</b></span>
+                <span><b class="evo2-nt-text-C">C</b></span>
+                <span><b class="evo2-nt-text-G">G</b></span>
+                <span><b class="evo2-nt-text-T">T</b></span>
+                {% endif %}
+            </div>
+            <span class="evo2-preview-note" id="evo2-preview-note"></span>
+        </div>
+    </section>
+
+    {# ---- Probability chart OR calm notice when endpoint skipped probabilities ---- #}
+    {% if has_probs %}
     <section class="evo2-card">
         <header class="evo2-card-head">
             <h4 data-i18n="viewOutput.evo2.probAlong">Probability along the sequence</h4>
@@ -62,25 +240,69 @@
                 <span><i class="evo2-swatch evo2-bin-1"></i>30–50%</span>
                 <span><i class="evo2-swatch evo2-bin-2"></i>50–80%</span>
                 <span><i class="evo2-swatch evo2-bin-3"></i>≥80%</span>
-                <span><i class="evo2-line"></i><span data-i18n="viewOutput.evo2.rollingMean">10-bp average</span></span>
+                <span><i class="evo2-line"></i><span id="evo2-rolling-label" data-i18n="viewOutput.evo2.rollingMean">10-bp average</span></span>
             </div>
         </header>
         <div class="evo2-chart"><canvas id="evo2-prob-chart" aria-label="Probability per generated base"></canvas></div>
+        {% if prob_bins %}
+        <div class="evo2-bins-bar">
+            {% for b in prob_bins %}
+            <div class="evo2-bin-item">
+                <i class="evo2-swatch evo2-bin-{{ b.bin }}" aria-hidden="true"></i>
+                <span class="evo2-bin-range">{{ b.range }}</span>
+                <span class="evo2-bin-val">{{ b.count }} <small>({{ b.pct }}%)</small></span>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
         <p class="evo2-hint" data-i18n="viewOutput.evo2.chartHint">Click a bar to show that base in the Sequence tab.</p>
     </section>
+    {% else %}
+    <div class="evo2-callout" role="note">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        <span data-i18n="viewOutput.evo2.noProbsExplainer">Per-base sampling probabilities were not returned by the endpoint for this run (self-hosted servers omit them when the scoring forward pass is unavailable or exceeds the token limit). Showing sequence-based diagnostics below.</span>
+    </div>
     {% endif %}
 
+    {# ---- Diagnostics grid: Composition + Least certain bases (or Sequence properties) ---- #}
     <div class="evo2-grid">
         <section class="evo2-card">
-            <header class="evo2-card-head"><h4 data-i18n="viewOutput.evo2.composition">Composition</h4></header>
+            <header class="evo2-card-head">
+                <h4 data-i18n="viewOutput.evo2.composition">Composition</h4>
+                {% if bio.get('purine_pct') is not none %}
+                <span class="evo2-muted-meta">Purines {{ bio.purine_pct }}% · Pyrimidines {{ bio.pyrimidine_pct }}%</span>
+                {% endif %}
+            </header>
             {% for row_label, comp, key in [('Seed', st.seed, 'seed'), ('Generated', st.generated, 'generatedRow')] if comp %}
             <div class="evo2-comp-row">
                 <div class="evo2-comp-label"><span data-i18n="viewOutput.evo2.{{ key }}">{{ row_label }}</span> <small>{{ comp.length }} bp</small></div>
                 <div class="evo2-comp-bar" role="img" aria-label="A {{ comp.pcts.A }}%, C {{ comp.pcts.C }}%, G {{ comp.pcts.G }}%, T {{ comp.pcts.T }}%">
-                    {% for b in ['A', 'C', 'G', 'T'] %}{% if comp.counts[b] %}<span class="evo2-nt-{{ b }}" style="width: {{ comp.pcts[b] }}%" title="{{ b }}: {{ comp.counts[b] }} ({{ comp.pcts[b] }}%)">{% if comp.pcts[b] >= 8 %}{{ b }} {{ comp.pcts[b]|round|int }}%{% endif %}</span>{% endif %}{% endfor %}
+                    {% for b in ['A', 'C', 'G', 'T'] %}{% if comp.counts[b] %}<span class="evo2-nt-{{ b }}" style="width: {{ comp.pcts[b] }}%" title="{{ b }}: {{ comp.counts[b] }} ({{ comp.pcts[b] }}%)">{% if comp.pcts[b] >= 15 %}{{ b }} {{ comp.pcts[b]|round|int }}%{% elif comp.pcts[b] >= 7 %}{{ b }}{% endif %}</span>{% endif %}{% endfor %}
+                    {% if comp.other %}<span class="evo2-nt-N" style="width: {{ (comp.other / comp.length * 100)|round(1) }}%" title="Other/N: {{ comp.other }}"></span>{% endif %}
                 </div>
             </div>
             {% endfor %}
+
+            <div class="evo2-base-grid">
+                {% for b in ['A', 'C', 'G', 'T'] %}
+                {% set cnt = st.generated.counts[b] %}
+                {% set pct = st.generated.pcts[b] %}
+                {% set dlt = base_deltas.get(b) %}
+                <div class="evo2-base-cell{{ ' is-zero' if cnt == 0 else '' }}">
+                    <span class="evo2-base-tag evo2-nt-text-{{ b }}">{{ b }}</span>
+                    <span class="evo2-base-cnt">{{ cnt }}</span>
+                    <span class="evo2-base-pct">{{ pct }}%</span>
+                    {% if dlt is not none %}
+                    <span class="evo2-base-delta">{{ '%+.1f'|format(dlt) }} pp</span>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+
+            {% if st.generated.other %}
+            <p class="evo2-note">Ambiguous / other bases (e.g. N): {{ st.generated.other }}</p>
+            {% endif %}
+
             {% if st.longest_run.length > 1 %}
             <p class="evo2-note">
                 <span data-i18n="viewOutput.evo2.longestRun">Longest single-base run</span>:
@@ -104,12 +326,179 @@
                     <tr class="evo2-jump" data-pos="{{ item.position }}" tabindex="0">
                         <td>{{ item.position }}</td>
                         <td class="evo2-mono">{{ item.before }}<mark class="evo2-nt-{{ item.base }}">{{ item.base }}</mark>{{ item.after }}</td>
-                        <td class="num">{{ item.prob }}%</td>
+                        <td class="num"><span class="evo2-prob-tag {{ 'is-low' if item.prob < 30 else ('is-mid' if item.prob < 50 else 'is-ok') }}">{{ item.prob }}%</span></td>
                     </tr>
                 {% endfor %}
                 </tbody>
             </table>
         </section>
+        {% elif bio %}
+        <section class="evo2-card">
+            <header class="evo2-card-head">
+                <h4 data-i18n="viewOutput.evo2.properties">Sequence properties</h4>
+                <span class="evo2-muted-meta" data-i18n="viewOutput.evo2.generatedRegion">Generated region</span>
+            </header>
+            <dl class="evo2-kv">
+                <div>
+                    <dt data-i18n="viewOutput.evo2.gcSkew">GC skew</dt>
+                    <dd>{{ '%+.3f'|format(bio.gc_skew) if bio.get('gc_skew') is not none else '—' }}</dd>
+                </div>
+                <div>
+                    <dt data-i18n="viewOutput.evo2.atSkew">AT skew</dt>
+                    <dd>{{ '%+.3f'|format(bio.at_skew) if bio.get('at_skew') is not none else '—' }}</dd>
+                </div>
+                <div>
+                    <dt data-i18n="viewOutput.evo2.cpg">CpG dinucleotides</dt>
+                    <dd>{{ bio.get('cpg_count', 0) }}{% if bio.get('cpg_oe') is not none %} <small>(O/E {{ '%.2f'|format(bio.cpg_oe) }})</small>{% else %} <small>(O/E —)</small>{% endif %}</dd>
+                </div>
+                <div>
+                    <dt data-i18n="viewOutput.evo2.molWeight">ssDNA molecular weight</dt>
+                    <dd>{{ bio.get('mw_label') or '—' }}</dd>
+                </div>
+                {% if st.get('avg_token_ms') is not none %}
+                <div>
+                    <dt>Mean latency / base</dt>
+                    <dd>{{ st.avg_token_ms }} ms</dd>
+                </div>
+                {% endif %}
+            </dl>
+            {% if motifs %}
+            <div class="evo2-motifs-row">
+                <span class="evo2-motifs-label" data-i18n="viewOutput.evo2.motifsInSeq">Motifs (full):</span>
+                {% for m in ['ATG', 'TAA', 'TAG', 'TGA', 'TATAAA'] %}
+                {% set mc = motifs.get(m, 0) %}
+                <button type="button" class="evo2-motif-chip{{ ' is-zero' if mc == 0 else '' }}" onclick="Evo2View.searchMotif('{{ m }}')" {% if mc == 0 %}disabled{% endif %}>
+                    <code>{{ m }}</code><span>{{ mc }}</span>
+                </button>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </section>
         {% endif %}
     </div>
+
+    {# ---- Sliding-window GC profile ---- #}
+    {% if total_len >= 12 %}
+    <section class="evo2-card">
+        <header class="evo2-card-head">
+            <div class="evo2-card-title-group">
+                <h4 data-i18n="viewOutput.evo2.gcProfile">Local GC profile</h4>
+                {% if seed_len %}
+                <span class="evo2-muted-meta">Dashed line marks seed → generated boundary (pos {{ seed_len + 1 }})</span>
+                {% endif %}
+            </div>
+            <div class="evo2-seg evo2-seg-sm" id="evo2-gc-window-seg" role="radiogroup" aria-label="GC window size">
+                {% set def_w = evo2_view.get('default_gc_window', 10) %}
+                {% for w in [5, 10, 20, 50] %}
+                {% if w <= total_len %}
+                <button type="button" role="radio" data-gc-win="{{ w }}" aria-checked="{{ 'true' if w == def_w else 'false' }}">{{ w }} bp</button>
+                {% endif %}
+                {% endfor %}
+            </div>
+        </header>
+        <div class="evo2-chart evo2-chart-sm"><canvas id="evo2-gc-chart" aria-label="Sliding-window GC content"></canvas></div>
+    </section>
+    {% endif %}
+
+    {# ---- Per-token latency chart (only when non-uniform per-token timings exist) ---- #}
+    {% if token_ms %}
+    <section class="evo2-card">
+        <header class="evo2-card-head">
+            <h4>Latency per generated base</h4>
+            {% if st.get('avg_token_ms') is not none %}<span class="evo2-muted-meta">mean {{ st.avg_token_ms }} ms</span>{% endif %}
+        </header>
+        <div class="evo2-chart evo2-chart-sm"><canvas id="evo2-latency-chart" aria-label="Latency per generated base"></canvas></div>
+    </section>
+    {% endif %}
+
+    {# ---- ORFs (and sequence properties when has_probs pushed properties below) ---- #}
+    <div class="evo2-grid">
+        {% if evo2_view.lowest and bio %}
+        <section class="evo2-card">
+            <header class="evo2-card-head">
+                <h4 data-i18n="viewOutput.evo2.properties">Sequence properties</h4>
+                <span class="evo2-muted-meta" data-i18n="viewOutput.evo2.generatedRegion">Generated region</span>
+            </header>
+            <dl class="evo2-kv">
+                <div><dt data-i18n="viewOutput.evo2.entropy">Complexity (H₂)</dt><dd>{{ '%.2f'|format(bio.entropy) if bio.get('entropy') is not none else '—' }} / 2.0 <small>({{ bio.get('distinct_bases', 0) }}/4 bases)</small></dd></div>
+                <div><dt data-i18n="viewOutput.evo2.meltingTemp">Melting temp (Tₘ)</dt><dd>{% if bio.get('tm_c') is not none %}{{ bio.tm_c }} °C <small>({{ bio.tm_method }})</small>{% else %}—{% endif %}</dd></div>
+                <div><dt data-i18n="viewOutput.evo2.gcSkew">GC skew</dt><dd>{{ '%+.3f'|format(bio.gc_skew) if bio.get('gc_skew') is not none else '—' }}</dd></div>
+                <div><dt data-i18n="viewOutput.evo2.atSkew">AT skew</dt><dd>{{ '%+.3f'|format(bio.at_skew) if bio.get('at_skew') is not none else '—' }}</dd></div>
+                <div><dt data-i18n="viewOutput.evo2.cpg">CpG dinucleotides</dt><dd>{{ bio.get('cpg_count', 0) }}{% if bio.get('cpg_oe') is not none %} <small>(O/E {{ '%.2f'|format(bio.cpg_oe) }})</small>{% endif %}</dd></div>
+                <div><dt data-i18n="viewOutput.evo2.molWeight">ssDNA molecular weight</dt><dd>{{ bio.get('mw_label') or '—' }}</dd></div>
+            </dl>
+            {% if motifs %}
+            <div class="evo2-motifs-row">
+                <span class="evo2-motifs-label" data-i18n="viewOutput.evo2.motifsInSeq">Motifs (full):</span>
+                {% for m in ['ATG', 'TAA', 'TAG', 'TGA', 'TATAAA'] %}
+                {% set mc = motifs.get(m, 0) %}
+                <button type="button" class="evo2-motif-chip{{ ' is-zero' if mc == 0 else '' }}" onclick="Evo2View.searchMotif('{{ m }}')" {% if mc == 0 %}disabled{% endif %}>
+                    <code>{{ m }}</code><span>{{ mc }}</span>
+                </button>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </section>
+        {% endif %}
+
+        {% if orfs %}
+        <section class="evo2-card">
+            <header class="evo2-card-head">
+                <h4 data-i18n="viewOutput.evo2.orfs">Open reading frames</h4>
+                <span class="evo2-muted-meta">≥{{ orfs.min_aa }} aa · 6 frames</span>
+            </header>
+            {% if orfs.get('items') %}
+            <div class="evo2-table-wrap">
+                <table class="evo2-table">
+                    <thead><tr>
+                        <th>Frame</th>
+                        <th>Span (bp)</th>
+                        <th>Status</th>
+                        <th>Translation</th>
+                        <th class="num">Length</th>
+                    </tr></thead>
+                    <tbody>
+                    {% for o in orfs['items'] %}
+                    <tr class="evo2-jump" data-pos="{{ o.start }}" tabindex="0">
+                        <td><code class="evo2-frame-tag">{{ o.frame }}</code></td>
+                        <td>{{ o.start }}–{{ o.end }}</td>
+                        <td><span class="evo2-status-tag {{ 'is-complete' if o.complete else 'is-partial' }}">{{ 'Complete' if o.complete else 'Partial' }}</span></td>
+                        <td class="evo2-mono evo2-orf-aa" title="{{ o.protein }}">{{ o.protein_preview }}</td>
+                        <td class="num">{{ o.aa_length }} aa</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="evo2-empty-inline">No ATG-initiated reading frames of ≥{{ orfs.min_aa }} aa were found on either strand.</p>
+            {% endif %}
+        </section>
+        {% endif %}
+    </div>
+
+    {# ---- Quick exports & collapsible raw JSON ---- #}
+    <section class="evo2-card evo2-exports-card">
+        <div class="evo2-exports-row">
+            <span class="evo2-exports-label" data-i18n="viewOutput.evo2.exports">Exports</span>
+            <div class="evo2-exports-chips">
+                <button type="button" class="evo2-export-chip" onclick="Evo2View.downloadFasta('full')"><em>FASTA</em><span>Full sequence</span></button>
+                {% if seed_len %}
+                <button type="button" class="evo2-export-chip" onclick="Evo2View.downloadFasta('generated')"><em>FASTA</em><span>Generated only</span></button>
+                {% endif %}
+                <button type="button" class="evo2-export-chip" onclick="Evo2View.downloadFasta('rc')"><em>FASTA</em><span>Reverse complement</span></button>
+                <button type="button" class="evo2-export-chip" onclick="Evo2View.downloadFasta('rna')"><em>FASTA</em><span>RNA transcript</span></button>
+                <button type="button" class="evo2-export-chip" onclick="Evo2View.downloadCsv()"><em>CSV</em><span>Per-base table</span></button>
+                {% if job.output_file %}
+                <a class="evo2-export-chip" href="/download_output/{{ job.job_id }}" download><em>JSON</em><span>Raw payload</span></a>
+                {% endif %}
+            </div>
+        </div>
+        {% if evo2_view.get('raw_json') %}
+        <details class="evo2-details">
+            <summary data-i18n="viewOutput.evo2.rawPayload">Raw JSON response</summary>
+            <pre class="evo2-pre">{{ evo2_view.raw_json }}</pre>
+        </details>
+        {% endif %}
+    </section>
 </div>

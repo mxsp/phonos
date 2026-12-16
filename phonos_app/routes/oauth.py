@@ -247,6 +247,12 @@ def _handle_google_user(info: dict, is_register: bool):
         )
         db.commit()
 
+        try:
+            from ..helpers.teams import ensure_default_hello_world_project
+            ensure_default_hello_world_project(db, user_id)
+        except Exception as proj_exc:
+            logger.debug("Default Hello World project creation note for Google user %s: %s", username, proj_exc)
+
         logger.info("New user registered via Google OAuth: %s (%s)", username, email)
     except psycopg2.IntegrityError:
         db.rollback()

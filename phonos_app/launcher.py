@@ -327,7 +327,10 @@ def _configure_env_before_import(mode: Literal["playground", "production"], data
 
 
 def _seed_playground_demo_project(db, admin_id: int, scientist_id: int, team_id: int | None, data_dir: Path) -> None:
-    existing = db.execute("SELECT id FROM projects WHERE creator_id = %s", (admin_id,)).fetchone()
+    existing = db.execute(
+        "SELECT id FROM projects WHERE creator_id = %s AND name = %s",
+        (admin_id, "Trp-Cage Mini-Protein Sandbox"),
+    ).fetchone()
     if existing:
         return
 

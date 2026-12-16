@@ -11,6 +11,7 @@ import time
 import os
 import logging
 import threading
+import uuid
 import requests
 import redis
 from typing import Optional, Dict, Any, List, Tuple
@@ -29,9 +30,9 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job, is_nvidia_url as _is_nvidia_url
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job, is_nvidia_url as _is_nvidia_url
 NVIDIA_OPENFOLD3_URL = _nim_url(('openfold3',), "OPENFOLD3_API_URL", "https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "OPENFOLD3_STATUS_URL",
@@ -193,6 +194,9 @@ def _extract_all_structures_from_api_result(api_result: Dict[str, Any], default_
 def _extract_scores_from_api_result(api_result: Dict[str, Any]) -> Dict[str, List[float]]:
     """Extract per-sample scores (confidence, pTM, ipTM) from OpenFold3 response.
 
+    Supports both NVIDIA NIM (``outputs[*].structures_with_scores[*]``) and the self-hosted
+    ``deploy/models/openfold3/server.py`` shape (top-level ``structures[*].scores`` / ``scores[*]``).
+
     Returns:
         Dict with keys 'confidence_scores', 'ptm_scores', 'iptm_scores',
         each a list of floats (one per sample).
@@ -206,41 +210,71 @@ def _extract_scores_from_api_result(api_result: Dict[str, Any]) -> Dict[str, Lis
     if not isinstance(api_result, dict):
         return scores
 
+    def _collect_entry(entry: Any) -> None:
+        if not isinstance(entry, dict):
+            return
+        nested = entry.get('scores') if isinstance(entry.get('scores'), dict) else {}
+
+        def _pick(*keys: str):
+            for src in (nested, entry):
+                for k in keys:
+                    val = src.get(k)
+                    if val is not None:
+                        return val
+            return None
+
+        # The NIM exposes the AF3 composite ranking score (0.8*ipTM + 0.2*pTM +
+        # 0.5*disorder - clash). Accept every naming variant seen across versions.
+        # NOTE: this is a ranking score, not a confidence percentage — for monomers
+        # ipTM~0 so it sits near 0.2*pTM. Real confidence is pTM/ipTM and pLDDT.
+        ranking = _pick('confidence_score', 'sample_ranking_score', 'ranking_score')
+        if ranking is not None:
+            try:
+                scores['confidence_scores'].append(float(ranking))
+            except (TypeError, ValueError):
+                pass
+        ptm = _pick('ptm_score', 'ptm')
+        if ptm is not None:
+            try:
+                scores['ptm_scores'].append(float(ptm))
+            except (TypeError, ValueError):
+                pass
+        iptm = _pick('iptm_score', 'iptm')
+        if iptm is not None:
+            try:
+                scores['iptm_scores'].append(float(iptm))
+            except (TypeError, ValueError):
+                pass
+
     outputs = api_result.get('outputs', [])
-    if not isinstance(outputs, list):
-        return scores
-
-    for output_entry in outputs:
-        if not isinstance(output_entry, dict):
-            continue
-
-        for collection_key in ('structures_with_scores', 'structures', 'samples'):
-            entries = output_entry.get(collection_key, [])
-            if not isinstance(entries, list):
+    if isinstance(outputs, list):
+        for output_entry in outputs:
+            if not isinstance(output_entry, dict):
                 continue
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                # The NIM exposes the AF3 composite ranking score (0.8*ipTM + 0.2*pTM +
-                # 0.5*disorder - clash). Accept every naming variant seen across versions.
-                # NOTE: this is a ranking score, not a confidence percentage — for monomers
-                # ipTM~0 so it sits near 0.2*pTM. Real confidence is pTM/ipTM and pLDDT.
-                ranking = (entry.get('confidence_score')
-                           if entry.get('confidence_score') is not None
-                           else entry.get('sample_ranking_score')
-                           if entry.get('sample_ranking_score') is not None
-                           else entry.get('ranking_score'))
-                if ranking is not None:
-                    scores['confidence_scores'].append(float(ranking))
-                ptm = entry.get('ptm_score') if entry.get('ptm_score') is not None else entry.get('ptm')
-                if ptm is not None:
-                    scores['ptm_scores'].append(float(ptm))
-                iptm = entry.get('iptm_score') if entry.get('iptm_score') is not None else entry.get('iptm')
-                if iptm is not None:
-                    scores['iptm_scores'].append(float(iptm))
 
-            if scores['confidence_scores']:
-                break
+            for collection_key in ('structures_with_scores', 'structures', 'samples'):
+                entries = output_entry.get(collection_key, [])
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    _collect_entry(entry)
+
+                if scores['confidence_scores'] or scores['ptm_scores'] or scores['iptm_scores']:
+                    break
+
+    # Self-hosted OpenFold3 container (deploy/models/openfold3/server.py):
+    # {"structures": [{"structure": ..., "scores": {...}}], "scores": [{...}]}
+    if not (scores['confidence_scores'] or scores['ptm_scores'] or scores['iptm_scores']):
+        top_structures = api_result.get('structures')
+        if isinstance(top_structures, list):
+            for entry in top_structures:
+                _collect_entry(entry)
+
+    if not (scores['confidence_scores'] or scores['ptm_scores'] or scores['iptm_scores']):
+        top_scores = api_result.get('scores')
+        if isinstance(top_scores, list):
+            for entry in top_scores:
+                _collect_entry(entry)
 
     return scores
 
@@ -404,6 +438,8 @@ def call_openfold3_api(
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
+    if not _is_nvidia_url(NVIDIA_OPENFOLD3_URL):
+        headers.setdefault("Idempotency-Key", f"of3-{request_id or uuid.uuid4().hex}")
 
     molecules = []
 
@@ -556,10 +592,16 @@ def call_openfold3_api(
             else:
                 raise Exception(f"API error: {response.status_code} - {response.text[:500]}")
 
+        except requests.exceptions.ReadTimeout:
+            # The request reached the server and may still be running on a GPU; never resubmit blindly.
+            logger.error(
+                "OpenFold3 request got no answer before read timeout; not resubmitting (it may still be running upstream)"
+            )
+            raise
         except requests.exceptions.Timeout:
             last_error = "API request timed out"
             if attempt < API_MAX_RETRIES:
-                logger.warning(f"Timeout, retrying ({attempt + 1}/{API_MAX_RETRIES})...")
+                logger.warning(f"Connect timeout, retrying ({attempt + 1}/{API_MAX_RETRIES})...")
                 time.sleep(API_RETRY_DELAY)
                 continue
         except requests.exceptions.RequestException as e:

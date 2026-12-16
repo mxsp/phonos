@@ -1,4 +1,4 @@
-"""The typed tool catalog of Phonos Copilot.
+"""The typed tool catalog of Phonos Pandora.
 
 Every tool is read-only.  Actions that change what the user sees (opening a
 project, a job or the submit wizard) are returned as ``client_action`` objects
@@ -63,6 +63,8 @@ class ToolContext:
     privilege_level: str = "ask"
     superadmin: bool = False
     onboarding_mode: bool = False
+    # Operator rules (``autonomy.Autonomy.policy``): sorted (group or tool, "ask"|"auto") pairs.
+    policy: tuple = ()
     # Runtime details for cowork tools: phonos_url / username for the shell,
     # shell_enabled, web_enabled, subagent profile/model, should_stop callback.
     extras: dict = field(default_factory=dict)
@@ -172,7 +174,7 @@ def _access(ctx: ToolContext, alias: str = "p") -> tuple[str, list]:
 
 
 def _membership(ctx: ToolContext, alias: str) -> tuple[str, list]:
-    if ctx.is_admin:
+    if ctx.is_admin and ctx.superadmin:
         return "1=1", []
     uid = ctx.user_id
     fragment = (
@@ -180,7 +182,9 @@ def _membership(ctx: ToolContext, alias: str) -> tuple[str, list]:
         f"OR EXISTS (SELECT 1 FROM project_assignments pa "
         f"WHERE pa.project_id = {alias}.id AND pa.user_id = %s) "
         f"OR EXISTS (SELECT 1 FROM team_members tm "
-        f"WHERE tm.user_id = %s AND tm.team_id = COALESCE({alias}.team_id, {alias}.organization_id)))"
+        f"LEFT JOIN teams t ON t.id = tm.team_id "
+        f"WHERE tm.user_id = %s AND tm.team_id = COALESCE({alias}.team_id, {alias}.organization_id) "
+        f"AND (t.slug IS NULL OR (t.slug NOT LIKE 'personal-%%' AND t.slug NOT LIKE 'user-%%-personal'))))"
     )
     return fragment, [uid, uid, uid]
 
@@ -766,15 +770,29 @@ def _model_key(value) -> str:
 
 
 def _model_def(model_id: str) -> dict | None:
-    """Find a model by id, name or short name; tolerant of case, spaces and dashes ("boltz-2")."""
+    """Find a model by id, name or short name; tolerant of case, spaces and dashes ("boltz-2").
+
+    Exact ``id`` always wins over ``name``/``short_name`` (so ``evo2`` never resolves to the
+    disabled legacy ``type-8`` whose ``short_name`` is also ``Evo2``), and active non-retired
+    definitions are preferred over inactive/retired duplicates.
+    """
     wanted = _text(model_id, 120).lower()
     if not wanted:
         return None
     items = _model_defs()
+    # 1. Exact id match first
     for item in items:
-        for key in ("id", "name", "short_name"):
-            if str(item.get(key) or "").lower() == wanted:
-                return item
+        if str(item.get("id") or "").lower() == wanted:
+            return item
+    # 2. Exact name / short_name match (prefer active, non-retired)
+    name_matches = [
+        item for item in items
+        if wanted in {str(item.get("name") or "").lower(), str(item.get("short_name") or "").lower()}
+    ]
+    if name_matches:
+        active = [item for item in name_matches if item.get("is_active") is not False and not item.get("retired")]
+        return (active or name_matches)[0]
+    # 3. Loose normalized match
     loose = _model_key(wanted)
     if not loose:
         return None
@@ -919,39 +937,82 @@ def list_models(ctx: ToolContext, args: dict) -> dict:
 
 
 _TASK_SYNONYMS = {
-    "fold": ("fold", "structure"), "folding": ("fold", "structure"), "structure": ("structure", "fold"),
+    "fold": ("fold", "structure", "esmfold", "omegafold", "boltz", "openfold", "chai", "alphafold"),
+    "folding": ("fold", "structure", "esmfold", "omegafold", "boltz", "openfold", "chai", "alphafold"),
+    "monomer": ("fold", "structure", "esmfold", "omegafold", "alphafold2"),
+    "multimer": ("complex", "multimer", "boltz", "openfold", "chai", "alphafold"),
+    "structure": ("structure", "fold", "esmfold", "omegafold", "boltz", "openfold", "chai", "alphafold"),
     "complex": ("complex", "boltz", "openfold", "chai", "alphafold", "bioemu"),
+    "cofold": ("complex", "boltz", "openfold", "chai", "alphafold", "bioemu"),
+    "cofolding": ("complex", "boltz", "openfold", "chai", "alphafold", "bioemu"),
+    "affinity": ("affinity", "boltz", "gnina", "dock"),
+    "binding": ("affinity", "boltz", "dock", "gnina", "p2rank", "rfdiffusion", "ligandmpnn"),
+    "binder": ("rfdiffusion", "proteinmpnn", "ligandmpnn", "boltz", "openfold", "esmfold"),
     "ensemble": ("ensemble", "dynamics", "conformation", "bioemu"),
     "ensembles": ("ensemble", "dynamics", "conformation", "bioemu"),
     "dynamics": ("dynamics", "ensemble", "conformation", "bioemu"),
     "conformation": ("conformation", "ensemble", "dynamics", "bioemu"),
     "conformational": ("conformation", "ensemble", "dynamics", "bioemu"),
+    "cryptic": ("bioemu", "p2rank", "pocket", "ensemble"),
     "bioemu": ("bioemu", "bioemu2", "ensemble", "dynamics"),
     "bioemu2": ("bioemu2", "bioemu", "ensemble", "dynamics"),
-    "dock": ("dock", "gnina", "vina"), "docking": ("dock", "gnina", "vina"),
-    "pocket": ("pocket", "p2rank", "binding"), "pockets": ("pocket", "p2rank", "binding"),
-    "ligand": ("dock", "ligand", "complex", "boltz"),
-    "design": ("design", "mpnn", "thermompnn", "rfdiffusion", "protgpt"),
-    "stability": ("stability", "ddg", "thermompnn", "mutagenesis"),
+    "dock": ("dock", "diffdock", "gnina", "vina", "unimol", "boltz"),
+    "docking": ("dock", "diffdock", "gnina", "vina", "unimol", "boltz"),
+    "pose": ("dock", "diffdock", "gnina", "vina", "boltz"),
+    "pocket": ("pocket", "p2rank", "binding", "ligandmpnn"),
+    "pockets": ("pocket", "p2rank", "binding", "ligandmpnn"),
+    "ligand": ("dock", "ligand", "ligandmpnn", "complex", "boltz", "gnina", "diffdock", "p2rank"),
+    "metal": ("metal", "type-6", "ligandmpnn", "coordination"),
+    "metal3d": ("metal", "type-6"),
+    "design": ("design", "mpnn", "ligandmpnn", "thermompnn", "rfdiffusion", "protgpt", "reinvent4", "genmol", "molmim"),
+    "inverse": ("proteinmpnn", "ligandmpnn", "prostt5", "design"),
+    "enzyme": ("ligandmpnn", "thermompnn", "rfdiffusion", "boltz", "p2rank"),
+    "stability": ("stability", "ddg", "thermompnn", "mutagenesis", "amplify"),
+    "thermostability": ("stability", "ddg", "thermompnn", "amplify"),
     "ddg": ("ddg", "stability", "thermompnn", "mutagenesis"),
-    "mutagenesis": ("mutagenesis", "ssm", "stability", "thermompnn"),
-    "ssm": ("ssm", "mutagenesis", "stability", "thermompnn"),
+    "mutagenesis": ("mutagenesis", "ssm", "stability", "thermompnn", "amplify", "alphagenome"),
+    "mutation": ("mutagenesis", "thermompnn", "amplify", "alphagenome", "variant"),
+    "mutations": ("mutagenesis", "thermompnn", "amplify", "alphagenome", "variant"),
+    "fitness": ("amplify", "thermompnn", "evo2", "mutagenesis"),
+    "ssm": ("ssm", "mutagenesis", "stability", "thermompnn", "amplify"),
     "generate": ("generation", "generat", "protgpt", "reinvent4", "genmol", "molmim", "evo2"),
     "generation": ("generation", "generat", "protgpt", "reinvent4", "genmol", "molmim", "evo2"),
-    "embed": ("embed", "esm2", "amplify", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide"),
-    "embedding": ("embed", "esm2", "amplify", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide"),
-    "embeddings": ("embed", "esm2", "amplify", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide"),
-    "search": ("search", "foldseek", "msa"), "similarity": ("similarity", "foldseek"),
+    "embed": ("embed", "esm2", "amplify", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide", "alphagenome"),
+    "embedding": ("embed", "esm2", "amplify", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide", "alphagenome"),
+    "embeddings": ("embed", "esm2", "amplify", "prott5", "prostt5", "chemberta", "dnabert", "nucleotide", "alphagenome"),
+    "search": ("search", "foldseek", "prostt5", "msa"),
+    "homolog": ("foldseek", "prostt5", "msa", "esm2"),
+    "homology": ("foldseek", "prostt5", "msa", "esm2"),
+    "3di": ("prostt5", "foldseek"),
+    "similarity": ("similarity", "foldseek", "esm2", "chemberta"),
     "molecule": ("molecule", "chemberta", "admet", "reinvent4", "genmol", "molmim"),
-    "linker": ("reinvent4", "linkinvent", "molecule"),
-    "scaffold": ("reinvent4", "libinvent", "molecule"),
+    "analog": ("reinvent4", "molmim", "genmol", "admet"),
+    "linker": ("reinvent4", "linkinvent", "genmol", "molecule"),
+    "scaffold": ("rfdiffusion", "reinvent4", "libinvent", "genmol", "molecule"),
     "admet": ("admet", "toxicity", "physchem", "drugbank", "molecule"),
     "toxicity": ("toxicity", "admet", "herg", "dili", "ames"),
+    "pk": ("admet", "toxicity", "physchem", "drugbank"),
     "physchem": ("physchem", "admet", "lipinski", "qed"),
     "druglikeness": ("admet", "physchem", "lipinski", "qed"),
-    "dna": ("dna", "genom", "evo2", "dnabert", "nucleotide"),
-    "rna": ("rna", "dna", "evo2"),
-    "msa": ("alignment", "msa"), "alignment": ("alignment", "msa"),
+    "dna": ("dna", "genom", "alphagenome", "evo2", "dnabert", "nucleotide"),
+    "rna": ("rna", "dna", "alphagenome", "evo2", "boltz", "chai"),
+    "genomics": ("genom", "alphagenome", "evo2", "dnabert", "nucleotide"),
+    "regulatory": ("alphagenome", "genom", "evo2"),
+    "variant": ("alphagenome", "variant", "evo2", "amplify", "thermompnn"),
+    "variants": ("alphagenome", "variant", "evo2", "amplify", "thermompnn"),
+    "enhancer": ("alphagenome", "genom", "evo2"),
+    "promoter": ("alphagenome", "evo2", "dnabert"),
+    "splicing": ("alphagenome", "genom"),
+    "methylation": ("alphagenome", "genom"),
+    "expression": ("alphagenome", "cellgemma"),
+    "perturbation": ("cellgemma", "perturbation", "alphagenome"),
+    "knockdown": ("cellgemma", "perturbation"),
+    "knockout": ("cellgemma", "perturbation"),
+    "singlecell": ("cellgemma", "alphagenome"),
+    "cell": ("cellgemma", "alphagenome"),
+    "drug": ("cellgemma", "admet", "reinvent4", "genmol", "molmim", "diffdock", "gnina", "boltz"),
+    "msa": ("alignment", "msa"),
+    "alignment": ("alignment", "msa", "foldseek"),
 }
 
 
@@ -1053,14 +1114,26 @@ def get_model_runtime(ctx: ToolContext, args: dict) -> dict:
 
 
 def recommend_model(ctx: ToolContext, args: dict) -> dict:
-    from . import model_tools
+    from . import model_runs, model_tools
     from ..helpers import model_catalog as cat
     from ..helpers.model_location import annotate_models, locality_rank
 
     task = _text(args.get("task"), 120).lower()
     if not task:
-        raise ToolError("Describe the task, for example protein folding, docking, pocket finding, embeddings or molecule generation.")
+        raise ToolError("Describe the task, for example protein folding, docking, pocket finding, stability, ADMET, regulatory variants, perturbation, embeddings or molecule generation.")
     words = _task_words(task)
+
+    # Check live execution readiness for built-in models (key state, deployment state, lab access rules)
+    exec_by_id: dict[str, dict] = {}
+    preferred_ids: set[str] = set()
+    try:
+        for r in model_runs.fleet_rows(ctx):
+            mid = str(r["model"].get("id") or "")
+            exec_by_id[mid] = r["exec"]
+            if r.get("preferred"):
+                preferred_ids.add(mid)
+    except Exception:  # noqa: BLE001
+        pass
 
     defs = [
         dict(item) for item in _model_defs()
@@ -1071,37 +1144,69 @@ def recommend_model(ctx: ToolContext, args: dict) -> dict:
     except Exception:  # noqa: BLE001
         pass
 
-    scored_ready: list[tuple[int, int, dict]] = []
+    scored_ready: list[tuple[int, int, int, dict]] = []
+    needs_setup: list[dict] = []
     for item in defs:
-        if _task_matches(item, words):
-            brief = _model_brief(item)
-            brief["ready_now"] = True
-            scored_ready.append((locality_rank(item), 0, brief))
+        if not _task_matches(item, words):
+            continue
+        mid = str(item.get("id") or "")
+        brief = _model_brief(item)
+        play = model_runs.PLAYBOOKS.get(mid) or {}
+        if play.get("role"):
+            brief["role"] = play["role"]
+        state = exec_by_id.get(mid)
+        is_ready = bool(state["ready"]) if state is not None else True
+        brief["ready_now"] = is_ready
+        brief["how_to_run"] = (
+            "cellgemma_predict (fast) or run_model(model_id='cellgemma')"
+            if mid == "cellgemma"
+            else f"model_guide('{mid}') -> check_model_run / run_model(model_id='{mid}')"
+        )
+        if is_ready:
+            pref_rank = 0 if mid in preferred_ids else 1
+            scored_ready.append((pref_rank, locality_rank(item), 0, brief))
+        else:
+            brief["blocked_by"] = state.get("note") if state else "not ready"
+            needs_setup.append(brief)
 
     customs = model_tools.accessible_custom_models(ctx, include_inactive=False)
     for cm in customs:
         brief = _custom_model_brief(cm)
-        if _task_matches(brief, words):
+        lib_id = str(cm.get("library_id") or "")
+        play = model_runs.PLAYBOOKS.get(lib_id) or {}
+        if play.get("role"):
+            brief["role"] = play["role"]
+        # Match against playbook summary/task as well as custom row text
+        extra_hay = " ".join(str(play.get(k) or "") for k in ("role", "summary")).lower()
+        if _task_matches(brief, words) or any(w in extra_hay for w in words):
             brief["ready_now"] = True
-            scored_ready.append((locality_rank(cm), 1, brief))
+            run_id = lib_id or brief["id"]
+            brief["how_to_run"] = f"model_guide('{run_id}') -> check_model_run / run_model(model_id='{run_id}')"
+            scored_ready.append((1, locality_rank(cm), 1, brief))
 
-    scored_ready.sort(key=lambda t: (t[0], t[1]))
-    ready_models = [entry for _, _, entry in scored_ready[:10]]
+    scored_ready.sort(key=lambda t: (t[0], t[1], t[2]))
+    ready_models = [entry for _, _, _, entry in scored_ready[:12]]
 
     # Also surface deployable Model Library entries matching the task that aren't already in ready_models
     seen_lib = {m.get("library_id") for m in ready_models if m.get("library_id")}
-    seen_ids = {str(m.get("id") or "") for m in ready_models}
+    seen_ids = {str(m.get("id") or "") for m in ready_models} | {str(m.get("id") or "") for m in needs_setup}
     library_candidates = []
     for entry in cat.public_catalog():
         if entry["id"] in seen_lib:
             continue
         if any(bid in seen_ids for bid in (entry.get("builtin_ids") or [])):
             continue
-        hay = " ".join(str(entry.get(k) or "") for k in ("id", "name", "task", "category")).lower()
+        play = model_runs.PLAYBOOKS.get(entry["id"]) or {}
+        hay = " ".join([
+            *(str(entry.get(k) or "") for k in ("id", "name", "task", "category")),
+            str(play.get("role") or ""),
+            str(play.get("summary") or ""),
+        ]).lower()
         if any(w in hay for w in words):
             library_candidates.append({
                 "id": entry["id"],
                 "name": entry["name"],
+                "role": play.get("role") or entry.get("task"),
                 "source": "library",
                 "ready_now": False,
                 "deployable": bool(entry.get("deployable")),
@@ -1110,19 +1215,39 @@ def recommend_model(ctx: ToolContext, args: dict) -> dict:
                 "gpu": entry.get("gpu"),
                 "min_vram_gb": entry.get("min_vram_gb"),
                 "license": entry.get("license"),
+                "how_to_enable": "Admin: get_library_model -> deploy_library_model" if entry.get("deployable") else "Connect external server via Custom Models",
             })
 
+    # Surface matching multi-stage design recipes so the agent chains complementary models instead of running one in isolation
+    matching_recipes = []
+    for r_id, rec in model_runs.RECIPES.items():
+        rhay = f"{r_id} {rec.get('title', '')} {rec.get('when', '')}".lower()
+        if any(w in rhay for w in words):
+            matching_recipes.append({
+                "recipe": r_id,
+                "title": rec["title"],
+                "stages": [s["model"] for s in rec.get("stages") or [] if s.get("model")],
+            })
+
+    summary_parts = [f"{len(ready_models)} ready model(s) (lab-preferred & local/self-hosted first)"]
+    if needs_setup:
+        summary_parts.append(f"{len(needs_setup)} built-in needing API key/setup")
+    if library_candidates:
+        summary_parts.append(f"{len(library_candidates)} Model Library option(s)")
+    if matching_recipes:
+        summary_parts.append(f"{len(matching_recipes)} multi-stage recipe(s)")
     summary = (
-        f"{len(ready_models)} ready model(s) (local/self-hosted first)"
-        + (f" and {len(library_candidates)} Model Library option(s)." if library_candidates else ".")
-        if (ready_models or library_candidates)
+        "; ".join(summary_parts) + "."
+        if (ready_models or needs_setup or library_candidates)
         else "No active or library model matched that task."
     )
     return _ok(
         summary,
         task=task,
         models=ready_models,
-        library_candidates=library_candidates[:8],
+        needs_setup=needs_setup[:8],
+        library_candidates=library_candidates[:10],
+        matching_recipes=matching_recipes[:6],
     )
 
 
@@ -1728,8 +1853,9 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec("get_model_runtime", "Read live worker availability, run location, active jobs and queue depth per built-in model.",
              _schema({"model_ids": {"type": "array", "items": {"type": "string"}}}),
              get_model_runtime, "Models"),
-    ToolSpec("recommend_model", "Suggest active built-in, custom/self-hosted, and deployable Model Library models for a task (folding, complex, docking, pockets, design, embeddings, DNA, molecules).",
-             _schema({"task": {"type": "string"}}, ["task"]), recommend_model, "Models"),
+    ToolSpec("recommend_model", "Find the best LIVE ready built-in, deployed self-hosted Model Library, and custom BYOM models for any scientific task (folding, complex, ensemble, docking, pockets, stability/ddG, design, ADMET, molecules, embeddings, regulatory genomics/variants, single-cell perturbation), plus matching multi-stage recipes and exact run commands.",
+             _schema({"task": {"type": "string", "description": "Task description, e.g. 'ligand docking', 'thermostability ddG', 'regulatory variant effect', 'conformational ensemble', 'ADMET screening'."}}, ["task"]),
+             recommend_model, "Models"),
 
     # files
     ToolSpec("list_files", "List project files, optionally for one project or matching a text query.",
@@ -1899,10 +2025,11 @@ PACK_HINTS = {
                   r"references?\b|bibliograph|bibtex|review article|state of the art|prior work|library",
     "journal": r"hypothes|journal|evidence|decision|decide|\breport\b|write.?up|summar(y|ize) (the|our) "
                r"(work|progress|findings)|progress|so far|where (were|are) we|next steps?|to-?do|research plan|"
-               r"long.?term|over the (next|coming)",
+               r"long.?term|over the (next|coming)|campaign|pareto|playbook|blackboard|ledger|milestone|dead.?end|red.?team|team lead",
     "bio": r"sequence|align|blast|mutat|residue|structure|rmsd|contact|pocket|ligand|smiles|molecule|compound|"
            r"tanimoto|similarity|substructure|lipinski|admet|molar|dilution|concentration|extinction|"
-           r"\bstat|mean|median",
+           r"fold|dock|binder|rfdiffusion|mpnn|boltz|openfold|chai|bioemu|gnina|p2rank|ddg|thermostabil|"
+           r"alphagenome|evo2|cellgemma|enhancer|splicing|methylation|\bstat|mean|median",
     "crispr": r"crispr|sgrna|\bgrna\b|guide ?rna|pegrna|cas9|cas12|spcas9|sacas9|encas12a|sprycas9|"
               r"knockout|base.?edit|prime.?edit|crispra|crispri|crispritz|crispick|off.?target|\bpam\b",
     "3d": r"viewer|\b3d\b|selection|plddt",
@@ -2067,7 +2194,7 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
         if spec.superadmin_only and not (ctx.is_admin and ctx.superadmin):
             raise ToolError(f"{name} requires Superadmin mode (administrators only).", kind="permission")
         if spec.category == "Browser" and not (ctx.extras or {}).get("browser_enabled"):
-            raise ToolError("The browser is switched off in the Copilot settings.", kind="unavailable")
+            raise ToolError("The browser is switched off in the Pandora settings.", kind="unavailable")
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments or "{}")
@@ -2126,6 +2253,10 @@ from .mcp_hub import MCP_SPECS  # noqa: E402
 from .pdf_tools import PDF_SPECS  # noqa: E402
 from .vision_tools import VISION_SPECS  # noqa: E402
 from .scholar_tools import SCHOLAR_SPECS  # noqa: E402
+from .playbooks import PLAYBOOK_SPECS  # noqa: E402
+from .campaign import CAMPAIGN_SPECS  # noqa: E402
+from .verifier import VERIFIER_SPECS  # noqa: E402
+from .teams import TEAM_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -2148,18 +2279,23 @@ TOOL_SPECS.extend(PDF_SPECS)
 TOOL_SPECS.extend(VISION_SPECS)
 TOOL_SPECS.extend(SCHOLAR_SPECS)
 TOOL_SPECS.extend(MCP_SPECS)
+TOOL_SPECS.extend(PLAYBOOK_SPECS)
+TOOL_SPECS.extend(CAMPAIGN_SPECS)
+TOOL_SPECS.extend(VERIFIER_SPECS)
+TOOL_SPECS.extend(TEAM_SPECS)
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 # Read-only network lookups checked to use no database connection: the runner may run several of them
 # from one step at the same time. A call that would still write (graph, artifacts) is excluded by its
 # arguments (PARALLEL_BLOCKING_ARGS) and, failing that, by the runner's guarded context.
 PARALLEL_TOOLS = {
-    "web_search", "fetch_url", "wiki_lookup", "pubmed_search", "pubmed_abstract", "uniprot_search", "uniprot_entry",
+    "web_search", "fetch_url", "deep_research", "wiki_lookup", "pubmed_search", "pubmed_abstract", "uniprot_search", "uniprot_entry",
     "pdb_search", "pdb_entry", "pubchem_compound", "chembl_search", "chembl_activities", "alphafold_entry",
     "ensembl_lookup", "string_interactions", "database_list", "database_search",
+    "paper_search", "paper_details", "citation_graph", "scholar_search",
     "scholar_lookup", "scholar_author", "scholar_venue", "scholar_related", "scholar_snowball", "scholar_timeline",
 }
-PARALLEL_BLOCKING_ARGS = ("add_to_graph", "show", "save", "save_as_artifacts", "open")
+PARALLEL_BLOCKING_ARGS = ("add_to_graph", "show", "save", "save_as_artifacts", "open", "review")
 for _name in PARALLEL_TOOLS:
     if _name in TOOLS:
         TOOLS[_name].parallel = True
@@ -2183,6 +2319,38 @@ def _node_info(path: str) -> dict:
     return {"path": path, "title": node.title, "about": PACKS.get(path, node.about)[:300],
             "sub_nodes": [{"path": c.path, "about": c.about[:160]} for c in tool_tree.children(path)] or None,
             "related": list(node.links) or None}
+
+
+_SEARCH_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "fold": ("structure", "alphafold", "boltz", "esmfold", "openfold", "chai", "pdb"),
+    "dock": ("docking", "ligand", "gnina", "diffdock", "p2rank", "pocket", "binding"),
+    "molecule": ("pubchem", "chembl", "rdkit", "smiles", "admet", "drug", "compound", "ligand"),
+    "drug": ("chembl", "pubchem", "admet", "rdkit", "ligand", "docking", "ic50"),
+    "chart": ("plot", "figure", "svg", "artifact", "visual", "graph"),
+    "plot": ("chart", "figure", "svg", "artifact", "visual"),
+    "visual": ("artifact", "chart", "svg", "helios", "viewer", "mermaid"),
+    "visualize": ("artifact", "chart", "svg", "helios", "viewer", "mermaid"),
+    "diagram": ("mermaid", "artifact", "svg", "graph"),
+    "paper": ("pubmed", "scholar", "arxiv", "literature", "library", "citation"),
+    "literature": ("pubmed", "scholar", "paper", "library", "citation"),
+    "gene": ("ensembl", "clinvar", "alphagenome", "evo2", "crispr", "uniprot"),
+    "dna": ("evo2", "alphagenome", "crispr", "ensembl", "sequence", "fasta"),
+    "variant": ("clinvar", "alphagenome", "ensembl", "mutation", "ddg", "thermompnn"),
+    "protein": ("uniprot", "pdb", "fold", "mpnn", "rfdiffusion", "esm", "sequence"),
+    "design": ("rfdiffusion", "mpnn", "ligandmpnn", "proteinmpnn", "reinvent", "genmol", "molmim"),
+    "pdf": ("document", "paper", "ocr", "library"),
+    "table": ("csv", "tabular", "query", "artifact"),
+}
+
+
+def _compact_params(schema: dict | None) -> list[str]:
+    if not isinstance(schema, dict):
+        return []
+    props = schema.get("properties") or {}
+    req = set(schema.get("required") or [])
+    out = [f"{k}*" for k in props if k in req]
+    out.extend(k for k in props if k not in req)
+    return out[:10]
 
 
 def tool_search(ctx: ToolContext, args: dict) -> dict:
@@ -2210,13 +2378,24 @@ def tool_search(ctx: ToolContext, args: dict) -> dict:
                 "summary": f"{len(roots)} top-level tool nodes; pass pack=<node> to open one (a node loads its sub-nodes) "
                            "or query=<words> to search."}
     words = [w for w in re.split(r"[^a-z0-9_]+", query) if len(w) > 1]
+    expanded: set[str] = set()
+    for w in words:
+        expanded.update(_SEARCH_SYNONYMS.get(w, ()))
+    expanded -= set(words)
     scored = []
     for spec in specs:
         spec_pack = pack_of(spec)
         if pack and not (spec_pack == pack or spec_pack.startswith(pack + ".")):
             continue
-        hay = f"{spec.name} {spec.name.replace('_', ' ')} {spec.description} {spec.category}".lower()
-        score = sum(2 if w in spec.name else 1 for w in words if w in hay) if words else 1
+        pnames = " ".join((spec.parameters or {}).get("properties", {}).keys())
+        tags = " ".join(spec.tags or ())
+        hay = f"{spec.name} {spec.name.replace('_', ' ')} {spec.description} {spec.category} {tags} {pnames}".lower()
+        if words:
+            score = sum(3 if w in spec.name else (2 if w in pnames.lower() else 1) for w in words if w in hay)
+            if expanded:
+                score += sum(0.6 if s in spec.name else 0.35 for s in expanded if s in hay)
+        else:
+            score = 1
         if score:
             scored.append((score, spec))
     scored.sort(key=lambda item: -item[0])
@@ -2228,7 +2407,15 @@ def tool_search(ctx: ToolContext, args: dict) -> dict:
     short = 110 if pack else 220
     out = {
         "ok": True,
-        "tools": [{"name": s.name, "node": pack_of(s) or "core", "description": s.description[:short]} for s in top],
+        "tools": [
+            {
+                "name": s.name,
+                "node": pack_of(s) or "core",
+                "params": _compact_params(s.parameters),
+                "description": s.description[:short],
+            }
+            for s in top
+        ],
         "load_packs": to_load,
         "summary": (f"{len(top)} matching tool(s)" + (f"; loaded node(s): {', '.join(to_load)} — their tools "
                                                        "can be called from the next step on." if to_load else "")),

@@ -9,14 +9,14 @@ One small JSON object per graph scope (``project:<id>`` or ``user:<id>``), kept 
     }
 
 * **Ingest** is enforced at write time by ``graph.upsert`` (so the project importer,
-  Copilot's ``graph_upsert`` and ``graph_enrich`` all honor it).  Disabled node types
+  Pandora's ``graph_upsert`` and ``graph_enrich`` all honor it).  Disabled node types
   are never written, and relationships that would touch one are skipped.
 * **Display** is only a default filter for ``graph.snapshot``; it never changes stored
   data, so it can be flipped back at any time.
 
 Everything is allowed by default, so graphs created before this module existed behave
 exactly as before.  The policy is a deny-list on purpose: a new node type that appears
-later (Copilot invents labels freely) is stored unless somebody turned it off.
+later (Pandora invents labels freely) is stored unless somebody turned it off.
 """
 
 from __future__ import annotations
@@ -48,8 +48,8 @@ SOURCES: dict[str, str] = {
     "phonos": "Imported from Phonos (jobs, files, models, pipelines)",
     "auto_map": "Auto-mapped from project files, jobs, chat & entities",
     "enrich": "Fetched from public databases (UniProt, PubChem, ...)",
-    "copilot": "Added by Copilot",
-    "chat": "From Copilot chats (what each question used and produced)",
+    "copilot": "Added by Pandora",
+    "chat": "From Pandora chats (what each question used and produced)",
 }
 
 _LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")

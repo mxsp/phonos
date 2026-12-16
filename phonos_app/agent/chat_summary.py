@@ -21,7 +21,7 @@ MAX_SUMMARY = 3500
 MAX_DIGEST = 14000
 
 SUMMARY_SYSTEM = (
-    "You maintain the running summary of a long research chat between a scientist and Phonos Copilot. "
+    "You maintain the running summary of a long research chat between a scientist and Phonos Pandora. "
     "Merge the earlier summary with the new excerpt into one summary of at most 350 words. Keep: the goal and "
     "questions, decisions and their reasons, results with numbers, ids, accessions, file and artifact names, "
     "papers and citation handles (P12:3), open questions and agreed next steps. Drop pleasantries and tool "
@@ -68,14 +68,14 @@ def pending(db, chat_id: int, start_id: int, upto: int) -> list[dict]:
 
 
 def digest(rows: list[dict], limit: int = MAX_DIGEST) -> str:
-    """A compact transcript: user requests, Copilot's answers and one line per tool result."""
+    """A compact transcript: user requests, Pandora's answers and one line per tool result."""
     lines: list[str] = []
     for row in rows:
         role, content = row.get("role"), str(row.get("content") or "").strip()
         if role == "user" and content:
             lines.append("User: " + content[:1200])
         elif role == "assistant" and content:
-            lines.append("Copilot: " + content[:1500])
+            lines.append("Pandora: " + content[:1500])
         elif role == "tool":
             summary = ""
             data = load_json(content, None)
@@ -88,7 +88,7 @@ def digest(rows: list[dict], limit: int = MAX_DIGEST) -> str:
 
 def fallback_summary(previous: str, excerpt: str) -> str:
     """Without a model: keep the earlier summary and the newest requests and answers that fit."""
-    keep = [line for line in excerpt.splitlines() if line.startswith(("User:", "Copilot:"))]
+    keep = [line for line in excerpt.splitlines() if line.startswith(("User:", "Pandora:"))]
     lines = [line[:400] for line in keep]
     text = (previous.strip() + "\n" if previous.strip() else "") + "\n".join(lines)
     return text if len(text) <= MAX_SUMMARY else "…" + text[-(MAX_SUMMARY - 1):]

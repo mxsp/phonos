@@ -11,6 +11,7 @@ import time
 import os
 import logging
 import threading
+import uuid
 import requests
 import redis
 from typing import Optional, Dict, Any, List
@@ -31,9 +32,9 @@ except ImportError:
 # AlphaFold2-Multimer is available via NVIDIA Health API
 # API key must be generated from https://build.nvidia.com/deepmind/alphafold2-multimer
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
 NVIDIA_ALPHAFOLD2_MULTIMER_URL = _nim_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
 NVIDIA_STATUS_URL = os.getenv(
     "ALPHAFOLD2_RE_STATUS_URL",
@@ -347,13 +348,18 @@ def call_alphafold2_multimer_api(
     if _key_missing(NVIDIA_ALPHAFOLD2_MULTIMER_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
+    is_nvidia = _is_nvidia_url(NVIDIA_ALPHAFOLD2_MULTIMER_URL)
     headers = {
         **_auth_headers(NVIDIA_ALPHAFOLD2_MULTIMER_URL, NVIDIA_API_KEY),
+        **_job_context_headers(NVIDIA_ALPHAFOLD2_MULTIMER_URL),
         "Content-Type": "application/json",
         "Accept": "application/json",
-        # Short poll: get 202 + task ID quickly, then poll handles the long wait.
-        "NVCF-POLL-SECONDS": "30",
     }
+    if is_nvidia:
+        # Short poll: get 202 + task ID quickly, then poll handles the long wait.
+        headers["NVCF-POLL-SECONDS"] = "30"
+    else:
+        headers.setdefault("Idempotency-Key", f"af2m-{uuid.uuid4().hex}")
 
     # Set default databases if not provided
     if not databases:
@@ -392,12 +398,36 @@ def call_alphafold2_multimer_api(
     logger.debug(f"Payload: {json.dumps(payload, indent=2)[:800]}...")
 
     # connect timeout = 30s; read timeout = 90s (exceeds NVCF-POLL-SECONDS of 30)
-    response = requests.post(
-        url=NVIDIA_ALPHAFOLD2_MULTIMER_URL,
-        headers=headers,
-        json=payload,
-        timeout=(30, _read_timeout(NVIDIA_ALPHAFOLD2_MULTIMER_URL, 90))
-    )
+    max_attempts = 3
+    response = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            response = requests.post(
+                url=NVIDIA_ALPHAFOLD2_MULTIMER_URL,
+                headers=headers,
+                json=payload,
+                timeout=(30, _read_timeout(NVIDIA_ALPHAFOLD2_MULTIMER_URL, 90))
+            )
+        except requests.exceptions.ConnectionError as exc:
+            if attempt < max_attempts:
+                delay = 2.0 * attempt
+                logger.warning("AlphaFold2-Multimer connection error (attempt %s/%s: %s), retrying in %.1fs",
+                               attempt, max_attempts, exc, delay)
+                time.sleep(delay)
+                continue
+            raise
+        if response.status_code in (429, 503) and attempt < max_attempts:
+            try:
+                delay = min(60.0, max(1.0, float(response.headers.get("Retry-After") or 0)))
+            except (TypeError, ValueError):
+                delay = 0.0
+            if delay <= 0:
+                delay = 2.0 * attempt
+            logger.warning("AlphaFold2-Multimer answered HTTP %s (attempt %s/%s), retrying in %.1fs",
+                           response.status_code, attempt, max_attempts, delay)
+            time.sleep(delay)
+            continue
+        break
 
     if response.status_code == 200:
         content_type = response.headers.get("Content-Type", "")

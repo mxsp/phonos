@@ -2,7 +2,7 @@
 
 ``container_manager`` builds the image (``deploy/ollama``) and owns the container; this module adds what
 is specific to Ollama: which models are installed, pulling them with progress, deleting them, a chat to
-try one, and the address Copilot uses. Ollama has no accounts, so it is published on 127.0.0.1 only and
+try one, and the address Pandora uses. Ollama has no accounts, so it is published on 127.0.0.1 only and
 the browser always goes through the admin routes in ``routes/api_ollama.py``.
 """
 from __future__ import annotations
@@ -386,7 +386,7 @@ def clean_messages(value: Any) -> List[Dict[str, str]]:
             raise ValueError("Invalid message.")
         out.append({"role": role, "content": content})
     if sum(len(m["content"]) for m in out) > MAX_CHAT_CHARS:
-        raise ValueError("This chat is for short tests. Start a new one, or use Copilot for longer work.")
+        raise ValueError("This chat is for short tests. Start a new one, or use Pandora for longer work.")
     if out[-1]["role"] != "user":
         raise ValueError("The last message must be yours.")
     return out

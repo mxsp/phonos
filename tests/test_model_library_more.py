@@ -759,7 +759,8 @@ def test_save_deployment_ignores_a_caller_supplied_updated_at():
     assert dep.list_deployments(db)["esm2"]["updated_at"] != "1999-01-01"
 
 
-def test_deployment_for_builtin_follows_catalog_aliases():
+def test_deployment_for_builtin_follows_catalog_aliases(monkeypatch):
+    monkeypatch.setattr(dep, "CATALOG", [{"id": "esmfold", "builtin_ids": ["esmfold", "type-0"]}])
     db = _SettingsDb()
     dep._save_deployment(db, "cellgemma", {"status": "running"})
     dep._save_deployment(db, "esmfold", {"status": "missing"})

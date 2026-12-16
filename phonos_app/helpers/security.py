@@ -532,7 +532,7 @@ def apply_security_headers(response):
 
     # Additional headers
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
-    # Copilot Live needs the microphone on its two surfaces; everywhere else it
+    # Pandora Live needs the microphone on its two surfaces; everywhere else it
     # stays disabled. (The browser still asks the user for permission.)
     permissions = 'geolocation=(), camera=()'
     if request.path in ('/dashboard', '/agent'):

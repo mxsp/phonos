@@ -1,4 +1,4 @@
-"""Copilot tools for more scientific databases: ChEMBL (bioactivity), AlphaFold DB
+"""Pandora tools for more scientific databases: ChEMBL (bioactivity), AlphaFold DB
 (predicted structures), Ensembl (genes) and STRING (protein interactions).
 
 All requests go to fixed public APIs through :mod:`websearch` (public hosts only,
@@ -78,24 +78,49 @@ def chembl_activities(ctx: ToolContext, args: dict) -> dict:
     if types:
         params["standard_type__in"] = ",".join(str(t) for t in types[:6])
     data = _get_json(f"{CHEMBL}/activity.json?" + urllib.parse.urlencode(params))
-    rows = [{
-        "activity_id": a.get("activity_id"), "molecule": a.get("molecule_chembl_id"),
-        "molecule_name": a.get("molecule_pref_name"), "target": a.get("target_chembl_id"),
-        "target_name": a.get("target_pref_name"), "organism": a.get("target_organism"),
-        "type": a.get("standard_type"), "relation": a.get("standard_relation"), "value": a.get("standard_value"),
-        "units": a.get("standard_units"), "pchembl": a.get("pchembl_value"),
-        "assay": (a.get("assay_description") or "")[:160], "assay_type": a.get("assay_type"),
-        "document": a.get("document_chembl_id"), "year": a.get("document_year"),
-        "smiles": a.get("canonical_smiles"),
-    } for a in data.get("activities") or []]
+    rows = []
+    shared_smiles = None
+    for idx, a in enumerate(data.get("activities") or []):
+        smi = a.get("canonical_smiles")
+        if molecule and idx == 0 and smi:
+            shared_smiles = smi
+        row = {
+            "type": a.get("standard_type"),
+            "relation": a.get("standard_relation"),
+            "value": a.get("standard_value"),
+            "units": a.get("standard_units"),
+            "pchembl": a.get("pchembl_value"),
+            "molecule": a.get("molecule_chembl_id"),
+            "molecule_name": a.get("molecule_pref_name"),
+            "target": a.get("target_chembl_id"),
+            "target_name": a.get("target_pref_name"),
+            "organism": a.get("target_organism"),
+            "assay_type": a.get("assay_type"),
+            "assay": (a.get("assay_description") or "")[:160],
+            "activity_id": a.get("activity_id"),
+            "document": a.get("document_chembl_id"),
+            "year": a.get("document_year"),
+        }
+        if not (molecule and shared_smiles and smi == shared_smiles and idx > 0):
+            row["smiles"] = smi
+        rows.append(row)
+    top_bits = []
+    for r in rows[:5]:
+        mol = r["molecule_name"] or r["molecule"] or "?"
+        tgt = r["target_name"] or r["target"] or "?"
+        val = f"{r['relation'] or ''}{r['value']} {r['units'] or ''}".strip()
+        pc = f" (pChEMBL {r['pchembl']})" if r["pchembl"] else ""
+        top_bits.append(f"{mol} vs {tgt}: {r['type'] or 'act'} {val}{pc}")
     summary = f"{len(rows)} measured activities (pChEMBL, strongest first)."
+    if top_bits:
+        summary += " Top: " + "; ".join(top_bits) + "."
     if args.get("add_to_graph") and rows:
         nodes, edges = [], []
         for r in rows:
             if not (r["molecule"] and r["target"]):
                 continue
             nodes.append({"key": f"compound:{r['molecule']}", "label": "Compound", "name": r["molecule_name"] or r["molecule"],
-                          "props": {"chembl_id": r["molecule"], "smiles": r["smiles"]}})
+                          "props": {"chembl_id": r["molecule"], "smiles": r.get("smiles") or shared_smiles}})
             nodes.append({"key": f"target:{r['target']}", "label": "Target", "name": r["target_name"] or r["target"],
                           "props": {"chembl_id": r["target"], "organism": r["organism"]}})
             pchembl = float(r["pchembl"]) if r["pchembl"] else None
@@ -106,8 +131,14 @@ def chembl_activities(ctx: ToolContext, args: dict) -> dict:
         # one node per key
         unique = {n["key"]: n for n in nodes}
         summary += _graph_write(ctx, args, list(unique.values()), edges, "chembl")
-        return {"ok": True, "summary": summary, "activities": rows, "graph_changed": True}
-    return {"ok": True, "summary": summary, "activities": rows}
+        out = {"ok": True, "summary": summary, "activities": rows, "graph_changed": True}
+        if shared_smiles:
+            out["smiles"] = shared_smiles
+        return out
+    out = {"ok": True, "summary": summary, "activities": rows}
+    if shared_smiles:
+        out["smiles"] = shared_smiles
+    return out
 
 
 # ---------------------------------------------------------------------------

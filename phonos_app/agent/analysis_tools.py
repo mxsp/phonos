@@ -1,4 +1,4 @@
-"""Comparison tools for Copilot: sequences, structures and molecules (the ``bio`` pack).
+"""Comparison tools for Pandora: sequences, structures and molecules (the ``bio`` pack).
 
 Exact numbers instead of eyeballing, computed on the server with Biopython and
 RDKit (both already Phonos dependencies):

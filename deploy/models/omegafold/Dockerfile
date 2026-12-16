@@ -4,7 +4,8 @@ FROM python:3.11-slim
 ARG DEVICE=cpu
 # cu124 by default; Phonos passes cu128 for Blackwell GPUs (compute capability 10+)
 ARG TORCH_CUDA=cu124
-ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+# Upstream checkpoints predate PyTorch 2.6's weights_only=True default.
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
     pip install torch --index-url "$IDX"

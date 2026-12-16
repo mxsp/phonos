@@ -6,7 +6,14 @@ ARG DEVICE=cpu
 ARG TORCH_CUDA=cu124
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates libxrender1 libxext6 && rm -rf /var/lib/apt/lists/*
-RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
+# cu124 stopped at PyTorch 2.6 while admet-ai>=2.0.0 requires torch>=2.8.0; upgrade cu124 -> cu126 (CUDA 12).
+RUN if [ "$DEVICE" = "cuda" ]; then \
+      CUDA_IDX="$TORCH_CUDA"; \
+      if [ "$CUDA_IDX" = "cu124" ]; then CUDA_IDX="cu126"; fi; \
+      IDX="https://download.pytorch.org/whl/${CUDA_IDX}"; \
+    else \
+      IDX="https://download.pytorch.org/whl/cpu"; \
+    fi && \
     pip install "torch>=2.8.0" --index-url "$IDX"
 RUN pip install "admet-ai>=2.0.0,<3" "fastapi>=0.110" "uvicorn[standard]>=0.29"
 WORKDIR /app

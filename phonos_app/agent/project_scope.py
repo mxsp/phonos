@@ -1,4 +1,4 @@
-"""Project scope for Copilot: every chat lives inside one Phonos project.
+"""Project scope for Pandora: every chat lives inside one Phonos project.
 
 * Access is the project's own: anyone who can open the project can chat in it;
   only Project Managers and Contributors (and admins) may write files.
@@ -58,7 +58,88 @@ def _roles():
     return writers
 
 
-def resolve(db, user: dict, project_id) -> ProjectScope:
+def _is_personal_team_slug(slug: str | None) -> bool:
+    text = str(slug or "").strip().lower()
+    if not text:
+        return False
+    return text.startswith("personal-") or (text.startswith("user-") and text.endswith("-personal"))
+
+
+def direct_project_role(db, user: dict, project_id: int, *, row: dict | None = None) -> str | None:
+    """Return the user's true project role without granting implicit admin access to other users' projects.
+
+    Access comes from:
+    1. A direct ``project_assignments`` entry;
+    2. Membership in the project's shared (non-personal) team/organization;
+    3. Being the project's ``creator_id``.
+    """
+    uid = user.get("id")
+    if uid is None:
+        return None
+    if row is None:
+        row = as_dict(db.execute(
+            "SELECT id, team_id, organization_id, creator_id FROM projects WHERE id = %s",
+            (project_id,),
+        ).fetchone())
+        if not row:
+            return None
+    try:
+        from ..helpers.projects import (
+            PROJECT_ROLE_CONTRIBUTOR,
+            PROJECT_ROLE_MANAGER,
+            PROJECT_ROLE_VIEWER,
+            normalize_project_role,
+        )
+    except Exception:  # noqa: BLE001
+        PROJECT_ROLE_MANAGER = "Project Manager"
+        PROJECT_ROLE_CONTRIBUTOR = "Project Contributor"
+        PROJECT_ROLE_VIEWER = "Project Viewer"
+        normalize_project_role = lambda value: value  # noqa: E731
+
+    role: str | None = None
+    assignment = as_dict(db.execute(
+        "SELECT role FROM project_assignments WHERE user_id = %s AND project_id = %s",
+        (uid, project_id),
+    ).fetchone())
+    if assignment:
+        role = normalize_project_role(assignment.get("role")) or assignment.get("role")
+
+    if role is None:
+        team_id = row.get("team_id") or row.get("organization_id")
+        if team_id:
+            tm = as_dict(db.execute(
+                "SELECT tm.role, t.slug FROM team_members tm "
+                "LEFT JOIN teams t ON t.id = tm.team_id "
+                "WHERE tm.team_id = %s AND tm.user_id = %s",
+                (team_id, uid),
+            ).fetchone())
+            if tm and not _is_personal_team_slug(tm.get("slug")):
+                trole = str(tm.get("role") or "").strip().lower()
+                if trole in ("owner", "admin"):
+                    role = PROJECT_ROLE_MANAGER
+                elif trole == "member":
+                    role = PROJECT_ROLE_CONTRIBUTOR
+                else:
+                    role = PROJECT_ROLE_VIEWER
+
+    if role is None and row.get("creator_id") == uid:
+        role = PROJECT_ROLE_MANAGER
+
+    if role and not user.get("is_admin"):
+        try:
+            from ..helpers.lab_accounts import ROLE_VIEWER, get_user_auth_state
+
+            auth_state = get_user_auth_state(db, uid)
+            if not auth_state.get("exists") or not auth_state.get("active"):
+                return None
+            if auth_state.get("system_role") == ROLE_VIEWER:
+                return PROJECT_ROLE_VIEWER
+        except Exception:  # noqa: BLE001
+            pass
+    return role
+
+
+def resolve(db, user: dict, project_id, *, allow_admin_override: bool = False) -> ProjectScope:
     """Build the scope for ``user`` in ``project_id`` or raise :class:`ScopeError`."""
     try:
         project_id = int(project_id)
@@ -71,17 +152,12 @@ def resolve(db, user: dict, project_id) -> ProjectScope:
     if not row:
         raise ScopeError("Project not found.")
     is_admin = bool(user.get("is_admin"))
-    role = None
-    try:
-        from ..helpers.projects import get_project_assignment
-
-        role = get_project_assignment(db, user["id"], project_id)
-    except Exception:  # noqa: BLE001
-        role = None
-    if role is None and row.get("creator_id") == user["id"]:
-        role = "Project Manager"
-    if role is None and not is_admin:
-        raise ScopeError("You do not have access to this project.")
+    role = direct_project_role(db, user, project_id, row=row)
+    if role is None:
+        if is_admin and allow_admin_override:
+            role = "Project Manager"
+        else:
+            raise ScopeError("You do not have access to this project.")
     from ..helpers.paths import get_safe_project_path
 
     project_path = get_safe_project_path(project_id, row.get("team_id"))
@@ -97,7 +173,7 @@ def resolve(db, user: dict, project_id) -> ProjectScope:
     )
 
 
-def register_file(db, scope: ProjectScope, full_path: str, *, notes: str = "Created by Phonos Copilot") -> int | None:
+def register_file(db, scope: ProjectScope, full_path: str, *, notes: str = "Created by Phonos Pandora") -> int | None:
     """Insert or update the ``files`` row for ``full_path`` and keep storage_used in step."""
     try:
         size = os.path.getsize(full_path)

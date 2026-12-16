@@ -1,4 +1,4 @@
-"""Tool-call hygiene for the Copilot loop.
+"""Tool-call hygiene for the Pandora loop.
 
 Models get tool calls wrong in a handful of recurring ways; this module turns
 each of them into either a repaired call or a clear error the model can act on,
@@ -21,12 +21,13 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import re
 import uuid
 
 _FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
 _TRAILING_COMMA = re.compile(r",\s*([}\]])")
-_PREFIXES = ("functions.", "function.", "default_api:", "default_api.", "tools.", "tool.")
+_PREFIXES = ("functions.", "function.", "default_api:", "default_api.", "tools.", "tool.", "tool:", "call:", "mcp.", "pandora.")
 
 TEXT_CALL = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.DOTALL | re.IGNORECASE)
 _FENCED_JSON = re.compile(r"```(?:json|tool_call)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -39,6 +40,8 @@ _S, _SI = re.DOTALL, re.DOTALL | re.IGNORECASE
 _TEXT_PATTERNS = [
     (re.compile(r"<(tool_call|toolcall|tool_calls|function_call)>\s*(.*?)\s*(?:</\1>|$)", _SI), "json", 2),
     (re.compile(r"<function=([\w.:-]+)>\s*(.*?)\s*(?:</function>|$)", _S), "named", 2),
+    (re.compile(r"<[｜|]DSML[｜|]invoke\s+name=[\"']([\w.:-]+)[\"'][^>]*>(.*?)(?:</[｜|]DSML[｜|]invoke>|$)", _SI),
+     "dsml", 2),
     (re.compile(r"<invoke\s+name=[\"']([\w.:-]+)[\"']\s*>(.*?)(?:</invoke>|$)", _SI), "xml", 2),
     (re.compile(r"\[TOOL_CALLS\]\s*(.*?)\s*(?=\[TOOL_CALLS\]|$)", _S), "mistral", 1),
     (re.compile(r"<\|tool_call_begin\|>\s*([\w.:-]+?)(?::\d+)?\s*<\|tool_call_argument_begin\|>\s*(.*?)\s*"
@@ -48,11 +51,15 @@ _TEXT_PATTERNS = [
 ]
 # Wrappers left behind once the calls are cut out.
 _WRAPPERS = re.compile(
-    r"</?function_calls>|<\|tool_calls_section_(?:begin|end)\|>|<｜tool▁calls▁(?:begin|end)｜>", re.IGNORECASE)
+    r"</?function_calls>|</?[｜|]DSML[｜|]function_calls>|<\|tool_calls_section_(?:begin|end)\|>|"
+    r"<｜tool▁calls▁(?:begin|end)｜>", re.IGNORECASE)
 TEXT_CALL_MARKERS = ("<tool_call", "<toolcall", "<function_call", "<function=", "<invoke ", "[TOOL_CALLS]",
-                     "<|tool_call", "<｜tool▁call")
+                     "<|tool_call", "<｜tool▁call", "<｜DSML｜", "<|DSML|")
 _PARAM_EQ = re.compile(r"<parameter=([\w.-]+)>\s*(.*?)\s*(?:</parameter>|(?=<parameter=)|$)", _S)
 _PARAM_NAME = re.compile(r"<parameter\s+name=[\"']([\w.-]+)[\"']\s*>(.*?)</parameter>", _SI)
+_DSML_PARAM = re.compile(
+    r"<[｜|]DSML[｜|]parameter\s+name=[\"']([\w.-]+)[\"']([^>]*)>(.*?)</[｜|]DSML[｜|]parameter>", _SI)
+_DSML_STRING_ATTR = re.compile(r'\bstring\s*=\s*["\']true["\']', re.IGNORECASE)
 
 
 def has_text_call(content: str) -> bool:
@@ -66,6 +73,23 @@ def _param_value(raw: str):
         return json.loads(text)
     except (TypeError, ValueError):
         return text
+
+
+def _dsml_arguments(body: str) -> dict | str:
+    body = (body or "").strip()
+    if not body:
+        return {}
+    params = _DSML_PARAM.findall(body)
+    if params:
+        out = {}
+        for name, attrs, value in params:
+            if _DSML_STRING_ATTR.search(attrs or ""):
+                out[name] = value.strip("\r\n") if "\n" in value else value.strip()
+            else:
+                out[name] = _param_value(value)
+        return out
+    parsed = _named_arguments(body)
+    return parsed if parsed is not None else body
 
 
 def _named_arguments(body: str) -> dict | None:
@@ -83,6 +107,42 @@ def _named_arguments(body: str) -> dict | None:
 
 class ArgumentError(ValueError):
     """The arguments could not be read as a JSON object."""
+
+
+def _escape_control_chars_in_strings(text: str) -> str:
+    """Escape raw newlines/tabs inside JSON double-quoted string literals.
+
+    Models frequently emit multi-line Markdown, HTML, or code inside JSON string
+    values without escaping newlines; escaping only inside quoted strings rescues
+    otherwise valid tool calls without altering structural whitespace.
+    """
+    out: list[str] = []
+    in_str = False
+    escaped = False
+    for ch in text:
+        if not in_str:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+            continue
+        if escaped:
+            out.append(ch)
+            escaped = False
+        elif ch == "\\":
+            out.append(ch)
+            escaped = True
+        elif ch == '"':
+            in_str = False
+            out.append(ch)
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def parse_arguments(raw) -> dict:
@@ -104,7 +164,12 @@ def parse_arguments(raw) -> dict:
     if 0 <= first < last:
         candidates.append(unfenced[first:last + 1])
     for candidate in list(candidates):
-        candidates.append(_TRAILING_COMMA.sub(r"\1", candidate))
+        cleaned = _TRAILING_COMMA.sub(r"\1", candidate)
+        if cleaned != candidate:
+            candidates.append(cleaned)
+        repaired = _escape_control_chars_in_strings(cleaned)
+        if repaired != cleaned:
+            candidates.append(repaired)
     for candidate in candidates:
         try:
             value = json.loads(candidate)
@@ -124,6 +189,8 @@ def parse_arguments(raw) -> dict:
 def normalize_name(name: str, known) -> str:
     """Map a model-written tool name onto a registered one when unambiguous."""
     value = str(name or "").strip()
+    if value.endswith("()"):
+        value = value[:-2].strip()
     for prefix in _PREFIXES:
         if value.lower().startswith(prefix):
             value = value[len(prefix):]
@@ -146,6 +213,62 @@ _TYPES = {
     "array": list,
     "object": dict,
 }
+
+
+def _in_enum(value, choices: list) -> bool:
+    return any(c == value and isinstance(c, bool) == isinstance(value, bool) for c in choices)
+
+
+def _coerce_enum(value, choices: list):
+    """Map an off-by-type or off-by-case value onto a choice in ``choices``, or return ``None``."""
+    if isinstance(value, str):
+        choice = _closest_enum(value, choices)
+        if choice is not None:
+            return choice
+        cleaned = value.replace(",", "").replace("_", "").strip()
+        low = value.strip().lower()
+        for c in choices:
+            if isinstance(c, bool) and low in ("true", "false") and c is (low == "true"):
+                return c
+            if isinstance(c, int) and not isinstance(c, bool):
+                try:
+                    if int(cleaned) == c:
+                        return c
+                except ValueError:
+                    try:
+                        num = float(cleaned)
+                        if math.isfinite(num) and num.is_integer() and int(num) == c:
+                            return c
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            elif isinstance(c, float):
+                try:
+                    num = float(cleaned)
+                    if math.isfinite(num) and num == c:
+                        return c
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        return None
+    if isinstance(value, bool):
+        wanted = "true" if value else "false"
+        for c in choices:
+            if isinstance(c, str) and c.lower() == wanted:
+                return c
+        return None
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if isinstance(value, float) and value.is_integer():
+            as_int = int(value)
+            for c in choices:
+                if isinstance(c, int) and not isinstance(c, bool) and c == as_int:
+                    return c
+                if isinstance(c, str) and c == str(as_int):
+                    return c
+        for c in choices:
+            if isinstance(c, str) and c == str(value):
+                return c
+    return None
 
 
 def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
@@ -173,41 +296,70 @@ def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
         expected = spec.get("type")
         if isinstance(expected, list):
             continue
-        if isinstance(spec.get("enum"), list) and isinstance(value, str) and value not in spec["enum"]:
-            # Fix clear slips ("Date" → "date", "cited_by_count" → "cited"); anything else is left to the
-            # tool, which may accept aliases or explain the choices itself.
-            choice = _closest_enum(value, spec["enum"])
+        enum_choices = spec.get("enum") if isinstance(spec.get("enum"), list) else None
+        if enum_choices is not None and value is not None and not _in_enum(value, enum_choices):
+            # Fix clear slips ("Date" → "date", "cited_by_count" → "cited", "2" → 2); anything else is
+            # left to type validation below or to the tool, which may accept aliases itself.
+            choice = _coerce_enum(value, enum_choices)
             if choice is not None:
                 fixed[key] = choice
-            continue
+                continue
         py = _TYPES.get(expected or "")
         if py is None or value is None:
             continue
         if expected in ("integer", "number") and isinstance(value, bool):
             problems.append(f"'{key}' must be a {expected}")
             continue
+        if expected in ("integer", "number") and isinstance(value, float) and not math.isfinite(value):
+            problems.append(f"'{key}' must be a finite {expected}")
+            continue
         if isinstance(value, py):
             continue
-        # common slips: numbers / booleans as strings, a single item for an array
-        try:
-            if expected == "integer" and isinstance(value, (str, float)) and float(value) == int(float(value)):
-                fixed[key] = int(float(value))
-                continue
-            if expected == "number" and isinstance(value, str):
-                fixed[key] = float(value)
-                continue
-        except (TypeError, ValueError):
-            pass
-        if expected == "boolean" and isinstance(value, str) and value.lower() in ("true", "false"):
-            fixed[key] = value.lower() == "true"
-            continue
-        if expected == "string" and isinstance(value, (int, float)):
-            fixed[key] = str(value)
-            continue
-        if expected == "array" and isinstance(value, (str, int, float, dict)):
-            if isinstance(value, str) and value.strip().startswith("["):
+        # common slips: numbers / booleans as strings, grouped numbers, a single item for an array
+        if expected == "integer":
+            if isinstance(value, str):
+                cleaned = value.replace(",", "").replace("_", "").strip()
                 try:
-                    parsed = json.loads(value)
+                    fixed[key] = int(cleaned)
+                    continue
+                except ValueError:
+                    try:
+                        num = float(cleaned)
+                        if math.isfinite(num) and num.is_integer():
+                            fixed[key] = int(num)
+                            continue
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            elif isinstance(value, float):
+                if math.isfinite(value) and value.is_integer():
+                    fixed[key] = int(value)
+                    continue
+        if expected == "number" and isinstance(value, str):
+            cleaned = value.replace(",", "").replace("_", "").strip()
+            try:
+                num = float(cleaned)
+                if math.isfinite(num):
+                    fixed[key] = num
+                    continue
+            except (TypeError, ValueError, OverflowError):
+                pass
+        if expected == "boolean" and isinstance(value, str):
+            low_b = value.strip().lower()
+            if low_b in ("true", "yes", "1", "on"):
+                fixed[key] = True
+                continue
+            if low_b in ("false", "no", "0", "off"):
+                fixed[key] = False
+                continue
+        if expected == "string" and not isinstance(value, bool) and isinstance(value, (int, float)):
+            if not isinstance(value, float) or math.isfinite(value):
+                fixed[key] = str(value)
+                continue
+        if expected == "array" and not isinstance(value, bool) and isinstance(value, (str, int, float, dict)):
+            if isinstance(value, str) and value.strip().startswith("["):
+                arr_raw = _TRAILING_COMMA.sub(r"\1", value.strip())
+                try:
+                    parsed = json.loads(arr_raw)
                     if isinstance(parsed, list):
                         fixed[key] = parsed
                         continue
@@ -215,6 +367,13 @@ def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
                     pass
             fixed[key] = [value]
             continue
+        if expected == "object" and isinstance(value, str) and "{" in value:
+            # A nested object sent as a JSON string ("params": "{\"seed\": 1}", fenced, or trailing comma).
+            try:
+                fixed[key] = parse_arguments(value)
+                continue
+            except ArgumentError:
+                pass
         problems.append(f"'{key}' must be of type {expected}")
     return fixed, problems
 
@@ -340,13 +499,20 @@ def extract_text_calls(content: str, known, *, allow_fenced: bool = False) -> tu
             return False
         if isinstance(args, str):
             try:
-                args = parse_arguments(args)
+                serialized = json.dumps(parse_arguments(args))
             except ArgumentError:
-                args = {}
+                # Keep malformed raw args so runner reports invalid_args instead of running with {}.
+                serialized = args
+        elif isinstance(args, dict):
+            serialized = json.dumps(args)
+        elif args is None:
+            serialized = "{}"
+        else:
+            serialized = json.dumps(args)
         calls.append({
             "id": "call_" + uuid.uuid4().hex[:12],
             "type": "function",
-            "function": {"name": name, "arguments": json.dumps(args if isinstance(args, dict) else {})},
+            "function": {"name": name, "arguments": serialized},
         })
         spans.append(span)
         return True
@@ -386,8 +552,10 @@ def extract_text_calls(content: str, known, *, allow_fenced: bool = False) -> tu
                     take_json(data, match.span())
             elif kind == "named":
                 args = _named_arguments(body)
-                if args is not None:
-                    add(match.group(1), args, match.span())
+                add(match.group(1), args if args is not None else body, match.span())
+            elif kind == "dsml":
+                args = _dsml_arguments(body)
+                add(match.group(1), args, match.span())
             elif kind == "xml":
                 args = {name: _param_value(value) for name, value in _PARAM_NAME.findall(body)}
                 add(match.group(1), args, match.span())

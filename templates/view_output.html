@@ -17,7 +17,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/model_io.css') }}">
     {% if evo2_view %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/evo2_output.css') }}">
-    <script type="application/json" id="evo2-data">{{ {'job_id': job.job_id, 'seed': evo2_view.seed, 'generated': evo2_view.generated, 'probs': evo2_view.probs} | tojson }}</script>
+    <script type="application/json" id="evo2-data">{{ {'job_id': job.job_id, 'seed': evo2_view.seed, 'generated': evo2_view.generated, 'probs': evo2_view.probs, 'token_ms': evo2_view.get('token_ms', []), 'default_gc_window': evo2_view.get('default_gc_window', 10)} | tojson }}</script>
     <script defer src="{{ url_for('static', filename='js/evo2_output.js') }}"></script>
     {% endif %}
     {% include '_molstar_head.html' %}
@@ -34,6 +34,12 @@
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
 <body>
+    {% set is_molmim_view = is_molmim_job if is_molmim_job is defined else (('molmim' in ((job.model or '')|lower) or 'genmol' in ((job.model or '')|lower)) or ('molmim' in (metadata.get('model_name', '')|lower) or 'genmol' in (metadata.get('model_name', '')|lower))) %}
+    {% set structure_sidebar_models = ['type-0', 'type-2', 'type-3', 'type-5', 'type-9', 'type-12',
+        'boltz2', 'type-boltz2', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer',
+        'openfold3', 'diffdock-re'] %}
+    {% set is_structure_sidebar = (not is_molmim_view) and (job.model in structure_sidebar_models or is_pdb_output) and job.status == 'completed' %}
+    {% set msa_models = ['msa-search'] %}
     <!-- Top Navigation -->
     <nav class="top-nav">
         <div class="nav-left">
@@ -59,6 +65,16 @@
             </div>
         </div>
         <div class="nav-right">
+            {% if is_structure_sidebar %}
+            <button class="btn btn-secondary btn-sm structure-sidebar-toggle" onclick="toggleStructureSidebar()" data-i18n="[title]viewOutput.viewer.showDetailsPanel" title="Show Details Panel">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="14" y="3" width="7" height="18" rx="1"/>
+                    <rect x="3" y="3" width="7" height="7" rx="1"/>
+                    <rect x="3" y="14" width="7" height="7" rx="1"/>
+                </svg>
+                <span data-i18n="viewOutput.viewer.details">Details</span>
+            </button>
+            {% endif %}
             {% if job.status == 'completed' and job.output_file %}
             <a href="/download_output/{{ job.job_id }}" class="btn btn-primary btn-sm" download>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -75,12 +91,6 @@
     <!-- Mobile sidebar backdrop -->
     <div class="sidebar-backdrop" id="sidebar-backdrop" onclick="toggleMobileSidebar()"></div>
 
-    {% set is_molmim_view = is_molmim_job if is_molmim_job is defined else (('molmim' in ((job.model or '')|lower) or 'genmol' in ((job.model or '')|lower)) or ('molmim' in (metadata.get('model_name', '')|lower) or 'genmol' in (metadata.get('model_name', '')|lower))) %}
-    {% set structure_sidebar_models = ['type-0', 'type-2', 'type-3', 'type-5', 'type-9', 'type-12',
-        'boltz2', 'type-boltz2', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer',
-        'openfold3', 'diffdock-re', 'proteinmpnn-re', 'msa-search'] %}
-    {% set is_structure_sidebar = (not is_molmim_view) and (job.model in structure_sidebar_models or is_pdb_output) and job.status == 'completed' %}
-    {% set msa_models = ['msa-search'] %}
     <div class="dashboard-container{% if is_molmim_view %} molmim-sidebar-enabled{% endif %}{% if is_structure_sidebar %} structure-sidebar-enabled{% endif %}" id="dashboard-container">
         <!-- Left Sidebar -->
         <aside class="dashboard-sidebar" id="dashboard-sidebar">
@@ -786,87 +796,33 @@
                 </div>
                 {% endif %}
 
-                <!-- ProteinMPNN-RE Designed Sequences Panel -->
-                {% if job.model == 'proteinmpnn-re' and metadata.get('fasta_sequences') %}
-                <div class="dashboard-card">
-                    <div class="card-header">
-                        <h3 class="card-title">
-                            <span data-i18n="viewOutput.mpnn.title">Designed Sequences</span>
-                            <span style="font-size: 13px; color: var(--text-secondary); margin-left: 12px; font-weight: normal;">
-                                ({{ metadata.fasta_sequences|length }} sequence{{ 's' if metadata.fasta_sequences|length != 1 else '' }})
-                            </span>
-                        </h3>
-                        <button class="btn btn-secondary btn-sm" onclick="downloadProteinmpnnFasta()" id="proteinmpnn-download-btn">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                                <polyline points="7 10 12 15 17 10"/>
-                                <line x1="12" y1="15" x2="12" y2="3"/>
-                            </svg>
-                            <span data-i18n="viewOutput.mpnn.downloadFasta">Download FASTA</span>
-                        </button>
-                    </div>
-                    <div class="card-body" style="padding: 20px;">
-                        <!-- Metrics row -->
-                        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px;">
-                            <div style="background: var(--bg-body); border: 1px solid var(--border-color, #27272a); border-radius: var(--r-ui, 0px); padding: 14px; text-align: center;">
-                                <div style="font-size: 22px; font-weight: 700; color: var(--text-primary, #fafafa);">{{ metadata.fasta_sequences|length }}</div>
-                                <div style="font-size: 11px; color: var(--text-tertiary, #71717a); margin-top: 4px;" data-i18n="viewOutput.mpnn.sequencesDesigned">Sequences Designed</div>
-                            </div>
-                            <div style="background: var(--bg-body); border: 1px solid var(--border-color, #27272a); border-radius: var(--r-ui, 0px); padding: 14px; text-align: center;">
-                                {% set avg_len = (metadata.fasta_sequences | map(attribute='sequence') | map('length') | sum / metadata.fasta_sequences|length) | round(0) | int if metadata.fasta_sequences|length > 0 else 0 %}
-                                <div style="font-size: 22px; font-weight: 700; color: var(--text-primary, #fafafa);">{{ avg_len }} aa</div>
-                                <div style="font-size: 11px; color: var(--text-tertiary, #71717a); margin-top: 4px;" data-i18n="viewOutput.mpnn.avgLength">Avg Length</div>
-                            </div>
-                            <div style="background: var(--bg-body); border: 1px solid var(--border-color, #27272a); border-radius: var(--r-ui, 0px); padding: 14px; text-align: center;">
-                                <div style="font-size: 22px; font-weight: 700; color: var(--text-primary);" data-i18n="viewOutput.mpnn.mpnn">MPNN</div>
-                                <div style="font-size: 11px; color: var(--text-tertiary, #71717a); margin-top: 4px;" data-i18n="viewOutput.mpnn.designMethod">Design Method</div>
-                            </div>
-                        </div>
-
-                        <!-- Sequence list -->
-                        <div style="display: flex; flex-direction: column; gap: 8px; max-height: 500px; overflow-y: auto;" id="proteinmpnn-seq-list">
-                            {% for seq in metadata.fasta_sequences[:50] %}
-                            <div style="background: var(--bg-body); border: 1px solid var(--border-color, #27272a); border-radius: var(--r-ui, 0px); padding: 12px 14px;">
-                                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                                    <div style="font-size: 12px; font-weight: 600; color: var(--text-secondary, #a1a1aa);">{{ seq.header }}</div>
-                                    <div style="font-size: 11px; color: var(--text-tertiary, #71717a);">{{ seq.sequence|length }} aa</div>
-                                </div>
-                                <div style="font-family: 'Courier New', monospace; font-size: 11px; color: var(--text-tertiary, #71717a); word-break: break-all; line-height: 1.6;">{{ seq.sequence }}</div>
-                            </div>
-                            {% endfor %}
-                            {% if metadata.fasta_sequences|length > 50 %}
-                            <div style="text-align: center; padding: 12px; color: var(--text-tertiary, #71717a); font-size: 12px;">
-                                Showing 50 of {{ metadata.fasta_sequences|length }} sequences. Download FASTA for full results.
-                            </div>
-                            {% endif %}
-                        </div>
-                    </div>
-                </div>
-                {% endif %}
-
                 <!-- 2. Metrics & Sequence Data (Tabs) -->
                 {% set boltz_models = ['type-9', 'boltz2', 'type-boltz2'] %}
                 {% set alphafold_like_models = ['type-0', 'type-2', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer', 'openfold3'] %}
                 {% set docking_models = ['type-3', 'type-5', 'diffdock-re'] %}
+                {% set mpnn_models = ['proteinmpnn-re', 'type-4'] %}
                 {% set plddt_capable_models = boltz_models + alphafold_like_models %}
                 {% set plddt_scores_source = metadata.plddt_scores or (metadata.boltz2_output.get('plddt_scores') if metadata.boltz2_output else []) %}
-                <div class="dashboard-card" id="metrics-sequence-card">
+                <div class="dashboard-card{% if evo2_view %} evo2-card-shell{% endif %}" id="metrics-sequence-card">
                     <div class="tabs-header" id="main-tabs-header">
                         {% if evo2_view %}
-                        <button class="tab-btn active" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.overview">Overview</button>
-                        <button class="tab-btn" onclick="switchTab('sequence')" data-i18n="viewOutput.tabs.dnaSequence">Sequence</button>
+                        <button class="tab-btn active" data-tab="metrics" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.overview">Overview</button>
+                        <button class="tab-btn" data-tab="sequence" onclick="switchTab('sequence')" data-i18n="viewOutput.tabs.dnaSequence">Sequence</button>
                         {% elif cellgemma_view %}
-                        <button class="tab-btn active" onclick="switchTab('metrics')">Perturbation response</button>
+                        <button class="tab-btn active" data-tab="metrics" onclick="switchTab('metrics')">Perturbation response</button>
                         {% elif alphagenome_view %}
-                        <button class="tab-btn active" onclick="switchTab('metrics')">Regulatory Genomics</button>
+                        <button class="tab-btn active" data-tab="metrics" onclick="switchTab('metrics')">{{ alphagenome_view.model_family }} · Regulatory Genomics</button>
                         {% elif job.model in ['molmim', 'genmol'] %}
-                        <button class="tab-btn active" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.metrics">Metrics &amp; Molecules</button>
+                        <button class="tab-btn active" data-tab="metrics" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.metrics">Metrics &amp; Molecules</button>
+                        {% elif job.model in mpnn_models %}
+                        <button class="tab-btn active" data-tab="metrics" onclick="switchTab('metrics')" data-i18n="viewOutput.mpnn.title">Designed Sequences</button>
+                        <button class="tab-btn" data-tab="sequence" onclick="switchTab('sequence')" data-i18n="viewOutput.tabs.sequence">Sequence View</button>
                         {% else %}
-                        <button class="tab-btn active" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.metrics">Metrics & Confidence</button>
-                        <button class="tab-btn" onclick="switchTab('sequence')" data-i18n="viewOutput.tabs.sequence">Sequence View</button>
+                        <button class="tab-btn active" data-tab="metrics" onclick="switchTab('metrics')" data-i18n="viewOutput.tabs.metrics">Metrics & Confidence</button>
+                        <button class="tab-btn" data-tab="sequence" onclick="switchTab('sequence')" data-i18n="viewOutput.tabs.sequence">Sequence View</button>
                         {% endif %}
 
-                        <button class="tab-btn" onclick="switchTab('logs')" data-i18n="viewOutput.tabs.logs">Job Logs</button>
+                        <button class="tab-btn" data-tab="logs" onclick="switchTab('logs')" data-i18n="viewOutput.tabs.logs">Job Logs</button>
                     </div>
 
                     <div id="tab-metrics" class="tab-content active">
@@ -1786,6 +1742,120 @@
                             {% include 'partials/_cellgemma_overview.html' %}
                         {% elif alphagenome_view %}
                             {% include 'partials/_alphagenome_overview.html' %}
+                        {% elif job.model in mpnn_models %}
+                            <!-- ProteinMPNN Designed Sequences & Scores -->
+                            {% set mpnn_seqs = metadata.get('fasta_sequences') or [] %}
+                            {% set mpnn_sum = metadata.get('proteinmpnn_summary') or {} %}
+                            {% if mpnn_seqs %}
+                            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;">
+                                <div style="font-size: 14px; font-weight: 600; color: var(--text-primary);">
+                                    <span data-i18n="viewOutput.mpnn.title">Designed Sequences</span>
+                                    <span style="font-size: 12px; color: var(--text-tertiary); font-weight: 400; margin-left: 6px;">
+                                        ({{ mpnn_sum.get('designed_count', mpnn_seqs|length) }} designed{% if mpnn_sum.get('has_native') %} + native{% endif %})
+                                    </span>
+                                </div>
+                                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                                    <button class="btn btn-secondary btn-sm" onclick="copyAllProteinmpnnFasta()" title="Copy FASTA">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                                        <span>Copy FASTA</span>
+                                    </button>
+                                    <button class="btn btn-primary btn-sm" onclick="downloadProteinmpnnFasta()" id="proteinmpnn-download-btn">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                            <polyline points="7 10 12 15 17 10"/>
+                                            <line x1="12" y1="15" x2="12" y2="3"/>
+                                        </svg>
+                                        <span data-i18n="viewOutput.mpnn.downloadFasta">Download FASTA</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="metric-grid" style="margin-bottom: 14px;">
+                                <div class="metric-card">
+                                    <div class="metric-label" data-i18n="viewOutput.mpnn.sequencesDesigned">Sequences Designed</div>
+                                    <div class="metric-value">{{ mpnn_sum.get('designed_count', mpnn_seqs|length) }}</div>
+                                </div>
+                                <div class="metric-card">
+                                    <div class="metric-label" data-i18n="viewOutput.mpnn.avgLength">Avg Length</div>
+                                    <div class="metric-value">{{ mpnn_sum.get('avg_length') or (mpnn_seqs[0].sequence|length) }} <span style="font-size: 13px; color: var(--text-tertiary);">aa</span></div>
+                                </div>
+                                {% if mpnn_sum.get('best_score') is not none %}
+                                <div class="metric-card">
+                                    <div class="metric-label">Best Score (NLL)</div>
+                                    <div class="metric-value" style="color: var(--accent-success);">{{ "%.3f"|format(mpnn_sum.best_score) }}</div>
+                                </div>
+                                {% endif %}
+                                {% if mpnn_sum.get('avg_recovery_pct') is not none %}
+                                <div class="metric-card">
+                                    <div class="metric-label">Avg Recovery</div>
+                                    <div class="metric-value" style="color: var(--accent-primary);">{{ mpnn_sum.avg_recovery_pct }}%</div>
+                                </div>
+                                {% elif mpnn_sum.get('temperatures') %}
+                                <div class="metric-card">
+                                    <div class="metric-label">Temperature</div>
+                                    <div class="metric-value">{{ mpnn_sum.temperatures | join(', ') }}</div>
+                                </div>
+                                {% endif %}
+                            </div>
+
+                            <div style="margin-bottom: 10px;">
+                                <input type="text" id="proteinmpnn-filter" class="form-input" placeholder="Filter by header or sequence motif..."
+                                       oninput="filterProteinmpnnSequences(this.value)"
+                                       style="width: 100%; padding: 7px 10px; font-size: 12px; background: var(--bg-body); border: 1px solid var(--border-color); border-radius: var(--radius-sm, 6px); color: var(--text-primary);">
+                            </div>
+
+                            <div style="display: flex; flex-direction: column; gap: 8px;" id="proteinmpnn-seq-list">
+                                {% for seq in mpnn_seqs[:100] %}
+                                <div class="mpnn-seq-card" data-header="{{ seq.header|lower }}" data-seq="{{ seq.sequence|lower }}"
+                                     style="background: var(--bg-body); border: 1px solid var(--border-color); border-radius: var(--radius-sm, 8px); padding: 12px 14px;">
+                                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0;">
+                                            {% if seq.is_native %}
+                                            <span style="font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; background: rgba(100,210,255,0.14); color: var(--accent-cyan, #64D2FF);">NATIVE</span>
+                                            {% else %}
+                                            <span style="font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; background: var(--accent-primary-muted, rgba(10,132,255,0.15)); color: var(--accent-primary-light, #409CFF);">DESIGN {{ seq.sample or loop.index }}</span>
+                                            {% endif %}
+                                            <span class="mpnn-seq-header" style="font-size: 12px; font-weight: 600; color: var(--text-primary); word-break: break-all;">{{ seq.header }}</span>
+                                        </div>
+                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0;">
+                                            {% if seq.score is not none %}
+                                            <span style="font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(48,209,88,0.12); color: var(--accent-success); font-family: var(--font-mono, monospace);">score {{ "%.3f"|format(seq.score) }}</span>
+                                            {% endif %}
+                                            {% if seq.seq_recovery is not none %}
+                                            <span style="font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(10,132,255,0.12); color: var(--accent-primary-light, #409CFF); font-family: var(--font-mono, monospace);">rec {{ "%.1f"|format(seq.seq_recovery * 100 if seq.seq_recovery <= 1 else seq.seq_recovery) }}%</span>
+                                            {% endif %}
+                                            {% if seq.temp is not none %}
+                                            <span style="font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.06); color: var(--text-secondary); font-family: var(--font-mono, monospace);">T={{ seq.temp }}</span>
+                                            {% endif %}
+                                            <span style="font-size: 11px; color: var(--text-tertiary);">{{ seq.length or (seq.sequence|length) }} aa</span>
+                                            <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 11px;"
+                                                    onclick='copyToClipboard({{ seq.sequence | tojson | safe }})'>Copy</button>
+                                        </div>
+                                    </div>
+                                    <div class="mpnn-seq-body" style="font-family: var(--font-mono, monospace); font-size: 12px; color: var(--text-secondary); word-break: break-all; line-height: 1.65; letter-spacing: 0.03em;">{{ seq.sequence }}</div>
+                                </div>
+                                {% endfor %}
+                                {% if mpnn_seqs|length > 100 %}
+                                <div style="text-align: center; padding: 12px; color: var(--text-tertiary); font-size: 12px;">
+                                    Showing 100 of {{ mpnn_seqs|length }} sequences. Download FASTA for full results.
+                                </div>
+                                {% endif %}
+                            </div>
+                            {% else %}
+                            <div style="padding: 24px; text-align: center; color: var(--text-tertiary);">
+                                No designed FASTA sequences were found in this ProteinMPNN job output. Download the raw artifacts from the sidebar.
+                            </div>
+                            {% endif %}
+                        {% elif job.model in ['evo2', 'type-8'] %}
+                            <div style="padding: 32px 24px; text-align: center; color: var(--text-secondary);">
+                                {% if metadata.get('evo2_is_zip') %}
+                                <div style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">Large Evo 2 response archived as ZIP</div>
+                                <div style="font-size: 13px; color: var(--text-tertiary);">This output exceeded the inline JSON limit. Download the archive from the sidebar or top bar to inspect the full payload.</div>
+                                {% else %}
+                                <div style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">Evo 2 sequence output unavailable</div>
+                                <div style="font-size: 13px; color: var(--text-tertiary);">No generated sequence could be read from this job's output file. Check the Job Logs tab or download the raw output.</div>
+                                {% endif %}
+                            </div>
                         {% else %}
                             <div style="padding: 24px; text-align: center; color: var(--text-tertiary);" data-i18n="viewOutput.metrics.noAdvancedMetrics">
                                 No advanced metrics available for this model type.
@@ -1797,7 +1867,9 @@
                         {% if evo2_view %}
                         {% include 'partials/_evo2_sequence.html' %}
                         {% else %}
-                        {% set display_sequence = job.sequence or metadata.extracted_sequence %}
+                        {% set raw_job_seq = job.sequence or '' %}
+                        {% set job_seq_is_pdb = metadata.get('input_is_pdb') or ('ATOM  ' in raw_job_seq[:2000]) or raw_job_seq.lstrip().startswith(('HEADER', 'ATOM  ', 'HETATM', 'MODEL ', 'REMARK')) %}
+                        {% set display_sequence = metadata.extracted_sequence if job_seq_is_pdb else (raw_job_seq or metadata.extracted_sequence) %}
                         {# 2D ligand structure — shown for any protein-ligand job that carries a ligand SMILES. #}
                         {% set seq_ligand_smiles = metadata.input_ligand_smiles or metadata.input_smiles
                             or (metadata.custom_params.ligand_smiles if metadata.custom_params else none)
@@ -5626,9 +5698,36 @@
             }
         }
 
-        // Download ProteinMPNN-RE FASTA sequences
+        function filterProteinmpnnSequences(query) {
+            var q = String(query || '').trim().toLowerCase();
+            document.querySelectorAll('#proteinmpnn-seq-list .mpnn-seq-card').forEach(function(card) {
+                if (!q) { card.style.display = ''; return; }
+                var h = card.getAttribute('data-header') || '';
+                var s = card.getAttribute('data-seq') || '';
+                card.style.display = (h.indexOf(q) !== -1 || s.indexOf(q) !== -1) ? '' : 'none';
+            });
+        }
+
+        function _collectProteinmpnnFastaText() {
+            var lines = [];
+            document.querySelectorAll('#proteinmpnn-seq-list .mpnn-seq-card').forEach(function(item) {
+                var headerEl = item.querySelector('.mpnn-seq-header');
+                var seqEl = item.querySelector('.mpnn-seq-body');
+                if (headerEl && seqEl) {
+                    lines.push('>' + headerEl.textContent.trim());
+                    lines.push(seqEl.textContent.trim());
+                }
+            });
+            return lines.join('\n') + (lines.length ? '\n' : '');
+        }
+
+        function copyAllProteinmpnnFasta() {
+            var fasta = _collectProteinmpnnFastaText();
+            if (fasta) copyToClipboard(fasta);
+        }
+
+        // Download ProteinMPNN FASTA sequences
         function downloadProteinmpnnFasta() {
-            var fastaArtifacts = document.querySelectorAll('.structure-toggle[data-filename$=".fasta"], .structure-toggle[data-filename$=".fa"]');
             // Try to download from the first FASTA artifact
             var found = false;
             if (typeof JOB_ARTIFACTS !== 'undefined') {
@@ -5643,18 +5742,9 @@
             }
             if (!found) {
                 // Fallback: construct from displayed sequences
-                var seqItems = document.querySelectorAll('#proteinmpnn-seq-list > div');
-                if (seqItems.length === 0) return;
-                var lines = [];
-                seqItems.forEach(function(item) {
-                    var headerEl = item.querySelector('div > div:first-child');
-                    var seqEl = item.querySelector('div[style*="monospace"]');
-                    if (headerEl && seqEl) {
-                        lines.push('>' + headerEl.textContent.trim());
-                        lines.push(seqEl.textContent.trim());
-                    }
-                });
-                var blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+                var fasta = _collectProteinmpnnFastaText();
+                if (!fasta) return;
+                var blob = new Blob([fasta], { type: 'text/plain' });
                 var a = document.createElement('a');
                 a.href = URL.createObjectURL(blob);
                 a.download = 'proteinmpnn_sequences_' + JOB_ID + '.fasta';
@@ -5766,12 +5856,24 @@
             const content = document.getElementById('tab-' + tabId);
             if (content) content.classList.add('active');
 
-            // Find the button that matches
+            // Match by explicit data-tab first (works across localized labels like Overview/Sequence/Logs)
+            let matched = false;
             document.querySelectorAll('.tab-btn').forEach(function(btn) {
-                if (btn.textContent.toLowerCase().includes(tabId)) {
+                if (btn.dataset.tab === tabId) {
                     btn.classList.add('active');
+                    matched = true;
                 }
             });
+            if (!matched) {
+                document.querySelectorAll('.tab-btn').forEach(function(btn) {
+                    if (btn.textContent.toLowerCase().includes(tabId)) {
+                        btn.classList.add('active');
+                    }
+                });
+            }
+            if (window.Evo2View && typeof window.Evo2View.onTabChange === 'function') {
+                window.Evo2View.onTabChange(tabId);
+            }
         }
 
         // Sequence viewer.
@@ -5781,16 +5883,22 @@
         // and crash the browser tab. Treat structure/mol content as "no sequence" —
         // the per-residue panel is meaningless for a raw structure and the 3D viewer
         // still renders the protein + poses.
-        const RAW_SEQUENCE = {{ (job.sequence or metadata.extracted_sequence or '') | tojson | safe }};
-        const SEQUENCE = (function (seq) {
-            if (typeof seq !== 'string' || !seq) return '';
-            const head = seq.slice(0, 4096);
-            const looksLikeStructure =
-                /(^|\n)(HEADER|ATOM\s|HETATM|MODEL\s|REMARK|CRYST1|SEQRES)/.test(head) ||
-                head.indexOf('_atom_site.') !== -1 ||
-                head.indexOf('V2000') !== -1 || head.indexOf('V3000') !== -1;
-            return looksLikeStructure ? '' : seq;
-        })(RAW_SEQUENCE);
+        const RAW_SEQUENCE = {{ (job.sequence or '') | tojson | safe }};
+        const EXTRACTED_SEQUENCE = {{ (metadata.extracted_sequence or '') | tojson | safe }};
+        const SEQUENCE = (function (seq, fallback) {
+            function _isStruct(s) {
+                if (typeof s !== 'string' || !s) return true;
+                const head = s.slice(0, 4096);
+                return (
+                    /(^|\n)(HEADER|ATOM\s|HETATM|MODEL\s|REMARK|CRYST1|SEQRES)/.test(head) ||
+                    head.indexOf('_atom_site.') !== -1 ||
+                    head.indexOf('V2000') !== -1 || head.indexOf('V3000') !== -1
+                );
+            }
+            if (!_isStruct(seq)) return seq;
+            if (!_isStruct(fallback)) return fallback;
+            return '';
+        })(RAW_SEQUENCE, EXTRACTED_SEQUENCE);
         const PLDDT_SCORES = normalizePlddtScores({{ (plddt_scores_source or []) | tojson | safe }});
         let seqColorMode = 'type'; // 'none', 'type', 'confidence', 'hydrophobicity'
         let selectedResidueIndex = -1;

@@ -246,7 +246,7 @@ def add_security_headers(response):
     # Add caching headers for GET API responses to improve performance
     if flask_request and flask_request.path.startswith('/api/') and response.status_code == 200 and flask_request.method == 'GET':
         ct = response.headers.get('Content-Type', '')
-        # A view that marked its answer no-store (live data such as Copilot chats) keeps it.
+        # A view that marked its answer no-store (live data such as Pandora chats) keeps it.
         if ct.startswith('application/json') and 'no-store' not in (response.headers.get('Cache-Control') or ''):
             # Let the browser cache JSON GETs briefly, but do NOT emit a 304
             # here: a 304 carries an empty body while keeping the
@@ -506,6 +506,96 @@ scheduler.add_job(
     trigger=IntervalTrigger(seconds=10),
     id='cloud_gpu_pool_job',
     name='FyreFly Cloud GPU pool',
+    max_instances=1,
+    coalesce=True,
+    replace_existing=True
+)
+
+# FyreFly Cloud client: a job submitted for a cloud model starts its GPU at once (if its user may), task 57
+def periodic_cloud_job_autostart():
+    if app.config.get("TESTING"):
+        return
+    from .helpers.fyrefly_cloud_client import jobs_tick
+    jobs_tick(app)
+
+
+scheduler.add_job(
+    func=periodic_cloud_job_autostart,
+    trigger=IntervalTrigger(seconds=10),
+    id='fyrefly_cloud_job_autostart',
+    name='FyreFly Cloud job autostart',
+    max_instances=1,
+    coalesce=True,
+    replace_existing=True
+)
+
+# FyreFly Cloud auto health: forwarders, worker links, stale VM records and model probes (helpers/cloud_health)
+def periodic_cloud_health():
+    if app.config.get("TESTING"):
+        return
+    from .helpers.cloud_health import tick
+    tick(app)
+
+
+scheduler.add_job(
+    func=periodic_cloud_health,
+    trigger=IntervalTrigger(seconds=60),
+    id='cloud_health_job',
+    name='FyreFly Cloud health',
+    max_instances=1,
+    coalesce=True,
+    replace_existing=True
+)
+
+# Model Library cards: the useful catalog models (GNINA, P2Rank, Chai-1, …) as job cards that boot on the first job
+def periodic_library_cards():
+    if app.config.get("TESTING"):
+        return
+    from .helpers.library_cards import tick
+    tick(app)
+
+
+scheduler.add_job(
+    func=periodic_library_cards,
+    trigger=IntervalTrigger(seconds=120),
+    id='library_cards_job',
+    name='Model Library cards',
+    max_instances=1,
+    coalesce=True,
+    replace_existing=True
+)
+
+# Model backends (local → FyreFly GPU → NVIDIA): re-route managed models when a backend comes or goes, task 57
+def periodic_backend_router():
+    if app.config.get("TESTING"):
+        return
+    from .helpers.backend_router import tick
+    tick(app)
+
+
+scheduler.add_job(
+    func=periodic_backend_router,
+    trigger=IntervalTrigger(seconds=30),
+    id='model_backend_router',
+    name='Model backend router',
+    max_instances=1,
+    coalesce=True,
+    replace_existing=True
+)
+
+# On-demand model containers: stop them after their idle time (helpers/ondemand), owner 2026-12-12
+def periodic_ondemand():
+    if app.config.get("TESTING"):
+        return
+    from .helpers.ondemand import tick
+    tick(app)
+
+
+scheduler.add_job(
+    func=periodic_ondemand,
+    trigger=IntervalTrigger(seconds=60),
+    id='model_ondemand_job',
+    name='On-demand model containers',
     max_instances=1,
     coalesce=True,
     replace_existing=True

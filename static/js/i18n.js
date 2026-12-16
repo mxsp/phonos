@@ -184,36 +184,75 @@
                 }
 
                 const value = this.t(key, params);
-                // Don't replace fallback text when translation key is not
-                // found (t() returns the key itself in that case).
-                if (value === key) return;
-
-                // Only write when the value actually changes. This avoids
-                // redundant DOM mutations on every repaint, which keeps
-                // layout/reflow cost down and prevents the MutationObserver
-                // in i18n-init from being re-triggered by our own writes.
+                // Cache the original server-rendered text/attribute before overwriting so
+                // switching back to English restores it when a key is missing in en.json.
                 if (el.hasAttribute('data-i18n-html')) {
+                    if (el.dataset.i18nOrigHtml === undefined) el.dataset.i18nOrigHtml = el.innerHTML;
+                    if (value === key) {
+                        if (this.currentLang === this.fallbackLang && el.innerHTML !== el.dataset.i18nOrigHtml) {
+                            el.innerHTML = el.dataset.i18nOrigHtml;
+                        }
+                        return;
+                    }
                     if (el.innerHTML !== value) el.innerHTML = value;
                 } else if (el.hasAttribute('data-i18n-attr')) {
                     const attr = el.getAttribute('data-i18n-attr');
+                    if (el.dataset.i18nOrigAttr === undefined) el.dataset.i18nOrigAttr = el.getAttribute(attr) || '';
+                    if (value === key) {
+                        if (this.currentLang === this.fallbackLang && el.getAttribute(attr) !== el.dataset.i18nOrigAttr) {
+                            el.setAttribute(attr, el.dataset.i18nOrigAttr);
+                        }
+                        return;
+                    }
                     if (el.getAttribute(attr) !== value) el.setAttribute(attr, value);
                 } else {
+                    if (el.dataset.i18nOrigText === undefined) el.dataset.i18nOrigText = el.textContent;
+                    if (value === key) {
+                        if (this.currentLang === this.fallbackLang && el.textContent !== el.dataset.i18nOrigText) {
+                            el.textContent = el.dataset.i18nOrigText;
+                        }
+                        return;
+                    }
                     if (el.textContent !== value) el.textContent = value;
                 }
             });
 
             scope.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
-                const value = this.t(el.getAttribute('data-i18n-placeholder'));
+                const key = el.getAttribute('data-i18n-placeholder');
+                if (el.dataset.i18nOrigPlaceholder === undefined) el.dataset.i18nOrigPlaceholder = el.placeholder || '';
+                const value = this.t(key);
+                if (value === key) {
+                    if (this.currentLang === this.fallbackLang && el.placeholder !== el.dataset.i18nOrigPlaceholder) {
+                        el.placeholder = el.dataset.i18nOrigPlaceholder;
+                    }
+                    return;
+                }
                 if (el.placeholder !== value) el.placeholder = value;
             });
 
             scope.querySelectorAll('[data-i18n-aria]').forEach(el => {
-                const value = this.t(el.getAttribute('data-i18n-aria'));
+                const key = el.getAttribute('data-i18n-aria');
+                if (el.dataset.i18nOrigAria === undefined) el.dataset.i18nOrigAria = el.getAttribute('aria-label') || '';
+                const value = this.t(key);
+                if (value === key) {
+                    if (this.currentLang === this.fallbackLang && el.getAttribute('aria-label') !== el.dataset.i18nOrigAria) {
+                        el.setAttribute('aria-label', el.dataset.i18nOrigAria);
+                    }
+                    return;
+                }
                 if (el.getAttribute('aria-label') !== value) el.setAttribute('aria-label', value);
             });
 
             scope.querySelectorAll('[data-i18n-title]').forEach(el => {
-                const value = this.t(el.getAttribute('data-i18n-title'));
+                const key = el.getAttribute('data-i18n-title');
+                if (el.dataset.i18nOrigTitle === undefined) el.dataset.i18nOrigTitle = el.title || '';
+                const value = this.t(key);
+                if (value === key) {
+                    if (this.currentLang === this.fallbackLang && el.title !== el.dataset.i18nOrigTitle) {
+                        el.title = el.dataset.i18nOrigTitle;
+                    }
+                    return;
+                }
                 if (el.title !== value) el.title = value;
             });
         }

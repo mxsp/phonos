@@ -1,6 +1,6 @@
-"""Voice routes of Copilot: local speech recognition and speech output.
+"""Voice routes of Pandora: local speech recognition and speech output.
 
-Registered on the Copilot blueprint, so the same opt-in gate, session login and
+Registered on the Pandora blueprint, so the same opt-in gate, session login and
 CSRF rules apply.  Recognition (faster-whisper, optional ``[voice]`` extra) and
 speech output (the Phonos Voice sidecar with Kokoro/Piper, or Piper from the
 extra) run on this server; without them the endpoints answer 503 and the page
@@ -22,7 +22,7 @@ _AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/wa
 
 
 def _voice_quality() -> str:
-    """The admin's Copilot → Settings voice choice (auto / quality / speed)."""
+    """The admin's Pandora → Settings voice choice (auto / quality / speed)."""
     try:
         from ..helpers import get_db
         from . import settings as agent_settings

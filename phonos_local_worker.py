@@ -56,7 +56,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-WORKER_VERSION = "1.1.0"
+WORKER_VERSION = "1.2.0"
 API = "/api/remote-workers/v1"
 SERVICE_ID = "phonos-remote-workers"
 DEFAULT_PORT = 2377
@@ -118,6 +118,39 @@ def local_ipv4s() -> List[str]:
         if a.is_loopback or a.is_link_local or a.is_unspecified or ip in out:
             continue
         out.append(ip)
+    return out
+
+
+def extra_ips() -> List[str]:
+    """Additional valid IP addresses from PHONOS_WORKER_EXTRA_IPS (e.g. 10.0.2.2 for a QEMU guest)."""
+    raw = os.environ.get("PHONOS_WORKER_EXTRA_IPS", "").strip()
+    if not raw:
+        return []
+    out: List[str] = []
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            a = ipaddress.ip_address(tok)
+        except ValueError:
+            continue
+        if a.is_loopback or a.is_unspecified or str(a) in out:
+            continue
+        out.append(str(a))
+    return out
+
+
+def advertised_ipv4s() -> List[str]:
+    """IPv4 addresses advertised during pairing/heartbeats and added to the TLS cert (extra IPs first)."""
+    out: List[str] = []
+    for ip in extra_ips() + local_ipv4s():
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if a.version == 4 and str(a) not in out:
+            out.append(str(a))
     return out
 
 
@@ -247,7 +280,7 @@ def ensure_server_cert(state_dir: Path, ips: List[str]) -> Tuple[Path, Path]:
     """TLS server certificate for the Docker proxy, valid for every current IP. Re-issued when they change."""
     x509, hashes, serialization, ec, ExtendedKeyUsageOID, NameOID = _crypto()
     cert_path, key_path = state_dir / "server.pem", state_dir / "server.key"
-    want = sorted(set(["127.0.0.1"] + list(ips)))
+    want = sorted(set(["127.0.0.1"] + list(ips) + extra_ips()))
     if cert_path.exists() and key_path.exists():
         try:
             cur = x509.load_pem_x509_certificate(cert_path.read_bytes())
@@ -1021,7 +1054,7 @@ def _pair_attempt(state: State, server: Dict[str, Any], args, worker_ca_pem: str
     base = server["url"]
     payload = {
         "name": args.name, "hostname": socket.gethostname()[:80], "os": f"{platform.system()} {platform.release()}"[:80],
-        "port": args.port, "addresses": local_ipv4s(), "ca_pem": worker_ca_pem,
+        "port": args.port, "addresses": advertised_ipv4s(), "ca_pem": worker_ca_pem,
         "docker": docker_summary(args.docker_host), "worker_version": WORKER_VERSION, **link_info(args),
     }
     enrol = os.environ.get("PHONOS_WORKER_ENROL_TOKEN", "").strip()
@@ -1070,12 +1103,12 @@ class Heartbeat(threading.Thread):
         self.state, self.args, self.on_ips_changed, self.stop_event = state, args, on_ips_changed, stop
         self.failures = 0
         self.revoked = False
-        self.last_ips = local_ipv4s()
+        self.last_ips = advertised_ipv4s()
         self.tunnel_url: Optional[str] = None
         self.wake = threading.Event()  # set to send a heartbeat now (tunnel address changed, stopping)
 
     def beat(self) -> None:
-        ips = local_ipv4s()
+        ips = advertised_ipv4s()
         if ips != self.last_ips:
             self.last_ips = ips
             self.on_ips_changed(ips)
@@ -1091,6 +1124,10 @@ class Heartbeat(threading.Thread):
             if self.failures:
                 log.info("Phonos reachable again.")
             self.failures = 0
+            try:  # read by a cloud pool VM's dead man's switch (powers off after long silence)
+                (self.state.dir / "last_ok").write_text(str(int(time.time())))
+            except OSError:
+                pass
             return
         if status in (401, 410):
             log.error("Phonos removed this worker (%s). Stopping; run again to pair anew.", res.get("message") or status)
@@ -1130,7 +1167,7 @@ class Heartbeat(threading.Thread):
 
 
 async def serve(args, state: State, stop: threading.Event) -> None:
-    cert, key = ensure_server_cert(state.dir, local_ipv4s())
+    cert, key = ensure_server_cert(state.dir, advertised_ipv4s())
     ctx = make_server_ssl(cert, key, state.data["server_ca_pem"])
 
     def ips_changed(ips: List[str]) -> None:

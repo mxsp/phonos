@@ -1,12 +1,12 @@
 """Where a PDF or an image comes from, for the document and vision tools.
 
-One ``source`` string covers every place Copilot can look, and always goes through the same access checks
+One ``source`` string covers every place Pandora can look, and always goes through the same access checks
 as the other tools (project boundary, project membership, public hosts only):
 
 * ``ws:<path>`` or a bare path       the chat's workspace (attachments are in ``attachments/chat-<id>/``)
 * ``file:<id>``                       a project file
 * ``job:<job id>/<artifact name>``    an output of a job
-* ``artifact:<uid>``                  a Copilot artifact (images, SVG)
+* ``artifact:<uid>``                  a Pandora artifact (images, SVG)
 * ``paper:<id>`` or ``arxiv:…``, ``doi:…``, ``pmid:…``, ``pmcid:…``   an open-access paper's PDF
 * ``https://…``                       a public web address (needs web access to be on)
 

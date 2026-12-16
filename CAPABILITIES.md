@@ -10,12 +10,12 @@ Phonos is an integration and execution workbench, not a substitute for experimen
 
 ## Core Platform Capabilities
 
-- **Unified project and pipeline workbench** — Organize sequences, PDB/mmCIF/SDF/MOL2 files, discovery jobs, project data, and batch runs.
-- **Interactive 3D molecular viewer** — Inspect structures with Mol\*, confidence or confidence-like coloring, ligand and pocket focus, distance/contact analysis, side-by-side comparison, and publication-style renders.
-- **Python notebook IDE** — Run Python, Biopython, RDKit, NumPy, pandas, SciPy, and Phonos SDK workflows. The local kernel is available without Docker, or work can run in an isolated container kernel.
-- **Discovery Copilot & Project Knowledge Graph Auto-Map** — Use local or cloud language models together with scientific tools for analysis, report generation, model execution, and project-context workflows; click **Auto-Map** in any project's Graph tab to automatically map structures, ligands, sequences, compounds, papers, jobs, notebooks, and team members.
-- **Laboratory collaboration & Direct Project Chat** — Assign lab and project roles, invite local users, share projects and data, and collaborate in real-time project channels supporting reference image uploads/paste/drop with fullscreen lightbox, project file links, `@copilot` AI mentions, an inside-project `Chat | Copilot` switch, and a dedicated `Full Window` Team Chat workspace.
-- **Execution oversight** — Monitor jobs, worker heartbeats, model health, running containers, and failures from the admin dashboard.
+- **Unified project and pipeline workbench** — Organize sequences, PDB/mmCIF/SDF/MOL2 files, discovery jobs, project data, and batch runs, with a **Simple** (9 plain-language task cards with quality presets) and **Advanced** (full model & parameter control) job wizard plus a first-login **Welcome Research Profile** wizard.
+- **Interactive 3D molecular & domain output viewers** — Inspect structures with Mol\*, confidence or confidence-like coloring, ligand and pocket focus, distance/contact analysis, side-by-side comparison, publication-style renders, and dedicated rich viewers for AlphaGenome regulatory tracks, Arc Evo 2 sequences, ProteinMPNN backbone/sequence outputs, and custom models.
+- **Python notebook IDE & kernel console** — Run Python, Biopython, RDKit, NumPy, pandas, SciPy, and Phonos SDK workflows alongside a live interactive kernel console sharing session state. The local kernel is available without Docker, or work can run in an isolated container kernel.
+- **Phonos Pandora (Discovery Copilot), Helios & Project Knowledge Graph Auto-Map** — Use local or cloud language models with scientific tools, Harness² hindsight verification, deterministic scientific claim checks, a persistent lessons ledger, **Helios** (parallel sandbox-safe HTML+SVG session visualizer), 3-tier **Hierarchical Scientific Teams** & long-horizon campaign state (shared blackboard, Pareto candidate ledger, hypothesis tree, playbooks, park-and-wake), admin LLM allowlists and custom model aliases; click **Auto-Map** in any project's Graph tab to map structures, ligands, sequences, compounds, papers, jobs, notebooks, and team members.
+- **Laboratory collaboration, Notifications & Direct Project Chat** — Assign lab and project roles, invite local users, track activity in the live notifications sidebar, and collaborate in real-time project channels supporting reference image uploads/paste/drop with fullscreen lightbox, project file links, `@copilot` AI mentions, an inside-project `Chat | Copilot` switch, and a dedicated `Full Window` Team Chat workspace.
+- **Execution oversight & FyreFly Cloud GPU Pool** — Monitor jobs, worker heartbeats, model health, running containers, and failures from the admin dashboard; optionally connect or operate a **FyreFly Cloud** on-demand GPU pool with automatic backend routing (`local → FyreFly Cloud GPU → NVIDIA`), on-demand container boot/idle shutdown, adaptive call timeouts, self-healing health checks, cost ledger, OpenAPI v1 docs (`/api/cloud/docs`), and operator console (`/fyrefly-cloud/console`).
 - **Local and LAN operation** — Run a sandbox playground or a production lab, with SQLite or PostgreSQL/Redis-backed Docker deployment options.
 
 ## Molecular and Biological AI Capabilities
@@ -23,17 +23,17 @@ Phonos is an integration and execution workbench, not a substitute for experimen
 | Task | Example built-in or catalog integrations | Typical inputs | Generated or analyzed output |
 |---|---|---|---|
 | Protein structure prediction | ESMFold, AlphaFold2/ColabFold, OmegaFold, Boltz-2, OpenFold3 | FASTA or amino-acid sequence | PDB/mmCIF structure and confidence information |
-| Protein, ligand, or nucleic-acid complex prediction | Boltz-2, Chai-1, OpenFold3, AlphaFold3, Protenix | Protein/nucleic sequences and ligand data | Complex structures, poses, confidence, and affinity estimates |
+| Protein, ligand, or nucleic-acid complex prediction | Boltz-2, Chai-1, OpenFold3, AlphaFold3, Protenix, BioEmu-2 | Protein/nucleic sequences and ligand data | Complex structures, conformational ensembles, poses, confidence, and affinity estimates |
 | De novo protein backbone design | RFdiffusion | Contig map, motif, or PDB context | Protein backbone candidates |
-| Protein sequence design | ProteinMPNN, LigandMPNN | Protein backbone PDB and optional ligand/metal/nucleic context | Redesigned amino-acid sequences |
+| Protein sequence design & stability | ProteinMPNN, LigandMPNN, ThermoMPNN | Protein backbone PDB/mmCIF and optional ligand/metal/nucleic context | Redesigned amino-acid sequences, ΔΔG stability & SSM scans |
 | Novel protein sequence generation | ProtGPT2 | Optional prompt or generation settings | Generated protein sequences |
 | Molecular docking | DiffDock-L, GNINA, Uni-Mol V2, AutoDock Vina | Protein structure plus ligand SMILES/SDF/MOL2 | Docked poses and docking scores |
 | Binding-pocket detection | P2Rank | Protein structure | Predicted pocket regions |
-| Small-molecule design and generation | GenMol, MolMIM, custom RDKit or generative endpoints | SMILES, target context, or design constraints | Candidate compounds and molecular structures |
+| Small-molecule design, ADMET and generation | GenMol, MolMIM, REINVENT 4, ADMET-AI, custom RDKit or generative endpoints | SMILES, target context, or design constraints | Candidate compounds, analogs/linkers, 41 ADMET + physicochemical predictions |
 | Molecular representation and property analysis | ChemBERTa-2, RDKit | SMILES or chemical structures | Embeddings, descriptors, similarity, and calculated properties |
 | DNA/RNA and genomic modeling | Evo 2, AlphaGenome, custom sequence endpoints | DNA/RNA sequence or genomic variant context | Generated sequences, regulatory predictions, and variant effects |
 | Genomics sequence embeddings | DNABERT-2, Nucleotide Transformer | DNA/RNA sequences | Feature vectors for downstream analyses |
-| Protein embeddings and structural search | ESM-2, ProtT5-XL, ProstT5, Foldseek | Protein sequence or structure | Embeddings, structure tokens, and structural matches |
+| Protein embeddings and structural search | ESM-2, AMPLIFY, ProtT5-XL, ProstT5, Foldseek | Protein sequence or structure | Embeddings, zero-shot mutation scores, structure tokens, and structural matches |
 | Single-cell analysis | CellGemma | Single-cell expression and perturbation context | Predicted transcriptional responses |
 
 Availability of individual models depends on upstream licenses, hardware, credentials, weights, and deployment configuration.

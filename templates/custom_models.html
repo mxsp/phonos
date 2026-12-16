@@ -444,16 +444,24 @@
 <body>
     {% include '_beta_banner.html' %}
     <div class="phonos-rail-frame">
-    {% set sidebar_active = 'model-library' %}
+    {% set _cm_is_admin = session.get('is_admin') or session.get('system_role') == 'admin' %}
+    {% set sidebar_active = 'model-library' if _cm_is_admin else 'custom-models' %}
     {% set sidebar_default_collapsed = True %}
     {% include 'partials/_app_sidebar.html' %}
 
     <main class="cm-shell">
         <nav aria-label="Breadcrumb" style="display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:13px;color:var(--color-text-secondary);">
+            {% if _cm_is_admin %}
             <a href="/dashboard#model-library" style="display:inline-flex;align-items:center;gap:6px;color:var(--color-accent,var(--color-primary));font-weight:600;text-decoration:none;">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
                 <span data-i18n="hub.models.title">Model Library</span>
             </a>
+            {% else %}
+            <a href="/dashboard" style="display:inline-flex;align-items:center;gap:6px;color:var(--color-accent,var(--color-primary));font-weight:600;text-decoration:none;">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                <span data-i18n="nav.dashboard">Dashboard</span>
+            </a>
+            {% endif %}
             <span aria-hidden="true">/</span>
             <span data-i18n="byom.title" style="color:var(--color-text-primary);font-weight:600;">Custom Models</span>
         </nav>
@@ -463,9 +471,11 @@
                 <p data-i18n="byom.desc">Connect your own model servers (FastAPI, self-hosted NIM, Hugging Face, Ollama, LM Studio, vLLM) and run them like the built-in models.</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                {% if _cm_is_admin %}
                 <a class="btn btn-secondary btn-sm" href="/dashboard#model-library">← <span data-i18n="hub.models.title">Model Library</span></a>
-                {% if session.get('is_admin') %}
                 <a class="btn btn-secondary btn-sm" href="/admin/settings#endpoints" data-i18n="byom.builtinLink">Built-in model endpoints →</a>
+                {% else %}
+                <a class="btn btn-secondary btn-sm" href="/dashboard">← <span data-i18n="nav.dashboard">Dashboard</span></a>
                 {% endif %}
             </div>
         </div>
@@ -1175,7 +1185,7 @@
             const box = $('custom-models-container');
             try {
                 const res = await api('/api/user-models?include_public=true');
-                LOADED_MODELS = res.models || [];
+                LOADED_MODELS = (res.models || []).filter(m => !m.is_library_managed && !(m.runs_on && (m.runs_on.label === 'FyreFly Cloud GPU' || m.runs_on.label === 'FyreFly Cloud CPU')));
                 if (!LOADED_MODELS.length) {
                     box.innerHTML = `<div class="cm-empty">${escHtml(T('byom.empty', 'No models yet. Pick a "Start from" preset on the left to add your first one.'))}</div>`;
                     return;

@@ -1,4 +1,4 @@
-"""Phonos Voice sidecar: local speech output for Copilot (Kokoro-82M, Piper for German).
+"""Phonos Voice sidecar: local speech output for Pandora (Kokoro-82M, Piper for German).
 
 ``agent/voice_tts.py`` sends the answer text to it over HTTP and plays the WAV it
 returns.  It runs in a container because the TTS runtimes (onnxruntime,
@@ -9,7 +9,7 @@ Two ways to run it:
 
 * **External** – set ``PHONOS_VOICE_TTS_URL`` (and ``PHONOS_VOICE_TTS_TOKEN``),
   e.g. a container built from ``deploy/voice`` on another machine.
-* **Managed** (default) – an admin presses *Prepare voice* once (Copilot →
+* **Managed** (default) – an admin presses *Prepare voice* once (Pandora →
   Settings), which builds ``deploy/voice`` with the weights baked in.  The
   container ``phonos-voice`` then starts on the first "Read aloud", on its own
   bridge network, port bound to 127.0.0.1, all capabilities dropped, read-only
@@ -109,7 +109,7 @@ def prepared() -> bool:
 
 
 def status() -> Dict[str, Any]:
-    """For Copilot → Settings: is the voice ready, being built, or not set up?"""
+    """For Pandora → Settings: is the voice ready, being built, or not set up?"""
     ext = external()
     if ext:
         return {"external": True, "image_present": True, "building": False, "error": "", "running": None}
@@ -129,7 +129,7 @@ def _build(image: str) -> None:
         with _build_lock:
             if cm._image_present(image):
                 return
-            logger.info("Building the Copilot voice image %s", image)
+            logger.info("Building the Pandora voice image %s", image)
             cm.client().stream("POST", "/build", params={"t": image, "pull": "1", "rm": "1", "forcerm": "1"},
                                data=cm._recipe_tar(RECIPE), content_type="application/x-tar",
                                timeout=cm.BUILD_TIMEOUT, on_line=None)
@@ -157,7 +157,7 @@ def ensure_image(*, build: bool = False) -> str:
     thread = _building.get("thread")
     if not build and not _is_building() and not _building.get("error"):
         raise VoiceNotPrepared(
-            "Local speech output is not set up on this server yet. An admin sets it up once in Copilot → "
+            "Local speech output is not set up on this server yet. An admin sets it up once in Pandora → "
             f"Settings → Harness & tool calling → Prepare voice (builds an image of {SIZE_HINT}).")
     if thread is not None and not thread.is_alive() and _building.get("image") == image and _building.get("error"):
         error, _building["error"], _building["thread"] = _building["error"], "", None

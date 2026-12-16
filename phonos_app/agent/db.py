@@ -204,7 +204,7 @@ def ensure_schema(db=None) -> None:
         for statement in statements:
             conn.execute(statement)
         conn.commit()
-        # Additive columns for project-scoped Copilot (chats and changes belong to a project).
+        # Additive columns for project-scoped Pandora (chats and changes belong to a project).
         for table, column in (("phonos_agent_chats", "project_id"), ("phonos_agent_changes", "project_id")):
             _add_column(conn, table, column, "INTEGER")
         try:
@@ -410,6 +410,145 @@ def _migrations() -> list[tuple[int, str, list[str]]]:
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_sg_edges_chat ON phonos_agent_session_graph_edges(chat_id, id)",
         ]),
         (8, "memory notes per project", []),
+        (9, "harness lessons (harness2-style improvement harness)", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_lessons (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                cue_key TEXT NOT NULL,
+                cue TEXT NOT NULL,
+                lesson TEXT NOT NULL,
+                evidence TEXT,
+                confidence TEXT NOT NULL DEFAULT 'low',
+                hits INTEGER NOT NULL DEFAULT 1,
+                shown INTEGER NOT NULL DEFAULT 0,
+                source TEXT,
+                model TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(scope_key, cue_key)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_lessons_scope "
+            "ON phonos_agent_lessons(scope_key, hits DESC, updated_at DESC)",
+        ]),
+        (10, "scientific teams, blackboard, candidate ledger, hypothesis tree and campaigns", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_team_leads (
+                id {pk},
+                lead_id TEXT NOT NULL,
+                chat_id INTEGER NOT NULL,
+                scope_key TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                codename TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'idle',
+                staging_dir TEXT NOT NULL,
+                charter TEXT,
+                messages TEXT,
+                summary TEXT,
+                artifacts TEXT,
+                usage TEXT,
+                jobs_used INTEGER NOT NULL DEFAULT 0,
+                max_jobs INTEGER NOT NULL DEFAULT 6,
+                steps_used INTEGER NOT NULL DEFAULT 0,
+                children_spawned INTEGER NOT NULL DEFAULT 0,
+                model TEXT,
+                endpoint TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(chat_id, lead_id)
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_blackboard (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                chat_id INTEGER,
+                author_id TEXT NOT NULL,
+                author_role TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'finding',
+                priority TEXT NOT NULL DEFAULT 'normal',
+                title TEXT NOT NULL,
+                body TEXT,
+                refs TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_ledger (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                chat_id INTEGER,
+                entry_key TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'candidate',
+                name TEXT NOT NULL,
+                identifier TEXT,
+                parent_ref TEXT,
+                generation INTEGER NOT NULL DEFAULT 1,
+                stage TEXT,
+                metrics TEXT,
+                job_ids TEXT,
+                evidence_tier TEXT NOT NULL DEFAULT 'L4',
+                status TEXT NOT NULL DEFAULT 'active',
+                rejection_reason TEXT,
+                notes TEXT,
+                author TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(scope_key, entry_key)
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_hypotheses (
+                id {pk},
+                scope_key TEXT NOT NULL,
+                chat_id INTEGER,
+                node_key TEXT NOT NULL,
+                parent_key TEXT,
+                title TEXT NOT NULL,
+                hypothesis TEXT,
+                kill_criterion TEXT,
+                status TEXT NOT NULL DEFAULT 'open',
+                confidence REAL,
+                evidence_tier TEXT NOT NULL DEFAULT 'L5',
+                evidence_refs TEXT,
+                compute_jobs INTEGER NOT NULL DEFAULT 0,
+                notes TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(scope_key, node_key)
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_campaigns (
+                id {pk},
+                campaign_id TEXT NOT NULL,
+                chat_id INTEGER NOT NULL,
+                scope_key TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                goal TEXT,
+                playbook TEXT,
+                phase TEXT NOT NULL DEFAULT 'discovery',
+                status TEXT NOT NULL DEFAULT 'active',
+                wait_job_ids TEXT,
+                wake_policy TEXT,
+                wake_prompt TEXT,
+                milestones TEXT,
+                budget TEXT,
+                spent TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(chat_id, campaign_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_team_leads_chat ON phonos_agent_team_leads(chat_id, updated_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_blackboard_scope ON phonos_agent_blackboard(scope_key, id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_ledger_scope ON phonos_agent_ledger(scope_key, status, updated_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_hypotheses_scope ON phonos_agent_hypotheses(scope_key, status, id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_campaigns_status ON phonos_agent_campaigns(status, updated_at DESC)",
+        ]),
     ]
 
 
@@ -424,7 +563,7 @@ _MIGRATION_COLUMNS = [
     (8, "phonos_agent_notes", "everywhere", "INTEGER"),
 ]
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 10
 
 
 def schema_version(conn) -> int:

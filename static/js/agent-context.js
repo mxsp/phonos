@@ -1,4 +1,4 @@
-/* Phonos Copilot — what the user is looking at.
+/* Phonos Pandora — what the user is looking at.
  *
  * Pages report a deliberately small slice of the screen: the active view, the
  * open project/job/file, a selection, visible filters and a few short facts.
@@ -221,7 +221,7 @@
         const projectId = params.get('project');
         const context = {
             route: clip(params.get('from') || 'agent', 120),
-            title: clip(params.get('title') || 'Phonos Copilot', 140),
+            title: clip(params.get('title') || 'Phonos Pandora', 140),
         };
         if (entityType && entityId) {
             context.entity = { type: clip(entityType, 40), id: numberOrNull(entityId) != null ? numberOrNull(entityId) : clip(entityId, 80) };
@@ -477,7 +477,7 @@
         document.addEventListener('click', notify, true);
     }
 
-    /* ---- captures for Copilot's see_page (capture=true) ------------------------------------------ */
+    /* ---- captures for Pandora's see_page (capture=true) ------------------------------------------ */
     const MAX_CAPTURE_WIDTH = 1280;
 
     function area(el) {
@@ -590,7 +590,7 @@
         }).catch(function () { return null; });
     }
 
-    // Live page context: posted when it changes, so Copilot's see_page reads what is on screen now.
+    // Live page context: posted when it changes, so Pandora's see_page reads what is on screen now.
     let lastPublished = '';
     let publishTimer = null;
     function publishPage() {

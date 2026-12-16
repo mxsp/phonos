@@ -6,7 +6,15 @@ ARG DEVICE=cpu
 ARG TORCH_CUDA=cu124
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 HF_HOME=/cache/huggingface
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/*
-RUN if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
+# boltz[cuda] pulls cuequivariance-ops-torch-cu12 (torch>=2.11); cu124 stops at 2.6, so upgrade cu124 -> cu126
+# so pip does not overwrite torch with a CUDA 13 wheel from PyPI.
+RUN if [ "$DEVICE" = "cuda" ]; then \
+      CUDA_IDX="$TORCH_CUDA"; \
+      if [ "$CUDA_IDX" = "cu124" ]; then CUDA_IDX="cu126"; fi; \
+      IDX="https://download.pytorch.org/whl/${CUDA_IDX}"; \
+    else \
+      IDX="https://download.pytorch.org/whl/cpu"; \
+    fi && \
     pip install torch --index-url "$IDX"
 RUN if [ "$DEVICE" = "cuda" ]; then pip install "boltz[cuda]"; else pip install boltz; fi
 RUN pip install "fastapi>=0.110" "uvicorn[standard]>=0.29"

@@ -1,4 +1,4 @@
-"""Session Agent Graph Database for Phonos Copilot.
+"""Session Agent Graph Database for Phonos Pandora.
 
 Stores a persistent, queryable node-and-edge graph per chat session in
 ``phonos_agent_session_graph_nodes`` and ``phonos_agent_session_graph_edges``
@@ -183,6 +183,20 @@ _PHONOS_DB_TOOLS: dict[str, tuple[str, str]] = {
     "journal_update": ("phonos_journal", "Research Journal DB"),
     "evidence_add": ("phonos_journal", "Research Journal DB"),
     "evidence_list": ("phonos_journal", "Research Journal DB"),
+    "blackboard_post": ("phonos_journal", "Scientific Blackboard"),
+    "blackboard_read": ("phonos_journal", "Scientific Blackboard"),
+    "ledger_record": ("phonos_journal", "Candidate Ledger DB"),
+    "ledger_query": ("phonos_journal", "Candidate Ledger DB"),
+    "pareto_rank": ("phonos_journal", "Candidate Ledger DB"),
+    "hypothesis_add": ("phonos_journal", "Hypothesis Tree DB"),
+    "hypothesis_update": ("phonos_journal", "Hypothesis Tree DB"),
+    "hypothesis_tree": ("phonos_journal", "Hypothesis Tree DB"),
+    "campaign_start": ("phonos_journal", "Scientific Campaign DB"),
+    "campaign_milestone": ("phonos_journal", "Scientific Campaign DB"),
+    "campaign_park": ("phonos_journal", "Scientific Campaign DB"),
+    "verify_claims": ("phonos_journal", "Deterministic Verifier"),
+    "load_playbook": ("phonos_journal", "Scientific Playbooks"),
+    "record_project_lesson": ("phonos_journal", "Project Lessons DB"),
     "list_artifacts": ("phonos_artifacts", "Session Artifacts"),
 }
 
@@ -227,7 +241,7 @@ _VIEWER_TOOLS = {
 
 _SHELL_TOOLS = {"run_command", "run_python", "phonos_cli", "python_session"}
 _NOTE_TOOLS = {"save_note", "list_notes", "read_note", "delete_note"}
-_DELEGATE_TOOLS = {"delegate_task", "delegate_parallel"}
+_DELEGATE_TOOLS = {"delegate_task", "delegate_parallel", "spawn_team_lead", "spawn_team_parallel", "message_team_lead"}
 
 
 def _clip(value: Any, limit: int = 240) -> str:
@@ -482,7 +496,7 @@ def ensure_session_node(db, chat: dict, *, model: str = "", commit: bool = True)
         chat_id,
         f"session:{chat_id}",
         kind="session",
-        label=chat.get("title") or "Copilot Session",
+        label=chat.get("title") or "Pandora Session",
         subtitle=" · ".join(subtitle_parts),
         status="ok",
         turn_index=0,
@@ -998,7 +1012,7 @@ def _extract_linked_entities(
             nkey = f"artifact:note:{_safe_slug(ntitle, 64)}"
             nnode = upsert_node(
                 db, chat_id, nkey, kind="artifact",
-                label=f"Note: {ntitle}", subtitle="Copilot Memory",
+                label=f"Note: {ntitle}", subtitle="Pandora Memory",
                 status="ok", turn_index=turn_index, parent_key=tool_node_key,
                 data={"artifact_type": "memory_note", "title": ntitle},
                 commit=False,
@@ -1124,26 +1138,34 @@ def record_subagent_start(
     model: str = "",
     codename: str = "",
     turn_index: int = 1,
+    parent_sub_id: str = "",
+    is_team_lead: bool = False,
+    tier: int | None = None,
 ) -> dict:
     from .subagents import pick_codename
 
     skey = f"subagent:{sub_id}"
-    parent_key = f"tool:{parent_call_id}"
+    parent_key = f"subagent:{parent_sub_id}" if parent_sub_id else f"tool:{parent_call_id}"
     role_title = role_label or role or "Helper"
     cname = (codename or "").strip() or pick_codename(
         used_subagent_codenames(db, chat_id),
         seed_key=f"{chat_id}:{sub_id}",
     )
+    display_label = f"★ {cname}" if is_team_lead and not cname.startswith("★") else cname
+    tier_tag = "Lead · " if is_team_lead else ("Tier-2 · " if parent_sub_id else "")
     node = upsert_node(
         db, chat_id, skey, kind="subagent",
-        label=cname,
-        subtitle=_clip(f"{role_title} · {task}" if task else role_title, 96),
+        label=display_label,
+        subtitle=_clip(f"{tier_tag}{role_title} · {task}" if task else f"{tier_tag}{role_title}", 96),
         status="running",
         turn_index=turn_index, parent_key=parent_key,
         data={
             "sub_id": sub_id,
             "codename": cname,
             "parent_call_id": parent_call_id,
+            "parent_sub_id": parent_sub_id or "",
+            "is_team_lead": bool(is_team_lead),
+            "tier": int(tier) if tier is not None else (1 if is_team_lead else 2),
             "role": role or "general",
             "role_label": role_title,
             "task": str(task or "")[:2000],
@@ -1154,7 +1176,7 @@ def record_subagent_start(
     )
     edge = upsert_edge(
         db, chat_id, parent_key, skey, "delegated_to",
-        label=role or "helper", commit=False,
+        label=("team_lead" if is_team_lead else (role or "helper")), commit=False,
     )
     db.commit()
     return {"nodes": [node], "edges": [edge], "subagent_key": skey}

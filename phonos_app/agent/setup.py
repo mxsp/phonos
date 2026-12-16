@@ -1,4 +1,4 @@
-"""First-time Copilot setup: find a model, prove that it answers, then save it.
+"""First-time Pandora setup: find a model, prove that it answers, then save it.
 
 The old way was a form: pick a preset, save, add a key further down, load models, pick one, test the
 model list, and find out in the first chat whether the model really answers.  ``connect`` does it in
@@ -42,9 +42,24 @@ def status(db, user: dict) -> dict:
         "provider_label": start.label.split(" · ")[0],
         "model": start.model,
         "agents": agents.public(),
+        "work_mode_default": current.get("work_mode_default"),
         "enabled": bool(current.get("enabled")),
         "permission_default": current.get("permission_default"),
     }
+    from .llm_access import hides_provider
+
+    if not admin:
+        out["model"] = start.alias_name or start.model
+        out["agents"] = {
+            "model": agents.alias_name or agents.model,
+            "source": agents.source,
+            **({"alias_id": agents.alias_id, "alias_name": agents.alias_name} if agents.alias_id else {}),
+        }
+        if start.alias_id:
+            out["alias_id"] = start.alias_id
+            out["alias_name"] = start.alias_name
+    if hides_provider(current, user):
+        out["provider_label"] = ""
     if admin:
         match = agent_settings.provider_for_url(current["base_url"])
         out.update({

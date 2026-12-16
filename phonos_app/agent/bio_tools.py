@@ -628,6 +628,30 @@ WAIT_MAX_S = 900
 WAIT_INTERVAL_S = 4.0
 
 
+def _job_progress_fields(job: dict) -> dict[str, Any]:
+    """Extract live progress (``pct``, ``label``, ``eta_s``, ``kind``, ``stage``) and ``message`` from a job row."""
+    out: dict[str, Any] = {}
+    raw_prog = job.get("progress")
+    prog = None
+    if isinstance(raw_prog, dict):
+        prog = raw_prog
+    elif isinstance(raw_prog, str) and raw_prog.strip():
+        try:
+            parsed = json.loads(raw_prog)
+            if isinstance(parsed, dict):
+                prog = parsed
+        except (TypeError, ValueError):
+            pass
+    if prog:
+        clean = {k: prog[k] for k in ("pct", "label", "eta_s", "kind", "stage") if prog.get(k) is not None}
+        if clean:
+            out["progress"] = clean
+    msg = str(job.get("message") or "").strip()
+    if msg:
+        out["message"] = msg[:500]
+    return out
+
+
 def poll_job(ctx: ToolContext, args: dict) -> Iterator[dict | None]:
     """Watch a job until it finishes, fails, the timeout passes or the user stops the turn.
 
@@ -645,7 +669,7 @@ def poll_job(ctx: ToolContext, args: dict) -> Iterator[dict | None]:
         return
     if len(many) == 1 and not args.get("job_id"):
         args = {**args, "job_id": many[0]}
-    job_ref = str(args.get("job_id") or "").strip() or None
+    job_ref = _job_ref(ctx, args)
     try:
         timeout = float(args.get("timeout_s") or WAIT_DEFAULT_S)
     except (TypeError, ValueError):
@@ -683,6 +707,8 @@ def poll_job(ctx: ToolContext, args: dict) -> Iterator[dict | None]:
             {"name": item.get("name"), "size": item.get("size")} for item in artifacts[:30]
         ],
     }
+    if status not in JOB_DONE:
+        result.update(_job_progress_fields(job))
     if status in JOB_FAILED or not (status in JOB_DONE):
         try:
             rows = ctx.db.execute(
@@ -704,7 +730,18 @@ def poll_job(ctx: ToolContext, args: dict) -> Iterator[dict | None]:
     elif should_stop():
         summary = f"Stopped waiting; job {job.get('job_id')} is still {status or 'pending'}."
     else:
-        summary = (f"Job {job.get('job_id')} is still {status or 'pending'} after {waited:.0f}s. "
+        prog = result.get("progress") if isinstance(result.get("progress"), dict) else {}
+        prog_bits = []
+        if prog.get("label"):
+            prog_bits.append(str(prog["label"]))
+        if prog.get("pct") is not None:
+            prog_bits.append(f"{int(prog['pct'])}%")
+        if prog.get("eta_s"):
+            prog_bits.append(f"~{max(1, int(prog['eta_s']) // 60)} min left")
+        prog_note = f" ({', '.join(prog_bits)})" if prog_bits else (
+            f" ({result['message'][:120]})" if result.get("message") else ""
+        )
+        summary = (f"Job {job.get('job_id')} is still {status or 'pending'}{prog_note} after {waited:.0f}s. "
                    "Tell the user it is running; call wait_for_job again later if they want to wait.")
     return_value = _ok(summary, **result)
     yield return_value
@@ -762,6 +799,8 @@ def _poll_many(ctx: ToolContext, args: dict, refs: list[str]) -> Iterator[dict |
                     else str(job.get("message") or "")[:300]
             except Exception:  # noqa: BLE001
                 ctx.db.rollback()
+        else:
+            row.update(_job_progress_fields(job))
         rows.append(row)
     done = sum(1 for r in rows if r["finished"])
     bad = sum(1 for r in rows if r["failed"])

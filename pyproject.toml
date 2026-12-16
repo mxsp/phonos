@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phonos"
-version = "1.9.454"
+version = "1.9.999"
 description = "Self-hosted computational biology, 3D molecular structure, Python notebook, and Bio-AI discovery workbench"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -90,7 +90,7 @@ voice = [
 phonos = "phonos_app.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["phonos_app*", "production*", "phonos_lib*"]
+include = ["phonos_app*", "production*", "phonos_lib*", "phonos_mcp*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

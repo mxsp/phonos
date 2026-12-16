@@ -1081,3 +1081,15 @@ def test_route_remove_model_library_container_clears_deployment(flask_app, docke
     r = c.delete("/api/admin/containers/phonos-model-esmfold", json={})
     assert r.status_code == 200 and r.get_json()["managed_by"] == "model_library"
     assert calls == [("stop_using", "DB", "esmfold"), ("save", "esmfold", None)]
+
+
+def test_model_container_passes_torch_cuda_on_blackwell_and_sets_extra_hosts(docker, monkeypatch):
+    from phonos_app.helpers import model_catalog as mc
+
+    monkeypatch.setattr(mc, "detect_gpus", lambda: [{"name": "RTX PRO 6000", "compute_capability": "12.0"}])
+    spec = cm.validate_create({"template": "model-ligandmpnn", "name": "lig", "host_port": 8314, "gpu": True})
+    cm.create(spec, "admin")
+    build = docker.builds[0]
+    assert json.loads(build["params"]["buildargs"]) == {"DEVICE": "cuda", "TORCH_CUDA": "cu128"}
+    created = docker._find("phonos-model-lig")
+    assert created["body"]["HostConfig"]["ExtraHosts"] == ["host.docker.internal:host-gateway"]

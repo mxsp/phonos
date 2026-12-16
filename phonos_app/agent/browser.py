@@ -1,4 +1,4 @@
-"""Copilot's integrated browser: ``browser_*`` tools backed by the Phonos Browser sidecar.
+"""Pandora's integrated browser: ``browser_*`` tools backed by the Phonos Browser sidecar.
 
 ``fetch_url`` reads static pages; these tools drive a real headless Chromium for
 pages that need JavaScript, clicking, typing or a screenshot.  The sidecar

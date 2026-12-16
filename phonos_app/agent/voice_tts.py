@@ -1,9 +1,9 @@
-"""Speech output for Copilot — open-source voice models on this server, nothing leaves the machine.
+"""Speech output for Pandora — open-source voice models on this server, nothing leaves the machine.
 
 Two backends, tried in this order:
 
 * **Phonos Voice** (``helpers/voice_container.py``, ``deploy/voice``): Kokoro-82M
-  and Piper in a sidecar container that an admin prepares once (Copilot →
+  and Piper in a sidecar container that an admin prepares once (Pandora →
   Settings → Prepare voice).  Works wherever Docker does, including Alpine/musl
   and very new Pythons, for which onnxruntime publishes no wheels.  It picks
   the natural Kokoro voice only where the CPU keeps up, else a Piper voice.
@@ -34,7 +34,7 @@ MAX_CHARS = 3000
 RATE_MIN, RATE_MAX = 0.8, 1.4
 SIDECAR_TIMEOUT_S = 180
 MAX_AUDIO_BYTES = 32 * 1024 * 1024
-NOT_SET_UP = ("Local speech output is not set up. An admin prepares it once in Copilot → Settings → "
+NOT_SET_UP = ("Local speech output is not set up. An admin prepares it once in Pandora → Settings → "
               "Harness & tool calling → Prepare voice.")
 _VOICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,80}$")
 _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -196,7 +196,7 @@ def _sidecar_wav(text: str, voice: str, rate: float, language: str, prefer: str 
 def synthesize(text: str, voice: str = "", rate: float = 1.0, language: str = "", prefer: str = "auto") -> bytes:
     """Speak ``text`` as WAV, with the Phonos Voice sidecar if it is prepared, else Piper in this process.
     ``voice`` is checked against the installed list, ``rate`` (1 = normal) is limited to 0.8-1.4 and
-    ``prefer`` is the Copilot voice setting (auto / quality / speed) for the sidecar."""
+    ``prefer`` is the Pandora voice setting (auto / quality / speed) for the sidecar."""
     clean = _clean(text)
     try:
         rate = min(RATE_MAX, max(RATE_MIN, float(rate or 1.0)))

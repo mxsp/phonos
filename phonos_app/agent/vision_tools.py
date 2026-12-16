@@ -1,4 +1,4 @@
-"""Copilot tools for looking closely at images: figures from papers, micrographs, gels, plots, photographs.
+"""Pandora tools for looking closely at images: figures from papers, micrographs, gels, plots, photographs.
 
 The model sees an image only at the resolution the harness sends it (about 2 000 px on the long side, four
 images per request).  These tools let it *work* on a picture: ask for a cropped, enlarged, contrast-stretched

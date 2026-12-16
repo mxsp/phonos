@@ -172,13 +172,15 @@ def build_command(spec, pdb_path, out_dir):
         if spec.get("use_side_chain_context"):
             cmd += ["--ligand_mpnn_use_side_chain_context", "1"]
     if spec.get("pack_side_chains"):
-        cmd += ["--pack_side_chains", "1"]
+        cmd += ["--pack_side_chains", "1", "--checkpoint_path_sc", checkpoint_path("ligandmpnn_sc_v_32_002_16.pt")]
     return cmd
 
 
 def infer(body):
     spec = parse(body)
     ensure_checkpoint(CHECKPOINTS[spec["model_type"]][1])
+    if spec.get("pack_side_chains"):
+        ensure_checkpoint("ligandmpnn_sc_v_32_002_16.pt")
     packed_pdbs = []
     with tempfile.TemporaryDirectory() as tmp:
         pdb_path = os.path.join(tmp, "input.pdb")

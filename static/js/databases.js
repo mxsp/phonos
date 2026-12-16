@@ -8,12 +8,12 @@
  * - "Load more" pages through the real total. UniProt/AlphaFold filters re-run the search.
  * - An ID that belongs to another database ("P69905" in the PDB tab) gets a one-click hint.
  * - Tick cards (or press x on a focused card) and import them into a project in one go.
- * - Details open in a drawer (Esc closes) with cross-links and "Ask Copilot".
+ * - Details open in a drawer (Esc closes) with cross-links and "Ask Pandora".
  * - Keyboard: "/" focuses the search box, Enter on a card opens its details.
  * - Online / Offline: Offline lists only the databases installed on this server (Model Library → Database)
  *   and sends source=offline with every request; the server then never contacts an outside service.
  *
- * The Copilot reads the database, query, visible results, selection and the open entry
+ * The Pandora reads the database, query, visible results, selection and the open entry
  * through window.PhonosViewContext.databases (see agent-context.js).
  *
  * Everything that comes from an external API is escaped before it reaches the DOM.
@@ -85,27 +85,23 @@ const DatabasesModule = {
             this._loadDatabases()
         ]);
         this.state.projects = Array.isArray(projects) ? projects : (projects && projects.projects) || [];
+        await this._preferInstalled();
         this._bindGlobal();
         this._registerAgentContext();
     },
 
-    /** The database list of the chosen source. Offline has no built-in fallback list: what the server does not
-     *  confirm as installed here is not shown. */
+    /** Offline database mode is disabled for now; always stay on Online. */
+    async _preferInstalled() {
+        this._sourceChosen = true;
+        this.state.source = 'online';
+    },
+
+    /** Load online databases (offline/local-only databases are hidden for now). */
     async _loadDatabases() {
-        if (this.state.source === 'offline') {
-            let answer = null;
-            let message = '';
-            try {
-                answer = await API.get('/api/databases/available?source=offline', { silent: true, cacheTTL: 0, skipCache: true });
-            } catch (e) { message = e.message || ''; }
-            const confirmed = !!answer && answer.source === 'offline';  // an older server ignores the parameter
-            this.state.databases = confirmed ? (answer.databases || []) : [];
-            this.state.offlineMessage = confirmed ? (answer.message || '') : (message || 'This server has to be restarted once before offline databases work.');
-            if (!this._db(this.state.currentDatabase) && this.state.databases.length) this.state.currentDatabase = this.state.databases[0].id;
-            return;
-        }
+        this.state.source = 'online';
         const available = await API.get('/api/databases/available').catch(function () { return null; });
-        const apiDatabases = Array.isArray(available) ? available : ((available && available.databases) || []);
+        const apiDatabases = (Array.isArray(available) ? available : ((available && available.databases) || []))
+            .filter(function (d) { return d && !d.localOnly; });
         const defaults = this.getDefaultDatabases();
         const merged = defaults.map(function (def) {
             const apiDb = apiDatabases.find(function (d) { return d.id === def.id; });
@@ -191,7 +187,9 @@ const DatabasesModule = {
     _restore() {
         if (this._restored) return;
         this._restored = true;
-        try { if (localStorage.getItem(this.SOURCE_KEY) === 'offline') this.state.source = 'offline'; } catch (e) { /* ignore */ }
+        this.state.source = 'online';
+        this._sourceChosen = true;
+        try { localStorage.removeItem(this.SOURCE_KEY); } catch (e) { /* ignore */ }
         try {
             const saved = JSON.parse(sessionStorage.getItem(this.STORE_KEY) || 'null');
             if (!saved) return;
@@ -212,21 +210,14 @@ const DatabasesModule = {
     // ------------------------------------------------------------------
     render(container) {
         this.state.container = container;
-        if (this.state.source === 'offline' && !(this.state.databases || []).length) {
-            container.innerHTML = '<div class="databases-container">' + this.renderHero() +
-                '<div class="db-top-row db-top-row-alone">' + this.renderSourceSwitch() + '</div>' +
-                '<div class="databases-content" id="databases-content">' + this.renderNothingOffline() + '</div></div>';
-            this._bindSource(container);
-            return;
-        }
+        this.state.source = 'online';
         const hasResults = this.state.results.length > 0 || !!this.state.lastSearchError;
         container.innerHTML = '<div class="databases-container' + (hasResults ? ' db-has-results' : '') + '">' +
-            this.renderHero() + '<div class="db-top-row">' + this.renderTabs() + this.renderSourceSwitch() + '</div>' + this.renderSearchBar() +
+            this.renderHero() + '<div class="db-top-row">' + this.renderTabs() + '</div>' + this.renderSearchBar() +
             '<div class="databases-content" id="databases-content" aria-live="polite">' + this._contentHtml() + '</div>' +
             '<div class="db-bulk-bar" id="db-bulk-bar" hidden></div>' +
             '</div>';
         this.bindEvents();
-        this._bindSource(container);
         this._renderBulkBar();
         if (this._pendingRestore && !this.state.results.length && this.state.searchQuery) {
             this._pendingRestore = false;
@@ -236,7 +227,7 @@ const DatabasesModule = {
 
     _contentHtml() {
         if (this.state.isLoading && !this.state.results.length) return this.renderLoading();
-        if (this.state.results.length || this.state.lastSearchError || this.state.searchQuery && this.state.pagination) {
+        if (this.state.results.length || this.state.lastSearchError || (this.state.searchQuery || this._browsable()) && this.state.pagination) {
             return this.renderResults();
         }
         return this.renderWelcome();
@@ -265,7 +256,6 @@ const DatabasesModule = {
                 ' aria-selected="' + (isActive ? 'true' : 'false') + '" tabindex="' + (isActive ? '0' : '-1') + '" title="' + self.escapeHtml(db.description || db.name) + '">';
             html += '<span class="database-tab-icon" style="color: ' + (isActive ? 'white' : self.escapeHtml(db.color)) + ';">' + (self.databaseIcons[db.id] || '') + '</span>';
             html += '<span class="database-tab-name">' + self.escapeHtml(db.shortName || db.name) + '</span>';
-            if (db.local && self.state.source === 'online') html += '<span class="db-tab-local" role="img" aria-label="also installed on this server" title="Also installed on this server"></span>';
             if (count) html += '<span class="db-tab-count" title="' + count + ' selected">' + count + '</span>';
             html += '</button>';
         });
@@ -390,7 +380,7 @@ const DatabasesModule = {
         html += '<div class="databases-empty-features">';
         html += '<div class="empty-feature">' + this.icons.download + 'Direct downloads</div>';
         html += '<div class="empty-feature">' + this.icons.save + 'Import several entries at once</div>';
-        html += '<div class="empty-feature">' + this.icons.spark + 'Ask Copilot about any entry</div>';
+        html += '<div class="empty-feature">' + this.icons.spark + 'Ask Pandora about any entry</div>';
         html += '</div></div>';
         return html;
     },
@@ -407,14 +397,16 @@ const DatabasesModule = {
         const query = this.escapeHtml(this.state.searchQuery);
         if (this.state.results.length === 0) {
             const retry = '<button type="button" class="databases-search-btn" data-action="retry" style="margin-top:12px;">Try again</button>';
+            if (this.state.lastSearchError && !this.state.searchQuery && this._browsable()) {
+                return '<div class="databases-empty"><span class="databases-empty-icon">' + this.icons.empty + '</span><h3 class="databases-empty-title">Search the downloaded entries</h3>' +
+                    '<p class="databases-empty-description">This server cannot list its downloaded entries yet (it needs a restart). Search by name or ID above.</p></div>';
+            }
             if (this.state.lastSearchError) {
-                const here = this.getCurrentDatabase();
-                const local = this.state.source === 'online' && here.local && !here.localOnly
-                    ? ' <button type="button" class="databases-search-btn" data-action="search-local" style="margin-top:12px;">Search the local copy</button>' : '';
-                return '<div class="databases-empty"><span class="databases-empty-icon">' + this.icons.alert + '</span><h3 class="databases-empty-title">Search failed</h3><p class="databases-empty-description">' + this.escapeHtml(this.state.lastSearchError) + '</p>' + retry + local + '</div>';
+                return '<div class="databases-empty"><span class="databases-empty-icon">' + this.icons.alert + '</span><h3 class="databases-empty-title">Search failed</h3><p class="databases-empty-description">' + this.escapeHtml(this.state.lastSearchError) + '</p>' + retry + '</div>';
             }
             const db = this.getCurrentDatabase();
             const hasFilters = Object.keys(this._filters()).some(k => this._filters()[k]);
+            if (!this.state.searchQuery && this._browsable()) return this.renderEmptyBrowse(db, hasFilters);
             return '<div class="databases-empty"><span class="databases-empty-icon">' + this.icons.empty + '</span><h3 class="databases-empty-title">No results for “' + query + '”</h3>' +
                 '<p class="databases-empty-description">' + (hasFilters ? 'Filters are on: clear them or try a broader term.' : 'Check the spelling or try a broader term. ' + this.escapeHtml(db.idFormat ? 'IDs look like: ' + db.idFormat + '.' : '')) + '</p>' +
                 (hasFilters ? '<button type="button" class="databases-search-btn" data-action="clear-filters" style="margin-top:12px;">Clear filters</button>' : '') + '</div>';
@@ -426,10 +418,11 @@ const DatabasesModule = {
         let html = '<div class="databases-summary">';
         html += '<div class="databases-summary-info">';
         html += '<label class="db-select-all" title="Select all shown results"><input type="checkbox" data-action="select-page"' + (pageAllSelected ? ' checked' : '') + ' aria-label="Select all shown results"></label>';
-        html += '<span class="databases-summary-count"><strong>' + total.toLocaleString() + '</strong> result' + (total === 1 ? '' : 's') + ' for “' + query + '”';
+        if (this.state.searchQuery) html += '<span class="databases-summary-count"><strong>' + total.toLocaleString() + '</strong> result' + (total === 1 ? '' : 's') + ' for “' + query + '”';
+        else html += '<span class="databases-summary-count"><strong>' + total.toLocaleString() + '</strong> entr' + (total === 1 ? 'y' : 'ies') + ' downloaded' + this._packNote();
         if (total > this.state.results.length) html += ' <span class="db-summary-shown">· showing ' + this.state.results.length.toLocaleString() + '</span>';
         if (this.state.matched) html += ' <span class="db-summary-note">· ' + this.escapeHtml(this.state.matched) + '</span>';
-        if (this.state.source === 'offline') html += ' <span class="db-summary-note">· from this server</span>';
+        if (this.state.source === 'offline' && this.state.searchQuery) html += ' <span class="db-summary-note">· from this server</span>';
         if (this.state.via === 'uniprot') html += ' <span class="db-summary-note">· found via UniProt</span>';
         html += '</span></div>';
         html += '<div class="databases-summary-actions">';
@@ -572,7 +565,7 @@ const DatabasesModule = {
         html += this._projectSelectHtml('db-bulk-project');
         html += '<select class="db-expand-select" id="db-bulk-format" aria-label="File format">' + this._formatOptions(db) + '</select>';
         html += '<button type="button" class="database-card-btn database-card-btn-primary" data-bulk="import"' + (this.state.projects.length ? '' : ' disabled title="Create a project first"') + '>' + this.icons.save + 'Import ' + ids.length + '</button>';
-        html += '<button type="button" class="database-card-btn database-card-btn-secondary" data-bulk="ask">' + this.icons.spark + 'Ask Copilot</button>';
+        html += '<button type="button" class="database-card-btn database-card-btn-secondary" data-bulk="ask">' + this.icons.spark + 'Ask Pandora</button>';
         html += '<button type="button" class="database-card-btn database-card-btn-secondary" data-bulk="clear">Clear</button>';
         bar.innerHTML = html;
     },
@@ -656,7 +649,7 @@ const DatabasesModule = {
                 const filters = this._filters();
                 filters[control.dataset.filter] = control.type === 'checkbox' ? control.checked : control.value;
                 this._persist();
-                if (this.state.searchQuery) this.search(this.state.searchQuery, 1);
+                if (this.state.searchQuery || this._browsable()) this.search(this.state.searchQuery, 1);
             });
         });
 
@@ -846,9 +839,10 @@ const DatabasesModule = {
         if (clearBtn) clearBtn.style.display = 'none';
         const root = document.querySelector('.databases-container');
         if (root) root.classList.remove('db-has-results');
+        this._persist();
+        if (this._browsable()) { this.search('', 1); return; }
         this.updateContent(this.renderWelcome());
         this._renderSuggestions();
-        this._persist();
     },
 
     async switchDatabase(dbId, query) {
@@ -893,7 +887,8 @@ const DatabasesModule = {
     async search(query, page, options) {
         const opts = options || {};
         const text = String(query || '').trim();
-        if (text.length < 2) {
+        const browse = !text && this._browsable();
+        if (text.length < 2 && !browse) {
             if (opts.explicit && typeof Toast !== 'undefined') Toast.warning('Enter at least 2 characters');
             return;
         }
@@ -914,7 +909,7 @@ const DatabasesModule = {
             Object.assign(this.state, { results: [], pagination: null, lastSearchError: null, matched: null, via: null });
             countBefore = 0;
             this.updateContent(this.renderLoading());
-            if (opts.explicit) { this._saveRecentSearch(text); this._refreshRecentChips(); }
+            if (opts.explicit && text) { this._saveRecentSearch(text); this._refreshRecentChips(); }
         } else {
             const more = document.getElementById('databases-load-more');
             if (more) { more.disabled = true; more.textContent = 'Loading…'; }
@@ -1069,7 +1064,7 @@ const DatabasesModule = {
         if (typeof window.PhonosCopilotAsk === 'function') {
             window.PhonosCopilotAsk(prompt);
         } else if (typeof Toast !== 'undefined') {
-            Toast.warning('Copilot is not available on this server.');
+            Toast.warning('Pandora is not available on this server.');
         }
     },
 
@@ -1202,7 +1197,7 @@ const DatabasesModule = {
         html += '</div><div class="db-expand-actions">';
         if (this._canKeep(dbId)) html += '<button type="button" class="db-expand-btn" id="db-btn-keep" title="Store the structure file on this server so that it is available without internet">' + this.icons.save + 'Keep offline</button>';
         else if (this.state.source === 'offline' && has3D && stored && this._isAdmin()) html += '<button type="button" class="db-expand-btn" id="db-btn-unkeep">' + this.icons.close + 'Remove offline structure</button>';
-        html += '<button type="button" class="db-expand-btn" id="db-btn-ask">' + this.icons.spark + 'Ask Copilot</button>';
+        html += '<button type="button" class="db-expand-btn" id="db-btn-ask">' + this.icons.spark + 'Ask Pandora</button>';
         html += '<button type="button" class="db-expand-btn" id="db-btn-view-source">' + this.icons.external + 'Source</button>';
         html += '<button type="button" class="db-expand-btn" id="db-btn-save-project"' + (this.state.projects.length ? '' : ' disabled title="Create a project first"') + '>' + this.icons.save + 'Import</button>';
         html += '<button type="button" class="db-expand-btn primary" id="db-btn-download">' + this.icons.download + 'Download</button>';
@@ -1543,7 +1538,7 @@ const DatabasesModule = {
     },
 
     // ------------------------------------------------------------------
-    // Copilot page context
+    // Pandora page context
     // ------------------------------------------------------------------
     agentContext() {
         if (!this._isMounted()) return null;
@@ -1587,14 +1582,34 @@ const DatabasesModule = {
     },
 
     renderSourceSwitch() {
+        return '';
+    },
+
+    /** Offline, an empty search lists every downloaded entry of the current database. */
+    _browsable() {
+        return this.state.source === 'offline' && !!(this.state.databases || []).length;
+    },
+
+    /** " · AlphaFold DB: E. coli (release Aug 2025)" for the downloaded packs of the current database. */
+    _packNote() {
+        const packs = this.getCurrentDatabase().packs || [];
+        if (!packs.length) return ' <span class="db-summary-note">· on this server</span>';
         const self = this;
-        const option = function (id, label, hint) {
-            const on = self.state.source === id;
-            return '<button type="button" class="db-source-option' + (on ? ' active' : '') + '" data-source="' + id + '" aria-pressed="' + on + '" title="' + hint + '"><span class="db-source-dot"></span>' + label + '</button>';
-        };
-        return '<div class="db-source-switch" role="group" aria-label="Where to search">' +
-            option('online', 'Online', 'Search all databases at their source') +
-            option('offline', 'Offline', 'Search only the databases installed on this server') + '</div>';
+        return packs.map(function (p) {
+            const when = p.release ? new Date(p.release) : null;
+            const release = when && !isNaN(when) ? ' (release ' + when.toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) + ')' : '';
+            return ' <span class="db-summary-note">· ' + self.escapeHtml(p.name || p.id) + release + '</span>';
+        }).join('');
+    },
+
+    renderEmptyBrowse(db, hasFilters) {
+        const stored = (db.packs || []).reduce(function (n, p) { return n + (Number(p.entries) || 0); }, 0);
+        const text = hasFilters ? 'No downloaded entry matches the filters.'
+            : stored ? 'The local database service is older than this Phonos and cannot list entries yet. Search by name or ID above, or ask an administrator to update the service in Model Library → Database.'
+                : 'This database has no entries on this server yet.';
+        return '<div class="databases-empty"><span class="databases-empty-icon">' + this.icons.empty + '</span><h3 class="databases-empty-title">Nothing to list</h3>' +
+            '<p class="databases-empty-description">' + this.escapeHtml(text) + '</p>' +
+            (hasFilters ? '<button type="button" class="databases-search-btn" data-action="clear-filters" style="margin-top:12px;">Clear filters</button>' : '') + '</div>';
     },
 
     renderNothingOffline() {
@@ -1616,10 +1631,10 @@ const DatabasesModule = {
         this._seq += 1;  // an answer of the other source must not arrive here
         this.closeDrawer();
         Object.assign(this.state, {
-            source: source === 'offline' ? 'offline' : 'online', databases: null, results: [], searchQuery: keep, pagination: null,
+            source: 'online', databases: null, results: [], searchQuery: keep, pagination: null,
             suggestions: [], matched: null, via: null, lastSearchError: null, isLoading: false
         });
-        try { localStorage.setItem(this.SOURCE_KEY, this.state.source); } catch (e) { /* ignore */ }
+        try { localStorage.removeItem(this.SOURCE_KEY); } catch (e) { /* ignore */ }
         const seq = this._seq;
         await this._loadDatabases();
         if (seq !== this._seq || !this.state.container || !document.body.contains(this.state.container)) return;
@@ -1637,9 +1652,8 @@ const DatabasesModule = {
         return Object.assign({}, db, { formats: formats.length ? formats : db.formats });
     },
 
-    _canKeep(dbId) {
-        const db = this._db('pdb');
-        return dbId === 'pdb' && this.state.source === 'online' && this._isAdmin() && !!(db && db.local);
+    _canKeep() {
+        return false;
     },
 
     async keepOffline(pdbId, on) {
@@ -1648,7 +1662,7 @@ const DatabasesModule = {
             const r = on ? await API.put(url, {}) : await API.delete(url);
             if (r.status !== 'success') throw new Error(r.message || 'Failed');
             if (typeof Toast !== 'undefined') Toast.success(on ? pdbId + ' is now available offline' : 'The offline structure of ' + pdbId + ' was removed');
-            if (!on) { this.closeDrawer(); if (this.state.searchQuery) this.search(this.state.searchQuery, 1); }
+            if (!on) { this.closeDrawer(); if (this.state.searchQuery || this._browsable()) this.search(this.state.searchQuery, 1); }
         } catch (e) {
             if (typeof Toast !== 'undefined') Toast.error(e.message || 'That did not work');
         }

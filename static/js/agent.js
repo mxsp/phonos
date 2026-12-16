@@ -1,4 +1,4 @@
-/* Phonos Copilot — chat, tool catalog, context rail and settings.
+/* Phonos Pandora — chat, tool catalog, context rail and settings.
  *
  * One script drives two surfaces:
  *   - the right-hand panel inside the Phonos SPA (data-agent-mode="panel")
@@ -29,6 +29,12 @@
         toolSummary: null,
         tab: localStorage.getItem(STORE_TAB) || 'chat',
         busy: false,
+        autoScroll: true,
+        streamSeq: 0,
+        activeStreamChatId: null,
+        detachedChatId: null,
+        runningChatIds: {},
+        chatsPollTimer: null,
         planSig: '',
         planFresh: false,   // a new plan arrived while the plan section was switched off
         dockToolOpen: {},   // tool call id -> expanded in the sidebar's tool list
@@ -41,7 +47,7 @@
         localJobCards: [],
         jobWatch: {}, // job_id -> live status of a job a model-run tool call started (see watchJob)
         live: false,
-        autoSpeak: localStorage.getItem('phonos-agent-speak') === '1',
+        autoSpeak: false,
         recognition: null,
         speaking: false,
         chatListEls: [],
@@ -77,12 +83,14 @@
     const UI_DEFAULTS = {
         tool_detail: { simple: 'summary', standard: 'chips', expert: 'table' },
         thinking: { simple: false, standard: true, expert: true },
-        turn_stats: { simple: false, standard: false, expert: true },
+        turn_stats: { simple: false, standard: true, expert: true },
         routines: { simple: false, standard: true, expert: true },
         context_bar: { simple: false, standard: true, expert: true },
         composer_inline: { simple: false, standard: false, expert: true },
         auto_open_artifacts: { simple: true, standard: true, expert: true },
         model_label: { simple: false, standard: true, expert: true },
+        baller_switch: { simple: false, standard: true, expert: true },   // Baller stays on; simple only hides the switch
+        hindsight: { simple: false, standard: true, expert: true },
     };
     const UI_LABELS = {
         simple: ['Simple', 'Just the chat. Everything else stays out of the way.'],
@@ -402,7 +410,7 @@
                     window.location.href = '/dashboard';
                 };
                 extras.appendChild(h('div', { class: 'pa-action-offer' }, [
-                    h('span', { text: action.summary || 'Copilot suggests opening this in Phonos.' }),
+                    h('span', { text: action.summary || 'Pandora suggests opening this in Phonos.' }),
                     button(labels[action.type] || 'Open in Phonos', 'pa-btn pa-btn-sm', go, 'external'),
                 ]));
                 scrollMessages();
@@ -421,7 +429,7 @@
             } else if (action.type === 'prepare_job' && window.App && App.selectProject) {
                 sessionStorage.setItem('selectedProject', action.project_id);
                 window._rerunPrefill = {
-                    sequences: [{ name: action.name || 'Copilot input', sequence: action.sequence }],
+                    sequences: [{ name: action.name || 'Pandora input', sequence: action.sequence }],
                     targetModel: action.model_id,
                     sourceJobId: null,
                 };
@@ -899,7 +907,7 @@
         if (auto) setTimeout(function () { if (overlay.parentNode) run.click(); }, 900);
     }
 
-    // After the user confirmed a run, tell Copilot so it can follow the job and explain the result.
+    // After the user confirmed a run, tell Pandora so it can follow the job and explain the result.
     function followUpJob(job, action) {
         const model = (action && (action.model_name || action.model_label || action.model_id)) || job.model || 'the model';
         const text = '[Phonos] I confirmed the run. Job ' + job.job_id + ' (' + model + ') has started. '
@@ -980,6 +988,7 @@
     }
 
     async function selectProject(value) {
+        if (state.busy) detachStream();
         state.projectId = value === 'personal' ? null : Number(value);
         try { localStorage.setItem('phonos-agent-project', state.projectId ? String(state.projectId) : 'personal'); } catch (err) { /* ignore */ }
         if (MODE === 'page') {
@@ -1028,16 +1037,69 @@
     function defaultModelFor(profileId) {
         const settings = (state.config && state.config.settings) || {};
         const orch = orchestratorDefault();
-        if (orch.model && profileId === (orch.profile || 'default')) return orch.model;
+        if (orch.model && (profileId === (orch.profile || 'default') || (String(orch.model).indexOf('alias:') === 0 && (profileId === 'default' || profileId === 'alias')))) {
+            return orch.model;
+        }
+        const orchRoute = state.config && state.config.routes && state.config.routes.orchestrator;
+        if (orchRoute && (profileId === 'default' || profileId === 'alias' || profileId === orchRoute.profile)) {
+            if (orchRoute.alias_id && !isAdminUser()) return 'alias:' + orchRoute.alias_id;
+            if (orchRoute.model) return orchRoute.model;
+        }
         const profile = ((state.config && state.config.profiles) || []).find(function (p) { return p.id === profileId; });
         return (profile && profile.model) || settings.model || '';
     }
 
+    function isMergedModelPicker() {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const profiles = config.profiles || [];
+        return !!(settings.provider_hidden && profiles.length > 1);
+    }
+
+    function syncActiveProfileModelsFromAll() {
+        if (!Array.isArray(state.allProfileModels) || !state.allProfileModels.length) return;
+        const pid = activeProfile();
+        const found = state.allProfileModels.find(function (g) { return g.profile === pid; });
+        if (found) state.models = found.models || [];
+    }
+
     async function loadModels(refresh) {
+        if (isMergedModelPicker()) {
+            const profiles = (state.config && state.config.profiles) || [];
+            const active = activeProfile();
+            let anyOk = false;
+            let firstErr = '';
+            const groups = await Promise.all(profiles.map(async function (p) {
+                const pid = p.id || 'default';
+                const params = new URLSearchParams();
+                if (refresh) params.set('refresh', '1');
+                if (pid !== 'default') params.set('profile', pid);
+                const query = params.toString();
+                try {
+                    const data = await api('GET', '/models' + (query ? '?' + query : ''));
+                    anyOk = true;
+                    return { profile: pid, label: p.label || pid, models: data.models || [] };
+                } catch (err) {
+                    if (!firstErr) firstErr = (err && err.message) || 'Models could not be loaded.';
+                    return { profile: pid, label: p.label || pid, models: [] };
+                }
+            }));
+            state.allProfileModels = groups;
+            const activeGroup = groups.find(function (g) { return g.profile === active; });
+            state.models = (activeGroup && activeGroup.models) || [];
+            state.modelsError = anyOk ? '' : (firstErr || 'Models could not be loaded.');
+            renderModelPicker();
+            renderSubPicker();
+            renderJudgePicker();
+            renderHeliosPicker();
+            return state.models;
+        }
+        state.allProfileModels = null;
         try {
             const params = new URLSearchParams();
+            const pid = activeProfile();
             if (refresh) params.set('refresh', '1');
-            if (activeProfile() !== 'default') params.set('profile', activeProfile());
+            if (pid && pid !== 'default' && pid !== 'alias') params.set('profile', pid);
             const query = params.toString();
             const data = await api('GET', '/models' + (query ? '?' + query : ''));
             state.models = data.models || [];
@@ -1048,18 +1110,40 @@
         }
         renderModelPicker();
         renderSubPicker();
+        renderJudgePicker();
+        renderHeliosPicker();
         return state.models;
+    }
+
+    function scheduleChatsPoll() {
+        if (state.chatsPollTimer) { clearTimeout(state.chatsPollTimer); state.chatsPollTimer = null; }
+        const anyBgRunning = (state.chats || []).some(function (c) {
+            return (c.running || state.runningChatIds[c.id]) && !(state.busy && state.chat && state.chat.id === c.id);
+        });
+        if (!anyBgRunning) return;
+        state.chatsPollTimer = setTimeout(function () {
+            state.chatsPollTimer = null;
+            loadChats().catch(function () { /* ignore */ });
+        }, 4000);
     }
 
     async function loadChats() {
         const data = await api('GET', '/chats' + (state.projectId ? '?project=' + state.projectId : ''));
         state.chats = data.chats || [];
+        const nextRunning = {};
+        state.chats.forEach(function (c) {
+            if (c.running) nextRunning[c.id] = true;
+        });
+        if (state.busy && state.activeStreamChatId) nextRunning[state.activeStreamChatId] = true;
+        state.runningChatIds = nextRunning;
         renderChatLists();
+        scheduleChatsPoll();
     }
 
     async function openChat(chatId, options) {
         if (!chatId) return;
-        if (state.busy) await stopStream();
+        if (state.busy && (!state.chat || state.chat.id !== chatId)) detachStream();
+        else if (state.busy) return;
         const data = await api('GET', '/chats/' + chatId);
         if (!state.chat || state.chat.id !== chatId) { state.queue = []; renderQueue(); state.dockToolOpen = {}; }   // each chat has its own queue
         state.chat = data.chat;
@@ -1074,9 +1158,10 @@
         state.planFresh = false;
         state.prefs = data.prefs || {};
         state.pendingPrefs = {};
+        state.autoScroll = true;
         try { localStorage.setItem(STORE_CHAT, String(chatId)); } catch (err) { /* ignore */ }
         renderChatLists();
-        renderMessages();
+        renderMessages({ force: true });
         renderModelPicker();
         renderAutoRun();
         renderPrefControls();
@@ -1085,7 +1170,17 @@
         } else {
             syncAgentGraphForChat();
         }
-        if (previousProfile !== activeProfile()) loadModels();
+        if (previousProfile !== activeProfile()) {
+            if (isMergedModelPicker() && Array.isArray(state.allProfileModels)) {
+                syncActiveProfileModelsFromAll();
+                renderModelPicker();
+                renderSubPicker();
+                renderJudgePicker();
+            renderHeliosPicker();
+            } else {
+                loadModels();
+            }
+        }
         if (!options || options.focus !== false) focusComposer();
         watchBackgroundRun(chatId);
     }
@@ -1177,7 +1272,7 @@
                 state.stageEls.stop.disabled = false;
             }
         }
-        list.scrollTop = list.scrollHeight;
+        scrollMessages();
     }
 
     // Follow a turn that runs in the background (the page was left and opened again, the connection broke, or
@@ -1188,17 +1283,19 @@
     }
 
     async function watchBackgroundRun(chatId) {
+        const wasStopping = !!(chatId && state.bgStopping === chatId);
         clearRunBanner();
         if (state.busy || !chatId) return;
+        if (wasStopping) state.bgStopping = chatId;
         let info = null;
-        try { info = await readRun(chatId); } catch (err) { return; }
-        if (!state.chat || state.chat.id !== chatId || state.busy) return;
+        try { info = await readRun(chatId); } catch (err) { state.bgStopping = null; return; }
+        if (!state.chat || state.chat.id !== chatId || state.busy) { state.bgStopping = null; return; }
         state.queue = info.queue;
         renderQueue();
         const run = info.run;
         const running = !!(run && run.status === 'running') || info.queue.length > 0;
-        if (run && run.status === 'interrupted' && !running) { showRunBanner(run); return; }
-        if (!running) return;
+        if (run && run.status === 'interrupted' && !running) { state.bgStopping = null; showRunBanner(run); return; }
+        if (!running) { state.bgStopping = null; return; }
         showRunBanner(run && run.status === 'running' ? run : { status: 'running', recent: [] });
         if (state.agentGraphOpen) syncAgentGraphForChat({ merge: true });
         let seen = run ? run.events : -1;
@@ -1225,6 +1322,8 @@
                 return;
             }
             clearRunBanner();
+            delete state.runningChatIds[chatId];
+            loadChats().catch(function () { /* ignore */ });
             openChat(chatId, { focus: false });
         };
         state.bgPollNow = function () {
@@ -1240,9 +1339,13 @@
             if (!state.chat || state.chat.id !== chatId || state.busy) return;
             const messages = data.messages || [];
             if (messages.length !== state.messages.length) {
+                const list = state.stageEls.messages;
+                const prevTop = list ? list.scrollTop : 0;
+                const keepPos = !state.autoScroll;
                 state.messages = messages;
                 if (data.prefs) state.prefs = data.prefs;
-                renderMessages();
+                renderMessages({ preserveScroll: keepPos });
+                if (keepPos && list) list.scrollTop = prevTop;
             }
         } catch (err) { /* the next poll tries again */ }
     }
@@ -1354,7 +1457,9 @@
     }
 
     async function newChat() {
-        if (state.busy) await stopStream();
+        if (state.busy) detachStream();
+        clearRunBanner();
+        state.autoScroll = true;
         const body = {};
         if (state.projectId) body.project_id = state.projectId;
         if (state.pendingModel) body.model = state.pendingModel;
@@ -1906,7 +2011,7 @@
         return { wrap: wrap, bubble: bubble };
     }
 
-    function renderMessages() {
+    function renderMessages(opts) {
         renderContextBar();
         renderPlanCard();
         const list = state.stageEls.messages;
@@ -1914,10 +2019,12 @@
         clear(list);
         if (!state.chat) {
             renderEmptyState(list);
+            syncScrollBtn();
             return;
         }
         if (!state.messages.length) {
             renderEmptyState(list);
+            syncScrollBtn();
             return;
         }
         let lastAssistantId = null;
@@ -1949,7 +2056,6 @@
             if (interrupted) bubble.appendChild(h('div', { class: 'pa-interrupted', text: 'Stopped' }));
             const actions = h('div', { class: 'pa-msg-actions' });
             if (combinedText) {
-                actions.appendChild(button('Read aloud', 'pa-link-btn', function () { speakText(combinedText); }));
                 actions.appendChild(button('Copy', 'pa-link-btn', function () {
                     if (navigator.clipboard) navigator.clipboard.writeText(combinedText).catch(function () { /* ignore */ });
                 }));
@@ -1967,7 +2073,7 @@
                 }
                 const modelMessage = group.slice().reverse().find(function (message) { return message.model; });
                 if (modelMessage && modelMessage.model && ui('model_label')) {
-                    actions.appendChild(h('span', { class: 'pa-msg-model', text: modelMessage.model }));
+                    actions.appendChild(h('span', { class: 'pa-msg-model', text: formatModelDisplay(modelMessage.model) }));
                 }
             }
             if (actions.children.length) bubble.appendChild(actions);
@@ -1994,73 +2100,53 @@
         (state.localJobCards || []).forEach(function (card) {
             if (card && card.parentNode !== list) list.appendChild(card);
         });
-        scrollMessages();
+        if (!(opts && opts.preserveScroll)) scrollMessages(!!(opts && opts.force));
+        else syncScrollBtn();
     }
 
     function renderEmptyState(list) {
         const compact = isCompact();
-        const project = currentProject();
         if (!copilotReady()) {
             const admin = isAdminUser();
             list.appendChild(h('div', { class: 'pa-empty' + (compact ? ' is-compact' : '') }, [
-                h('h2', { text: 'Copilot needs a model' }),
+                h('h2', { text: 'Pandora needs a model' }),
                 h('p', { text: admin ? 'Connect one that runs on this server, or a cloud provider with your API key.'
-                    : 'An administrator has to connect one before Copilot can answer.' }),
-                admin ? button('Set up Copilot', 'pa-btn pa-btn-primary', function () { openSetup('model'); }) : null,
+                    : 'An administrator has to connect one before Pandora can answer.' }),
+                admin ? button('Set up Pandora', 'pa-btn pa-btn-primary', function () { openSetup('model'); }) : null,
             ]));
             return;
         }
-        const box = h('div', { class: 'pa-empty' + (compact ? ' is-compact' : '') }, [
-            h('div', { class: 'pa-empty-icon' }, [icon('spark', compact ? 20 : 26)]),
-            h('h2', { text: 'What are we working on?' }),
-            h('p', { text: project
-                ? 'Ask about ' + project.name + ': its jobs, files and structures, papers on the topic, or an analysis to run.'
-                : 'Ask about your projects, papers, structures or results. Copilot looks things up, runs the work and shows you the result.' }),
-        ]);
-        const suggestions = ((state.context && state.context.suggestions) || []).slice(0, compact ? 3 : 4);
-        if (suggestions.length) {
-            const grid = h('div', { class: 'pa-suggestions' });
-            suggestions.forEach(function (item) {
-                const btn = button('', 'pa-suggestion', function () {
-                    if (state.stageEls.input) state.stageEls.input.value = item.text;
-                    sendMessage();
-                });
-                btn.appendChild(h('strong', { text: item.title || 'Ask' }));
-                btn.appendChild(h('span', { text: item.text }));
-                grid.appendChild(btn);
-            });
-            box.appendChild(grid);
-        }
-        if (ui('routines') && !compact) {
-            const rtBox = h('details', { class: 'pa-routines-inline' });
-            rtBox.appendChild(h('summary', { class: 'pa-section-title', text: 'Discovery routines' }));
-            const rtGrid = h('div', { class: 'pa-suggestions' });
-            rtBox.appendChild(rtGrid);
-            box.appendChild(rtBox);
-            fetch('/api/agent/routines', { credentials: 'same-origin' })
-                .then(function (r) { return r.ok ? r.json() : null; })
-                .then(function (payload) {
-                    const items = (payload && payload.routines) || [];
-                    items.forEach(function (rt) {
-                        const btn = button('', 'pa-suggestion', function () {
-                            if (state.stageEls.input) {
-                                state.stageEls.input.value = rt.prompt;
-                                focusComposer();
-                            }
-                        });
-                        btn.appendChild(h('strong', { text: '[' + (rt.category || 'Bio') + '] ' + rt.title }));
-                        btn.appendChild(h('span', { text: rt.prompt.slice(0, 105) + '…' }));
-                        rtGrid.appendChild(btn);
-                    });
-                })
-                .catch(function () {});
-        }
+        // Only the decorative prompt feed: no heading, intro, suggestions or routines. It is
+        // rebuilt with the empty state and stops once it is replaced.
+        const exampleStream = h('div', { class: 'pa-example-stream', 'aria-hidden': 'true' });
+        const box = h('div', { class: 'pa-empty' + (compact ? ' is-compact' : '') }, [exampleStream]);
         list.appendChild(box);
+        if (window.PhonosPromptExamples) {
+            window.PhonosPromptExamples.start(exampleStream, { maxLines: compact ? 3 : 6 });
+        }
     }
 
-    function scrollMessages() {
+    function syncScrollBtn() {
+        const btn = state.stageEls.scrollBtn;
         const list = state.stageEls.messages;
-        if (list) list.scrollTop = list.scrollHeight;
+        if (!btn || !list) return;
+        const gap = list.scrollHeight - list.scrollTop - list.clientHeight;
+        btn.hidden = state.autoScroll || gap < 80;
+    }
+
+    function scrollMessages(force) {
+        const list = state.stageEls.messages;
+        if (!list) return;
+        if (force) {
+            state.autoScroll = true;
+            list.scrollTop = list.scrollHeight;
+            syncScrollBtn();
+            return;
+        }
+        if (state.autoScroll) {
+            list.scrollTop = list.scrollHeight;
+        }
+        syncScrollBtn();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -2227,6 +2313,7 @@
             case 'approval': return 'Waiting for your approval…';
             case 'subagent_start': return 'Subagents working…';
             case 'harness_feedback': return 'Checking progress…';
+            case 'hindsight': return event.verdict === 'running' ? 'Reviewing the answer in hindsight…' : null;
             case 'context': return 'Compacting context…';
             case 'tools_loaded': return 'Loading tools…';
             case 'notice': return 'Continuing…';
@@ -2254,9 +2341,13 @@
         }).join('\n') + '\n</attachments>' : '';
         const optimistic = { id: 'temp-user', role: 'user', content: (prompt || 'Please look at the attached file' + (files.length > 1 ? 's.' : '.')) + shownFiles, created_at: new Date().toISOString() };
         state.messages.push(optimistic);
-        renderMessages();
+        renderMessages({ force: true });
 
+        const mySeq = ++state.streamSeq;
         state.busy = true;
+        state.activeStreamChatId = state.chat.id;
+        state.runningChatIds[state.chat.id] = true;
+        renderChatLists();
         clearRunBanner();
         state.streamText = '';
         state.streamEl = null;
@@ -2301,7 +2392,12 @@
         }
         let interrupted = false;
         let queuedInstead = false;
-        state.abort = new AbortController();
+        let sawTerminal = false;
+        let userCancelled = false;
+        let detached = false;
+        state.userCancelChatId = null;
+        const myAbort = new AbortController();
+        state.abort = myAbort;
         try {
             const response = await fetch('/api/agent/chats/' + state.chat.id + '/messages', {
                 method: 'POST',
@@ -2312,8 +2408,9 @@
                     'X-CSRF-Token': CSRF,
                 },
                 body: JSON.stringify({ message: prompt, context: state.context, attachments: files }),
-                signal: state.abort.signal,
+                signal: myAbort.signal,
             });
+            if (state.streamSeq !== mySeq) { detached = true; return; }
             if (!response.ok) {
                 let detail = 'Request failed (' + response.status + ')';
                 try { const data = await response.json(); detail = data.message || detail; } catch (err) { /* ignore */ }
@@ -2334,6 +2431,7 @@
             const decoder = new TextDecoder();
             let buffer = '';
             while (true) {
+                if (state.streamSeq !== mySeq) { detached = true; break; }
                 let read;
                 try {
                     read = await reader.read();
@@ -2341,51 +2439,90 @@
                     // The connection broke while the answer was streaming (the browser's own text is "Error in input
                     // stream" or "network error"). The turn keeps running on the server, so follow it instead of
                     // showing that text as an error.
-                    if (readErr && readErr.name === 'AbortError') throw readErr;
+                    if (state.streamSeq !== mySeq || state.detachedChatId === runChatId) { detached = true; break; }
+                    if (readErr && readErr.name === 'AbortError') { userCancelled = true; throw readErr; }
                     interrupted = true;
                     break;
                 }
+                if (state.streamSeq !== mySeq) { detached = true; break; }
                 if (read.done) break;
                 buffer += decoder.decode(read.value, { stream: true });
                 buffer = buffer.replace(/\r\n/g, '\n');
                 let index;
                 while ((index = buffer.indexOf('\n\n')) >= 0) {
+                    if (state.streamSeq !== mySeq) { detached = true; break; }
                     const block = buffer.slice(0, index);
                     buffer = buffer.slice(index + 2);
-                    handleSseBlock(block, streamTools);
+                    const ev = handleSseBlock(block, streamTools);
+                    if (ev && (ev.type === 'done' || ev.type === 'error')) sawTerminal = true;
                 }
+                if (detached) break;
             }
-            if (buffer.trim()) handleSseBlock(buffer, streamTools);
+            if (!detached && buffer.trim() && state.streamSeq === mySeq) {
+                const ev = handleSseBlock(buffer, streamTools);
+                if (ev && (ev.type === 'done' || ev.type === 'error')) sawTerminal = true;
+            }
+            if (!detached && !sawTerminal && !userCancelled && state.userCancelChatId !== runChatId && !queuedInstead) {
+                interrupted = true;
+            }
         } catch (err) {
-            if (err.name !== 'AbortError') showError(err.message || 'The assistant request failed.');
+            if (state.streamSeq !== mySeq || state.detachedChatId === runChatId) detached = true;
+            else if (err && err.name === 'AbortError') userCancelled = true;
+            else showError((err && err.message) || 'The assistant request failed.');
         } finally {
-            if (state.working) { state.working.stop(); state.working = null; }
-            state.busy = false;
-            state.abort = null;
-            setBusy(false);
+            const stillCurrent = state.streamSeq === mySeq;
+            if (stillCurrent) {
+                if (state.working) { state.working.stop(); state.working = null; }
+                state.busy = false;
+                state.activeStreamChatId = null;
+                state.abort = null;
+                setBusy(false);
+            }
+            if (detached || state.detachedChatId === runChatId) {
+                if (state.detachedChatId === runChatId) state.detachedChatId = null;
+                state.runningChatIds[runChatId] = true;
+                renderChatLists();
+                scheduleChatsPoll();
+                return;
+            }
+            if (!interrupted && !queuedInstead && state.bgStopping !== runChatId) {
+                delete state.runningChatIds[runChatId];
+            }
             if (state.live && !state.speaking) setTimeout(startRecognition, 500);
-            try {
-                const data = await api('GET', '/chats/' + state.chat.id);
-                state.chat = data.chat;
-                state.messages = data.messages || [];
-                if (data.prefs) state.prefs = data.prefs;
-                state.streamExtras = null;
-                renderMessages();
-                if (state.agentGraphOpen) syncAgentGraphForChat({ merge: true });
+            if (state.chat && state.chat.id === runChatId) {
+                try {
+                    const data = await api('GET', '/chats/' + runChatId);
+                    if (state.chat && state.chat.id === runChatId) {
+                        const list = state.stageEls.messages;
+                        const prevTop = list ? list.scrollTop : 0;
+                        const keepPos = !state.autoScroll;
+                        state.chat = data.chat;
+                        state.messages = data.messages || [];
+                        if (data.prefs) state.prefs = data.prefs;
+                        state.streamExtras = null;
+                        renderMessages({ preserveScroll: keepPos });
+                        if (keepPos && list) list.scrollTop = prevTop;
+                        if (state.agentGraphOpen) syncAgentGraphForChat({ merge: true });
+                        loadChats().catch(function () { /* ignore */ });
+                    }
+                } catch (err) { /* keep the streamed text visible */ }
+            } else {
                 loadChats().catch(function () { /* ignore */ });
-            } catch (err) { /* keep the streamed text visible */ }
+            }
             if (interrupted && state.chat && state.chat.id === runChatId) {
                 const list = state.stageEls.messages;
                 if (list) {
                     list.appendChild(h('div', { class: 'pa-harness-note', role: 'status',
-                        text: 'The connection to the server was interrupted. Copilot keeps working in the background; this chat follows it.' }));
+                        text: 'The connection to the server was interrupted. Pandora keeps working in the background; this chat follows it.' }));
                 }
             }
             // Follow what keeps running after this stream: a broken connection, a message queued behind a turn
-            // that was already running, or messages queued while this answer was written.
-            if ((interrupted || queuedInstead || (state.queue && state.queue.length)) && state.chat && state.chat.id === runChatId) {
+            // that was already running, an unwinding cancellation, or messages queued while this answer was written.
+            if ((interrupted || queuedInstead || state.bgStopping === runChatId || (state.queue && state.queue.length))
+                && state.chat && state.chat.id === runChatId) {
                 watchBackgroundRun(runChatId);
             }
+            if (state.userCancelChatId === runChatId) state.userCancelChatId = null;
             if (state.pendingFollowUp) setTimeout(flushFollowUp, 300);
         }
     }
@@ -2396,16 +2533,16 @@
         lines.forEach(function (line) {
             if (line.indexOf('data:') === 0) data += line.slice(5).trim();
         });
-        if (!data) return;
+        if (!data) return null;
         let event;
-        try { event = JSON.parse(data); } catch (err) { return; }
+        try { event = JSON.parse(data); } catch (err) { return null; }
         if (state.working) state.working.set(workingLabel(event));
         if (window.PhonosUIPilot && typeof window.PhonosUIPilot.setOrbState === 'function') {
             if (event.type === 'approval') window.PhonosUIPilot.setOrbState('approval');
             else if (event.type === 'done' || event.type === 'error') window.PhonosUIPilot.setOrbState('idle');
             else if (event.type === 'reasoning' || event.type === 'start') window.PhonosUIPilot.setOrbState('thinking');
         }
-        if (handleCoworkEvent(event)) return;
+        if (handleCoworkEvent(event)) return event;
         if (event.type === 'delta') {
             state.streamText += event.text || '';
             if (state.streamEl) state.streamEl.textContent = state.streamText;
@@ -2420,6 +2557,12 @@
             }
         } else if (event.type === 'notice') {
             if (state.streamExtras) state.streamExtras.appendChild(h('div', { class: 'pa-notice pa-notice-sm', text: event.text || '' }));
+        } else if (event.type === 'hindsight') {
+            renderHindsight(event);
+        } else if (event.type === 'verifier') {
+            renderVerifierEvent(event);
+        } else if (event.type === 'helios') {
+            renderHeliosEvent(event);
         } else if (event.type === 'tool_call') {
             // see_page(capture=true): this page renders the picture and posts it; the tool is waiting for it.
             if (event.name === 'see_page' && event.arguments && event.arguments.capture && window.PhonosAgentContext
@@ -2472,19 +2615,59 @@
                     state.stageEls.error.firstChild.lastChild);
             }
         } else if (event.type === 'done') {
-            if (event.step_limit && state.streamExtras) state.streamExtras.appendChild(h('div', { class: 'pa-notice pa-notice-sm', text: 'Step limit reached – ask Copilot to continue if more is needed.' }));
-            if (state.autoSpeak || state.live) speakText(state.streamText);
+            if (event.step_limit && state.streamExtras) state.streamExtras.appendChild(h('div', { class: 'pa-notice pa-notice-sm', text: 'Step limit reached – ask Pandora to continue if more is needed.' }));
             const stats = event.stats || {};
             const extras = streamExtras();
-            if (extras && stats.tool_calls && ui('turn_stats')) {
-                const bits = [stats.tool_calls + ' tool call' + (stats.tool_calls === 1 ? '' : 's')];
+            const totalTok = (stats.prompt_tokens || 0) + (stats.completion_tokens || 0);
+            if (extras && (stats.tool_calls || totalTok > 0) && ui('turn_stats')) {
+                const bits = [];
+                if (stats.tool_calls) bits.push(stats.tool_calls + ' tool' + (stats.tool_calls === 1 ? '' : 's'));
                 if (stats.tool_errors) bits.push(stats.tool_errors + ' failed');
                 if (stats.retries) bits.push(stats.retries + ' retr' + (stats.retries === 1 ? 'y' : 'ies'));
-                if (stats.prompt_tokens || stats.completion_tokens) bits.push(((stats.prompt_tokens || 0) + (stats.completion_tokens || 0)).toLocaleString() + ' tokens');
+                if (totalTok > 0) {
+                    let tokTxt = formatTokens(totalTok) + ' tok (' + formatTokens(stats.prompt_tokens || 0) + ' in / ' + formatTokens(stats.completion_tokens || 0) + ' out)';
+                    if (stats.cache_read_tokens && stats.prompt_tokens) {
+                        const hitPct = Math.round((stats.cache_read_tokens / stats.prompt_tokens) * 100);
+                        tokTxt += ' · ' + hitPct + '% cached';
+                    }
+                    bits.push(tokTxt);
+                }
+                if (stats.reasoning_tokens) bits.push(formatTokens(stats.reasoning_tokens) + ' reasoning');
+                const byRole = stats.by_role || {};
+                const subTok = ((byRole.subagents && byRole.subagents.prompt_tokens) || 0) + ((byRole.subagents && byRole.subagents.completion_tokens) || 0);
+                const judgeTok = ((byRole.judge && byRole.judge.prompt_tokens) || 0) + ((byRole.judge && byRole.judge.completion_tokens) || 0);
+                if (subTok > 0) bits.push('agents ' + formatTokens(subTok));
+                if (judgeTok > 0) bits.push('judge ' + formatTokens(judgeTok));
+                if (stats.feedback_rounds && stats.feedback_rounds > 1) bits.push(stats.feedback_rounds + ' judge loops');
+                if (stats.context_pct != null) bits.push(Math.round(stats.context_pct) + '% ctx');
+                if (stats.cost) bits.push(formatCost(stats.cost));
                 if (stats.duration_s != null) bits.push(stats.duration_s + 's');
                 extras.appendChild(h('div', { class: 'pa-turn-stats', text: bits.join(' · ') }));
             }
         }
+        return event;
+    }
+
+    // Detach the browser SSE reader when switching chats so the current turn keeps running in the background.
+    function detachStream() {
+        const prevChatId = state.activeStreamChatId || (state.chat ? state.chat.id : null);
+        state.streamSeq += 1;
+        if (prevChatId) {
+            state.detachedChatId = prevChatId;
+            state.runningChatIds[prevChatId] = true;
+        }
+        if (state.abort) {
+            try { state.abort.abort(); } catch (err) { /* ignore */ }
+            state.abort = null;
+        }
+        if (state.working) { state.working.stop(); state.working = null; }
+        state.busy = false;
+        state.activeStreamChatId = null;
+        state.streamExtras = null;
+        state.streamEl = null;
+        setBusy(false);
+        renderChatLists();
+        scheduleChatsPoll();
     }
 
     async function stopStream() {
@@ -2492,15 +2675,32 @@
             await stopBackgroundRun();
             return;
         }
+        const chatId = state.chat ? state.chat.id : null;
+        if (state.stageEls && state.stageEls.stop) state.stageEls.stop.disabled = true;
+        if (state.working) state.working.set('Stopping…');
+        state.userCancelChatId = chatId;
+        let res = null;
+        if (chatId) {
+            try {
+                res = await api('POST', '/chats/' + chatId + '/cancel', {});
+                if (res && Array.isArray(res.queue)) {
+                    state.queue = res.queue;
+                    renderQueue();
+                }
+            } catch (err) { /* ignore */ }
+        }
+        const stillUnwinding = !!(res && res.cancelled) || !!(state.queue && state.queue.length);
+        if (chatId && stillUnwinding) state.bgStopping = chatId;
         if (state.abort) {
             try { state.abort.abort(); } catch (err) { /* ignore */ }
-        }
-        if (state.chat) {
-            try { await api('POST', '/chats/' + state.chat.id + '/cancel', {}); } catch (err) { /* ignore */ }
         }
         if (state.working) { state.working.stop(); state.working = null; }
         state.busy = false;
         setBusy(false);
+        if (state.stageEls && state.stageEls.stop) state.stageEls.stop.disabled = false;
+        if (chatId && stillUnwinding && state.chat && state.chat.id === chatId) {
+            watchBackgroundRun(chatId);
+        }
     }
 
     function setBusy(busy) {
@@ -2873,20 +3073,149 @@
     }
 
 
+    function enabledAliases() {
+        const list = (state.config && state.config.settings && state.config.settings.model_aliases) || [];
+        return list.filter(function (a) { return a && a.id && a.name && a.enabled !== false; });
+    }
+
+    function findAlias(ref, profileId) {
+        const s = String(ref || '').trim();
+        if (!s) return null;
+        const low = s.toLowerCase();
+        const slug = low.indexOf('alias:') === 0 ? low.slice(6) : low;
+        const list = enabledAliases();
+        const direct = list.find(function (a) {
+            return a.id.toLowerCase() === slug || a.name.toLowerCase() === low;
+        });
+        if (direct) return direct;
+        const prof = profileId ? String(profileId) : '';
+        if (prof && prof !== 'alias') {
+            const exact = list.find(function (a) {
+                return a.model && a.model === s && (a.profile || 'default') === prof;
+            });
+            if (exact) return exact;
+        }
+        const onDefault = list.find(function (a) {
+            return a.model && a.model === s && (a.profile || 'default') === 'default';
+        });
+        if (onDefault) return onDefault;
+        return list.find(function (a) { return a.model && a.model === s; }) || null;
+    }
+
+    function formatAliasText(alias) {
+        if (!alias) return '';
+        if (isAdminUser() && alias.model) return '★ ' + alias.name + ' (' + alias.model + ')';
+        return '★ ' + alias.name;
+    }
+
+    function formatModelDisplay(modelRef, profileId, opts) {
+        const raw = String(modelRef || '').trim();
+        if (!raw) return '';
+        const alias = findAlias(raw, profileId);
+        if (alias) return formatAliasText(alias);
+        if (opts && opts.aliasName) {
+            if (isAdminUser() && raw.toLowerCase() !== String(opts.aliasName).toLowerCase() && raw.indexOf('alias:') !== 0) {
+                return '★ ' + opts.aliasName + ' (' + raw + ')';
+            }
+            return '★ ' + opts.aliasName;
+        }
+        return (opts && opts.short) ? raw.split('/').pop() : raw;
+    }
+
+    function formatRawModelOption(modelId, profileId, extraSuffix) {
+        const alias = findAlias(modelId, profileId);
+        const base = (alias && isAdminUser()) ? (modelId + ' · ★ ' + alias.name) : modelId;
+        return extraSuffix ? (base + extraSuffix) : base;
+    }
+
+    function formatTokens(n) {
+        n = Number(n || 0);
+        if (!isFinite(n)) return '0';
+        if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M';
+        if (n >= 10000) return (n / 1000).toFixed(1) + 'k';
+        if (n >= 1000) return (n / 1000).toFixed(2) + 'k';
+        return Math.round(n).toLocaleString();
+    }
+
+    function formatCost(c) {
+        c = Number(c || 0);
+        if (!isFinite(c) || c <= 0) return '$0.00';
+        if (c < 0.01) return '$' + c.toFixed(4);
+        return '$' + c.toFixed(3);
+    }
+
     function renderModelPicker() {
         const picker = state.stageEls.modelPicker;
         if (!picker) return;
-        const current = state.pendingModel || (state.chat && state.chat.model) || defaultModelFor(activeProfile());
+        const curProfile = activeProfile();
+        const current = state.pendingModel || (state.chat && state.chat.model) || defaultModelFor(curProfile);
+        const aliases = enabledAliases();
         clear(picker);
-        const seen = new Set();
-        (state.models || []).forEach(function (model) {
-            if (!model.id || seen.has(model.id)) return;
-            seen.add(model.id);
-            picker.appendChild(h('option', { value: model.id, text: model.id }));
-        });
-        if (current && !seen.has(current)) picker.appendChild(h('option', { value: current, text: current }));
-        if (!picker.children.length) picker.appendChild(h('option', { value: '', text: state.modelsError ? 'No models – see Settings' : 'Default model' }));
-        picker.value = current;
+        if (isMergedModelPicker()) {
+            const seen = new Set();
+            if (aliases.length) {
+                const aliasGroup = h('optgroup', { label: 'Aliases' });
+                aliases.forEach(function (a) {
+                    const val = 'alias|alias:' + a.id;
+                    if (seen.has(val)) return;
+                    seen.add(val);
+                    aliasGroup.appendChild(h('option', { value: val, text: formatAliasText(a) }));
+                });
+                if (aliasGroup.children.length) picker.appendChild(aliasGroup);
+            }
+            const groups = Array.isArray(state.allProfileModels) && state.allProfileModels.length
+                ? state.allProfileModels
+                : [{ profile: curProfile, label: curProfile, models: state.models || [] }];
+            const idCounts = {};
+            groups.forEach(function (g) {
+                const localSeen = new Set();
+                (g.models || []).forEach(function (model) {
+                    if (!model.id || localSeen.has(model.id)) return;
+                    localSeen.add(model.id);
+                    idCounts[model.id] = (idCounts[model.id] || 0) + 1;
+                });
+            });
+            groups.forEach(function (g) {
+                (g.models || []).forEach(function (model) {
+                    if (!model.id) return;
+                    const val = g.profile + '|' + model.id;
+                    if (seen.has(val)) return;
+                    seen.add(val);
+                    const suffix = idCounts[model.id] > 1 ? (' · ' + (g.label || g.profile)) : '';
+                    picker.appendChild(h('option', { value: val, text: formatRawModelOption(model.id, g.profile, suffix) }));
+                });
+            });
+            const isAliasCur = String(current || '').indexOf('alias:') === 0;
+            const currentVal = current ? ((isAliasCur ? 'alias' : curProfile) + '|' + current) : '';
+            if (currentVal && !seen.has(currentVal)) {
+                picker.appendChild(h('option', { value: currentVal, text: formatModelDisplay(current, curProfile) }));
+            }
+            if (!picker.children.length) picker.appendChild(h('option', { value: '', text: state.modelsError ? 'No models – see Settings' : 'Default model' }));
+            picker.value = currentVal;
+        } else {
+            const seen = new Set();
+            if (aliases.length) {
+                const aliasGroup = h('optgroup', { label: 'Aliases' });
+                aliases.forEach(function (a) {
+                    const val = 'alias:' + a.id;
+                    if (seen.has(val)) return;
+                    seen.add(val);
+                    aliasGroup.appendChild(h('option', { value: val, text: formatAliasText(a) }));
+                });
+                if (aliasGroup.children.length) picker.appendChild(aliasGroup);
+            }
+            const effProf = curProfile === 'alias' ? 'default' : curProfile;
+            (state.models || []).forEach(function (model) {
+                if (!model.id || seen.has(model.id)) return;
+                seen.add(model.id);
+                picker.appendChild(h('option', { value: model.id, text: formatRawModelOption(model.id, effProf) }));
+            });
+            if (current && !seen.has(current)) {
+                picker.appendChild(h('option', { value: current, text: formatModelDisplay(current, effProf) }));
+            }
+            if (!picker.children.length) picker.appendChild(h('option', { value: '', text: state.modelsError ? 'No models – see Settings' : 'Default model' }));
+            picker.value = current;
+        }
         const provider = state.config && state.config.settings && state.config.settings.provider_label;
         picker.title = state.modelsError
             ? 'Models could not be loaded: ' + state.modelsError
@@ -2896,33 +3225,102 @@
     }
 
     async function selectChatModel(value) {
+        if (isMergedModelPicker() && String(value || '').indexOf('|') >= 0) {
+            const cut = value.indexOf('|');
+            const pickedProfile = value.slice(0, cut) || 'default';
+            const pickedModel = value.slice(cut + 1);
+            state.pendingModel = pickedModel;
+            if (!state.chat) {
+                state.pendingPrefs = Object.assign({}, state.pendingPrefs || {}, { profile: pickedProfile === 'default' ? '' : pickedProfile });
+                try { localStorage.setItem('phonos-agent-profile', pickedProfile || 'default'); } catch (err) { /* ignore */ }
+                syncActiveProfileModelsFromAll();
+                updateOptChip();
+                renderSubPicker();
+                renderJudgePicker();
+            renderHeliosPicker();
+                return;
+            }
+            const prevProfile = activeProfile();
+            try {
+                const data = await api('PATCH', '/chats/' + state.chat.id, { model: pickedModel, provider: pickedProfile });
+                state.chat = data.chat;
+                if (pickedProfile !== prevProfile) {
+                    const prefData = await api('PUT', '/chats/' + state.chat.id + '/prefs', { profile: pickedProfile === 'default' ? '' : pickedProfile });
+                    state.prefs = prefData.prefs || {};
+                    if (prefData.chat) state.chat = prefData.chat;
+                    try { localStorage.setItem('phonos-agent-profile', pickedProfile || 'default'); } catch (err) { /* ignore */ }
+                    syncActiveProfileModelsFromAll();
+                    renderSubPicker();
+                    renderJudgePicker();
+            renderHeliosPicker();
+                }
+                updateOptChip();
+            } catch (err) {
+                state.pendingModel = null;
+                showError(err.message);
+                renderModelPicker();
+            }
+            return;
+        }
+        const isAliasPick = String(value || '').indexOf('alias:') === 0;
         state.pendingModel = value;
         updateOptChip();
-        if (!state.chat) return;
+        if (!state.chat) {
+            if (isAliasPick) state.pendingPrefs = Object.assign({}, state.pendingPrefs || {}, { profile: 'alias' });
+            return;
+        }
         try {
-            const data = await api('PATCH', '/chats/' + state.chat.id, { model: value });
+            const patchPayload = isAliasPick ? { model: value, provider: 'alias' } : { model: value };
+            const data = await api('PATCH', '/chats/' + state.chat.id, patchPayload);
             state.chat = data.chat;
+            if (isAliasPick) {
+                const prefData = await api('PUT', '/chats/' + state.chat.id + '/prefs', { profile: 'alias' });
+                state.prefs = prefData.prefs || {};
+            }
         } catch (err) {
+            state.pendingModel = null;
             showError(err.message);
+            renderModelPicker();
         }
     }
 
-    // ---- how freely Copilot works in this chat (see agent/autonomy.py) ----
+    // ---- how freely Pandora works in this chat (see agent/autonomy.py) ----
     const LEVEL_NOTES = {
-        smart: 'Smart: local jobs, sandboxed code and lookups just run. Copilot asks before anything leaves this server, changes a notebook or uses a control on your page.',
+        smart: 'Smart: local jobs, sandboxed code and lookups just run. Pandora asks before anything leaves this server, changes a notebook or uses a control on your page.',
         ask: 'Ask first: every job, code run and change waits for your click.',
         auto: 'Auto-run: jobs, code and commands run without asking, cloud models included.',
-        ui_pilot: 'UI Pilot: like Auto-run, and Copilot also clicks and types in the Phonos page.',
+        ui_pilot: 'UI Pilot: like Auto-run, and Pandora also clicks and types in the Phonos page.',
         baller: 'Baller mode is on: full autonomy, up to 8 parallel subagents and a much larger step budget. Removing containers or models and deleting graph data still ask.',
     };
 
-    function activePrivilegeLevel() {
-        const lvl = effectivePref('privilege_level');
-        if (LEVEL_NOTES[lvl] && lvl !== 'baller') return lvl;
-        if (state.chat && state.chat.write_mode) return 'auto';
+    function allowedLevelsForUser() {
+        if (isAdminUser()) return null;
         const settings = (state.config && state.config.settings) || {};
-        const mode = effectivePref('permission') || settings.permission_default;
-        return ['smart', 'ask', 'auto'].indexOf(mode) >= 0 ? mode : 'smart';
+        const list = settings.user_levels;
+        return Array.isArray(list) && list.length ? list : null;
+    }
+
+    function activePrivilegeLevel() {
+        const settings = (state.config && state.config.settings) || {};
+        let lvl = effectivePref('privilege_level');
+        if (!(LEVEL_NOTES[lvl] && lvl !== 'baller')) {
+            if (state.chat && state.chat.write_mode) lvl = 'auto';
+            else {
+                const mode = effectivePref('permission') || settings.permission_default;
+                lvl = ['smart', 'ask', 'auto'].indexOf(mode) >= 0 ? mode : 'auto';
+            }
+        }
+        const allowed = allowedLevelsForUser();
+        if (allowed && allowed.indexOf(lvl) < 0) {
+            const fallback = settings.permission_default;
+            if (fallback && allowed.indexOf(fallback) >= 0) return fallback;
+            const order = ['ask', 'smart', 'auto', 'ui_pilot'];
+            for (let i = 0; i < order.length; i += 1) {
+                if (allowed.indexOf(order[i]) >= 0) return order[i];
+            }
+            return allowed[0];
+        }
+        return lvl;
     }
 
     function activeSuperadmin() {
@@ -2936,8 +3334,14 @@
         const lvl = activePrivilegeLevel();
         const isSuper = activeSuperadmin();
         const baller = ballerOn();
+        const allowed = allowedLevelsForUser();
         const els = state.stageEls;
         if (els.privSelect) {
+            Array.prototype.forEach.call(els.privSelect.options, function (opt) {
+                const ok = !allowed || allowed.indexOf(opt.value) >= 0;
+                opt.disabled = !ok;
+                opt.hidden = !ok;
+            });
             els.privSelect.value = lvl;
             els.privSelect.dataset.level = lvl;
             els.privSelect.disabled = baller;
@@ -2949,6 +3353,7 @@
         if (els.ballerBtn) {
             els.ballerBtn.setAttribute('aria-checked', baller ? 'true' : 'false');
             els.ballerBtn.classList.toggle('is-on', baller);
+            els.ballerBtn.hidden = !ui('baller_switch');
         }
         if (els.superadminWrap && els.superadminCheck) {
             els.superadminWrap.hidden = !(state.config && state.config.user && state.config.user.is_admin);
@@ -2957,22 +3362,29 @@
         }
         if (els.autoNote) {
             els.autoNote.textContent = LEVEL_NOTES[baller ? 'baller' : lvl]
-                + (isSuper ? ' Superadmin: Copilot can also manage containers and deploy models.' : '');
+                + (isSuper ? ' Superadmin: Pandora can also manage containers and deploy models.' : '');
         }
         if (els.tourBar) {
             const tourMode = effectivePref('tour_mode');
             els.tourBar.hidden = tourMode !== 'onboarding' && tourMode !== 'guide';
             if (els.tourBarText) els.tourBarText.textContent = tourMode === 'guide'
                 ? 'Page guide: explains this page and takes you places, runs nothing. Not saved.'
-                : 'Guided tour: Copilot only points things out here.';
-            if (els.tourBarBtn) els.tourBarBtn.textContent = tourMode === 'guide' ? 'Full Copilot' : 'End tour';
+                : 'Guided tour: Pandora only points things out here.';
+            if (els.tourBarBtn) els.tourBarBtn.textContent = tourMode === 'guide' ? 'Full Pandora' : 'End tour';
         }
         renderSubPicker();
+        renderJudgePicker();
+        renderHeliosPicker();
     }
 
     let _privBusy = false;
     async function setPrivilegeLevel(level) {
         if (_privBusy) return;
+        const allowed = allowedLevelsForUser();
+        if (allowed && allowed.indexOf(level) < 0) {
+            renderAutoRun();
+            return;
+        }
         _privBusy = true;
         try {
             if (level === 'ui_pilot' && activePrivilegeLevel() !== 'ui_pilot'
@@ -3009,24 +3421,44 @@
         const agents = (config.routes && config.routes.agents && config.routes.agents.default) || {};
         const follows = !agents.source || /chat/.test(agents.source);
         clear(picker);
-        picker.appendChild(h('option', { value: '', text: 'Subagents: ' + (follows ? 'same as chat' : (agents.model || 'server default') + ' (default)') }));
+        const agentDefLabel = formatModelDisplay(agents.model || '', agents.profile, { aliasName: agents.alias_name }) || 'server default';
+        picker.appendChild(h('option', { value: '', text: 'Subagents: ' + (follows ? 'same as chat' : agentDefLabel + ' (default)') }));
         const seen = new Set(['']);
         const add = function (host, value, text) {
             if (seen.has(value)) return;
             seen.add(value);
             host.appendChild(h('option', { value: value, text: 'Subagents: ' + text }));
         };
-        const here = activeProfile();
+        const rawHere = activeProfile();
+        const here = rawHere === 'alias' ? 'default' : rawHere;
+        const aliases = enabledAliases();
+        if (aliases.length) {
+            const aliasGroup = h('optgroup', { label: 'Aliases' });
+            aliases.forEach(function (a) {
+                add(aliasGroup, 'alias|alias:' + a.id, formatAliasText(a));
+            });
+            if (aliasGroup.children.length) picker.appendChild(aliasGroup);
+        }
         const group = h('optgroup', { label: 'This endpoint' });
-        (state.models || []).forEach(function (model) { if (model.id) add(group, here + '|' + model.id, model.id); });
+        (state.models || []).forEach(function (model) { if (model.id) add(group, here + '|' + model.id, formatRawModelOption(model.id, here)); });
         if (group.children.length) picker.appendChild(group);
-        const others = h('optgroup', { label: 'Other endpoints' });
+        const others = h('optgroup', { label: (config.settings || {}).provider_hidden ? 'More models' : 'Other endpoints' });
+        if (Array.isArray(state.allProfileModels) && state.allProfileModels.length) {
+            state.allProfileModels.forEach(function (g) {
+                if (g.profile === here) return;
+                (g.models || []).forEach(function (m) {
+                    if (m.id) add(others, g.profile + '|' + m.id, ((config.settings || {}).provider_hidden ? '' : (g.label || g.profile) + ' · ') + formatRawModelOption(m.id, g.profile));
+                });
+            });
+        }
         profiles.forEach(function (p) {
             const model = p.fast_model || p.model;
-            if (p.id !== here && model) add(others, p.id + '|' + model, (p.label || p.id) + ' · ' + model);
+            if (p.id !== here && model) add(others, p.id + '|' + model, ((config.settings || {}).provider_hidden ? '' : (p.label || p.id) + ' · ') + formatRawModelOption(model, p.id));
         });
         if (others.children.length) picker.appendChild(others);
-        if (current) add(picker, current, effectivePref('sub_model') || effectivePref('sub_profile'));
+        if (current) {
+            add(picker, current, formatModelDisplay(effectivePref('sub_model') || effectivePref('sub_profile'), effectivePref('sub_profile')));
+        }
         picker.value = current;
     }
 
@@ -3037,12 +3469,127 @@
         saveUi({ defaults: pick });   // the next new chat starts with the same subagent model
     }
 
+    // ---- independent backpropagation judge model (separate from orchestrator and subagents) ----
+    function renderJudgePicker() {
+        const picker = state.stageEls.judgePicker;
+        if (!picker) return;
+        const config = state.config || {};
+        const profiles = config.profiles || [];
+        const jProf = effectivePref('judge_profile');
+        const jMod = effectivePref('judge_model');
+        const current = jProf === 'off' ? 'off' : (jProf ? jProf + '|' + (jMod || '') : '');
+        const judgeRoute = (config.routes && config.routes.judge) || null;
+        const defName = judgeRoute
+            ? (formatModelDisplay(judgeRoute.model || '', judgeRoute.profile, { aliasName: judgeRoute.alias_name }) || 'server default')
+            : 'off';
+        clear(picker);
+        picker.appendChild(h('option', { value: '', text: 'Judge: ' + defName + ' (default)' }));
+        picker.appendChild(h('option', { value: 'off', text: 'Judge: Off (this chat)' }));
+        const seen = new Set(['', 'off']);
+        const add = function (host, value, text) {
+            if (seen.has(value)) return;
+            seen.add(value);
+            host.appendChild(h('option', { value: value, text: 'Judge: ' + text }));
+        };
+        const aliases = enabledAliases();
+        if (aliases.length) {
+            const aliasGroup = h('optgroup', { label: 'Aliases' });
+            aliases.forEach(function (a) {
+                add(aliasGroup, 'alias|alias:' + a.id, formatAliasText(a));
+            });
+            if (aliasGroup.children.length) picker.appendChild(aliasGroup);
+        }
+        const rawHere = activeProfile();
+        const here = rawHere === 'alias' ? 'default' : rawHere;
+        const group = h('optgroup', { label: 'This endpoint' });
+        (state.models || []).forEach(function (model) { if (model.id) add(group, here + '|' + model.id, formatRawModelOption(model.id, here)); });
+        if (group.children.length) picker.appendChild(group);
+        const others = h('optgroup', { label: (config.settings || {}).provider_hidden ? 'More models' : 'Other endpoints' });
+        if (Array.isArray(state.allProfileModels) && state.allProfileModels.length) {
+            state.allProfileModels.forEach(function (g) {
+                if (g.profile === here) return;
+                (g.models || []).forEach(function (m) {
+                    if (m.id) add(others, g.profile + '|' + m.id, ((config.settings || {}).provider_hidden ? '' : (g.label || g.profile) + ' · ') + formatRawModelOption(m.id, g.profile));
+                });
+            });
+        }
+        profiles.forEach(function (p) {
+            const model = p.model || p.fast_model;
+            if (p.id !== here && model) add(others, p.id + '|' + model, ((config.settings || {}).provider_hidden ? '' : (p.label || p.id) + ' · ') + formatRawModelOption(model, p.id));
+        });
+        if (others.children.length) picker.appendChild(others);
+        if (current && !seen.has(current)) {
+            add(picker, current, formatModelDisplay(jMod || jProf, jProf));
+        }
+        picker.value = current;
+    }
+
+    async function setJudgeModel(value) {
+        let pick;
+        if (value === 'off') {
+            pick = { judge_profile: 'off', judge_model: '' };
+        } else {
+            const cut = value.indexOf('|');
+            pick = { judge_profile: cut < 0 ? '' : value.slice(0, cut), judge_model: cut < 0 ? '' : value.slice(cut + 1) };
+        }
+        await setPrefs(pick);
+        saveUi({ defaults: pick });
+    }
+
+    // ---- Helios parallel session visualizer control -------------------------
+    function renderHeliosPicker() {
+        const picker = state.stageEls.heliosPicker;
+        if (!picker) return;
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const hRoute = (config.routes && config.routes.helios) || null;
+        const hLabel = hRoute
+            ? (formatModelDisplay(hRoute.model || '', hRoute.profile, { aliasName: hRoute.alias_name }) || 'Helios')
+            : 'auto';
+        const cur = effectivePref('helios') || settings.helios_visualizer || 'auto';
+        clear(picker);
+        picker.appendChild(h('option', { value: 'auto', text: '✦ Helios: Auto (' + hLabel + ')' }));
+        picker.appendChild(h('option', { value: 'always', text: '✦ Helios: Always visualize' }));
+        picker.appendChild(h('option', { value: 'off', text: '✦ Helios: Off (this chat)' }));
+        picker.value = ['auto', 'always', 'off'].indexOf(cur) >= 0 ? cur : 'auto';
+    }
+
+    async function setHeliosMode(value) {
+        const mode = ['auto', 'always', 'off'].indexOf(value) >= 0 ? value : 'auto';
+        await setPrefs({ helios: mode });
+        renderHeliosPicker();
+    }
+
+    async function triggerHeliosNow(btn, focusText) {
+        if (!state.chat || !state.chat.id) {
+            showError('Open or start a chat first so Helios has a session to visualize.');
+            return;
+        }
+        const prevText = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
+        try {
+            const data = await api('POST', '/chats/' + state.chat.id + '/helios', focusText ? { focus: focusText } : {});
+            if (data && data.artifact && data.artifact.uid) {
+                if (state.stageEls && state.stageEls.panels && state.stageEls.panels.artifacts && state.tab === 'artifacts') {
+                    state.artifactFocus = data.artifact.uid;
+                    renderArtifactsPanel(state.stageEls.panels.artifacts);
+                } else {
+                    frameOpen(data.artifact.uid, data.artifact.version);
+                }
+            }
+        } catch (err) {
+            showError(err.message || 'Helios could not visualize this session.');
+        } finally {
+            if (btn) { btn.disabled = false; btn.classList.remove('is-busy'); if (prevText && !btn.querySelector('span')) btn.textContent = prevText; }
+        }
+    }
+
     let _superadminBusy = false;
     async function setSuperadmin(enabled) {
         if (_superadminBusy) return;
         _superadminBusy = true;
         try {
-            if (enabled && !window.confirm('Let Copilot manage this server in this chat?\n\nIt can start, stop, restart and deploy containers, and download and deploy bio-models. Removing a container or model always asks first.')) {
+            if (enabled && !window.confirm('Let Pandora manage this server in this chat?\n\nIt can start, stop, restart and deploy containers, and download and deploy bio-models. Removing a container or model always asks first.')) {
                 renderAutoRun();
                 return;
             }
@@ -3057,8 +3604,8 @@
         const input = h('textarea', {
             class: 'pa-input',
             rows: '1',
-            placeholder: isCompact() ? 'Ask Copilot…' : 'Ask about your projects, papers, structures or results…',
-            'aria-label': 'Message Phonos Copilot',
+            placeholder: isCompact() ? 'Ask Pandora…' : 'Ask about your projects, papers, structures or results…',
+            'aria-label': 'Message Phonos Pandora',
         });
         const grow = function () {
             input.style.height = 'auto';
@@ -3090,33 +3637,39 @@
         const profilePicker = h('select', { class: 'pa-model-picker pa-profile-picker', 'aria-label': 'Endpoint for this chat', title: 'Endpoint profile for this chat' });
         profilePicker.addEventListener('change', function () { setPref('profile', profilePicker.value === 'default' ? '' : profilePicker.value); });
         const effortPicker = h('select', { class: 'pa-model-picker pa-effort-picker', 'aria-label': 'Thinking effort', title: 'Thinking effort (sent as reasoning_effort when the endpoint supports it)' });
-        [['', 'Think: default'], ['low', 'Think: low'], ['medium', 'Think: medium'], ['high', 'Think: high']].forEach(function (pair) {
+        [['', 'Think: default'], ['high', 'Think: high'], ['medium', 'Think: medium'], ['low', 'Think: low'], ['off', 'Think: off']].forEach(function (pair) {
             effortPicker.appendChild(h('option', { value: pair[0], text: pair[1] }));
         });
         effortPicker.addEventListener('change', function () { setPref('effort', effortPicker.value); });
         const privSelect = h('select', {
             class: 'pa-model-picker pa-priv-select',
-            'aria-label': 'How freely Copilot works',
+            'aria-label': 'How freely Pandora works',
             title: 'What runs by itself in this chat',
         });
         [
-            ['smart', 'Smart (recommended)'],
+            ['auto', 'Auto-run jobs & models (default)'],
+            ['smart', 'Smart: ask before cloud'],
             ['ask', 'Ask first'],
-            ['auto', 'Auto-run jobs & code'],
             ['ui_pilot', 'UI Pilot (uses the page)'],
         ].forEach(function (pair) {
             privSelect.appendChild(h('option', { value: pair[0], text: pair[1] }));
         });
         privSelect.addEventListener('change', function () { setPrivilegeLevel(privSelect.value); });
-        const checkinSelect = h('select', { class: 'pa-model-picker', 'aria-label': 'When Copilot checks in', title: 'When Copilot stops to ask for direction' });
+        const checkinSelect = h('select', { class: 'pa-model-picker', 'aria-label': 'When Pandora checks in', title: 'When Pandora stops to ask for direction' });
         [['semi', 'Check in: key decisions'], ['interactive', 'Check in: every step']].forEach(function (pair) {
             checkinSelect.appendChild(h('option', { value: pair[0], text: pair[1] }));
         });
         checkinSelect.addEventListener('change', function () { setPref('work_mode', checkinSelect.value); });
-        const subPicker = h('select', { class: 'pa-model-picker pa-sub-picker', 'aria-label': 'Model for subagents', title: 'Model for the helpers Copilot sends out in parallel' });
+        const subPicker = h('select', { class: 'pa-model-picker pa-sub-picker', 'aria-label': 'Model for subagents', title: 'Model for the helpers Pandora sends out in parallel' });
         subPicker.addEventListener('change', function () { setSubModel(subPicker.value); });
+        const judgePicker = h('select', { class: 'pa-model-picker pa-judge-picker', 'aria-label': 'Backpropagation judge model', title: 'Independent model for the finish-to-beginning backpropagation judge (separate from orchestrator & subagents)' });
+        judgePicker.addEventListener('change', function () { setJudgeModel(judgePicker.value); });
+        const heliosPicker = h('select', { class: 'pa-model-picker pa-helios-picker', 'aria-label': 'Helios parallel session visualizer', title: 'Helios runs in parallel to visualize this session as an Apple-HIG artifact unless the orchestrator handles visuals itself' });
+        heliosPicker.addEventListener('change', function () { setHeliosMode(heliosPicker.value); });
         state.stageEls.checkinSelect = checkinSelect;
         state.stageEls.subPicker = subPicker;
+        state.stageEls.judgePicker = judgePicker;
+        state.stageEls.heliosPicker = heliosPicker;
 
         const superadminCheck = h('input', {
             type: 'checkbox',
@@ -3135,25 +3688,12 @@
         state.stageEls.privSelect = privSelect;
         state.stageEls.superadminCheck = superadminCheck;
         state.stageEls.superadminWrap = superadminWrap;
-        const liveBtn = button('Live', 'pa-mini-btn', function () { toggleLive(); }, 'mic');
-        liveBtn.title = 'Talk to Copilot hands-free. With the voice extra installed, recognition runs on this server; otherwise in the browser.';
-        const speakBtn = button('Speak', 'pa-mini-btn' + (state.autoSpeak ? ' is-active' : ''), function () {
-            state.autoSpeak = !state.autoSpeak;
-            try { localStorage.setItem('phonos-agent-speak', state.autoSpeak ? '1' : '0'); } catch (err) { /* ignore */ }
-            speakBtn.classList.toggle('is-active', state.autoSpeak);
-            if (!state.autoSpeak) stopSpeaking();
-            else loadVoiceInfo();   // starts the server voice now, so it is loaded by the time an answer arrives
-        }, 'speaker');
-        speakBtn.title = 'Read answers aloud (open-source voice on this server when an admin prepared it, else the browser voice).';
-        if (state.autoSpeak) loadVoiceInfo();
         const graphBtn = button('Agent Graph', 'pa-mini-btn' + (state.agentGraphOpen ? ' is-active' : ''), function () { toggleAgentGraph(); }, 'graph');
         graphBtn.title = 'Open the interactive session Agent Graph (tools, subagents, databases, inputs and outputs).';
-        state.stageEls.liveBtn = liveBtn;
-        state.stageEls.speakBtn = speakBtn;
         state.stageEls.graphBtn = graphBtn;
 
         const controls = h('div', { class: 'pa-composer-controls' }, [
-            profilePicker, modelPicker, effortPicker, subPicker, privSelect, checkinSelect, superadminWrap, graphBtn, liveBtn, speakBtn,
+            profilePicker, modelPicker, effortPicker, subPicker, judgePicker, heliosPicker, privSelect, checkinSelect, superadminWrap, graphBtn,
         ]);
         const inlineBar = h('div', { class: 'pa-composer-tools' });
         const pop = makePopover('pa-composer-pop');
@@ -3167,11 +3707,11 @@
         pop.el.appendChild(h('div', { class: 'pa-pop-links' }, [
             button('Setup', 'pa-link-btn', function () { pop.close(); openSetup(); }, 'check'),
             button('All settings', 'pa-link-btn', function () { pop.close(); goToTab('settings'); }, 'tools'),
-            isCompact() ? button('Open full Copilot', 'pa-link-btn', function () { pop.close(); openAgentPage(); }, 'external') : null,
+            isCompact() ? button('Open full Pandora', 'pa-link-btn', function () { pop.close(); openAgentPage(); }, 'external') : null,
         ]));
         pop.onOpen = function () { clear(levelHost); levelHost.appendChild(levelSwitch(true)); };
 
-        const chip = h('button', { type: 'button', class: 'pa-opt-chip', 'aria-haspopup': 'dialog', title: 'Model, thinking, voice and interface' }, [
+        const chip = h('button', { type: 'button', class: 'pa-opt-chip', 'aria-haspopup': 'dialog', title: 'Model, thinking and interface' }, [
             icon('spark', 13), h('span', { class: 'pa-opt-chip-text', text: 'Model' }), icon('chevron', 12),
         ]);
         chip.addEventListener('click', function () { pop.toggle(); });
@@ -3182,7 +3722,7 @@
             title: 'Baller mode: full autonomy, up to 8 parallel subagents and a large step budget, until the goal is reached',
             onclick: function () { toggleBaller(); } }, [icon('bolt', 13), h('span', { text: 'Baller' })]);
         state.stageEls.ballerBtn = ballerBtn;
-        const tourBarText = h('span', { text: 'Guided tour: Copilot only points things out here.' });
+        const tourBarText = h('span', { text: 'Guided tour: Pandora only points things out here.' });
         const tourBarBtn = button('End tour', 'pa-btn pa-btn-sm', function () { endTour(); });
         const tourBar = h('div', { class: 'pa-tour-bar', hidden: true }, [tourBarText, tourBarBtn]);
         state.stageEls.tourBar = tourBar;
@@ -3260,13 +3800,14 @@
     function updateOptChip() {
         const chip = state.stageEls.optChip;
         if (!chip) return;
-        const model = state.pendingModel || (state.chat && state.chat.model) || (state.config && state.config.settings && state.config.settings.model) || '';
+        const curProfile = activeProfile();
+        const model = state.pendingModel || (state.chat && state.chat.model) || defaultModelFor(curProfile) || '';
         const effort = effectivePref('effort');
-        const short = String(model || 'Model').split('/').pop();
+        const short = formatModelDisplay(model, curProfile, { short: true }) || 'Model';
         const text = chip.querySelector('.pa-opt-chip-text');
         if (text) text.textContent = short + (effort ? ' · ' + effort : '');
         chip.classList.toggle('is-warn', !!state.modelsError);
-        chip.title = state.modelsError ? 'Models could not be loaded: ' + state.modelsError : 'Model, thinking, voice and interface';
+        chip.title = state.modelsError ? 'Models could not be loaded: ' + state.modelsError : 'Model, thinking and interface';
     }
 
     // Go to a tab of the full page; compact surfaces open the full page on that tab.
@@ -3282,7 +3823,12 @@
         if (state.chat) return (state.prefs || {})[key] || '';
         const pending = state.pendingPrefs || {};
         if (Object.prototype.hasOwnProperty.call(pending, key)) return pending[key] || '';
-        return ((state.ui && state.ui.defaults) || {})[key] || '';   // what the server gives a new chat
+        const own = ((state.ui && state.ui.defaults) || {})[key] || '';   // what the server gives a new chat
+        if (!own && key === 'work_mode') {
+            const settings = (state.config && state.config.settings) || {};
+            return settings.work_mode_default || 'baller';
+        }
+        return own;
     }
 
     function renderPrefControls() {
@@ -3296,14 +3842,12 @@
                 profilePicker.appendChild(h('option', { value: profile.id, text: profile.label || profile.id }));
             });
             profilePicker.value = activeProfile();
-            profilePicker.hidden = profiles.length < 2;
+            profilePicker.hidden = profiles.length < 2 || !!settings.provider_hidden;
         }
         const effortPicker = state.stageEls.effortPicker;
         if (effortPicker) {
             effortPicker.value = effectivePref('effort') || '';
-            if (!effectivePref('effort') && settings.reasoning_effort) {
-                effortPicker.options[0].textContent = 'Think: ' + settings.reasoning_effort + ' (default)';
-            }
+            effortPicker.options[0].textContent = 'Think: ' + (settings.reasoning_effort || 'high') + ' (default)';
         }
         renderAutoRun();
         updateOptChip();
@@ -3366,6 +3910,129 @@
         superadmin_model_lifecycle: 'Change this model deployment?',
     };
 
+    // The backpropagation (hindsight) judge: reads finished turns backwards from finish to beginning.
+    function renderHindsight(event) {
+        const host = state.streamExtras;
+        if (!host || event.verdict === 'running') return;
+        const judgeTag = formatModelDisplay(event.model || '', null, { aliasName: event.alias_name });
+        const roundTag = (event.max_rounds && event.max_rounds > 1)
+            ? (' · round ' + (event.round || 1) + '/' + event.max_rounds + (event.heavy ? ' (heavy)' : ''))
+            : (event.heavy ? ' · heavy task' : '');
+        const scoreTag = event.score != null ? (' · ' + event.score + '/100') : '';
+        if (event.verdict === 'skipped') {
+            if (ui('turn_stats')) host.appendChild(h('div', { class: 'pa-notice pa-notice-sm pa-hindsight', text: 'Backprop judge skipped' + (event.detail ? ': ' + event.detail : '.') }));
+            return;
+        }
+        if (event.verdict === 'ok') {
+            if (event.audited === false) {
+                if (ui('hindsight')) {
+                    host.appendChild(h('div', {
+                        class: 'pa-notice pa-notice-sm pa-hindsight',
+                        text: 'Backprop judge' + roundTag + ': not audited (judge returned no verified checks).',
+                    }));
+                }
+                return;
+            }
+            if (ui('hindsight')) {
+                const confirmedN = (event.confirmed || []).length;
+                const txt = 'Backprop judge' + roundTag + scoreTag + (judgeTag ? ' (' + judgeTag + ')' : '')
+                    + ': verified finish → beginning' + (confirmedN ? ' (' + confirmedN + ' check' + (confirmedN === 1 ? '' : 's') + ' held up).' : '.');
+                host.appendChild(h('div', { class: 'pa-notice pa-notice-sm pa-hindsight is-ok', text: txt }));
+            }
+            return;
+        }
+        const issues = event.issues || [];
+        const chain = event.backprop_chain || [];
+        const plan = event.remediation_plan || [];
+        const rootTag = event.root_cause_step != null ? (' · root cause: Step ' + event.root_cause_step) : '';
+        const summary = 'Backprop judge' + roundTag + scoreTag + rootTag + (judgeTag ? ' (' + judgeTag + ')' : '')
+            + ': found ' + (issues.length || 'a') + ' issue' + (issues.length === 1 || !issues.length ? '' : 's')
+            + ' — feeding back to orchestrator.';
+        if (!ui('hindsight')) {
+            host.appendChild(h('div', { class: 'pa-notice pa-notice-sm pa-hindsight is-revise', text: summary }));
+            return;
+        }
+        const body = [h('summary', { text: summary })];
+        if (issues.length) {
+            body.push(h('ul', { class: 'pa-hindsight-list' }, issues.map(function (item) { return h('li', { text: item }); })));
+        }
+        if (chain.length) {
+            body.push(h('p', { class: 'pa-muted', text: 'Backpropagation trace (finish → beginning):' }));
+            body.push(h('ul', { class: 'pa-hindsight-list' }, chain.map(function (c) {
+                const stepStr = c.step != null ? ('Step ' + c.step) : 'Step ?';
+                const parts = [stepStr + ' [' + (c.stage || 'synthesis') + ']'];
+                if (c.symptom) parts.push(c.symptom);
+                if (c.root_cause) parts.push('Cause: ' + c.root_cause);
+                if (c.action) parts.push('Fix: ' + c.action);
+                return h('li', { text: parts.join(' — ') });
+            })));
+        }
+        if (plan.length) {
+            body.push(h('p', { class: 'pa-muted', text: 'Remediation plan: ' + plan.join(' → ') }));
+        }
+        if (event.advice) body.push(h('p', { class: 'pa-muted', text: 'Advice: ' + event.advice }));
+        host.appendChild(h('details', { class: 'pa-notice pa-notice-sm pa-hindsight is-revise' }, body));
+    }
+
+    function renderVerifierEvent(event) {
+        const host = streamExtras();
+        if (!host) return;
+        const crit = Array.isArray(event.critical_issues) ? event.critical_issues : [];
+        const warns = Array.isArray(event.warnings) ? event.warnings : [];
+        if (!crit.length && !ui('hindsight')) return;
+        const prev = host.querySelector('.pa-verifier');
+        if (prev) prev.remove();
+        const cls = 'pa-notice pa-notice-sm pa-hindsight pa-verifier ' + (crit.length ? 'is-revise' : 'is-ok');
+        const label = event.summary || (crit.length ? ('Scientific audit flagged ' + crit.length + ' critical issue(s).') : 'Deterministic scientific audit passed.');
+        if (!crit.length && !warns.length) {
+            host.appendChild(h('div', { class: cls, text: '✓ ' + label }));
+            return;
+        }
+        const items = crit.map(function (c) { return h('li', { text: '[CRITICAL] ' + c }); })
+            .concat(warns.slice(0, 4).map(function (w) { return h('li', { text: '[WARN] ' + w }); }));
+        host.appendChild(h('details', { class: cls }, [
+            h('summary', { text: (crit.length ? '⚠ ' : '✓ ') + label }),
+            h('ul', { class: 'pa-hindsight-list' }, items),
+        ]));
+    }
+
+    function renderHeliosEvent(event) {
+        const host = state.streamExtras;
+        if (!host) return;
+        const prev = host.querySelector('.pa-helios-pill');
+        if (prev) prev.remove();
+        const modelTag = formatModelDisplay(event.model || '', null, { aliasName: event.alias_name });
+        const status = event.status || '';
+        if (status === 'running') {
+            host.appendChild(h('div', { class: 'pa-helios-pill is-running' }, [
+                h('span', { class: 'pa-helios-dot' }),
+                h('span', { text: 'Helios visualizing session in parallel' + (modelTag ? ' · ' + modelTag : '') + '…' }),
+            ]));
+            return;
+        }
+        if (status === 'deferred') {
+            const why = event.reason === 'orchestrator_handled_visuals'
+                ? 'Orchestrator produced primary visual artifact'
+                : 'suppressed by Orchestrator';
+            host.appendChild(h('div', { class: 'pa-helios-pill is-deferred' }, [
+                h('span', { text: '✦ Helios deferred · ' + why }),
+            ]));
+            return;
+        }
+        if (status === 'done' && event.uid) {
+            const btn = h('button', {
+                type: 'button',
+                class: 'pa-helios-pill is-done',
+                onclick: function () { frameOpen(event.uid, event.version || null); },
+            }, [
+                h('span', { class: 'pa-helios-spark', text: '✦' }),
+                h('span', { text: (event.title || 'Helios · Session Canvas') + (event.version ? ' · v' + event.version : '') + (modelTag ? ' · ' + modelTag : '') }),
+                h('span', { class: 'pa-helios-open', text: 'View' }),
+            ]);
+            host.appendChild(btn);
+        }
+    }
+
     function renderApprovalCard(event) {
         const card = h('div', { class: 'pa-approval' });
         const head = h('div', { class: 'pa-approval-head' }, [
@@ -3412,17 +4079,23 @@
     }
 
     function renderSubCard(event) {
-        const card = h('div', { class: 'pa-sub-card role-' + (event.role || 'general') + ' is-running' });
+        const tierCls = event.is_team_lead ? ' is-team-lead' : (event.parent_sub_id ? ' is-tier2' : '');
+        const card = h('div', { class: 'pa-sub-card role-' + (event.role || 'general') + tierCls + ' is-running' });
         const text = h('div', { class: 'pa-sub-text' });
         const chips = h('div', { class: 'pa-sub-chips' });
         const meta = h('span', { class: 'pa-sub-meta', text: 'working…' });
-        const model = h('span', { class: 'pa-sub-meta pa-sub-model', text: event.model || '', title: event.endpoint || '' });
+        const model = h('span', {
+            class: 'pa-sub-meta pa-sub-model',
+            text: formatModelDisplay(event.model || '', null, { aliasName: event.alias_name }),
+            title: isAdminUser() ? (event.endpoint || '') : '',
+        });
         const roleLabel = event.role_label || event.role || 'Helper';
+        const prefix = event.is_team_lead ? '★ ' : (event.parent_sub_id ? '↳ ' : '');
         const headKids = [
-            h('span', { class: 'pa-sub-role', text: event.codename || roleLabel }),
+            h('span', { class: 'pa-sub-role', text: prefix + (event.codename || roleLabel) }),
         ];
         if (event.codename) {
-            headKids.push(h('span', { class: 'pa-sub-meta', text: roleLabel }));
+            headKids.push(h('span', { class: 'pa-sub-meta', text: (event.is_team_lead ? 'Team Lead · ' : '') + roleLabel }));
         }
         headKids.push(model, meta);
         card.appendChild(h('div', { class: 'pa-sub-head' }, headKids));
@@ -3481,12 +4154,13 @@
             const card = state.subCards[event.sub_id];
             if (!card) return true;
             if (event.model && card._els.model) {
-                card._els.model.textContent = event.model;
-                card._els.model.title = event.endpoint || '';
+                card._els.model.textContent = formatModelDisplay(event.model, null, { aliasName: event.alias_name });
+                card._els.model.title = isAdminUser() ? (event.endpoint || '') : '';
             }
             if (event.type === 'subagent_notice') {
                 // The agent's own endpoint failed; it continues on the chat's endpoint.
-                card._els.chips.appendChild(h('span', { class: 'pa-sub-chip is-error', text: 'fallback → ' + (event.model || 'chat model'), title: event.text || '' }));
+                const fbModel = formatModelDisplay(event.model || '', null, { aliasName: event.alias_name }) || 'chat model';
+                card._els.chips.appendChild(h('span', { class: 'pa-sub-chip is-error', text: 'fallback → ' + fbModel, title: event.text || '' }));
             } else if (event.type === 'subagent_delta') {
                 card._text += event.text || '';
                 card._els.text.textContent = card._text.slice(-1800);
@@ -3496,8 +4170,13 @@
                 card.classList.remove('is-running');
                 card.classList.add(event.ok ? 'is-done' : 'is-error');
                 card._els.meta.textContent = event.ok
-                    ? ('done · ' + (event.duration_s != null ? event.duration_s + 's' : '') + (event.tools_used ? ' · ' + event.tools_used + ' tools' : ''))
-                    : ('failed' + (event.error ? ': ' + event.error : ''));
+                    ? ('done · ' + (event.duration_s != null ? event.duration_s + 's' : '')
+                        + (event.tools_used ? ' · ' + event.tools_used + ' tools' : '')
+                        + (event.children_spawned ? ' · ' + event.children_spawned + ' subagents' : '')
+                        + (event.jobs_used ? ' · ' + event.jobs_used + ' jobs' : ''))
+                    : (event.partial
+                        ? ('partial salvaged' + (event.tools_used ? ' · ' + event.tools_used + ' tools' : '') + (event.error ? ' (' + event.error + ')' : ''))
+                        : ('failed' + (event.error ? ': ' + event.error : '')));
                 if (event.answer) {
                     clear(card._els.text);
                     card._els.text.appendChild(renderMarkdown(event.answer));
@@ -3523,7 +4202,7 @@
                     renderArtifactsPanel(state.stageEls.panels.artifacts);
                 }
             }
-            // Copilot decides what to show: display "panel" (or show_artifact) opens the side frame;
+            // Pandora decides what to show: display "panel" (or show_artifact) opens the side frame;
             // an artifact already open there is refreshed in place.
             const wantsFrame = event.type === 'show_artifact' || event.display === 'panel';
             frameRefresh(event.uid).then(function (refreshed) {
@@ -3557,7 +4236,8 @@
         if (event.type === 'retry' || event.type === 'context') {
             if (extras) {
                 const text = event.type === 'retry'
-                    ? 'Model endpoint busy' + (event.http_status ? ' (HTTP ' + event.http_status + ')' : '') + ' — retry ' + event.attempt + ' in ' + event.wait_s + 's…'
+                    ? 'Model endpoint busy' + (event.http_status ? ' (HTTP ' + event.http_status + ')' : '')
+                        + ' — retry ' + event.attempt + (event.max_retries ? '/' + event.max_retries : '') + ' in ' + event.wait_s + 's…'
                     : (event.detail || 'Older messages were left out to fit the context.');
                 extras.appendChild(h('div', { class: 'pa-harness-note', role: 'status', text: text }));
             }
@@ -3580,7 +4260,7 @@
     // Right-hand sidebar on the full page: the plan and the chat's tool calls. Each section is opted
     // in or out with its button in the top bar (state.ui.rail, kept per user on the server):
     //   rail.plan  true = shown, false = off (a new plan only marks the button), missing = opens itself
-    //              when Copilot makes a plan
+    //              when Pandora makes a plan
     //   rail.tools true = shown, otherwise off
     // Other surfaces keep the inline plan card.
     // ---------------------------------------------------------------------
@@ -3688,7 +4368,7 @@
         els.planBarTrack.setAttribute('aria-valuemax', String(total));
         els.planFoot.hidden = !total;
         if (!total) {
-            body.appendChild(h('p', { class: 'pa-dock-empty', text: 'No plan in this chat yet. For longer tasks Copilot writes one here and ticks off each step.' }));
+            body.appendChild(h('p', { class: 'pa-dock-empty', text: 'No plan in this chat yet. For longer tasks Pandora writes one here and ticks off each step.' }));
             return;
         }
         const list = h('ol', { class: 'pa-plan-list' });
@@ -3756,7 +4436,7 @@
         const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
         clear(body);
         if (!data.total) {
-            body.appendChild(h('p', { class: 'pa-dock-empty', text: state.chat ? 'No tool calls in this chat yet.' : 'The tools Copilot calls in a chat show up here, live.' }));
+            body.appendChild(h('p', { class: 'pa-dock-empty', text: state.chat ? 'No tool calls in this chat yet.' : 'The tools Pandora calls in a chat show up here, live.' }));
             return;
         }
         data.turns.forEach(function (turn) {
@@ -3778,7 +4458,7 @@
             ]));
         });
         if (!body.children.length) body.appendChild(h('p', { class: 'pa-dock-empty', text: 'No tool call matches the filter.' }));
-        if (atEnd || data.running) body.scrollTop = body.scrollHeight;
+        if (atEnd) body.scrollTop = body.scrollHeight;
     }
 
     function dockToolItem(entry) {
@@ -4241,14 +4921,46 @@
         const host = h('div', { class: 'pa-chat' });
         const workspace = h('div', { class: 'pa-chat-workspace' });
         const chatColumn = h('div', { class: 'pa-chat-column' });
-        state.stageEls.messages = h('div', { class: 'pa-messages', role: 'log', 'aria-live': 'polite' });
+        const messagesEl = h('div', { class: 'pa-messages', role: 'log', 'aria-live': 'polite' });
+        state.stageEls.messages = messagesEl;
+        messagesEl.addEventListener('scroll', function () {
+            const gap = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+            state.autoScroll = gap < 64;
+            syncScrollBtn();
+        }, { passive: true });
+        messagesEl.addEventListener('wheel', function (ev) {
+            if (ev.deltaY < 0) {
+                state.autoScroll = false;
+                syncScrollBtn();
+            }
+        }, { passive: true });
+        messagesEl.addEventListener('touchmove', function () {
+            const gap = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+            if (gap > 20) {
+                state.autoScroll = false;
+                syncScrollBtn();
+            }
+        }, { passive: true });
+        const scrollBtn = h('button', {
+            type: 'button',
+            class: 'pa-scroll-bottom',
+            hidden: true,
+            text: '↓ Jump to latest',
+            onclick: function () {
+                state.autoScroll = true;
+                messagesEl.scrollTo({ top: messagesEl.scrollHeight, behavior: 'smooth' });
+                syncScrollBtn();
+            },
+        });
+        state.stageEls.scrollBtn = scrollBtn;
         state.stageEls.error = h('div', { class: 'pa-error-host' });
         chatColumn.appendChild(state.stageEls.error);
         state.stageEls.contextBar = h('div', { class: 'pa-context-bar' });
         chatColumn.appendChild(state.stageEls.contextBar);
         state.stageEls.planHost = h('div', { class: 'pa-plan-host', hidden: true });
         chatColumn.appendChild(state.stageEls.planHost);
-        chatColumn.appendChild(state.stageEls.messages);
+        chatColumn.appendChild(messagesEl);
+        chatColumn.appendChild(scrollBtn);
         chatColumn.appendChild(buildComposer());
         workspace.appendChild(chatColumn);
         host.appendChild(workspace);
@@ -4354,7 +5066,7 @@
         clear(host);
         host.appendChild(h('div', { class: 'pa-panel-head' }, [
             h('div', {}, [h('h2', { text: 'Runs' }),
-                h('p', { class: 'pa-muted', text: 'Jobs Copilot proposed or that you submitted from this workspace. Output is read live from the job.' })]),
+                h('p', { class: 'pa-muted', text: 'Jobs Pandora proposed or that you submitted from this workspace. Output is read live from the job.' })]),
             button('', 'pa-icon-btn', function () { renderRunsPanel(host); }, 'refresh'),
         ]));
         const list = h('div', { class: 'pa-runs-list' });
@@ -4365,7 +5077,7 @@
                 const jobs = (response.result && response.result.jobs) || [];
                 clear(list);
                 if (!jobs.length) {
-                    list.appendChild(h('p', { class: 'pa-muted', text: 'No jobs yet. Ask Copilot to propose a model run.' }));
+                    list.appendChild(h('p', { class: 'pa-muted', text: 'No jobs yet. Ask Pandora to propose a model run.' }));
                     return;
                 }
                 jobs.forEach(function (job) {
@@ -4432,7 +5144,7 @@
                     return h('span', { class: 'pa-kind', text: label });
                 })),
                 h('div', { class: 'pa-model-actions' }, [
-                    button('Ask Copilot', 'pa-btn pa-btn-sm', function () {
+                    button('Ask Pandora', 'pa-btn pa-btn-sm', function () {
                         state.stageEls.input.value = isCustom
                             ? 'Inspect custom model ' + model.id + ' (' + (model.short_name || model.name) +
                                 ') with get_custom_model, ask me for its required inputs, and propose a run.'
@@ -4465,22 +5177,34 @@
             }
             return card;
         };
+        const isHostedModel = function (m) {
+            if (!m) return false;
+            if (m.is_library_managed || m.library_id || m.source === 'hosted') return true;
+            const loc = m.runs_on;
+            if (loc && (loc.label === 'FyreFly Cloud GPU' || loc.label === 'FyreFly Cloud CPU' || loc.kind === 'cloud' || loc.kind === 'local-container' || loc.kind === 'lan' || loc.kind === 'local-worker' || loc.kind === 'self-hosted')) {
+                return true;
+            }
+            return /\(FyreFly Cloud (?:GPU|CPU)\)|\(self-hosted\)/i.test(String(m.name || m.short_name || ''));
+        };
         const render = function () {
             clear(list);
             const showInactive = filter.querySelector('input').checked;
-            const visibleCustom = customModels.filter(function (m) { return showInactive || m.active; });
-            const visible = models.filter(function (m) { return showInactive || m.active; });
-            if (!visible.length && !visibleCustom.length) {
+            const visibleCustomAll = customModels.filter(function (m) { return showInactive || m.active; });
+            const hostedModels = visibleCustomAll.filter(isHostedModel);
+            const trueCustom = visibleCustomAll.filter(function (m) { return !isHostedModel(m); });
+            const visibleBuiltin = models.filter(function (m) { return showInactive || m.active; });
+            const normalModels = visibleBuiltin.concat(hostedModels);
+            if (!normalModels.length && !trueCustom.length) {
                 list.appendChild(h('p', { class: 'pa-muted', text: 'No model matches.' }));
                 return;
             }
-            if (visibleCustom.length) {
-                list.appendChild(h('h3', { class: 'pa-section-label', text: 'Custom & Self-Hosted Models · ' + visibleCustom.length }));
-                visibleCustom.forEach(function (m) { list.appendChild(renderCard(m, true)); });
+            if (normalModels.length) {
+                list.appendChild(h('h3', { class: 'pa-section-label', text: 'Models · ' + normalModels.length }));
+                normalModels.forEach(function (m) { list.appendChild(renderCard(m, false)); });
             }
-            if (visible.length) {
-                if (visibleCustom.length) list.appendChild(h('h3', { class: 'pa-section-label', text: 'Built-in Models · ' + visible.length }));
-                visible.forEach(function (m) { list.appendChild(renderCard(m, false)); });
+            if (trueCustom.length) {
+                list.appendChild(h('h3', { class: 'pa-section-label', text: 'Custom Models · ' + trueCustom.length }));
+                trueCustom.forEach(function (m) { list.appendChild(renderCard(m, true)); });
             }
         };
         filter.querySelector('input').addEventListener('change', render);
@@ -4605,7 +5329,7 @@
         host.appendChild(h('h3', { class: 'pa-section-title', text: 'Live 3D / sequence' }));
         const card = h('div', { class: 'pa-context-card pa-viewer-card' });
         if (!attached) {
-            card.appendChild(h('p', { class: 'pa-muted', text: 'Open a structure in the 3D visualizer or a project. Copilot will attach the full structure and sequence automatically.' }));
+            card.appendChild(h('p', { class: 'pa-muted', text: 'Open a structure in the 3D visualizer or a project. Pandora will attach the full structure and sequence automatically.' }));
         } else {
             const rows = [
                 ['Structure', viewer.name || 'Live structure'],
@@ -4634,7 +5358,7 @@
             state.context = currentContext();
             renderContextPanel(host);
         });
-        card.appendChild(h('label', { class: 'pa-check' }, [attach, h('span', { text: 'Send full structure + sequence to Copilot' })]));
+        card.appendChild(h('label', { class: 'pa-check' }, [attach, h('span', { text: 'Send full structure + sequence to Pandora' })]));
         host.appendChild(card);
         const actions = h('div', { class: 'pa-viewer-actions' }, [
             button('Refresh snapshot', 'pa-btn', function () {
@@ -4700,13 +5424,20 @@
     }
 
     // ---------------------------------------------------------------------
-    // stats
+    // stats (improved token telemetry: roles, cache hits, reasoning, per-chat)
     // ---------------------------------------------------------------------
     async function renderStatsPanel(host) {
         clear(host);
         const head = h('div', { class: 'pa-panel-head' }, [
-            h('div', {}, [h('h2', { text: 'Usage' }), h('p', { class: 'pa-muted', text: 'Provider-reported tokens and cost only; nothing is estimated.' })]),
+            h('div', {}, [h('h2', { text: 'Token statistics' }),
+                h('p', { class: 'pa-muted', text: 'Provider-reported tokens across orchestrator, subagents and backprop judge; nothing is estimated.' })]),
         ]);
+        const scopeSel = h('select', { class: 'pa-select', 'aria-label': 'Scope' }, [
+            h('option', { value: 'all', text: 'All chats' }),
+        ]);
+        if (state.chat && state.chat.id) {
+            scopeSel.appendChild(h('option', { value: String(state.chat.id), text: 'Current chat: ' + (state.chat.title || '#' + state.chat.id) }));
+        }
         const days = h('select', { class: 'pa-select', 'aria-label': 'Period' }, [
             h('option', { value: '7', text: '7 days' }),
             h('option', { value: '30', text: '30 days', selected: true }),
@@ -4714,7 +5445,7 @@
             h('option', { value: '365', text: '1 year' }),
             h('option', { value: '0', text: 'All time' }),
         ]);
-        head.appendChild(days);
+        head.appendChild(h('div', { class: 'pa-settings-actions' }, [scopeSel, days]));
         host.appendChild(head);
         const content = h('div', { class: 'pa-stats' });
         host.appendChild(content);
@@ -4722,46 +5453,140 @@
             clear(content);
             content.appendChild(h('p', { class: 'pa-muted', text: 'Loading…' }));
             try {
-                const data = await api('GET', '/stats?days=' + days.value);
+                const qs = 'days=' + encodeURIComponent(days.value)
+                    + (scopeSel.value !== 'all' ? '&chat_id=' + encodeURIComponent(scopeSel.value) : '');
+                const data = await api('GET', '/stats?' + qs);
                 clear(content);
                 const totals = data.totals || {};
                 const cards = h('div', { class: 'pa-stat-grid' });
-                [['Rounds', totals.rounds], ['Input tokens', totals.input_tokens], ['Output tokens', totals.output_tokens],
-                 ['Total tokens', totals.total_tokens], ['Reported cost', totals.cost]].forEach(function (pair) {
-                    cards.appendChild(h('div', { class: 'pa-stat-card' }, [
-                        h('span', { class: 'pa-stat-label', text: pair[0] }),
-                        h('strong', { text: String(pair[1] == null ? 0 : pair[1]) }),
+                const hitLabel = totals.cache_hit_rate ? (' (' + totals.cache_hit_rate + '% hit)') : '';
+                const avgLabel = totals.avg_tokens_per_round ? (' · ' + formatTokens(totals.avg_tokens_per_round) + '/round') : '';
+                [
+                    ['Total tokens', formatTokens(totals.total_tokens || 0), (totals.total_tokens || 0).toLocaleString() + ' total'],
+                    ['Input / Output', formatTokens(totals.input_tokens || 0) + ' / ' + formatTokens(totals.output_tokens || 0),
+                        (totals.input_tokens || 0).toLocaleString() + ' in · ' + (totals.output_tokens || 0).toLocaleString() + ' out'],
+                    ['Cache read', formatTokens(totals.cache_read || 0) + hitLabel,
+                        (totals.cache_read || 0).toLocaleString() + ' cached input tokens'],
+                    ['Reasoning', formatTokens(totals.reasoning_tokens || 0),
+                        (totals.reasoning_tokens || 0).toLocaleString() + ' thinking tokens'],
+                    ['Rounds', String(totals.rounds || 0) + avgLabel, 'LLM calls across all roles'],
+                    ['Reported cost', formatCost(totals.cost || 0), 'Provider-reported USD'],
+                ].forEach(function (triple) {
+                    cards.appendChild(h('div', { class: 'pa-stat-card', title: triple[2] }, [
+                        h('span', { class: 'pa-stat-label', text: triple[0] }),
+                        h('strong', { text: triple[1] }),
                     ]));
                 });
                 content.appendChild(cards);
+
+                // Breakdown by role: Orchestrator vs Subagents vs Backprop Judge
+                const byRole = data.by_role || {};
+                const roleDefs = [
+                    ['orchestrator', 'Main orchestrator'],
+                    ['subagents', 'Subagents'],
+                    ['judge', 'Backprop judge'],
+                    ['helios', 'Helios visualizer'],
+                ];
+                const activeRoles = roleDefs.filter(function (p) { return (byRole[p[0]] && byRole[p[0]].total_tokens > 0); });
+                if (activeRoles.length) {
+                    content.appendChild(h('h3', { class: 'pa-section-title', text: 'By role' }));
+                    const rTable = h('table', { class: 'pa-table' }, [
+                        h('thead', {}, [h('tr', {}, [
+                            h('th', { text: 'Role' }), h('th', { text: 'Rounds' }), h('th', { text: 'Input' }),
+                            h('th', { text: 'Output' }), h('th', { text: 'Cached' }), h('th', { text: 'Reasoning' }),
+                            h('th', { text: 'Total' }), h('th', { text: 'Cost' }),
+                        ])]),
+                    ]);
+                    const rBody = h('tbody');
+                    activeRoles.forEach(function (pair) {
+                        const r = byRole[pair[0]] || {};
+                        rBody.appendChild(h('tr', {}, [
+                            h('td', { text: pair[1] }),
+                            h('td', { text: String(r.rounds || 0) }),
+                            h('td', { text: formatTokens(r.input_tokens || 0) }),
+                            h('td', { text: formatTokens(r.output_tokens || 0) }),
+                            h('td', { text: formatTokens(r.cache_read || 0) }),
+                            h('td', { text: formatTokens(r.reasoning_tokens || 0) }),
+                            h('td', { text: formatTokens(r.total_tokens || 0) }),
+                            h('td', { text: formatCost(r.cost || 0) }),
+                        ]));
+                    });
+                    rTable.appendChild(rBody);
+                    content.appendChild(rTable);
+                }
+
+                // Breakdown by model
                 const models = data.by_model || [];
                 if (models.length) {
+                    content.appendChild(h('h3', { class: 'pa-section-title', text: 'By model' }));
                     const table = h('table', { class: 'pa-table' }, [
-                        h('thead', {}, [h('tr', {}, [h('th', { text: 'Model' }), h('th', { text: 'Rounds' }), h('th', { text: 'Tokens' }), h('th', { text: 'Cost' })])]),
+                        h('thead', {}, [h('tr', {}, [
+                            h('th', { text: 'Model' }), h('th', { text: 'Rounds' }), h('th', { text: 'Input' }),
+                            h('th', { text: 'Output' }), h('th', { text: 'Cached' }), h('th', { text: 'Reasoning' }),
+                            h('th', { text: 'Total' }), h('th', { text: 'Cost' }),
+                        ])]),
                     ]);
                     const tbody = h('tbody');
                     models.forEach(function (row) {
                         tbody.appendChild(h('tr', {}, [
-                            h('td', { text: row.model || 'unknown' }),
+                            h('td', { text: formatModelDisplay(row.model) || 'unknown' }),
                             h('td', { text: String(row.rounds || 0) }),
-                            h('td', { text: String(row.total_tokens || 0) }),
-                            h('td', { text: String(row.cost || 0) }),
+                            h('td', { text: formatTokens(row.input_tokens || 0) }),
+                            h('td', { text: formatTokens(row.output_tokens || 0) }),
+                            h('td', { text: formatTokens(row.cache_read || 0) }),
+                            h('td', { text: formatTokens(row.reasoning_tokens || 0) }),
+                            h('td', { text: formatTokens(row.total_tokens || 0) }),
+                            h('td', { text: formatCost(row.cost || 0) }),
                         ]));
                     });
                     table.appendChild(tbody);
                     content.appendChild(table);
                 }
+
+                // Daily chart
                 const daysRows = data.by_day || [];
                 if (daysRows.length) {
                     const max = Math.max.apply(null, daysRows.map(function (row) { return row.tokens || 0; }).concat([1]));
                     const chart = h('div', { class: 'pa-chart' });
                     daysRows.forEach(function (row) {
-                        const bar = h('div', { class: 'pa-chart-bar', title: row.day + ': ' + row.tokens + ' tokens' });
+                        const title = row.day + ': ' + (row.tokens || 0).toLocaleString() + ' tokens'
+                            + (row.cache_read ? ' (' + formatTokens(row.cache_read) + ' cached)' : '')
+                            + (row.rounds ? ' · ' + row.rounds + ' rounds' : '')
+                            + (row.cost ? ' · ' + formatCost(row.cost) : '');
+                        const bar = h('div', { class: 'pa-chart-bar', title: title });
                         bar.style.height = Math.max(2, Math.round((row.tokens / max) * 100)) + '%';
                         chart.appendChild(bar);
                     });
                     content.appendChild(h('h3', { class: 'pa-section-title', text: 'Tokens per day' }));
                     content.appendChild(chart);
+                }
+
+                // Top chats
+                const topChats = data.top_chats || [];
+                if (scopeSel.value === 'all' && topChats.length) {
+                    content.appendChild(h('h3', { class: 'pa-section-title', text: 'Top chats' }));
+                    const cTable = h('table', { class: 'pa-table' }, [
+                        h('thead', {}, [h('tr', {}, [
+                            h('th', { text: 'Chat' }), h('th', { text: 'Rounds' }),
+                            h('th', { text: 'Cached' }), h('th', { text: 'Tokens' }), h('th', { text: 'Cost' }),
+                        ])]),
+                    ]);
+                    const cBody = h('tbody');
+                    topChats.forEach(function (row) {
+                        const openBtn = button(row.title || ('Chat #' + row.chat_id), 'pa-link-btn', function () {
+                            setTab('chat');
+                            openChat(row.chat_id);
+                        });
+                        cBody.appendChild(h('tr', {}, [
+                            h('td', {}, [openBtn]),
+                            h('td', { text: String(row.rounds || 0) }),
+                            h('td', { text: formatTokens(row.cache_read || 0) }),
+                            h('td', { text: formatTokens(row.tokens || 0) }),
+                            h('td', { text: formatCost(row.cost || 0) }),
+                        ]));
+                    });
+                    cTable.appendChild(cBody);
+                    content.appendChild(cTable);
                 }
             } catch (err) {
                 clear(content);
@@ -4769,6 +5594,7 @@
             }
         };
         days.addEventListener('change', load);
+        scopeSel.addEventListener('change', load);
         load();
     }
 
@@ -4809,6 +5635,102 @@
         return node;
     }
 
+    function renderHeliosSettingsSection(isAdmin) {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const hRoute = (config.routes && config.routes.helios) || null;
+        const hRouteLabel = hRoute
+            ? (formatModelDisplay(hRoute.model || '', hRoute.profile, { aliasName: hRoute.alias_name }) || hRoute.label || 'Active')
+            : 'Off';
+        const node = section('Helios · Parallel Session Visualizer',
+            'Runs in parallel alongside the orchestrator to turn session results, bio-model scores, and evidence pillars into a live, versioned Apple-HIG Session Canvas artifact.');
+        node.classList.add('pa-hig-card', 'pa-helios-card');
+
+        const routeRow = h('div', { class: 'pa-hig-status-banner' }, [
+            h('span', { class: 'pa-helios-badge', text: '✦ Helios' }),
+            h('span', { class: 'pa-hig-status-text', text: 'Active route: ' + hRouteLabel + (hRoute && hRoute.source ? ' (' + hRoute.source + ')' : '') }),
+            h('span', { class: 'pa-hig-pill', text: (settings.helios_visualizer || 'auto').toUpperCase() }),
+        ]);
+        node.appendChild(routeRow);
+
+        if (!isAdmin) {
+            node.appendChild(h('p', {
+                class: 'pa-muted',
+                text: 'In Auto mode, Helios visualizes each session automatically unless Pandora already created a dedicated visual artifact (or you switch Helios off per chat in the composer). Click “✦ Visualize with Helios” in the Artifacts tab anytime to refresh.',
+            }));
+            return node;
+        }
+
+        const modeSel = h('select', { class: 'pa-select' });
+        [
+            ['auto', 'Auto – visualize in parallel unless the Orchestrator creates a visual artifact (recommended)'],
+            ['always', 'Always – refresh the Helios Session Canvas on every substantive turn'],
+            ['off', 'Off – only run when the user clicks “✦ Visualize with Helios”'],
+        ].forEach(function (pair) { modeSel.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        modeSel.value = settings.helios_visualizer || 'auto';
+
+        const profSel = h('select', { class: 'pa-select' });
+        profSel.appendChild(h('option', { value: '', text: 'Auto (auto-detect ★ Helios alias, else fast agent)' }));
+        profSel.appendChild(h('option', { value: 'alias', text: '★ Custom model alias' }));
+        (config.profiles || []).forEach(function (p) {
+            profSel.appendChild(h('option', { value: p.id, text: (p.label || p.id) + (p.main ? ' (main)' : '') }));
+        });
+        profSel.value = settings.helios_profile || '';
+
+        const modelInput = h('input', {
+            type: 'text',
+            value: settings.helios_model || '',
+            spellcheck: 'false',
+            placeholder: 'Empty: auto-detect ★ Helios alias · or alias:helios / model id',
+        });
+        const aliasChips = h('div', { class: 'pa-placeholder-chips' });
+        enabledAliases().forEach(function (a) {
+            const chip = h('button', {
+                type: 'button',
+                class: 'pa-ph-chip' + (modelInput.value === 'alias:' + a.id ? ' is-active' : ''),
+                text: '★ ' + a.name,
+                onclick: function () {
+                    profSel.value = 'alias';
+                    modelInput.value = 'alias:' + a.id;
+                    aliasChips.querySelectorAll('.pa-ph-chip').forEach(function (c) { c.classList.toggle('is-active', c === chip); });
+                },
+            });
+            aliasChips.appendChild(chip);
+        });
+
+        const status = h('div', { class: 'pa-settings-status', role: 'status' });
+        const save = button('Save Helios settings', 'pa-btn pa-btn-primary', async function () {
+            status.textContent = 'Saving…';
+            try {
+                const data = await api('PUT', '/settings', {
+                    helios_visualizer: modeSel.value,
+                    helios_profile: profSel.value,
+                    helios_model: modelInput.value.trim(),
+                });
+                state.config.settings = data.settings;
+                if (data.routes) state.config.routes = data.routes;
+                renderHeliosPicker();
+                status.textContent = 'Saved. Helios will use this route on the next turn.';
+            } catch (err) { status.textContent = err.message; }
+        }, 'check');
+
+        const form = h('div', { class: 'pa-settings-form' }, [
+            field('Visualization mode', modeSel, 'Respects Orchestrator yield: in Auto mode, if the Orchestrator builds its own HTML/SVG/Mermaid/3D artifact or calls helios_control, Helios defers cleanly.'),
+            h('div', { class: 'pa-field-row' }, [
+                field('Helios endpoint profile', profSel),
+                field('Helios model or alias', modelInput),
+            ]),
+            aliasChips.children.length ? h('div', { class: 'pa-field' }, [
+                h('span', { class: 'pa-field-label', text: 'Quick-pick alias' }),
+                aliasChips,
+            ]) : null,
+            h('div', { class: 'pa-settings-actions' }, [save]),
+            status,
+        ]);
+        node.appendChild(form);
+        return node;
+    }
+
     function renderSettingsPanel(host) {
         clear(host);
         const config = state.config;
@@ -4819,43 +5741,105 @@
         }
         const settings = config.settings || {};
         const isAdmin = !!(config.user && config.user.is_admin);
-        const shell = h('div', { class: 'pa-settings-shell' });
-        shell.appendChild(h('div', { class: 'pa-panel-head' }, [
-            h('div', {}, [h('h2', { text: 'Copilot settings' }),
-                h('p', { class: 'pa-muted', text: isAdmin
-                    ? 'Choose a provider and model, add API keys, and tune the harness. Keys are sealed on the server and never shown again.'
-                    : 'Only an administrator can change the provider, keys and harness.' })]),
-            button('Guided setup', 'pa-btn', function () { openSetup(isAdmin ? 'model' : 'level'); }, 'check'),
+        const shell = h('div', { class: 'pa-settings-shell pa-hig-settings' });
+        shell.appendChild(h('div', { class: 'pa-panel-head pa-hig-panel-head' }, [
+            h('div', {}, [
+                h('h2', { text: 'Pandora Settings' }),
+                h('p', {
+                    class: 'pa-muted',
+                    text: isAdmin
+                        ? 'Configure models, agent routing, the Pandora harness, Helios visualization, and runtimes.'
+                        : 'Personalize your Pandora workspace and Helios session visualizer.',
+                }),
+            ]),
+            isAdmin ? button('Guided setup', 'pa-btn', function () { openSetup('model'); }, 'check') : null,
         ]));
+
+        // Non-admin users only see their own workspace preferences (never admin-only provider/key/harness forms).
+        if (!isAdmin) {
+            shell.appendChild(renderInterfaceSection());
+            shell.appendChild(renderHeliosSettingsSection(false));
+            const orch = (config.routes && config.routes.orchestrator) || null;
+            const modelName = orch
+                ? (formatModelDisplay(orch.model || '', orch.profile, { aliasName: orch.alias_name }) || 'Managed by administrator')
+                : 'Managed by administrator';
+            const infoCard = section('Workspace Status', 'Model endpoints, API keys, and the agent harness are managed by your Phonos administrator.');
+            infoCard.classList.add('pa-hig-card');
+            infoCard.appendChild(h('div', { class: 'pa-hig-kv-list' }, [
+                h('div', { class: 'pa-hig-kv-row' }, [h('span', { text: 'Default model' }), h('strong', { text: modelName })]),
+                h('div', { class: 'pa-hig-kv-row' }, [h('span', { text: 'Helios visualizer' }), h('strong', { text: (settings.helios_visualizer || 'auto').toUpperCase() })]),
+                h('div', { class: 'pa-hig-kv-row' }, [h('span', { text: 'Interface level' }), h('strong', { text: (UI_LABELS[state.ui.level] && UI_LABELS[state.ui.level][0]) || state.ui.level })]),
+            ]));
+            shell.appendChild(infoCard);
+            host.appendChild(shell);
+            return;
+        }
+
         if (settings.env_locked) {
             shell.appendChild(h('div', { class: 'pa-notice', text: 'PHONOS_AGENT_BASE_URL / PHONOS_AGENT_API_KEY is set in the server environment; those values win over this form.' }));
         }
-        shell.appendChild(renderInterfaceSection());
-        shell.appendChild(renderEnableCard());
-        shell.appendChild(renderProviderSection(host));
-        if (isAdmin) shell.appendChild(renderKeysSection(host));
-        if (isAdmin) shell.appendChild(renderDatabaseKeysSection());
-        const rank = levelRank(state.ui.level);
-        // Deeper settings appear with the interface level; they are never needed to chat.
-        if (rank >= 1) {
-            shell.appendChild(renderProfilesSection());
-            shell.appendChild(renderCoworkSettings());
-        }
-        if (rank >= 2) {
-            shell.appendChild(renderHarnessSection());
-            shell.appendChild(renderConnectionsSection());
-        }
-        if (rank < 2) {
-            shell.appendChild(h('p', { class: 'pa-muted pa-settings-more', text: rank === 0
-                ? 'Endpoint profiles, cowork options, the harness prompt and connections appear with the Standard and Expert interface levels.'
-                : 'The harness prompt and connections (Neo4j, literature, embeddings) appear with the Expert interface level.' }));
-        }
+
+        // Apple System Settings segmented category navigation for administrators
+        const cats = [
+            { id: 'harness', label: 'Harness & Loop' },
+            { id: 'helios', label: '✦ Helios & Artifacts' },
+            { id: 'models', label: 'Models & Routing' },
+            { id: 'general', label: 'General & UI' },
+            { id: 'keys', label: 'Keys & Connections' },
+        ];
+        const activeCat = cats.some(function (c) { return c.id === state.settingsCat; }) ? state.settingsCat : 'harness';
+        state.settingsCat = activeCat;
+        const segBar = h('div', { class: 'pa-hig-segbar', role: 'tablist', 'aria-label': 'Settings categories' });
+        const bodyHost = h('div', { class: 'pa-hig-settings-body' });
+
+        const drawCat = function (catId) {
+            state.settingsCat = catId;
+            segBar.querySelectorAll('.pa-hig-seg-btn').forEach(function (b) {
+                const on = b.dataset.cat === catId;
+                b.classList.toggle('is-active', on);
+                b.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            clear(bodyHost);
+            if (catId === 'harness') {
+                bodyHost.appendChild(renderHarnessSection());
+                bodyHost.appendChild(renderCoworkSettings());
+            } else if (catId === 'helios') {
+                bodyHost.appendChild(renderHeliosSettingsSection(true));
+            } else if (catId === 'models') {
+                bodyHost.appendChild(renderProviderSection(host));
+                bodyHost.appendChild(renderModelAliasesSection());
+                bodyHost.appendChild(renderProfilesSection());
+                bodyHost.appendChild(renderUserModelsSection());
+            } else if (catId === 'general') {
+                bodyHost.appendChild(renderInterfaceSection());
+                bodyHost.appendChild(renderEnableCard());
+            } else if (catId === 'keys') {
+                bodyHost.appendChild(renderKeysSection(host));
+                bodyHost.appendChild(renderDatabaseKeysSection());
+                bodyHost.appendChild(renderConnectionsSection());
+            }
+        };
+
+        cats.forEach(function (cat) {
+            const btn = h('button', {
+                type: 'button',
+                role: 'tab',
+                class: 'pa-hig-seg-btn' + (cat.id === activeCat ? ' is-active' : ''),
+                text: cat.label,
+                onclick: function () { drawCat(cat.id); },
+            });
+            btn.dataset.cat = cat.id;
+            segBar.appendChild(btn);
+        });
+        shell.appendChild(segBar);
+        shell.appendChild(bodyHost);
+        drawCat(activeCat);
         host.appendChild(shell);
     }
 
     // -- interface ----------------------------------------------------------
     function renderInterfaceSection() {
-        const node = section('Interface', 'How much Copilot shows. Simple keeps only the chat; you can always switch, and each part can be turned on or off on its own.');
+        const node = section('Interface', 'How much Pandora shows. Simple keeps only the chat; you can always switch, and each part can be turned on or off on its own.');
         const cards = h('div', { class: 'pa-level-cards', role: 'radiogroup', 'aria-label': 'Interface level' });
         UI_LEVELS.forEach(function (level) {
             const active = state.ui.level === level;
@@ -5061,7 +6045,9 @@
             else if (settings.api_key_set) loadSettingsModels(false);
             else fillModels();
         } else {
-            node.appendChild(h('p', { class: 'pa-muted', text: 'Current: ' + (settings.provider_label || settings.base_url || '') + ' · ' + (settings.model || 'no model') }));
+            const prov = settings.provider_label || settings.base_url || '';
+            const curMod = formatModelDisplay(defaultModelFor('default') || settings.model || '', 'default') || 'no model';
+            node.appendChild(h('p', { class: 'pa-muted', text: 'Current: ' + (prov ? prov + ' · ' : '') + curMod }));
         }
         return node;
     }
@@ -5122,7 +6108,7 @@
 
     // -- scientific databases ------------------------------------------------
     function renderDatabaseKeysSection() {
-        const node = section('Scientific databases', 'Copilot searches these without setup. A key raises what each one allows, and a few answer only with one. Keys are free unless the provider says otherwise and serve every user on this server.');
+        const node = section('Scientific databases', 'Pandora searches these without setup. A key raises what each one allows, and a few answer only with one. Keys are free unless the provider says otherwise and serve every user on this server.');
         const list = h('div', { class: 'pa-key-list pa-dbkey-list' }, [h('p', { class: 'pa-muted pa-dbkey-loading', text: 'Loading…' })]);
         node.appendChild(list);
         api('GET', '/db-keys').then(function (data) { fillDatabaseKeys(list, data.services); })
@@ -5184,12 +6170,50 @@
         });
     }
 
-    // -- harness & tool calling ----------------------------------------------
+    // -- harness & tool calling (Apple HIG grouped inspector & editor) -------
     function renderHarnessSection() {
         const config = state.config || {};
         const settings = config.settings || {};
         const isAdmin = !!(config.user && config.user.is_admin);
-        const node = section('Harness & tool calling', 'How the agent loop runs and the system instruction every chat starts from.');
+        const node = section('Harness & Tool Calling', 'Control the Pandora reasoning loop, tool-calling protocol, execution runtimes, and system instruction.');
+        node.classList.add('pa-hig-card', 'pa-harness-hig');
+
+        const appleSwitchRow = function (checkbox, titleText, subText) {
+            checkbox.classList.add('pa-apple-switch');
+            return h('label', { class: 'pa-hig-switch-row' }, [
+                h('span', { class: 'pa-hig-switch-copy' }, [
+                    h('strong', { text: titleText }),
+                    subText ? h('span', { class: 'pa-muted', text: subText }) : null,
+                ]),
+                checkbox,
+            ]);
+        };
+
+        // Live Apple HIG KPI metrics strip
+        const kpiStrip = h('div', { class: 'pa-hig-kpi-strip' }, [
+            h('div', { class: 'pa-hig-kpi' }, [
+                h('span', { class: 'pa-hig-kpi-label', text: 'Tool Protocol' }),
+                h('strong', { class: 'pa-hig-kpi-val', text: (settings.tool_mode || 'auto').toUpperCase() }),
+            ]),
+            h('div', { class: 'pa-hig-kpi' }, [
+                h('span', { class: 'pa-hig-kpi-label', text: 'Max Steps' }),
+                h('strong', { class: 'pa-hig-kpi-val', text: String(settings.max_steps || 10) }),
+            ]),
+            h('div', { class: 'pa-hig-kpi' }, [
+                h('span', { class: 'pa-hig-kpi-label', text: 'Output Limit' }),
+                h('strong', { class: 'pa-hig-kpi-val', text: Number(settings.max_tokens || 8192).toLocaleString() }),
+            ]),
+            h('div', { class: 'pa-hig-kpi' }, [
+                h('span', { class: 'pa-hig-kpi-label', text: 'Tool Loading' }),
+                h('strong', { class: 'pa-hig-kpi-val', text: (settings.tool_loading || 'deferred') === 'deferred' ? 'Deferred Packs' : 'All Loaded' }),
+            ]),
+            h('div', { class: 'pa-hig-kpi' }, [
+                h('span', { class: 'pa-hig-kpi-label', text: 'Helios Canvas' }),
+                h('strong', { class: 'pa-hig-kpi-val is-accent', text: '✦ ' + (settings.helios_visualizer || 'auto').toUpperCase() }),
+            ]),
+        ]);
+        node.appendChild(kpiStrip);
+
         const toolMode = h('select', { class: 'pa-select', disabled: !isAdmin });
         [['auto', 'Auto – native tool calls, text protocol if the model has none'], ['native', 'Native function calling only'], ['text', 'Text protocol (for models without tool support)']]
             .forEach(function (pair) { toolMode.appendChild(h('option', { value: pair[0], text: pair[1] })); });
@@ -5202,31 +6226,58 @@
         const web = h('input', { type: 'checkbox', checked: !!settings.web_enabled, disabled: !isAdmin });
         const historyTurns = h('input', { type: 'number', min: '1', max: '50', value: settings.history_turns || '8', disabled: !isAdmin });
         const autoContinue = h('input', { type: 'checkbox', checked: settings.auto_continue !== false, disabled: !isAdmin });
-        const fallbackProfile = h('select', { class: 'pa-select', disabled: !isAdmin });
-        fallbackProfile.appendChild(h('option', { value: '', text: 'No fallback' }));
-        (config.profiles || []).forEach(function (profile) {
-            fallbackProfile.appendChild(h('option', { value: profile.id, text: profile.label || profile.id }));
-        });
-        fallbackProfile.value = settings.fallback_profile || '';
-        const fallbackModel = h('input', { type: 'text', value: settings.fallback_model || '', placeholder: 'Model id (empty: the profile default)', disabled: !isAdmin });
         const execBackend = h('select', { class: 'pa-select', disabled: !isAdmin });
         [['sandbox', 'Sandbox – scientific Python container, no network, no Phonos token'], ['shell', 'Phonos Shell – your shell container (phonos CLI available)']]
             .forEach(function (pair) { execBackend.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         execBackend.value = settings.exec_backend || 'sandbox';
         const sandboxNet = h('input', { type: 'checkbox', checked: !!settings.sandbox_network, disabled: !isAdmin });
+        const sandboxDeploy = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['session', 'When a chat session starts – deploy the container (download or build the image if needed)'],
+         ['on_demand', 'On demand – start with the first code run; the image only after Prepare sandbox']]
+            .forEach(function (pair) { sandboxDeploy.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        sandboxDeploy.value = settings.sandbox_deploy || 'session';
+        const sandboxIdle = h('input', { type: 'number', min: '1', max: '1440', value: settings.sandbox_idle_minutes || 30, disabled: !isAdmin });
+        const sandboxIdleImage = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['keep', 'Keep the image (next start in about a second)'], ['remove', 'Delete the image too (downloaded again next session)']]
+            .forEach(function (pair) { sandboxIdleImage.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        sandboxIdleImage.value = settings.sandbox_idle_image || 'keep';
+        const sandboxImage = h('input', { type: 'text', value: settings.sandbox_image || '', spellcheck: 'false', disabled: !isAdmin,
+            placeholder: 'Empty: build deploy/sandbox here · or a registry image, e.g. ghcr.io/acme/phonos-sandbox:1.2' });
+        function sandboxButton(action, label, iconName) {
+            const btn = button(label, 'pa-btn pa-btn-sm', async function () {
+                btn.disabled = true;
+                try {
+                    const data = await api('POST', '/runtime/sandbox/' + action + (state.chat && state.chat.project_id ? '?project=' + state.chat.project_id : ''), {});
+                    runtimeNote.textContent = action === 'remove' ? (data.state === 'removed' ? 'Sandbox container removed.' : 'No sandbox container was running.')
+                        : data.state === 'running' ? 'Sandbox container deployed.' : 'The image is being downloaded or built; the container starts after that.';
+                    setTimeout(loadRuntime, 3000);
+                } catch (err) { runtimeNote.textContent = err.message; }
+                btn.disabled = !isAdmin;
+            }, iconName);
+            btn.disabled = !isAdmin;
+            return btn;
+        }
+        const deploySandbox = sandboxButton('deploy', 'Deploy sandbox', 'bolt');
+        const removeSandbox = sandboxButton('remove', 'Remove sandbox', 'trash');
         const browserOn = h('input', { type: 'checkbox', checked: !!settings.browser_enabled, disabled: !isAdmin });
-        const runtimeNote = h('p', { class: 'pa-muted', text: 'Checking the code sandbox, browser and voice…' });
+        const runtimeNote = h('p', { class: 'pa-muted pa-runtime-note', text: 'Checking code sandbox and browser runtimes…' });
         function describeRuntime(data) {
-            const sb = data.sandbox || {}, br = data.browser || {}, vo = data.voice || {};
-            const sbText = sb.image_present ? 'Code sandbox: ready.' : sb.building ? 'Code sandbox: building…' : sb.error ? 'Code sandbox: ' + sb.error : 'Code sandbox: not set up (nothing is built until you press Prepare).';
+            const sb = data.sandbox || {}, br = data.browser || {};
+            const life = sb.lifecycle || {};
+            const auto = life.deploy !== 'on_demand';
+            const container = sb.warming ? ' Container: deploying…' : sb.state && sb.state !== 'missing' ? ' Container: ' + sb.state + '.' : ' Container: not running.';
+            const sbText = (sb.image_present ? 'Code sandbox: ready.' + container : sb.building ? 'Code sandbox: downloading/building the image…'
+                : sb.error ? 'Code sandbox: ' + sb.error
+                : auto ? 'Code sandbox: deploys when the next chat session starts.'
+                : 'Code sandbox: not set up (press Prepare to build).')
+                + (life.idle_minutes ? ' Idle timeout ' + life.idle_minutes + ' min' + (life.idle_image === 'remove' ? ' (image removed).' : '.') : '');
             const brText = br.external ? 'Browser: external service.' : br.image_present ? 'Browser: ready.' : br.building ? 'Browser: building…' : br.error ? 'Browser: ' + br.error : 'Browser: not set up.';
-            const voText = vo.external ? 'Voice: external service.' : vo.image_present ? 'Voice: ready (Kokoro / Piper on this server).' : vo.building ? 'Voice: building…' : vo.error ? 'Voice: ' + vo.error : 'Voice: not set up (Read aloud uses the browser voice).';
-            runtimeNote.textContent = sbText + ' ' + brText + ' ' + voText;
+            runtimeNote.textContent = sbText + ' · ' + brText;
         }
         function loadRuntime() { api('GET', '/runtime/status').then(describeRuntime).catch(function (err) { runtimeNote.textContent = err.message; }); }
         loadRuntime();
         function prepareButton(kind, label) {
-            const btn = button(label, 'pa-btn', async function () {
+            const btn = button(label, 'pa-btn pa-btn-sm', async function () {
                 btn.disabled = true;
                 try { await api('POST', '/runtime/' + kind + '/prepare', {}); runtimeNote.textContent = 'Building… this takes a few minutes; you can leave this page.'; setTimeout(loadRuntime, 4000); }
                 catch (err) { runtimeNote.textContent = err.message; }
@@ -5237,8 +6288,6 @@
         }
         const prepareSandbox = prepareButton('sandbox', 'Prepare sandbox (~1.5 GB)');
         const prepareBrowser = prepareButton('browser', 'Prepare browser (~2 GB)');
-        const prepareVoice = prepareButton('voice', 'Prepare voice (~1.2 GB)');
-        prepareVoice.title = 'Open-source speech output on this server: Kokoro-82M, and Piper for German and slower CPUs.';
         const toolLoading = h('select', { class: 'pa-select', disabled: !isAdmin });
         [['deferred', 'Deferred – core tools plus packs loaded on demand (tool_search)'], ['all', 'All tools in every request']]
             .forEach(function (pair) { toolLoading.appendChild(h('option', { value: pair[0], text: pair[1] })); });
@@ -5253,26 +6302,56 @@
          ['speed', 'Fast – always the light Piper voices']]
             .forEach(function (pair) { voiceQuality.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         voiceQuality.value = settings.voice_quality || 'auto';
-        const harness = h('textarea', { rows: '16', class: 'pa-harness-text', disabled: !isAdmin, spellcheck: 'false' });
-        const operator = h('textarea', { rows: '4', disabled: !isAdmin, placeholder: 'Optional extra instruction for your team (house style, preferred tools, project conventions …).' });
+        const harness = h('textarea', { rows: '15', class: 'pa-harness-text', maxlength: '32000', disabled: !isAdmin, spellcheck: 'false' });
+        const operator = h('textarea', { rows: '3', maxlength: '4000', disabled: !isAdmin, placeholder: 'Optional extra instruction for your team (house style, preferred tools, project conventions …).' });
         operator.value = settings.system_prompt || '';
+        const harnessCount = h('span', { class: 'pa-hig-pill' });
+        const operatorCount = h('span', { class: 'pa-muted' });
+        const updateHarnessCount = function () {
+            const n = harness.value.length;
+            harnessCount.textContent = n.toLocaleString() + ' / 32,000 chars · ~' + Math.round(n / 4).toLocaleString() + ' tok';
+        };
+        const updateOperatorCount = function () {
+            operatorCount.textContent = operator.value.length.toLocaleString() + ' / 4,000 characters';
+        };
+        harness.addEventListener('input', updateHarnessCount);
+        operator.addEventListener('input', updateOperatorCount);
+        updateHarnessCount();
+        updateOperatorCount();
         const harnessNote = h('p', { class: 'pa-muted', text: 'Loading the harness instruction…' });
+        const placeholderChips = h('div', { class: 'pa-placeholder-chips' });
         const preview = h('pre', { class: 'pa-prompt-preview', hidden: true });
         let defaultHarness = '';
         if (isAdmin) {
             api('GET', '/harness').then(function (data) {
                 defaultHarness = data.default || '';
                 harness.value = data.custom || data.default || '';
+                updateHarnessCount();
                 harnessNote.textContent = (data.custom ? 'Customised harness instruction. ' : 'Shipped default harness instruction. ')
-                    + 'Placeholders: ' + Object.keys(data.placeholders || {}).map(function (k) { return '{' + k + '}'; }).join(', ')
-                    + '. The rules block (data integrity, safety, permissions) is always added after it.';
+                    + 'The rules block (data integrity, safety, permissions) is always appended after it.';
+                clear(placeholderChips);
+                Object.keys(data.placeholders || {}).forEach(function (k) {
+                    const token = '{' + k + '}';
+                    const chip = h('button', {
+                        type: 'button',
+                        class: 'pa-ph-chip',
+                        text: token,
+                        title: String((data.placeholders && data.placeholders[k]) || 'Insert ' + token),
+                        onclick: function () {
+                            const start = harness.selectionStart || harness.value.length;
+                            const end = harness.selectionEnd || start;
+                            harness.value = harness.value.slice(0, start) + token + harness.value.slice(end);
+                            harness.focus();
+                            harness.selectionStart = harness.selectionEnd = start + token.length;
+                            updateHarnessCount();
+                        },
+                    });
+                    placeholderChips.appendChild(chip);
+                });
             }).catch(function (err) { harnessNote.textContent = err.message; });
-        } else {
-            harnessNote.textContent = 'Only administrators can view and change the harness instruction.';
-            harness.hidden = true;
         }
         const status = h('div', { class: 'pa-settings-status', role: 'status' });
-        const save = button('Save harness', 'pa-btn pa-btn-primary', async function () {
+        const save = button('Save Harness', 'pa-btn pa-btn-primary', async function () {
             status.textContent = 'Saving…';
             const text = harness.value.trim();
             try {
@@ -5281,52 +6360,105 @@
                     temperature: temperature.value, timeout_s: timeout.value, history_messages: history.value,
                     web_enabled: web.checked, system_prompt: operator.value,
                     history_turns: historyTurns.value, auto_continue: autoContinue.checked,
-                    fallback_profile: fallbackProfile.value, fallback_model: fallbackModel.value.trim(),
                     exec_backend: execBackend.value, sandbox_network: sandboxNet.checked,
+                    sandbox_deploy: sandboxDeploy.value, sandbox_idle_minutes: sandboxIdle.value,
+                    sandbox_idle_image: sandboxIdleImage.value, sandbox_image: sandboxImage.value.trim(),
                     browser_enabled: browserOn.checked, tool_loading: toolLoading.value, vision: visionMode.value,
                     voice_quality: voiceQuality.value,
                     harness_prompt: text === defaultHarness.trim() ? '' : text,
                 });
                 state.config.settings = data.settings;
-                status.textContent = 'Saved. New turns use it right away.';
+                if (data.settings) {
+                    harness.value = data.settings.harness_prompt || defaultHarness;
+                    operator.value = data.settings.system_prompt || '';
+                    updateHarnessCount();
+                    updateOperatorCount();
+                }
+                status.textContent = 'Saved. New turns pick it up immediately.';
                 if (!preview.hidden) previewBtn.click();
             } catch (err) { status.textContent = err.message; }
         }, 'check');
-        const reset = button('Reset to default', 'pa-btn', function () {
+        const reset = button('Reset to Default', 'pa-btn', function () {
             if (!defaultHarness) return;
             harness.value = defaultHarness;
-            status.textContent = 'Default restored in the editor – press Save harness to apply.';
+            updateHarnessCount();
+            status.textContent = 'Default restored in the editor — press Save Harness to apply.';
         }, 'undo');
-        const previewBtn = button('Preview system prompt', 'pa-btn', async function () {
-            preview.hidden = false;
-            preview.textContent = 'Building…';
+        const previewBtn = button('Preview Prompt', 'pa-btn', async function () {
+            preview.hidden = !preview.hidden && preview.textContent.length > 0 ? true : false;
+            if (preview.hidden) return;
+            preview.textContent = 'Building assembled system prompt…';
             try {
                 const data = await api('GET', '/harness' + (state.chat ? '?chat=' + state.chat.id : ''));
-                preview.textContent = data.preview + '\n\n— ' + data.preview_chars + ' characters · ' + data.tools + ' tools offered —';
+                preview.textContent = data.preview + '\n\n— ' + data.preview_chars.toLocaleString() + ' characters · ' + data.tools + ' tools offered —';
             } catch (err) { preview.textContent = err.message; }
         }, 'file');
         [save, reset, previewBtn].forEach(function (b) { b.disabled = !isAdmin; });
-        node.appendChild(h('div', { class: 'pa-settings-form' }, [
-            field('Tool calling', toolMode, 'Auto detects endpoints that reject native tools (many local models) and describes the tools in the prompt instead.'),
-            h('div', { class: 'pa-field-row' }, [field('Max tool steps per turn', maxSteps), field('Max output tokens', maxTokens)]),
-            h('div', { class: 'pa-field-row' }, [field('Temperature', temperature), field('Timeout (s)', timeout)]),
-            h('div', { class: 'pa-field-row' }, [field('History messages', history), field('History turns', historyTurns)]),
-            h('div', { class: 'pa-field-row' }, [field('Fallback profile', fallbackProfile), field('Fallback model', fallbackModel)]),
-            field('Code execution', execBackend, 'Where run_command, run_python and python_session run.'),
-            h('div', { class: 'pa-field' }, [h('div', { class: 'pa-settings-actions' }, [prepareSandbox, prepareBrowser, prepareVoice]), runtimeNote]),
-            field('Tool loading', toolLoading, 'Deferred keeps requests small; Copilot loads tool packs when it needs them.'),
-            field('Vision', visionMode, 'Models that refuse images are detected automatically and get text only.'),
-            field('Voice (Read aloud)', voiceQuality, 'Needs Prepare voice above. Auto times each voice once on this server and picks the natural one only if it speaks faster than it is played.'),
-            h('label', { class: 'pa-check' }, [web, h('span', { text: 'Allow public web search and page fetch tools' })]),
-            h('label', { class: 'pa-check' }, [browserOn, h('span', { text: 'Integrated browser (headless Chromium sidecar; needs Docker or PHONOS_BROWSER_URL, and web tools)' })]),
-            h('label', { class: 'pa-check' }, [sandboxNet, h('span', { text: 'Give the code sandbox network access (bridge network – it can reach the host; off is safer)' })]),
-            h('label', { class: 'pa-check' }, [autoContinue, h('span', { text: 'Continue automatically when an answer hits the output-token limit' })]),
-            h('div', { class: 'pa-field' }, [h('span', { class: 'pa-field-label', text: 'Harness instruction (system prompt)' }), harness, harnessNote]),
-            field('Operator instruction', operator, 'Appended after the rules; it cannot override them.'),
-            h('div', { class: 'pa-settings-actions' }, [save, reset, previewBtn]),
-            status,
-            preview,
-        ]));
+
+        // Grouped Apple HIG sub-cards
+        const loopGroup = h('div', { class: 'pa-hig-group' }, [
+            h('div', { class: 'pa-hig-group-head', text: 'Agent Loop & Tool Calling' }),
+            h('div', { class: 'pa-hig-group-body' }, [
+                h('div', { class: 'pa-field-row' }, [
+                    field('Tool calling protocol', toolMode, 'Auto uses native function calling and seamlessly falls back to text protocol when needed.'),
+                    field('Tool loading strategy', toolLoading, 'Deferred loads core tools plus domain packs on demand via tool_search.'),
+                ]),
+                h('div', { class: 'pa-field-row' }, [field('Max tool steps / turn', maxSteps), field('Max output tokens', maxTokens)]),
+                h('div', { class: 'pa-field-row' }, [field('Temperature', temperature), field('Request timeout (s)', timeout)]),
+                h('div', { class: 'pa-field-row' }, [field('History messages', history), field('History turns', historyTurns)]),
+                h('div', { class: 'pa-field-row' }, [field('Vision inputs', visionMode), field('Voice synthesis', voiceQuality)]),
+                h('div', { class: 'pa-hig-switch-list' }, [
+                    appleSwitchRow(autoContinue, 'Auto-continue truncated answers', 'Automatically resume if an answer hits the output-token limit.'),
+                    appleSwitchRow(web, 'Public web search & fetch tools', 'Allow web_search, fetch_url, and online literature/database queries.'),
+                    appleSwitchRow(browserOn, 'Integrated headless browser sidecar', 'Enable interactive web browsing (requires Docker or PHONOS_BROWSER_URL).'),
+                ]),
+            ]),
+        ]);
+
+        const promptGroup = h('div', { class: 'pa-hig-group' }, [
+            h('div', { class: 'pa-hig-group-head-row' }, [
+                h('span', { class: 'pa-hig-group-head', text: 'Harness System Prompt' }),
+                harnessCount,
+            ]),
+            h('div', { class: 'pa-hig-group-body' }, [
+                harnessNote,
+                h('div', { class: 'pa-field' }, [
+                    h('span', { class: 'pa-field-label', text: 'Click a placeholder to insert at cursor' }),
+                    placeholderChips,
+                ]),
+                harness,
+                (function () {
+                    const opField = field('Operator instruction (optional)', operator, 'Appended after the safety & data integrity rules; cannot override them.');
+                    opField.appendChild(operatorCount);
+                    return opField;
+                })(),
+                h('div', { class: 'pa-settings-actions' }, [save, reset, previewBtn]),
+                status,
+                preview,
+            ]),
+        ]);
+
+        const runtimeGroup = h('details', { class: 'pa-hig-group pa-hig-disclosure' }, [
+            h('summary', { class: 'pa-hig-group-head', text: 'Execution Sandbox & Container Runtimes' }),
+            h('div', { class: 'pa-hig-group-body' }, [
+                h('div', { class: 'pa-field-row' }, [
+                    field('Code execution backend', execBackend, 'Where run_command, run_python and python_session execute.'),
+                    field('Sandbox lifecycle', sandboxDeploy),
+                ]),
+                h('div', { class: 'pa-field-row' }, [
+                    field('Idle removal (minutes)', sandboxIdle),
+                    field('On idle removal', sandboxIdleImage),
+                ]),
+                field('Custom sandbox image', sandboxImage, 'Leave empty to build deploy/sandbox locally, or specify a registry image.'),
+                h('div', { class: 'pa-hig-switch-list' }, [
+                    appleSwitchRow(sandboxNet, 'Sandbox bridge network access', 'Off is safer; when on, code inside the sandbox can reach the host network.'),
+                ]),
+                h('div', { class: 'pa-settings-actions' }, [prepareSandbox, deploySandbox, removeSandbox, prepareBrowser]),
+                runtimeNote,
+            ]),
+        ]);
+
+        node.appendChild(h('div', { class: 'pa-hig-stack' }, [loopGroup, promptGroup, runtimeGroup]));
         return node;
     }
 
@@ -5343,15 +6475,15 @@
                 const data = await api('POST', '/enabled', { enabled: toggle.checked });
                 state.config.settings.enabled = data.enabled;
                 card.classList.toggle('is-on', !!data.enabled);
-                status.textContent = data.enabled ? 'Copilot is on for every signed-in user.' : 'Copilot is off: only administrators can open it.';
+                status.textContent = data.enabled ? 'Pandora is on for every signed-in user.' : 'Pandora is off: only administrators can open it.';
                 renderDisabledBanner();
             } catch (err) { status.textContent = err.message; toggle.checked = !toggle.checked; }
         });
         const copy = h('div', { class: 'pa-enable-copy' }, [
-            h('strong', { text: 'Enable Copilot for all users' }),
+            h('strong', { text: 'Enable Pandora for all users' }),
             h('p', { class: 'pa-muted', text: settings.enabled_source === 'environment'
                 ? 'Set by ENABLE_COPILOT in the server environment.'
-                : 'Off by default. While off, only administrators see the Copilot tab (to set it up).' }),
+                : 'Off by default. While off, only administrators see the Pandora tab (to set it up).' }),
             status,
         ]);
         card.appendChild(h('label', { class: 'pa-enable-toggle' }, [copy, toggle]));
@@ -5445,6 +6577,237 @@
         return section;
     }
 
+    // Admin: custom model aliases (e.g. Smart, Fast, Judge, or any custom name -> endpoint + model).
+    function renderModelAliasesSection() {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const profiles = config.profiles || [];
+        const section = h('section', { class: 'pa-settings-section pa-model-aliases' });
+        section.appendChild(h('h3', { text: 'Custom model aliases' }));
+        section.appendChild(h('p', { class: 'pa-muted', text: 'Define any custom alias (e.g. Smart, Fast, Judge, DeepScience) mapping to an endpoint and model. '
+            + 'Aliases appear in the Orchestrator, Subagent and Backprop Judge pickers; updating an alias updates every chat using it.' }));
+
+        let aliases = (settings.model_aliases || []).map(function (a) { return Object.assign({}, a); });
+        const listHost = h('div', { class: 'pa-alias-list' });
+        const status = h('span', { class: 'pa-muted' });
+
+        function renderList() {
+            clear(listHost);
+            if (!aliases.length) {
+                listHost.appendChild(h('p', { class: 'pa-muted', text: 'No custom aliases yet. Add one below (for example "Smart" or "Judge").' }));
+                return;
+            }
+            const tbl = h('table', { class: 'pa-table' }, [
+                h('thead', {}, [h('tr', {}, [
+                    h('th', { text: 'Alias' }), h('th', { text: 'Ref' }), h('th', { text: 'Target' }),
+                    h('th', { text: 'Description' }), h('th', { text: '' }),
+                ])]),
+            ]);
+            const tb = h('tbody');
+            aliases.forEach(function (a, idx) {
+                const profObj = profiles.find(function (p) { return p.id === (a.profile || 'default'); });
+                const targetTxt = (profObj ? (profObj.label || profObj.id) : (a.profile || 'default')) + ' · ' + (a.model || '');
+                const delBtn = button('Remove', 'pa-btn pa-btn-sm', function () {
+                    aliases.splice(idx, 1);
+                    renderList();
+                    status.textContent = 'Unsaved — press Save aliases.';
+                });
+                tb.appendChild(h('tr', {}, [
+                    h('td', { text: '★ ' + a.name }),
+                    h('td', {}, [h('code', { class: 'pa-inline-code', text: 'alias:' + a.id })]),
+                    h('td', { text: targetTxt }),
+                    h('td', { text: a.description || '—' }),
+                    h('td', {}, [delBtn]),
+                ]));
+            });
+            tbl.appendChild(tb);
+            listHost.appendChild(tbl);
+        }
+        renderList();
+        section.appendChild(listHost);
+
+        const nameInput = h('input', { type: 'text', placeholder: 'e.g. Smart, Fast, Judge, BioPro…', autocomplete: 'off' });
+        const profSel = h('select', { class: 'pa-select' });
+        profiles.forEach(function (p) {
+            profSel.appendChild(h('option', { value: p.id || 'default', text: p.label || p.id || 'Main endpoint' }));
+        });
+        if (!profSel.children.length) profSel.appendChild(h('option', { value: 'default', text: 'Main endpoint' }));
+        const dlId = 'pa-alias-models-dl';
+        const dl = h('datalist', { id: dlId });
+        const modelIn = h('input', { type: 'text', placeholder: 'Target provider model id', list: dlId, autocomplete: 'off' });
+        let loadedProf = null;
+        modelIn.addEventListener('focus', async function () {
+            const pid = profSel.value || 'default';
+            if (loadedProf === pid) return;
+            loadedProf = pid;
+            try {
+                const data = await api('GET', '/models' + (pid !== 'default' ? '?profile=' + encodeURIComponent(pid) : ''));
+                clear(dl);
+                (data.models || []).forEach(function (m) { if (m.id) dl.appendChild(h('option', { value: m.id })); });
+            } catch (err) { loadedProf = null; }
+        });
+        profSel.addEventListener('change', function () { loadedProf = null; });
+        const descIn = h('input', { type: 'text', placeholder: 'Optional note (e.g. Best for long-horizon science)' });
+
+        const starters = h('div', { class: 'pa-settings-actions' }, [
+            h('span', { class: 'pa-muted', text: 'Quick fill:' }),
+            ['Smart', 'Fast', 'Judge', 'DeepScience'].map(function (presetName) {
+                return button('+ ' + presetName, 'pa-btn pa-btn-sm', function () {
+                    nameInput.value = presetName;
+                    nameInput.focus();
+                });
+            }),
+        ].flat());
+
+        const addBtn = button('Add / update alias', 'pa-btn', function () {
+            const nm = nameInput.value.trim();
+            const md = modelIn.value.trim();
+            const pr = profSel.value || 'default';
+            const ds = descIn.value.trim();
+            if (!nm || !md) { status.textContent = 'Enter both an alias name and a target model.'; return; }
+            const slug = nm.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-._]+|[-._]+$/g, '').slice(0, 48);
+            if (!slug) { status.textContent = 'Alias name must contain letters or numbers.'; return; }
+            const entry = { id: slug, name: nm, profile: pr, model: md, description: ds, enabled: true };
+            const existing = aliases.findIndex(function (x) { return x.id === slug; });
+            if (existing >= 0) aliases[existing] = entry; else aliases.push(entry);
+            nameInput.value = ''; modelIn.value = ''; descIn.value = '';
+            renderList();
+            status.textContent = 'Added — press Save aliases.';
+        });
+
+        const saveBtn = button('Save aliases', 'pa-btn pa-btn-primary', async function () {
+            status.textContent = 'Saving…';
+            try {
+                const data = await api('PUT', '/settings', { model_aliases: aliases });
+                state.config.settings = data.settings;
+                if (data.routes) state.config.routes = data.routes;
+                aliases = (data.settings.model_aliases || []).map(function (a) { return Object.assign({}, a); });
+                renderList();
+                renderModelPicker();
+                renderSubPicker();
+                renderJudgePicker();
+            renderHeliosPicker();
+                status.textContent = 'Saved.';
+            } catch (err) { status.textContent = err.message; }
+        }, 'check');
+
+        section.appendChild(h('div', { class: 'pa-settings-form' }, [
+            starters,
+            h('div', { class: 'pa-field-row' }, [field('Alias name', nameInput), field('Target endpoint', profSel)]),
+            h('div', { class: 'pa-field-row' }, [field('Target model', modelIn), dl, field('Description', descIn)]),
+            h('div', { class: 'pa-settings-actions' }, [addBtn, saveBtn, status]),
+        ]));
+        return section;
+    }
+
+    // Admin: which language models non-admin users may pick (setting user_models; empty = all).
+    function renderUserModelsSection() {
+        const config = state.config || {};
+        const settings = config.settings || {};
+        const chosen = {};
+        (settings.user_models || []).forEach(function (e) { chosen[(e.profile || 'default') + '\u0000' + e.model] = e; });
+        const section = h('section', { class: 'pa-settings-section pa-user-models' });
+        section.appendChild(h('h3', { text: 'Models for users' }));
+        section.appendChild(h('p', { class: 'pa-muted', text: 'Pick the language models other users can choose in the composer. '
+            + 'Nothing picked means every model is available. The default model for new chats is always available; administrators are never limited.' }));
+        const count = h('span', { class: 'pa-muted' });
+        function updateCount() {
+            const n = Object.keys(chosen).length;
+            count.textContent = n ? (n + ' model' + (n === 1 ? '' : 's') + ' selected — users see only these') : 'No limit — users see every model';
+        }
+        updateCount();
+        const filter = h('input', { type: 'search', class: 'pa-input-line', placeholder: 'Filter models…', 'aria-label': 'Filter models' });
+        section.appendChild(filter);
+        const groups = [];
+        const noteUpdaters = [];
+        (config.profiles || []).forEach(function (p) {
+            const pid = p.id || 'default';
+            const list = h('div', { class: 'pa-user-models-list' });
+            const note = h('span', { class: 'pa-muted' });
+            const box = h('details', { class: 'pa-agent-roles' }, [h('summary', { text: (p.label || pid) + ' ' }), note, list]);
+            box.querySelector('summary').appendChild(note);
+            let loaded = false;
+            function picked() { return Object.keys(chosen).filter(function (k) { return k.indexOf(pid + '\u0000') === 0; }).length; }
+            function updateNote() { const n = picked(); note.textContent = n ? '(' + n + ' selected)' : ''; }
+            noteUpdaters.push(updateNote);
+            function row(id, name) {
+                const key = pid + '\u0000' + id;
+                const cb = h('input', { type: 'checkbox', checked: !!chosen[key] });
+                cb.addEventListener('change', function () {
+                    if (cb.checked) chosen[key] = { profile: pid, model: id }; else delete chosen[key];
+                    updateNote(); updateCount();
+                });
+                const label = h('label', { class: 'pa-check pa-check-sm', 'data-model': (id + ' ' + (name || '')).toLowerCase() },
+                    [cb, h('span', { text: name && name !== id ? name + ' — ' + id : id })]);
+                return label;
+            }
+            async function load() {
+                if (loaded) return;
+                loaded = true;
+                clear(list);
+                list.appendChild(h('span', { class: 'pa-muted', text: 'Loading models…' }));
+                let models = [];
+                let fetchFailed = false;
+                try {
+                    const data = await api('GET', '/models' + (pid !== 'default' ? '?profile=' + encodeURIComponent(pid) : ''));
+                    models = data.models || [];
+                    clear(list);
+                } catch (err) {
+                    fetchFailed = true;
+                    clear(list);
+                    list.appendChild(h('span', { class: 'pa-muted', text: 'Could not list models: ' + err.message }));
+                }
+                const seen = {};
+                models.forEach(function (m) { if (m.id && !seen[m.id]) { seen[m.id] = 1; list.appendChild(row(m.id, m.name)); } });
+                // Keep picks the endpoint no longer lists, so saving never drops them silently.
+                Object.keys(chosen).forEach(function (k) {
+                    const e = chosen[k];
+                    if (e.profile === pid && !seen[e.model]) list.appendChild(row(e.model, e.model + ' (not listed)'));
+                });
+                if (!fetchFailed && !list.children.length) {
+                    list.appendChild(h('span', { class: 'pa-muted', text: 'No models' }));
+                }
+                applyFilter();
+            }
+            box.addEventListener('toggle', function () { if (box.open) load(); });
+            if (picked()) box.open = true;
+            updateNote();
+            groups.push(list);
+            section.appendChild(box);
+        });
+        function applyFilter() {
+            const q = filter.value.trim().toLowerCase();
+            groups.forEach(function (list) {
+                Array.prototype.forEach.call(list.querySelectorAll('label[data-model]'), function (el) {
+                    el.hidden = !!q && el.getAttribute('data-model').indexOf(q) < 0;
+                });
+            });
+        }
+        filter.addEventListener('input', applyFilter);
+        const status = h('span', { class: 'pa-muted' });
+        section.appendChild(h('div', { class: 'pa-settings-actions' }, [
+            button('Save', 'pa-btn pa-btn-primary', async function () {
+                status.textContent = 'Saving…';
+                try {
+                    const list = Object.keys(chosen).map(function (k) { return chosen[k]; });
+                    const data = await api('PUT', '/settings', { user_models: list });
+                    state.config.settings = data.settings;
+                    status.textContent = 'Saved.';
+                } catch (err) { status.textContent = err.message; }
+            }, 'check'),
+            button('Allow all', 'pa-btn', function () {
+                Object.keys(chosen).forEach(function (k) { delete chosen[k]; });
+                Array.prototype.forEach.call(section.querySelectorAll('.pa-user-models-list input[type=checkbox]'), function (cb) { cb.checked = false; });
+                noteUpdaters.forEach(function (fn) { fn(); });
+                updateCount();
+                status.textContent = 'Cleared — press Save.';
+            }),
+            count,
+            status,
+        ]));
+        return section;
+    }
+
     function renderCoworkSettings() {
         const config = state.config || {};
         const settings = config.settings || {};
@@ -5457,6 +6820,9 @@
         function endpointSelect(blank, current, withMain) {
             const select = h('select', { class: 'pa-select', disabled: !isAdmin });
             select.appendChild(h('option', { value: '', text: blank }));
+            if (enabledAliases().length) {
+                select.appendChild(h('option', { value: 'alias', text: '★ Custom alias' }));
+            }
             (config.profiles || []).forEach(function (p) {
                 if (p.id === 'default' && !withMain) return;
                 select.appendChild(h('option', { value: p.id, text: p.label || p.id }));
@@ -5473,18 +6839,30 @@
                 const profile = select.value || 'default';
                 if (loadedFor === profile) return;
                 loadedFor = profile;
+                clear(list);
+                enabledAliases().forEach(function (a) {
+                    list.appendChild(h('option', { value: 'alias:' + a.id, label: '★ ' + a.name + (a.model ? ' -> ' + a.model : '') }));
+                });
+                if (profile === 'alias') return;
                 try {
                     const data = await api('GET', '/models' + (profile !== 'default' ? '?profile=' + encodeURIComponent(profile) : ''));
-                    clear(list);
                     (data.models || []).forEach(function (m) { if (m.id) list.appendChild(h('option', { value: m.id })); });
                 } catch (err) { loadedFor = null; }
             });
+            select.addEventListener('change', function () { loadedFor = null; });
             return { input: input, list: list };
         }
         const orchProfile = endpointSelect('Main endpoint', settings.orchestrator_profile, false);
         const orchModel = modelInput(orchProfile, settings.orchestrator_model, 'empty = the endpoint\'s default model');
         const subProfile = endpointSelect('Same endpoint as the chat', settings.subagent_profile, true);
         const subModel = modelInput(subProfile, settings.subagent_model, 'empty = the endpoint\'s fast model, else the chat model');
+        const fbProfile = endpointSelect('No fallback', settings.fallback_profile, true);
+        const fbModel = modelInput(fbProfile, settings.fallback_model, 'empty = endpoint default (or pick a model / alias:<id>)');
+        const fbRetries = h('input', {
+            type: 'number', min: '0', max: '10',
+            value: settings.fallback_after_retries != null ? settings.fallback_after_retries : 3,
+            disabled: !isAdmin,
+        });
         const roleList = (config.routes && config.routes.roles) || [];
         const roleRows = {};
         const roleBox = h('details', { class: 'pa-agent-roles' }, [h('summary', { text: 'Different model per agent role' })]);
@@ -5500,23 +6878,161 @@
         function renderRouteNote(routes) {
             clear(routeNote);
             if (!routes || !routes.orchestrator) return;
-            routeNote.appendChild(h('div', { text: 'Effective for a new chat — orchestrator: ' + routes.orchestrator.label + ' (' + routes.orchestrator.source + ')' }));
+            const routeText = function (r) {
+                if (!r) return '–';
+                if (isAdminUser() && r.label) return r.label;
+                return formatModelDisplay(r.model || '', r.profile, { aliasName: r.alias_name }) || r.label || '–';
+            };
+            routeNote.appendChild(h('div', { text: 'Effective for a new chat — Orchestrator: ' + routeText(routes.orchestrator) + ' (' + routes.orchestrator.source + ')' }));
             const agents = routes.agents || {};
-            routeNote.appendChild(h('div', { text: 'Agents: ' + (agents.default ? agents.default.label + ' (' + agents.default.source + ')' : '–') }));
+            routeNote.appendChild(h('div', { text: 'Subagents: ' + (agents.default ? routeText(agents.default) + ' (' + agents.default.source + ')' : '–') }));
+            const judge = routes.judge;
+            routeNote.appendChild(h('div', { text: 'Backprop judge: ' + (judge ? routeText(judge) + ' (' + judge.source + ')' : 'off') }));
+            const fb = routes.fallback;
+            const fbAfter = (state.config && state.config.settings && state.config.settings.fallback_after_retries != null)
+                ? state.config.settings.fallback_after_retries : 3;
+            routeNote.appendChild(h('div', {
+                text: 'Fallback (after ' + fbAfter + ' failed ' + (Number(fbAfter) === 1 ? 'retry' : 'retries') + '): '
+                    + (fb ? routeText(fb) : 'off'),
+            }));
             roleList.forEach(function (role) {
                 const route = agents[role.id];
-                if (route && route.source.indexOf('role ') === 0) routeNote.appendChild(h('div', { text: role.label + ': ' + route.label }));
+                if (route && route.source.indexOf('role ') === 0) routeNote.appendChild(h('div', { text: role.label + ': ' + routeText(route) }));
             });
-            routeNote.appendChild(h('div', { text: 'A chat can still pick its own endpoint and model in the composer. An agent whose endpoint fails retries on the chat\'s model.' }));
+            routeNote.appendChild(h('div', { text: 'Each chat can override Orchestrator, Subagents, and Backprop Judge independently in the composer (including custom aliases).' }));
         }
         renderRouteNote(config.routes);
         const effort = h('select', { class: 'pa-select', disabled: !isAdmin });
-        [['', 'Off / provider default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']].forEach(function (pair) { effort.appendChild(h('option', { value: pair[0], text: pair[1] })); });
-        effort.value = settings.reasoning_effort || '';
+        [['high', 'High (default)'], ['medium', 'Medium'], ['low', 'Low'], ['off', 'Off / provider default']].forEach(function (pair) { effort.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        effort.value = settings.reasoning_effort || 'high';
         const shellOn = h('input', { type: 'checkbox', checked: settings.shell_enabled !== false, disabled: !isAdmin });
         const permission = h('select', { class: 'pa-select', disabled: !isAdmin });
-        [['smart', 'Smart: local and sandboxed work runs, the rest asks (recommended)'], ['ask', 'Ask before every action'], ['auto', 'Run jobs and commands without asking']].forEach(function (pair) { permission.appendChild(h('option', { value: pair[0], text: pair[1] })); });
-        permission.value = settings.permission_default || 'smart';
+        [['auto', 'Auto-run: jobs, models and commands run without asking (default)'], ['smart', 'Smart: local and sandboxed work runs, the rest asks'], ['ask', 'Ask before every action']].forEach(function (pair) { permission.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        permission.value = settings.permission_default || 'auto';
+        const workMode = h('select', { class: 'pa-select', disabled: !isAdmin });
+        [['baller', 'Baller mode on (default)'], ['semi', 'Baller off, check in at key decisions'], ['interactive', 'Baller off, check in at every step']].forEach(function (pair) { workMode.appendChild(h('option', { value: pair[0], text: pair[1] })); });
+        workMode.value = settings.work_mode_default || 'baller';
+        // Operator rules: per action group (and single tools) "ask first" or "run without asking" above every chat.
+        const POLICY_GROUPS = [
+            ['jobs', 'Bio-model jobs and model runs'], ['code', 'Code in the sandbox or shell'],
+            ['notebook', 'Notebook edits and cells'], ['cli', 'Phonos CLI with the user\'s account'],
+            ['web', 'Clicking and typing on outside websites'], ['page', 'Clicking and typing in the Phonos page'],
+            ['server', 'Other server changes'], ['irreversible', 'Steps that cannot be undone (deletes, removals)'],
+        ];
+        const currentPolicy = settings.tool_policy || {};
+        const policySelects = {};
+        const policyRows = POLICY_GROUPS.map(function (pair) {
+            const select = h('select', { class: 'pa-select', disabled: !isAdmin, 'aria-label': pair[1] });
+            const choices = pair[0] === 'irreversible'
+                ? [['chat', 'Always ask (default)'], ['auto', 'Run without asking – cannot be undone']]
+                : [['chat', 'Follow the chat\'s level'], ['ask', 'Always ask first'], ['auto', 'Always run without asking']];
+            choices.forEach(function (c) { select.appendChild(h('option', { value: c[0], text: c[1] })); });
+            select.value = currentPolicy[pair[0]] || 'chat';
+            policySelects[pair[0]] = select;
+            return field(pair[1], select);
+        });
+        const groupKeys = POLICY_GROUPS.map(function (p) { return p[0]; });
+        const toolRules = h('input', {
+            type: 'text', disabled: !isAdmin, spellcheck: 'false',
+            placeholder: 'e.g. run_command=ask, notebook_run=auto',
+            value: Object.keys(currentPolicy).filter(function (k) { return groupKeys.indexOf(k) < 0; })
+                .map(function (k) { return k + '=' + currentPolicy[k]; }).join(', '),
+        });
+        const LEVELS = [['smart', 'Smart'], ['ask', 'Ask everything'], ['auto', 'Auto-run'], ['ui_pilot', 'UI Pilot (and Baller)']];
+        const allowedLevels = settings.user_levels && settings.user_levels.length ? settings.user_levels : LEVELS.map(function (l) { return l[0]; });
+        const levelChecks = {};
+        const levelBox = h('div', { class: 'pa-settings-actions' }, LEVELS.map(function (pair) {
+            const box = h('input', { type: 'checkbox', checked: allowedLevels.indexOf(pair[0]) >= 0, disabled: !isAdmin });
+            levelChecks[pair[0]] = box;
+            return h('label', { class: 'pa-check' }, [box, h('span', { text: pair[1] })]);
+        }));
+        const policyBox = h('details', { class: 'pa-agent-roles' }, [
+            h('summary', { text: 'Operator rules: what asks first and what runs by itself' }),
+            h('p', { class: 'pa-muted', text: 'These rules override the level each chat picks, for every user. "Follow the chat\'s level" keeps today\'s behaviour.' }),
+        ].concat(policyRows).concat([
+            field('Single tools', toolRules, 'tool_name=ask or tool_name=auto, comma separated; a tool rule beats its group.'),
+            h('p', { class: 'pa-field-label', text: 'Levels non-admin users may pick' }),
+            levelBox,
+            h('p', { class: 'pa-muted', text: 'A chat on a level that is not allowed falls back to the default for new chats (or Ask everything). Administrators can always pick every level.' }),
+        ]));
+        if (Object.keys(currentPolicy).length || (settings.user_levels && settings.user_levels.length)) policyBox.open = true;
+        function readPolicy() {
+            const out = {};
+            groupKeys.forEach(function (k) { out[k] = policySelects[k].value; });
+            const bad = [];
+            toolRules.value.split(',').map(function (x) { return x.trim(); }).filter(Boolean).forEach(function (item) {
+                const m = /^([a-z0-9_]+)\s*=\s*(ask|auto|chat)$/i.exec(item);
+                if (m) out[m[1].toLowerCase()] = m[2].toLowerCase(); else bad.push(item);
+            });
+            if (bad.length) throw new Error('Not a tool rule: ' + bad.join(', ') + ' (use tool_name=ask or tool_name=auto).');
+            return out;
+        }
+        function readLevels() {
+            const chosen = LEVELS.map(function (l) { return l[0]; }).filter(function (k) { return levelChecks[k].checked; });
+            if (!chosen.length) throw new Error('Allow at least one level for users.');
+            return chosen.length === LEVELS.length ? [] : chosen;
+        }
+        const showProvider = h('input', { type: 'checkbox', checked: !!settings.show_provider, disabled: !isAdmin });
+        const hindsightOn = h('input', { type: 'checkbox', checked: settings.hindsight_review !== 'off', disabled: !isAdmin });
+        const hindsightProfile = endpointSelect('Reviewer agent route', settings.hindsight_profile, true);
+        const hindsightModel = modelInput(hindsightProfile, settings.hindsight_model, 'empty = Reviewer role (or pick a model / alias:<id> separate from orchestrator & agents)');
+        const heavySteps = h('input', { type: 'number', min: '1', max: '40', step: '1', value: settings.hindsight_heavy_steps || 4, disabled: !isAdmin });
+        const maxLoops = h('input', { type: 'number', min: '1', max: '4', step: '1', value: settings.hindsight_max_loops || 2, disabled: !isAdmin });
+
+        // Admin Harness2 Lessons & Propose-Probe-Compose drawer
+        const lessonsHost = h('div', { class: 'pa-muted', text: 'Open to load Harness² lessons…' });
+        const proposeOut = h('pre', { class: 'pa-approval-code', hidden: true });
+        const h2Box = h('details', { class: 'pa-agent-roles' }, [
+            h('summary', { text: 'Harness² continual lessons & Propose–Probe–Compose' }),
+            lessonsHost,
+            proposeOut,
+        ]);
+        if (isAdmin) {
+            let loadedH2 = false;
+            async function loadH2() {
+                clear(lessonsHost);
+                lessonsHost.appendChild(h('span', { class: 'pa-muted', text: 'Loading lessons…' }));
+                try {
+                    const data = await api('GET', '/harness/lessons');
+                    clear(lessonsHost);
+                    const rows = data.lessons || [];
+                    const actions = h('div', { class: 'pa-settings-actions' }, [
+                        button('Propose prompt diff (Harness²)', 'pa-btn pa-btn-sm', async function () {
+                            proposeOut.hidden = false;
+                            proposeOut.textContent = 'Running Harness² Propose–Probe–Compose…';
+                            try {
+                                const res = await api('POST', '/harness/propose', {});
+                                proposeOut.textContent = (res.notes || '') + (res.diff ? ('\n\n' + res.diff) : '');
+                            } catch (err) { proposeOut.textContent = err.message; }
+                        }),
+                        rows.length ? button('Clear all lessons', 'pa-btn pa-btn-sm', async function () {
+                            if (!window.confirm('Clear all stored Harness² lessons?')) return;
+                            await api('DELETE', '/harness/lessons');
+                            loadH2();
+                        }) : null,
+                    ]);
+                    lessonsHost.appendChild(actions);
+                    if (!rows.length) {
+                        lessonsHost.appendChild(h('p', { class: 'pa-muted', text: 'No lessons recorded yet. Recurring findings and verified feedback-loop fixes appear here.' }));
+                        return;
+                    }
+                    const ul = h('ul', { class: 'pa-hindsight-list' });
+                    rows.forEach(function (r) {
+                        const del = button('×', 'pa-btn pa-btn-sm', async function () {
+                            await api('DELETE', '/harness/lessons/' + r.id);
+                            loadH2();
+                        });
+                        const tag = '[' + (r.confidence || 'low') + ' · hits:' + (r.hits || 1) + (r.source === 'harness2_contrast' ? ' · verified contrast' : '') + (r.active ? ' · active' : '') + '] ';
+                        ul.appendChild(h('li', {}, [h('span', { text: tag + r.lesson + ' (when: ' + r.cue + ') ' }), del]));
+                    });
+                    lessonsHost.appendChild(ul);
+                } catch (err) {
+                    clear(lessonsHost);
+                    lessonsHost.appendChild(h('span', { class: 'pa-error', text: err.message }));
+                }
+            }
+            h2Box.addEventListener('toggle', function () { if (h2Box.open && !loadedH2) { loadedH2 = true; loadH2(); } });
+        }
         const contextChars = h('input', { type: 'number', min: '8000', max: '2000000', step: '1000', value: settings.context_chars || 160000, disabled: !isAdmin });
         const backgroundOn = h('input', { type: 'checkbox', checked: settings.background_runs !== 'off', disabled: !isAdmin });
         const summaryOn = h('input', { type: 'checkbox', checked: settings.chat_summary !== 'off', disabled: !isAdmin });
@@ -5525,12 +7041,25 @@
         section.appendChild(h('div', { class: 'pa-settings-form' }, [
             h('div', { class: 'pa-field-row' }, [field('Orchestrator endpoint', orchProfile), field('Orchestrator model', orchModel.input), orchModel.list]),
             h('div', { class: 'pa-field-row' }, [field('Agent endpoint', subProfile), field('Agent model', subModel.input), subModel.list]),
+            h('div', { class: 'pa-field-row' }, [field('Fallback endpoint (after failed retries)', fbProfile), field('Fallback model or alias', fbModel.input), fbModel.list]),
+            field('Switch to fallback after failed retries', fbRetries, 'Retries the primary model this many times on overload, rate limits, timeouts or 5xx errors before switching to the fallback model (default: 3).'),
             roleBox,
             routeNote,
             field('Default thinking effort', effort, 'Sent as reasoning_effort; endpoints that do not support it are retried without it.'),
-            h('label', { class: 'pa-check' }, [shellOn, h('span', { text: 'Terminal tools: let Copilot run commands in the administrator\'s Phonos Shell container' })]),
+            h('label', { class: 'pa-check' }, [shellOn, h('span', { text: 'Terminal tools: let Pandora run commands in the administrator\'s Phonos Shell container' })]),
             h('p', { class: 'pa-muted', text: shell.available ? 'Phonos Shell: available on this server.' : ('Phonos Shell: ' + (shell.reason || 'not available')) }),
             field('Default for new chats', permission, 'Used when a user has not picked their own level.'),
+            field('Baller mode for new chats', workMode, 'Users switch it off per chat; the simple interface hides the switch.'),
+            policyBox,
+            h('label', { class: 'pa-check' }, [showProvider, h('span', { text: 'Show endpoint and provider names to non-admin users (off: they see model names / aliases only)' })]),
+            h('p', { class: 'pa-field-label', text: 'Backpropagation judge (finish → beginning) & heavy-task feedback loop' }),
+            h('label', { class: 'pa-check' }, [hindsightOn, h('span', { text: 'An independent judge model audits each finished turn backwards (finish → root cause → request) and drives a feedback loop on heavy tasks' })]),
+            h('div', { class: 'pa-field-row' }, [field('Judge endpoint (separate from orchestrator & agents)', hindsightProfile), field('Judge model or alias', hindsightModel.input), hindsightModel.list]),
+            h('div', { class: 'pa-field-row' }, [
+                field('Heavy-task threshold (tool steps)', heavySteps, 'Turns at or above this step count (or using subagents / Baller) trigger multi-round feedback loops.'),
+                field('Max feedback loops on heavy tasks', maxLoops, 'Bounded 1–4 revision rounds with convergence guard and Harness² contrast learning.'),
+            ]),
+            isAdmin ? h2Box : null,
             field('Context budget (characters)', contextChars, 'Older turns are left out (tool calls and results stay paired) when a chat grows beyond this. ~4 characters ≈ 1 token.'),
             h('p', { class: 'pa-field-label', text: 'Long-horizon work' }),
             h('label', { class: 'pa-check' }, [backgroundOn, h('span', { text: 'Background runs: a turn keeps working when the page is closed or reloaded (Stop still stops it)' })]),
@@ -5548,7 +7077,15 @@
                         const data = await api('PUT', '/settings', {
                             orchestrator_profile: orchProfile.value, orchestrator_model: orchModel.input.value.trim(),
                             subagent_profile: subProfile.value, subagent_model: subModel.input.value.trim(), subagent_roles: roles,
+                            fallback_profile: fbProfile.value, fallback_model: fbModel.input.value.trim(),
+                            fallback_after_retries: Number(fbRetries.value !== '' ? fbRetries.value : 3),
                             reasoning_effort: effort.value, shell_enabled: shellOn.checked, permission_default: permission.value,
+                            work_mode_default: workMode.value, show_provider: showProvider.checked,
+                            tool_policy: readPolicy(), user_levels: readLevels(),
+                            hindsight_review: hindsightOn.checked ? 'on' : 'off',
+                            hindsight_profile: hindsightProfile.value, hindsight_model: hindsightModel.input.value.trim(),
+                            hindsight_heavy_steps: Number(heavySteps.value || 4),
+                            hindsight_max_loops: Number(maxLoops.value || 2),
                             context_chars: contextChars.value,
                             background_runs: backgroundOn.checked ? 'on' : 'off',
                             chat_summary: summaryOn.checked ? 'auto' : 'off',
@@ -5559,6 +7096,9 @@
                         status.textContent = 'Saved.';
                         renderPrefControls();
                         renderModelPicker();
+                        renderSubPicker();
+                        renderJudgePicker();
+            renderHeliosPicker();
                     } catch (err) { status.textContent = err.message; }
                 }, 'check'),
                 status,
@@ -5584,7 +7124,7 @@
         host.hidden = dismissed || !!settings.enabled || !(config.user && config.user.is_admin);
         if (host.hidden) return;
         host.appendChild(icon('warn', 16));
-        host.appendChild(h('span', { text: 'Copilot is off for users; only administrators see it. Configure and test an endpoint, then switch it on.' }));
+        host.appendChild(h('span', { text: 'Pandora is off for users; only administrators see it. Configure and test an endpoint, then switch it on.' }));
         if (state.tab !== 'settings') {
             host.appendChild(button('Set up', 'pa-btn pa-btn-sm', function () { openSetup(); }));
         }
@@ -5614,7 +7154,7 @@
         }
     }
 
-    // The Project page's Graph tab hands a prompt to the Copilot embedded in the same page.
+    // The Project page's Graph tab hands a prompt to the Pandora embedded in the same page.
     window.addEventListener('message', function (event) {
         if (event.origin !== window.location.origin || !event.data || event.data.type !== 'phonos-agent-ask') return;
         const text = String(event.data.text || '').slice(0, 2000);
@@ -5641,8 +7181,8 @@
             h('div', {}, [
                 h('h2', { text: currentProject() ? 'Project files · ' + currentProject().name + ' / copilot' : 'Personal workspace' }),
                 h('p', { class: 'pa-muted', text: currentProject()
-                    ? 'The project\'s copilot/ folder. Files Copilot writes here become project files (visible in the project\'s Files, usable as job inputs); every change is logged and can be undone. Chats are saved to chat/*.mxt, database imports to database-imports/.'
-                    : 'Your private Copilot folder (no project selected). Pick a project in the sidebar to work on its models, outputs and databases.' }),
+                    ? 'The project\'s copilot/ folder. Files Pandora writes here become project files (visible in the project\'s Files, usable as job inputs); every change is logged and can be undone. Chats are saved to chat/*.mxt, database imports to database-imports/.'
+                    : 'Your private Pandora folder (no project selected). Pick a project in the sidebar to work on its models, outputs and databases.' }),
             ]),
         ]);
         wrap.appendChild(head);
@@ -5723,7 +7263,7 @@
             }, 'folder'));
         }
         if (!listing.entries.length) {
-            tree.appendChild(h('p', { class: 'pa-muted pa-ws-empty', text: 'Empty. Ask Copilot to draft a script or report, upload files, or import a project file (“copy this file into my workspace”).' }));
+            tree.appendChild(h('p', { class: 'pa-muted pa-ws-empty', text: 'Empty. Ask Pandora to draft a script or report, upload files, or import a project file (“copy this file into my workspace”).' }));
         }
         listing.entries.forEach(function (entry) {
             const item = button('', 'pa-ws-item ' + (entry.type === 'dir' ? 'is-dir' : 'is-file') + (state.wsFile && state.wsFile.path === entry.path ? ' is-active' : ''), function () {
@@ -5743,8 +7283,8 @@
                 icon('folder', 28),
                 h('p', { text: 'Select a file to view or edit it.' }),
                 h('p', { class: 'pa-muted', text: state.config && state.config.shell && state.config.shell.available
-                    ? 'This folder is ~/copilot in your Phonos Shell when Copilot runs a command; results sync back here.'
-                    : 'Copilot drafts code and data here; download files or run them where you work.' }),
+                    ? 'This folder is ~/copilot in your Phonos Shell when Pandora runs a command; results sync back here.'
+                    : 'Pandora drafts code and data here; download files or run them where you work.' }),
             ]));
         }
         renderChanges(changesHost, function () { renderWorkspacePanel(host); });
@@ -5796,7 +7336,7 @@
         editor.appendChild(h('div', { class: 'pa-ws-editor-actions' }, [
             saveBtn,
             download,
-            button('Ask Copilot', 'pa-btn pa-btn-sm', function () {
+            button('Ask Pandora', 'pa-btn pa-btn-sm', function () {
                 askAbout('Look at the workspace file ' + data.path + ' and ');
             }, 'spark'),
             button('Delete', 'pa-btn pa-btn-sm pa-btn-danger', async function () {
@@ -5844,7 +7384,7 @@
         host.appendChild(h('div', { class: 'pa-panel-head' }, [
             h('div', {}, [
                 h('h2', { text: 'Memory' }),
-                h('p', { class: 'pa-muted', text: 'Notes Copilot keeps across chats — protocols, preferences, project facts. Pinned notes are always in its context; it reads the others when relevant. Only you can see them.' }),
+                h('p', { class: 'pa-muted', text: 'Notes Pandora keeps across chats — protocols, preferences, project facts. Pinned notes are always in its context; it reads the others when relevant. Only you can see them.' }),
             ]),
         ]));
         const search = h('input', { type: 'search', class: 'pa-input-line', placeholder: 'Search notes…' });
@@ -5879,7 +7419,7 @@
                 try { note = (await api('GET', '/notes/' + noteId)).note; } catch (err) { showError(err.message); return; }
             }
             const title = h('input', { type: 'text', class: 'pa-input-line', placeholder: 'Title', value: note.title || '' });
-            const content = h('textarea', { class: 'pa-ws-textarea pa-note-content', placeholder: 'What should Copilot remember?' });
+            const content = h('textarea', { class: 'pa-ws-textarea pa-note-content', placeholder: 'What should Pandora remember?' });
             content.value = note.content || '';
             const tags = h('input', { type: 'text', class: 'pa-input-line', placeholder: 'tags, comma separated', value: (note.tags || []).join(', ') });
             const pinned = h('input', { type: 'checkbox', checked: !!note.pinned });
@@ -5888,8 +7428,8 @@
             editorHost.appendChild(field('Title', title));
             editorHost.appendChild(field('Content', content));
             editorHost.appendChild(field('Tags', tags));
-            editorHost.appendChild(h('label', { class: 'pa-check' }, [pinned, h('span', { text: 'Pin: always include in Copilot\'s context' })]));
-            editorHost.appendChild(h('label', { class: 'pa-check' }, [everywhere, h('span', { text: 'Use in every project (off: only here). Copilot itself can never turn this on.' })]));
+            editorHost.appendChild(h('label', { class: 'pa-check' }, [pinned, h('span', { text: 'Pin: always include in Pandora\'s context' })]));
+            editorHost.appendChild(h('label', { class: 'pa-check' }, [everywhere, h('span', { text: 'Use in every project (off: only here). Pandora itself can never turn this on.' })]));
             editorHost.appendChild(h('div', { class: 'pa-settings-actions' }, [
                 button('Save', 'pa-btn pa-btn-primary', async function () {
                     try {
@@ -6009,63 +7549,382 @@
         return rows;
     }
 
+    function isHeliosArtifact(item) {
+        if (!item) return false;
+        if (item.source === 'helios') return true;
+        if (String(item.note || '').indexOf('[helios]') >= 0) return true;
+        return /^Helios\s*[·:\-]/i.test(String(item.title || ''));
+    }
+
+    function renderCodeBlock(content, isCode) {
+        const pre = h('pre', { class: 'pa-art-code' + (isCode ? ' is-code' : '') });
+        const lines = String(content || '').split('\n');
+        lines.slice(0, 5000).forEach(function (line, index) {
+            pre.appendChild(h('span', { class: 'pa-art-line' }, [
+                h('span', { class: 'pa-art-ln', text: String(index + 1) }),
+                document.createTextNode(line + '\n'),
+            ]));
+        });
+        if (lines.length > 5000) pre.appendChild(document.createTextNode('… ' + (lines.length - 5000) + ' more lines (download for the full file)'));
+        return pre;
+    }
+
+    // Zero-CDN Apple-HIG SVG renderer for Mermaid flowcharts / graphs / sequence diagrams.
+    function renderMermaidSvg(src) {
+        const text = String(src || '').trim();
+        const lines = text.split('\n').map(function (l) { return l.trim(); }).filter(function (l) { return l && !l.startsWith('%%'); });
+        if (!lines.length) return null;
+        const head = lines[0];
+        const esc = function (s) {
+            return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        };
+        if (/^sequenceDiagram\b/i.test(head)) {
+            const actors = [];
+            const addActor = function (a) { const id = a.trim(); if (id && actors.indexOf(id) < 0) actors.push(id); return id; };
+            const msgs = [];
+            lines.slice(1).forEach(function (line) {
+                const pm = line.match(/^(?:participant|actor)\s+([^\s]+)(?:\s+as\s+(.+))?$/i);
+                if (pm) { addActor(pm[1]); return; }
+                const mm = line.match(/^([^\s:-]+)\s*(--?>>?|--?>)\s*([^\s:]+)\s*:\s*(.+)$/);
+                if (mm) {
+                    addActor(mm[1]); addActor(mm[3]);
+                    msgs.push({ from: mm[1], to: mm[3], dashed: mm[2].startsWith('--'), label: mm[4].trim() });
+                }
+            });
+            if (!actors.length || !msgs.length) return null;
+            const colW = 170;
+            const w = Math.max(460, actors.length * colW + 40);
+            const hPx = Math.max(160, 96 + msgs.length * 46);
+            const parts = [
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + hPx + '" width="' + w + '" height="' + hPx + '" style="max-width:100%;height:auto;font-family:-apple-system,BlinkMacSystemFont,sans-serif">',
+                '<defs><marker id="m-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#0A84FF"/></marker></defs>',
+            ];
+            actors.forEach(function (a, i) {
+                const cx = 20 + i * colW + colW / 2;
+                parts.push('<line x1="' + cx + '" y1="54" x2="' + cx + '" y2="' + (hPx - 18) + '" stroke="rgba(255,255,255,0.14)" stroke-dasharray="4 4"/>');
+                parts.push('<rect x="' + (cx - 64) + '" y="16" width="128" height="36" rx="10" fill="#242426" stroke="rgba(255,255,255,0.16)"/>');
+                parts.push('<text x="' + cx + '" y="39" text-anchor="middle" fill="#F5F5F7" font-size="12.5" font-weight="600">' + esc(a.slice(0, 18)) + '</text>');
+            });
+            msgs.forEach(function (m, idx) {
+                const y = 84 + idx * 44;
+                const x1 = 20 + actors.indexOf(m.from) * colW + colW / 2;
+                const x2 = 20 + actors.indexOf(m.to) * colW + colW / 2;
+                const dx = x2 >= x1 ? -6 : 6;
+                parts.push('<line x1="' + x1 + '" y1="' + y + '" x2="' + (x2 + dx) + '" y2="' + y + '" stroke="#0A84FF" stroke-width="1.75"' + (m.dashed ? ' stroke-dasharray="5 4"' : '') + ' marker-end="url(#m-arr)"/>');
+                parts.push('<text x="' + ((x1 + x2) / 2) + '" y="' + (y - 7) + '" text-anchor="middle" fill="#AEAEB2" font-size="11.5">' + esc(m.label.slice(0, 36)) + '</text>');
+            });
+            parts.push('</svg>');
+            return parts.join('');
+        }
+        if (/^(?:flowchart|graph)\s+(TD|TB|LR|RL|BT)\b/i.test(head)) {
+            const dir = (head.match(/\b(TD|TB|LR|RL|BT)\b/i) || ['', 'TD'])[1].toUpperCase();
+            const horiz = dir === 'LR' || dir === 'RL';
+            const nodes = {};
+            const order = [];
+            const edges = [];
+            const parseNode = function (raw) {
+                const s = raw.trim().replace(/;$/, '');
+                const m = s.match(/^([A-Za-z0-9_.-]+)\s*(?:\[\s*"?([^\]"]+)"?\s*\]|\(\s*"?([^)"]+)"?\s*\)|\{\s*"?([^}"]+)"?\s*\}|\(\(\s*"?([^)"]+)"?\s*\)\))?$/);
+                if (!m) return null;
+                const id = m[1];
+                const label = (m[2] || m[3] || m[4] || m[5] || id).trim();
+                const shape = m[4] ? 'diamond' : (m[3] || m[5] ? 'pill' : 'rect');
+                if (!nodes[id]) { nodes[id] = { id: id, label: label, shape: shape }; order.push(id); }
+                else if (label !== id) { nodes[id].label = label; nodes[id].shape = shape; }
+                return id;
+            };
+            lines.slice(1).forEach(function (line) {
+                if (/^(?:subgraph|end|classDef|class|style|linkStyle)\b/i.test(line)) return;
+                const em = line.match(/^(.+?)\s*(?:-->|--\s+([^>-]+?)\s*-->|==>|-.->|--\|([^|]+)\|-->)\s*(.+)$/);
+                if (em) {
+                    const a = parseNode(em[1]);
+                    const b = parseNode(em[4]);
+                    if (a && b) edges.push({ from: a, to: b, label: (em[2] || em[3] || '').trim() });
+                } else {
+                    parseNode(line);
+                }
+            });
+            if (!order.length) return null;
+            // Topological layering
+            const indeg = {};
+            const adj = {};
+            order.forEach(function (id) { indeg[id] = 0; adj[id] = []; });
+            edges.forEach(function (e) { adj[e.from].push(e.to); indeg[e.to] = (indeg[e.to] || 0) + 1; });
+            const rank = {};
+            const q = order.filter(function (id) { return indeg[id] === 0; });
+            if (!q.length) q.push(order[0]);
+            q.forEach(function (id) { rank[id] = 0; });
+            const visited = new Set();
+            let qi = 0;
+            while (qi < q.length) {
+                const u = q[qi++];
+                if (visited.has(u)) continue;
+                visited.add(u);
+                (adj[u] || []).forEach(function (v) {
+                    rank[v] = Math.max(rank[v] || 0, (rank[u] || 0) + 1);
+                    q.push(v);
+                });
+            }
+            order.forEach(function (id) { if (rank[id] == null) rank[id] = 0; });
+            const layers = {};
+            order.forEach(function (id) { (layers[rank[id]] = layers[rank[id]] || []).push(id); });
+            const maxLayer = Math.max.apply(null, Object.keys(layers).map(Number));
+            const maxCol = Math.max.apply(null, Object.keys(layers).map(function (k) { return layers[k].length; }));
+            const nodeW = 164, nodeH = 44, gapX = 48, gapY = 58, pad = 28;
+            const pos = {};
+            Object.keys(layers).forEach(function (lk) {
+                const l = Number(lk);
+                const arr = layers[lk];
+                arr.forEach(function (id, idx) {
+                    const offset = (maxCol - arr.length) / 2;
+                    if (horiz) {
+                        pos[id] = { x: pad + l * (nodeW + gapX), y: pad + (idx + offset) * (nodeH + gapY) };
+                    } else {
+                        pos[id] = { x: pad + (idx + offset) * (nodeW + gapX), y: pad + l * (nodeH + gapY) };
+                    }
+                });
+            });
+            const svgW = horiz ? pad * 2 + (maxLayer + 1) * nodeW + maxLayer * gapX : pad * 2 + maxCol * nodeW + (maxCol - 1) * gapX;
+            const svgH = horiz ? pad * 2 + maxCol * nodeH + (maxCol - 1) * gapY : pad * 2 + (maxLayer + 1) * nodeH + maxLayer * gapY;
+            const parts = [
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" width="' + svgW + '" height="' + svgH + '" style="max-width:100%;height:auto;font-family:-apple-system,BlinkMacSystemFont,sans-serif">',
+                '<defs><marker id="f-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#64D2FF"/></marker></defs>',
+            ];
+            edges.forEach(function (e) {
+                const a = pos[e.from], b = pos[e.to];
+                if (!a || !b) return;
+                const x1 = horiz ? a.x + nodeW : a.x + nodeW / 2;
+                const y1 = horiz ? a.y + nodeH / 2 : a.y + nodeH;
+                const x2 = horiz ? b.x - 3 : b.x + nodeW / 2;
+                const y2 = horiz ? b.y + nodeH / 2 : b.y - 3;
+                const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+                const d = horiz
+                    ? 'M ' + x1 + ' ' + y1 + ' C ' + mx + ' ' + y1 + ', ' + mx + ' ' + y2 + ', ' + x2 + ' ' + y2
+                    : 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + my + ', ' + x2 + ' ' + my + ', ' + x2 + ' ' + y2;
+                parts.push('<path d="' + d + '" fill="none" stroke="rgba(100,210,255,0.68)" stroke-width="1.75" marker-end="url(#f-arr)"/>');
+                if (e.label) {
+                    parts.push('<rect x="' + (mx - 38) + '" y="' + (my - 10) + '" width="76" height="18" rx="9" fill="#1C1C1E" stroke="rgba(255,255,255,0.12)"/>');
+                    parts.push('<text x="' + mx + '" y="' + (my + 3) + '" text-anchor="middle" fill="#AEAEB2" font-size="10.5">' + esc(e.label.slice(0, 14)) + '</text>');
+                }
+            });
+            order.forEach(function (id, idx) {
+                const n = nodes[id], p = pos[id];
+                const rx = n.shape === 'pill' ? 22 : (n.shape === 'diamond' ? 14 : 11);
+                const stroke = idx === 0 ? '#0A84FF' : (n.shape === 'diamond' ? '#FF9F0A' : 'rgba(255,255,255,0.18)');
+                const fill = idx === 0 ? 'rgba(10,132,255,0.18)' : (n.shape === 'diamond' ? 'rgba(255,159,10,0.14)' : '#242426');
+                parts.push('<rect x="' + p.x + '" y="' + p.y + '" width="' + nodeW + '" height="' + nodeH + '" rx="' + rx + '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.35"/>');
+                parts.push('<text x="' + (p.x + nodeW / 2) + '" y="' + (p.y + nodeH / 2 + 4.5) + '" text-anchor="middle" fill="#F5F5F7" font-size="12" font-weight="600">' + esc(n.label.slice(0, 22)) + '</text>');
+            });
+            parts.push('</svg>');
+            return parts.join('');
+        }
+        return null;
+    }
+
+    function renderMermaidArtifact(content, title, isFull) {
+        const svg = renderMermaidSvg(content);
+        if (!svg) return renderCodeBlock(content, true);
+        const imgWrap = h('div', { class: 'pa-art-figure pa-art-mermaid-svg' }, [
+            h('img', { alt: title || 'Mermaid diagram', src: 'data:image/svg+xml;base64,' + utf8Base64(svg) }),
+        ]);
+        if (!isFull) return imgWrap;
+        const srcWrap = h('div', { hidden: true }, [renderCodeBlock(content, true)]);
+        const btnDiag = h('button', { type: 'button', class: 'pa-seg-btn is-active', text: 'Diagram' });
+        const btnSrc = h('button', { type: 'button', class: 'pa-seg-btn', text: 'Source' });
+        btnDiag.addEventListener('click', function () {
+            btnDiag.classList.add('is-active'); btnSrc.classList.remove('is-active');
+            imgWrap.hidden = false; srcWrap.hidden = true;
+        });
+        btnSrc.addEventListener('click', function () {
+            btnSrc.classList.add('is-active'); btnDiag.classList.remove('is-active');
+            imgWrap.hidden = true; srcWrap.hidden = false;
+        });
+        return h('div', { class: 'pa-art-mermaid' }, [
+            h('div', { class: 'pa-art-subbar' }, [h('div', { class: 'pa-seg' }, [btnDiag, btnSrc])]),
+            imgWrap,
+            srcWrap,
+        ]);
+    }
+
+    function renderCsvArtifact(content, isFull) {
+        const rows = parseCsv(content);
+        if (!rows.length) return h('p', { class: 'pa-muted', text: 'Empty table.' });
+        const head = rows[0];
+        const bodyRows = rows.slice(1);
+        const numRe = /^-?\d+(\.\d+)?([eE]-?\d+)?$/;
+        let sortCol = -1;
+        let sortDir = 1;
+        let query = '';
+
+        const countBadge = h('span', { class: 'pa-art-stat-pill', text: bodyRows.length.toLocaleString() + ' rows · ' + head.length + ' cols' });
+        const tbody = h('tbody');
+        const theadRow = h('tr');
+
+        const drawRows = function () {
+            clear(tbody);
+            const q = query.trim().toLowerCase();
+            let filtered = q ? bodyRows.filter(function (row) {
+                return row.some(function (cell) { return String(cell || '').toLowerCase().indexOf(q) >= 0; });
+            }) : bodyRows.slice();
+            if (sortCol >= 0) {
+                filtered.sort(function (a, b) {
+                    const va = String(a[sortCol] == null ? '' : a[sortCol]).trim();
+                    const vb = String(b[sortCol] == null ? '' : b[sortCol]).trim();
+                    const na = numRe.test(va) ? parseFloat(va) : NaN;
+                    const nb = numRe.test(vb) ? parseFloat(vb) : NaN;
+                    if (!isNaN(na) && !isNaN(nb)) return (na - nb) * sortDir;
+                    return va.localeCompare(vb) * sortDir;
+                });
+            }
+            countBadge.textContent = (q ? filtered.length.toLocaleString() + ' / ' : '') + bodyRows.length.toLocaleString() + ' rows · ' + head.length + ' cols';
+            filtered.slice(0, isFull ? 2000 : 12).forEach(function (row) {
+                tbody.appendChild(h('tr', {}, head.map(function (_, i) {
+                    const value = row[i] == null ? '' : row[i];
+                    return h('td', { class: numRe.test(String(value).trim()) ? 'is-num' : '', text: value });
+                })));
+            });
+        };
+
+        head.forEach(function (cell, idx) {
+            const th = h('th', { class: isFull ? 'is-sortable' : '', text: cell });
+            if (isFull) {
+                th.addEventListener('click', function () {
+                    if (sortCol === idx) sortDir = -sortDir;
+                    else { sortCol = idx; sortDir = 1; }
+                    theadRow.querySelectorAll('th').forEach(function (el, i) {
+                        el.classList.toggle('is-sort-asc', i === sortCol && sortDir === 1);
+                        el.classList.toggle('is-sort-desc', i === sortCol && sortDir === -1);
+                    });
+                    drawRows();
+                });
+            }
+            theadRow.appendChild(th);
+        });
+        drawRows();
+
+        const table = h('table', { class: 'pa-art-table' }, [h('thead', {}, [theadRow]), tbody]);
+        const tableWrap = h('div', { class: 'pa-art-table-wrap' }, [table]);
+        if (!isFull) return tableWrap;
+
+        const search = h('input', { type: 'search', class: 'pa-art-search', placeholder: 'Filter rows…', 'aria-label': 'Filter table rows' });
+        search.addEventListener('input', function () { query = search.value; drawRows(); });
+
+        // Numeric column quick summary pills (up to 3 numeric columns)
+        const statPills = [];
+        for (let ci = 0; ci < head.length && statPills.length < 3; ci += 1) {
+            const nums = [];
+            for (let ri = 0; ri < Math.min(bodyRows.length, 500); ri += 1) {
+                const v = String(bodyRows[ri][ci] == null ? '' : bodyRows[ri][ci]).trim();
+                if (numRe.test(v)) nums.push(parseFloat(v));
+            }
+            if (nums.length >= 2 && nums.length >= bodyRows.length * 0.6) {
+                const mn = Math.min.apply(null, nums);
+                const mx = Math.max.apply(null, nums);
+                const avg = nums.reduce(function (s, x) { return s + x; }, 0) / nums.length;
+                const fmt = function (n) { return Math.abs(n) >= 100 || Number.isInteger(n) ? n.toFixed(Number.isInteger(n) ? 0 : 1) : n.toPrecision(3); };
+                statPills.push(h('span', { class: 'pa-art-stat-pill', text: head[ci] + ': ' + fmt(mn) + '–' + fmt(mx) + ' (μ ' + fmt(avg) + ')' }));
+            }
+        }
+        const wrap = h('div', { class: 'pa-art-csv-explorer' }, [
+            h('div', { class: 'pa-art-subbar' }, [search, countBadge].concat(statPills)),
+            tableWrap,
+        ]);
+        if (rows.length >= 2000) wrap.appendChild(h('p', { class: 'pa-muted', text: 'Showing the first 2,000 rows. Download for the full table.' }));
+        return wrap;
+    }
+
+    function renderJsonTreeNode(key, value, depth) {
+        if (value === null || typeof value !== 'object') {
+            const cls = value === null ? 'is-null' : (typeof value === 'number' ? 'is-num' : (typeof value === 'boolean' ? 'is-bool' : 'is-str'));
+            return h('div', { class: 'pa-jt-leaf' }, [
+                key !== null ? h('span', { class: 'pa-jt-key', text: key + ': ' }) : null,
+                h('span', { class: 'pa-jt-val ' + cls, text: JSON.stringify(value) }),
+            ]);
+        }
+        const isArr = Array.isArray(value);
+        const keys = isArr ? value.map(function (_, i) { return i; }) : Object.keys(value);
+        const det = h('details', { class: 'pa-jt-branch', open: depth < 2 });
+        det.appendChild(h('summary', {}, [
+            key !== null ? h('span', { class: 'pa-jt-key', text: key + ' ' }) : null,
+            h('span', { class: 'pa-jt-meta', text: isArr ? ('[' + keys.length + ']') : ('{' + keys.length + '}') }),
+        ]));
+        const kids = h('div', { class: 'pa-jt-kids' });
+        keys.slice(0, 120).forEach(function (k) {
+            kids.appendChild(renderJsonTreeNode(isArr ? '[' + k + ']' : k, value[k], depth + 1));
+        });
+        if (keys.length > 120) kids.appendChild(h('div', { class: 'pa-muted', text: '… ' + (keys.length - 120) + ' more items' }));
+        det.appendChild(kids);
+        return det;
+    }
+
+    function renderJsonArtifact(content, isFull) {
+        let parsed = null;
+        let pretty = content;
+        try { parsed = JSON.parse(content); pretty = JSON.stringify(parsed, null, 2); } catch (err) { /* show raw */ }
+        if (!isFull || parsed === null || typeof parsed !== 'object') {
+            return h('pre', { class: 'pa-art-code', text: pretty });
+        }
+        const treeWrap = h('div', { class: 'pa-jt-wrap' }, [renderJsonTreeNode(null, parsed, 0)]);
+        const rawWrap = h('pre', { class: 'pa-art-code', text: pretty, hidden: true });
+        const btnTree = h('button', { type: 'button', class: 'pa-seg-btn is-active', text: 'Tree' });
+        const btnRaw = h('button', { type: 'button', class: 'pa-seg-btn', text: 'Pretty JSON' });
+        btnTree.addEventListener('click', function () {
+            btnTree.classList.add('is-active'); btnRaw.classList.remove('is-active');
+            treeWrap.hidden = false; rawWrap.hidden = true;
+        });
+        btnRaw.addEventListener('click', function () {
+            btnRaw.classList.add('is-active'); btnTree.classList.remove('is-active');
+            treeWrap.hidden = true; rawWrap.hidden = false;
+        });
+        return h('div', { class: 'pa-art-json' }, [
+            h('div', { class: 'pa-art-subbar' }, [h('div', { class: 'pa-seg' }, [btnTree, btnRaw])]),
+            treeWrap,
+            rawWrap,
+        ]);
+    }
+
     function renderArtifactBody(item) {
         const kind = item.kind || 'text';
         const content = String(item.content || '');
+        const isFull = !!item._full;
         if (kind === 'markdown') {
             return h('div', { class: 'pa-art-doc' }, [renderMarkdown(content)]);
         }
         if (kind === 'csv') {
-            const rows = parseCsv(content);
-            if (!rows.length) return h('p', { class: 'pa-muted', text: 'Empty table.' });
-            const head = rows[0];
-            const table = h('table', { class: 'pa-art-table' }, [
-                h('thead', {}, [h('tr', {}, head.map(function (cell) { return h('th', { text: cell }); }))]),
-                h('tbody', {}, rows.slice(1).map(function (row) {
-                    return h('tr', {}, head.map(function (_, i) {
-                        const value = row[i] == null ? '' : row[i];
-                        return h('td', { class: /^-?\d+(\.\d+)?([eE]-?\d+)?$/.test(value.trim()) ? 'is-num' : '', text: value });
-                    }));
-                })),
-            ]);
-            const wrap = h('div', { class: 'pa-art-table-wrap' }, [table]);
-            if (rows.length >= 2000) wrap.appendChild(h('p', { class: 'pa-muted', text: 'Showing the first 2,000 rows. Download for the full table.' }));
-            return wrap;
+            return renderCsvArtifact(content, isFull);
         }
         if (kind === 'json') {
-            let pretty = content;
-            try { pretty = JSON.stringify(JSON.parse(content), null, 2); } catch (err) { /* show as is */ }
-            return h('pre', { class: 'pa-art-code', text: pretty });
+            return renderJsonArtifact(content, isFull);
+        }
+        if (kind === 'mermaid') {
+            return renderMermaidArtifact(content, item.title, isFull);
         }
         if (kind === 'svg') {
-            // An <img> never runs scripts inside the SVG.
             return h('div', { class: 'pa-art-figure' }, [h('img', { alt: item.title || 'SVG figure', src: 'data:image/svg+xml;base64,' + utf8Base64(content) })]);
         }
         if (kind === 'image') {
-            // Only base64 PNG/JPEG/WebP data URLs are rendered (the server checks the format).
             if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=\s]+$/.test(content)) {
                 return h('div', { class: 'pa-art-figure' }, [h('img', { alt: item.title || 'Image', src: content })]);
             }
             return h('p', { class: 'pa-muted', text: 'This image cannot be displayed.' });
         }
-        if ((kind === 'pdb' || kind === 'cif' || kind === 'sdf') && item._full) {
+        if ((kind === 'pdb' || kind === 'cif' || kind === 'sdf') && isFull) {
             return renderStructure(item);
         }
-        if (kind === 'smiles' && item._full) {
+        if (kind === 'smiles' && isFull) {
             return renderMolecules(item);
         }
         if (kind === 'html') {
-            const frame = h('iframe', { class: 'pa-art-frame', title: item.title || 'HTML artifact', sandbox: '', referrerpolicy: 'no-referrer' });
+            const frame = h('iframe', {
+                class: 'pa-art-frame' + (isFull ? '' : ' is-card-preview'),
+                title: item.title || 'HTML artifact',
+                sandbox: '',
+                referrerpolicy: 'no-referrer',
+            });
             frame.srcdoc = stripLocalUrls(content);
             return frame;
         }
-        const pre = h('pre', { class: 'pa-art-code' + (kind === 'code' ? ' is-code' : '') });
-        const lines = content.split('\n');
-        lines.slice(0, 5000).forEach(function (line, index) {
-            pre.appendChild(h('span', { class: 'pa-art-line' }, [h('span', { class: 'pa-art-ln', text: String(index + 1) }), document.createTextNode(line + '\n')]));
-        });
-        if (lines.length > 5000) pre.appendChild(document.createTextNode('… ' + (lines.length - 5000) + ' more lines (download for the full file)'));
-        return pre;
+        return renderCodeBlock(content, kind === 'code');
     }
 
     // A web page may not load or link to file:// (Firefox: "Security Error: Content at … may not load or link to
@@ -6081,9 +7940,61 @@
         return data.artifact;
     }
 
+    function openArtifactFullscreen(item) {
+        const existing = document.querySelector('.pa-art-fullscreen');
+        if (existing) existing.remove();
+        const close = function () {
+            modal.remove();
+            document.removeEventListener('keydown', onKey);
+        };
+        const onKey = function (ev) { if (ev.key === 'Escape') close(); };
+        document.addEventListener('keydown', onKey);
+        const bodyHost = h('div', { class: 'pa-art-fullscreen-body' });
+        const modal = h('div', { class: 'pa-art-fullscreen', role: 'dialog', 'aria-modal': 'true', 'aria-label': item.title || 'Artifact preview' }, [
+            h('div', { class: 'pa-art-fullscreen-card' }, [
+                h('div', { class: 'pa-art-fullscreen-head' }, [
+                    h('div', { class: 'pa-art-title' }, [
+                        icon(ARTIFACT_ICONS[item.kind] || 'file', 16),
+                        isHeliosArtifact(item) ? h('span', { class: 'pa-helios-badge', text: '✦ Helios' }) : null,
+                        h('strong', { text: item.title || item.uid }),
+                        h('span', { class: 'pa-muted', text: (item.kind_label || item.kind) + ' · v' + (item.version || 1) }),
+                    ]),
+                    button('Close', 'pa-btn pa-btn-sm', close, 'close'),
+                ]),
+                bodyHost,
+            ]),
+        ]);
+        modal.addEventListener('click', function (ev) { if (ev.target === modal) close(); });
+        bodyHost.appendChild(renderArtifactBody(Object.assign({}, item, { _full: true })));
+        document.body.appendChild(modal);
+    }
+
+    function renderUnifiedDiff(diffText, meta) {
+        const pre = h('div', { class: 'pa-art-diff' });
+        pre.appendChild(h('div', { class: 'pa-art-diff-head' }, [
+            h('strong', { text: 'Changes v' + meta.from_version + ' → v' + meta.to_version }),
+            h('span', { class: 'pa-diff-add', text: '+' + (meta.added || 0) }),
+            h('span', { class: 'pa-diff-del', text: '-' + (meta.removed || 0) }),
+        ]));
+        if (meta.identical) {
+            pre.appendChild(h('p', { class: 'pa-muted', style: 'padding: 14px;', text: 'These two versions are identical.' }));
+            return pre;
+        }
+        const code = h('pre', { class: 'pa-art-diff-code' });
+        String(diffText || '').split('\n').forEach(function (line) {
+            const cls = line.startsWith('+') && !line.startsWith('+++') ? 'is-add'
+                : (line.startsWith('-') && !line.startsWith('---') ? 'is-del'
+                    : (line.startsWith('@@') ? 'is-hunk' : ''));
+            code.appendChild(h('span', { class: 'pa-diff-line ' + cls, text: line + '\n' }));
+        });
+        pre.appendChild(code);
+        return pre;
+    }
+
     function artifactToolbar(item, host, options) {
         const versions = item.versions || [];
         const bar = h('div', { class: 'pa-art-toolbar' });
+        const statusSlot = h('span', { class: 'pa-art-status-slot' });
         if (versions.length > 1) {
             const select = h('select', { class: 'pa-select pa-select-sm', 'aria-label': 'Version' });
             versions.forEach(function (v) {
@@ -6100,22 +8011,54 @@
                 } catch (err) { showError(err.message); }
             });
             bar.appendChild(select);
+            let showingDiff = false;
+            const diffBtn = button('Diff', 'pa-btn pa-btn-sm', async function () {
+                const bodyEl = host.querySelector('.pa-art-body');
+                if (!bodyEl) return;
+                showingDiff = !showingDiff;
+                diffBtn.classList.toggle('is-active', showingDiff);
+                clear(bodyEl);
+                if (!showingDiff) {
+                    bodyEl.appendChild(renderArtifactBody(Object.assign({}, item, { _full: true })));
+                    return;
+                }
+                bodyEl.appendChild(h('p', { class: 'pa-muted', style: 'padding: 14px;', text: 'Computing diff…' }));
+                try {
+                    const d = await api('GET', '/artifacts/' + encodeURIComponent(item.uid) + '/diff?to=' + (item.version || 1));
+                    clear(bodyEl);
+                    bodyEl.appendChild(renderUnifiedDiff(d.diff, d));
+                } catch (err) {
+                    clear(bodyEl);
+                    bodyEl.appendChild(h('p', { class: 'pa-error', text: err.message }));
+                }
+            });
+            bar.appendChild(diffBtn);
         } else {
             bar.appendChild(h('span', { class: 'pa-art-badge', text: 'v' + (item.version || 1) }));
         }
-        bar.appendChild(button('Copy', 'pa-btn pa-btn-sm', function () {
-            if (navigator.clipboard) navigator.clipboard.writeText(String(item.content || '')).catch(function () { /* ignore */ });
-        }));
+        const copyBtn = button('Copy', 'pa-btn pa-btn-sm', function () {
+            if (navigator.clipboard) {
+                navigator.clipboard.writeText(String(item.content || '')).then(function () {
+                    copyBtn.textContent = 'Copied ✓';
+                    setTimeout(function () { copyBtn.textContent = 'Copy'; }, 1500);
+                }).catch(function () { /* ignore */ });
+            }
+        });
+        bar.appendChild(copyBtn);
         bar.appendChild(h('a', { class: 'pa-btn pa-btn-sm', href: '/api/agent/artifacts/' + encodeURIComponent(item.uid) + '?download=1&version=' + item.version, download: item.filename || '' }, [icon('download', 13), h('span', { text: 'Download' })]));
         if (item.kind === 'html' || item.kind === 'svg') {
             bar.appendChild(h('a', { class: 'pa-btn pa-btn-sm', href: '/api/agent/artifacts/' + encodeURIComponent(item.uid) + '/raw?version=' + item.version, target: '_blank', rel: 'noopener' }, [icon('external', 13), h('span', { text: 'Open' })]));
         }
-        bar.appendChild(button('Save to workspace', 'pa-btn pa-btn-sm', async function () {
+        bar.appendChild(button('Expand', 'pa-btn pa-btn-sm', function () {
+            openArtifactFullscreen(item);
+        }, 'external'));
+        bar.appendChild(button('Save', 'pa-btn pa-btn-sm', async function () {
+            statusSlot.textContent = 'Saving…';
             try {
                 const data = await api('POST', '/artifacts/' + encodeURIComponent(item.uid) + '/save' + (item.version ? '?version=' + item.version : ''), projectPayload({}));
                 state.wsStale = true;
-                bar.appendChild(h('span', { class: 'pa-muted', text: 'Saved as ' + data.path }));
-            } catch (err) { showError(err.message); }
+                statusSlot.textContent = 'Saved → ' + data.path;
+            } catch (err) { statusSlot.textContent = ''; showError(err.message); }
         }, 'save'));
         bar.appendChild(button('Refine', 'pa-btn pa-btn-sm', function () {
             askAbout('Refine the artifact "' + (item.title || item.uid) + '" (uid ' + item.uid + '): ');
@@ -6135,6 +8078,7 @@
                 } catch (err) { showError(err.message); }
             }, 'trash'));
         }
+        bar.appendChild(statusSlot);
         return bar;
     }
 
@@ -6145,7 +8089,7 @@
             const stage = ensureAgentGraphStage();
             if (!(options && options.inFrame)) {
                 const bar = h('div', { class: 'pa-art-toolbar' });
-                bar.appendChild(h('span', { class: 'pa-art-badge', text: 'Live' }));
+                bar.appendChild(h('span', { class: 'pa-art-badge is-live', text: 'Live' }));
                 if (state.frame && state.frame.els) {
                     bar.appendChild(button('Beside chat', 'pa-btn pa-btn-sm', function () {
                         setAgentGraphOpen(true, { persist: true, flash: true });
@@ -6159,7 +8103,7 @@
                     ]),
                     bar,
                 ]));
-                const body = h('div', { class: 'pa-art-body is-graph' }, [stage]);
+                const body = h('div', { class: 'pa-art-body is-graph is-embedded-panel' }, [stage]);
                 host.appendChild(body);
             } else {
                 host.appendChild(stage);
@@ -6173,27 +8117,34 @@
         }
         item = Object.assign({}, item, { _full: true });
         host.appendChild(h('div', { class: 'pa-art-head' }, [
-            h('div', { class: 'pa-art-title' }, [icon(ARTIFACT_ICONS[item.kind] || 'file', 16),
+            h('div', { class: 'pa-art-title' }, [
+                icon(ARTIFACT_ICONS[item.kind] || 'file', 16),
+                isHeliosArtifact(item) ? h('span', { class: 'pa-helios-badge', text: '✦ Helios' }) : null,
                 h('strong', { text: item.title || item.uid }),
-                h('span', { class: 'pa-muted', text: (item.kind_label || item.kind) + ' · ' + formatBytes(item.size || 0) })]),
+                h('span', { class: 'pa-muted', text: (item.kind_label || item.kind) + ' · ' + formatBytes(item.size || 0) }),
+            ]),
             artifactToolbar(item, host, options),
         ]));
         host.appendChild(h('div', { class: 'pa-art-body' }, [renderArtifactBody(item)]));
     }
 
     function renderArtifactCard(event) {
-        const card = h('div', { class: 'pa-art-card', role: 'group', 'aria-label': 'Artifact ' + (event.title || '') });
+        const heliosCard = isHeliosArtifact(event);
+        const card = h('div', { class: 'pa-art-card' + (heliosCard ? ' is-helios' : ''), role: 'group', 'aria-label': 'Artifact ' + (event.title || '') });
         const open = function () { frameOpen(event.uid, null); };
         card.appendChild(h('button', { type: 'button', class: 'pa-art-card-head', onclick: open }, [
             h('span', { class: 'pa-art-card-icon' }, [icon(ARTIFACT_ICONS[event.kind] || 'file', 16)]),
             h('span', { class: 'pa-art-card-text' }, [
-                h('strong', { text: event.title || 'Artifact' }),
+                h('span', { class: 'pa-art-card-title-row' }, [
+                    heliosCard ? h('span', { class: 'pa-helios-badge', text: '✦ Helios' }) : null,
+                    h('strong', { text: event.title || 'Artifact' }),
+                ]),
                 h('span', { class: 'pa-muted', text: (event.kind_label || event.kind || '') + ' · v' + (event.version || 1) + (event.action === 'updated' ? ' · updated' : '') }),
             ]),
             h('span', { class: 'pa-art-card-open', text: 'Open' }),
         ]));
-        if (event.content && ['markdown', 'csv', 'svg', 'json', 'code', 'text', 'fasta', 'smiles', 'mermaid'].indexOf(event.kind) >= 0) {
-            const preview = h('div', { class: 'pa-art-card-preview' }, [renderArtifactBody(event)]);
+        if (event.content && ['markdown', 'csv', 'svg', 'json', 'code', 'text', 'fasta', 'smiles', 'mermaid', 'html', 'image'].indexOf(event.kind) >= 0) {
+            const preview = h('div', { class: 'pa-art-card-preview' + (event.kind === 'html' ? ' is-html' : '') }, [renderArtifactBody(event)]);
             card.appendChild(preview);
         }
         return card;
@@ -6201,10 +8152,15 @@
 
     async function renderArtifactsPanel(host) {
         clear(host);
+        const heliosBtn = button('✦ Visualize with Helios', 'pa-btn pa-btn-primary pa-btn-sm pa-helios-cta', function () {
+            triggerHeliosNow(heliosBtn);
+        });
+        heliosBtn.title = 'Run Helios in parallel to synthesize an interactive Apple-HIG Session Canvas for this chat';
         const head = h('div', { class: 'pa-panel-head' }, [
-            h('div', {}, [h('h2', { text: 'Artifacts' }),
-                h('p', { class: 'pa-muted', text: 'Reports, tables, figures, code and structures Copilot produced. Every change is a new version.' })]),
+            h('div', {}, [h('h2', { text: 'Artifacts & Helios Canvas' }),
+                h('p', { class: 'pa-muted', text: 'Versioned reports, tables, diagrams, structures, and live Helios session canvases.' })]),
             h('div', { class: 'pa-panel-actions' }, [
+                heliosBtn,
                 (function () {
                     const sel = h('select', { class: 'pa-select pa-select-sm', 'aria-label': 'Which artifacts' }, [
                         h('option', { value: 'chat', text: 'This chat' }), h('option', { value: 'all', text: 'All chats' + (currentProject() ? ' in project' : '') })]);
@@ -6217,9 +8173,15 @@
         ]);
         host.appendChild(head);
         const layout = h('div', { class: 'pa-art-layout' });
+        const listCol = h('div', { class: 'pa-art-list-col' });
+        const searchInput = h('input', { type: 'search', class: 'pa-art-filter-input', placeholder: 'Filter artifacts…', 'aria-label': 'Filter artifacts' });
+        const filterBar = h('div', { class: 'pa-art-filter-pills' });
         const list = h('div', { class: 'pa-art-list', role: 'list' });
+        listCol.appendChild(searchInput);
+        listCol.appendChild(filterBar);
+        listCol.appendChild(list);
         const viewer = h('div', { class: 'pa-art-viewer' }, [h('p', { class: 'pa-muted', text: 'Select an artifact.' })]);
-        layout.appendChild(list);
+        layout.appendChild(listCol);
         layout.appendChild(viewer);
         host.appendChild(layout);
         let items = [];
@@ -6233,6 +8195,19 @@
             }
         } catch (err) { list.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
         const allItems = [sessionGraphArtifactItem()].concat(items);
+        let activeFilter = 'all';
+        let activeQuery = '';
+
+        const matchKind = function (item, flt) {
+            if (flt === 'all') return true;
+            if (flt === 'helios') return isHeliosArtifact(item);
+            if (flt === 'visual') return ['html', 'svg', 'mermaid', 'image', 'agent_graph'].indexOf(item.kind) >= 0;
+            if (flt === 'tables') return ['csv', 'json'].indexOf(item.kind) >= 0;
+            if (flt === 'docs') return ['markdown', 'text'].indexOf(item.kind) >= 0;
+            if (flt === 'bio') return ['pdb', 'cif', 'sdf', 'smiles', 'fasta'].indexOf(item.kind) >= 0;
+            return item.kind === flt;
+        };
+
         const select = async function (uid, btn) {
             list.querySelectorAll('.pa-art-item').forEach(function (n) { n.classList.remove('is-active'); });
             if (btn) btn.classList.add('is-active');
@@ -6245,25 +8220,51 @@
                 renderArtifactViewer(viewer, await fetchArtifact(uid), { allowDelete: true, onDelete: function () { renderArtifactsPanel(host); } });
             } catch (err) { clear(viewer); viewer.appendChild(h('p', { class: 'pa-error', text: err.message })); }
         };
-        let first = null;
-        allItems.forEach(function (item) {
-            const btn = button('', 'pa-art-item', function () { select(item.uid, btn); });
-            btn.setAttribute('role', 'listitem');
-            btn.appendChild(icon(ARTIFACT_ICONS[item.kind] || 'file', 15));
-            const metaText = item.uid === SESSION_GRAPH_UID
-                ? (item.subtitle || 'Interactive session graph')
-                : ((item.kind_label || item.kind) + ' · v' + item.version + ' · ' + relativeTime(item.created_at));
-            btn.appendChild(h('span', { class: 'pa-art-item-text' }, [
-                h('strong', { text: item.title || item.uid }),
-                h('span', { class: 'pa-muted', text: metaText }),
-            ]));
-            list.appendChild(btn);
-            if (!first || item.uid === state.artifactFocus) first = { uid: item.uid, btn: btn };
+
+        const drawList = function (autoPick) {
+            clear(list);
+            const q = activeQuery.trim().toLowerCase();
+            const visible = allItems.filter(function (it) {
+                if (!matchKind(it, activeFilter)) return false;
+                if (!q) return true;
+                return String(it.title || '').toLowerCase().indexOf(q) >= 0
+                    || String(it.kind_label || it.kind || '').toLowerCase().indexOf(q) >= 0;
+            });
+            let first = null;
+            visible.forEach(function (item) {
+                const isH = isHeliosArtifact(item);
+                const btn = button('', 'pa-art-item' + (isH ? ' is-helios' : ''), function () { select(item.uid, btn); });
+                btn.setAttribute('role', 'listitem');
+                btn.appendChild(icon(ARTIFACT_ICONS[item.kind] || 'file', 15));
+                const metaText = item.uid === SESSION_GRAPH_UID
+                    ? (item.subtitle || 'Interactive session graph')
+                    : ((isH ? '✦ Helios · ' : '') + (item.kind_label || item.kind) + ' · v' + item.version + ' · ' + relativeTime(item.created_at));
+                btn.appendChild(h('span', { class: 'pa-art-item-text' }, [
+                    h('strong', { text: item.title || item.uid }),
+                    h('span', { class: 'pa-muted', text: metaText }),
+                ]));
+                list.appendChild(btn);
+                if (!first || item.uid === state.artifactFocus) first = { uid: item.uid, btn: btn };
+            });
+            if (!items.length && activeFilter === 'all' && !q) {
+                list.appendChild(h('p', { class: 'pa-muted', style: 'padding: 10px 8px 4px; font-size: 12px;', text: 'Click “✦ Visualize with Helios” above, or ask Pandora for a report, chart, diagram, table, or structure.' }));
+            } else if (!visible.length) {
+                list.appendChild(h('p', { class: 'pa-muted', style: 'padding: 10px 8px 4px; font-size: 12px;', text: 'No matching artifacts.' }));
+            }
+            if (autoPick && first) select(first.uid, first.btn);
+        };
+
+        [['all', 'All'], ['helios', '✦ Helios'], ['visual', 'Visual'], ['tables', 'Tables'], ['docs', 'Docs'], ['bio', 'Bio']].forEach(function (pair) {
+            const pbtn = h('button', { type: 'button', class: 'pa-filter-pill' + (pair[0] === 'all' ? ' is-active' : ''), text: pair[1] });
+            pbtn.addEventListener('click', function () {
+                activeFilter = pair[0];
+                filterBar.querySelectorAll('.pa-filter-pill').forEach(function (b) { b.classList.toggle('is-active', b === pbtn); });
+                drawList(true);
+            });
+            filterBar.appendChild(pbtn);
         });
-        if (!items.length) {
-            list.appendChild(h('p', { class: 'pa-muted', style: 'padding: 10px 8px 4px; font-size: 12px;', text: 'Ask Copilot for a report, table, figure, or structure to add more artifacts.' }));
-        }
-        if (first) select(first.uid, first.btn);
+        searchInput.addEventListener('input', function () { activeQuery = searchInput.value; drawList(false); });
+        drawList(true);
         state.artifactFocus = null;
     }
 
@@ -6305,7 +8306,7 @@
             h('div', {}, [h('h2', { text: 'Workflows' }),
                 h('p', { class: 'pa-muted', text: 'Pipelines, flow runs and job queue' + (currentProject() ? ' for "' + currentProject().name + '"' : ' across your projects') + '. Refreshes while open.' })]),
             h('div', { class: 'pa-panel-actions' }, [
-                button('Ask Copilot', 'pa-btn pa-btn-sm', function () { askAbout('Summarize the state of my workflows and what needs attention.'); }, 'spark'),
+                button('Ask Pandora', 'pa-btn pa-btn-sm', function () { askAbout('Summarize the state of my workflows and what needs attention.'); }, 'spark'),
                 button('', 'pa-icon-btn', function () { renderWorkflowsPanel(host); }, 'refresh'),
             ]),
         ]));
@@ -6374,7 +8375,7 @@
         const isAdmin = config.user && config.user.is_admin;
         const section = h('section', { class: 'pa-settings-section' });
         section.appendChild(h('h3', { text: 'Connections' }));
-        section.appendChild(h('p', { class: 'pa-muted', text: 'What Copilot can reach on this server. Keys are shown as present or missing, never their values.' }));
+        section.appendChild(h('p', { class: 'pa-muted', text: 'What Pandora can reach on this server. Keys are shown as present or missing, never their values.' }));
         const grid = h('div', { class: 'pa-conn-grid' }, [h('p', { class: 'pa-muted', text: 'Checking…' })]);
         section.appendChild(grid);
         const neoHost = h('div');
@@ -6389,7 +8390,7 @@
                 ]);
             };
             const llm = data.llm || {};
-            grid.appendChild(card('Copilot model', statusPill(llm.ok, llm.ok ? 'ready' : 'not set'),
+            grid.appendChild(card('Pandora model', statusPill(llm.ok, llm.ok ? 'ready' : 'not set'),
                 [llm.label, llm.model, 'Key: ' + (llm.keyless ? 'not needed (local)' : (llm.key_set ? 'set (' + llm.key_source + ')' : 'missing'))]));
             const docker = data.docker || {};
             grid.appendChild(card('Docker & Phonos Shell', statusPill(docker.available, docker.available ? 'available' : 'unavailable'),
@@ -6427,7 +8428,7 @@
         host.appendChild(h('details', { class: 'pa-conn-details' }, [
             h('summary', { text: 'Neo4j (optional graph database)' }),
             h('div', { class: 'pa-settings-form' }, [
-                h('p', { class: 'pa-muted', text: 'The built-in graph always works. With Neo4j connected, graph writes are mirrored there and Copilot can run read-only Cypher (graph_cypher). Uses the HTTP API (port 7474).' }),
+                h('p', { class: 'pa-muted', text: 'The built-in graph always works. With Neo4j connected, graph writes are mirrored there and Pandora can run read-only Cypher (graph_cypher). Uses the HTTP API (port 7474).' }),
                 neo.source === 'environment' ? h('div', { class: 'pa-notice', text: 'Set by PHONOS_NEO4J_* environment variables; those win.' }) : null,
                 h('div', { class: 'pa-field-row' }, [field('HTTP URL', url), field('Database', database)]),
                 h('div', { class: 'pa-field-row' }, [field('User', user), field('Password', password)]),
@@ -6470,7 +8471,7 @@
         { key: 'models', label: 'Models', level: 'expert' },
         { key: 'tools', label: 'Tools', level: 'expert' },
         { key: 'context', label: 'Context', level: 'expert' },
-        { key: 'stats', label: 'Usage', level: 'expert' },
+        { key: 'stats', label: 'Usage', level: 'standard' },
     ];
     // Old tab names (bookmarks, localStorage) now live inside Knowledge.
     const TAB_ALIASES = { graph: 'graph', memory: 'memory', library: 'library', journal: 'journal' };
@@ -6496,7 +8497,7 @@
         host.appendChild(h('div', { class: 'pa-panel-head' }, [
             h('div', {}, [
                 h('h2', { text: 'Library' }),
-                h('p', { class: 'pa-muted', text: 'Papers saved for ' + (currentProject() ? '"' + currentProject().name + '"' : 'your own work') + ' with their full text when it is open access. Copilot searches them before answering and cites passages as [P12:3].' }),
+                h('p', { class: 'pa-muted', text: 'Papers saved for ' + (currentProject() ? '"' + currentProject().name + '"' : 'your own work') + ' with their full text when it is open access. Pandora searches them before answering and cites passages as [P12:3].' }),
             ]),
             h('div', { class: 'pa-panel-actions' }, [
                 modeLabel,
@@ -6561,7 +8562,7 @@
             if (!data.papers.length) {
                 list.appendChild(h('div', { class: 'pa-lib-empty' }, [
                     h('p', { class: 'pa-muted', text: 'No papers yet.' }),
-                    h('p', { class: 'pa-muted', text: data.web ? 'Use “Find papers”, or ask Copilot: “find recent preprints on Trp-cage folding and save the best three”.' : 'Web access is off for Copilot, so papers cannot be fetched. An administrator can switch it on in Settings.' }),
+                    h('p', { class: 'pa-muted', text: data.web ? 'Use “Find papers”, or ask Pandora: “find recent preprints on Trp-cage folding and save the best three”.' : 'Web access is off for Pandora, so papers cannot be fetched. An administrator can switch it on in Settings.' }),
                 ]));
                 return;
             }
@@ -6666,7 +8667,7 @@
                 ]),
             ]));
             detail.appendChild(h('div', { class: 'pa-settings-actions' }, [
-                button('Ask Copilot', 'pa-btn pa-btn-primary pa-btn-sm', function () { askAbout('Summarize ' + p.cite + ' ("' + p.title + '"): question, methods, key results with numbers, limitations. Cite passages.'); }, 'spark'),
+                button('Ask Pandora', 'pa-btn pa-btn-primary pa-btn-sm', function () { askAbout('Summarize ' + p.cite + ' ("' + p.title + '"): question, methods, key results with numbers, limitations. Cite passages.'); }, 'spark'),
                 button('Copy BibTeX', 'pa-btn pa-btn-sm', function () { try { navigator.clipboard.writeText(data.bibtex); status.textContent = 'BibTeX copied.'; } catch (err) { status.textContent = data.bibtex; } }, 'quote'),
                 button('Remove', 'pa-btn pa-btn-danger pa-btn-sm', async function () {
                     if (!window.confirm('Remove this paper from the library?')) return;
@@ -6695,7 +8696,7 @@
                         h('p', { text: ps.text }),
                     ]));
                 });
-                if (p.chunks > data.passages.length) passages.appendChild(h('p', { class: 'pa-muted', text: (p.chunks - data.passages.length) + ' more passages — Copilot reads them with library_read.' }));
+                if (p.chunks > data.passages.length) passages.appendChild(h('p', { class: 'pa-muted', text: (p.chunks - data.passages.length) + ' more passages — Pandora reads them with library_read.' }));
                 detail.appendChild(h('h4', { class: 'pa-lib-sub', text: 'Full text' }));
                 detail.appendChild(outline);
                 detail.appendChild(passages);
@@ -6828,15 +8829,15 @@
             catch (err) { clear(list); list.appendChild(h('p', { class: 'pa-error', text: err.message })); return; }
             meta = data;
             clear(list); clear(evidence);
-            if (!data.entries.length) list.appendChild(h('p', { class: 'pa-muted', text: st.kind ? 'Nothing of this kind yet.' : 'Empty so far. Copilot records hypotheses, decisions and results here as you work, or add one yourself.' }));
+            if (!data.entries.length) list.appendChild(h('p', { class: 'pa-muted', text: st.kind ? 'Nothing of this kind yet.' : 'Empty so far. Pandora records hypotheses, decisions and results here as you work, or add one yourself.' }));
             data.entries.forEach(function (e) { list.appendChild(entryItem(e)); });
-            if (!data.claims.length) evidence.appendChild(h('p', { class: 'pa-muted', text: 'No evidence logged yet. Ask Copilot to check a claim against the literature and log what it finds.' }));
+            if (!data.claims.length) evidence.appendChild(h('p', { class: 'pa-muted', text: 'No evidence logged yet. Ask Pandora to check a claim against the literature and log what it finds.' }));
             data.claims.forEach(function (g) { evidence.appendChild(claimItem(g)); });
         }
         load();
     }
 
-    // Knowledge: what Copilot knows and keeps for this project. Later sections register here.
+    // Knowledge: what Pandora knows and keeps for this project. Later sections register here.
     const KNOWLEDGE_VIEWS = [
         { key: 'graph', label: 'Graph', render: function (host) { renderGraphPanel(host); } },
         { key: 'library', label: 'Library', render: function (host) { renderLibraryPanel(host); } },
@@ -6982,10 +8983,18 @@
                 return;
             }
             state.chats.forEach(function (chat) {
-                const item = h('div', { class: 'pa-chat-item' + (state.chat && state.chat.id === chat.id ? ' is-active' : '') }, [
+                const isRunning = !!(chat.running || state.runningChatIds[chat.id] || (state.busy && state.chat && state.chat.id === chat.id));
+                const metaEl = h('span', { class: 'pa-chat-meta' }, [
+                    isRunning ? h('span', { class: 'pa-chat-running', text: 'Working' }) : null,
+                    isRunning ? ' · ' : '',
+                    (chat.message_count || 0) + ' msg · ' + relativeTime(chat.last_message_at || chat.created_at),
+                ]);
+                const item = h('div', {
+                    class: 'pa-chat-item' + (state.chat && state.chat.id === chat.id ? ' is-active' : '') + (isRunning ? ' is-running' : ''),
+                }, [
                     h('button', { type: 'button', class: 'pa-chat-open', onclick: function () { openChat(chat.id); } }, [
                         h('span', { class: 'pa-chat-title', text: chat.title || 'New chat' }),
-                        h('span', { class: 'pa-chat-meta', text: (chat.message_count || 0) + ' msg · ' + relativeTime(chat.last_message_at || chat.created_at) }),
+                        metaEl,
                     ]),
                     h('div', { class: 'pa-chat-actions' }, [
                         h('button', { type: 'button', class: 'pa-icon-btn', 'aria-label': 'Rename', onclick: function (event) { event.stopPropagation(); renameChat(chat); } }, [icon('chat', 14)]),
@@ -7028,10 +9037,13 @@
         if (!state.chats.length) list.appendChild(h('p', { class: 'pa-muted', text: 'No conversations yet.' }));
         state.chats.slice(0, 30).forEach(function (chat) {
             const active = state.chat && state.chat.id === chat.id;
-            list.appendChild(h('button', { type: 'button', class: 'pa-menu-item' + (active ? ' is-active' : ''),
+            const isRunning = !!(chat.running || state.runningChatIds[chat.id] || (state.busy && active));
+            list.appendChild(h('button', { type: 'button', class: 'pa-menu-item' + (active ? ' is-active' : '') + (isRunning ? ' is-running' : ''),
                 onclick: function () { pop.close(); openChat(chat.id); } }, [
                 h('span', { class: 'pa-menu-item-title', text: chat.title || 'New chat' }),
-                h('span', { class: 'pa-menu-item-meta', text: relativeTime(chat.last_message_at || chat.created_at) }),
+                h('span', { class: 'pa-menu-item-meta' }, [
+                    isRunning ? h('span', { class: 'pa-chat-running', text: 'Working' }) : relativeTime(chat.last_message_at || chat.created_at),
+                ]),
             ]));
         });
         pop.el.appendChild(list);
@@ -7060,7 +9072,7 @@
     }
 
     // ---------------------------------------------------------------------
-    // artifact side frame: what Copilot shows opens on the right, beside the chat
+    // artifact side frame: what Pandora shows opens on the right, beside the chat
     // ---------------------------------------------------------------------
     state.frame = { items: [], active: null, hidden: false, els: null };
     const FRAME_MAX_ITEMS = 6;
@@ -7165,7 +9177,7 @@
         return true;
     }
 
-    // An artifact that is open in the frame was changed by Copilot: show the new version in place.
+    // An artifact that is open in the frame was changed by Pandora: show the new version in place.
     async function frameRefresh(uid) {
         if (!state.frame.items.some(function (x) { return x.uid === uid; })) return false;
         let item;
@@ -7250,7 +9262,7 @@
     }
 
     // ---------------------------------------------------------------------
-    // compact surfaces: the sidebar panel, a project's Copilot tab, the notebook.
+    // compact surfaces: the sidebar panel, a project's Pandora tab, the notebook.
     // Only the conversation; everything else is one click away on the full page.
     // ---------------------------------------------------------------------
     function headerIconButton(name, label, onClick) {
@@ -7291,7 +9303,7 @@
                 headerIconButton('plus', 'New chat', function () { if (state.dock && state.dock !== 'side') startGuideChat(''); else newChat(); }),
                 detachBtn,
                 dockBtn,
-                headerIconButton('expand', embed ? 'Open the full Copilot in a new tab' : 'Open the full Copilot', function () { openAgentPage(); }),
+                headerIconButton('expand', embed ? 'Open the full Pandora in a new tab' : 'Open the full Pandora', function () { openAgentPage(); }),
                 closeBtn,
             ]),
         ]);
@@ -7303,7 +9315,7 @@
         const bodyEl = h('div', { class: 'pa-compact-body' }, [h('div', { class: 'pa-compact-chat' }, [chatPanel]), frame]);
         const shell = embed
             ? h('div', { class: 'pa-compact is-embed' })
-            : h('aside', { class: 'pa-panel pa-compact', id: 'pa-panel', hidden: true, 'aria-label': 'Phonos Copilot' });
+            : h('aside', { class: 'pa-panel pa-compact', id: 'pa-panel', hidden: true, 'aria-label': 'Phonos Pandora' });
         shell.appendChild(header);
         shell.appendChild(state.stageEls.banner);
         shell.appendChild(bodyEl);
@@ -7416,6 +9428,7 @@
                         const mine = ((state.ui && state.ui.defaults) || {}).privilege_level;
                         return LEVEL_NOTES[mine] ? mine : 'smart';
                     },
+                    allowedLevels: function () { return allowedLevelsForUser(); },
                     connected: async function (info) {
                         state.setup = info;
                         state.pendingModel = null;
@@ -7471,7 +9484,7 @@
 
     // A tour chat only points things out. Ending it gives the same chat its normal abilities.
     async function endTour() {
-        // "Full Copilot" on a temporary page-guide chat turns it into a normal saved chat.
+        // "Full Pandora" on a temporary page-guide chat turns it into a normal saved chat.
         if (state.chat && state.tempChatId === state.chat.id) forgetTempChat();
         await setPref('tour_mode', '');
         if (window.PhonosUIPilot) {
@@ -7490,7 +9503,8 @@
         try { later = sessionStorage.getItem(SETUP_LATER_KEY) === '1'; } catch (_) { /* ignore */ }
         if (!isAdminUser() || later) return;
         if (MODE === 'page') { openSetup(); return; }
-        if (!state.stageEls.orb || document.getElementById('pa-welcome-pop')) return;
+        const anchor = document.getElementById('pa-header-toggle') || document.querySelector('[data-agent-open="panel"]');
+        if (!anchor || document.getElementById('pa-welcome-pop')) return;
 
         const dismiss = function () {
             try { sessionStorage.setItem(SETUP_LATER_KEY, '1'); } catch (_) { /* ignore */ }
@@ -7499,14 +9513,14 @@
         const action = function (label, primary, onClick) {
             return h('button', { type: 'button', class: 'pa-welcome-btn' + (primary ? ' is-primary' : ''), onclick: onClick }, [label]);
         };
-        ROOT.appendChild(h('div', { id: 'pa-welcome-pop', class: 'pa-welcome-pop', role: 'dialog', 'aria-label': 'Phonos Copilot' }, [
+        ROOT.appendChild(h('div', { id: 'pa-welcome-pop', class: 'pa-welcome-pop', role: 'dialog', 'aria-label': 'Phonos Pandora' }, [
             h('div', { class: 'pa-welcome-head' }, [
                 h('img', { src: '/static/img/copilot-protein.svg', class: 'pa-welcome-img', alt: '' }),
-                h('div', { class: 'pa-welcome-titles' }, [h('strong', { text: 'Set up Copilot' })]),
+                h('div', { class: 'pa-welcome-titles' }, [h('strong', { text: 'Set up Pandora' })]),
                 h('button', { type: 'button', class: 'pa-welcome-close', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: dismiss }, ['×']),
             ]),
-            h('p', { class: 'pa-welcome-body', text: 'Connect a model on this server or a cloud provider. Copilot tests it before saving.' }),
-            h('div', { class: 'pa-welcome-actions' }, [action('Set up Copilot', true, function () { openSetup('model'); })]),
+            h('p', { class: 'pa-welcome-body', text: 'Connect a model on this server or a cloud provider. Pandora tests it before saving.' }),
+            h('div', { class: 'pa-welcome-actions' }, [action('Set up Pandora', true, function () { openSetup('model'); })]),
             h('button', { type: 'button', class: 'pa-welcome-skip', onclick: dismiss }, ['Later']),
         ]));
     }
@@ -7535,7 +9549,10 @@
         if (!panel) return;
         panel.hidden = false;
         if (state.stageEls.orb) state.stageEls.orb.classList.add('is-open');
-        document.querySelectorAll('[data-agent-open="panel"]').forEach(function (node) { node.setAttribute('aria-expanded', 'true'); });
+        document.querySelectorAll('#pa-header-toggle, [data-agent-open="panel"]').forEach(function (node) {
+            node.classList.add('is-open');
+            node.setAttribute('aria-expanded', 'true');
+        });
         state.context = currentContext();
         renderContextBar();
         updateFrameOverlay();
@@ -7547,9 +9564,13 @@
         const panel = state.stageEls.panel;
         if (!panel) return;
         if (state.dock === 'inline') return;   // the widget chat has no close: pop it out, or reload the page
+        if (state.dock === 'blob') setDock('side');
         panel.hidden = true;
         if (state.stageEls.orb) state.stageEls.orb.classList.remove('is-open');
-        document.querySelectorAll('[data-agent-open="panel"]').forEach(function (node) { node.setAttribute('aria-expanded', 'false'); });
+        document.querySelectorAll('#pa-header-toggle, [data-agent-open="panel"]').forEach(function (node) {
+            node.classList.remove('is-open');
+            node.setAttribute('aria-expanded', 'false');
+        });
         syncPanelInset();
     }
 
@@ -7623,13 +9644,13 @@
         if (body.dataset.embedded === '1') { mountCompact('embed'); return; }
         const sidebar = h('aside', { class: 'pa-side' }, [
             h('div', { class: 'pa-side-head' }, [
-                h('div', { class: 'pa-side-brand' }, [icon('spark', 20), h('strong', { text: 'Copilot' })]),
+                h('div', { class: 'pa-side-brand' }, [icon('spark', 20), h('strong', { text: 'Pandora' })]),
                 button('New', 'pa-btn pa-btn-primary pa-btn-sm', function () { newChat(); }, 'plus'),
             ]),
             h('div', { class: 'pa-side-project' }, [
                 h('label', { class: 'pa-side-section-title', for: 'pa-project-picker', text: 'Project' }),
                 (function () {
-                    const select = h('select', { id: 'pa-project-picker', class: 'pa-select pa-project-picker', 'aria-label': 'Project for Copilot' });
+                    const select = h('select', { id: 'pa-project-picker', class: 'pa-select pa-project-picker', 'aria-label': 'Project for Pandora' });
                     select.addEventListener('change', function () { selectProject(select.value); });
                     state.stageEls.projectPicker = select;
                     return select;
@@ -7643,7 +9664,7 @@
             h('div', { class: 'pa-side-section-title', text: 'Chats in this project' }),
             h('div', { class: 'pa-side-list', id: 'pa-chat-list' }),
             h('div', { class: 'pa-side-foot' }, [
-                h('span', { class: 'pa-muted', text: 'Phonos data is read-only to Copilot; workspace edits are undoable.' }),
+                h('span', { class: 'pa-muted', text: 'Phonos data is read-only to Pandora; workspace edits are undoable.' }),
             ]),
         ]);
         const panels = [
@@ -7659,7 +9680,7 @@
             tabPanel('stats', h('div')),
             tabPanel('settings', h('div')),
         ];
-        const topNav = h('nav', { class: 'pa-tabs', role: 'tablist', 'aria-label': 'Copilot views' });
+        const topNav = h('nav', { class: 'pa-tabs', role: 'tablist', 'aria-label': 'Pandora views' });
         state.stageEls.topNav = topNav;
         state.stageEls.renderTopTabs = renderTopTabs;
         const sideToggle = headerIconButton('sidebar', 'Show or hide the chat list', function () {
@@ -7681,7 +9702,7 @@
         state.stageEls.graphToggle = graphToggle;
         const topbar = h('header', { class: 'pa-topbar' }, [
             sideToggle,
-            h('div', { class: 'pa-topbar-title' }, [h('h1', { text: 'Copilot' })]),
+            h('div', { class: 'pa-topbar-title' }, [h('h1', { text: 'Pandora' })]),
             topNav,
             h('div', { class: 'pa-topbar-actions' }, [h('div', { class: 'pa-dock-toggles', role: 'group', 'aria-label': 'Sidebar' }, [planToggle, toolsToggle, graphToggle]), reopen, gear]),
         ]);
@@ -7729,12 +9750,14 @@
         }).catch(function (err) { showError(err.message); });
     }
 
-    // Other Phonos pages (viewer, notebook, project tab) can put an artifact in Copilot's side frame.
+    // Other Phonos pages (viewer, notebook, project tab) can put an artifact in Pandora's side frame.
     window.PhonosCopilot = Object.assign(window.PhonosCopilot || {}, {
+        open: function (opts) { return openAgentPage(opts); },
         showArtifact: function (uid, version) { return frameOpen(String(uid || ''), version || null, { flash: true }); },
         setLevel: function (level) { if (UI_LEVELS.indexOf(level) >= 0) return saveUi({ level: level }); return null; },
         // The dashboard is about to hide the widget the chat sits in: let the chat float instead.
         floatWidgetChat: function () { if (state.dock === 'inline') setDock('blob'); },
+        startTour: function (text) { return startOnboardingTour(text); },
     });
 
     // ---------------------------------------------------------------------
@@ -7745,7 +9768,7 @@
     //   inline inside the dashboard widget (#dash-copilot-host)
     //   blob   a floating, draggable window over whatever page is open
     // The chat is created in "guide" mode (see only / explain / navigate / highlight) and deleted when the
-    // page is reloaded or closed, unless the user presses "Full Copilot" to keep it.
+    // page is reloaded or closed, unless the user presses "Full Pandora" to keep it.
     const TEMP_CHAT_KEY = 'phonos.copilot.temp_chat';
     const BLOB_POS_KEY = 'phonos.copilot.blob.pos';
     state.dock = 'side';
@@ -7950,11 +9973,11 @@
             }
             await startGuideChat(text);
         } catch (err) {
-            showError(err && err.message ? err.message : 'Could not start Copilot.');
+            showError(err && err.message ? err.message : 'Could not start Pandora.');
         }
     };
 
-    // Global bridge for 3D Viewer & Notebook IDE 1-click Copilot prompts
+    // Global bridge for 3D Viewer & Notebook IDE 1-click Pandora prompts
     window.PhonosCopilotAsk = function (promptText) {
         try {
             // Keep the user on the page they asked from: open the side panel, not the full page.
@@ -7999,7 +10022,7 @@
         const link = event.target && event.target.closest ? event.target.closest('a[href]') : null;
         if (!link || !/^\s*file:/i.test(link.getAttribute('href') || '')) return;
         event.preventDefault();
-        showError('A link to a file on a local disk cannot be opened from the browser. Use Download, or ask Copilot to put the file in the workspace.');
+        showError('A link to a file on a local disk cannot be opened from the browser. Use Download, or ask Pandora to put the file in the workspace.');
     }, true);
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

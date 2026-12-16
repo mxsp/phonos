@@ -51,6 +51,12 @@ def test_offline_lists_and_searches_only_what_is_installed(flask_app, docker, sr
     d = c.get("/api/databases/available?source=offline").get_json()
     assert [x["id"] for x in d["databases"]] == ["uniprot", "pdb", "go"] and all(x["local"] for x in d["databases"])
     assert next(x for x in d["databases"] if x["id"] == "pdb")["defaultFormat"] == "fasta"
+    packs = next(x for x in d["databases"] if x["id"] == "uniprot")["packs"]
+    assert [p["id"] for p in packs] == ["uniprot_sprot"] and packs[0]["entries"] > 0 and packs[0]["name"]
+
+    # An empty offline search lists what is downloaded, page by page.
+    r = c.get("/api/databases/uniprot/search?query=&limit=1&source=offline").get_json()
+    assert r["pagination"]["total"] == packs[0]["entries"] and len(r["results"]) == 1
 
     r = c.get("/api/databases/uniprot/search?query=hemoglobin&source=offline").get_json()
     assert (r["source"], r["pagination"]["total"], r["results"][0]["reviewed"]) == ("offline", 2, True)

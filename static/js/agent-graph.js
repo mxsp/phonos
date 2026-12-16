@@ -1,4 +1,4 @@
-/* Phonos Copilot — Interactive Session Agent Graph (Canvas 2D + Inspector).
+/* Phonos Pandora — Interactive Session Agent Graph (Canvas 2D + Inspector).
  *
  * Refined Obsidian / Phonos-Graph visual language:
  *   - Deep obsidian-slate field with subtle radial vignette & micro-dot grid
@@ -686,7 +686,7 @@
                 h('div', { class: 'pag-empty-title', text: 'Session Agent Graph' }),
                 h('p', {
                     class: 'pag-empty-desc',
-                    text: 'Send a prompt in Copilot to watch inputs, model steps, tool calls, subagents (live & finished), databases, and artifacts map in real time.',
+                    text: 'Send a prompt in Pandora to watch inputs, model steps, tool calls, subagents (live & finished), databases, and artifacts map in real time.',
                 }),
             ]);
 
@@ -2689,7 +2689,7 @@
                 actions.appendChild(h('button', {
                     type: 'button',
                     class: 'pag-btn pag-btn-accent',
-                    text: 'Ask Copilot',
+                    text: 'Ask Pandora',
                     onclick: () => this.options.onAskAboutNode(node),
                 }));
             }

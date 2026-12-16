@@ -9,7 +9,7 @@ Every request except ``/health`` needs the header ``X-Phonos-Token`` (``PHONOS_L
   POST   /v1/packs/<pack>/install {"budget": bytes}   download + index in the background (also: update, resume)
   POST   /v1/packs/<pack>/cancel
   DELETE /v1/packs/<pack>
-  GET    /v1/db/<database>/search?q=&limit=&offset=&organism=
+  GET    /v1/db/<database>/search?q=&limit=&offset=&organism=   (empty q: list all entries)
   GET    /v1/db/<database>/entry/<id>
   GET    /v1/db/<database>/file/<id>?format=
   PUT    /v1/db/pdb/file/<id>?format=pdb|cif          keep one structure for offline use
@@ -469,6 +469,17 @@ def search(database: str, query: str, limit: int, offset: int, organism: Optiona
             continue
         with db_closing(db):
             where, extra = (" AND e.taxid = ?", [organism]) if organism else ("", [])
+            if not query:  # browse: every entry of the installed packs, in stored order
+                size = db.execute(f"SELECT count(*) FROM entries e WHERE 1 = 1{where}", extra).fetchone()[0]
+                start, want = max(0, offset - total), limit - len(results)
+                if want > 0 and start < size:
+                    for row in db.execute(f"SELECT e.* FROM entries e WHERE 1 = 1{where} ORDER BY e.rid LIMIT ? OFFSET ?",
+                                          [*extra, want, start]).fetchall():
+                        if row["id"] not in seen:
+                            seen.add(row["id"])
+                            results.append(_hit(database, pack, row))
+                total += size
+                continue
             keys = [indexers.key(query), "SMILES:" + query]
             direct = [] if not query else db.execute(
                 f"SELECT DISTINCT e.* FROM alias a JOIN entries e ON e.rid = a.rid WHERE a.key IN (?, ?){where} LIMIT 50", keys + extra).fetchall()

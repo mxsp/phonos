@@ -1,6 +1,6 @@
 """Messages typed while an answer is still running.
 
-A Copilot turn can take minutes (and keeps running when the page is closed, see ``bgruns``).  A message sent in
+A Pandora turn can take minutes (and keeps running when the page is closed, see ``bgruns``).  A message sent in
 that time used to be refused ("An answer is already running in this chat").  It is queued here instead and the
 run that finishes starts the next one, so nothing the user typed is lost and nothing runs twice at once.
 

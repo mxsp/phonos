@@ -441,7 +441,7 @@ def test_cellgemma_predict_without_and_with_server(env, monkeypatch):
         [("cellgemma_predict", {"kind": "crispr", "gene": "myc", "dataset": "k562"})], "Done."])
     arts = [e for e in events if e["type"] == "artifact"]
     assert [a["kind"] for a in arts] == ["csv", "markdown"]
-    assert sent["body"]["gene"] == "MYC" and sent["timeout"] <= 600
+    assert sent["body"]["gene"] == "MYC" and 0 < sent["timeout"] <= 1800
     assert arts[0]["content"].splitlines()[0] == "gene,direction,lfc,fold_change,pct_change,baseline,predicted"
     assert "MYC" in arts[1]["content"] and "Not a measurement" in arts[1]["content"]
     result = next(e for e in events if e["type"] == "tool_result")

@@ -1,8 +1,8 @@
-"""CRISPR-GPT gene-editing tools for Phonos Copilot (pack: ``crispr``).
+"""CRISPR-GPT gene-editing tools for Phonos Pandora (pack: ``crispr``).
 
 Naturally integrates the core domain workflows and biosafety guardrails of
 Stanford Cong Lab's CRISPR-GPT (``cong-lab/crispr-gpt-pub``, Nature BME 2025)
-into the Phonos Copilot harness — replacing Gradio/LangChain globals with
+into the Phonos Pandora harness — replacing Gradio/LangChain globals with
 typed, multi-user tools backed by Phonos's own LLM routing, artifacts, and
 workspace:
 
@@ -1249,7 +1249,7 @@ CRISPR_SPECS: list[ToolSpec] = [
         "terminators and homopolymers, ranks candidates heuristically, and saves CSV + FASTA artifacts.",
         _schema({
             "sequence": {"type": "string", "description": "Raw DNA or FASTA sequence (25–100,000 bp)."},
-            "workspace_path": {"type": "string", "description": "Relative path to a FASTA/text file in the Copilot workspace."},
+            "workspace_path": {"type": "string", "description": "Relative path to a FASTA/text file in the Pandora workspace."},
             "cas_system": {"type": "string", "enum": ["SpCas9", "SaCas9", "enCas12a", "SpRYCas9"],
                            "description": "Cas nuclease PAM rule (default SpCas9)."},
             "label": {"type": "string", "description": "Short target label for artifact titles and FASTA headers."},

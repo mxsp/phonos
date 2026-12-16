@@ -1,7 +1,7 @@
 """More connectors for the Databases view: NCBI Protein, NCBI Nucleotide (GenBank/RefSeq) and ChEMBL.
 
 Same interface as ``public_databases.py``, which registers them.  The NCBI connectors use the API key stored
-under Copilot settings → Scientific databases when there is one (``service_keys``; the base class adds it).
+under Pandora settings → Scientific databases when there is one (``service_keys``; the base class adds it).
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ class NCBIConnector(DatabaseConnector):
         length = int(row.get("sequence_length") or 0)
         if length > MAX_RESIDUES:
             raise ValueError(f"{row['id']} is {length:,} {self.unit} long; records over {MAX_RESIDUES:,} cannot be imported. "
-                             "Copilot's ncbi_fetch reads a range of it.")
+                             "Pandora's ncbi_fetch reads a range of it.")
         text = self._efetch(identifier, style if style == "fasta" else ("gp" if self.unit == "aa" else "gb"))
         return text.encode(), f"{row['id']}.{style}"
 

@@ -1,7 +1,7 @@
 """Helper for the CellGemma Live official Phonos add-on (/api/addons/v1/cellgemma/*).
 
 The add-on (``addons/cellgemma-live``) talks to these functions through ``routes/api_addons.py``; they reuse the
-CellGemma Studio relay (``routes/api_cellgemma.py``) so the add-on, the Studio page, the classic job and Copilot
+CellGemma Studio relay (``routes/api_cellgemma.py``) so the add-on, the Studio page, the classic job and Pandora
 send the same, model-card-conformant requests to the self-hosted container and read the same answer:
 
 * input  -> ``api_cellgemma.build_request``: drug (SMILES + dose, optional drug combination), CRISPR knockdown

@@ -1,18 +1,20 @@
 """At startup, resolve work that a previous server process left half done.
 
-Built-in model jobs that run inside the server (``helpers/inprocess_runner``) and Copilot
+Built-in model jobs that run inside the server (``helpers/inprocess_runner``) and Pandora
 background runs (``agent/bgruns``) live in threads of the server process. A restart kills those
 threads, and nothing else would ever finish their rows: the jobs stayed "processing" until the
-8-hour timeout and the Copilot run stayed "running".
+8-hour timeout and the Pandora run stayed "running".
 
 :func:`recover_interrupted_work` runs once when the server starts (``start_job_update_listener``):
 
 * an in-process job whose owner process is gone is marked **failed** through the normal status
   handler (job_logs entry, notification, live update) with :data:`JOB_MESSAGE`. It is not
   re-queued: the run may have half-written outputs and costs compute, so the user decides.
+  Exception (owner 2026-12-12): a job that waited for a FyreFly Cloud GPU is started again **once**
+  (its payload is kept by the runner); a second interruption marks it failed as above.
   Jobs from before claims existed are recognised by their last log line, the in-process
   runner's "Running on this server" message, with no claim (nothing can still run them).
-* a Copilot run left "running" whose owner process is gone (or that has no claim at all, from
+* a Pandora run left "running" whose owner process is gone (or that has no claim at all, from
   before claims existed) becomes **interrupted** with ``finished_at`` and :data:`RUN_MESSAGE`.
 
 Jobs that external workers or NIM queues run are never touched: they carry no claim and never
@@ -31,6 +33,8 @@ RUN_KIND = process_claims.AGENT_RUN
 JOB_MESSAGE = ("Interrupted by a server restart: this server was running the job itself and stopped "
                "before it finished. Submit it again to rerun it.")
 RUN_MESSAGE = "Interrupted by a server restart before the answer finished."
+RESUBMIT_MESSAGE = ("Interrupted by a server restart while it waited for its FyreFly Cloud GPU; submitted again "
+                    "automatically (once). GPU time is charged again for the new run.")
 _TERMINAL = ("completed", "failed", "cancelled", "canceled")
 
 
@@ -70,9 +74,35 @@ def recover_jobs(app) -> list[str]:
     from .database import get_db
     from .listeners import handle_job_status_update
 
+    from . import inprocess_runner
+
     with app.app_context():
         db = get_db()
         job_ids = interrupted_jobs(db)
+    resubmitted = []
+    for job_id in list(job_ids):
+        # FyreFly Cloud jobs: the work runs remotely, only the wait here was cut; start them again, once.
+        with app.app_context():
+            payload = inprocess_runner.payload_for_resubmit(get_db(), job_id)
+        if not payload:
+            continue
+        try:
+            with app.app_context():
+                db = get_db()
+                db.execute("UPDATE jobs SET status = 'queued', message = %s, updated_at = CURRENT_TIMESTAMP "
+                           "WHERE job_id = %s AND status NOT IN ('completed', 'failed')", (RESUBMIT_MESSAGE, job_id))
+                db.execute("INSERT INTO job_logs (job_id, status, message) VALUES (%s, 'queued', %s)",
+                           (job_id, RESUBMIT_MESSAGE))
+                db.commit()
+                process_claims.release(db, JOB_KIND, job_id)
+            inprocess_runner.start(app, payload)
+            resubmitted.append(job_id)
+            job_ids.remove(job_id)
+        except Exception:  # noqa: BLE001 - fall back to the normal "failed" path
+            logger.exception("Could not resubmit interrupted FyreFly Cloud job %s", job_id)
+    if resubmitted:
+        logger.warning("Startup recovery: %d FyreFly Cloud job(s) resubmitted once: %s", len(resubmitted),
+                       ", ".join(resubmitted))
     for job_id in job_ids:
         try:
             handle_job_status_update({"job_id": job_id, "status": "failed", "message": JOB_MESSAGE}, None)
@@ -126,17 +156,25 @@ def recover_agent_runs(app) -> list[int]:
             locks.release(cid)
             locks.clear_cancel(cid)
     if run_ids:
-        logger.warning("Startup recovery: %d Copilot run(s) interrupted by a restart: %s",
+        logger.warning("Startup recovery: %d Pandora run(s) interrupted by a restart: %s",
                        len(run_ids), ", ".join(map(str, run_ids)))
     return run_ids
 
 
 def recover_interrupted_work(app) -> dict:
-    """Run both recoveries; never raises (startup must go on)."""
+    """Run all startup recoveries (including on-demand activity reconciliation); never raises."""
     out = {"jobs": [], "agent_runs": []}
     for key, step in (("jobs", recover_jobs), ("agent_runs", recover_agent_runs)):
         try:
             out[key] = step(app)
         except Exception:  # noqa: BLE001
             logger.exception("Startup recovery step '%s' failed", key)
+    try:
+        from . import ondemand
+        from .database import get_db
+
+        with app.app_context():
+            ondemand.reconcile_on_startup(get_db())
+    except Exception:  # noqa: BLE001
+        logger.exception("Startup recovery step 'ondemand' failed")
     return out

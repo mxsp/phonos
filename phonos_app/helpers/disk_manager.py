@@ -9,10 +9,12 @@ This module provides:
 """
 from __future__ import annotations
 
+import copy
 import os
 import shutil
 import json
 import logging
+import time
 from dataclasses import dataclass, asdict
 from typing import List, Optional, Dict, Any
 from datetime import datetime
@@ -116,6 +118,15 @@ class DiskManager:
         self._disk_cache: Dict[str, DiskInfo] = {}
         self._cache_timestamp: Optional[datetime] = None
         self._cache_ttl_seconds = 30  # Refresh disk info every 30 seconds
+        self._warn_last: Dict[str, float] = {}
+        self._warn_interval_seconds = 300.0  # Rate-limit repeated low-space warnings to once per 5 min
+
+    def _warn_rate_limited(self, key: str, level: str, message: str) -> None:
+        now = time.monotonic()
+        if now - self._warn_last.get(key, -1e9) < self._warn_interval_seconds:
+            return
+        self._warn_last[key] = now
+        getattr(logger, level, logger.warning)(message)
 
     def _load_config(self) -> dict:
         """Load disk configuration from file or use defaults."""
@@ -127,7 +138,7 @@ class DiskManager:
                     return config
         except (IOError, json.JSONDecodeError) as e:
             logger.warning(f"Could not load disk config from {self.config_path}: {e}, using defaults")
-        return self.DEFAULT_CONFIG.copy()
+        return copy.deepcopy(self.DEFAULT_CONFIG)
 
     def reload_config(self) -> None:
         """Reload configuration from file."""
@@ -250,20 +261,22 @@ class DiskManager:
             actual_required = max(required_bytes, min_free_bytes)
 
             if disk.free_bytes < actual_required:
-                logger.warning(
+                self._warn_rate_limited(
+                    f"low:{disk.path}",
+                    "warning",
                     f"Disk {disk.path} has insufficient space: "
-                    f"{disk.free_gb:.1f}GB free, need {actual_required / (1024**3):.1f}GB"
+                    f"{disk.free_gb:.1f}GB free, need {actual_required / (1024**3):.1f}GB",
                 )
                 continue
 
             available.append(disk)
 
         if not available:
-            logger.error("No disks available with sufficient space!")
+            self._warn_rate_limited("none", "error", "No disks available with sufficient space!")
             # Try to return at least a writable disk even if low on space
             for disk in disks:
                 if disk.is_writable:
-                    logger.warning(f"Falling back to low-space disk: {disk.path}")
+                    self._warn_rate_limited(f"fb:{disk.path}", "warning", f"Falling back to low-space disk: {disk.path}")
                     return disk.path
             return None
 
@@ -376,12 +389,23 @@ class DiskManager:
         return None
 
     def get_total_storage_stats(self) -> Dict[str, Any]:
-        """Get aggregate storage statistics across all disks."""
+        """Get aggregate storage statistics across all distinct filesystems."""
         disks = self.get_all_disks()
+        seen_devs = set()
+        unique = []
+        for d in disks:
+            try:
+                dev = os.stat(d.path).st_dev
+            except OSError:
+                dev = d.path
+            if dev in seen_devs:
+                continue
+            seen_devs.add(dev)
+            unique.append(d)
 
-        total_bytes = sum(d.total_bytes for d in disks)
-        used_bytes = sum(d.used_bytes for d in disks)
-        free_bytes = sum(d.free_bytes for d in disks)
+        total_bytes = sum(d.total_bytes for d in unique)
+        used_bytes = sum(d.used_bytes for d in unique)
+        free_bytes = sum(d.free_bytes for d in unique)
 
         return {
             "total_disks": len(disks),

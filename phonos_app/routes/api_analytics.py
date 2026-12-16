@@ -623,6 +623,8 @@ def get_model_runtime_status():
         enriched = apply_runtime_status_to_models(
             [dict(m) for m in Config.SUPPORTED_MODELS]
         )
+        from ..helpers import ondemand
+        enriched = ondemand.mark_available(get_db(), enriched)
         payload = []
         for m in enriched:
             payload.append({

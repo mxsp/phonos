@@ -1,4 +1,4 @@
-"""Model runs for Copilot: what the models can do, whether they are ready, and running them.
+"""Model runs for Pandora: what the models can do, whether they are ready, and running them.
 
 Before this module the agent could only *propose* a job (the user confirmed it in a dialog) or open the
 job wizard, and it had to guess what a model accepts.  This module gives it:
@@ -207,19 +207,29 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "example": {"custom_params": {"smiles": "<template>", "num_molecules": 20, "scoring": "QED"}},
     },
     "alphagenome": {
-        "role": "regulatory genomics predictor",
-        "summary": "AlphaGenome (Google DeepMind): predicts functional genomic tracks (RNA-seq, DNase, ATAC, CAGE, "
-                   "ChIP-histone, TF binding, splicing, contact maps) and variant effects across 16 kb to 1 Mb DNA windows.",
-        "use_for": ["predicting regulatory tracks over a promoter, enhancer, or locus",
-                    "scoring non-coding or splice-altering genetic variants (ref vs alt delta)",
+        "role": "AlphaGenome 2 regulatory genomics predictor",
+        "summary": "AlphaGenome 2 (Google DeepMind, api_version='v2' by default): predicts 14+ functional genomic modalities "
+                   "(RNA-seq, DNase, ATAC, CAGE, DNA Methylation, single-cell RNA/ATAC, ChIP-histone, TF binding, 5-channel "
+                   "splice sites/usage/junctions, 3D contact maps, polyadenylation paQTL) plus E2G input gradients, ISM motif "
+                   "attribution, and single-cell autoencoder embeddings across 16 kb to 1 Mb DNA windows.",
+        "use_for": ["predicting multi-modal regulatory tracks across one or more biosample conditions (single or composite CURIEs)",
+                    "scoring non-coding, methylation, or splice-altering genetic variants (ref vs alt delta + v2 raw variant scorers)",
+                    "enhancer-to-gene (E2G) attribution via signed input gradients and calibrated Gaussian enhancer calling",
+                    "in-silico mutagenesis (ISM) motif discovery and single-cell expression conditioning / cell encoding",
                     "comparing candidate synthetic regulatory sequences"],
         "not_for": ["protein 3D folding or small-molecule docking"],
-        "inputs": "DNA sequence (sequence mode) or genomic interval/variant coordinates (interval/variant mode); check "
-                  "exact fields below.",
-        "outputs": "alphagenome_<job>.json (track arrays/summaries) and alphagenome_<job>_summary.png (multi-track "
-                   "figure — open directly in the side frame with artifact_from_job!).",
+        "inputs": "AlphaGenome 2 requires a biosample `condition` (e.g. 'EFO:0002067' K562, 'UBERON:0002107' liver, or "
+                  "composite 'UBERON:0000178_CL:0001054' blood CD14+ monocytes; comma-separate up to 8 conditions) OR "
+                  "`cell_conditioning_file`/`cell_conditioning_json`. Supports prediction_mode: sequence, interval, variant, "
+                  "score_variant, ism, gradients, encode_cells, with model_version ALL_FOLDS or FOLD_1.",
+        "outputs": "alphagenome_<job>.json (track arrays, v2 imputation provenance, scores, gradients, embeddings), "
+                   "alphagenome_<job>_summary.png (multi-panel figure — open via artifact_from_job), plus optional "
+                   "_scores.tsv, _enhancers.bed, _embeddings.tsv, _ism.tsv, _ref.bedGraph, _alt.bedGraph.",
         "next": ["evo2", "cellgemma"],
-        "example": {"custom_params": {"mode": "sequence", "organism": "human"}},
+        "example": {"custom_params": {"api_version": "v2", "model_version": "ALL_FOLDS", "prediction_mode": "variant",
+                                      "organism": "HOMO_SAPIENS", "condition": "EFO:0002067",
+                                      "variant_str": "chr22:36201698:A>C",
+                                      "requested_outputs": "RNA_SEQ,DNASE,ATAC,CAGE,METHYLATION"}},
     },
     "evo2": {
         "role": "DNA/RNA foundation model",
@@ -311,13 +321,240 @@ PLAYBOOKS["type-3"] = PLAYBOOKS["diffdock-re"]
 PLAYBOOKS["type-4"] = PLAYBOOKS["proteinmpnn-re"]
 PLAYBOOKS["type-8"] = PLAYBOOKS["evo2"]
 
-# What to run when a recipe's model is switched off on this installation.
+# Curated playbooks for self-hosted Model Library models (callable directly via run_model/run_models once deployed)
+PLAYBOOKS.update({
+    "ligandmpnn": {
+        "role": "ligand-aware sequence designer",
+        "summary": "LigandMPNN: designs protein sequences conditioned directly on small-molecule ligands, metal ions, and nucleic acids.",
+        "use_for": ["designing enzyme active sites or small-molecule binding pockets without losing ligand contacts",
+                    "prefer over ProteinMPNN whenever a bound ligand, cofactor, or metal ion is present in the PDB"],
+        "not_for": ["de novo backbone generation (generate backbones with RFdiffusion first)"],
+        "inputs": "PDB structure with bound ligand/metal (file_id) plus optional fixed residues, num_seq_per_target, temperature.",
+        "reading_scores": ["Lower overall/ligand confidence loss & higher sequence recovery at pocket positions indicate tighter compatibility; always validate by co-folding with Boltz-2/Chai-1/OpenFold3."],
+        "next": ["thermompnn", "type-9", "chai1", "openfold3"],
+        "example": {"file_id": "<holo PDB file_id>", "custom_params": {"num_seq_per_target": 8, "temperature": 0.1}},
+    },
+    "thermompnn": {
+        "role": "protein stability (ddG) & mutagenesis predictor",
+        "summary": "ThermoMPNN: fast structure-based stability (ddG, kcal/mol) predictor and full site-saturation mutagenesis (SSM) scanner.",
+        "use_for": ["identifying stabilizing point mutations (negative ddG) in natural or designed proteins",
+                    "ranking ProteinMPNN / LigandMPNN candidates for thermostability before wet-lab expression"],
+        "not_for": ["predicting binding affinity to small molecules (use Boltz-2 / GNINA)"],
+        "inputs": "Protein PDB (file_id) and optional chain/mutations (omit mutations for full-sequence SSM scan).",
+        "reading_scores": ["ddG < -0.5 kcal/mol suggests stabilizing mutations (more negative = more stabilizing); ddG > +1.0 kcal/mol is destabilizing."],
+        "next": ["esmfold-re", "omegafold", "type-9"],
+        "example": {"file_id": "<PDB file_id>", "custom_params": {"chain": "A"}},
+    },
+    "bioemu2": {
+        "role": "biomolecular conformational ensemble & co-folding sampler",
+        "summary": "BioEmu-2 (Microsoft Research): samples all-atom equilibrium conformational ensembles and co-folded complexes (proteins, nucleic acids, ligands).",
+        "use_for": ["capturing protein flexibility, cryptic pockets, and multi-state conformational distributions",
+                    "all-atom co-folding ensembles when static single-structure predictors miss loop or pocket motion"],
+        "not_for": ["fast single-structure screening of 50+ sequences (use ESMFold/OmegaFold first)"],
+        "inputs": "sequence (or multi-chain with ':' / additional_chains), optional ligand_smiles / ligand_ccd, mode ('equilibrium'|'structure'), num_samples.",
+        "reading_scores": ["Inspect physicality filter pass rate, pairwise RMSD spread across MODEL frames, and cryptic pockets via P2Rank."],
+        "next": ["p2rank", "gnina", "diffdock-re"],
+        "example": {"sequence": "<protein sequence>", "custom_params": {"mode": "equilibrium", "num_samples": 8}},
+    },
+    "chai1": {
+        "role": "biomolecular complex predictor",
+        "summary": "Chai-1: open-weight multi-modal complex predictor for proteins, DNA/RNA, glycans, and small-molecule ligands.",
+        "use_for": ["local self-hosted AlphaFold3-class co-folding and orthogonal cross-validation of Boltz-2 / OpenFold3 complexes",
+                    "complexes containing glycans or nucleic acids"],
+        "not_for": ["binding affinity regression (pair with Boltz-2 predict_affinity or GNINA)"],
+        "inputs": "sequence, optional additional_chains (protein:/dna:/rna:/glycan:) and ligand_smiles.",
+        "reading_scores": ["ipTM >= 0.75 and pTM >= 0.75 with low cross-model RMSD (<= 2 A vs Boltz-2) indicate high-confidence complex geometry."],
+        "next": ["gnina", "diffdock-re", "p2rank"],
+        "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>"},
+    },
+    "alphafold3": {
+        "role": "AlphaFold 3 complex predictor",
+        "summary": "AlphaFold 3 (self-hosted): high-accuracy joint structure prediction of proteins, DNA, RNA, ions, and small molecules.",
+        "use_for": ["gold-standard orthogonal complex structure validation (non-commercial research)"],
+        "not_for": ["commercial use (non-commercial license terms apply)"],
+        "inputs": "sequence, optional additional_chains, ligand_smiles / ligand_ccd, model_seeds.",
+        "reading_scores": ["ranking_score >= 0.8, ipTM >= 0.75, mean pLDDT >= 80."],
+        "next": ["p2rank", "gnina", "thermompnn"],
+        "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>"},
+    },
+    "protenix": {
+        "role": "open AlphaFold3-class complex predictor",
+        "summary": "Protenix: Apache-2.0 open reproduction of AlphaFold 3 for biomolecular complexes.",
+        "use_for": ["commercial-friendly orthogonal validation of biomolecular complexes"],
+        "inputs": "sequence + optional ligands / nucleic acids.",
+        "next": ["gnina", "p2rank"],
+        "example": {"sequence": "<protein sequence>"},
+    },
+    "omegafold": {
+        "role": "fast MSA-free monomer structure predictor",
+        "summary": "OmegaFold: single-sequence protein structure prediction without MSAs, ideal as a local drop-in alternative to ESMFold.",
+        "use_for": ["fast single-sequence folding of designed proteins, antibodies, or orphan sequences lacking MSAs"],
+        "not_for": ["multi-chain or ligand complexes (use Boltz-2 / Chai-1 / OpenFold3)"],
+        "inputs": "sequence, optional num_cycle (1-10).",
+        "reading_scores": ["Mean pLDDT >= 80 indicates confident monomer fold; compare backbone RMSD <= 2 A to target design."],
+        "next": ["thermompnn", "p2rank", "foldseek", "type-9"],
+        "example": {"sequence": "<protein sequence>", "custom_params": {"num_cycle": 10}},
+    },
+    "p2rank": {
+        "role": "ligand-binding pocket predictor",
+        "summary": "P2Rank: fast CPU random-forest detector of druggable small-molecule binding pockets and 3D box centers on a protein PDB.",
+        "use_for": ["finding binding sites and exact (x, y, z) pocket centers BEFORE targeted docking with GNINA",
+                    "identifying cryptic pockets across BioEmu-2 conformational ensemble frames"],
+        "not_for": ["docking ligands directly (hand pocket coordinates to GNINA or DiffDock)"],
+        "inputs": "Protein PDB (file_id).",
+        "reading_scores": ["Pocket probability >= 0.5 (score > 10) indicates a strong druggable pocket; pass its center_x,center_y,center_z to GNINA."],
+        "next": ["gnina", "diffdock-re", "type-12"],
+        "example": {"file_id": "<PDB file_id>"},
+    },
+    "gnina": {
+        "role": "CNN-scored molecular docking",
+        "summary": "GNINA: physics-based docking with convolutional neural network (CNN) pose and affinity scoring.",
+        "use_for": ["targeted pocket docking (using P2Rank pocket center) with both Vina kcal/mol and CNNaffinity scores",
+                    "orthogonal pose & affinity validation alongside DiffDock and Boltz-2"],
+        "not_for": ["raw SMILES without a 3D SDF/MOL ligand file (convert SMILES -> 3D conformer SDF with rdkit_conformers first)"],
+        "inputs": "Protein PDB (file_id) + 3D ligand SDF/MOL (file_id) + optional center ('x,y,z') and size (Angstroms).",
+        "reading_scores": ["CNNscore > 0.7 indicates plausible pose; higher CNNaffinity (pK units) and more negative Vina affinity (kcal/mol) indicate tighter predicted binding."],
+        "next": ["admet-ai", "type-9"],
+        "example": {"custom_params": {"protein": "<PDB file_id>", "ligand": "<SDF file_id>", "center": "10.2, 5.4, -3.1", "size": 22}},
+    },
+    "vina": {
+        "role": "physics-based molecular docking",
+        "summary": "AutoDock Vina: classic empirical scoring docking engine.",
+        "use_for": ["fast physics-based pocket docking and cross-checking ML dockers"],
+        "inputs": "Protein structure + 3D ligand + pocket box center/size.",
+        "next": ["admet-ai", "type-9"],
+        "example": {"custom_params": {"protein": "<PDB file_id>", "ligand": "<SDF file_id>"}},
+    },
+    "unimol-docking": {
+        "role": "deep-learning pocket docking",
+        "summary": "Uni-Mol Docking V2: SE(3)-equivariant deep-learning ligand pose predictor.",
+        "use_for": ["fast pocket-guided docking"],
+        "inputs": "Protein pocket PDB + ligand SMILES/SDF.",
+        "next": ["admet-ai", "type-9"],
+        "example": {"file_id": "<PDB file_id>", "ligand_smiles": "<SMILES>"},
+    },
+    "admet-ai": {
+        "role": "ADMET, toxicity & DrugBank percentile predictor",
+        "summary": "ADMET-AI (Chemprop v2): predicts 41 ADMET endpoints (hERG, AMES, DILI, BBB, CYP, solubility, clearance) + 11 RDKit descriptors + DrugBank percentiles.",
+        "use_for": ["triaging generated molecules from REINVENT 4 / GenMol / MolMIM BEFORE expensive docking or synthesis",
+                    "comparing toxicity and PK liabilities across a hit-to-lead SAR series (up to 128 molecules per call)"],
+        "not_for": ["target binding potency (pair with GNINA / DiffDock / Boltz-2)"],
+        "inputs": "smiles (one per line, optionally 'SMILES name') OR ligand_file (.sdf/.smi project file_id).",
+        "reading_scores": ["Flag hERG / AMES / DILI / ClinTox probabilities > 0.5; check QED, Lipinski violations, PAINS/BRENK alerts, and DrugBank percentiles."],
+        "next": ["gnina", "diffdock-re", "type-9"],
+        "example": {"custom_params": {"smiles": "CC(=O)Oc1ccccc1C(=O)O aspirin\nCN1C=NC2=C1C(=O)N(C(=O)N2C)C caffeine"}},
+    },
+    "reinvent4": {
+        "role": "multi-mode small-molecule generator",
+        "summary": "REINVENT 4 (AstraZeneca): local CPU/GPU generator supporting de novo, Mol2Mol analog optimization, LibInvent R-group decoration, and LinkInvent fragment linking.",
+        "use_for": ["self-hosted molecule generation, scaffold decoration, fragment linking, and analog expansion around a hit SMILES",
+                    "local alternative to GenMol / MolMIM with zero cloud API keys"],
+        "not_for": ["3D pocket-conditioned docking (chain outputs into ADMET-AI -> GNINA / Boltz-2)"],
+        "inputs": "mode ('denovo'|'mol2mol'|'libinvent'|'linkinvent'), optional smiles / scaffold / warheads, num_molecules.",
+        "reading_scores": ["Filter unique valid SMILES with ADMET-AI + rdkit_alerts/rdkit_similarity before docking."],
+        "next": ["admet-ai", "gnina", "diffdock-re", "type-9"],
+        "example": {"custom_params": {"mode": "mol2mol", "smiles": "CC(=O)Oc1ccccc1C(=O)O", "num_molecules": 32}},
+    },
+    "amplify": {
+        "role": "protein language model embeddings & zero-shot mutation scorer",
+        "summary": "AMPLIFY (120M/350M): fast CPU/GPU protein LM for mean embeddings, zero-shot mutation LLR scoring, beneficial variant scans, and sequence perplexity.",
+        "use_for": ["zero-shot evolutionary fitness / beneficial mutation scanning (mode='mutate') without needing a 3D structure",
+                    "ranking naturalness/perplexity of designed sequences (mode='score') or clustering families (mode='embeddings')"],
+        "not_for": ["3D structural stability ddG (pair with ThermoMPNN when a PDB is available)"],
+        "inputs": "sequence (or batch sequences), mode ('embeddings'|'mutate'|'score'), optional mutations (e.g. 'M1V, K2R'), top_k.",
+        "reading_scores": ["Positive mutation LLR (log P(mut) - log P(wt) > 0) suggests evolutionarily favored substitutions; lower perplexity = more protein-like."],
+        "next": ["esmfold-re", "omegafold", "thermompnn", "type-9"],
+        "example": {"sequence": "<protein sequence>", "custom_params": {"mode": "mutate", "top_k": 10}},
+    },
+    "esm2": {
+        "role": "protein sequence embeddings",
+        "summary": "ESM-2: Meta protein language-model mean-pooled embeddings for clustering, similarity, and ML features.",
+        "use_for": ["embedding protein families or designed libraries for downstream clustering/classification in Python"],
+        "inputs": "sequence or batch sequences (one per line).",
+        "next": ["amplify", "esmfold-re"],
+        "example": {"sequence": "<protein sequence>"},
+    },
+    "prott5": {
+        "role": "ProtT5-XL protein embeddings",
+        "summary": "ProtT5-XL: Rostlab encoder embeddings for protein functional annotation and similarity.",
+        "use_for": ["high-dimensional protein embeddings complementary to ESM-2 / AMPLIFY"],
+        "inputs": "sequence or batch sequences.",
+        "next": ["foldseek", "esmfold-re"],
+        "example": {"sequence": "<protein sequence>"},
+    },
+    "prostt5": {
+        "role": "sequence <-> 3Di structure-token translator & inverse folder",
+        "summary": "ProstT5: translates protein amino-acid sequences directly into Foldseek 3Di structural tokens (and inverse-folds 3Di -> AA).",
+        "use_for": ["ultra-fast Foldseek remote homology searches directly from sequence WITHOUT running a 3D fold first",
+                    "3Di-based inverse folding and structure-aware embeddings"],
+        "inputs": "sequence + translation direction / mode.",
+        "next": ["foldseek", "esmfold-re", "omegafold"],
+        "example": {"sequence": "<protein sequence>"},
+    },
+    "foldseek": {
+        "role": "fast 3D structural homology search",
+        "summary": "Foldseek: ultra-fast 3D structural alignment and remote homolog search across PDB / AlphaFold DB.",
+        "use_for": ["finding structural homologs, fold novelty checks for de novo RFdiffusion designs, and remote functional annotation"],
+        "inputs": "Protein PDB (file_id) or 3Di tokens from ProstT5.",
+        "reading_scores": ["TM-score >= 0.5 indicates same fold; low TM-score (< 0.4) confirms genuine fold novelty for de novo designs."],
+        "next": ["esm2", "alphafold2-re", "proteinmpnn-re"],
+        "example": {"file_id": "<PDB file_id>"},
+    },
+    "chemberta": {
+        "role": "small-molecule SMILES embeddings",
+        "summary": "ChemBERTa-2: fast chemical language-model embeddings from SMILES for clustering, diversity, and QSAR.",
+        "use_for": ["embedding up to 64 molecules per call for chemical space clustering or similarity analysis"],
+        "inputs": "smiles (one per line, up to 64).",
+        "next": ["admet-ai", "reinvent4"],
+        "example": {"custom_params": {"smiles": "CC(=O)Oc1ccccc1C(=O)O\nCN1C=NC2=C1C(=O)N(C(=O)N2C)C"}},
+    },
+    "dnabert2": {
+        "role": "DNA language-model embeddings",
+        "summary": "DNABERT-2 (117M): fast BPE-tokenized DNA sequence embeddings for regulatory element clustering and classification.",
+        "use_for": ["embedding DNA sequences/promoters/enhancers locally on CPU/GPU"],
+        "inputs": "sequence or batch DNA sequences (up to 16).",
+        "next": ["alphagenome", "evo2"],
+        "example": {"sequence": "ATGGCGTACGTTAGC"},
+    },
+    "nucleotide-transformer": {
+        "role": "multi-species genomic embeddings",
+        "summary": "Nucleotide Transformer v2: multi-species genomic LM embeddings (non-commercial research).",
+        "use_for": ["cross-species genomic sequence embeddings and promoter/enhancer feature extraction"],
+        "inputs": "sequence or batch DNA sequences.",
+        "next": ["alphagenome", "evo2"],
+        "example": {"sequence": "ATGGCGTACGTTAGC"},
+    },
+    "protgpt2": {
+        "role": "de novo protein sequence generator",
+        "summary": "ProtGPT2: autoregressive protein language model generating novel natural-like protein sequences.",
+        "use_for": ["unconditioned or prompt-conditioned de novo protein sequence generation before folding with ESMFold/OmegaFold"],
+        "inputs": "optional seed prompt + num_sequences / max_length.",
+        "next": ["amplify", "esmfold-re", "omegafold", "foldseek"],
+        "example": {"custom_params": {"prompt": "MKT", "num_sequences": 5}},
+    },
+})
+
+# What to run when a recipe's preferred model is switched off or not deployed on this installation.
 FALLBACKS: dict[str, tuple[str, ...]] = {
-    "esmfold-re": ("openfold3", "type-9"),
-    "openfold3": ("type-9",),
-    "type-9": ("openfold3",),
-    "genmol": ("molmim",),
-    "molmim": ("genmol",),
+    "esmfold-re": ("omegafold", "openfold3", "type-9", "chai1"),
+    "omegafold": ("esmfold-re", "openfold3", "type-9", "chai1"),
+    "openfold3": ("type-9", "chai1", "alphafold3", "bioemu2"),
+    "type-9": ("openfold3", "chai1", "alphafold3", "bioemu2"),
+    "chai1": ("type-9", "openfold3", "alphafold3", "bioemu2"),
+    "alphafold3": ("type-9", "openfold3", "chai1"),
+    "bioemu2": ("type-9", "chai1", "openfold3"),
+    "proteinmpnn-re": ("ligandmpnn",),
+    "ligandmpnn": ("proteinmpnn-re",),
+    "diffdock-re": ("gnina", "type-9", "type-5"),
+    "gnina": ("diffdock-re", "type-9"),
+    "genmol": ("reinvent4", "molmim"),
+    "molmim": ("reinvent4", "genmol"),
+    "reinvent4": ("genmol", "molmim"),
+    "thermompnn": ("amplify", "proteinmpnn-re"),
+    "amplify": ("thermompnn", "esm2"),
+    "esm2": ("amplify", "prott5"),
+    "prostt5": ("esmfold-re", "omegafold"),
+    "dnabert2": ("nucleotide-transformer", "evo2"),
 }
 
 RECIPES: dict[str, dict[str, Any]] = {
@@ -429,8 +666,8 @@ RECIPES: dict[str, dict[str, Any]] = {
             {"id": "context", "do": "Delegate parallel subagents: ensembl_lookup / clinvar_search for locus & variant records + paper_search for prior functional studies.",
              "tools": ["delegate_parallel", "ensembl_lookup", "clinvar_search", "paper_search"]},
             {"id": "predict", "model": "alphagenome",
-             "do": "check_model_run then run_model on alphagenome (sequence, interval, or variant mode). Wait with wait_for_job."},
-            {"id": "visualize", "do": "Open alphagenome_<job>_summary.png directly with artifact_from_job and summarize peak modalities/deltas in a Markdown/CSV artifact."},
+             "do": "check_model_run then run_model on alphagenome (AlphaGenome 2 v2 default; pass condition CURIE(s) and mode: variant, interval, gradients, ism, sequence, or encode_cells). Wait with wait_for_job."},
+            {"id": "visualize", "do": "Open alphagenome_<job>_summary.png directly with artifact_from_job and summarize peak modalities/deltas, imputation provenance, or called enhancers in a Markdown/CSV artifact."},
             {"id": "persist", "do": "Record locus/variant relationships in graph_upsert and conclusions in journal_add."},
         ],
     },
@@ -448,13 +685,97 @@ RECIPES: dict[str, dict[str, Any]] = {
     },
     "dna_sequence_design": {
         "title": "Generative DNA / regulatory sequence design",
-        "when": "Generating or optimizing DNA sequences with Evo 2 and verifying regulatory activity.",
+        "when": "Generating or optimizing DNA sequences with Evo 2 and verifying regulatory activity with AlphaGenome 2.",
         "stages": [
             {"id": "generate", "model": "evo2",
              "do": "check_model_run then run_model on evo2 with the seed DNA sequence; wait with wait_for_job."},
             {"id": "screen", "model": "alphagenome",
-             "do": "Evaluate top generated candidates on alphagenome to inspect predicted RNA-seq/DNase/ATAC/CAGE tracks."},
+             "do": "Evaluate top generated candidates on alphagenome (v2 sequence Ref vs Alt comparison) to inspect predicted RNA-seq/DNase/ATAC/CAGE/Methylation tracks."},
             {"id": "visualize", "do": "Create a comparison table + open summary plots via artifact_from_job / make_chart; persist candidates via graph_upsert."},
+        ],
+    },
+    "ligand_aware_design": {
+        "title": "Ligand-aware pocket & enzyme sequence design",
+        "when": "Redesigning or stabilizing a protein around a bound small molecule, cofactor, or metal ion.",
+        "stages": [
+            {"id": "pocket", "model": "p2rank",
+             "do": "Identify druggable binding pockets on the target PDB (or use structure_ligands + structure_contacts if holo)."},
+            {"id": "design", "model": "ligandmpnn",
+             "do": "Run ligandmpnn directly on the holo PDB (preserving ligand/metal contacts); falls back to proteinmpnn-re + fasta_patch if not deployed."},
+            {"id": "stability", "model": "thermompnn",
+             "do": "Score stability (ddG) of top designed backbones/mutations (or zero-shot fitness via amplify)."},
+            {"id": "cofold", "model": "type-9",
+             "do": "Co-fold top sequences with ligand_smiles (predict_affinity=true) and rank via job_scores (ipTM, confidence, affinity)."},
+            {"id": "dock_check", "model": "gnina",
+             "do": "Orthogonal pose & affinity check with GNINA (or diffdock-re) at the pocket center; confirm <= 2 A consensus RMSD."},
+        ],
+    },
+    "stability_optimization": {
+        "title": "Protein thermostability & fitness engineering",
+        "when": "Finding stabilizing point mutations or improving expression/fitness of an existing or designed protein.",
+        "stages": [
+            {"id": "structure_scan", "model": "thermompnn",
+             "do": "Run full site-saturation mutagenesis (SSM) on the protein PDB to find mutations with ddG < -0.5 kcal/mol."},
+            {"id": "evolutionary_scan", "model": "amplify",
+             "do": "Cross-check top candidates with AMPLIFY zero-shot mutation LLR (mode='mutate') to avoid evolutionarily deleterious substitutions."},
+            {"id": "refold", "model": "esmfold-re",
+             "do": "Refold combined multi-mutant candidates (or use omegafold / type-9) and verify pLDDT >= 85 and backbone RMSD <= 1.5 A via structure_compare."},
+            {"id": "report", "do": "Deliver ranked mutation table CSV + 3D structure artifact and record winning variants in journal_add / graph_upsert."},
+        ],
+    },
+    "hit_to_lead_admet": {
+        "title": "Small-molecule hit-to-lead optimization with ADMET triage",
+        "when": "Expanding a hit compound into safe, drug-like analogs with predicted target affinity.",
+        "stages": [
+            {"id": "generate", "model": "reinvent4",
+             "do": "Generate 30-60 analogs (Mol2Mol / LibInvent / LinkInvent) or use genmol / molmim around the seed SMILES."},
+            {"id": "admet", "model": "admet-ai",
+             "do": "Score all candidates in one batch with ADMET-AI (41 ADMET endpoints + DrugBank percentiles + PAINS/BRENK); filter out hERG/AMES/DILI flags."},
+            {"id": "pocket", "model": "p2rank",
+             "do": "Locate the receptor binding pocket center (x, y, z) on the target PDB."},
+            {"id": "dock", "model": "gnina",
+             "do": "Dock filtered top candidates (convert SMILES -> 3D SDF via rdkit_conformers for GNINA, or use diffdock-re directly from SMILES)."},
+            {"id": "affinity", "model": "type-9",
+             "do": "Co-fold top docked hits with Boltz-2 (predict_affinity=true) and rank by consensus CNNaffinity + Boltz-2 affinity via job_scores."},
+        ],
+    },
+    "conformational_ensemble": {
+        "title": "Conformational ensemble & cryptic pocket discovery",
+        "when": "Investigating protein flexibility, allostery, or cryptic ligand pockets missed by static crystal structures.",
+        "stages": [
+            {"id": "sample", "model": "bioemu2",
+             "do": "Sample an all-atom equilibrium conformational ensemble (mode='equilibrium', num_samples=16-32) with physicality filtering."},
+            {"id": "pockets", "model": "p2rank",
+             "do": "Run P2Rank across representative ensemble frames to detect transient / cryptic pockets absent in the static apo structure."},
+            {"id": "dock", "model": "gnina",
+             "do": "Dock candidate ligands into the open-pocket ensemble frame (or diffdock-re / type-9) and compare binding geometry."},
+        ],
+    },
+    "protein_homolog_search": {
+        "title": "Structure-based remote homology & fold novelty check",
+        "when": "Annotating an uncharacterized sequence or checking whether a de novo design has structural homologs.",
+        "stages": [
+            {"id": "tokenize_or_fold", "model": "prostt5",
+             "do": "Translate sequence directly to Foldseek 3Di tokens (fast) or fold 3D structure with esmfold-re / omegafold."},
+            {"id": "search", "model": "foldseek",
+             "do": "Search structural databases for remote homologs (TM-score >= 0.5 = shared fold; < 0.4 = novel fold)."},
+            {"id": "embed", "model": "esm2",
+             "do": "Optional: embed hits with esm2 / amplify for family clustering and functional transfer analysis."},
+        ],
+    },
+    "regulatory_enhancer_mapping": {
+        "title": "AlphaGenome 2 enhancer-to-gene, motif & perturbation mapping",
+        "when": "Mapping cis-regulatory enhancers controlling a gene, discovering TF motifs, and predicting downstream transcriptional impact.",
+        "stages": [
+            {"id": "locus", "do": "Resolve target Ensembl gene ID and disease variants with ensembl_lookup / clinvar_search + literature.",
+             "tools": ["delegate_parallel", "ensembl_lookup", "clinvar_search", "paper_search"]},
+            {"id": "e2g", "model": "alphagenome",
+             "do": "Run AlphaGenome 2 prediction_mode='gradients' on the target Ensembl gene_id + relevant biosample condition(s) to call candidate enhancers (_enhancers.bed)."},
+            {"id": "motif_and_var", "model": "alphagenome",
+             "do": "Run prediction_mode='ism' over the top enhancer summit and/or prediction_mode='variant' on candidate variants with RNA_SEQ,DNASE,ATAC,CAGE,METHYLATION."},
+            {"id": "perturbation", "model": "cellgemma",
+             "do": "Predict downstream single-cell transcriptional response to perturbing the target gene via cellgemma_predict (or design CRISPRi guides with crispr_*)."},
+            {"id": "report", "do": "Surface AlphaGenome 2 summary PNGs & BED/TSV tables via artifact_from_job and persist enhancer -> gene -> pathway links in graph_upsert."},
         ],
     },
 }
@@ -476,8 +797,30 @@ def _nvidia_key_state(ctx: ToolContext) -> bool:
         return bool(os.environ.get("NVIDIA_API_KEY"))
 
 
+def _alphagenome_key_state(ctx: ToolContext) -> bool:
+    try:
+        from ..helpers.model_providers import resolve_alphagenome_api_key
+
+        return bool(resolve_alphagenome_api_key(user_id=ctx.user_id, db=ctx.db))
+    except Exception:  # noqa: BLE001
+        try:
+            ctx.db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return bool(os.environ.get("ALPHAGENOME_API_KEY") or os.environ.get("ALPHA_GENOME_API_KEY"))
+
+
 def _endpoint_for(model_id: str) -> tuple[str, str]:
-    """``(kind, host)``: where a built-in model's requests go – ``nvidia_cloud``, ``self_hosted`` or ``unknown``."""
+    """``(kind, host)``: where a built-in model's requests go – ``nvidia_cloud``, ``google_cloud``, ``self_hosted`` or ``unknown``."""
+    if model_id == "alphagenome":
+        try:
+            from production.alphagenome_worker import current_alphagenome_api_url, is_google_alphagenome_url
+
+            url = current_alphagenome_api_url()
+            host = re.sub(r"^https?://", "", url).split("/")[0]
+            return ("google_cloud" if is_google_alphagenome_url(url) else "self_hosted"), host
+        except Exception:  # noqa: BLE001
+            return "google_cloud", "gdmscience.googleapis.com"
     try:
         from ..helpers.nim_endpoints import is_nvidia_url, live_nim_url
         from ..helpers.worker_runtime import NIM_ENDPOINT_MAP, NIM_ENDPOINT_URLS
@@ -590,8 +933,19 @@ def execution_info(ctx: ToolContext, model: dict, *, key_present: bool | None = 
             info["note"] = ("It calls NVIDIA's cloud NIM and no NVIDIA API key is configured "
                             "(Server Settings -> API keys); every NVIDIA-hosted model fails the same way.")
             return info
+    elif kind == "google_cloud":
+        has_ag_key = _alphagenome_key_state(ctx)
+        info["has_key"] = has_ag_key
+        if not has_ag_key:
+            info["note"] = ("It calls Google DeepMind's AlphaGenome 2 API and no AlphaGenome API key is configured "
+                            "(Server Settings -> API keys), or deploy the self-hosted container in Model Library.")
+            return info
     info["ready"] = True
-    where = {"nvidia_cloud": "NVIDIA's cloud NIM", "self_hosted": f"the self-hosted NIM at {host}"}.get(kind, "its endpoint")
+    where = {
+        "nvidia_cloud": "NVIDIA's cloud NIM",
+        "google_cloud": "Google DeepMind's AlphaGenome 2 API",
+        "self_hosted": f"the self-hosted endpoint at {host}" if host else "the self-hosted container",
+    }.get(kind, "its endpoint")
     info["note"] = (f"Runs on a worker and calls {where}." if info["mode"] == "worker" else
                     f"No worker is needed: the Phonos server runs the job itself and calls {where}. "
                     "worker_count 0 is normal here.")
@@ -623,25 +977,62 @@ def fleet_rows(ctx: ToolContext) -> list[dict]:
 
 
 def fleet_block(ctx: ToolContext) -> str:
-    """A compact "Model fleet" section for the system prompt (built-in/cloud + local Model Library + BYOM)."""
+    """Live, actionable Model Fleet section for the system prompt (built-in + deployed Model Library + Custom BYOM)."""
     try:
         rows = fleet_rows(ctx)
     except Exception:  # noqa: BLE001
         return ""
-    lines = ["Model fleet (live). 'ready' = a job submitted now will run; built-in models run in the server "
-             "without workers. Use model_guide, then run_model / run_models:"]
+    lines = [
+        "Model fleet (live). 'ready' = a job submitted right now will run (built-in models run in the server "
+        "without workers; worker_count 0 is normal). Both built-in AND deployed Model Library / custom BYOM models "
+        "run directly via model_guide -> check_model_run -> run_model / run_models (up to 8 parallel):",
+    ]
+    ready_lines: list[str] = []
+    unready_lines: list[str] = []
     for row in rows:
         item, state = row["model"], row["exec"]
         if not state["ready"] and item.get("is_active") is False and not item.get("available", True):
             continue  # hidden placeholder models are not worth a line
-        play = PLAYBOOKS.get(str(item.get("id")), {})
+        mid = str(item.get("id") or "")
+        play = PLAYBOOKS.get(mid, {})
         role = play.get("role") or str(item.get("task") or "").replace("_", " ")
-        flag = "ready" if state["ready"] else "NOT READY"
-        lines.append(f"- {item.get('id')} {item.get('short_name') or item.get('name')}: {role}; "
-                     f"{flag} ({state['mode']}{', ' + state['endpoint'] if state['ready'] else ''})"
-                     + ("; preferred by this lab, choose it over equivalents" if row.get("preferred") and state["ready"] else ""))
+        if state["ready"]:
+            loc_tag = f"{state['mode']}, {state['endpoint']}" if state.get("endpoint") else state["mode"]
+            pref = "; preferred by this lab, choose it over equivalents" if row.get("preferred") else ""
+            label = item.get("short_name") or item.get("name") or mid
+            ready_lines.append(f"- {mid} {label}: {role}; ready ({loc_tag}){pref}")
+        else:
+            short_reason = (state.get("note") or "unavailable").split(".")[0]
+            label = item.get("short_name") or item.get("name") or mid
+            unready_lines.append(f"- {mid} {label}: {role}; NOT READY ({short_reason})")
 
-    # Also surface deployed local Model Library containers & total catalog availability
+    # Surface active deployed self-hosted Model Library & Custom BYOM models as first-class runnable entries
+    deployed_lib_ids: set[str] = set()
+    try:
+        from . import model_tools
+
+        customs = model_tools.accessible_custom_models(ctx, include_inactive=False)
+        for m in customs[:18]:
+            lid = str(m.get("library_id") or "").strip().lower()
+            aid = str(m.get("agent_model_id") or m.get("model_id") or m.get("id") or "")
+            mname = str(m.get("model_name") or m.get("name") or aid)
+            runs_kind = str((m.get("runs_on") or {}).get("kind") or m.get("endpoint_mode") or "custom")
+            play = PLAYBOOKS.get(lid, {})
+            role = play.get("role") or (m.get("model_description") or "custom bio-model")[:80]
+            if lid:
+                deployed_lib_ids.add(lid)
+                ready_lines.append(f"- {lid} {mname} ({aid}): {role}; ready ({runs_kind}, self-hosted library)")
+            else:
+                ready_lines.append(f"- {aid} ({mname}): {role}; ready ({runs_kind}, custom BYOM)")
+    except Exception:  # noqa: BLE001
+        pass
+
+    lines.extend(ready_lines)
+    if unready_lines:
+        lines.append("Built-in models not currently ready:")
+        lines.extend(unready_lines[:10])
+
+    # Surface deployed containers & deployable Model Library models grouped by category
     try:
         from ..helpers import model_catalog as cat
         from ..helpers import model_deploy as dep
@@ -649,30 +1040,23 @@ def fleet_block(ctx: ToolContext) -> str:
         entries = cat.public_catalog()
         deployments = dep.list_deployments(ctx.db)
         deployed_names: list[str] = []
-        other_local_ids: list[str] = []
+        by_cat: dict[str, list[str]] = {}
         for entry in entries:
             eid = str(entry.get("id") or "")
             rec = deployments.get(eid)
             if rec and rec.get("status") not in ("failed", "missing"):
                 deployed_names.append(f"{eid} ({entry.get('name')}: {rec.get('status')})")
-            elif entry.get("deployable") and not (entry.get("builtin_ids") or []):
-                other_local_ids.append(eid)
+            elif entry.get("deployable") and eid not in deployed_lib_ids and not (entry.get("builtin_ids") or []):
+                cname = str(entry.get("category") or "other")
+                by_cat.setdefault(cname, []).append(eid)
         if deployed_names:
             lines.append("Deployed local Model Library containers: " + ", ".join(deployed_names[:20]) + ".")
-        if other_local_ids:
-            lines.append(f"Self-hosted Model Library ({len(entries)} catalog models; deployable local-only models "
-                         f"include: {', '.join(other_local_ids[:16])}). Inspect with list_model_library / model_guide.")
-    except Exception:  # noqa: BLE001
-        pass
-
-    # Also surface accessible Custom / BYOM models
-    try:
-        from . import model_tools
-
-        customs = model_tools.accessible_custom_models(ctx, include_inactive=False)
-        if customs:
-            summary = ", ".join(f"{m.get('slug') or m.get('id')} ({m.get('name')})" for m in customs[:12])
-            lines.append(f"Custom / BYOM models (run via propose_custom_model_job): {summary}.")
+        if by_cat:
+            grouped = "; ".join(f"{c}: {', '.join(ids[:6])}" for c, ids in sorted(by_cat.items()))
+            lines.append(
+                f"Deployable Model Library ({len(entries)} catalog models; call recommend_model / list_model_library / "
+                f"model_guide; admins can deploy via deploy_library_model): {grouped}."
+            )
     except Exception:  # noqa: BLE001
         pass
 
@@ -726,37 +1110,44 @@ def model_guide(ctx: ToolContext, args: dict) -> dict:
         ], model_library=lib_models, recipes=sorted(RECIPES))
     model = _model_def(query)
     if not model:
-        # Check the self-hosted Model Library catalog (all 29 local/cloud catalog models)
+        # Check the self-hosted Model Library catalog (all local/cloud catalog models)
         try:
             from ..helpers import model_catalog as cat
             from ..helpers import model_deploy as dep
+            from . import model_tools
 
-            qlow = query.lower()
-            entry = next(
-                (e for e in cat.public_catalog()
-                 if str(e.get("id") or "").lower() == qlow or str(e.get("name") or "").lower() == qlow),
-                None,
-            )
+            entry = model_tools.resolve_library_model(query)
             if entry:
                 eid = str(entry.get("id") or "")
                 rec = dep.list_deployments(ctx.db).get(eid)
                 spec = cat.RUN_SPECS.get(eid) or {}
-                is_deployed = bool(rec and rec.get("status") not in ("failed", "missing"))
+                custom_match = model_tools.resolve_custom_model(ctx, eid, include_inactive=False)
+                is_deployed = bool((rec and rec.get("status") not in ("failed", "missing")) or custom_match)
+                schema_fields = [_field_view(f) for f in (spec.get("schema") or []) if isinstance(f, dict)]
+                play = PLAYBOOKS.get(eid) or {
+                    "summary": entry.get("description") or entry.get("task") or entry.get("name"),
+                    "notes": entry.get("status_note") or "",
+                }
+                related = sorted(name for name, recipe in RECIPES.items()
+                                 if re.search(r"(?<![\w-])" + re.escape(eid) + r"(?![\w-])", json.dumps(recipe)))
+                runnable_id = (custom_match or {}).get("agent_model_id") or (entry.get("builtin_ids") or [None])[0]
                 return _ok(
                     f"Model Library guide for {entry.get('name')} ({eid}): "
-                    + (f"deployed ({rec.get('status')})" if is_deployed else ("deployable locally" if entry.get("deployable") else "cloud / catalog entry")),
+                    + (f"ready via run_model(model_id='{eid}')" if is_deployed
+                       else ("deployable locally" if entry.get("deployable") else "cloud / catalog entry")),
                     model={"id": eid, "name": entry.get("name"), "category": entry.get("category"),
                            "task": entry.get("task"), "builtin_ids": entry.get("builtin_ids") or [],
+                           "runnable_as": runnable_id if is_deployed else None,
                            "deployable": bool(entry.get("deployable")), "gpu": entry.get("gpu"),
-                           "vram_gb": entry.get("vram_gb"), "commercial_use": entry.get("commercial_use")},
-                    readiness={"deployed": is_deployed, "status": (rec or {}).get("status"),
+                           "min_vram_gb": entry.get("min_vram_gb"), "commercial_use": entry.get("commercial_use"),
+                           "output_format": spec.get("output")},
+                    readiness={"ready": is_deployed, "deployed": is_deployed, "status": (rec or {}).get("status"),
                                "note": entry.get("status_note") or ""},
-                    playbook={"summary": entry.get("description") or entry.get("task") or entry.get("name"),
-                              "inputs": spec.get("inputs") or spec.get("input"),
-                              "output": spec.get("output"),
-                              "notes": entry.get("status_note") or ""},
-                    run_with=("list_custom_models / propose_custom_model_job (or run_model if linked to a builtin_id)"
-                              if is_deployed else "Admin can deploy locally with deploy_library_model (check get_library_model first)"),
+                    playbook=play,
+                    fields=schema_fields,
+                    recipes=related,
+                    run_with=(f"check_model_run / run_model / run_models with model_id='{eid}' (or '{runnable_id}')"
+                              if is_deployed else "Admin can deploy locally with get_library_model -> deploy_library_model"),
                 )
         except Exception:  # noqa: BLE001
             pass
@@ -764,12 +1155,20 @@ def model_guide(ctx: ToolContext, args: dict) -> dict:
         try:
             from . import model_tools
 
-            custom = model_tools.find_custom_model(ctx, query)
+            custom = model_tools.resolve_custom_model(ctx, query, include_inactive=True)
             if custom:
+                label_name = custom.get("model_name") or custom.get("name") or query
+                label_id = custom.get("agent_model_id") or custom.get("model_id") or custom.get("id")
+                lib_id = custom.get("library_id")
+                play = PLAYBOOKS.get(str(lib_id or "")) or {"summary": custom.get("model_description") or label_name}
+                fields = [_field_view(f) for f in (custom.get("input_schema") or []) if isinstance(f, dict)]
                 return _ok(
-                    f"Custom BYOM model guide for {custom.get('name')} ({custom.get('slug') or custom.get('id')}).",
-                    model=custom,
-                    run_with="get_custom_model to inspect exact input schema, then propose_custom_model_job",
+                    f"Custom/self-hosted model guide for {label_name} ({label_id}).",
+                    model=model_tools.public_custom_model(custom),
+                    readiness={"ready": bool(custom.get("is_active")), "runs_on": custom.get("runs_on")},
+                    playbook=play,
+                    fields=fields,
+                    run_with=f"check_model_run / run_model / run_models with model_id='{label_id}'",
                 )
         except Exception:  # noqa: BLE001
             pass
@@ -808,22 +1207,47 @@ def design_recipe(ctx: ToolContext, args: dict) -> dict:
         raise ToolError(f"Unknown recipe '{name}'. Available: {', '.join(sorted(RECIPES))}."
                         + (f" Closest: {', '.join(close)}." if close else ""))
     rows = {r["model"].get("id"): r["exec"] for r in fleet_rows(ctx)}
+    # Also include active deployed self-hosted Model Library models so recipes using them show ready=True!
+    custom_ready: dict[str, str] = {}
+    try:
+        from . import model_tools
+
+        for cm in model_tools.accessible_custom_models(ctx, include_inactive=False):
+            lid = str(cm.get("library_id") or "").strip().lower()
+            if lid:
+                custom_ready[lid] = cm["agent_model_id"]
+    except Exception:  # noqa: BLE001
+        pass
+
+    def _is_ready(mid: str) -> bool:
+        return bool(rows.get(mid, {}).get("ready") or mid in custom_ready)
+
     stages = []
     for index, stage in enumerate(recipe["stages"], 1):
         entry = {"step": index, **stage}
-        if stage.get("model"):
-            state = rows.get(stage["model"])
-            entry["ready"] = bool(state and state["ready"])
-            if not entry["ready"]:
-                entry["blocked_by"] = state["note"] if state else "the model is not in this installation"
-                alternative = next((m for m in FALLBACKS.get(stage["model"], ()) if rows.get(m, {}).get("ready")), "")
+        mid = stage.get("model")
+        if mid:
+            if rows.get(mid, {}).get("ready"):
+                entry["ready"] = True
+            elif mid in custom_ready:
+                entry["ready"] = True
+                entry["runnable_as"] = custom_ready[mid]
+            else:
+                state = rows.get(mid)
+                entry["ready"] = False
+                entry["blocked_by"] = (
+                    state["note"] if state else f"{mid} is not deployed in the Model Library yet (admin can deploy via deploy_library_model)."
+                )
+                alternative = next((m for m in FALLBACKS.get(mid, ()) if _is_ready(m)), "")
                 if alternative:
                     entry["use_instead"] = alternative
+                    if alternative in custom_ready:
+                        entry["use_instead_runnable_as"] = custom_ready[alternative]
         stages.append(entry)
     return _ok(f"Recipe '{name}': {recipe['title']}.", recipe=name, title=recipe["title"], when=recipe["when"],
                stages=stages,
                how_to_run=["update_plan with these stages first", "model_guide for each model before its first use",
-                           "run_models for fan-out, wait_for_job with job_ids, job_scores to choose",
+                           "run_model / run_models (works for built-in AND deployed Model Library models), wait_for_job, job_scores to rank",
                            "journal_add the decision after every gate"])
 
 
@@ -1244,11 +1668,314 @@ def _check_seed(model_id: str, seed: str) -> str | None:
     return None if valid else f"'{seed[:60]}' is not a valid SMILES (check it with validate_ligand)."
 
 
+def _prepare_custom_run(ctx: ToolContext, item: dict, args: dict) -> dict:
+    """Validate and prepare a run against a deployed Model Library container or custom BYOM endpoint."""
+    from . import model_tools
+
+    canonical_model = item["agent_model_id"]
+    name_label = item["model_name"]
+    access = _access(ctx)
+    if access is not None and not access.allowed(canonical_model):
+        raise ToolError(
+            f"A lab administrator has not enabled {name_label} ({canonical_model}) for this user.",
+            kind="unavailable",
+        )
+    if not item.get("is_active"):
+        raise ToolError(f"Custom/self-hosted model '{name_label}' ({canonical_model}) is currently inactive.", kind="unavailable")
+    if item["endpoint_mode"] != "webhook_bridge" and not item.get("has_endpoint_url"):
+        raise ToolError(
+            f"Custom model '{name_label}' has no endpoint URL configured. Set a worker_endpoint_url in Custom Models first.",
+            kind="unavailable",
+        )
+
+    project = _require_project(ctx, _project_id(ctx, args))
+    schema = [f for f in (item.get("input_schema") or []) if isinstance(f, dict) and f.get("name")]
+    schema_by_name = {f["name"]: f for f in schema}
+
+    raw_inputs: dict[str, Any] = {}
+    if isinstance(args.get("custom_params"), dict):
+        raw_inputs.update(args["custom_params"])
+    if isinstance(args.get("inputs"), dict):
+        raw_inputs.update(args["inputs"])
+    inputs: dict[str, Any] = {str(k): v for k, v in list(raw_inputs.items())[:50]}
+
+    # Map convenient top-level shorthands onto schema fields
+    seq_arg = str(args.get("sequence") or "").strip()
+    if seq_arg:
+        if seq_arg.startswith(">"):
+            recs = fasta_records(seq_arg)
+            if recs:
+                seq_arg = recs[0]["sequence"]
+        seq_field = next(
+            (f["name"] for f in schema if f.get("type") == "sequence" or f["name"] in ("sequence", "prompt")),
+            "sequence",
+        )
+        inputs.setdefault(seq_field, seq_arg)
+    elif args.get("source_job_id") and any(f.get("type") == "sequence" for f in schema):
+        # Allow feeding a FASTA output directly into a sequence custom model (e.g. ESM-2, AMPLIFY, OmegaFold, Chai-1)
+        try:
+            text, _aname = _artifact_text(ctx, str(args["source_job_id"]), str(args.get("source_artifact") or ""), 2_000_000)
+            recs = designed_records(fasta_records(text))
+            if recs:
+                idx = _int(args.get("sequence_index"), default=1) or 1
+                if 1 <= idx <= len(recs):
+                    seq_field = next((f["name"] for f in schema if f.get("type") == "sequence"), "sequence")
+                    inputs.setdefault(seq_field, recs[idx - 1]["sequence"])
+        except ToolError:
+            pass
+
+    lig_arg = _text(args.get("ligand_smiles") or args.get("smiles"), 4000)
+    if lig_arg:
+        lig_field = next(
+            (f["name"] for f in schema if f.get("type") == "smiles" or f["name"] in ("ligand_smiles", "smiles", "ligand")),
+            None,
+        )
+        if lig_field:
+            inputs.setdefault(lig_field, lig_arg)
+
+    if args.get("ligand_ccd") and "ligand_ccd" in schema_by_name:
+        inputs.setdefault("ligand_ccd", str(args["ligand_ccd"])[:80])
+
+    # Map top-level file_id or workspace_path onto the first file field (if not already populated)
+    top_fid = args.get("file_id")
+    if top_fid in (None, "") and args.get("workspace_path"):
+        ws_basename = os.path.basename(str(args["workspace_path"]).strip())
+        matched = model_tools._match_project_file_by_name(ctx, project["id"], ws_basename)
+        if matched:
+            top_fid = int(matched["id"])
+    if top_fid not in (None, ""):
+        file_fields = [f["name"] for f in schema if str(f.get("type") or "").lower() == "file"]
+        if file_fields and file_fields[0] not in inputs:
+            inputs[file_fields[0]] = top_fid
+
+    # Also allow pdb_id/workspace_path/source_job_id to populate textarea PDB fields (e.g. input_pdb, protein)
+    if any(args.get(k) not in (None, "") for k in ("workspace_path", "source_job_id", "pdb_id", "structure")):
+        pdb_text_field = next(
+            (f["name"] for f in schema if str(f.get("type") or "").lower() in ("textarea", "text")
+             and f["name"] in ("input_pdb", "protein", "pdb", "structure")),
+            None,
+        )
+        if pdb_text_field and not inputs.get(pdb_text_field):
+            text, _lbl, _pid = _structure_input(ctx, args)
+            inputs[pdb_text_field] = text
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    used_files: list[dict] = []
+    for field in schema:
+        fname = field["name"]
+        ftype = str(field.get("type") or "text").lower()
+        val = inputs.get(fname)
+        if val in (None, ""):
+            if field.get("default") is not None and field.get("default") != "":
+                inputs[fname] = field["default"]
+                val = inputs[fname]
+            elif field.get("required"):
+                label = field.get("label") or fname
+                if ftype == "file" and (args.get("source_job_id") or args.get("workspace_path")):
+                    errors.append(
+                        f"required file field '{fname}' ({label}) needs an integer project file_id; "
+                        "promote the job/workspace file first with ws_import_job_output or save_artifact_to_project."
+                    )
+                else:
+                    errors.append(f"required field '{fname}' ({label}, type={ftype}) is missing.")
+                continue
+        if ftype == "file" and val not in (None, ""):
+            fid = None
+            try:
+                fid = int(val)
+            except (TypeError, ValueError):
+                matched = model_tools._match_project_file_by_name(ctx, project["id"], str(val))
+                if matched:
+                    fid = int(matched["id"])
+                    inputs[fname] = fid
+            if fid is None:
+                errors.append(
+                    f"field '{fname}' expects an integer project file_id (got {val!r}); use list_files or ws_import_job_output."
+                )
+                continue
+            try:
+                frow = _require_file(ctx, fid)
+            except ToolError as exc:
+                errors.append(str(exc))
+                continue
+            if int(frow["project_id"]) != int(project["id"]):
+                errors.append(f"file #{fid} belongs to another project; pick a file in project #{project['id']}.")
+                continue
+            resolved_path = resolve_file_path(frow.get("path") or "") or frow.get("path")
+            if not resolved_path or not os.path.isfile(resolved_path):
+                errors.append(f"file #{fid} ('{frow.get('name')}') is not available on disk.")
+                continue
+            exts = [str(e).lower() for e in (field.get("extensions") or []) if e]
+            fext = os.path.splitext(str(frow.get("name") or ""))[1].lower()
+            if exts and fext and fext not in exts:
+                errors.append(f"field '{fname}' expects {', '.join(exts)}, got '{frow.get('name')}' ({fext}).")
+                continue
+            used_files.append({"id": fid, "name": frow.get("name"), "role": fname})
+        elif ftype == "select" and val not in (None, ""):
+            opts = [str(o.get("value") if isinstance(o, dict) else o) for o in (field.get("options") or [])]
+            if opts and str(val) not in opts:
+                errors.append(f"{fname}='{val}' must be one of: {', '.join(opts)}.")
+        elif ftype in ("number", "range") and val not in (None, ""):
+            try:
+                num = float(val)
+                if field.get("min") is not None and num < float(field["min"]):
+                    errors.append(f"{fname}={val} is below minimum {field['min']}.")
+                elif field.get("max") is not None and num > float(field["max"]):
+                    errors.append(f"{fname}={val} is above maximum {field['max']}.")
+            except (TypeError, ValueError):
+                errors.append(f"{fname}={val!r} is not a valid number.")
+
+    for key in list(inputs.keys()):
+        if schema_by_name and key not in schema_by_name:
+            warnings.append(f"'{key}' is not declared in {name_label}'s input_schema (fields: {', '.join(sorted(schema_by_name))}).")
+
+    if errors:
+        raise ToolError("Not submitted - fix these first: " + " ".join(f"({i}) {e}" for i, e in enumerate(errors, 1)),
+                        kind="invalid_args")
+
+    runs_on = item.get("runs_on") or {}
+    job_name = _text(args.get("name"), 120) or f"{name_label} run"
+    preview = {
+        "model": canonical_model,
+        "model_name": name_label,
+        "library_id": item.get("library_id"),
+        "project": project["name"],
+        "execution": item["endpoint_mode"],
+        "endpoint": runs_on.get("kind") or item["endpoint_mode"],
+        "runs_on": runs_on,
+        "files": used_files,
+        "params": {k: (f"<{len(v)} chars>" if isinstance(v, str) and len(v) > 160 else v) for k, v in inputs.items()},
+    }
+    return {
+        "is_custom": True,
+        "custom_item": item,
+        "model": {"id": canonical_model, "name": name_label},
+        "project": project,
+        "payload": {"model": canonical_model, "name": job_name, "input_data": inputs},
+        "preview": preview,
+        "warnings": warnings,
+    }
+
+
+def _submit_custom(ctx: ToolContext, prepared: dict) -> dict:
+    """Submit a prepared custom BYOM or self-hosted Model Library job directly into Phonos."""
+    import uuid as _uuid
+    from datetime import datetime as _dt, timezone as _tz
+    from ..helpers.custom_endpoint_runner import ensure_byom_schema, execute_custom_model_job_async
+    from . import model_tools
+
+    item = prepared["custom_item"]
+    custom_db_id = int(item["id"])
+    canonical_model = item["agent_model_id"]
+    from ..helpers.model_access import denied_message
+
+    denied = denied_message(ctx.db, ctx.user_id, canonical_model, str(item.get("model_name") or canonical_model))
+    if denied:
+        raise ToolError(denied, kind="forbidden")
+    project_id = int(prepared["project"]["id"])
+    jname = str(prepared["payload"]["name"])[:120]
+    inputs = dict(prepared["payload"]["input_data"])
+    mdict = model_tools._runner_row(item)
+
+    ensure_byom_schema(ctx.db)
+    job_id = str(_uuid.uuid4())
+    job_payload = {
+        "job_id": job_id,
+        "model_id": custom_db_id,
+        "model_name": mdict.get("model_name"),
+        "input_data": inputs,
+        "created_at": _dt.now(_tz.utc).isoformat(),
+    }
+    try:
+        from encryption_util import encrypt as _enc
+
+        job_data_blob = _enc(json.dumps(job_payload).encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        job_data_blob = json.dumps(job_payload).encode("utf-8")
+
+    cur = ctx.db.execute(
+        "INSERT INTO jobs (job_id, project_id, creator_id, name, model, status, cost, job_data, created_at) "
+        "VALUES (%s, %s, %s, %s, %s, 'queued', 0, %s, CURRENT_TIMESTAMP) RETURNING id",
+        (job_id, project_id, ctx.user_id, jname, canonical_model, job_data_blob),
+    )
+    jf = cur.fetchone()
+    job_db_id = int((jf["id"] if isinstance(jf, dict) or hasattr(jf, "keys") else jf[0]) if jf else cur.lastrowid)
+    ctx.db.execute(
+        "INSERT INTO external_job_queue (job_id, user_model_id, status, created_at) VALUES (%s, %s, 'pending', CURRENT_TIMESTAMP)",
+        (job_db_id, custom_db_id),
+    )
+    ctx.db.commit()
+
+    endpoint_url = str(mdict.get("worker_endpoint_url") or "").strip()
+    endpoint_mode = str(mdict.get("endpoint_mode") or ("direct_http" if endpoint_url else "webhook_bridge")).strip().lower()
+    dispatched_direct = bool(endpoint_url and endpoint_mode in ("direct_http", "nvidia_nim", "openai_compat", "huggingface"))
+    if dispatched_direct:
+        from ..app import app as _flask_app, socketio as _sio
+
+        execute_custom_model_job_async(
+            app=_flask_app,
+            socketio=_sio,
+            job_id=job_id,
+            job_db_id=job_db_id,
+            project_id=project_id,
+            user_id=ctx.user_id,
+            model_row=mdict,
+            input_data=inputs,
+        )
+    return {
+        "job_id": job_id,
+        "name": jname,
+        "model": canonical_model,
+        "model_name": mdict.get("model_name") or canonical_model,
+        "status": "running" if dispatched_direct else "queued",
+        "project_id": project_id,
+        "cost": 0,
+    }
+
+
 def prepare_run(ctx: ToolContext, args: dict) -> dict:
-    """Resolve and validate one run. Returns ``{"model", "payload", "preview", "warnings"}`` or raises ToolError."""
-    model = _model_def(str(args.get("model_id") or ""))
+    """Resolve and validate one run (built-in, deployed Model Library, or custom BYOM).
+
+    Returns ``{"model", "payload", "preview", "warnings"}`` or raises ToolError.
+    """
+    raw_model_id = str(args.get("model_id") or "").strip()
+    model = _model_def(raw_model_id)
     if not model:
-        raise ToolError(unknown_model(args.get("model_id")))
+        # Seamless support for deployed self-hosted Model Library containers and Custom BYOM endpoints
+        from . import model_tools
+
+        custom_item = model_tools.resolve_custom_model(ctx, raw_model_id, include_inactive=True)
+        if custom_item is not None:
+            return _prepare_custom_run(ctx, custom_item, args)
+        lib_entry = model_tools.resolve_library_model(raw_model_id)
+        if lib_entry is not None:
+            # If the library entry maps to an active built-in model, route transparently to it
+            for bid in lib_entry.get("builtin_ids") or []:
+                cand = _model_def(bid)
+                if cand and cand.get("is_active") is not False and not cand.get("retired"):
+                    model = cand
+                    break
+            if not model:
+                ready_alts = []
+                try:
+                    ready_by_id = {r["model"].get("id"): r["exec"]["ready"] for r in fleet_rows(ctx)}
+                    for alt in FALLBACKS.get(lib_entry["id"], ()):
+                        if ready_by_id.get(alt):
+                            ready_alts.append(alt)
+                except Exception:  # noqa: BLE001
+                    pass
+                alt_hint = f" Ready alternatives right now: {', '.join(ready_alts)}." if ready_alts else ""
+                dep_hint = (
+                    " An administrator can deploy it locally with get_library_model -> deploy_library_model."
+                    if lib_entry.get("deployable") else ""
+                )
+                raise ToolError(
+                    f"{lib_entry['name']} ({lib_entry['id']}) is in the Model Library but is not deployed yet.{dep_hint}{alt_hint}",
+                    kind="unavailable",
+                )
+        else:
+            raise ToolError(unknown_model(raw_model_id))
     model_id = str(model.get("id"))
     short = model.get("short_name") or model.get("name") or model_id
     state = _model_ready(ctx, model)
@@ -1257,14 +1984,21 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
     generator = _is_generator(modes)
     raw = args.get("custom_params")
     params: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if isinstance(args.get("inputs"), dict):
+        for k, v in args["inputs"].items():
+            params.setdefault(k, v)
     warnings: list[str] = []
     errors: list[str] = []
     payload: dict[str, Any] = {"model": model_id, "custom_params": params}
     preview: dict[str, Any] = {"model": model_id, "model_name": short, "project": project["name"],
                                "execution": state["mode"], "endpoint": state["endpoint"]}
     supplied: set[str] = set()
-    wants_structure = bool({"pdb", "file"} & modes) and "sequence" not in modes or model_id in (
-        "type-12", "proteinmpnn-re", "diffdock-re", "type-3", "type-4")
+    has_struct_arg = any(args.get(k) not in (None, "") for k in ("file_id", "workspace_path", "source_job_id", "pdb_id", "structure"))
+    wants_structure = (
+        (bool({"pdb", "file"} & modes) and "sequence" not in modes)
+        or model_id in ("type-12", "proteinmpnn-re", "diffdock-re", "type-3", "type-4")
+        or (model_id == "type-6" and has_struct_arg)
+    )
 
     ligand = _text(args.get("ligand_smiles"), 4000)
     if ligand and not generator:  # a generator's seed is checked in its own branch (it may be a masked template)
@@ -1278,7 +2012,77 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
         if not ok_smiles:
             errors.append(f"ligand_smiles '{ligand[:60]}' is not a valid SMILES (check it with validate_ligand).")
 
-    if generator:
+    if model_id == "alphagenome":
+        # AlphaGenome 2 supports 7 modes: sequence (DNA), interval, variant, score_variant, ism, gradients, encode_cells
+        seq_raw = str(args.get("sequence") or "").strip()
+        if seq_raw.startswith(">"):
+            recs = fasta_records(seq_raw)
+            seq_raw = recs[0]["sequence"] if recs else ""
+        seq_clean = "".join(seq_raw.split()).upper()
+        pmode = str(params.get("prediction_mode") or params.get("mode") or "").strip().lower()
+        if not pmode:
+            if params.get("variant_str") or params.get("variant_position"):
+                pmode = "variant"
+            elif params.get("gene_id"):
+                pmode = "gradients"
+            elif params.get("ism_interval"):
+                pmode = "ism"
+            elif (params.get("cell_conditioning_file") or params.get("cell_conditioning_json")) and not seq_clean and not params.get("interval_str") and not params.get("chromosome"):
+                pmode = "encode_cells"
+            elif params.get("interval_str") or params.get("chromosome"):
+                pmode = "interval"
+            else:
+                pmode = "sequence"
+        params["prediction_mode"] = pmode
+        params.setdefault("api_version", "v2")
+        if pmode == "encode_cells" and args.get("file_id") not in (None, "") and not params.get("cell_conditioning_file"):
+            params["cell_conditioning_file"] = str(args["file_id"])
+        if pmode == "sequence":
+            if not seq_clean:
+                errors.append("AlphaGenome sequence mode requires a DNA sequence (ACGTN).")
+            else:
+                ok_dna, dna_err = model_io_validate(seq_clean, "dna")
+                if not ok_dna:
+                    errors.append(dna_err)
+            alt_seq = str(params.get("alt_sequence") or "").strip()
+            if alt_seq:
+                if alt_seq.startswith(">"):
+                    arecs = fasta_records(alt_seq)
+                    alt_seq = arecs[0]["sequence"] if arecs else ""
+                ok_alt, alt_err = model_io_validate("".join(alt_seq.split()).upper(), "dna")
+                if not ok_alt:
+                    errors.append(f"alt_sequence: {alt_err}")
+        elif pmode in ("variant", "score_variant"):
+            if not (params.get("variant_str") or (params.get("chromosome") and params.get("variant_position") is not None)):
+                errors.append("AlphaGenome variant mode needs variant_str (e.g. 'chr22:36201698:A>C') or chromosome + variant_position.")
+        elif pmode in ("interval", "ism"):
+            if not (params.get("interval_str") or params.get("chromosome") or params.get("ism_interval") or params.get("variant_str")):
+                errors.append(f"AlphaGenome {pmode} mode needs interval_str (e.g. 'chr22:36193506-36209890') or chromosome + coordinates.")
+        elif pmode == "gradients":
+            if not params.get("gene_id"):
+                errors.append("AlphaGenome gradients mode needs gene_id (Ensembl ID, e.g. 'ENSG00000141510').")
+        elif pmode == "encode_cells":
+            if not (params.get("cell_conditioning_file") or params.get("cell_conditioning_json")):
+                errors.append("AlphaGenome encode_cells mode needs cell_conditioning_file (project file_id) or cell_conditioning_json.")
+        payload["input_type"] = "sequence"
+        payload["sequence"] = seq_clean
+        preview["input"] = {
+            "mode": pmode,
+            "api_version": params.get("api_version", "v2"),
+            "condition": params.get("condition") or "(default K562/Liver)",
+            "length": len(seq_clean) if seq_clean else None,
+        }
+    elif model_id == "cellgemma":
+        # Perturbation model: no sequence required
+        if not (params.get("perturbation") or params.get("drug") or params.get("gene")):
+            errors.append("CellGemma requires custom_params.perturbation (gene or compound name; or use cellgemma_predict for fast synchronous queries).")
+        payload["input_type"] = "perturbation"
+        payload["sequence"] = ""
+        preview["input"] = {
+            "perturbation": params.get("perturbation") or params.get("drug") or params.get("gene"),
+            "cell_type": params.get("cell_type") or params.get("cell_line"),
+        }
+    elif generator:
         field, alias = _seed_field(model)
         seed = ""
         for candidate in (params.get(field), params.get(alias), ligand, args.get("smiles"), args.get("smi"),
@@ -1353,21 +2157,28 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
             if "ligand_input_type" in {f.get("name") for f in model.get("custom_fields") or []}:
                 params["ligand_input_type"] = "smiles"
             supplied |= {"protein", "ligand", "ligand_file_type", "protein_file", "protein_input_type"}
+        elif model_id == "type-6":
+            params["input_pdb_content"] = cleaned
+            supplied |= {"input_pdb", "pdb_id", "protein_file"}
     else:
         sequence, chains, label = _sequence_input(ctx, args)
-        kind = "protein"
+        kind = "dna" if model_id in ("evo2", "type-8") else "protein"
         valid, err = model_io_validate(sequence, kind)
         if not valid and not chains:
             errors.append(err)
         payload["sequence"] = sequence
-        preview["input"] = {"source": label, "length": len(sequence)}
+        preview["input"] = {"source": label, "length": len(sequence), "sequence_type": kind}
         if chains:
             params["chains"] = chains
             preview["input"]["chains"] = [{"id": c["chain_id"], "length": len(c["sequence"])} for c in chains]
         if ligand:
-            if model_id in ("type-9", "openfold3", "boltz2-enhanced"):
+            if model_id in ("type-9", "openfold3", "boltz2-enhanced", "type-5"):
                 params["ligand_smiles"] = ligand
-                params.setdefault("ligand_input_type", "smiles")
+                if model_id == "type-5":
+                    params.setdefault("ligand", ligand)
+                    params.setdefault("ligand_file_type", "smiles")
+                else:
+                    params.setdefault("ligand_input_type", "smiles")
             else:
                 errors.append(f"{short} takes no ligand.")
         if args.get("ligand_ccd"):
@@ -1385,7 +2196,7 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
     for key in ("input_pdb_content", "chains"):
         if key in params:
             clean[key] = params[key]
-    for key in ("input_pdb", "pdb_path_chains", "ligand", "ligand_file_type", "contigs", "hotspot_res"):
+    for key in ("input_pdb", "pdb_path_chains", "ligand", "ligand_file_type", "contigs", "hotspot_res", "ligand_smiles", "ligand_input_type"):
         if key in params and key in {f.get("name") for f in model.get("custom_fields") or []}:
             clean[key] = params[key]
     payload["custom_params"] = clean
@@ -1414,7 +2225,9 @@ def check_model_run(ctx: ToolContext, args: dict) -> dict:
 # submitting
 # ---------------------------------------------------------------------------
 def _submit(ctx: ToolContext, prepared: dict) -> dict:
-    """Send one prepared run through the UI's submission path; returns the job summary."""
+    """Send one prepared run through the UI's submission path (built-in or custom/library); returns the job summary."""
+    if prepared.get("is_custom"):
+        return _submit_custom(ctx, prepared)
     from flask import has_request_context, session
     from flask import has_app_context
 
@@ -1428,7 +2241,7 @@ def _submit(ctx: ToolContext, prepared: dict) -> dict:
     if has_request_context():
         response = call()
     else:
-        # A Copilot turn runs in a background thread with no request. The submission path (audit log, role
+        # A Pandora turn runs in a background thread with no request. The submission path (audit log, role
         # lookup) reads the session and request, so give it a request of its own for this user.
         from ..app import app as flask_app
 
@@ -1698,41 +2511,171 @@ def _fasta_scores(text: str) -> dict:
     return out
 
 
+def _extract_json_metrics(raw: dict, metrics: dict[str, Any]) -> None:
+    """Pull quantitative metrics from AlphaGenome 2, ThermoMPNN, GNINA, P2Rank, ADMET-AI, AMPLIFY, BioEmu-2, Evo 2, REINVENT 4."""
+    if not isinstance(raw, dict):
+        return
+    # AlphaGenome 2 / v1 metrics
+    ag = raw.get("alphagenome_output") if isinstance(raw.get("alphagenome_output"), dict) else raw
+    vs = ag.get("variant_scores") or ag.get("interval_scores")
+    if isinstance(vs, dict) and isinstance(vs.get("rows"), list) and vs["rows"]:
+        top_row = vs["rows"][0]
+        if isinstance(top_row, dict):
+            q = _first_number(top_row.get("quantile_score"))
+            r = _first_number(top_row.get("raw_score"))
+            if q is not None:
+                metrics.setdefault("top_quantile_score", round(q, 4))
+            if r is not None:
+                metrics.setdefault("top_raw_score", round(r, 4))
+    ve = ag.get("variant_effects")
+    if isinstance(ve, dict) and ve:
+        deltas = [_first_number(v.get("max_abs_diff")) for v in ve.values() if isinstance(v, dict)]
+        deltas = [d for d in deltas if d is not None]
+        if deltas:
+            metrics.setdefault("max_track_delta", round(max(deltas), 4))
+    grad = ag.get("gradients")
+    if isinstance(grad, dict) and grad.get("enhancers_above_threshold") is not None:
+        metrics.setdefault("enhancers_called", int(grad["enhancers_above_threshold"]))
+    emb = ag.get("cell_embeddings")
+    if isinstance(emb, dict) and emb.get("num_cells"):
+        metrics.setdefault("cells_encoded", int(emb["num_cells"]))
+
+    # ThermoMPNN (ddG kcal/mol — lower/more negative is more stabilizing)
+    muts = raw.get("mutations") or raw.get("top_stabilizing")
+    if isinstance(muts, list) and muts and isinstance(muts[0], dict):
+        ddgs = [_first_number(m.get("ddg") if m.get("ddg") is not None else m.get("ddG")) for m in muts if isinstance(m, dict)]
+        ddgs = [d for d in ddgs if d is not None]
+        if ddgs:
+            metrics.setdefault("best_ddg", round(min(ddgs), 4))
+            metrics.setdefault("stabilizing_count", sum(1 for d in ddgs if d <= -0.5))
+        llrs = [_first_number(m.get("llr") if m.get("llr") is not None else m.get("score")) for m in muts if isinstance(m, dict) and ("llr" in m or "log_likelihood_ratio" in m)]
+        if llrs:
+            metrics.setdefault("best_mutation_llr", round(max(llrs), 4))
+    best_ddg = _first_number(raw.get("best_ddg"))
+    if best_ddg is not None:
+        metrics.setdefault("best_ddg", round(best_ddg, 4))
+
+    # AMPLIFY zero-shot fitness / perplexity
+    for lk in ("best_mutation_llr", "top_llr"):
+        lv = _first_number(raw.get(lk))
+        if lv is not None:
+            metrics.setdefault("best_mutation_llr", round(lv, 4))
+    perp = _first_number(raw.get("perplexity") or raw.get("mean_perplexity"))
+    if perp is not None:
+        metrics.setdefault("perplexity", round(perp, 4))
+
+    # GNINA / Vina docking
+    poses = raw.get("poses") or raw.get("scores")
+    if isinstance(poses, list) and poses and isinstance(poses[0], dict):
+        cnn_s = [_first_number(p.get("cnn_score") or p.get("CNNscore")) for p in poses if isinstance(p, dict)]
+        cnn_s = [v for v in cnn_s if v is not None]
+        if cnn_s:
+            metrics.setdefault("cnn_score", round(max(cnn_s), 4))
+        cnn_a = [_first_number(p.get("cnn_affinity") or p.get("CNNaffinity")) for p in poses if isinstance(p, dict)]
+        cnn_a = [v for v in cnn_a if v is not None]
+        if cnn_a:
+            metrics.setdefault("cnn_affinity", round(max(cnn_a), 4))
+        vina = [_first_number(p.get("vina_affinity") or p.get("minimizedAffinity") or p.get("affinity")) for p in poses if isinstance(p, dict)]
+        vina = [v for v in vina if v is not None]
+        if vina:
+            metrics.setdefault("vina_affinity", round(min(vina), 4))
+
+    # P2Rank pockets
+    pockets = raw.get("pockets")
+    if isinstance(pockets, list) and pockets and isinstance(pockets[0], dict):
+        ps = _first_number(pockets[0].get("score"))
+        pp = _first_number(pockets[0].get("probability"))
+        if ps is not None:
+            metrics.setdefault("top_pocket_score", round(ps, 4))
+        if pp is not None:
+            metrics.setdefault("top_pocket_probability", round(pp, 4))
+
+    # BioEmu-2 ensembles
+    if raw.get("num_conformations") is not None or raw.get("num_samples") is not None:
+        nc = _first_number(raw.get("num_conformations") if raw.get("num_conformations") is not None else raw.get("num_samples"))
+        if nc is not None:
+            metrics.setdefault("conformations", int(nc))
+    pr = _first_number(raw.get("physicality_pass_rate"))
+    if pr is not None:
+        metrics.setdefault("physicality_pass_rate", round(pr, 4))
+
+    # ADMET-AI / molecule generators (REINVENT 4, MolMIM, GenMol)
+    mols = raw.get("molecules") or raw.get("predictions") or raw.get("results")
+    if isinstance(mols, list) and mols and isinstance(mols[0], dict):
+        qeds = [_first_number(m.get("QED") if m.get("QED") is not None else m.get("qed") or m.get("score")) for m in mols if isinstance(m, dict)]
+        qeds = [q for q in qeds if q is not None and 0.0 <= q <= 1.0]
+        if qeds:
+            metrics.setdefault("best_qed", round(max(qeds), 4))
+        metrics.setdefault("molecules_generated", len(mols))
+
+    # Evo 2
+    ll = _first_number(raw.get("log_likelihood") or raw.get("mean_log_prob"))
+    if ll is not None:
+        metrics.setdefault("log_likelihood", round(ll, 4))
+
+
 def job_metrics(ctx: ToolContext, job: dict) -> dict:
     policy = load_json(job.get("policy"), {})
     policy = policy if isinstance(policy, dict) else {}
+    msg_meta = load_json(job.get("message"), {})
+    msg_meta = msg_meta if isinstance(msg_meta, dict) else {}
+    combined = {**msg_meta, **policy}
     metrics: dict[str, Any] = {}
-    confidence = _best(policy.get("confidence_scores") or policy.get("confidence_score"))
+    confidence = _best(combined.get("confidence_scores") or combined.get("confidence_score") or combined.get("ranking_score"))
     if confidence is not None:
         metrics["confidence"] = round(confidence, 4)
-    iptm = _best(policy.get("iptm_scores") or policy.get("iptm_score"))
+    iptm = _best(combined.get("iptm_scores") or combined.get("iptm_score") or combined.get("iptm"))
     if iptm is not None:
         metrics["iptm"] = round(iptm, 4)
-    ptm = _best(policy.get("ptm_scores") or policy.get("ptm_score"))
+    ptm = _best(combined.get("ptm_scores") or combined.get("ptm_score") or combined.get("ptm"))
     if ptm is not None:
         metrics["ptm"] = round(ptm, 4)
-    plddt = _best(policy.get("complex_plddt_scores") or policy.get("complex_plddt") or policy.get("plddt_avg"))
+    plddt = _best(combined.get("complex_plddt_scores") or combined.get("complex_plddt") or combined.get("plddt_avg") or combined.get("mean_plddt"))
     if plddt is not None:
         metrics["plddt"] = round(plddt * (100 if plddt <= 1.0 else 1), 2)
-    pose = _best(policy.get("pose_confidence") or policy.get("best_confidence"))
+    pose = _best(combined.get("pose_confidence") or combined.get("best_confidence"))
     if pose is not None:
         metrics["pose_confidence"] = round(pose, 4)
-    metrics.update({k: round(v, 4) for k, v in _affinity_values(policy.get("affinities")).items()})
-    if str(job.get("model")) == "proteinmpnn-re" and str(job.get("status")).lower() in ("completed", "complete"):
+    metrics.update({k: round(v, 4) for k, v in _affinity_values(combined.get("affinities")).items()})
+    _extract_json_metrics(combined, metrics)
+
+    # For completed jobs, also inspect FASTA / JSON artifacts when policy didn't already carry the key metric
+    if str(job.get("status")).lower() in ("completed", "complete"):
+        model_str = str(job.get("model") or "")
         try:
             project = _require_project(ctx, job.get("project_id"))
-            fastas = [a for a in _job_artifacts(project, job) if a["name"].lower().endswith((".fasta", ".fa", ".faa"))]
-            if fastas:
-                text, _ = _read_text(fastas[0]["path"], 2_000_000)
-                metrics.update(_fasta_scores(text))
+            arts = _job_artifacts(project, job)
+            if model_str == "proteinmpnn-re" or (not metrics and any(a["name"].lower().endswith((".fasta", ".fa", ".faa")) for a in arts)):
+                fastas = [a for a in arts if a["name"].lower().endswith((".fasta", ".fa", ".faa"))]
+                if fastas:
+                    text, _ = _read_text(fastas[0]["path"], 2_000_000)
+                    metrics.update(_fasta_scores(text))
+            if not metrics:
+                jsons = [a for a in arts if a["name"].lower().endswith(".json")]
+                if jsons and jsons[0].get("size", 0) <= 4_000_000:
+                    text, _ = _read_text(jsons[0]["path"], 2_000_000)
+                    parsed = load_json(text, None)
+                    if isinstance(parsed, dict):
+                        _extract_json_metrics(parsed, metrics)
         except ToolError:
             pass
     return metrics
 
 
-RANK_KEYS = {"confidence": True, "iptm": True, "ptm": True, "plddt": True, "pose_confidence": True,
-             "binder_probability": True, "affinity": False, "best_mpnn_score": False, "best_seq_recovery": True}
-AUTO_RANK = ("iptm", "confidence", "plddt", "pose_confidence", "best_mpnn_score")
+RANK_KEYS = {
+    "confidence": True, "iptm": True, "ptm": True, "plddt": True, "pose_confidence": True,
+    "binder_probability": True, "affinity": False, "best_mpnn_score": False, "best_seq_recovery": True,
+    "best_ddg": False, "best_mutation_llr": True, "perplexity": False,
+    "cnn_score": True, "cnn_affinity": True, "vina_affinity": False,
+    "top_pocket_score": True, "top_pocket_probability": True,
+    "top_quantile_score": True, "top_raw_score": True, "max_track_delta": True, "enhancers_called": True,
+    "best_qed": True, "log_likelihood": True, "conformations": True, "physicality_pass_rate": True,
+}
+AUTO_RANK = (
+    "iptm", "confidence", "plddt", "pose_confidence", "cnn_affinity", "cnn_score", "vina_affinity",
+    "best_ddg", "best_mpnn_score", "best_mutation_llr", "top_pocket_score",
+    "top_quantile_score", "top_raw_score", "max_track_delta", "best_qed", "log_likelihood",
+)
 
 
 def job_scores(ctx: ToolContext, args: dict) -> dict:
@@ -1779,14 +2722,19 @@ def job_scores(ctx: ToolContext, args: dict) -> dict:
 # registration
 # ---------------------------------------------------------------------------
 _RUN_ARGS = {
-    "model_id": {"type": "string", "description": "Model id from model_guide/list_models, e.g. type-12, proteinmpnn-re, type-9."},
+    "model_id": {
+        "type": "string",
+        "description": "Any built-in model id (type-12, proteinmpnn-re, type-9, openfold3, diffdock-re, alphagenome, evo2, molmim, genmol, cellgemma), "
+                       "deployed Model Library id (ligandmpnn, thermompnn, bioemu2, chai1, alphafold3, omegafold, p2rank, gnina, admet-ai, reinvent4, amplify, esm2, foldseek, prostt5, chemberta, dnabert2), "
+                       "or custom BYOM id (user-model-<id>).",
+    },
     "project_id": {"type": "integer"},
     "name": {"type": "string"},
-    "sequence": {"type": "string", "description": "Protein sequence or FASTA (sequence models)."},
+    "sequence": {"type": "string", "description": "Protein or DNA sequence / FASTA (omit for coordinate-mode AlphaGenome 2, CellGemma, or structure-only models)."},
     "chains": {"type": "array", "items": {"type": "object"},
                "description": "Complex: [{sequence, molecule_type, chain_id}, ...] (Boltz-2, OpenFold3)."},
-    "file_id": {"type": "integer", "description": "A project file (structure for design/docking models)."},
-    "workspace_path": {"type": "string", "description": "A file of the Copilot workspace."},
+    "file_id": {"type": "integer", "description": "A project file (PDB/SDF/H5AD for design, docking, stability, pocket, or cell-conditioning models)."},
+    "workspace_path": {"type": "string", "description": "A file of the Pandora workspace."},
     "source_job_id": {"type": "string", "description": "Use an output file of this job as input."},
     "source_artifact": {"type": "string", "description": "File name (or unique part, e.g. 'design_2') in that job."},
     "sequence_index": {"type": "integer", "description": "Which designed sequence of a FASTA output (1-based, default 1)."},
@@ -1797,46 +2745,46 @@ _RUN_ARGS = {
     "strip_hetero": {"type": "boolean", "description": "Remove waters/ligands from the structure (default true)."},
     "ligand_smiles": {"type": "string"},
     "ligand_ccd": {"type": "string"},
-    "custom_params": {"type": "object", "description": "The model's own fields (see model_guide), e.g. contigs, hotspot_res."},
+    "custom_params": {"type": "object", "description": "The model's own fields (see model_guide), e.g. contigs, hotspot_res, variant_str, condition, mode."},
+    "inputs": {"type": "object", "description": "Alias for custom_params (convenient for deployed Model Library / custom BYOM schemas)."},
 }
 
 MODEL_RUN_SPECS: list[ToolSpec] = [
     ToolSpec(
         "model_guide",
-        "How to use a bio model well: what it can and cannot do, exact input syntax (contigs, hotspots, SMILES), "
-        "its fields with ranges, how to read its scores, what to run next, and whether it is ready right now "
-        "(built-in models run in the server without workers). Call it before the first run of a model; without "
-        "model_id it lists the fleet and the recipes.",
+        "Playbook, exact input schema, score interpretation, chaining advice, and live readiness for ANY Phonos bio model "
+        "(built-in cloud/local, all 34 Model Library models, and custom BYOM endpoints). Call before the first run of a "
+        "model; without model_id it lists the full fleet and all multi-stage recipes.",
         _schema({"model_id": {"type": "string"}}), model_guide, "Run",
     ),
     ToolSpec(
         "design_recipe",
-        "Multi-stage plan for a design task with the model and gate of every stage: protein_binder, "
-        "small_molecule_binder, motif_scaffold, sequence_redesign, ligand_screening, structure_validation. "
-        "Without recipe it lists them. Use it with update_plan before a complex design.",
+        "Multi-stage scientific campaign plan with live readiness, local/library fallbacks, and quantitative stage gates: "
+        "protein_binder, small_molecule_binder, ligand_aware_design, motif_scaffold, sequence_redesign, stability_optimization, "
+        "ligand_screening, hit_to_lead_admet, conformational_ensemble, structure_validation, protein_homolog_search, "
+        "genomic_variant_effect, regulatory_enhancer_mapping, perturbation_analysis, dna_sequence_design. Without recipe it lists them.",
         _schema({"recipe": {"type": "string"}}), design_recipe, "Run",
     ),
     ToolSpec(
         "check_model_run",
-        "Validate a model run WITHOUT submitting it: model readiness, structure chains, RFdiffusion contigs and "
-        "hotspots against the structure, parameter ranges, SMILES. Returns what would be sent. Same arguments as "
-        "run_model.",
+        "Validate a model run WITHOUT submitting it (works for built-in, deployed Model Library, and custom BYOM models): "
+        "checks readiness, structure chains, RFdiffusion contigs/hotspots, DNA vs protein alphabet, file_ids, parameter ranges, "
+        "and SMILES. Same arguments as run_model.",
         _schema(_RUN_ARGS, ["model_id"]), check_model_run, "Run",
     ),
     ToolSpec(
         "run_model",
-        "Run a bio model for real (RFdiffusion, ProteinMPNN, Boltz-2, DiffDock, OpenFold3, ESMFold, MolMIM, "
-        "GenMol, ...). Validates first, then submits through the normal job path; the user approves it in the "
-        "chat unless permission is auto. Pass structures and sequences by reference (file_id, workspace_path, "
-        "source_job_id + source_artifact, pdb_id) - never paste a PDB. Returns the job id: continue with "
-        "wait_for_job.",
+        "Run ANY ready Phonos bio model directly (built-in: RFdiffusion, ProteinMPNN, Boltz-2, DiffDock, OpenFold3, AlphaGenome 2, "
+        "Evo 2, MolMIM, GenMol, CellGemma; deployed Model Library: LigandMPNN, ThermoMPNN, BioEmu-2, Chai-1, AlphaFold 3, OmegaFold, "
+        "P2Rank, GNINA, ADMET-AI, REINVENT 4, AMPLIFY, ESM-2, Foldseek, ProstT5, ChemBERTa-2, DNABERT-2; or Custom BYOM user-model-<id>). "
+        "Validates first, submits through Phonos's job path, and returns job_id for wait_for_job and job_scores.",
         _schema(_RUN_ARGS, ["model_id"]), run_model, "Run", approval=True, mutates=True,
     ),
     ToolSpec(
         "run_models",
-        "Submit up to 8 runs in ONE approved step (fan-out): shared arguments at top level, per-run arguments in "
-        "runs[] (e.g. 8 ProteinMPNN jobs for 8 designs, or Boltz-2 for each sequence). Every run is validated "
-        "first; if one is invalid nothing is submitted. Returns job_ids for wait_for_job and job_scores.",
+        "Submit up to 8 runs in ONE step (fan-out across built-in OR deployed Model Library / BYOM models): shared arguments at "
+        "top level, per-run overrides in runs[] (e.g. 8 LigandMPNN/Boltz-2/GNINA/AlphaGenome runs). Validates all before submitting "
+        "any; returns job_ids for wait_for_job and job_scores.",
         _schema({**_RUN_ARGS, "runs": {"type": "array", "items": {"type": "object"},
                                        "description": "Per-run overrides of the top-level arguments."}},
                 ["model_id", "runs"]),
@@ -1862,9 +2810,9 @@ MODEL_RUN_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "job_scores",
-        "Score table for many jobs: Boltz-2 confidence / pTM / ipTM / pLDDT / affinity, DiffDock pose confidence, "
-        "ProteinMPNN score and recovery, ranked (auto: iptm, confidence, pLDDT, pose confidence). Use it to "
-        "choose which designs go to the next stage.",
+        "Unified score & ranking table across many jobs: Boltz-2/Chai-1/AlphaFold3 confidence, pTM, ipTM, pLDDT, affinity; "
+        "DiffDock & GNINA pose/CNN/Vina scores; ProteinMPNN/LigandMPNN score & recovery; ThermoMPNN ddG; AMPLIFY mutation LLR; "
+        "P2Rank pocket score; AlphaGenome 2 raw/quantile scores, track deltas & enhancers; ADMET-AI/REINVENT/GenMol QED; Evo 2 likelihood.",
         _schema({"job_ids": {"type": "array", "items": {"type": "string"}},
                  "rank_by": {"type": "string", "enum": list(RANK_KEYS)},
                  "top": {"type": "integer"}}, ["job_ids"]),

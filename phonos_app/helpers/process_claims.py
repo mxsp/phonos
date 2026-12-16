@@ -1,6 +1,6 @@
 """Which server process runs a piece of in-process work, so a restart can find what it cut off.
 
-Built-in model jobs (``helpers/inprocess_runner``) and Copilot background runs (``agent/bgruns``)
+Built-in model jobs (``helpers/inprocess_runner``) and Pandora background runs (``agent/bgruns``)
 run in threads of the server process. When that process stops, the threads die with it and the
 database keeps saying "processing"/"running". Each such piece of work therefore *claims* a row
 here with its owner, ``host:pid/image:start`` of the process running it, and releases it when it ends.
@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 TABLE = "phonos_process_claims"
 INPROCESS_JOB = "inprocess_job"  # a built-in model job run by helpers/inprocess_runner
-AGENT_RUN = "agent_run"  # a Copilot background run (agent/bgruns), ref = phonos_agent_runs.id
+AGENT_RUN = "agent_run"  # a Pandora background run (agent/bgruns), ref = phonos_agent_runs.id
 _DDL = (f"CREATE TABLE IF NOT EXISTS {TABLE} (kind TEXT NOT NULL, ref TEXT NOT NULL, owner TEXT NOT NULL, "
         "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (kind, ref))")
 

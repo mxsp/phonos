@@ -1,4 +1,4 @@
-"""Copilot tools for scientific literature and the paper library.
+"""Pandora tools for scientific literature and the paper library.
 
 Remote search and metadata (``paper_search``, ``paper_details``, ``citation_graph``)
 use arXiv, Europe PMC (journals and bioRxiv/medRxiv preprints), OpenAlex and
@@ -71,8 +71,10 @@ def paper_search(ctx: ToolContext, args: dict) -> dict:
     data = literature.search(query, sources=sources, limit=limit, sort=str(args.get("sort") or "relevance"),
                              year_from=_year(args.get("year_from")), year_to=_year(args.get("year_to")))
     rows = [_brief(r) for r in data["results"]]
-    scope = _graph_scope(ctx, args)
-    saved = {p["key"] for p in library.list_papers(ctx.db, scope, limit=500)} if rows else set()
+    saved: set[str] = set()
+    if rows and not getattr(ctx.db, "_guarded", False):
+        scope = _graph_scope(ctx, args)
+        saved = {p["key"] for p in library.list_papers(ctx.db, scope, limit=500)}
     for row, record in zip(rows, data["results"]):
         row["in_library"] = literature.paper_key(record) in saved
     summary = f"{len(rows)} papers for \"{query}\" from {', '.join(data['sources'])}."
@@ -90,8 +92,11 @@ def paper_details(ctx: ToolContext, args: dict) -> dict:
                 "pdf_url": record.get("pdf_url") or None, "ids": record.get("ids"),
                 "concepts": record.get("concepts") or record.get("categories") or [],
                 "references": len(record.get("referenced_works") or [])})
-    saved = library.get_paper(ctx.db, _graph_scope(ctx, args), literature.paper_key(record))
-    out["in_library"] = bool(saved)
+    if not getattr(ctx.db, "_guarded", False):
+        saved = library.get_paper(ctx.db, _graph_scope(ctx, args), literature.paper_key(record))
+        out["in_library"] = bool(saved)
+    else:
+        out["in_library"] = False
     return {"ok": True, "summary": f"{record['title']} ({record.get('year') or 'n.d.'}).", "paper": out}
 
 

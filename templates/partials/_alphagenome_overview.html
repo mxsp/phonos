@@ -1,37 +1,130 @@
-{# AlphaGenome job output — Overview tab. Data: alphagenome_view (phonos_app/helpers/alphagenome_view.py). #}
+{# AlphaGenome 2 interactive regulatory genomics workbench — Overview tab. Data: alphagenome_view (phonos_app/helpers/alphagenome_view.py). #}
 {% set v = alphagenome_view %}
 <div class="agv" id="alphagenome-overview">
-    <div class="agv-head">
-        <div>
-            <div class="agv-title">{{ v.title }}</div>
-            <div class="agv-sub">{{ v.headline }}</div>
+
+    {# ==================== HERO HEADER & ACTIONS ==================== #}
+    <div class="agv-hero">
+        <div class="agv-hero-top">
+            <div class="agv-hero-title-wrap">
+                <div class="agv-eyebrow">
+                    <span class="agv-version-pill{% if v.api_version == 'v2' %} is-v2{% endif %}">
+                        {{ v.model_family }}{% if v.model_version %} · {{ v.model_version }}{% endif %}
+                    </span>
+                    <span class="agv-badge">{{ v.backend }} ({{ v.api_version }})</span>
+                    <span class="agv-badge">{{ v.organism }} · {{ v.genome_build }}</span>
+                    {% if v.observed_only %}<span class="agv-badge is-obs">Observed tracks only</span>{% endif %}
+                    {% if v.strand_filter and v.strand_filter != 'all' %}<span class="agv-badge">Strand {{ v.strand_filter }}</span>{% endif %}
+                </div>
+                <div class="agv-title">{{ v.title }}</div>
+                <div class="agv-sub">{{ v.headline }}</div>
+            </div>
+
+            <div class="agv-hero-actions">
+                {% for ext in v.external_links %}
+                <a class="agv-action-btn" href="{{ ext.url }}" target="_blank" rel="noopener">{{ ext.label }} ↗</a>
+                {% endfor %}
+                {% if v.python_snippet %}
+                <button type="button" class="agv-action-btn is-accent" id="agv-toggle-code">Python ({{ v.api_version }}) &lt;/&gt;</button>
+                {% endif %}
+            </div>
         </div>
-        <div class="agv-badges">
-            <span class="agv-badge is-accent">{{ v.backend }} ({{ v.api_version }})</span>
-            <span class="agv-badge">{{ v.organism }} · {{ v.genome_build }}</span>
-            {% if v.condition %}<span class="agv-badge">{{ v.condition }}</span>{% endif %}
-            {% if v.observed_only %}<span class="agv-badge is-accent">Observed tracks only</span>{% endif %}
-            {% if v.strand_filter and v.strand_filter != 'all' %}<span class="agv-badge">Strand {{ v.strand_filter }}</span>{% endif %}
+
+        {% if v.conditions or v.cell_conditioning %}
+        <div class="agv-cond-bar">
+            {% if v.cell_conditioning %}
+            <span class="agv-cond-label">Cell Conditioning:</span>
+            <span class="agv-cond-chip is-sc">
+                {{ v.cell_conditioning.condition_name or 'Single-cell profile' }}
+                ({{ v.cell_conditioning.num_cells }} cells · {{ v.cell_conditioning.num_genes }} genes)
+            </span>
+            {% elif v.conditions %}
+            <span class="agv-cond-label">Condition{% if v.conditions|length > 1 %}s ({{ v.conditions|length }}){% endif %}:</span>
+            {% for cond in v.conditions %}
+            <span class="agv-cond-chip">{{ cond }}{% if v.default_condition_applied and loop.first %} <small>(default)</small>{% endif %}</span>
+            {% endfor %}
+            {% endif %}
         </div>
+        {% endif %}
+
+        {% if v.python_snippet %}
+        <div class="agv-code-drawer" id="agv-code-drawer" style="display:none;">
+            <div class="agv-code-head">
+                <span>Reproducible {{ v.model_family }} Python SDK snippet</span>
+                <button type="button" class="agv-mini-btn" id="agv-copy-code">Copy Python</button>
+            </div>
+            <pre class="agv-code-pre" id="agv-code-pre">{{ v.python_snippet }}</pre>
+        </div>
+        {% endif %}
+
+        {% if v.artifacts %}
+        <div class="agv-artifacts-bar">
+            <span class="agv-cond-label">Exports:</span>
+            {% for art in v.artifacts %}
+            <a class="agv-art-chip" href="{{ art.url }}" download="{{ art.filename }}">
+                <span class="agv-art-badge">{{ art.badge }}</span>
+                <span>{{ art.label }}</span>
+                {% if art.size %}<small>{{ art.size }}</small>{% endif %}
+            </a>
+            {% endfor %}
+        </div>
+        {% endif %}
     </div>
 
+    {# ==================== STICKY SECTION JUMP NAV ==================== #}
+    {% if v.sections|length > 1 %}
+    <nav class="agv-nav" id="agv-nav" aria-label="AlphaGenome output sections">
+        {% for sec in v.sections %}
+        <button type="button" class="agv-nav-btn{% if loop.first %} active{% endif %}" data-agv-jump="{{ sec.id }}">
+            <span>{{ sec.label }}</span>
+            {% if sec.count is not none %}<span class="agv-nav-cnt">{{ sec.count }}</span>{% endif %}
+        </button>
+        {% endfor %}
+    </nav>
+    {% endif %}
+
+    {# ==================== KPI STAT STRIP ==================== #}
     <div class="agv-stats">
-        <div class="agv-stat"><span>Context window</span><b>{{ v.window_label }}</b>{% if v.interval_label %}<small title="{{ v.interval_label }}">{{ v.interval_label }}</small>{% endif %}</div>
-        {% if v.has_tracks or v.has_contact_maps or v.has_junctions %}
-        <div class="agv-stat"><span>Modalities · Tracks</span><b>{{ v.modalities_count }} · {{ v.total_tracks }}</b><small>Downsampled genomic profiles</small></div>
+        {% if v.mode == 'encode_cells' %}
+        <div class="agv-stat"><span>Cells Encoded</span><b>{{ v.cells_encoded }}</b><small>{{ v.latent_dim }}D latent space</small></div>
+        {% if v.cell_pca_var is not none %}
+        <div class="agv-stat"><span>PCA PC1 + PC2</span><b>{{ v.cell_pca_var }}%</b><small>Variance explained</small></div>
         {% endif %}
+        {% if v.cell_mean_cosine is not none %}
+        <div class="agv-stat"><span>Mean Cosine Sim</span><b>{{ '%.3f'|format(v.cell_mean_cosine) }}</b><small>Pairwise latent heterogeneity</small></div>
+        {% endif %}
+        {% else %}
+        <div class="agv-stat"><span>Context window</span><b>{{ v.window_label }}</b>{% if v.interval_label %}<small title="{{ v.interval_label }}">{{ v.interval_label }}</small>{% endif %}</div>
+        {% endif %}
+
+        {% if v.has_tracks or v.has_contact_maps or v.has_junctions or v.has_gene_expr %}
+        <div class="agv-stat">
+            <span>Modalities · Tracks</span>
+            <b>{{ v.modalities_count }} · {{ v.total_tracks }}</b>
+            <small>{% if v.imputation_total %}{{ v.imputation_pct.observed|int }}% observed provenance{% else %}Multi-modal genomic profiles{% endif %}</small>
+        </div>
+        {% endif %}
+
         {% if v.has_scores %}
         <div class="agv-stat">
-            <span>Variant / Interval scores</span>
-            <b class="{% if v.top_quantile is not none and v.top_quantile > 0 %}agv-pos{% elif v.top_quantile is not none and v.top_quantile < 0 %}agv-neg{% endif %}">
-                {{ v.scores_total }}
-                {% if v.top_quantile is not none %}<small style="display:inline;font-size:12px;">(top {{ '%+.3f'|format(v.top_quantile) }})</small>{% endif %}
+            <span>{% if v.has_quantiles %}Top Quantile Score{% else %}Top Raw Score (v2){% endif %}</span>
+            <b class="{% if v.top_score_val is not none and v.top_score_val > 0 %}agv-pos{% elif v.top_score_val is not none and v.top_score_val < 0 %}agv-neg{% endif %}">
+                {% if v.top_score_val is not none %}{{ '%+.4f'|format(v.top_score_val) }}{% else %}{{ v.scores_total }}{% endif %}
+                <small style="display:inline;font-size:11px;font-weight:500;">({{ v.scores_total }} total)</small>
             </b>
             {% if v.top_score_label %}<small title="{{ v.top_score_label }}">{{ v.top_score_label }}</small>{% endif %}
         </div>
         {% elif v.max_track_delta %}
         <div class="agv-stat"><span>Max track |Δ|</span><b>{{ v.max_track_delta }}</b><small>{{ v.max_delta_mod }}</small></div>
         {% endif %}
+
+        {% if v.has_gradients %}
+        <div class="agv-stat">
+            <span>Active Enhancers</span>
+            <b class="agv-pos">{{ v.enhancers_called }}</b>
+            <small>{% if v.grad_threshold %}Above {{ v.grad_threshold }} ({{ v.grad_output_type }}){% else %}Top gradient peaks{% endif %}</small>
+        </div>
+        {% endif %}
+
         {% if v.elapsed_seconds is not none %}
         <div class="agv-stat"><span>Runtime</span><b>{{ v.elapsed_seconds }} s</b><small>Non-commercial research use</small></div>
         {% endif %}
@@ -39,13 +132,124 @@
 
     {% for w in v.warnings %}<div class="agv-warn">{{ w }}</div>{% endfor %}
 
-    {% if v.has_tracks %}
-    <div class="agv-panel">
+    {# ==================== 0. OVERVIEW: FINDINGS + PROVENANCE + CROSS-MODALITY ==================== #}
+    {% if v.insights or v.modality_cards or v.imputation_total or v.sequence_comparison %}
+    <section class="agv-panel" id="agv-sec-summary">
         <div class="agv-panel-head">
-            <h4 class="agv-panel-title">Regulatory Tracks</h4>
+            <h4 class="agv-panel-title">Executive Summary &amp; Cross-Modality Overview</h4>
+            {% if v.imputation_total %}
+            <span class="agv-note">Click any modality card or provenance segment to filter downstream panels</span>
+            {% endif %}
+        </div>
+
+        {% if v.insights %}
+        <div class="agv-insights">
+            {% for ins in v.insights %}
+            <div class="agv-insight is-{{ ins.tone }}">
+                <div class="agv-insight-title">{{ ins.title }}</div>
+                <div class="agv-insight-text">{{ ins.text }}</div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if v.imputation_total %}
+        <div class="agv-provenance">
+            <div class="agv-provenance-head">
+                <span class="agv-provenance-label">AlphaGenome 2 Imputation Provenance ({{ v.imputation_total }} tracks)</span>
+                <div class="agv-provenance-legend">
+                    <button type="button" class="agv-imp-pill is-obs" data-agv-imp-filter="observed">Observed: {{ v.imputation_summary.observed }} ({{ v.imputation_pct.observed }}%)</button>
+                    <button type="button" class="agv-imp-pill is-sup" data-agv-imp-filter="imputed_supported">Imputed Supported: {{ v.imputation_summary.imputed_supported }} ({{ v.imputation_pct.imputed_supported }}%)</button>
+                    <button type="button" class="agv-imp-pill is-exp" data-agv-imp-filter="imputed_exploratory">Imputed Exploratory: {{ v.imputation_summary.imputed_exploratory }} ({{ v.imputation_pct.imputed_exploratory }}%)</button>
+                </div>
+            </div>
+            <div class="agv-imp-bar" role="img" aria-label="Imputation provenance distribution">
+                {% if v.imputation_pct.observed > 0 %}<div class="agv-imp-seg is-obs" style="width:{{ v.imputation_pct.observed }}%" title="Observed: {{ v.imputation_summary.observed }}"></div>{% endif %}
+                {% if v.imputation_pct.imputed_supported > 0 %}<div class="agv-imp-seg is-sup" style="width:{{ v.imputation_pct.imputed_supported }}%" title="Imputed Supported: {{ v.imputation_summary.imputed_supported }}"></div>{% endif %}
+                {% if v.imputation_pct.imputed_exploratory > 0 %}<div class="agv-imp-seg is-exp" style="width:{{ v.imputation_pct.imputed_exploratory }}%" title="Imputed Exploratory: {{ v.imputation_summary.imputed_exploratory }}"></div>{% endif %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if v.sequence_comparison %}
+        {% set sc = v.sequence_comparison %}
+        <div class="agv-seqdiff">
+            <div class="agv-seqdiff-head">
+                <strong>Custom DNA Ref vs Alt Diff</strong>
+                <span>REF: {{ '{:,}'.format(sc.reference_length or 0) }} bp · ALT: {{ '{:,}'.format(sc.alternate_length or 0) }} bp · Kind: <code>{{ sc.kind }}</code></span>
+            </div>
+            {% if sc.substitutions %}
+            <div class="agv-seqdiff-chips">
+                {% for sub in sc.substitutions[:24] %}
+                <span class="agv-diff-chip">pos {{ sub.position }}: <b>{{ sub.ref }}</b>→<b>{{ sub.alt }}</b></span>
+                {% endfor %}
+                {% if sc.substitution_count and sc.substitution_count > 24 %}
+                <span class="agv-note">+{{ sc.substitution_count - 24 }} more substitutions</span>
+                {% endif %}
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        {% if v.modality_cards %}
+        <div class="agv-overview-grid">
+            <div class="agv-mod-cards">
+                {% for mc in v.modality_cards %}
+                <button type="button" class="agv-mod-card" style="--agv-accent:{{ mc.accent }};"
+                        data-agv-card-mod="{{ mc.name }}" data-agv-card-jump="{{ mc.jump }}">
+                    <div class="agv-mod-card-top">
+                        <span class="agv-mod-dot"></span>
+                        <span class="agv-mod-name">{{ mc.name }}</span>
+                        <span class="agv-mod-cnt">{{ mc.count }}</span>
+                    </div>
+                    <div class="agv-mod-card-metrics">
+                        {% if mc.max_abs_diff is not none %}
+                        <span>max |Δ| <b>{{ mc.max_abs_diff }}</b></span>
+                        {% elif mc.top_score is not none %}
+                        <span>top score <b class="{% if mc.top_score > 0 %}agv-pos{% elif mc.top_score < 0 %}agv-neg{% endif %}">{{ '%+.3f'|format(mc.top_score) }}</b></span>
+                        {% elif mc.max_signal is not none %}
+                        <span>peak <b>{{ mc.max_signal }}</b></span>
+                        {% endif %}
+                        {% if mc.resolution %}<span class="agv-note">{{ mc.resolution }} bp</span>{% endif %}
+                        {% if mc.observed_count > 0 %}<span class="agv-obs-dot" title="{{ mc.observed_count }} observed">{{ mc.observed_count }} obs</span>{% endif %}
+                    </div>
+                </button>
+                {% endfor %}
+            </div>
+            {% if v.modality_cards|length >= 2 %}
+            <div class="agv-overview-chart-box">
+                <div class="agv-chart-caption" id="agv-overview-chart-caption">Cross-Modality Signal Overview</div>
+                <div style="position:relative;height:180px;"><canvas id="agv-overview-chart"></canvas></div>
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    {# ==================== 1. INTERACTIVE GENOME BROWSER ==================== #}
+    {% if v.has_tracks %}
+    <section class="agv-panel" id="agv-sec-tracks">
+        <div class="agv-panel-head">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h4 class="agv-panel-title">Interactive Genome Browser</h4>
+                <div class="agv-seg-ctrl" role="group" aria-label="Browser layout">
+                    <button type="button" class="agv-seg-btn active" id="agv-layout-single">Single Modality</button>
+                    <button type="button" class="agv-seg-btn" id="agv-layout-stacked">Stacked Multi-Modality</button>
+                </div>
+            </div>
             <div class="agv-controls">
                 <span class="agv-note" id="agv-track-count"></span>
-                <input type="search" id="agv-track-search" class="agv-input" placeholder="Filter tissue / biosample / TF…">
+                <input type="search" id="agv-track-search" class="agv-input" placeholder="Filter tissue / TF / mark / CURIE…">
+                <select id="agv-imputation-filter" class="agv-select" aria-label="Imputation mode">
+                    <option value="all">All provenance</option>
+                    <option value="observed">Observed only</option>
+                    <option value="imputed_supported">Imputed supported</option>
+                    <option value="imputed_exploratory">Imputed exploratory</option>
+                </select>
+                <select id="agv-cond-filter" class="agv-select" aria-label="Condition filter" style="display:none;">
+                    <option value="all">All conditions</option>
+                </select>
                 <select id="agv-strand" class="agv-select" aria-label="Strand filter">
                     <option value="all">All strands</option>
                     <option value="+">Plus (+)</option>
@@ -53,52 +257,85 @@
                     <option value=".">Unstranded (.)</option>
                 </select>
                 <select id="agv-track-limit" class="agv-select" aria-label="Tracks shown">
-                    <option value="4">Show 4 tracks</option>
-                    <option value="6" selected>Show 6 tracks</option>
-                    <option value="12">Show 12 tracks</option>
-                    <option value="24">Show 24 tracks</option>
+                    <option value="4">4 tracks</option>
+                    <option value="6" selected>6 tracks</option>
+                    <option value="12">12 tracks</option>
+                    <option value="24">24 tracks</option>
                 </select>
+            </div>
+        </div>
+
+        <div class="agv-browser-subbar">
+            <div class="agv-pills" id="agv-mod-pills"></div>
+            <div class="agv-controls">
+                <label class="agv-toggle"><input type="checkbox" id="agv-shared-y-toggle"> Shared Y-scale</label>
                 <label class="agv-toggle" id="agv-zoom-wrap" style="display:none"><input type="checkbox" id="agv-zoom-toggle" checked> Zoom around variant</label>
                 <label class="agv-toggle" id="agv-diff-wrap" style="display:none"><input type="checkbox" id="agv-diff-mode"> Show Δ (Alt − Ref)</label>
             </div>
         </div>
-        <div class="agv-pills" id="agv-mod-pills"></div>
+
+        <div class="agv-range-bar" id="agv-range-bar">
+            <span class="agv-note">Window slice:</span>
+            <input type="range" id="agv-range-start" min="0" max="90" value="0" step="1" aria-label="Window start percent">
+            <input type="range" id="agv-range-end" min="10" max="100" value="100" step="1" aria-label="Window end percent">
+            <span class="agv-hover-readout" id="agv-range-label">Full window (0% – 100%)</span>
+            <button type="button" class="agv-mini-btn" id="agv-range-reset">Reset</button>
+        </div>
+
+        <div class="agv-hover-readout" id="agv-stack-readout" style="display:none;">Hover any stacked track to inspect synchronized multi-modality values at the same genomic coordinate.</div>
         <div class="agv-tracks-list" id="agv-tracks-list"></div>
-    </div>
+    </section>
     {% endif %}
 
+    {# ==================== 2. QUANTITATIVE VARIANT & INTERVAL SCORES ==================== #}
     {% if v.has_scores %}
-    <div class="agv-panel">
+    <section class="agv-panel" id="agv-sec-scores">
         <div class="agv-panel-head">
-            <h4 class="agv-panel-title">Quantitative Variant &amp; Interval Scores (tidy_scores)</h4>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h4 class="agv-panel-title">Quantitative Variant &amp; Interval Scores</h4>
+                {% if not v.has_quantiles %}
+                <span class="agv-badge is-accent">AlphaGenome 2 Raw Scores</span>
+                {% else %}
+                <span class="agv-badge">Quantile + Raw Scores</span>
+                {% endif %}
+            </div>
             <div class="agv-controls">
                 <span class="agv-note" id="agv-scores-count"></span>
                 <select id="agv-scores-mod" class="agv-select"><option value="ALL">All modalities</option></select>
-                <input type="search" id="agv-scores-search" class="agv-input" placeholder="Filter gene / tissue / CURIE…">
-                <button type="button" id="agv-copy-tsv" class="btn btn-secondary btn-sm">Copy TSV</button>
+                <select id="agv-scores-scorer" class="agv-select"><option value="ALL">All scorers</option></select>
+                <select id="agv-scores-imp" class="agv-select">
+                    <option value="ALL">All provenance</option>
+                    <option value="observed">Observed</option>
+                    <option value="imputed_supported">Supported</option>
+                    <option value="imputed_exploratory">Exploratory</option>
+                </select>
+                <select id="agv-scores-variant" class="agv-select" style="display:none;"><option value="ALL">All variants</option></select>
+                <label class="agv-toggle"><input type="checkbox" id="agv-scores-coding"> Protein-coding only</label>
+                <input type="search" id="agv-scores-search" class="agv-input" placeholder="Filter gene / CpG / biosample / CURIE…">
+                <button type="button" id="agv-copy-tsv" class="agv-mini-btn">Copy TSV</button>
+                <button type="button" id="agv-dl-csv" class="agv-mini-btn">Download CSV</button>
             </div>
         </div>
+
+        <div class="agv-tornado-box">
+            <div class="agv-chart-caption">Top Diverging Regulatory Effects (Gain ↑ Emerald · Loss ↓ Rose)</div>
+            <div style="position:relative;height:230px;"><canvas id="agv-scores-tornado"></canvas></div>
+        </div>
+
         <div class="agv-table-wrap">
             <table class="agv-table" id="agv-scores-table">
-                <thead><tr>
-                    <th data-sort="output_type">Modality</th>
-                    <th data-sort="gene_name">Gene</th>
-                    <th data-sort="biosample_name">Biosample / Track</th>
-                    <th data-sort="ontology_curie">Ontology</th>
-                    <th data-sort="variant_scorer">Scorer</th>
-                    <th class="num" data-sort="raw_score">Raw score</th>
-                    <th class="num" data-sort="quantile_score">Quantile score</th>
-                </tr></thead>
+                <thead id="agv-scores-thead"></thead>
                 <tbody id="agv-scores-tbody"></tbody>
             </table>
         </div>
-    </div>
+    </section>
     {% endif %}
 
+    {# ==================== 3. 3D CHROMATIN CONTACT MAPS ==================== #}
     {% if v.has_contact_maps %}
-    <div class="agv-panel">
+    <section class="agv-panel" id="agv-sec-contacts">
         <div class="agv-panel-head">
-            <h4 class="agv-panel-title">3D Chromatin Contact Maps</h4>
+            <h4 class="agv-panel-title">3D Chromatin Contact Maps (Hi-C / Micro-C)</h4>
             <div class="agv-controls">
                 <select id="agv-contact-track" class="agv-select"></select>
                 <select id="agv-contact-mode" class="agv-select" style="display:none">
@@ -106,43 +343,85 @@
                     <option value="alt">Alternate</option>
                     <option value="diff">Difference (Alt − Ref)</option>
                 </select>
+                <select id="agv-contact-geom" class="agv-select" aria-label="Contact geometry">
+                    <option value="pyramid" selected>45° TAD Pyramid</option>
+                    <option value="square">Square 2D Matrix</option>
+                </select>
+                <select id="agv-contact-cmap" class="agv-select" aria-label="Colormap">
+                    <option value="inferno" selected>Inferno</option>
+                    <option value="viridis">Viridis</option>
+                    <option value="icefire">IceFire</option>
+                </select>
+                <label class="agv-toggle">Clip <input type="range" id="agv-contact-clip" min="50" max="100" value="98" step="1" style="width:76px;"> <span id="agv-contact-clip-val">98%</span></label>
+                <button type="button" class="agv-mini-btn" id="agv-contact-png">Save PNG</button>
             </div>
         </div>
         <div class="agv-heatmap-wrap">
-            <div class="agv-canvas-box"><canvas id="agv-contact-canvas"></canvas></div>
-            <div>
-                <div class="agv-hover-readout" id="agv-contact-readout">Hover over the contact map to inspect genomic coordinates and interaction strength.</div>
-                <p class="agv-note" style="max-width:340px;margin-top:8px;">2D pairwise contact frequency matrix downsampled across the predicted genomic interval. Switch to Difference (Alt − Ref) in variant mode to highlight disrupted TAD boundaries or loops.</p>
+            <div class="agv-contact-main">
+                <div class="agv-canvas-box"><canvas id="agv-contact-canvas"></canvas></div>
+                <div class="agv-cbar-wrap">
+                    <canvas id="agv-contact-cbar" width="240" height="12"></canvas>
+                    <div class="agv-cbar-labels">
+                        <span id="agv-contact-cbar-min">0</span>
+                        <span id="agv-contact-cbar-mid">0.5</span>
+                        <span id="agv-contact-cbar-max">1</span>
+                    </div>
+                </div>
+            </div>
+            <div class="agv-contact-side">
+                <div class="agv-hover-readout" id="agv-contact-readout">Hover over the contact map to inspect genomic coordinates, loop distance, and interaction strength.</div>
+                <div id="agv-contact-insul-wrap" style="margin-top:10px;display:none;">
+                    <div class="agv-chart-caption">Local Diagonal Contact / Insulation Profile</div>
+                    <div style="position:relative;height:130px;"><canvas id="agv-contact-insul-canvas"></canvas></div>
+                </div>
+                <p class="agv-note" style="margin-top:8px;">Toggle between the classic 45° TAD pyramid and full 2D square matrix. In variant mode, switch to <b>Difference (Alt − Ref)</b> to highlight disrupted TAD boundaries or neo-loops.</p>
             </div>
         </div>
-    </div>
+    </section>
     {% endif %}
 
+    {# ==================== 4. SPLICE JUNCTIONS (SASHIMI ARCS) ==================== #}
     {% if v.has_junctions %}
-    <div class="agv-panel">
+    <section class="agv-panel" id="agv-sec-splicing">
         <div class="agv-panel-head">
-            <h4 class="agv-panel-title">Splice Junctions (Sashimi Arcs)</h4>
-            <span class="agv-note">Arc height &amp; thickness scale with predicted splice junction strength (green = Alt gain, red = Alt loss)</span>
+            <h4 class="agv-panel-title">Splice Junctions (Interactive Sashimi Arcs)</h4>
+            <div class="agv-controls">
+                <select id="agv-sashimi-strand" class="agv-select">
+                    <option value="all">All strands</option>
+                    <option value="+">Plus (+)</option>
+                    <option value="-">Minus (−)</option>
+                </select>
+                <label class="agv-toggle">Min |score| <input type="range" id="agv-sashimi-min" min="0" max="100" value="0" step="2" style="width:84px;"> <span id="agv-sashimi-min-val">0%</span></label>
+            </div>
         </div>
-        <svg id="agv-sashimi-svg" class="agv-sashimi-svg" viewBox="0 0 900 190" preserveAspectRatio="none"></svg>
+        <div class="agv-hover-readout" id="agv-sashimi-readout">Hover any splice arc to inspect donor/acceptor coordinates, intron width, and predicted Ref/Alt delta (emerald = Alt gain, rose = Alt loss).</div>
+        <svg id="agv-sashimi-svg" class="agv-sashimi-svg" viewBox="0 0 920 210" preserveAspectRatio="none"></svg>
         <div class="agv-table-wrap">
             <table class="agv-table">
                 <thead><tr>
                     <th>Junction (chr:donor-acceptor)</th><th>Strand</th><th class="num">Intron bp</th>
-                    <th>Track / Tissue</th><th class="num">Ref score</th><th class="num">Alt score</th><th class="num">Δ</th>
+                    <th>Biosample / Tissue</th><th class="num">Ref score</th><th class="num">Alt score</th><th class="num">Δ</th>
                 </tr></thead>
                 <tbody id="agv-junc-tbody"></tbody>
             </table>
         </div>
-    </div>
+    </section>
     {% endif %}
 
+    {# ==================== 5. IN SILICO MUTAGENESIS (ISM) ==================== #}
     {% if v.has_ism %}
-    <div class="agv-panel">
+    <section class="agv-panel" id="agv-sec-ism">
         <div class="agv-panel-head">
             <h4 class="agv-panel-title">In Silico Mutagenesis (ISM) Attribution Logo &amp; Heatmap</h4>
-            <span class="agv-note" id="agv-ism-readout">Hover over the A/C/G/T heatmap cells to inspect per-base mutation scores.</span>
+            <div class="agv-controls">
+                <select id="agv-ism-mode" class="agv-select" aria-label="ISM logo mode">
+                    <option value="signed" selected>Signed Ref Contribution Logo</option>
+                    <option value="abs">Total Mutation Importance</option>
+                </select>
+                <button type="button" class="agv-mini-btn" id="agv-ism-png">Save PNG</button>
+            </div>
         </div>
+        <div class="agv-hover-readout" id="agv-ism-readout">Hover over the A/C/G/T heatmap cells to inspect per-base mutation scores (white dot = reference base).</div>
         <div class="agv-ism-box"><canvas id="agv-ism-canvas"></canvas></div>
         <div class="agv-table-wrap">
             <table class="agv-table">
@@ -150,41 +429,117 @@
                 <tbody id="agv-ism-tbody"></tbody>
             </table>
         </div>
-    </div>
+    </section>
     {% endif %}
 
+    {# ==================== 6. ENHANCER-TO-GENE INPUT GRADIENTS (v2) ==================== #}
     {% if v.has_gradients %}
-    <div class="agv-panel">
+    <section class="agv-panel" id="agv-sec-gradients">
         <div class="agv-panel-head">
-            <h4 class="agv-panel-title">Enhancer-to-Gene Input Gradients (v2)</h4>
-            <span class="agv-note">TSS-centered nucleotide gradient saliency identifying putative regulatory enhancers</span>
+            <h4 class="agv-panel-title">Enhancer-to-Gene Input Gradients (AlphaGenome 2)</h4>
+            <div class="agv-controls">
+                <select id="agv-grad-batch" class="agv-select" style="display:none;" aria-label="Target gene and condition"></select>
+                <select id="agv-grad-mode" class="agv-select" aria-label="Gradient display mode">
+                    <option value="signed" selected>Signed (Activating + / Repressive −)</option>
+                    <option value="abs">Absolute |Gradient| Saliency</option>
+                </select>
+                <select id="agv-grad-window" class="agv-select" aria-label="Gradient window">
+                    <option value="full" selected>Full Locus Window</option>
+                    <option value="tss_zoom">TSS ±10 kb Local Zoom</option>
+                </select>
+                <button type="button" class="agv-mini-btn" id="agv-grad-copy-bed">Copy BED</button>
+                <button type="button" class="agv-mini-btn" id="agv-grad-png">Save PNG</button>
+            </div>
         </div>
-        <div class="agv-chart-box" style="height:200px;"><canvas id="agv-grad-canvas"></canvas></div>
+
+        <div class="agv-grad-meta" id="agv-grad-meta"></div>
+
+        <div class="agv-chart-box" style="height:230px;"><canvas id="agv-grad-canvas"></canvas></div>
+
         <div class="agv-table-wrap">
             <table class="agv-table">
-                <thead><tr><th>Rank</th><th>Genomic Position</th><th class="num">Distance to TSS</th><th class="num">Saliency</th></tr></thead>
+                <thead><tr>
+                    <th>Rank</th>
+                    <th>Candidate Enhancer Locus</th>
+                    <th class="num">Distance to TSS</th>
+                    <th>Direction</th>
+                    <th class="num">Gradient Score</th>
+                    <th class="num">Signed Mean</th>
+                    <th>Call Status</th>
+                </tr></thead>
                 <tbody id="agv-grad-tbody"></tbody>
             </table>
         </div>
-    </div>
+    </section>
     {% endif %}
 
+    {# ==================== 7. SINGLE-CELL GENE EXPRESSION (CPM) ==================== #}
     {% if v.has_gene_expr %}
-    <div class="agv-panel">
+    <section class="agv-panel" id="agv-sec-sc">
         <div class="agv-panel-head">
             <h4 class="agv-panel-title">Single-Cell Gene Expression Predictions (CPM)</h4>
+            <div class="agv-controls">
+                <select id="agv-sc-mod" class="agv-select" style="display:none;"></select>
+                <select id="agv-sc-strand" class="agv-select">
+                    <option value="all">All strands</option>
+                    <option value="+">Plus (+)</option>
+                    <option value="-">Minus (−)</option>
+                </select>
+                <input type="search" id="agv-sc-search" class="agv-input" placeholder="Filter gene / biotype…">
+                <button type="button" class="agv-mini-btn" id="agv-sc-copy-tsv">Copy TSV</button>
+            </div>
+        </div>
+        <div class="agv-tornado-box">
+            <div class="agv-chart-caption" id="agv-sc-chart-caption">Top Predicted Single-Cell Genes</div>
+            <div style="position:relative;height:210px;"><canvas id="agv-sc-chart"></canvas></div>
         </div>
         <div class="agv-table-wrap">
             <table class="agv-table">
-                <thead><tr><th>Gene</th><th>Strand</th><th class="num">Ref CPM</th><th class="num">Alt CPM</th><th class="num">Log2FC</th></tr></thead>
+                <thead><tr>
+                    <th>Gene</th><th>Biotype</th><th>Locus</th><th>Strand</th>
+                    <th class="num">Ref CPM</th><th class="num">Alt CPM</th><th class="num">Log2FC</th>
+                </tr></thead>
                 <tbody id="agv-geneexpr-tbody"></tbody>
             </table>
         </div>
-    </div>
+    </section>
+    {% endif %}
+
+    {# ==================== 8. SINGLE-CELL LATENT EMBEDDINGS (v2 encode_cells) ==================== #}
+    {% if v.has_cell_embeddings %}
+    <section class="agv-panel" id="agv-sec-embeddings">
+        <div class="agv-panel-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h4 class="agv-panel-title">Single-Cell Latent Embeddings (2D PCA)</h4>
+                <span class="agv-badge is-accent">{{ v.cells_encoded }} cells · {{ v.latent_dim }}D</span>
+                {% if v.cell_pca_var is not none %}<span class="agv-badge">PC1+PC2: {{ v.cell_pca_var }}%</span>{% endif %}
+            </div>
+            <div class="agv-controls">
+                <select id="agv-emb-color" class="agv-select">
+                    <option value="label" selected>Color by Cell Label</option>
+                    <option value="umi">Color by Total UMI</option>
+                </select>
+                <input type="search" id="agv-emb-search" class="agv-input" placeholder="Filter cell ID / label…">
+                <button type="button" class="agv-mini-btn" id="agv-emb-copy-tsv">Copy TSV</button>
+                <button type="button" class="agv-mini-btn" id="agv-emb-png">Save PNG</button>
+            </div>
+        </div>
+        <div class="agv-chart-box" style="height:280px;"><canvas id="agv-emb-canvas"></canvas></div>
+        <div class="agv-table-wrap">
+            <table class="agv-table">
+                <thead><tr>
+                    <th>Cell ID</th><th>Label / Cluster</th>
+                    <th class="num">PC1</th><th class="num">PC2</th>
+                    <th class="num">L2 Norm</th><th class="num">Total UMI</th><th class="num">Detected Genes</th>
+                </tr></thead>
+                <tbody id="agv-emb-tbody"></tbody>
+            </table>
+        </div>
+    </section>
     {% endif %}
 
     <div class="agv-links">
-        <span>AlphaGenome resources:</span>
+        <span>{{ v.model_family }} resources:</span>
         <a href="https://www.alphagenomedocs.com/user_guides/index.html" target="_blank" rel="noopener">User Guides ↗</a> ·
         <a href="https://deepmind.google.com/science/alphagenome" target="_blank" rel="noopener">API Portal ↗</a> ·
         <a href="https://deepmind.google.com/science/alphagenome/model-terms" target="_blank" rel="noopener">Model Terms ↗</a> ·

@@ -115,51 +115,155 @@ class _FakeTrack:
 
 
 class _FakeOutput:
-    def __init__(self, rna_vals, dnase_vals):
-        self.rna_seq = _FakeTrack(rna_vals, resolution=1, metadata=[{"name": "colon_rna", "ontology_curie": "UBERON:0001157"}])
-        self.dnase = _FakeTrack(dnase_vals, resolution=1, metadata=[{"name": "colon_dnase", "ontology_curie": "UBERON:0001157"}])
+    def __init__(self, rna_vals, dnase_vals, condition_curie="UBERON:0001157"):
+        self.rna_seq = _FakeTrack(
+            rna_vals,
+            resolution=1,
+            metadata=[{
+                "name": f"{condition_curie}_rna",
+                "ontology_curie": condition_curie,
+                "biosample_curie": condition_curie,
+                "biosample_name": "transverse colon" if condition_curie == "UBERON:0001157" else condition_curie,
+                "imputation_mode": "observed",
+            }],
+        )
+        self.dnase = _FakeTrack(
+            dnase_vals,
+            resolution=1,
+            metadata=[{
+                "name": f"{condition_curie}_dnase",
+                "ontology_curie": condition_curie,
+                "biosample_curie": condition_curie,
+                "biosample_name": "transverse colon" if condition_curie == "UBERON:0001157" else condition_curie,
+                "imputation_mode": "imputed_supported",
+            }],
+        )
 
 
 def _install_fake_alphagenome_sdk(monkeypatch):
+    import numpy as np
+
     calls = []
 
     class _Organism:
         HOMO_SAPIENS = "HOMO_SAPIENS"
         MUS_MUSCULUS = "MUS_MUSCULUS"
 
+    class _ModelVersion:
+        ALL_FOLDS = "ALL_FOLDS"
+        FOLD_1 = "FOLD_1"
+
     class _OutputType:
         RNA_SEQ = "RNA_SEQ"
         DNASE = "DNASE"
         ATAC = "ATAC"
         CAGE = "CAGE"
+        METHYLATION = "METHYLATION"
+        SC_GENE_EXPRESSION = "SC_GENE_EXPRESSION"
+        SC_ATAC = "SC_ATAC"
+        SC_GENE_EXPRESSION_DENOISED = "SC_GENE_EXPRESSION_DENOISED"
+        CELL_EMBEDDINGS = "CELL_EMBEDDINGS"
+        CHIP_HISTONE = "CHIP_HISTONE"
+        CHIP_TF = "CHIP_TF"
+        SPLICE_SITES = "SPLICE_SITES"
+        SPLICE_SITE_USAGE = "SPLICE_SITE_USAGE"
+        SPLICE_JUNCTIONS = "SPLICE_JUNCTIONS"
+        CONTACT_MAPS = "CONTACT_MAPS"
 
     class _FakeClient:
-        def __init__(self, api_key, address):
+        def __init__(self, api_key, address=None, model_version=None):
             self.api_key = api_key
             self.address = address
+            self.model_version = model_version
+            calls.append(("create", model_version))
 
         def output_metadata(self, organism):
             return {"organism": organism}
 
-        def predict_sequence(self, *, sequence, organism, requested_outputs, ontology_terms=None):
-            calls.append(("sequence", len(sequence), organism, requested_outputs, ontology_terms))
-            return _FakeOutput([[0.1], [0.9], [0.5], [0.2]], [[0.3], [0.4], [0.8], [0.1]])
+        def supported_conditions(self, organism):
+            import pandas as pd
 
-        def predict_interval(self, *, interval, organism, requested_outputs, ontology_terms=None):
-            calls.append(("interval", interval.chromosome, interval.start, interval.end, organism))
-            return _FakeOutput([[0.2], [0.6]], [[0.1], [0.7]])
+            return pd.DataFrame([
+                {
+                    "condition": "EFO:0002067",
+                    "biosample_name": "K562",
+                    "biosample_type": "cell_line",
+                    "rna_seq": "observed",
+                    "dnase": "observed",
+                    "atac": "observed",
+                    "methylation": "observed",
+                },
+                {
+                    "condition": "UBERON:0002107",
+                    "biosample_name": "liver",
+                    "biosample_type": "tissue",
+                    "rna_seq": "observed",
+                    "dnase": "observed",
+                    "atac": "imputed_supported",
+                    "methylation": "imputed_exploratory",
+                },
+            ])
 
-        def predict_variant(self, *, interval, variant, organism, requested_outputs, ontology_terms=None):
-            calls.append(("variant", variant.chromosome, variant.position, variant.reference_bases, variant.alternate_bases))
+        def predict_sequence(
+            self,
+            *,
+            sequence,
+            organism,
+            requested_outputs,
+            ontology_terms=None,
+            condition=None,
+            cell_conditioning=None,
+            cell_condition_name=None,
+        ):
+            cond = condition or (ontology_terms[0] if ontology_terms else "EFO:0002067")
+            calls.append(("sequence", len(sequence), organism, requested_outputs, condition if condition is not None else ontology_terms))
+            return _FakeOutput([[0.1], [0.9], [0.5], [0.2]], [[0.3], [0.4], [0.8], [0.1]], condition_curie=str(cond))
+
+        def predict_interval(
+            self,
+            *,
+            interval,
+            organism,
+            requested_outputs,
+            ontology_terms=None,
+            condition=None,
+            cell_conditioning=None,
+            cell_condition_name=None,
+        ):
+            cond = condition or (ontology_terms[0] if ontology_terms else "EFO:0002067")
+            calls.append(("interval", interval.chromosome, interval.start, interval.end, organism, cond))
+            return _FakeOutput([[0.2], [0.6]], [[0.1], [0.7]], condition_curie=str(cond))
+
+        def predict_variant(
+            self,
+            *,
+            interval,
+            variant,
+            organism,
+            requested_outputs,
+            ontology_terms=None,
+            condition=None,
+            cell_conditioning=None,
+            cell_condition_name=None,
+        ):
+            cond = condition or (ontology_terms[0] if ontology_terms else "EFO:0002067")
+            calls.append(("variant", variant.chromosome, variant.position, variant.reference_bases, variant.alternate_bases, cond))
             return types.SimpleNamespace(
-                reference=_FakeOutput([[0.2], [0.6]], [[0.1], [0.5]]),
-                alternate=_FakeOutput([[0.4], [1.0]], [[0.2], [0.9]]),
+                reference=_FakeOutput([[0.2], [0.6]], [[0.1], [0.5]], condition_curie=str(cond)),
+                alternate=_FakeOutput([[0.4], [1.0]], [[0.2], [0.9]], condition_curie=str(cond)),
             )
 
-    dna_client_mod = types.ModuleType("alphagenome.models.dna_client")
+        def encode_cells(self, adata, *, organism=None):
+            n = int(adata.shape[0])
+            calls.append(("encode_cells", n, organism))
+            rng = np.random.default_rng(42)
+            return rng.normal(0.0, 1.0, size=(n, 16)).astype(np.float32)
+
+    dna_client_mod = types.ModuleType("alphagenome.models.v2.dna_client")
     dna_client_mod.Organism = _Organism
+    dna_client_mod.ModelVersion = _ModelVersion
     dna_client_mod.OutputType = _OutputType
-    dna_client_mod.create = lambda api_key, address=None: _FakeClient(api_key, address)
+    dna_client_mod.create = lambda api_key, address=None, model_version=None: _FakeClient(api_key, address, model_version)
 
     genome_mod = types.ModuleType("alphagenome.data.genome")
 
@@ -181,11 +285,20 @@ def _install_fake_alphagenome_sdk(monkeypatch):
     genome_mod.Variant = _Variant
 
     pkg = types.ModuleType("alphagenome")
+    pkg.__path__ = []
     models_pkg = types.ModuleType("alphagenome.models")
+    models_pkg.__path__ = []
     models_v1_pkg = types.ModuleType("alphagenome.models.v1")
+    models_v1_pkg.__path__ = []
+    models_v2_pkg = types.ModuleType("alphagenome.models.v2")
+    models_v2_pkg.__path__ = []
     data_pkg = types.ModuleType("alphagenome.data")
+    data_pkg.__path__ = []
+
     models_v1_pkg.dna_client = dna_client_mod
+    models_v2_pkg.dna_client = dna_client_mod
     models_pkg.v1 = models_v1_pkg
+    models_pkg.v2 = models_v2_pkg
     models_pkg.dna_client = dna_client_mod
     data_pkg.genome = genome_mod
     pkg.models = models_pkg
@@ -195,6 +308,8 @@ def _install_fake_alphagenome_sdk(monkeypatch):
     monkeypatch.setitem(sys.modules, "alphagenome.models", models_pkg)
     monkeypatch.setitem(sys.modules, "alphagenome.models.v1", models_v1_pkg)
     monkeypatch.setitem(sys.modules, "alphagenome.models.v1.dna_client", dna_client_mod)
+    monkeypatch.setitem(sys.modules, "alphagenome.models.v2", models_v2_pkg)
+    monkeypatch.setitem(sys.modules, "alphagenome.models.v2.dna_client", dna_client_mod)
     monkeypatch.setitem(sys.modules, "alphagenome.models.dna_client", dna_client_mod)
     monkeypatch.setitem(sys.modules, "alphagenome.data", data_pkg)
     monkeypatch.setitem(sys.modules, "alphagenome.data.genome", genome_mod)
@@ -215,10 +330,13 @@ def test_alphagenome_worker_hosted_modes_and_provider_test(monkeypatch):
     assert res["status"] == "success"
     payload = json.loads(base64.b64decode(res["output_file_content"]).decode("utf-8"))
     assert payload["backend"] == "google_deepmind_api"
+    assert payload["api_version"] == "v2"
+    assert payload["model_version"] == "ALL_FOLDS"
     assert payload["sequence_length"] == 16384
     assert payload["input_sequence_length"] == 8
     assert "RNA_SEQ" in payload["tracks"] and payload["tracks"]["RNA_SEQ"]["tracks"][0]["ontology_curie"] == "UBERON:0001157"
-    assert calls[0][0] == "sequence" and calls[0][1] == 16384
+    seq_calls = [c for c in calls if c[0] == "sequence"]
+    assert seq_calls and seq_calls[0][1] == 16384
 
     # Variant mode computes ref vs alt deltas
     res_var = agw.process_alphagenome_job({
@@ -605,10 +723,13 @@ def test_alphagenome_interval_variant_parsers_and_api_version_auto():
     batch = agw.parse_variants_input(variant_str="# header\nchr22:36201698:A>C\nchr1:1024:G>T\n")
     assert [v["label"] for v in batch] == ["chr22:36201698:A>C", "chr1:1024:G>T"]
 
-    # Auto version resolution: v1 by default, v2 for v2-only modalities / observed_only / gradients / composite condition
-    assert agw.normalize_api_version("auto", mode="variant", outputs=["RNA_SEQ", "DNASE"]) == "v1"
+    # AlphaGenome 2 (v2) is always the default; v1 is only used when explicitly requested and compatible
+    assert agw.normalize_api_version("", mode="variant", outputs=["RNA_SEQ", "DNASE"]) == "v2"
+    assert agw.normalize_api_version("auto", mode="variant", outputs=["RNA_SEQ", "DNASE"]) == "v2"
+    assert agw.normalize_api_version("v1", mode="variant", outputs=["RNA_SEQ", "DNASE"]) == "v1"
     assert agw.normalize_api_version("auto", mode="variant", outputs=["METHYLATION"]) == "v2"
     assert agw.normalize_api_version("auto", mode="gradients", outputs=["RNA_SEQ"]) == "v2"
+    assert agw.normalize_api_version("auto", mode="encode_cells") == "v2"
     assert agw.normalize_api_version("auto", mode="interval", outputs=["RNA_SEQ"], observed_only=True) == "v2"
     assert agw.normalize_api_version("auto", mode="variant", outputs=["RNA_SEQ"], condition="UBERON:0000178_CL:0001054") == "v2"
 
@@ -812,8 +933,9 @@ def test_alphagenome_polyadenylation_is_a_supported_derived_output():
     assert "POLYADENYLATION" in agw.SUPPORTED_OUTPUT_TYPES
     assert "POLYADENYLATION" in agw.DERIVED_OUTPUT_TYPES
     assert agw.normalize_requested_outputs("RNA_SEQ, polyadenylation") == ["RNA_SEQ", "POLYADENYLATION"]
-    # It is derived from RNA-seq, so it must not force API v2
-    assert agw.normalize_api_version("auto", outputs=["POLYADENYLATION"]) == "v1"
+    # Default API version is now AlphaGenome 2 (v2); explicit v1 remains supported for polyadenylation
+    assert agw.normalize_api_version("auto", outputs=["POLYADENYLATION"]) == "v2"
+    assert agw.normalize_api_version("v1", outputs=["POLYADENYLATION"]) == "v1"
     assert agw.normalize_requested_outputs(["POLYADENYLATION"], api_version="v2") == ["POLYADENYLATION"]
     # explicit scorer lists keep the derived scorer, blank / recommended resolve by themselves
     assert agw._with_derived_scorers("RNA_SEQ,ATAC", ["POLYADENYLATION"]) == ["RNA_SEQ", "ATAC", "POLYADENYLATION"]
@@ -896,7 +1018,9 @@ def test_alphagenome_worker_ref_vs_alt_custom_sequence(monkeypatch):
     })
     assert res["status"] == "success", res
     payload = json.loads(base64.b64decode(res["output_file_content"]).decode("utf-8"))
-    assert [c[0] for c in calls] == ["sequence", "sequence"]  # reference, then alternative
+    seq_calls = [c for c in calls if c[0] == "sequence"]
+    assert len(seq_calls) == 2  # reference, then alternative
+    assert payload["api_version"] == "v2"
     assert payload["mode"] == "sequence"
     assert payload["input_sequence_length"] == 10 and payload["alt_sequence_length"] == 10
     assert payload["sequence_comparison"]["kind"] == "substitutions"
@@ -937,9 +1061,295 @@ def test_alphagenome_ref_vs_alt_sequence_is_hosted_only(monkeypatch):
 
 
 def test_alphagenome_model_definition_declares_new_inputs():
-    # custom_params are filtered against the model's custom_fields on submit, so both must be declared.
+    # custom_params are filtered against the model's custom_fields on submit, so all v2 fields must be declared.
     model = next(m for m in Config.SUPPORTED_MODELS if m.get("id") == "alphagenome")
     fields = {f["name"]: f for f in model["custom_fields"]}
     assert fields["alt_sequence"]["type"] == "textarea"
+    assert fields["api_version"]["default"] == "v2"
+    assert fields["model_version"]["default"] == "ALL_FOLDS"
+    assert "condition" in fields
+    assert "cell_conditioning_file" in fields and "cell_conditioning_json" in fields
+    assert "interval_scorers" in fields and "include_active_scorers" in fields
+    assert "encode_cells" in {o["value"] for o in fields["prediction_mode"]["options"]}
     assert "POLYADENYLATION" in {o["value"] for o in fields["requested_outputs"]["options"]}
+    assert "METHYLATION" in {o["value"] for o in fields["requested_outputs"]["options"]}
     assert "POLYADENYLATION" in fields["variant_scorers"]["placeholder"]
+
+
+# --------------------------------------------------------------------------- AlphaGenome 2 deep I/O & Output Page
+def test_alphagenome_v2_defaults_conditions_multi_condition_and_model_version(monkeypatch):
+    calls = _install_fake_alphagenome_sdk(monkeypatch)
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", "test-ag2-key")
+    monkeypatch.delenv("ALPHAGENOME_API_URL", raising=False)
+
+    # Organism-aware mandatory condition defaults
+    c_human, def_h = agw.normalize_v2_conditions("", None, organism="HOMO_SAPIENS")
+    assert c_human == ["EFO:0002067"] and def_h is True
+    c_mouse, def_m = agw.normalize_v2_conditions("", None, organism="MUS_MUSCULUS")
+    assert c_mouse == ["UBERON:0002107"] and def_m is True
+
+    # Composite UBERON_CL + multi-condition list
+    c_multi, def_multi = agw.normalize_v2_conditions("EFO:0002067, UBERON:0000178_CL:0001054", None, organism="HOMO_SAPIENS")
+    assert c_multi == ["EFO:0002067", "UBERON:0000178_CL:0001054"] and def_multi is False
+
+    # Invalid CURIE rejected
+    with pytest.raises(ValueError, match="Invalid AlphaGenome 2 condition CURIE"):
+        agw.normalize_v2_conditions("not-a-curie", None, organism="HOMO_SAPIENS")
+
+    # Multi-condition v2 prediction merges tracks & forwards model_version=FOLD_1
+    out = agw.call_alphagenome_api(
+        prediction_mode="interval",
+        interval_str="chr22:36193506-36209890",
+        sequence_length=16384,
+        requested_outputs=["RNA_SEQ", "DNASE"],
+        condition="EFO:0002067,UBERON:0002107",
+        model_version="FOLD_1",
+    )
+    assert out["api_version"] == "v2"
+    assert out["model_version"] == "FOLD_1"
+    assert out["conditions"] == ["EFO:0002067", "UBERON:0002107"]
+    assert ("create", "FOLD_1") in calls
+    iv_calls = [c for c in calls if c[0] == "interval"]
+    assert len(iv_calls) == 2
+    assert len(out["tracks"]["RNA_SEQ"]["tracks"]) == 2
+    assert {t["biosample_curie"] for t in out["tracks"]["RNA_SEQ"]["tracks"]} == {"EFO:0002067", "UBERON:0002107"}
+    assert out["imputation_summary"]["observed"] == 2
+    assert out["imputation_summary"]["imputed_supported"] == 2
+
+
+def test_alphagenome_v2_cell_conditioning_and_encode_cells(monkeypatch, tmp_path):
+    calls = _install_fake_alphagenome_sdk(monkeypatch)
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", "test-ag2-sc-key")
+    monkeypatch.delenv("ALPHAGENOME_API_URL", raising=False)
+
+    # Inline JSON single-cell count matrix
+    sc_json = json.dumps({
+        "genes": ["ENSG00000141510", "ENSG00000139618", "ENSG00000157764"],
+        "cells": [
+            {"cell_id": "cell_a", "label": "T_cell", "counts": [12, 0, 5]},
+            {"cell_id": "cell_b", "label": "T_cell", "counts": [15, 1, 4]},
+            {"cell_id": "cell_c", "label": "B_cell", "counts": [1, 20, 0]},
+            {"cell_id": "cell_d", "label": "B_cell", "counts": [0, 18, 2]},
+        ],
+    })
+    out = agw.call_alphagenome_api(
+        prediction_mode="encode_cells",
+        organism="HOMO_SAPIENS",
+        cell_conditioning_json=sc_json,
+        cell_condition_name="pbmc_subset",
+    )
+    assert out["api_version"] == "v2"
+    assert out["mode"] == "encode_cells"
+    assert any(c[0] == "encode_cells" and c[1] == 4 for c in calls)
+    emb = out["cell_embeddings"]
+    assert emb["num_cells"] == 4 and emb["latent_dim"] == 16
+    assert len(emb["cells"]) == 4
+    assert emb["cells"][0]["cell_id"] == "cell_a"
+    assert emb["cells"][0]["label"] == "T_cell"
+    assert emb["cells"][0]["total_umi"] == 17
+    assert emb["mean_pairwise_cosine"] is not None
+
+    # Embeddings TSV + artifacts + view model
+    tsv = agw.build_embeddings_tsv(out)
+    assert tsv and tsv.startswith("cell_id\tlabel\tpc1\tpc2\ttotal_umi\tdetected_genes\tembedding_norm\tdim_0")
+    arts = agw._build_job_artifacts(out, "sc123456")
+    fnames = {a["filename"] for a in arts}
+    assert "alphagenome_sc123456_embeddings.tsv" in fnames
+    assert "alphagenome_sc123456_summary.png" in fnames
+
+    # CSV file loader also works
+    csv_path = tmp_path / "counts.csv"
+    csv_path.write_text("cell_id,ENSG00000141510,ENSG00000139618\nc1,10,2\nc2,0,15\n", encoding="utf-8")
+    adata, meta = agw._load_cell_conditioning_anndata(cell_conditioning_path=str(csv_path))
+    assert adata.shape == (2, 2)
+    assert meta["num_cells"] == 2 and meta["num_genes"] == 2
+
+    from phonos_app.helpers.alphagenome_view import build_alphagenome_view
+
+    view = build_alphagenome_view(out, metadata={"artifacts_info": arts}, job_id="sc123456")
+    assert view is not None
+    assert view["has_cell_embeddings"] is True
+    assert view["cells_encoded"] == 4 and view["latent_dim"] == 16
+    assert "encode_cells" in view["python_snippet"]
+
+
+def test_alphagenome_v2_raw_scores_cpg_methylation_and_gradients_enhancers(monkeypatch):
+    import numpy as np
+    import pandas as pd
+
+    # v2 raw-score-only tidy_scores with CpG methylation position and imputation_mode
+    fake_vs = types.SimpleNamespace(
+        tidy_scores=lambda _scores, **_kw: pd.DataFrame([
+            {
+                "output_type": "METHYLATION",
+                "gene_name": None,
+                "cpg_position": 36201700,
+                "biosample_name": "K562",
+                "biosample_curie": "EFO:0002067",
+                "imputation_mode": "observed",
+                "variant_scorer": "MethylationScorer",
+                "raw_score": -0.412,
+            },
+            {
+                "output_type": "RNA_SEQ",
+                "gene_name": "APOL4",
+                "gene_type": "protein_coding",
+                "biosample_name": "K562",
+                "biosample_curie": "EFO:0002067",
+                "imputation_mode": "imputed_supported",
+                "variant_scorer": "GeneMaskLFCScorer",
+                "raw_score": 0.654,
+            },
+        ]),
+    )
+    tidied = agw._tidy_anndata_scores(["dummy_adata"], fake_vs)
+    assert tidied["has_quantiles"] is False
+    assert tidied["total_scores"] == 2
+    # Sorted by |raw_score| descending: APOL4 (+0.654) then CpG:36201700 (-0.412)
+    assert tidied["rows"][0]["target_label"] == "APOL4"
+    assert tidied["rows"][1]["target_label"] == "CpG:36201700"
+    assert tidied["rows"][0]["biosample_curie"] == "EFO:0002067"
+    assert tidied["by_imputation_mode"]["observed"] == 1
+    assert tidied["by_imputation_mode"]["imputed_supported"] == 1
+
+    # Signed E2G gradients + TSS zoom + enhancer BED export
+    grad_arr = np.zeros((256, 4), dtype=np.float32)
+    grad_arr[60, 0] = 0.012   # strong activating peak
+    grad_arr[180, 1] = -0.008  # strong repressive peak
+    grad_obj = types.SimpleNamespace(
+        gradients=grad_arr,
+        interval=types.SimpleNamespace(chromosome="chr17", start=7500000, end=8548576, strand="-"),
+        scalar_score=4.21,
+        target_gene=types.SimpleNamespace(
+            gene_id="ENSG00000141510",
+            gene_name="TP53",
+            gene_type="protein_coding",
+            interval=types.SimpleNamespace(chromosome="chr17", start=7668402, end=7687550, strand="-"),
+        ),
+        output_type=types.SimpleNamespace(name="RNA_SEQ"),
+        track_metadata=pd.DataFrame([{"biosample_name": "K562", "imputation_mode": "observed"}]),
+    )
+    gs = agw._summarize_gradients_output(grad_obj, profile_bins=64, condition_label="EFO:0002067")
+    assert gs["calibrated_threshold"] == pytest.approx(0.0017)
+    assert gs["enhancers_above_threshold"] >= 1
+    assert len(gs["binned_signed_saliency"]) == 64
+    assert len(gs["tss_zoom_saliency"]) > 0
+    assert any(p["direction"] == "activating" for p in gs["top_enhancer_peaks"])
+    assert any(p["direction"] == "repressive" for p in gs["top_enhancer_peaks"])
+
+    bed = agw.build_enhancers_bed({"gradients": gs, "gene_id": "ENSG00000141510"})
+    assert bed and 'track name="AlphaGenome2 Enhancers (TP53)"' in bed and "chr17\t" in bed and "enh_1_TP53_" in bed
+
+
+def test_alphagenome_v2_output_page_view_model_and_jinja_rendering(flask_app):  # noqa: F811
+    from flask import render_template_string
+    from phonos_app.helpers.alphagenome_view import build_alphagenome_view
+
+    rich_v2_payload = {
+        "status": "success",
+        "model": "alphagenome",
+        "backend": "google_deepmind_api",
+        "api_version": "v2",
+        "model_version": "ALL_FOLDS",
+        "mode": "variant",
+        "organism": "HOMO_SAPIENS",
+        "sequence_length": 131072,
+        "condition": "EFO:0002067",
+        "conditions": ["EFO:0002067"],
+        "interval": {"chromosome": "chr22", "start": 36136162, "end": 36267234, "strand": "."},
+        "variant": {"chromosome": "chr22", "position": 36201698, "reference_bases": "A", "alternate_bases": "C", "label": "chr22:36201698:A>C"},
+        "requested_outputs": ["RNA_SEQ", "METHYLATION"],
+        "reference_tracks": {
+            "RNA_SEQ": {
+                "kind": "tracks",
+                "resolution": 1,
+                "tracks": [{
+                    "track_index": 0, "name": "K562 RNA+", "biosample_name": "K562", "biosample_curie": "EFO:0002067",
+                    "imputation_mode": "observed", "strand": "+", "min": 0.0, "max": 2.4, "mean": 0.5, "p95": 1.8,
+                    "max_abs_diff": 0.92, "binned_profile": [0.1, 0.5, 2.4, 0.3],
+                    "alt_binned_profile": [0.1, 0.6, 1.48, 0.3], "diff_binned_profile": [0.0, 0.1, -0.92, 0.0],
+                }],
+            },
+            "METHYLATION": {
+                "kind": "tracks",
+                "resolution": 1,
+                "tracks": [{
+                    "track_index": 0, "name": "K562 Methyl", "biosample_name": "K562", "biosample_curie": "EFO:0002067",
+                    "imputation_mode": "imputed_supported", "strand": ".", "min": 0.05, "max": 0.91, "mean": 0.45,
+                    "max_abs_diff": 0.31, "binned_profile": [0.2, 0.8, 0.91, 0.1],
+                    "alt_binned_profile": [0.2, 0.5, 0.6, 0.1], "diff_binned_profile": [0.0, -0.3, -0.31, 0.0],
+                }],
+            },
+        },
+        "variant_effects": {
+            "RNA_SEQ": {"max_abs_diff": 0.92, "signed_mean_diff": -0.21},
+            "METHYLATION": {"max_abs_diff": 0.31, "signed_mean_diff": -0.15},
+        },
+        "variant_scores": {
+            "total_scores": 2,
+            "has_quantiles": False,
+            "by_modality": {"RNA_SEQ": {"count": 1, "max_raw": -0.88}, "METHYLATION": {"count": 1, "max_raw": -0.31}},
+            "rows": [
+                {"output_type": "RNA_SEQ", "gene_name": "APOL4", "gene_type": "protein_coding", "biosample_name": "K562",
+                 "biosample_curie": "EFO:0002067", "imputation_mode": "observed", "variant_scorer": "GeneMaskLFCScorer", "raw_score": -0.88},
+                {"output_type": "METHYLATION", "cpg_position": 36201698, "biosample_name": "K562",
+                 "biosample_curie": "EFO:0002067", "imputation_mode": "imputed_supported", "variant_scorer": "MethylationScorer", "raw_score": -0.31},
+            ],
+        },
+        "elapsed_seconds": 2.15,
+    }
+    arts_meta = {"artifacts_info": [{"filename": "alphagenome_job1_scores.tsv", "size_bytes": 2048}]}
+    view = build_alphagenome_view(rich_v2_payload, metadata=arts_meta, job_id="job1")
+    assert view is not None
+    assert view["model_family"] == "AlphaGenome 2"
+    assert view["has_quantiles"] is False
+    assert view["imputation_summary"] == {"observed": 1, "imputed_supported": 1, "imputed_exploratory": 0}
+    assert len(view["insights"]) >= 3
+    assert len(view["external_links"]) == 2  # UCSC hg38 + Ensembl
+    assert any("alphagenome_job1_scores.tsv" in a["url"] for a in view["artifacts"])
+    assert "from alphagenome.models.v2 import" in view["python_snippet"]
+
+    # Render the Jinja partial with Flask to confirm zero template errors
+    with flask_app.test_request_context():
+        html = render_template_string("{% include 'partials/_alphagenome_overview.html' %}", alphagenome_view=view)
+    assert "AlphaGenome 2 · ALL_FOLDS" in html
+    assert "AlphaGenome 2 Imputation Provenance" in html
+    assert "Stacked Multi-Modality" in html
+    assert "agv-scores-tornado" in html
+    assert "UCSC (hg38)" in html
+    assert "Python (v2)" in html
+
+    # Backwards compatibility: legacy v1 payload renders cleanly too
+    legacy_v1 = {
+        "mode": "sequence",
+        "organism": "HOMO_SAPIENS",
+        "sequence_length": 16384,
+        "tracks": {"RNA_SEQ": {"tracks": [{"track_index": 0, "name": "legacy_track", "max": 1.2, "binned_profile": [0.1, 1.2]}]}},
+    }
+    v1_view = build_alphagenome_view(legacy_v1)
+    assert v1_view is not None and v1_view["model_family"] == "AlphaGenome 1"
+    with flask_app.test_request_context():
+        html_v1 = render_template_string("{% include 'partials/_alphagenome_overview.html' %}", alphagenome_view=v1_view)
+    assert "AlphaGenome 1" in html_v1
+
+
+def test_alphagenome_api_info_and_live_metadata_v2(flask_app, monkeypatch):  # noqa: F811
+    admin = _client(flask_app, 1)
+    _install_fake_alphagenome_sdk(monkeypatch)
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", "ag-v2-meta-key")
+    monkeypatch.delenv("ALPHAGENOME_API_URL", raising=False)
+
+    r_info = admin.get("/api/alphagenome/info")
+    assert r_info.status_code == 200
+    info = r_info.get_json()
+    assert info["model_family"] == "AlphaGenome 2"
+    assert info["default_api_version"] == "v2"
+    assert "encode_cells" in info["supported_modes"]
+    assert "ALL_FOLDS" in info["supported_model_versions"]
+
+    r_meta = admin.get("/api/alphagenome/metadata?api_version=v2&live=1&organism=HOMO_SAPIENS&q=K562")
+    assert r_meta.status_code == 200
+    meta = r_meta.get_json()
+    assert meta["api_version"] == "v2"
+    assert meta["live_conditions"] and meta["live_conditions"][0]["curie"] == "EFO:0002067"
+    assert meta["live_conditions"][0]["observed_count"] == 4

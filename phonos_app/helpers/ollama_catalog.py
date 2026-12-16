@@ -1,7 +1,7 @@
 """Open language models offered in Model Library -> Ollama.
 
 Names, download sizes and licences were read from the Ollama registry on 2026-12-11 (``size`` is the
-sum of the model's layers, in decimal GB). ``tools``: the model can call tools, which Copilot needs.
+sum of the model's layers, in decimal GB). ``tools``: the model can call tools, which Pandora needs.
 Any other model can be pulled by name; this list is only the short way.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ _ROWS = [
     ("medgemma:4b", "MedGemma 4B", "4B", 3.34, _HAIDEF, False, "Tuned on medical text and images. For research, not for diagnosis."),
     ("qwen3.5:4b", "Qwen3.5 4B", "4B", 3.32, APACHE, True, "Newer Qwen generation, also reads images."),
     ("gemma4:e4b", "Gemma 4 E4B", "E4B", 6.58, APACHE, True, "Efficient current Gemma, also reads images."),
-    ("qwen3:8b", "Qwen3 8B", "8B", 5.23, APACHE, True, "Solid all-rounder; a good first model for Copilot with a GPU."),
+    ("qwen3:8b", "Qwen3 8B", "8B", 5.23, APACHE, True, "Solid all-rounder; a good first model for Pandora with a GPU."),
     ("qwen3.5:9b", "Qwen3.5 9B", "9B", 6.55, APACHE, True, "Stronger reasoning and tool use at moderate size."),
     ("ministral-3:8b", "Ministral 3 8B", "8B", 6.02, APACHE, True, "Multilingual, reliable tool calls."),
     ("qwen2.5-coder:7b", "Qwen2.5 Coder 7B", "7B", 4.68, APACHE, True, "Writes and explains code."),

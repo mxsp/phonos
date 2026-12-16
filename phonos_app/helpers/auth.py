@@ -54,8 +54,15 @@ def login_required(f):
                 if request.path.startswith("/api/") or request.path.startswith("/download"):
                     return jsonify({"status": "error", "message": "Account is deactivated."}), 401
                 return redirect(url_for("login"))
-            g.current_system_role = state.get("system_role", "scientist")
-            g.current_user_is_admin = bool(state.get("is_admin"))
+            live_admin = bool(state.get("is_admin"))
+            live_role = state.get("system_role", "admin" if live_admin else "scientist")
+            g.current_system_role = live_role
+            g.current_user_is_admin = live_admin
+            if state.get("exists"):
+                if session.get("is_admin") != live_admin:
+                    session["is_admin"] = live_admin
+                if session.get("system_role") != live_role:
+                    session["system_role"] = live_role
         except Exception:
             pass
         return f(*args, **kwargs)

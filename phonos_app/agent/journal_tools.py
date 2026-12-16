@@ -1,4 +1,4 @@
-"""Copilot tools for the research journal, the evidence log and research reports."""
+"""Pandora tools for the research journal, the evidence log and research reports."""
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def build_report(db, scope: str, *, title: str, summary: str = "", methods: str 
     for entry in entries:
         by_kind.setdefault(entry["kind"], []).append(entry)
     groups = journal.claims(db, scope, limit=200) if include_evidence else []
-    out = [f"# {title}", "", f"_Generated {datetime.now(timezone.utc).date().isoformat()} by Phonos Copilot from the "
+    out = [f"# {title}", "", f"_Generated {datetime.now(timezone.utc).date().isoformat()} by Phonos Pandora from the "
                              "research journal, evidence log and paper library._", ""]
     if summary:
         out += ["## Summary", "", summary.strip(), ""]

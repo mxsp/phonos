@@ -31,8 +31,8 @@ def _why(level, name, args=None, ctx=None, **kw):
 
 
 # --------------------------------------------------------------------------- levels
-def test_default_is_smart_and_older_choices_are_kept():
-    assert autonomy.resolve({}, {}).level == "smart"
+def test_default_is_auto_run_and_older_choices_are_kept():
+    assert autonomy.resolve({}, {}).level == "auto" and autonomy.resolve({}, {}).auto_run
     assert autonomy.resolve({"permission_default": "ask"}, {}).level == "ask"
     assert autonomy.resolve({}, {"permission": "ask"}).permission == "ask"
     assert autonomy.resolve({}, {}, {"write_mode": True}).auto_run
@@ -113,7 +113,7 @@ def test_prompt_states_the_real_limits():
     def build(prefs):
         return runner.system_prompt(None, {"username": "a"}, {"id": 1}, None, prefs=prefs, settings={"max_steps": "10"})
 
-    smart, baller = build({}), build({"work_mode": "baller"})
+    smart, baller = build({"privilege_level": "smart"}), build({"work_mode": "baller"})
     assert "**Smart**" in smart and "permission mode: smart" in smart and "{permission}" not in smart
     assert "10 tool steps" in smart and "32 tool steps" in baller
     assert "2-4 helpers" in smart and "2-8 helpers" in baller
@@ -276,3 +276,36 @@ def test_level_endpoint_keeps_the_older_switch_in_step(env):
         data = ann.put(f"/api/agent/chats/{chat_id}/prefs", json={"privilege_level": level}).get_json()
         assert data["chat"]["write_mode"] is write and data["prefs"]["privilege_level"] == level
     assert ann.put(f"/api/agent/chats/{chat_id}/prefs", json={"privilege_level": "god"}).status_code == 422
+
+
+def test_new_defaults_high_effort_auto_run_baller_and_reviewer(env):
+    boss, ann = env("boss"), env("ann")
+    settings = boss.get("/api/agent/config").get_json()["settings"]
+    assert settings["reasoning_effort"] == "high" and settings["permission_default"] == "auto"
+    assert settings["work_mode_default"] == "baller" and settings["hindsight_review"] == "on"
+    made = ann.post("/api/agent/chats", json={}).get_json()
+    assert made["prefs"]["work_mode"] == "baller"
+    assert ann.post("/api/agent/chats", json={"work_mode": "semi"}).get_json()["prefs"]["work_mode"] == "semi"
+    # "off" is an explicit choice; an empty value is the default (high)
+    assert boss.put("/api/agent/settings", json={"reasoning_effort": "off"}).get_json()["settings"]["reasoning_effort"] == "off"
+    assert boss.put("/api/agent/settings", json={"reasoning_effort": ""}).get_json()["settings"]["reasoning_effort"] == "high"
+    chat_id = made["chat"]["id"]
+    assert ann.put(f"/api/agent/chats/{chat_id}/prefs", json={"effort": "off"}).status_code == 200
+    # Superadmin stays an administrator's switch
+    assert ann.put(f"/api/agent/chats/{chat_id}/prefs", json={"superadmin": True}).status_code == 403
+
+
+def test_provider_is_hidden_from_non_admins_by_default(env):
+    boss, ann = env("boss"), env("ann")
+    boss.put("/api/agent/settings", json={"provider_label": "Secret Cloud", "base_url": "http://127.0.0.1:11434/v1",
+                                          "model": "tiny"})
+    seen = ann.get("/api/agent/config").get_json()
+    text = json.dumps(seen)
+    assert "Secret Cloud" not in text and "11434" not in text
+    assert seen["settings"]["provider_hidden"] is True and seen["settings"]["model"] == "tiny"
+    assert all(set(p) <= {"id", "label", "model", "fast_model", "main", "api_key_set"} for p in seen["profiles"])
+    assert "Secret Cloud" not in json.dumps(ann.get("/api/agent/settings").get_json())
+    assert "Secret Cloud" not in json.dumps(ann.get("/api/agent/setup").get_json())
+    assert "Secret Cloud" in json.dumps(boss.get("/api/agent/config").get_json())
+    boss.put("/api/agent/settings", json={"show_provider": True})
+    assert "Secret Cloud" in json.dumps(ann.get("/api/agent/config").get_json())

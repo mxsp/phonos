@@ -31,8 +31,22 @@ def find_repo():
 
 def load():
     STATE["repo"] = find_repo()
+    cache_dir = os.environ.get("DIFFDOCK_CACHE_DIR", "/cache")
+    sentinel = os.path.join(cache_dir, ".diffdock_warmup_ok")
+    if os.environ.get("PHONOS_SKIP_WARMUP_IF_CACHED") == "1" and (
+        os.path.isfile(sentinel) or os.path.isfile(os.path.join(cache_dir, ".phonos_cached"))
+    ):
+        return
     # A tiny docking run downloads the checkpoints and language-model weights.
     dock(WARMUP_PDB, "CCO", None, 1, 5)
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        tmp = sentinel + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("ok\n")
+        os.replace(tmp, sentinel)
+    except OSError:
+        pass
 
 
 def _config_with(poses, steps, workdir, no_final_step_noise=True):

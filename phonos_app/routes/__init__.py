@@ -34,6 +34,7 @@ from .api_search import *  # noqa: F401,F403 - Search endpoints for webapp rewor
 from .api_conversations import *  # noqa: F401,F403 - AI conversation management routes
 from .api_flows import register_flow_routes  # noqa: F401 - Flow management routes
 from .api_tutorial import *  # noqa: F401,F403 - Tutorial/onboarding routes
+from . import api_welcome  # noqa: F401 - First-login welcome wizard + research profile
 from .api_keys_management import *  # noqa: F401,F403 - API key management routes
 from .api_activity import *  # noqa: F401,F403 - Activity feed routes
 from .api_export import *  # noqa: F401,F403 - Project export routes
@@ -92,8 +93,8 @@ try:
     except Exception as edu_exc:  # noqa: BLE001
         import logging
         logging.getLogger(__name__).warning("Education routes unavailable: %s", edu_exc)
-    # Phonos Copilot is opt-in. ENABLE_COPILOT=true/false in the environment decides when set;
-    # otherwise an administrator switches it on in the Copilot tab (Settings → Enable Copilot).
+    # Phonos Pandora is opt-in. ENABLE_COPILOT=true/false in the environment decides when set;
+    # otherwise an administrator switches it on in the Pandora tab (Settings → Enable Pandora).
     # The routes are always registered; a blueprint gate answers 404 to non-admins while it is off.
     import os as _os
     _raw_copilot = _os.environ.get("ENABLE_COPILOT", "").strip().lower()
@@ -104,7 +105,7 @@ try:
         register_agent_routes(app)
     except Exception as agent_exc:  # noqa: BLE001
         import logging
-        logging.getLogger(__name__).warning("Phonos Copilot routes unavailable: %s", agent_exc)
+        logging.getLogger(__name__).warning("Phonos Pandora routes unavailable: %s", agent_exc)
     # Don't register user model routes here - it causes circular import
     # They will be registered in app.py after initialization
 except ImportError:

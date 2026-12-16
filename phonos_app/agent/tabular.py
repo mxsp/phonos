@@ -1,4 +1,4 @@
-"""Small CSV engine for Copilot: parse, filter, sort, select and aggregate.
+"""Small CSV engine for Pandora: parse, filter, sort, select and aggregate.
 
 Pure Python, no pandas.  Used by ``table_query`` and ``make_chart`` on CSV
 artifacts and workspace CSV files.  Inputs are size-limited so one call cannot

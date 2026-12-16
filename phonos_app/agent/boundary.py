@@ -1,7 +1,7 @@
 """The wall around a project: a chat in a project works with that project and nothing else.
 
 Membership does not matter here.  A user may belong to ten projects and an administrator can open
-all of them, but Copilot in project A must not read, list, quote or change anything of project B,
+all of them, but Pandora in project A must not read, list, quote or change anything of project B,
 because whatever it reads ends up in A's files, artifacts, graph and answers.
 
 Four layers, so that one forgotten check is not a leak:
@@ -93,7 +93,7 @@ def refusal(ctx, name: str, args: dict) -> str:
     if is_personal_chat(ctx) and (name in WRITES_INTO_PROJECT
                                   or (name in _WRITES_WITH_PROJECT_ARG and args.get("project_id") not in (None, ""))):
         return ("A personal chat cannot write into a project or start jobs there, so that data of one project never "
-                "reaches another. Tell the user to open Copilot inside the project.")
+                "reaches another. Tell the user to open Pandora inside the project.")
     return ""
 
 

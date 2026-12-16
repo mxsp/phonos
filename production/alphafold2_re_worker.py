@@ -11,6 +11,7 @@ import time
 import os
 import logging
 import threading
+import uuid
 import requests
 import redis
 from typing import Optional, Dict, Any, List
@@ -31,9 +32,9 @@ except ImportError:
 # AlphaFold2-RE is served via NVIDIA Health API with optional NVCF async polling.
 # API key must be generated from https://build.nvidia.com/deepmind/alphafold2
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
 NVIDIA_ALPHAFOLD2_URL = _nim_url(('alphafold2-re', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 NVIDIA_STATUS_URL = os.getenv(
     "ALPHAFOLD2_RE_STATUS_URL",
@@ -321,14 +322,19 @@ def call_alphafold2_re_api(
     if _key_missing(NVIDIA_ALPHAFOLD2_URL, NVIDIA_API_KEY):
         raise RuntimeError("NVIDIA_API_KEY is not configured")
 
+    is_nvidia = _is_nvidia_url(NVIDIA_ALPHAFOLD2_URL)
     headers = {
         **_auth_headers(NVIDIA_ALPHAFOLD2_URL, NVIDIA_API_KEY),
+        **_job_context_headers(NVIDIA_ALPHAFOLD2_URL),
         "Content-Type": "application/json",
         "Accept": "application/json",
+    }
+    if is_nvidia:
         # Short poll: get 202 + task ID quickly, then poll_nvcf_status handles
         # the long wait. Long values cause NVIDIA to drop the connection.
-        "NVCF-POLL-SECONDS": "30",
-    }
+        headers["NVCF-POLL-SECONDS"] = "30"
+    else:
+        headers.setdefault("Idempotency-Key", f"af2-{uuid.uuid4().hex}")
 
     # Set default databases if not provided
     if not databases:
@@ -372,12 +378,26 @@ def call_alphafold2_re_api(
     # connect timeout = 30s; read timeout = 90s (exceeds NVCF-POLL-SECONDS of 30)
     # NVIDIA should return 200 (small seq) or 202 (large seq) within 30s.
     for attempt in range(1, MAX_API_ATTEMPTS + 1):
-        response = requests.post(
-            url=NVIDIA_ALPHAFOLD2_URL,
-            headers=headers,
-            json=payload,
-            timeout=(30, _read_timeout(NVIDIA_ALPHAFOLD2_URL, 90))
-        )
+        try:
+            response = requests.post(
+                url=NVIDIA_ALPHAFOLD2_URL,
+                headers=headers,
+                json=payload,
+                timeout=(30, _read_timeout(NVIDIA_ALPHAFOLD2_URL, 90))
+            )
+        except requests.exceptions.ConnectionError as exc:
+            if attempt < MAX_API_ATTEMPTS:
+                delay = max(1.0, API_RETRY_DELAY_SECONDS * attempt)
+                logger.warning(
+                    "AlphaFold2-RE connection error on attempt %s/%s (%s); retrying in %.1fs",
+                    attempt,
+                    MAX_API_ATTEMPTS,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            raise
 
         if response.status_code == 200:
             content_type = response.headers.get("Content-Type", "")
@@ -408,7 +428,24 @@ def call_alphafold2_re_api(
             )
             return poll_nvcf_status(task_id, headers)
 
-        if _is_retryable_gateway_error(response) and attempt < MAX_API_ATTEMPTS:
+        if response.status_code in (429, 503) and attempt < MAX_API_ATTEMPTS:
+            try:
+                delay = min(60.0, max(1.0, float(response.headers.get("Retry-After") or 0)))
+            except (TypeError, ValueError):
+                delay = 0.0
+            if delay <= 0:
+                delay = max(1.0, API_RETRY_DELAY_SECONDS * attempt)
+            logger.warning(
+                "AlphaFold2-RE answered HTTP %s on attempt %s/%s; retrying in %.1fs",
+                response.status_code,
+                attempt,
+                MAX_API_ATTEMPTS,
+                delay,
+            )
+            time.sleep(delay)
+            continue
+
+        if is_nvidia and _is_retryable_gateway_error(response) and attempt < MAX_API_ATTEMPTS:
             logger.warning(
                 "AlphaFold2-RE gateway error on attempt %s/%s: HTTP %s with empty body; retrying in %.1fs",
                 attempt,

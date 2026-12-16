@@ -60,6 +60,38 @@ per session (last 500 messages). When a client reconnects, buffered messages
 are replayed so outputs produced while the tab was in the background or
 refreshing are not lost.
 
+### Kernel console (Terminal panel)
+
+The Terminal panel is a console onto the notebook kernel, not a shell inside
+the container. Every submitted block is an `execute_request` on the same
+kernel the cells use, so imports, variables, the working directory and the
+kernel's stdout/stderr are shared with the notebook.
+
+- Client → server: `console:execute` with `{session_id, code}`. The session
+  must belong to the requesting user; Wolfram/cloud (virtual) sessions and
+  dead kernels are rejected with `console:error`.
+- Server → client: `console:started` with `{msg_id, execution_count}`.
+  Streams, `execute_result`/`display_data` and tracebacks then arrive as the
+  normal `notebook:output` events; the client routes them to the console by
+  `msg_id` instead of a cell. `notebook:execute_reply` ends the run.
+- `input()`/`getpass()` prompts arrive as `notebook:input_request`; the reply
+  is the existing `notebook:input_reply` event.
+- Ctrl+C sends `notebook:interrupt`; the kernel's interrupted reply restores
+  the prompt. If no confirmation arrives within 10 s the client ends the run
+  itself, so a dead kernel cannot lock the panel.
+- Output a console line produces *after* its reply (a background thread, a
+  logging handler) is tagged `console_run` and rendered above the prompt
+  instead of being dropped.
+- Console runs are deliberately **not** written to the replay buffer (they
+  belong to no cell), so a page reload never replays shell history into the
+  notebook. Their `msg_id` markers expire after 5 minutes and are capped at
+  200 entries.
+- Input editing (history, cursor keys, `Shift+Enter` multi-line blocks, paste
+  blocks) happens in the browser; only complete blocks cross the socket.
+- The input row is redrawn from the prompt bookkeeping, so wrapped long lines,
+  window resizes and asynchronous output never corrupt the cursor position.
+  `getpass()` echoes one `*` per character.
+
 ### Wolfram Language runtime
 
 - Wolfram cells use the persistent `/evaluate-session` endpoint of the

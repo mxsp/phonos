@@ -101,10 +101,10 @@ def _ollama() -> Dict[str, Any]:
         "settings": [
             {"key": "context_length", "label": "Context length", "type": "choice", "default": "16384",
              "options": [{"value": v, "label": label} for v, label in (
-                 ("4096", "4K tokens (short questions)"), ("8192", "8K tokens"), ("16384", "16K tokens (Copilot)"),
+                 ("4096", "4K tokens (short questions)"), ("8192", "8K tokens"), ("16384", "16K tokens (Pandora)"),
                  ("32768", "32K tokens"), ("65536", "64K tokens"), ("131072", "128K tokens"))],
              "apply": {"env": "OLLAMA_CONTEXT_LENGTH"},
-             "help": "How much text the model sees at once. Copilot needs at least 16K; more takes more memory."},
+             "help": "How much text the model sees at once. Pandora needs at least 16K; more takes more memory."},
             {"key": "keep_alive", "label": "Keep a model in memory", "type": "choice", "default": "10m",
              "options": [{"value": "5m", "label": "5 minutes after the last answer"},
                          {"value": "10m", "label": "10 minutes"}, {"value": "1h", "label": "1 hour"},

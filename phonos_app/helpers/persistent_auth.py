@@ -377,18 +377,28 @@ def _auto_login() -> None:
         g._clear_remember = True
         return
 
-    row = db.execute(
-        'SELECT username, is_admin FROM users WHERE id = %s', (user_id,)
-    ).fetchone()
+    try:
+        row = db.execute(
+            'SELECT username, is_admin, system_role FROM users WHERE id = %s', (user_id,)
+        ).fetchone()
+    except Exception:
+        row = db.execute(
+            'SELECT username, is_admin FROM users WHERE id = %s', (user_id,)
+        ).fetchone()
     if not row:
         g._clear_remember = True
         return
+
+    row_keys = row.keys() if hasattr(row, 'keys') else ()
+    raw_role = row['system_role'] if 'system_role' in row_keys else None
+    is_admin = bool(row['is_admin']) or (raw_role == 'admin')
 
     session.clear()
     session.permanent = True
     session['user_id'] = user_id
     session['username'] = row['username']
-    session['is_admin'] = bool(row['is_admin'])
+    session['is_admin'] = is_admin
+    session['system_role'] = raw_role or ('admin' if is_admin else 'scientist')
     session['_remember_login'] = True
     if new_cookie:
         g._new_remember_cookie = new_cookie

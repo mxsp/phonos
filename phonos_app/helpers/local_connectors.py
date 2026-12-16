@@ -142,6 +142,9 @@ class LocalConnector(DatabaseConnector):
 class OfflineManager(PublicDatabaseManager):
     """Installed databases only. Caches are its own and start over when an installed copy changes."""
 
+    BROWSE = True             # an empty search lists the downloaded entries
+    MAX_OFFSET = 10_000       # local: no upstream limit, but "Load more" stays a browse, not an export
+
     def __init__(self):  # deliberately not calling super(): that would create the online connectors
         self._connectors = {name: LocalConnector(name) for name in _INFO}
         self._signature: Any = None
@@ -170,7 +173,13 @@ class OfflineManager(PublicDatabaseManager):
 
     def get_available_databases(self) -> List[Dict]:
         available = self.databases
-        return [describe(name) for name in _INFO if name in available]
+        found = _guard(local.installed)
+        return [dict(describe(name), packs=[_pack_summary(p) for p in found.get(name, [])]) for name in _INFO if name in available]
+
+
+def _pack_summary(row: Dict[str, Any]) -> Dict[str, Any]:
+    """What the Offline view shows about one downloaded pack."""
+    return {key: row.get(key) for key in ("id", "name", "entries", "bytes", "release", "installed_at")}
 
 
 def online_info(database: str) -> Dict[str, Any]:

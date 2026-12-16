@@ -84,10 +84,17 @@ TESTS=(
   tests/test_remote_links.py
   tests/test_cloud_workers.py
   tests/test_cloud_pool.py
+  tests/test_fyrefly_cloud.py
+  tests/test_ffc_costs.py
+  tests/test_ondemand.py
   tests/test_agent_crispr.py
   tests/test_alphagenome_and_af3.py
   tests/test_cellgemma_jobs.py
   tests/test_visualizer_workbench.py
+  tests/test_agent_harness_hardening.py
+  tests/test_fyrefly_hardening.py
+  tests/test_pandora_upgrades.py
+  tests/test_agent_helios.py
 )
 
 failed=()

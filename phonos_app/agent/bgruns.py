@@ -1,4 +1,4 @@
-"""Background runs: a Copilot turn that keeps working when the browser goes away.
+"""Background runs: a Pandora turn that keeps working when the browser goes away.
 
 The turn runs in a worker thread and pushes its events into a :class:`Run`
 buffer; the chat's SSE response only *reads* that buffer.  Closing the tab,
@@ -30,7 +30,7 @@ _LOCK = threading.Lock()
 
 # Events that describe progress, kept (briefly) in the run's status row.
 _STATUS_TYPES = {"tool_call", "tool_result", "approval", "plan", "artifact", "error", "done", "subagent_start",
-                 "subagent_done"}
+                 "subagent_done", "verifier"}
 
 
 class Run:
@@ -221,3 +221,38 @@ def latest(db, chat_id: int) -> dict | None:
             "finished_at": str(row.get("finished_at") or "")[:19] or None,
             "attached": bool(live and not live.done and live.readers),
             "stopping": bool(live and not live.done and live.stopping)}
+
+
+def running_chat_ids(db, user_id: int) -> set[int]:
+    """Chat IDs owned by ``user_id`` that currently have an active Pandora run."""
+    active: set[int] = set()
+    finished_here: set[int] = set()
+    with _LOCK:
+        _sweep()
+        for cid, run in _RUNS.items():
+            if run.user_id != user_id:
+                continue
+            if not run.done:
+                active.add(int(cid))
+            else:
+                finished_here.add(int(cid))
+    try:
+        ensure_schema(db)
+        rows = db.execute(
+            "SELECT DISTINCT chat_id, started_at FROM phonos_agent_runs "
+            "WHERE user_id = %s AND status = 'running'",
+            (int(user_id),),
+        ).fetchall()
+        for raw in rows:
+            item = as_dict(raw) or {}
+            cid = item.get("chat_id")
+            if cid is None:
+                continue
+            cid_int = int(cid)
+            if cid_int in finished_here:
+                continue
+            if _age_s(item.get("started_at")) <= STALE_AFTER_S:
+                active.add(cid_int)
+    except Exception:  # noqa: BLE001 - best-effort status hint
+        pass
+    return active

@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <title>FyreFly Cloud console - Phonos</title>
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/fyrefly_cloud_console.css') }}">
+</head>
+<body class="ffc-body">
+    {% if relay_only %}
+    <header class="ffc-relay-bar"><b>FYREFLY CLOUD</b><span class="ffc-muted">relay v{{ version }}</span>
+        <a href="/api/cloud/docs" class="ffc-btn">API docs</a><a href="/logout" class="ffc-btn">Sign out</a></header>
+    <style>.ffc-relay-bar{display:flex;gap:12px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--border-color,rgba(255,255,255,.2))}.ffc-relay-bar b{letter-spacing:.14em;font-size:12px;margin-right:auto}</style>
+    {% else %}
+    {% set admin_active = 'settings' %}
+    {% include 'partials/_admin_topbar.html' %}
+    {% endif %}
+    <main class="ffc-shell">
+        <div class="ffc-head">
+            <div>
+                <p class="ffc-eyebrow">FyreFly Cloud · local network only</p>
+                <h1>GPU pool, costs and API keys</h1>
+            </div>
+            <div class="ffc-head-actions">
+                <label class="ffc-muted" for="ffc-month">Month</label>
+                <input type="month" id="ffc-month" class="ffc-input">
+                <a class="ffc-btn" id="ffc-csv" href="#" download>Export CSV</a>
+                <button type="button" class="ffc-btn ffc-btn-danger" id="ffc-stopall">Stop everything now</button>
+            </div>
+        </div>
+        <div id="ffc-banner"></div>
+        <nav class="ffc-tabs" role="tablist" aria-label="Console sections">
+            <button type="button" class="ffc-tab" role="tab" data-tab="costs" aria-selected="true">Costs</button>
+            <button type="button" class="ffc-tab" role="tab" data-tab="gpus">Machines</button>
+            <button type="button" class="ffc-tab" role="tab" data-tab="market">GPUs, regions &amp; prices</button>
+            <button type="button" class="ffc-tab" role="tab" data-tab="keys">Accounts &amp; keys</button>
+            <button type="button" class="ffc-tab" role="tab" data-tab="alerts">Alerts <span class="ffc-badge" id="ffc-alert-count" hidden></span></button>
+            <button type="button" class="ffc-tab" role="tab" data-tab="settings">Pool settings</button>
+            <button type="button" class="ffc-tab" role="tab" data-tab="api">API</button>
+        </nav>
+        <section class="ffc-panel" data-panel="costs" role="tabpanel" aria-live="polite"><p class="ffc-empty">Loading…</p></section>
+        <section class="ffc-panel" data-panel="gpus" role="tabpanel" hidden></section>
+        <section class="ffc-panel" data-panel="market" role="tabpanel" hidden></section>
+        <section class="ffc-panel" data-panel="keys" role="tabpanel" hidden></section>
+        <section class="ffc-panel" data-panel="alerts" role="tabpanel" hidden></section>
+        <section class="ffc-panel" data-panel="settings" role="tabpanel" hidden></section>
+        <section class="ffc-panel" data-panel="api" role="tabpanel" hidden>
+            <div class="ffc-card">
+                <h2>FyreFly Cloud API v1</h2>
+                <p>Customers' Phonos instances (or their own scripts) call the API with a key from the <em>Accounts &amp; keys</em> tab.</p>
+                <div class="ffc-actions">
+                    <a class="ffc-btn ffc-btn-primary" href="/api/cloud/docs" target="_blank" rel="noopener">Open the API docs</a>
+                    <a class="ffc-btn" href="/api/cloud/v1/openapi.json" target="_blank" rel="noopener">openapi.json</a>
+                </div>
+                <p class="ffc-muted" style="margin-top:12px">Base address for clients on this network: <code id="ffc-base"></code></p>
+            </div>
+        </section>
+    </main>
+    <dialog class="ffc-dialog" id="ffc-dialog"><form method="dialog" id="ffc-dialog-form"></form></dialog>
+    <div class="ffc-toast" id="ffc-toast" role="status" hidden></div>
+    <script>window.FFC_CSRF = {{ csrf_token|tojson }};</script>
+    <script src="{{ url_for('static', filename='js/fyrefly_cloud_console.js') }}"></script>
+</body>
+</html>

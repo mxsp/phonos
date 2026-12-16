@@ -230,3 +230,29 @@ def test_a_reused_pid_does_not_count_as_the_old_owner():
     assert not process_claims.owner_alive(f"{host}:{pid}:{int(start) + 1}")
     assert not process_claims.owner_alive(DEAD)
     assert process_claims.owner_alive("elsewhere:1:1") and process_claims.owner_alive("garbage")
+
+
+def test_fyrefly_cloud_job_is_resubmitted_once(db_path, monkeypatch):
+    """Owner 2026-12-12: a job that waited for a FyreFly Cloud GPU is started again once after a restart."""
+    started = []
+    monkeypatch.setattr(inprocess_runner, "runs_on_fyrefly_cloud", lambda db, model: model == "type-9")
+    monkeypatch.setattr(inprocess_runner, "start", lambda app_, payload: started.append(payload["job_id"]))
+    with app.app_context():
+        _job("cloud-1")
+        _job("local-1", model="type-0")
+        for jid, model in (("cloud-1", "type-9"), ("local-1", "type-0")):
+            inprocess_runner.keep_payload(get_db(), {"job_id": jid, "model": model, "sequence": "MK"})
+            _claim(process_claims.INPROCESS_JOB, jid, DEAD)
+    startup_recovery.recover_interrupted_work(app)
+    assert started == ["cloud-1"]
+    with app.app_context():
+        assert _state("cloud-1")[0] == "queued" and "once" in _state("cloud-1")[1]
+        assert _state("local-1")[0] == "failed"  # not on FyreFly Cloud: unchanged behaviour
+        # interrupted again: no second resubmit, it fails
+        _claim(process_claims.INPROCESS_JOB, "cloud-1", DEAD)
+        get_db().execute("UPDATE jobs SET status = 'processing' WHERE job_id = 'cloud-1'")
+        get_db().commit()
+    startup_recovery.recover_interrupted_work(app)
+    assert started == ["cloud-1"]
+    with app.app_context():
+        assert _state("cloud-1")[0] == "failed"

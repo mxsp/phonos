@@ -464,6 +464,62 @@ class PhonosOSSImprovementsTestCase(unittest.TestCase):
         finally:
             backend.stop_container(cid)
 
+    def test_new_users_receive_default_hello_world_project(self) -> None:
+        from phonos_app.helpers.teams import (
+            DEFAULT_HELLO_WORLD_PROJECT_NAME,
+            ensure_default_hello_world_project,
+        )
+
+        with app.app_context():
+            db = get_db()
+            u1 = create_local_account(db, username="newhw1", password="HelloWorldPass!11", system_role="scientist")
+            u2 = create_local_account(db, username="newhw2", password="HelloWorldPass!22", system_role="scientist")
+            db.commit()
+
+            p1 = db.execute(
+                """
+                SELECT p.id, p.name, p.is_private, pa.role
+                FROM projects p
+                JOIN project_assignments pa ON pa.project_id = p.id
+                WHERE pa.user_id = %s
+                """,
+                (u1["id"],),
+            ).fetchall()
+            p2 = db.execute(
+                """
+                SELECT p.id, p.name, p.is_private, pa.role
+                FROM projects p
+                JOIN project_assignments pa ON pa.project_id = p.id
+                WHERE pa.user_id = %s
+                """,
+                (u2["id"],),
+            ).fetchall()
+
+            self.assertEqual(len(p1), 1)
+            self.assertEqual(p1[0]["name"], DEFAULT_HELLO_WORLD_PROJECT_NAME)
+            self.assertEqual(p1[0]["is_private"], 1)
+            self.assertEqual(p1[0]["role"], "Project Manager")
+
+            self.assertEqual(len(p2), 1)
+            self.assertEqual(p2[0]["name"], DEFAULT_HELLO_WORLD_PROJECT_NAME)
+            self.assertNotEqual(p1[0]["id"], p2[0]["id"])
+
+            # Idempotent: calling ensure_default_hello_world_project again returns the same project
+            same_id = ensure_default_hello_world_project(db, u1["id"])
+            self.assertEqual(same_id, p1[0]["id"])
+            count_after = db.execute(
+                "SELECT COUNT(*) as cnt FROM project_assignments WHERE user_id = %s",
+                (u1["id"],),
+            ).fetchone()["cnt"]
+            self.assertEqual(count_after, 1)
+
+        # Visible immediately via GET /api/projects for the newly created user (and isolated from u2)
+        self._login_as(u1["id"], "newhw1", role="scientist")
+        resp = self.client.get("/api/projects")
+        self.assertEqual(resp.status_code, 200)
+        names = [p["name"] for p in resp.get_json()]
+        self.assertEqual(names, [DEFAULT_HELLO_WORLD_PROJECT_NAME])
+
 
 if __name__ == "__main__":
     unittest.main()

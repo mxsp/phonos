@@ -7,16 +7,19 @@
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
-    <title data-i18n="viewUserModelOutput.pageTitle">Phonos - {{ job.name or 'Custom Model Output' }}</title>
+    <title>{% if job.name %}Phonos - {{ job.name }}{% else %}Phonos - Custom Model Output{% endif %}</title>
     <!-- Preload critical CSS -->
     <link rel="preload" href="{{ url_for('static', filename='css/app.css') }}" as="style">
     <link rel="preload" href="{{ url_for('static', filename='css/view_output.css') }}" as="style">
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/variables.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/view_output.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/custom_model_output.css') }}">
     <!-- Load scripts with defer to prevent blocking -->
     {% include '_molstar_head.html' %}
     {% include '_i18n_scripts.html' %}
+    <script defer src="{{ url_for('static', filename='js/custom_model_output.js') }}"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
@@ -42,7 +45,7 @@
                 <span class="separator">/</span>
                 <a href="/dashboard">{{ project_name }}</a>
                 <span class="separator">/</span>
-                <span class="current" data-i18n="customModelOutput.title">{{ job.name or 'Custom Model Output' }}</span>
+                <span class="current"{% if not job.name %} data-i18n="customModelOutput.title"{% endif %}>{{ job.name or 'Custom Model Output' }}</span>
             </div>
         </div>
         <div class="nav-right">
@@ -108,9 +111,10 @@
                             </div>
 
                             <!-- Error Message if Failed -->
-                            {% if job.status == 'failed' and result_data and result_data.error %}
-                            <div style="font-size: 12px; color: var(--accent-danger); background: rgba(239, 68, 68, 0.1); padding: 8px; border-radius: var(--r-ui, 0px); border: 1px solid rgba(239, 68, 68, 0.2);">
-                                {{ result_data.error }}
+                            {% set err_msg = (result_data.error or result_data.error_message or result_data.raw_output) if (result_data is mapping) else none %}
+                            {% if job.status == 'failed' and err_msg %}
+                            <div style="font-size: 12px; color: var(--accent-danger); background: rgba(239, 68, 68, 0.1); padding: 8px; border-radius: var(--r-ui, 0px); border: 1px solid rgba(239, 68, 68, 0.2); word-break: break-word;">
+                                {{ err_msg }}
                             </div>
                             {% endif %}
 
@@ -152,7 +156,7 @@
                                 </div>
                                 <div class="info-item" style="display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px;">
                                     <span style="color: var(--text-tertiary); flex-shrink: 0;" data-i18n="customModelOutput.created">Created</span>
-                                    <span style="color: var(--text-secondary); text-align: right;">{{ job.created_at.strftime('%b %d, %H:%M') if job.created_at else 'Unknown' }}</span>
+                                    <span style="color: var(--text-secondary); text-align: right;">{{ job.created_at.strftime('%b %d, %H:%M') if (job.created_at and job.created_at is not string) else ((job.created_at|string)[:16] if job.created_at else 'Unknown') }}</span>
                                 </div>
                                 {% if detected_format %}
                                 <div class="info-item" style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
@@ -257,7 +261,7 @@
                         </div>
                     </div>
 
-                    <div class="viz-panel">
+                    <div class="viz-panel{% if sidecar_metadata %} has-sidecar{% endif %}">
                         <!-- 3D Canvas -->
                         <div class="viz-main">
                             <div class="viewer-container">
@@ -370,7 +374,12 @@
                                         <div class="metric-label" data-i18n="customModelOutput.residues">Residues</div>
                                         <div class="metric-value" id="stat-residues">-</div>
                                     </div>
+                                    <div class="metric-card" id="stat-plddt-card" style="display: none; grid-column: span 2;">
+                                        <div class="metric-label">Avg pLDDT</div>
+                                        <div class="metric-value" id="stat-plddt">-</div>
+                                    </div>
                                 </div>
+                                <div id="structure-sidecar-panel"></div>
                             </div>
                         </div>
                     </div>
@@ -390,12 +399,9 @@
                             </svg>
                             <span data-i18n="customModelOutput.sequenceOutput">Sequence Output</span>
                         </h3>
-                        <div style="display: flex; gap: 8px;">
-                            <button class="btn btn-secondary btn-sm" onclick="toggleSeqColors()" data-i18n="customModelOutput.colorByType">Color by Type</button>
-                        </div>
                     </div>
                     <div class="card-body">
-                        <div id="sequence-display" class="sequence-container use-colors"></div>
+                        <div id="sequence-display"></div>
                     </div>
                 </div>
 
@@ -473,6 +479,8 @@
                                     {{ result_data.error }}
                                 {% elif result_data and result_data.error_message %}
                                     {{ result_data.error_message }}
+                                {% elif result_data and result_data.raw_output %}
+                                    {{ result_data.raw_output }}
                                 {% else %}
                                     <span data-i18n="customModelOutput.errorExecution">The custom model job encountered an error during execution.</span>
                                 {% endif %}
@@ -504,7 +512,7 @@
                             <p class="processing-message">
                                 {% if job.status == 'queued' %}
                                 <span data-i18n="customModelOutput.jobQueued">Your custom model job is queued and will start processing soon.</span>
-                                {% elif job.status == 'processing' %}
+                                {% elif job.status in ('processing', 'running') %}
                                 <span data-i18n="customModelOutput.jobProcessing">Your custom model job is currently being processed. This may take a few minutes.</span>
                                 {% else %}
                                 <span data-i18n="customModelOutput.jobPending">Your job is pending. Please wait...</span>
@@ -534,6 +542,8 @@
         const detectedFormat = {{ detected_format|tojson|safe if detected_format else 'null' }};
         const detectedContent = {{ detected_content|tojson|safe if detected_content else 'null' }};
         const resultData = {{ result_data|tojson|safe if result_data else '{}' }};
+        const sidecarMetadata = {{ sidecar_metadata|tojson|safe if sidecar_metadata else '{}' }};
+        const modelName = {{ user_model.name|tojson|safe if user_model and user_model.name else '""' }};
         const jobName = {{ job.name|tojson|safe if job.name else '"output"' }};
         const jobStatus = {{ job.status|tojson|safe }};
 
@@ -561,18 +571,25 @@
 
         // Initialize on load
         document.addEventListener('DOMContentLoaded', function() {
+            const cmo = window.PhonosCustomModelOutput;
             if (detectedFormat === 'pdb' || detectedFormat === 'cif') {
                 initViewer();
+                if (cmo && sidecarMetadata && Object.keys(sidecarMetadata).length > 0) {
+                    cmo.renderStructureSidecar(document.getElementById('structure-sidecar-panel'), sidecarMetadata);
+                }
             } else if (detectedFormat === 'fasta') {
-                renderSequence();
+                if (cmo) cmo.renderEnhancedFasta(document.getElementById('sequence-display'), detectedContent, { sidecar: sidecarMetadata, jobName: jobName });
+                else renderSequence();
             } else if (detectedFormat === 'sdf') {
-                renderSdf();
+                if (cmo) cmo.renderEnhancedSdf(document.getElementById('sdf-display'), detectedContent, { sidecar: sidecarMetadata, jobName: jobName });
+                else renderSdf();
             } else if (resultData && Object.keys(resultData).length > 0) {
-                renderJson();
+                if (cmo) cmo.renderStructuredJson(document.getElementById('json-display'), resultData, { jobName: jobName, modelName: modelName });
+                else renderJson();
             }
 
-            // Auto-refresh for processing jobs
-            if (['pending', 'queued', 'processing'].includes(jobStatus)) {
+            // Auto-refresh for processing / running jobs
+            if (['pending', 'queued', 'processing', 'running'].includes(jobStatus)) {
                 setTimeout(() => location.reload(), 10000);
             }
         });
@@ -630,6 +647,36 @@
 
             if (atomEl) atomEl.textContent = (atomCount + hetatmCount).toLocaleString();
             if (resEl) resEl.textContent = residues.size.toLocaleString();
+
+            // Extract mean pLDDT from PDB CA B-factors when present (ESMFold, OmegaFold, AlphaFold2)
+            if (detectedFormat === 'pdb') {
+                const seenCa = new Set();
+                const bvals = [];
+                (detectedContent.match(/^ATOM.*$/gm) || []).forEach(line => {
+                    if (line.length < 66) return;
+                    if (line.substring(12, 16).trim() !== 'CA') return;
+                    const key = line.substring(21, 27);
+                    if (seenCa.has(key)) return;
+                    seenCa.add(key);
+                    const b = parseFloat(line.substring(60, 66).trim());
+                    if (Number.isFinite(b) && b >= 0 && b <= 100) bvals.push(b);
+                });
+                // Only display when B-factors vary (not a constant placeholder like 0.00 or 50.00)
+                if (bvals.length >= 3) {
+                    const mn = Math.min(...bvals), mx = Math.max(...bvals);
+                    if (mx > mn + 0.01) {
+                        const scale = mx <= 1.05 ? 100 : 1;
+                        const avg = (bvals.reduce((a, b) => a + b, 0) / bvals.length) * scale;
+                        const pCard = document.getElementById('stat-plddt-card');
+                        const pVal = document.getElementById('stat-plddt');
+                        if (pCard && pVal) {
+                            pVal.textContent = avg.toFixed(1) + '%';
+                            pVal.style.color = avg >= 70 ? 'var(--accent-success)' : (avg >= 50 ? 'var(--accent-warning)' : 'var(--accent-danger)');
+                            pCard.style.display = '';
+                        }
+                    }
+                }
+            }
         }
 
         // Set visualization style (PhonosViewer)
@@ -839,14 +886,7 @@
 
         function takeScreenshot() {
             if (!viewer) return;
-            var imgData = viewer.screenshot();
-            if (imgData) {
-                var link = document.createElement('a');
-                link.href = imgData;
-                link.download = jobName + '_screenshot.png';
-                link.click();
-                showToast(window.i18n ? window.i18n.t('viewUserModelOutput.screenshotSaved') : 'Screenshot saved');
-            }
+            viewer.screenshot({ scale: 2 });
         }
 
         function toggleVizSidebar() {
@@ -985,14 +1025,14 @@
         function buildTable(rows) {
             const cols = [];
             rows.forEach(r => Object.keys(r).forEach(k => { if (!cols.includes(k) && cols.length < 12) cols.push(k); }));
-            const wrap = el('div', undefined, 'overflow:auto;max-height:420px;border:1px solid var(--color-border);');
+            const wrap = el('div', undefined, 'overflow:auto;max-height:420px;border:1px solid var(--border-color);');
             const table = el('table', undefined, 'width:100%;border-collapse:collapse;font-size:0.85rem;');
             const head = el('tr');
-            cols.forEach(c => head.appendChild(el('th', c, 'text-align:left;padding:6px 10px;position:sticky;top:0;background:var(--color-bg-secondary);border-bottom:1px solid var(--color-border);')));
+            cols.forEach(c => head.appendChild(el('th', c, 'text-align:left;padding:6px 10px;position:sticky;top:0;background:var(--bg-elevated);border-bottom:1px solid var(--border-color);')));
             table.appendChild(head);
             rows.slice(0, 200).forEach(r => {
                 const tr = el('tr');
-                cols.forEach(c => tr.appendChild(el('td', cellText(r[c]), 'padding:5px 10px;border-bottom:1px solid var(--color-border);font-family:var(--font-mono, monospace);vertical-align:top;')));
+                cols.forEach(c => tr.appendChild(el('td', cellText(r[c]), 'padding:5px 10px;border-bottom:1px solid var(--border-color);font-family:var(--font-mono, monospace);vertical-align:top;')));
                 table.appendChild(tr);
             });
             wrap.appendChild(table);
@@ -1004,14 +1044,14 @@
             const block = el('div', undefined, 'margin-bottom:var(--space-4);');
             block.appendChild(el('div', key.replace(/_/g, ' '), 'font-weight:600;margin-bottom:4px;text-transform:capitalize;'));
             if (Array.isArray(value) && value.length && value.every(x => x && typeof x === 'object' && !Array.isArray(x))) {
-                block.appendChild(el('div', value.length + (value.length === 1 ? ' entry' : ' entries'), 'font-size:0.8rem;color:var(--color-text-muted);margin-bottom:4px;'));
+                block.appendChild(el('div', value.length + (value.length === 1 ? ' entry' : ' entries'), 'font-size:0.8rem;color:var(--text-tertiary);margin-bottom:4px;'));
                 block.appendChild(buildTable(value));
             } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-                const inner = el('div', undefined, 'padding-left:var(--space-3);border-left:2px solid var(--color-border);');
+                const inner = el('div', undefined, 'padding-left:var(--space-3);border-left:2px solid var(--border-color);');
                 Object.entries(value).forEach(([k, v]) => inner.appendChild(renderValue(k, v, depth + 1)));
                 block.appendChild(inner);
             } else if (typeof value === 'string' && value.length > 500) {
-                block.appendChild(el('div', '[' + value.length.toLocaleString() + ' characters, see Download]', 'color:var(--color-text-muted);'));
+                block.appendChild(el('div', '[' + value.length.toLocaleString() + ' characters, see Download]', 'color:var(--text-tertiary);'));
             } else {
                 block.appendChild(el('div', cellText(value), 'font-family:var(--font-mono, monospace);word-break:break-word;'));
             }

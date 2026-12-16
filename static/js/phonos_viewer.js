@@ -197,6 +197,22 @@
        color theme. Overlay layers use COLOR_THEME_MAP as a neutral base, then the
        overpaint is re-applied on top after every rebuild/theme change. */
     var OVERPAINT_SCHEMES = { plddt: 1, charge: 1, bfactor: 1 };
+    // Per-entry (overlay structure) schemes have to be representation themes: the
+    // overpaint path (visual.select) only ever paints the PDBe-managed primary
+    // structure. These native themes give an overlay the closest equivalent.
+    var COLOR_THEME_MAP_ENTRY = {
+        chainid: 'chain-id',
+        chain: 'chain-id',
+        rainbow: 'sequence-id',
+        hydrophobicity: 'hydrophobicity',
+        secondary: 'secondary-structure',
+        secondary_structure: 'secondary-structure',
+        bfactor: 'uncertainty',
+        charge: 'partial-charge',
+        plddt: 'uncertainty',
+        element: 'element-symbol',
+        'default': 'element-symbol'
+    };
 
     /* '#rrggbb' → Mol* Color (an 0xRRGGBB integer). Returns null when invalid. */
     function hexToMolColor(hex) {
@@ -1285,6 +1301,12 @@
         this._customSelectData = null;
         this._sceneEntries = [];
         this._sceneNextId = 1;
+        // Id of the scene entry the appearance/selection controls edit. The scene
+        // tree sets this when the user picks a structure; everything that changes
+        // a single structure (style, colour, opacity, residue focus, sequence/2D
+        // analysis) resolves its target through it instead of assuming index 0.
+        this._activeEntryId = null;
+        this._layerReps = {};
         this._measurements = [];
         this._measurementNextId = 1;
         this._interactionBondRefs = [];
@@ -1843,7 +1865,7 @@
         // Fresh base structure replaces the whole scene — any previously
         // raw-builder-appended ligands are gone, so drop their restore records.
         this._appendedRaw = [];
-        this._sceneEntries = [{
+        var primaryEntry = {
             id: 'entry-' + (this._sceneNextId++),
             label: options.label || options.fileName || 'Primary Structure',
             format: format,
@@ -1853,8 +1875,14 @@
             opacity: 1,
             color: null,
             structureIndex: 0,
-            isPrimary: true
-        }];
+            structureRef: null,
+            isPrimary: true,
+            _layerReps: {}
+        };
+        this._sceneEntries = [primaryEntry];
+        // A freshly loaded base structure becomes the edit target, so appearance
+        // changes after a load never land on a structure that is already gone.
+        this._activeEntryId = primaryEntry.id;
         // A custom (rainbow / hydrophobicity) overpaint was built from the previous
         // structure's sequence — discard it so a restyle of THIS structure (before the
         // caller rebuilds the scheme) can't replay stale per-residue colors.
@@ -1971,6 +1999,18 @@
                 });
             });
         }, true).then(function (r) {
+            // Bind the primary scene entry to the Mol* structure object that was just
+            // created. Without this ref the entry could only be resolved by its index,
+            // which silently edited the wrong structure once the hierarchy order
+            // changed (append/remove/alignment).
+            try {
+                var structsAfterLoad = self._currentMolstarStructures();
+                var structCell = structsAfterLoad[0] && structsAfterLoad[0].cell;
+                if (structCell && structCell.transform) {
+                    primaryEntry.structureRef = structCell.transform.ref;
+                    primaryEntry.structureIndex = 0;
+                }
+            } catch (e) { console.warn('[PhonosViewer] primary structure ref capture failed', e); }
             // Apply the default (pLDDT when available) or the user's persisted scheme to
             // the freshly loaded structure, as a separate queued op once it has rendered.
             return Promise.resolve(self._applyInitialColor()).then(function () { return r; });
@@ -2133,11 +2173,13 @@
             style: options.style || (_isSmallMoleculeFormat(format) ? 'ball-and-stick' : 'cartoon'),
             opacity: typeof options.opacity === 'number' ? options.opacity : 1,
             color: options.color || null,
+            structureIndex: (this._sceneEntries || []).length,
             structureRef: null,
-            isPrimary: false
+            isPrimary: false,
+            _layerReps: {}
         };
         if (!this._appendedRaw) this._appendedRaw = [];
-        this._appendedRaw.push({ data: data, format: format, options: options });
+        this._appendedRaw.push({ data: data, format: format, options: options, entryId: entry.id });
         this._sceneEntries.push(entry);
 
         return this._queueVisualUpdate(function () {
@@ -2145,6 +2187,11 @@
                 if (structObj && structObj.cell && structObj.cell.transform) {
                     entry.structureRef = structObj.cell.transform.ref;
                 }
+                // Re-derive indices from the live hierarchy so removing/readding
+                // structures never leaves an entry pointing at a stale position.
+                self._syncSceneStructureIndexes();
+                // A structure the user just added is the one they want to edit.
+                self._activeEntryId = entry.id;
                 if (!options.keepCamera && typeof self.resetView === 'function') {
                     try { self.resetView(); } catch (e) {}
                 }
@@ -2165,28 +2212,104 @@
         return (this._sceneEntries || []).slice();
     };
 
+    /* ---- Active scene entry ------------------------------------------------ */
+
+    PhonosViewer.prototype._currentMolstarStructures = function () {
+        var plugin = this.instance && this.instance.plugin;
+        var current = plugin && plugin.managers && plugin.managers.structure &&
+            plugin.managers.structure.hierarchy && plugin.managers.structure.hierarchy.current;
+        return (current && current.structures) || [];
+    };
+
+    PhonosViewer.prototype.getSceneEntry = function (id) {
+        var entries = this._sceneEntries || [];
+        for (var i = 0; i < entries.length; i++) {
+            if (entries[i].id === id) return entries[i];
+        }
+        return null;
+    };
+
+    /* The scene entry the appearance/selection controls currently edit. Falls back
+       to the primary entry so the viewer works before any explicit selection. */
+    PhonosViewer.prototype.getActiveEntryId = function () {
+        var entries = this._sceneEntries || [];
+        if (!entries.length) return null;
+        var active = this.getSceneEntry(this._activeEntryId);
+        if (!active) {
+            for (var i = 0; i < entries.length; i++) {
+                if (entries[i].isPrimary) { active = entries[i]; break; }
+            }
+            if (!active) active = entries[0];
+            this._activeEntryId = active.id;
+        }
+        return active.id;
+    };
+
+    PhonosViewer.prototype.getActiveEntry = function () {
+        return this.getSceneEntry(this.getActiveEntryId());
+    };
+
+    PhonosViewer.prototype.setActiveEntry = function (id) {
+        var entry = this.getSceneEntry(id);
+        if (!entry) return null;
+        this._activeEntryId = entry.id;
+        return entry;
+    };
+
+    PhonosViewer.prototype.isPrimaryEntryActive = function () {
+        var entry = this.getActiveEntry();
+        return !entry || !!entry.isPrimary;
+    };
+
+    /* Re-derive each entry's position in the live Mol* hierarchy. Scenes change
+       when structures are appended, removed, aligned or reloaded, so the position
+       recorded at append time is only a fallback for entries without a ref. */
+    PhonosViewer.prototype._syncSceneStructureIndexes = function () {
+        var structs = this._currentMolstarStructures();
+        var byRef = {};
+        for (var i = 0; i < structs.length; i++) {
+            var ref = structs[i] && structs[i].cell && structs[i].cell.transform && structs[i].cell.transform.ref;
+            if (ref != null) byRef[ref] = i;
+        }
+        (this._sceneEntries || []).forEach(function (entry) {
+            var idx;
+            if (entry.structureRef != null && byRef[entry.structureRef] !== undefined) {
+                idx = byRef[entry.structureRef];
+            } else if (entry.structureRef == null && typeof entry.structureIndex === 'number' &&
+                       structs[entry.structureIndex]) {
+                idx = entry.structureIndex;
+            }
+            entry._resolvedStructureIndex = (idx === undefined ? -1 : idx);
+        });
+    };
+
+    PhonosViewer.prototype.getActiveStructureIndex = function () {
+        this._syncSceneStructureIndexes();
+        var entry = this.getActiveEntry();
+        return (entry && typeof entry._resolvedStructureIndex === 'number' && entry._resolvedStructureIndex >= 0)
+            ? entry._resolvedStructureIndex : 0;
+    };
+
     PhonosViewer.prototype._resolveMolstarStructure = function (idOrIndex) {
         var plugin = this.instance && this.instance.plugin;
-        var structs = plugin && plugin.managers && plugin.managers.structure &&
-            plugin.managers.structure.hierarchy && plugin.managers.structure.hierarchy.current &&
-            plugin.managers.structure.hierarchy.current.structures;
-        if (!structs || !structs.length) return { plugin: plugin, struct: null, entry: null };
-        var idx = -1;
+        var structs = this._currentMolstarStructures();
+        if (!structs.length) return { plugin: plugin, struct: null, entry: null };
+        this._syncSceneStructureIndexes();
+        var entries = this._sceneEntries || [];
         var entry = null;
-        if (typeof idOrIndex === 'number') {
+        var idx = -1;
+        if (idOrIndex == null || idOrIndex === 'active') {
+            entry = this.getActiveEntry();
+            idx = entry ? entries.indexOf(entry) : -1;
+        } else if (typeof idOrIndex === 'number') {
             idx = idOrIndex;
-            entry = (this._sceneEntries || [])[idx] || null;
+            entry = entries[idx] || null;
         } else {
-            for (var i = 0; i < (this._sceneEntries || []).length; i++) {
-                if (this._sceneEntries[i].id === idOrIndex) {
-                    entry = this._sceneEntries[i];
-                    idx = i;
-                    break;
-                }
-            }
+            entry = this.getSceneEntry(idOrIndex);
+            idx = entry ? entries.indexOf(entry) : -1;
         }
         var struct = null;
-        if (entry && entry.structureRef) {
+        if (entry && entry.structureRef != null) {
             for (var j = 0; j < structs.length; j++) {
                 if (structs[j].cell && structs[j].cell.transform &&
                     structs[j].cell.transform.ref === entry.structureRef) {
@@ -2195,8 +2318,21 @@
                 }
             }
         }
-        if (!struct && idx >= 0 && idx < structs.length) struct = structs[idx];
-        return { plugin: plugin, struct: struct, entry: entry, index: idx };
+        // Ref missing (load still settling / legacy entry): positional fallback.
+        // Never fall back to structs[0] for an entry that HAS a ref but whose ref was
+        // not found — that was the "appearance changes the wrong structure" bug.
+        if (!struct && entry && entry.structureRef == null &&
+            typeof entry.structureIndex === 'number') {
+            struct = structs[entry.structureIndex] || null;
+        }
+        if (!struct && !entry && idx >= 0) struct = structs[idx] || null;
+        return {
+            plugin: plugin,
+            struct: struct,
+            entry: entry,
+            index: (entry && typeof entry._resolvedStructureIndex === 'number' && entry._resolvedStructureIndex >= 0)
+                ? entry._resolvedStructureIndex : idx
+        };
     };
 
     PhonosViewer.prototype.setStructureVisible = function (idOrIndex, visible) {
@@ -2269,6 +2405,10 @@
 
         return this._queueVisualUpdate(function () {
             var builders = plugin.builders.structure;
+            // clear() drops every representation of this structure, including any
+            // overlay-layer reps, so the per-entry layer registry must be reset too.
+            if (entry) entry._layerReps = {};
+            if (entry && entry.id === self.getActiveEntryId()) self._layerReps = {};
             return plugin.managers.structure.component.clear([struct]).then(function () {
                 return builders.tryCreateComponentStatic(struct.cell, 'polymer').then(function (poly) {
                     var target = poly ? 'polymer' : 'all';
@@ -2297,10 +2437,63 @@
         }, false);
     };
 
+    /* Smoothly change a whole structure's opacity without rebuilding it. */
+    PhonosViewer.prototype.setStructureOpacity = function (idOrIndex, opacity) {
+        var resolved = this._resolveMolstarStructure(idOrIndex);
+        if (!resolved.struct || !resolved.struct.components) return Promise.resolve(false);
+        var a = Math.max(0, Math.min(1, (typeof opacity === 'number' ? opacity : 1)));
+        if (resolved.entry) resolved.entry.opacity = a;
+        var self = this;
+        var cells = [];
+        resolved.struct.components.forEach(function (c) {
+            (c.representations || []).forEach(function (r) {
+                if (r.cell) cells.push(r.cell);
+            });
+        });
+        return Promise.all(cells.map(function (cell) {
+            return self._updateRepTransform(cell, function (old) {
+                return Object.assign({}, old, {
+                    type: Object.assign({}, old.type, {
+                        params: Object.assign({}, old.type && old.type.params, { alpha: a })
+                    })
+                });
+            });
+        }));
+    };
+
+    /* Smoothly set a whole structure's solid colour without rebuilding it. */
+    PhonosViewer.prototype.setStructureColor = function (idOrIndex, hex) {
+        var resolved = this._resolveMolstarStructure(idOrIndex);
+        if (!resolved.struct || !resolved.struct.components) return Promise.resolve(false);
+        var molColor = hexToMolColor(hex);
+        if (molColor == null) return Promise.resolve(false);
+        if (resolved.entry) resolved.entry.color = hex;
+        var self = this;
+        var cells = [];
+        resolved.struct.components.forEach(function (c) {
+            (c.representations || []).forEach(function (r) {
+                if (r.cell) cells.push(r.cell);
+            });
+        });
+        return Promise.all(cells.map(function (cell) {
+            return self._updateRepTransform(cell, function (old) {
+                return Object.assign({}, old, {
+                    colorTheme: { name: 'uniform', params: { value: molColor } }
+                });
+            });
+        }));
+    };
+
     PhonosViewer.prototype.removeStructure = function (idOrIndex) {
         var resolved = this._resolveMolstarStructure(idOrIndex);
         if (!resolved.plugin || !resolved.struct) return Promise.resolve(false);
         if (resolved.entry && resolved.entry.isPrimary) return Promise.resolve(false);
+        if (resolved.entry && resolved.entry.id === this._activeEntryId) {
+            // The edit target is going away — fall back to the primary structure.
+            var primary = null;
+            (this._sceneEntries || []).forEach(function (e) { if (e.isPrimary) primary = e; });
+            this._activeEntryId = primary ? primary.id : null;
+        }
         if (resolved.index >= 0) {
             this._sceneEntries.splice(resolved.index, 1);
         }
@@ -2309,8 +2502,9 @@
                 return item.data !== resolved.entry.rawData;
             });
         }
+        var self = this;
         return Promise.resolve(resolved.plugin.managers.structure.hierarchy.remove([resolved.struct], false))
-            .then(function () { return true; })
+            .then(function () { self._syncSceneStructureIndexes(); return true; })
             .catch(function () { return false; });
     };
 
@@ -3247,16 +3441,28 @@
             p.managers.structure.hierarchy && p.managers.structure.hierarchy.current);
     };
 
-    /* Render an arbitrary set of overlaid display layers on the current structure.
-         layers:     [{ type, on, opacity(0..1), color('#rrggbb'|null) }]   (polymer/all target)
-         ligandLayer:{ on, style, opacity(0..1), color('#rrggbb'|null) }    (ligand target)
+    /* Render an arbitrary set of overlaid display layers on ONE structure.
+         layers:      [{ type, on, opacity(0..1), color('#rrggbb'|null) }]  (polymer/all target)
+         ligandLayer: { on, style, opacity(0..1), color('#rrggbb'|null) }   (ligand target)
          colorScheme: key driving 'Auto' (null color) layers — see COLOR_THEME_MAP
-       Falls back to a single PDBeMolstar visualStyle when the raw API is unavailable
-       or any step throws, so the viewer never ends up blank. */
-    PhonosViewer.prototype.setDisplayLayers = function (layers, ligandLayer, colorScheme) {
+         entryId:     scene entry to rebuild (default: the active entry)
+       Only the targeted structure is rebuilt, so the other loaded structures keep
+       their own style, colour, opacity and visibility. */
+    PhonosViewer.prototype.setDisplayLayers = function (layers, ligandLayer, colorScheme, entryId) {
         var self = this;
+        // Keep the scene entry in step with what is rendered so the SCENE row
+        // (style dropdown / colour swatch / opacity) reflects the active structure.
+        var targetEntry = this.getSceneEntry(entryId == null ? this.getActiveEntryId() : entryId);
+        if (targetEntry) {
+            var firstOn = (layers || []).filter(function (l) { return l && l.on; })[0];
+            if (firstOn) {
+                targetEntry.style = firstOn.type === 'stick' ? 'ball-and-stick' : firstOn.type;
+                if (typeof firstOn.opacity === 'number') targetEntry.opacity = firstOn.opacity;
+                targetEntry.color = firstOn.color || null;
+            }
+        }
         return this._queueVisualUpdate(function () {
-            return self._applyDisplayLayers(layers, ligandLayer, colorScheme);
+            return self._applyDisplayLayers(layers, ligandLayer, colorScheme, entryId);
         }, false);
     };
 
@@ -3267,16 +3473,32 @@
         return this._reloadCurrentStructure();
     };
 
-    PhonosViewer.prototype._applyDisplayLayers = function (layers, ligandLayer, colorScheme) {
+    PhonosViewer.prototype._applyDisplayLayers = function (layers, ligandLayer, colorScheme, entryId) {
         var self = this;
-        if (!this.supportsDisplayLayers()) return this._fallbackSingleStyle(layers);
+        if (!this.supportsDisplayLayers()) return Promise.resolve(false);
 
         var plugin = this.instance.plugin;
-        var current = plugin.managers.structure.hierarchy.current;
-        var structures = current && current.structures;
-        if (!structures || !structures.length) return Promise.resolve(false);
+        var resolved = this._resolveMolstarStructure(entryId == null ? 'active' : entryId);
+        var structure = resolved.struct;
+        var targetEntry = resolved.entry || null;
+        if (!structure || !structure.cell) return Promise.resolve(false);
 
-        var themeName = COLOR_THEME_MAP[colorScheme] || 'chain-id';
+        var isPrimaryTarget = !targetEntry || !!targetEntry.isPrimary;
+        if (targetEntry) {
+            targetEntry._displayConfig = {
+                layers: (layers || []).map(function (l) {
+                    return { type: l.type, on: !!l.on, opacity: l.opacity, color: l.color };
+                }),
+                ligandLayer: ligandLayer ? Object.assign({}, ligandLayer) : null,
+                colorScheme: colorScheme
+            };
+            targetEntry._colorScheme = colorScheme;
+        }
+        // The overpaint workers below only paint the primary structure
+        // (visual.select); overlay structures get equivalent native themes.
+        var themeName = (isPrimaryTarget
+            ? COLOR_THEME_MAP[colorScheme]
+            : COLOR_THEME_MAP_ENTRY[colorScheme]) || 'chain-id';
         var addRep = plugin.builders.structure.representation.addRepresentation.bind(
             plugin.builders.structure.representation);
         var mkComp = plugin.builders.structure.tryCreateComponentStatic.bind(
@@ -3294,9 +3516,11 @@
         };
 
         self._layerColorScheme = colorScheme;
-        // Record the engine-level scheme tag (without claiming a user pick) so an
-        // overlay→single transition's reload re-applies the right overpaint.
-        self._colorScheme = colorSchemeTag(colorScheme);
+        if (isPrimaryTarget) {
+            // Record the engine-level scheme tag (without claiming a user pick) so an
+            // overlay→single transition's reload re-applies the right overpaint.
+            self._colorScheme = colorSchemeTag(colorScheme);
+        }
 
         // `added` lives in the OUTER scope rather than being read off the build's
         // return value: plugin.dataTransaction() awaits its callback but resolves to
@@ -3307,55 +3531,45 @@
         // were torn down by the fallback reload, and _layerReps was left stale.
         // Capturing the count via closure makes it independent of dataTransaction.
         var added = 0;
-        // When independent overlay structures are loaded via appendStructure(),
-        // only rebuild the primary structure (index 0) so overlays retain their
-        // own independent styles, colors, and opacities.
-        var targetCount = (self._sceneEntries && self._sceneEntries.length > 1) ? 1 : structures.length;
+        var repStore = {};
         var build = async function () {
-            // Reset the per-layer representation registry INSIDE the async build
-            // so in-place opacity/colour updates queued between now and the first
-            // await don't see an empty registry and trigger a redundant full rebuild.
-            self._layerReps = {};
             added = 0;
-            for (var si = 0; si < targetCount; si++) {
-                var structure = structures[si];
-                try { await plugin.managers.structure.component.clear([structure]); } catch (e) {}
+            try { await plugin.managers.structure.component.clear([structure]); } catch (e) {}
 
-                var ref = structure.cell;
-                var baseComp = null;
-                var hasPolymer = false;
-                try { baseComp = await mkComp(ref, 'polymer'); } catch (e) {}
-                if (baseComp) { hasPolymer = true; }
-                else { try { baseComp = await mkComp(ref, 'all'); } catch (e) {} }
+            var ref = structure.cell;
+            var baseComp = null;
+            var hasPolymer = false;
+            try { baseComp = await mkComp(ref, 'polymer'); } catch (e) {}
+            if (baseComp) { hasPolymer = true; }
+            else { try { baseComp = await mkComp(ref, 'all'); } catch (e) {} }
 
-                if (baseComp) {
-                    for (var li = 0; li < (layers || []).length; li++) {
-                        var layer = layers[li];
-                        if (!layer || !layer.on) continue;
-                        try {
-                            var sel = await addRep(baseComp, repFor(layer.type, layer.opacity, layer.color, themeName));
-                            if (si === 0) self._layerReps[layer.type] = sel;
-                            added++;
-                        } catch (e) { console.warn('[PhonosViewer] addRepresentation failed:', layer.type, e); }
-                    }
+            if (baseComp) {
+                for (var li = 0; li < (layers || []).length; li++) {
+                    var layer = layers[li];
+                    if (!layer || !layer.on) continue;
+                    try {
+                        var sel = await addRep(baseComp, repFor(layer.type, layer.opacity, layer.color, themeName));
+                        repStore[layer.type] = sel;
+                        added++;
+                    } catch (e) { console.warn('[PhonosViewer] addRepresentation failed:', layer.type, e); }
                 }
+            }
 
-                // The separate ligand layer only makes sense when there's a distinct
-                // polymer to contrast it against. For a bare small molecule the base
-                // component is already 'all', so a 'ligand' layer would double-render
-                // (z-fighting) the same atoms — skip it.
-                if (ligandLayer && ligandLayer.on !== false && hasPolymer) {
-                    var ligComp = null;
-                    try { ligComp = await mkComp(ref, 'ligand'); } catch (e) {}
-                    if (ligComp) {
-                        try {
-                            var ligSel = await addRep(ligComp, repFor(
-                                ligandLayer.style || 'ball-and-stick',
-                                ligandLayer.opacity, ligandLayer.color, 'element-symbol'));
-                            if (si === 0) self._layerReps.__ligand = ligSel;
-                            added++;
-                        } catch (e) { console.warn('[PhonosViewer] ligand addRepresentation failed:', e); }
-                    }
+            // The separate ligand layer only makes sense when there's a distinct
+            // polymer to contrast it against. For a bare small molecule the base
+            // component is already 'all', so a 'ligand' layer would double-render
+            // (z-fighting) the same atoms — skip it.
+            if (ligandLayer && ligandLayer.on !== false && hasPolymer) {
+                var ligComp = null;
+                try { ligComp = await mkComp(ref, 'ligand'); } catch (e) {}
+                if (ligComp) {
+                    try {
+                        var ligSel = await addRep(ligComp, repFor(
+                            ligandLayer.style || 'ball-and-stick',
+                            ligandLayer.opacity, ligandLayer.color, 'element-symbol'));
+                        repStore.__ligand = ligSel;
+                        added++;
+                    } catch (e) { console.warn('[PhonosViewer] ligand addRepresentation failed:', e); }
                 }
             }
             return added;
@@ -3367,29 +3581,89 @@
             : build();
 
         return Promise.resolve(run).then(function () {
-            if (!added) return self._fallbackSingleStyle(layers);
+            // Record the reps for the structure that was actually rebuilt so
+            // in-place opacity/colour edits target the right entries.
+            if (targetEntry) targetEntry._layerReps = repStore;
+            if (!targetEntry || targetEntry.id === self.getActiveEntryId() || resolved.index === 0) {
+                self._layerReps = repStore;
+            }
+            if (!added) {
+                // Nothing rendered: only the single-structure case can safely fall
+                // back to a native preset (a reload would wipe the other entries).
+                if (isPrimaryTarget && self._currentMolstarStructures().length <= 1) {
+                    return self._fallbackSingleStyle(layers);
+                }
+                return false;
+            }
             self._fireLoaded();
-            // Rebuilding the reps clears any prior overpaint. Dispatch to the
-            // exact overpaint worker for pLDDT / charge / B-factor; otherwise
-            // drop stale overpaint.
-            if (OVERPAINT_SCHEMES[colorScheme]) {
-                try {
-                    if (colorScheme === 'charge') self._doChargeColoring(true);
-                    else if (colorScheme === 'bfactor') self._doBFactorColoring(true);
-                    else self._doConfidenceColoring(true);
-                } catch (e) {}
-            } else {
-                try { self.instance.visual.clearSelection(); } catch (e) {}
+            var colorPromise = Promise.resolve(true);
+            if (isPrimaryTarget) {
+                // Rebuilding the reps clears any prior overpaint. Dispatch to the
+                // exact overpaint worker for pLDDT / charge / B-factor; otherwise
+                // drop stale overpaint. Never call clearSelection() for an overlay:
+                // it would strip the primary structure's colours instead.
+                if (OVERPAINT_SCHEMES[colorScheme]) {
+                    try {
+                        if (colorScheme === 'charge') colorPromise = self._doChargeColoring(true);
+                        else if (colorScheme === 'bfactor') colorPromise = self._doBFactorColoring(true);
+                        else colorPromise = self._doConfidenceColoring(true);
+                    } catch (e) {}
+                } else {
+                    try { self.instance.visual.clearSelection(); } catch (e) {}
+                }
+                // Re-apply any hidden chains if the user hid chains before restyling.
+                if (self._hiddenChains && Object.keys(self._hiddenChains).length) {
+                    try { self._applyHiddenChainsWork(); } catch (e) {}
+                }
             }
-            // Re-apply any hidden chains if the user hid chains before restyling.
-            if (self._hiddenChains && Object.keys(self._hiddenChains).length) {
-                try { self._applyHiddenChainsWork(); } catch (e) {}
-            }
-            return true;
+            // Mol*'s overpaint (visual.select) paints EVERY structure whose residues
+            // match, so colouring the primary also recolours an overlay. Rebuild the
+            // other structures from their own recorded appearance — after the
+            // overpaint worker has finished — so each keeps its own colours.
+            return Promise.resolve(colorPromise).catch(function () {}).then(function () {
+                if (!isPrimaryTarget) return true;
+                return self._restoreOtherEntryAppearance(targetEntry).then(function () { return true; });
+            });
         }).catch(function (e) {
-            console.warn('[PhonosViewer] setDisplayLayers failed, falling back to single style', e);
-            return self._fallbackSingleStyle(layers);
+            console.warn('[PhonosViewer] setDisplayLayers failed for', entryId || 'active entry', e);
+            return false;
         });
+    };
+
+    /* Registry of the layer representations belonging to the entry being edited. */
+    PhonosViewer.prototype._activeLayerReps = function () {
+        var entry = this.getActiveEntry();
+        if (entry && entry._layerReps) return entry._layerReps;
+        return this._layerReps || {};
+    };
+
+    /* Rebuild every non-primary structure from its own recorded appearance. Called
+       after a primary overpaint, which Mol* applies to all matching structures. */
+    PhonosViewer.prototype._restoreOtherEntryAppearance = function (exceptEntry) {
+        var self = this;
+        var others = (this._sceneEntries || []).filter(function (e) {
+            return !e.isPrimary && (!exceptEntry || e.id !== exceptEntry.id);
+        });
+        if (!others.length) return Promise.resolve(false);
+        return others.reduce(function (p, entry) {
+            return p.then(function () {
+                var cfg = entry._displayConfig;
+                var layers = cfg && cfg.layers && cfg.layers.length ? cfg.layers : [{
+                    type: entry.style || 'cartoon',
+                    on: true,
+                    opacity: typeof entry.opacity === 'number' ? entry.opacity : 1,
+                    color: entry.color || null
+                }];
+                return self._applyDisplayLayers(
+                    layers,
+                    cfg ? cfg.ligandLayer : null,
+                    cfg ? cfg.colorScheme : (entry._colorScheme || 'chainid'),
+                    entry.id
+                );
+            }).catch(function (e) {
+                console.warn('[PhonosViewer] restoring overlay appearance failed', e);
+            });
+        }, Promise.resolve(true));
     };
 
     /* In-place update of a single representation's transform params (no rebuild).
@@ -3413,7 +3687,7 @@
     /* Smoothly change one layer's opacity (0..1) without rebuilding the scene.
        layerKey: a display type ('cartoon'...) or '__ligand'. */
     PhonosViewer.prototype.updateDisplayLayerOpacity = function (layerKey, opacity) {
-        var sel = this._layerReps && this._layerReps[layerKey];
+        var sel = this._activeLayerReps()[layerKey];
         if (!sel) return Promise.resolve(false);
         var a = Math.max(0, Math.min(1, (typeof opacity === 'number' ? opacity : 1)));
         return this._updateRepTransform(sel, function (old) {
@@ -3428,13 +3702,13 @@
     /* True when an overlay representation currently exists for this layer key,
        i.e. an in-place opacity/colour update can be applied without a rebuild. */
     PhonosViewer.prototype.hasDisplayLayer = function (layerKey) {
-        return !!(this._layerReps && this._layerReps[layerKey]);
+        return !!this._activeLayerReps()[layerKey];
     };
 
     /* Smoothly set one layer's custom (uniform) colour without rebuilding. Pass a
        hex string for a solid colour. For 'Auto' (theme) colour, rebuild instead. */
     PhonosViewer.prototype.updateDisplayLayerColor = function (layerKey, hex) {
-        var sel = this._layerReps && this._layerReps[layerKey];
+        var sel = this._activeLayerReps()[layerKey];
         if (!sel) return Promise.resolve(false);
         var molColor = hexToMolColor(hex);
         if (molColor == null) return Promise.resolve(false);
@@ -3448,9 +3722,14 @@
        left untouched. Called on color-scheme dropdown changes in overlay mode. */
     PhonosViewer.prototype.updateDisplayLayerColorTheme = function (scheme, layerStates, ligandState) {
         var self = this;
-        var isOverpaint = !!OVERPAINT_SCHEMES[scheme];
-        var themeName = COLOR_THEME_MAP[scheme] || 'chain-id';
-        var keys = self._layerReps ? Object.keys(self._layerReps) : [];
+        var entry = this.getActiveEntry();
+        var isPrimaryTarget = !entry || !!entry.isPrimary;
+        var isOverpaint = isPrimaryTarget && !!OVERPAINT_SCHEMES[scheme];
+        var themeName = (isPrimaryTarget
+            ? COLOR_THEME_MAP[scheme]
+            : COLOR_THEME_MAP_ENTRY[scheme]) || 'chain-id';
+        var reps = this._activeLayerReps();
+        var keys = Object.keys(reps);
         var promises = [];
         for (var i = 0; i < keys.length; i++) {
             var key = keys[i];
@@ -3469,18 +3748,21 @@
                     promises.push(self._updateRepTransform(sel, function (old) {
                         return Object.assign({}, old, { colorTheme: { name: t, params: {} } });
                     }));
-                })(self._layerReps[key], key === '__ligand' ? 'element-symbol' : themeName);
+                })(reps[key], key === '__ligand' ? 'element-symbol' : themeName);
             }
         }
         self._layerColorScheme = scheme;
-        // This is a user-driven dropdown change in overlay mode, so record both the
-        // scheme tag and that the user has taken control (keeps it across reloads/loads).
-        self._colorScheme = colorSchemeTag(scheme);
-        self._colorUserSet = true;
-        self._customSelectData = null;
+        if (isPrimaryTarget) {
+            // This is a user-driven dropdown change in overlay mode, so record both the
+            // scheme tag and that the user has taken control (keeps it across reloads/loads).
+            self._colorScheme = colorSchemeTag(scheme);
+            self._colorUserSet = true;
+            self._customSelectData = null;
+        }
         // The per-rep theme above only sets the neutral base. Apply (or clear) the
         // overpaint on top so switching schemes in overlay mode stays correct.
         return Promise.all(promises).then(function () {
+            if (!isPrimaryTarget) return true;
             if (isOverpaint) {
                 if (scheme === 'charge') return self._doChargeColoring(true);
                 if (scheme === 'bfactor') return self._doBFactorColoring(true);
@@ -3495,12 +3777,17 @@
     /* ---- Selection --------------------------------------------------- */
 
     /* Build a StructureElement.Loci for a single residue using raw Mol* structure data.
+       Resolves against the entry being edited (default) so focusing a residue in an
+       overlay structure never silently targets the primary one.
        Returns null if the Mol* internals are unavailable or the residue is not found. */
-    PhonosViewer.prototype._tryBuildResidueLoci = function (plugin, chainId, resSeqNum) {
+    PhonosViewer.prototype._tryBuildResidueLoci = function (plugin, chainId, resSeqNum, entryId) {
         try {
             var structures = plugin.managers.structure.hierarchy.current.structures;
             if (!structures || !structures.length) return null;
-            var structCell = structures[0].cell;
+            var resolved = this._resolveMolstarStructure(entryId == null ? 'active' : entryId);
+            var structCell = (resolved.struct && resolved.struct.cell) ||
+                (structures[this.getActiveStructureIndex()] && structures[this.getActiveStructureIndex()].cell) ||
+                structures[0].cell;
             if (!structCell || !structCell.obj) return null;
             var structure = structCell.obj.data;
             if (!structure || !structure.units) return null;
@@ -3539,12 +3826,15 @@
     };
 
     /* Generalized loci builder: collect atoms whose (authAsymId, authSeqId, compId, atomName)
-       satisfy matchFn. Scans structureIdx (default 0) or all structures if opts.allStructures. */
+       satisfy matchFn. Scans structureIdx (default: the entry being edited) or all
+       structures if opts.allStructures. */
     PhonosViewer.prototype._buildLociByPredicate = function (plugin, matchFn, opts) {
         try {
             var structures = plugin.managers.structure.hierarchy.current.structures;
             if (!structures || !structures.length) return null;
-            var startIdx = (opts && typeof opts.structureIndex === 'number') ? opts.structureIndex : 0;
+            var startIdx = (opts && typeof opts.structureIndex === 'number')
+                ? opts.structureIndex : this.getActiveStructureIndex();
+            if (startIdx < 0 || startIdx >= structures.length) startIdx = 0;
             var endIdx = (opts && opts.allStructures) ? structures.length : Math.min(structures.length, startIdx + 1);
             for (var si = startIdx; si < endIdx; si++) {
                 var structCell = structures[si] && structures[si].cell;
@@ -5328,7 +5618,7 @@
         });
     };
 
-    /* ---- Scientific HUD, Distance Ruler, Export & Copilot Bridge ---- */
+    /* ---- Scientific HUD, Distance Ruler, Export & Pandora Bridge ---- */
 
     PhonosViewer.prototype._ensureScientificHud = function () {
         if (this._sciHud && this._sciHud.parentNode) return this._sciHud;
@@ -5422,7 +5712,7 @@
 
     /* ---- Static ------------------------------------------------------ */
 
-    // Live viewers on the page (Copilot's see_page can capture the one on screen).
+    // Live viewers on the page (Pandora's see_page can capture the one on screen).
     PhonosViewer.instances = [];
 
     PhonosViewer.create = function (container, options) {

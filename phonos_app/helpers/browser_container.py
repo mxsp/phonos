@@ -1,6 +1,6 @@
-"""Phonos Browser sidecar: one headless Chromium container shared by Copilot chats.
+"""Phonos Browser sidecar: one headless Chromium container shared by Pandora chats.
 
-Copilot's ``browser_*`` tools talk to it over HTTP (``agent/browser.py``).  Each
+Pandora's ``browser_*`` tools talk to it over HTTP (``agent/browser.py``).  Each
 chat gets its own browser *context* inside it (separate cookies and storage).
 
 Two ways to run it:
@@ -42,6 +42,8 @@ PIDS = 512
 
 _build_lock = threading.Lock()
 _building: Dict[str, Any] = {"thread": None, "error": "", "image": ""}
+_warm_lock = threading.Lock()
+_warming: Dict[str, Any] = {"thread": None}
 
 
 class BrowserPreparing(Exception):
@@ -88,7 +90,7 @@ def _build(image: str) -> None:
         with _build_lock:
             if cm._image_present(image):
                 return
-            logger.info("Building the Copilot browser image %s", image)
+            logger.info("Building the Pandora browser image %s", image)
             cm.client().stream("POST", "/build", params={"t": image, "pull": "1", "rm": "1", "forcerm": "1"},
                                data=cm._recipe_tar(RECIPE), content_type="application/x-tar",
                                timeout=cm.BUILD_TIMEOUT, on_line=None)
@@ -116,7 +118,7 @@ def ensure_image(*, build: bool = False) -> str:
     thread = _building.get("thread")
     if not build and not (thread is not None and thread.is_alive()) and not _building.get("error"):
         raise BrowserNotPrepared(
-            "The integrated browser is not set up on this server yet. An admin sets it up once in Copilot → "
+            "The integrated browser is not set up on this server yet. An admin sets it up once in Pandora → "
             "Settings → Harness & tool calling → Prepare browser (builds a Chromium image of about 2 GB). "
             "Use fetch_url meanwhile.")
     if thread is not None and not thread.is_alive() and _building.get("image") == image and _building.get("error"):
@@ -199,6 +201,43 @@ def ensure() -> Tuple[str, str]:
         if not (info.get("State") or {}).get("Running"):
             api.json("POST", f"/containers/{info['Id']}/start", ok=(204, 304))
     return f"http://127.0.0.1:{host_port()}", token
+
+
+def warm(*, build: bool = True) -> Dict[str, Any]:
+    """Deploy the browser sidecar in the background (e.g. when Baller mode is activated). Never raises."""
+    if external():
+        return {"state": "external"}
+    with _warm_lock:
+        thread = _warming.get("thread")
+        if thread is not None and thread.is_alive():
+            return {"state": "warming"}
+        try:
+            info = _inspect()
+        except Exception:  # noqa: BLE001 - Docker missing
+            return {"state": "unavailable"}
+        if info is not None and (info.get("State") or {}).get("Running") \
+                and (info.get("Config") or {}).get("Image") == image_ref():
+            return {"state": "running"}
+
+        def run() -> None:
+            try:
+                try:
+                    ensure_image(build=build)
+                except BrowserPreparing:
+                    building = _building.get("thread")
+                    if building is not None:
+                        building.join(cm.BUILD_TIMEOUT)
+                ensure()
+            except Exception as exc:  # noqa: BLE001
+                logger.info("Warming the browser sidecar failed: %s", exc)
+            finally:
+                with _warm_lock:
+                    _warming["thread"] = None
+
+        thread = threading.Thread(target=run, daemon=True, name="phonos-browser-warm")
+        _warming["thread"] = thread
+        thread.start()
+    return {"state": "deploying"}
 
 
 def stop() -> bool:

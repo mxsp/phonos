@@ -140,7 +140,8 @@ def test_new_chats_start_on_the_orchestrator_default(cowork):
 
     def create(**payload):
         data = client.post("/api/agent/chats", json=payload).get_json()
-        return data["chat"], data["prefs"]
+        assert data["prefs"].get("work_mode") == "baller"  # new chats start in Baller mode
+        return data["chat"], {k: v for k, v in data["prefs"].items() if k != "work_mode"}
 
     chat, prefs = create()
     assert (chat["provider"], chat["model"], prefs) == ("cloud", "cloud-big", {"profile": "cloud"})
@@ -501,6 +502,9 @@ def test_no_fallback_after_the_agent_started_answering(cowork, monkeypatch):
         reasoning_effort=None, should_stop=lambda: False, routes=table, fallback=orch.call()))
     # repeating a streamed answer on another model would show it twice
     assert calls == [LOCAL_URL]  # the coder's own endpoint, once
+    final_res = [e for e in events if e["type"] == "_results"][-1]["results"][0]
+    assert final_res["ok"] is False and final_res["partial"] is True and final_res["salvaged"] is True
+    assert "half an ans" in final_res["answer"]
     assert events[-1]["results"][0]["ok"] is False and "stream reset" in events[-1]["results"][0]["error"]
 
 

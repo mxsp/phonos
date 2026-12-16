@@ -420,7 +420,7 @@ def create_local_account(
 ) -> Dict[str, Any]:
     """Create a local user account immediately (no SMTP or 2FA required)."""
     from plan_service import DEFAULT_PLAN
-    from .teams import ensure_personal_team
+    from .teams import ensure_default_hello_world_project, ensure_personal_team
     from .trusted_tester import initial_access_tier
 
     ensure_lab_accounts_schema(db)
@@ -479,6 +479,11 @@ def create_local_account(
         ensure_personal_team(db, user_id)
     except Exception as exc:
         logger.debug("Personal workspace creation note for %s: %s", norm_username, exc)
+
+    try:
+        ensure_default_hello_world_project(db, user_id)
+    except Exception as exc:
+        logger.debug("Default Hello World project creation note for %s: %s", norm_username, exc)
 
     return {
         "id": user_id,

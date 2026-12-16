@@ -25,7 +25,28 @@ def start_job_update_listener() -> None:
         # Only start the listener in the primary process.
         return
 
-    # Work the previous server process left half done (in-process model jobs, Copilot background runs)
+    # Reopen remote links and FyreFly Cloud forwarders synchronously BEFORE startup_recovery
+    # resubmits interrupted FyreFly Cloud jobs so local forwarder ports (47100..47999) are bound
+    # before any recovered job thread probes or POSTs to them.
+    try:
+        from .app import app as _app
+        from .helpers import fyrefly_cloud_client, remote_links
+        from .helpers.database import get_db
+
+        with _app.app_context():
+            db = get_db()
+            try:
+                remote_links.ensure(db)
+            except Exception:  # pragma: no cover - never block startup
+                logger.exception("Startup initialization of remote links failed.")
+            try:
+                fyrefly_cloud_client.ensure_forwarders(db)
+            except Exception:  # pragma: no cover - never block startup
+                logger.exception("Startup initialization of FyreFly Cloud forwarders failed.")
+    except Exception:  # pragma: no cover - never block startup
+        logger.exception("Startup initialization of links / forwarders failed.")
+
+    # Work the previous server process left half done (in-process model jobs, Pandora background runs)
     # can never finish now: mark it failed / interrupted before anything new starts.
     try:
         from .app import app as _app

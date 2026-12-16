@@ -1,4 +1,4 @@
-/* Model Library → Ollama: the engine, installed models, downloads, "Try it" and "Use in Copilot".
+/* Model Library → Ollama: the engine, installed models, downloads, "Try it" and "Use in Pandora".
  * Plugs into the hub: Object.assign(Hub, window.HubOllama(util)).
  *
  * Everything goes through /api/admin/ollama*; the browser never talks to Ollama itself. Model names,
@@ -186,16 +186,16 @@ window.HubOllama = function (util) {
             const canChat = !caps.length || caps.includes('completion');
             const noTools = caps.length && !caps.includes('tools');
             const name = `data-name="${esc(m.name)}"`;
-            const locked = d.copilot.env_locked ? ` disabled title="${esc(T('hub.ollama.envLocked', 'The Copilot endpoint is set in the server environment.'))}"` : '';
+            const locked = d.copilot.env_locked ? ` disabled title="${esc(T('hub.ollama.envLocked', 'The Pandora endpoint is set in the server environment.'))}"` : '';
             return `<article class="lib-card is-ready"><div class="lib-card-top"><h3>${esc(m.label)}</h3>${fitBadge(m.fit)}</div>
                 <code>${esc(m.name)}</code>
                 <div class="lib-meta">${pill(gb(m.size_bytes))}${pill(m.params)}${pill(m.quantization)}${caps.filter((c) => c !== 'completion').map(pill).join('')}
                     ${m.loaded ? `<span class="hub-badge ok">${esc(T('hub.ollama.loaded', 'In memory'))}</span>` : ''}
-                    ${inCopilot ? `<span class="hub-badge env">${esc(T('hub.ollama.inCopilot', 'Used by Copilot'))}</span>` : ''}</div>
-                ${noTools && canChat ? `<p>${esc(T('hub.ollama.noTools', 'Cannot call tools: Copilot can talk with it, but not work with your data.'))}</p>` : ''}
+                    ${inCopilot ? `<span class="hub-badge env">${esc(T('hub.ollama.inCopilot', 'Used by Pandora'))}</span>` : ''}</div>
+                ${noTools && canChat ? `<p>${esc(T('hub.ollama.noTools', 'Cannot call tools: Pandora can talk with it, but not work with your data.'))}</p>` : ''}
                 <div class="hub-actions">
                     ${canChat ? button('try', T('hub.ollama.try', 'Try it'), '', name) : ''}
-                    ${canChat && !inCopilot ? button('copilot', T('hub.ollama.useInCopilot', 'Use in Copilot'), '', name + locked) : ''}
+                    ${canChat && !inCopilot ? button('copilot', T('hub.ollama.useInCopilot', 'Use in Pandora'), '', name + locked) : ''}
                     ${button('delete', T('hub.models.remove', 'Remove'), 'btn-danger', name)}
                 </div></article>`;
         }).join('') + '</div>';
@@ -236,7 +236,7 @@ window.HubOllama = function (util) {
                 <div class="ol-chat-log" id="ol-chat-log" aria-live="polite"></div>
                 <form class="ol-chat-row" id="ol-chat-form"><textarea class="form-input" id="ol-chat-text" rows="1" maxlength="8000" aria-label="${message}" placeholder="${message}"></textarea>
                     <button type="submit" class="btn btn-primary" id="ol-chat-send">${esc(T('hub.ollama.send', 'Send'))}</button></form></div></div>
-            <div class="lib-head"><div><h2>${esc(T('hub.ollama.catalog', 'Download a model'))}</h2><p>${esc(T('hub.ollama.catalogHelp', 'Larger models answer better and need more memory. For Copilot, choose one with tools.'))}</p></div>
+            <div class="lib-head"><div><h2>${esc(T('hub.ollama.catalog', 'Download a model'))}</h2><p>${esc(T('hub.ollama.catalogHelp', 'Larger models answer better and need more memory. For Pandora, choose one with tools.'))}</p></div>
                 <label class="aa-check"><input type="checkbox" id="ol-fit" ${st.fitOnly ? 'checked' : ''}> <span>${esc(T('hub.ollama.fitOnly', 'Only what this server can run'))}</span></label>
                 <input type="search" class="form-input ml-search" id="ol-search" placeholder="${search}" aria-label="${search}"></div>
             <div class="lib-stack" id="ol-catalog"></div>
@@ -427,12 +427,12 @@ window.HubOllama = function (util) {
         case 'try': openChat(name); break;
         case 'chat-close': closeChat(); break;
         case 'copilot':
-            if (await window.hubConfirm(T('hub.ollama.confirmCopilot', 'Make {name} the default Copilot model for everyone on this server? Phonos first checks that it answers, which can take a minute.', { name }), { ok: T('hub.ollama.useInCopilot', 'Use in Copilot') })) {
+            if (await window.hubConfirm(T('hub.ollama.confirmCopilot', 'Make {name} the default Pandora model for everyone on this server? Phonos first checks that it answers, which can take a minute.', { name }), { ok: T('hub.ollama.useInCopilot', 'Use in Pandora') })) {
                 btn.textContent = T('hub.ollama.checking', 'Checking…');
                 act('copilot', btn, async () => {
                     await call('/copilot', 'POST', { name });
-                    toast(T('hub.ollama.copilotDone', 'Copilot now uses {name}.', { name }));
-                }).then((ok) => { if (!ok && btn.isConnected) btn.textContent = T('hub.ollama.useInCopilot', 'Use in Copilot'); });
+                    toast(T('hub.ollama.copilotDone', 'Pandora now uses {name}.', { name }));
+                }).then((ok) => { if (!ok && btn.isConnected) btn.textContent = T('hub.ollama.useInCopilot', 'Use in Pandora'); });
             }
             break;
         default: break;

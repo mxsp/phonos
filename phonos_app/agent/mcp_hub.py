@@ -1,4 +1,4 @@
-"""The bundled MCP servers as Copilot tools.
+"""The bundled MCP servers as Pandora tools.
 
 Each tool of a ``phonos_mcp`` server becomes a normal :class:`ToolSpec` (``rdkit_inspect``,
 ``stats_fit_curve`` …), so it runs through ``execute_tool`` with the project boundary, approval rules,
@@ -257,7 +257,11 @@ def _node(server_id: str, group: str) -> str:
 
 def build_specs() -> list[ToolSpec]:
     """One ToolSpec per tool of every bundled server (read from the server modules; nothing is started)."""
-    import phonos_mcp
+    try:
+        import phonos_mcp
+    except ImportError as exc:  # a missing package must cost the MCP tools only, never all of Pandora
+        logger.error("Bundled MCP servers unavailable (%s); Pandora runs without them.", exc)
+        return []
 
     specs: list[ToolSpec] = []
     for server_id, (_node_base, category, _module_name, _fix) in SERVERS.items():

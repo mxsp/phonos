@@ -1,4 +1,4 @@
-"""Provider, model and assistant settings for Phonos Copilot (Gimel AgentLab parity).
+"""Provider, model and assistant settings for Phonos Pandora (Gimel AgentLab parity).
 
 Secrets live in ``phonos_agent_settings`` sealed via ``data_crypto``; plaintext
 keys are never returned to the browser.  Key resolution for an endpoint:
@@ -14,6 +14,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -44,13 +45,14 @@ DEFAULTS = {
     "model": "gemini-3.5-flash",
     "temperature": "0.2",
     "max_steps": "10",
-    "timeout_s": "90",
+    "timeout_s": "180",
     "history_messages": "24",
     "context_chars": "160000",
     "web_enabled": "1",
     "system_prompt": "",
     # Cowork defaults
-    "reasoning_effort": "",
+    # Thinking effort for new chats: "high" unless the admin picks another level ("off" sends none).
+    "reasoning_effort": "high",
     "subagent_profile": "",
     "subagent_model": "",
     # Model routing: the orchestrator's default endpoint/model for new chats, and per-role agent models
@@ -59,21 +61,52 @@ DEFAULTS = {
     "orchestrator_model": "",
     "subagent_roles": "",
     "shell_enabled": "1",
-    "permission_default": "smart",
+    # Jobs, model runs and code start without a click (see agent/autonomy.py; irreversible steps still ask).
+    "permission_default": "auto",
+    # New chats start in Baller mode (full autonomy, larger budgets); "semi" or "interactive" switch it off.
+    "work_mode_default": "baller",
+    # Endpoint/provider names (labels, base URLs) shown to non-admin users: "0" hides them.
+    "show_provider": "0",
+    # Hindsight / Backpropagation judge: a second model reads each finished turn backwards
+    # (finish -> root cause -> input) and runs a feedback loop on heavy tasks.
+    "hindsight_review": "on",
+    "hindsight_profile": "",
+    "hindsight_model": "",
+    "hindsight_heavy_steps": "4",
+    "hindsight_max_loops": "2",
+    # Helios parallel session visualizer: auto (runs unless orchestrator handles visuals), always, or off.
+    "helios_visualizer": "auto",
+    "helios_profile": "",
+    "helios_model": "",
     "enabled": "0",
     # Harness
     "harness_prompt": "",
     "tool_mode": "auto",
     "max_tokens": "8192",
-    # Model calling: optional fallback when the main model is overloaded / rate limited.
+    # Model calling: optional fallback when the main model fails after N retries.
     "fallback_profile": "",
     "fallback_model": "",
+    "fallback_after_retries": "3",
     # Long-horizon work
     "history_turns": "8",
     "auto_continue": "1",
     # Execution and browsing
     "exec_backend": "sandbox",
     "sandbox_network": "0",
+    # Pandora's code container (helpers/sandbox_container.py): "session" deploys it when a chat session
+    # starts (downloading/building the image if needed), "on_demand" only with the first code run.
+    "sandbox_deploy": "session",
+    # Minutes without use after which the container and its storage are deleted.
+    "sandbox_idle_minutes": "30",
+    # "remove" also deletes the image once no sandbox is left (downloaded again next session); "keep".
+    "sandbox_idle_image": "keep",
+    # A registry image to download instead of building deploy/sandbox ("" = build).
+    "sandbox_image": "",
+    # Operator rules over what asks first and what runs by itself, per action group or tool name
+    # (JSON {"code": "auto", "web": "ask", "run_models": "ask"}); see agent/autonomy.py.
+    "tool_policy": "",
+    # Privilege levels non-admin users may pick for their chats (JSON list; empty = all).
+    "user_levels": "",
     "browser_enabled": "0",
     "tool_loading": "deferred",
     "vision": "auto",
@@ -82,17 +115,28 @@ DEFAULTS = {
     "background_runs": "on",
     # Speech output (Phonos Voice): auto = natural voice where the CPU keeps up, quality, speed.
     "voice_quality": "auto",
+    # Models non-admin users may pick (JSON list of {"profile", "model"}; empty = all). See agent/llm_access.py.
+    "user_models": "",
+    # Admin-defined custom model aliases (JSON list of {"id", "name", "profile", "model", "description", "enabled"}).
+    "model_aliases": "",
 }
 VOICE_QUALITY = ("auto", "quality", "speed")
 
 DEFAULT_PROFILE = "default"
+_IMAGE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")
 PROFILE_PREFIX = "profile:"
 PROFILE_KEY_LABEL = "phonos_agent.profile_key"
-EFFORTS = ("", "low", "medium", "high")
+# "" = the server default (``reasoning_effort``, itself "high" unless changed); "off" sends no effort.
+EFFORTS = ("", "off", "low", "medium", "high")
+DEFAULT_EFFORT = "high"
 # "smart" is the ready-to-go default: see agent/autonomy.py for what runs by itself at each level.
 PERMISSION_MODES = ("smart", "ask", "auto")
 PRIVILEGE_LEVELS = ("smart", "ask", "auto", "ui_pilot")
 WORK_MODES = ("interactive", "semi", "baller")
+SANDBOX_DEPLOY = ("session", "on_demand")
+SANDBOX_IDLE_IMAGE = ("keep", "remove")
+# Operator policy values: "chat" follows the chat's level, "ask" always waits for a click, "auto" always runs.
+POLICY_VALUES = ("chat", "ask", "auto")
 
 PRESETS = [
     {
@@ -524,11 +568,20 @@ def read_settings(db) -> dict:
         "max_tokens": rows.get("max_tokens") or DEFAULTS["max_tokens"],
         "fallback_profile": rows.get("fallback_profile") or "",
         "fallback_model": rows.get("fallback_model") or "",
+        "fallback_after_retries": max(0, min(10, _int_or(rows.get("fallback_after_retries"), int(DEFAULTS["fallback_after_retries"])))),
         "history_turns": rows.get("history_turns") or DEFAULTS["history_turns"],
         "auto_continue": rows.get("auto_continue", DEFAULTS["auto_continue"]) == "1",
         "exec_backend": rows.get("exec_backend") if rows.get("exec_backend") in EXEC_BACKENDS
         else DEFAULTS["exec_backend"],
         "sandbox_network": rows.get("sandbox_network", DEFAULTS["sandbox_network"]) == "1",
+        "sandbox_deploy": rows.get("sandbox_deploy") if rows.get("sandbox_deploy") in SANDBOX_DEPLOY
+        else DEFAULTS["sandbox_deploy"],
+        "sandbox_idle_minutes": _int_or(rows.get("sandbox_idle_minutes"), int(DEFAULTS["sandbox_idle_minutes"])),
+        "sandbox_idle_image": rows.get("sandbox_idle_image") if rows.get("sandbox_idle_image") in SANDBOX_IDLE_IMAGE
+        else DEFAULTS["sandbox_idle_image"],
+        "sandbox_image": rows.get("sandbox_image") or "",
+        "tool_policy": load_tool_policy(rows.get("tool_policy")),
+        "user_levels": load_user_levels(rows.get("user_levels")),
         "browser_enabled": rows.get("browser_enabled", DEFAULTS["browser_enabled"]) == "1",
         "tool_loading": rows.get("tool_loading") if rows.get("tool_loading") in TOOL_LOADING
         else DEFAULTS["tool_loading"],
@@ -537,7 +590,9 @@ def read_settings(db) -> dict:
         "chat_summary": "off" if rows.get("chat_summary") == "off" else "auto",
         "background_runs": "off" if rows.get("background_runs") == "off" else "on",
         "voice_quality": rows.get("voice_quality") if rows.get("voice_quality") in VOICE_QUALITY else "auto",
-        "reasoning_effort": rows.get("reasoning_effort", "") if rows.get("reasoning_effort", "") in EFFORTS else "",
+        # A stored "" (older installs, "provider default") now means the default effort, high.
+        "reasoning_effort": rows.get("reasoning_effort") if rows.get("reasoning_effort") in EFFORTS[1:]
+        else DEFAULT_EFFORT,
         "subagent_profile": rows.get("subagent_profile") or "",
         "subagent_model": rows.get("subagent_model") or "",
         "orchestrator_profile": rows.get("orchestrator_profile") or "",
@@ -546,9 +601,72 @@ def read_settings(db) -> dict:
         "shell_enabled": rows.get("shell_enabled", DEFAULTS["shell_enabled"]) == "1",
         "permission_default": rows.get("permission_default") if rows.get("permission_default") in PERMISSION_MODES
         else DEFAULTS["permission_default"],
+        "work_mode_default": rows.get("work_mode_default") if rows.get("work_mode_default") in WORK_MODES
+        else DEFAULTS["work_mode_default"],
+        "show_provider": rows.get("show_provider", DEFAULTS["show_provider"]) == "1",
+        "hindsight_review": rows.get("hindsight_review") if rows.get("hindsight_review") in ("on", "off")
+        else DEFAULTS["hindsight_review"],
+        "hindsight_profile": rows.get("hindsight_profile") or "",
+        "hindsight_model": rows.get("hindsight_model") or "",
+        "hindsight_heavy_steps": _int_or(rows.get("hindsight_heavy_steps"), int(DEFAULTS["hindsight_heavy_steps"])),
+        "hindsight_max_loops": _int_or(rows.get("hindsight_max_loops"), int(DEFAULTS["hindsight_max_loops"])),
+        "helios_visualizer": rows.get("helios_visualizer") if rows.get("helios_visualizer") in ("auto", "always", "off")
+        else DEFAULTS["helios_visualizer"],
+        "helios_profile": rows.get("helios_profile") or "",
+        "helios_model": rows.get("helios_model") or "",
         "enabled": copilot_enabled(db, rows),
         "enabled_source": enabled_source(rows),
+        "user_models": _user_models(rows.get("user_models")),
+        "model_aliases": _model_aliases(rows.get("model_aliases")),
     }
+
+
+def _int_or(raw, default: int) -> int:
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def load_tool_policy(raw) -> dict[str, str]:
+    """``{group or tool name: "ask" | "auto"}``; "chat" entries and unknown values are dropped."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            raw = {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, value in raw.items():
+        key = str(key or "").strip().lower()[:80]
+        value = str(value or "").strip().lower()
+        if key and value in ("ask", "auto") and all(c.isalnum() or c == "_" for c in key):
+            out[key] = value
+    return out
+
+
+def load_user_levels(raw) -> list[str]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else []
+        except ValueError:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    return [lvl for lvl in PRIVILEGE_LEVELS if lvl in {str(x).strip().lower() for x in raw}]
+
+
+def _user_models(raw) -> list[dict]:
+    from .llm_access import parse  # late import: llm_access imports routing, which imports this module
+
+    return parse(raw)
+
+
+def _model_aliases(raw) -> list[dict]:
+    from .model_aliases import parse
+
+    return parse(raw)
 
 
 def public_settings(db) -> dict:
@@ -580,16 +698,33 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "subagent_roles",
         "shell_enabled",
         "permission_default",
+        "work_mode_default",
+        "show_provider",
+        "hindsight_review",
+        "hindsight_profile",
+        "hindsight_model",
+        "hindsight_heavy_steps",
+        "hindsight_max_loops",
+        "helios_visualizer",
+        "helios_profile",
+        "helios_model",
         "enabled",
         "harness_prompt",
         "tool_mode",
         "max_tokens",
         "fallback_profile",
         "fallback_model",
+        "fallback_after_retries",
         "history_turns",
         "auto_continue",
         "exec_backend",
         "sandbox_network",
+        "sandbox_deploy",
+        "sandbox_idle_minutes",
+        "sandbox_idle_image",
+        "sandbox_image",
+        "tool_policy",
+        "user_levels",
         "browser_enabled",
         "tool_loading",
         "vision",
@@ -597,30 +732,46 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "chat_summary",
         "background_runs",
         "voice_quality",
+        "user_models",
+        "model_aliases",
     }
     updates: dict[str, str] = {}
+    if "user_models" in payload:
+        if not isinstance(payload.get("user_models"), list):
+            raise SettingsError("user_models must be a list of {profile, model}.")
+        updates["user_models"] = json.dumps(_user_models(payload.get("user_models")))
+    if "model_aliases" in payload:
+        raw_aliases = payload.get("model_aliases")
+        if not isinstance(raw_aliases, list):
+            raise SettingsError("model_aliases must be a list of {name, profile, model}.")
+        cleaned_aliases = _model_aliases(raw_aliases)
+        for item in cleaned_aliases:
+            pid = item.get("profile") or DEFAULT_PROFILE
+            if pid != DEFAULT_PROFILE and not get_profile(db, pid):
+                raise SettingsError(f"Alias '{item['name']}' points to an unknown endpoint profile ({pid}).")
+        updates["model_aliases"] = json.dumps(cleaned_aliases, ensure_ascii=False)
     if "harness_prompt" in payload:
-        updates["harness_prompt"] = str(payload.get("harness_prompt") or "").strip()[:16000]
+        updates["harness_prompt"] = str(payload.get("harness_prompt") or "").strip()[:32000]
     if "tool_mode" in payload:
         mode = _strip(payload.get("tool_mode")).lower() or "auto"
         if mode not in TOOL_MODES:
             raise SettingsError("Tool calling must be auto, native or text.")
         updates["tool_mode"] = mode
     if "reasoning_effort" in payload:
-        effort = _strip(payload.get("reasoning_effort")).lower()
+        effort = _strip(payload.get("reasoning_effort")).lower() or DEFAULT_EFFORT
         if effort not in EFFORTS:
             raise SettingsError("Thinking effort must be off, low, medium or high.")
         updates["reasoning_effort"] = effort
     if "subagent_profile" in payload:
         profile_id = _strip(payload.get("subagent_profile"))
-        if profile_id and profile_id != DEFAULT_PROFILE and not get_profile(db, profile_id):
+        if profile_id and profile_id not in (DEFAULT_PROFILE, "alias") and not get_profile(db, profile_id):
             raise SettingsError("The subagent endpoint profile does not exist.")
         updates["subagent_profile"] = profile_id
     if "subagent_model" in payload:
         updates["subagent_model"] = _strip(payload.get("subagent_model"))[:160]
     if "orchestrator_profile" in payload:
         profile_id = _strip(payload.get("orchestrator_profile"))
-        if profile_id and profile_id != DEFAULT_PROFILE and not get_profile(db, profile_id):
+        if profile_id and profile_id not in (DEFAULT_PROFILE, "alias") and not get_profile(db, profile_id):
             raise SettingsError("The orchestrator endpoint profile does not exist.")
         updates["orchestrator_profile"] = "" if profile_id == DEFAULT_PROFILE else profile_id
     if "orchestrator_model" in payload:
@@ -629,14 +780,51 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         updates["subagent_roles"] = json.dumps(clean_agent_roles(db, payload.get("subagent_roles")), sort_keys=True)
     if "fallback_profile" in payload:
         profile_id = _strip(payload.get("fallback_profile"))
-        if profile_id and profile_id != DEFAULT_PROFILE and not get_profile(db, profile_id):
+        if profile_id and profile_id not in (DEFAULT_PROFILE, "alias") and not get_profile(db, profile_id):
             raise SettingsError("The fallback endpoint profile does not exist.")
         updates["fallback_profile"] = profile_id
     if "fallback_model" in payload:
         updates["fallback_model"] = _strip(payload.get("fallback_model"))[:160]
+    if "fallback_after_retries" in payload:
+        try:
+            n_fb = int(payload.get("fallback_after_retries"))
+        except (TypeError, ValueError) as exc:
+            raise SettingsError("fallback_after_retries must be a whole number (0–10).") from exc
+        updates["fallback_after_retries"] = str(max(0, min(10, n_fb)))
     for flag in ("auto_continue", "sandbox_network", "browser_enabled"):
         if flag in payload:
             updates[flag] = "1" if payload.get(flag) else "0"
+    if "sandbox_deploy" in payload:
+        deploy = _strip(payload.get("sandbox_deploy")).lower() or DEFAULTS["sandbox_deploy"]
+        if deploy not in SANDBOX_DEPLOY:
+            raise SettingsError("Sandbox deployment must be session or on_demand.")
+        updates["sandbox_deploy"] = deploy
+    if "sandbox_idle_image" in payload:
+        keep = _strip(payload.get("sandbox_idle_image")).lower() or "keep"
+        if keep not in SANDBOX_IDLE_IMAGE:
+            raise SettingsError("The idle sandbox image must be kept or removed.")
+        updates["sandbox_idle_image"] = keep
+    if "sandbox_image" in payload:
+        image = _strip(payload.get("sandbox_image"))
+        if image and not _IMAGE_REF.match(image):
+            raise SettingsError("The sandbox image must be a registry reference such as ghcr.io/org/sandbox:1.2.")
+        updates["sandbox_image"] = image
+    if "tool_policy" in payload:
+        raw = payload.get("tool_policy")
+        if not isinstance(raw, dict):
+            raise SettingsError("tool_policy must be an object of {group or tool: chat|ask|auto}.")
+        for key, value in raw.items():
+            if str(value or "chat").strip().lower() not in POLICY_VALUES:
+                raise SettingsError(f"The rule for {key} must be chat, ask or auto.")
+        updates["tool_policy"] = json.dumps(load_tool_policy(raw), sort_keys=True)
+    if "user_levels" in payload:
+        raw = payload.get("user_levels")
+        if not isinstance(raw, list):
+            raise SettingsError("user_levels must be a list of privilege levels.")
+        bad = [str(x) for x in raw if str(x).strip().lower() not in PRIVILEGE_LEVELS]
+        if bad:
+            raise SettingsError(f"Unknown privilege level: {', '.join(bad)}.")
+        updates["user_levels"] = json.dumps(load_user_levels(raw))
     if "exec_backend" in payload:
         backend = _strip(payload.get("exec_backend")).lower() or "sandbox"
         if backend not in EXEC_BACKENDS:
@@ -675,6 +863,55 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         updates["background_runs"] = mode
     if "shell_enabled" in payload:
         updates["shell_enabled"] = "1" if payload.get("shell_enabled") else "0"
+    if "show_provider" in payload:
+        updates["show_provider"] = "1" if payload.get("show_provider") else "0"
+    if "work_mode_default" in payload:
+        wm = _strip(payload.get("work_mode_default")).lower() or DEFAULTS["work_mode_default"]
+        if wm not in WORK_MODES:
+            raise SettingsError("The default work mode must be baller, semi or interactive.")
+        updates["work_mode_default"] = wm
+    if "hindsight_review" in payload:
+        value = payload.get("hindsight_review")
+        mode = ("on" if value else "off") if isinstance(value, bool) else (_strip(value).lower() or "on")
+        if mode not in ("on", "off"):
+            raise SettingsError("The hindsight reviewer must be on or off.")
+        updates["hindsight_review"] = mode
+    if "hindsight_profile" in payload:
+        profile_id = _strip(payload.get("hindsight_profile"))
+        if profile_id and profile_id not in (DEFAULT_PROFILE, "alias") and not get_profile(db, profile_id):
+            raise SettingsError("The backpropagation judge's endpoint profile does not exist.")
+        updates["hindsight_profile"] = profile_id
+    if "hindsight_model" in payload:
+        updates["hindsight_model"] = _strip(payload.get("hindsight_model"))[:160]
+    if "helios_visualizer" in payload:
+        value = payload.get("helios_visualizer")
+        hmode = ("auto" if value else "off") if isinstance(value, bool) else (_strip(value).lower() or "auto")
+        if hmode not in ("auto", "always", "off"):
+            raise SettingsError("Helios visualizer must be auto, always or off.")
+        updates["helios_visualizer"] = hmode
+    if "helios_profile" in payload:
+        profile_id = _strip(payload.get("helios_profile"))
+        if profile_id and profile_id not in (DEFAULT_PROFILE, "alias") and not get_profile(db, profile_id):
+            raise SettingsError("The Helios visualizer endpoint profile does not exist.")
+        updates["helios_profile"] = profile_id
+    if "helios_model" in payload:
+        updates["helios_model"] = _strip(payload.get("helios_model"))[:160]
+    if "hindsight_heavy_steps" in payload:
+        try:
+            heavy_steps = int(payload.get("hindsight_heavy_steps"))
+        except (TypeError, ValueError) as exc:
+            raise SettingsError("Heavy-task step threshold must be a whole number (1-40).") from exc
+        if not 1 <= heavy_steps <= 40:
+            raise SettingsError("Heavy-task step threshold must be between 1 and 40.")
+        updates["hindsight_heavy_steps"] = str(heavy_steps)
+    if "hindsight_max_loops" in payload:
+        try:
+            max_loops = int(payload.get("hindsight_max_loops"))
+        except (TypeError, ValueError) as exc:
+            raise SettingsError("Max heavy-task feedback loops must be a whole number (1-4).") from exc
+        if not 1 <= max_loops <= 4:
+            raise SettingsError("Max heavy-task feedback loops must be between 1 and 4.")
+        updates["hindsight_max_loops"] = str(max_loops)
     if "permission_default" in payload:
         mode = _strip(payload.get("permission_default")).lower()
         if mode not in PERMISSION_MODES:
@@ -703,7 +940,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         updates["temperature"] = str(temperature)
     for name, low, high in (("max_steps", 1, MAX_STEPS_LIMIT), ("history_turns", 1, 50), ("timeout_s", 15, 900), ("history_messages", 4, 100),
                             ("context_chars", 8000, 2_000_000),
-                            ("max_tokens", 256, 128000)):
+                            ("max_tokens", 256, 128000), ("sandbox_idle_minutes", 1, 1440)):
         if name in payload:
             try:
                 value = int(payload.get(name))
@@ -905,10 +1142,10 @@ def enabled_source(rows: dict | None = None) -> str:
 
 
 def copilot_ui_visible() -> bool:
-    """Whether Phonos shows Copilot's entry points (sidebar, panel, project tab, buttons).
+    """Whether Phonos shows Pandora's entry points (sidebar, panel, project tab, buttons).
 
     Shown by default; ``PHONOS_SHOW_COPILOT=0`` (or false/no/off) hides them. Users only
-    see them once Copilot is enabled; administrators also see them while it is off, to set
+    see them once Pandora is enabled; administrators also see them while it is off, to set
     it up. ``/agent`` and its API do not depend on this switch.
     """
     raw = os.environ.get("PHONOS_SHOW_COPILOT", "").strip().lower()
@@ -916,7 +1153,7 @@ def copilot_ui_visible() -> bool:
 
 
 def copilot_enabled(db=None, rows: dict | None = None) -> bool:
-    """Whether Copilot is switched on for every signed-in user."""
+    """Whether Pandora is switched on for every signed-in user."""
     env = _env_enabled()
     if env is not None:
         return env
@@ -1012,7 +1249,7 @@ def clean_agent_roles(db, value) -> dict[str, dict]:
         if not isinstance(entry, dict):
             raise SettingsError(f"The {role} agent model must be an object with profile and model.")
         profile = _strip(entry.get("profile"))
-        if profile and profile != DEFAULT_PROFILE and not get_profile(db, profile):
+        if profile and profile not in (DEFAULT_PROFILE, "alias") and not get_profile(db, profile):
             raise SettingsError(f"The endpoint profile of the {role} agent does not exist.")
         model = _strip(entry.get("model"))[:160]
         if profile or model:
@@ -1157,7 +1394,8 @@ def delete_profile(db, profile_id: str) -> bool:
     # Every setting that points at the profile lapses with it; a model id belongs to its endpoint,
     # so it goes too (otherwise it would be sent to a different provider).
     for key, model_key in (("subagent_profile", "subagent_model"), ("orchestrator_profile", "orchestrator_model"),
-                           ("fallback_profile", "fallback_model")):
+                           ("fallback_profile", "fallback_model"), ("hindsight_profile", "hindsight_model"),
+                           ("helios_profile", "helios_model")):
         if rows.get(key) == profile_id:
             _upsert_setting(db, key, "", None)
             if rows.get(model_key):

@@ -1050,15 +1050,35 @@ def _recipe_tar(context: str) -> bytes:
 
 def _build(tpl: Dict[str, Any], image: str, gpu: bool, progress=None) -> None:
     recipe = tpl["recipe"]
-    if not os.path.isfile(os.path.join(REPO_ROOT, recipe["context"], recipe["dockerfile"])):
+    dockerfile_path = os.path.join(REPO_ROOT, recipe["context"], recipe["dockerfile"])
+    if not os.path.isfile(dockerfile_path):
         raise ValueError(f"Recipe {recipe['context']}/{recipe['dockerfile']} is missing.")
+    buildargs: Dict[str, str] = {"DEVICE": "cuda" if gpu else "cpu"}
+    if gpu and tpl.get("kind") == "model":
+        try:
+            if "TORCH_CUDA" in open(dockerfile_path, encoding="utf-8").read():
+                from .model_catalog import detect_gpus
+                from .model_deploy import _cc_value, torch_cuda_for
+
+                ccs = [c for c in (_cc_value(g.get("compute_capability")) for g in detect_gpus()) if c]
+                torch_cuda = torch_cuda_for(max(ccs) if ccs else None)
+                if torch_cuda != "cu124":
+                    buildargs["TORCH_CUDA"] = torch_cuda
+        except Exception:  # noqa: BLE001 - fall back to recipe default
+            pass
     params = {"t": image, "dockerfile": recipe["dockerfile"], "pull": "1", "rm": "1", "forcerm": "1",
-              "buildargs": json.dumps({"DEVICE": "cuda" if gpu else "cpu"})}
+              "buildargs": json.dumps(buildargs)}
     build_cap = min(8 * 1024 ** 3, resource_guard.safe_cap(resource_guard.host_memory()["total"]) or 8 * 1024 ** 3)
     params.update(memory=str(build_cap), memswap=str(build_cap))  # build steps (pip, compilers) stay bounded too
 
+    recent_lines: List[str] = []
+
     def line(msg):
         text = (msg.get("stream") or msg.get("status") or "").strip()
+        if text:
+            recent_lines.append(text[:400])
+            if len(recent_lines) > 120:
+                del recent_lines[:40]
         if progress and text:
             progress(f"Building {image}: {text}"[:160])
 
@@ -1066,7 +1086,18 @@ def _build(tpl: Dict[str, Any], image: str, gpu: bool, progress=None) -> None:
         client().stream("POST", "/build", params=params, data=_recipe_tar(recipe["context"]),
                         content_type="application/x-tar", timeout=BUILD_TIMEOUT, on_line=line)
     except DockerError as exc:
-        raise DockerError(exc.status, f"Build failed: {exc}"[:600]) from exc
+        detail = ""
+        if recent_lines:
+            try:
+                from .model_deploy import summarize_deploy_error
+
+                detail = summarize_deploy_error(recent_lines)
+            except Exception:  # noqa: BLE001
+                detail = ""
+        msg = f"Build failed: {exc}"
+        if detail and detail.lower() not in msg.lower():
+            msg = f"{msg} — {detail}"
+        raise DockerError(exc.status, msg[:600]) from exc
 
 
 def build_create_body(spec: Dict[str, Any], actor: str = "", keep_secrets: Optional[Dict[str, str]] = None,
@@ -1133,6 +1164,9 @@ def build_create_body(spec: Dict[str, Any], actor: str = "", keep_secrets: Optio
     if spec["gpu"]:
         host_config["DeviceRequests"] = [{"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}]
         labels["phonos.gpu"] = "true"
+    if tpl.get("kind") == "model":
+        # Match model_deploy so local MSA/database URLs via host.docker.internal resolve on Linux Docker.
+        host_config["ExtraHosts"] = ["host.docker.internal:host-gateway"]
     body: Dict[str, Any] = {
         "Image": _image_ref(tpl, spec["gpu"]),
         "Env": [f"{k}={v}" for k, v in env.items()],

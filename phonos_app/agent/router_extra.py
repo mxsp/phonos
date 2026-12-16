@@ -1,6 +1,6 @@
 """HTTP routes for artifacts, the knowledge graph, workflows and connections.
 
-Registered on the Copilot blueprint (``router.agent_bp``), so the same opt-in
+Registered on the Pandora blueprint (``router.agent_bp``), so the same opt-in
 gate, session login and CSRF rules apply.
 """
 
@@ -107,6 +107,46 @@ def artifact_raw(uid: str):
     return response
 
 
+@agent_bp.route("/api/agent/artifacts/<uid>/diff", methods=["GET"])
+@login_required
+def artifact_diff_view(uid: str):
+    """Unified diff between two versions of an artifact for the Artifact Viewer UI."""
+    import difflib
+
+    db = get_db()
+    user_id = int(session["user_id"])
+    latest = artifacts.get(db, user_id, uid)
+    if not latest:
+        return _error("Artifact not found.", 404)
+    to_v = request.args.get("to")
+    from_v = request.args.get("from")
+    to_num = int(to_v) if to_v and to_v.isdigit() else int(latest.get("version") or 1)
+    from_num = int(from_v) if from_v and from_v.isdigit() else max(1, to_num - 1)
+    old = artifacts.get(db, user_id, uid, from_num)
+    new = artifacts.get(db, user_id, uid, to_num)
+    if not old or not new:
+        return _error("Requested version not found.", 404)
+    a = str(old.get("content") or "").splitlines()
+    b = str(new.get("content") or "").splitlines()
+    lines = list(difflib.unified_diff(
+        a, b,
+        fromfile=f"v{old['version']}", tofile=f"v{new['version']}",
+        lineterm="", n=3,
+    ))
+    added = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
+    removed = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
+    return _json({
+        "status": "success",
+        "from_version": old["version"],
+        "to_version": new["version"],
+        "added": added,
+        "removed": removed,
+        "identical": not lines,
+        "diff": "\n".join(lines[:800]),
+        "truncated": len(lines) > 800,
+    })
+
+
 @agent_bp.route("/api/agent/artifacts/<uid>", methods=["DELETE"])
 @login_required
 @csrf_protect
@@ -121,7 +161,7 @@ def artifact_delete(uid: str):
 @login_required
 @csrf_protect
 def artifact_save(uid: str):
-    """Copy an artifact version into the Copilot workspace (personal or the project's copilot/ folder)."""
+    """Copy an artifact version into the Pandora workspace (personal or the project's copilot/ folder)."""
     db = get_db()
     user = _user(db)
     item = _artifact_or_404(uid)

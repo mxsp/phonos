@@ -1,11 +1,11 @@
-"""Copilot artifacts: versioned outputs the assistant produces in a chat.
+"""Pandora artifacts: versioned outputs the assistant produces in a chat.
 
 An artifact is a self-contained document the user wants to keep, look at or
 download — a report in Markdown, a results table (CSV), a JSON record, an SVG
 figure, a Mermaid diagram, a code file, a structure (PDB/mmCIF), molecules
 (SMILES/SDF) or a sandboxed HTML page.  Every update stores a new version, so
 nothing the assistant wrote is ever lost; the user can step back through the
-history, download any version or copy one into the Copilot workspace.
+history, download any version or copy one into the Pandora workspace.
 
 HTML artifacts are rendered by the browser inside ``<iframe sandbox>`` without
 ``allow-scripts`` and are served with a restrictive CSP, so they cannot run
@@ -164,7 +164,7 @@ def _public(row, *, with_content: bool = True) -> dict:
     return item
 
 
-ANY = object()      # every project (the user's own screens); Copilot passes the chat's project
+ANY = object()      # every project (the user's own screens); Pandora passes the chat's project
 
 
 def create(db, *, user_id: int, chat_id: int | None, project_id: int | None, kind: str, title: str,

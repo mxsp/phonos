@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import shutil
+import time
 
 import redis
 
@@ -35,6 +36,19 @@ def _project_columns(db) -> set:
         row["column_name"]
         for row in db.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'projects'").fetchall()
     }
+
+
+def _clear_job_progress(db, job_id: str) -> None:
+    """Clear ``jobs.progress`` when the column exists so terminal jobs never keep stale cold-start bars."""
+    if not job_id:
+        return
+    try:
+        from .lab_accounts import _column_exists
+
+        if _column_exists(db, "jobs", "progress"):
+            db.execute("UPDATE jobs SET progress = NULL WHERE job_id = %s", (job_id,))
+    except Exception:  # noqa: BLE001 - best effort; never fail a terminal job update
+        pass
 
 
 def handle_job_status_update(data, r=None):
@@ -73,9 +87,9 @@ def handle_job_status_update(data, r=None):
         creator_id = job_info["creator_id"]
 
         # Guard against out-of-order / duplicate messages: once a job has reached a
-        # terminal state ('completed' or 'failed'), never let a delayed 'processing'
-        # or duplicate terminal message overwrite it back to an older state.
-        if job_info["current_status"] in ("completed", "failed"):
+        # terminal state ('completed', 'failed', or 'cancelled'), never let a delayed
+        # 'processing' or duplicate terminal message overwrite it back to an older state.
+        if job_info["current_status"] in ("completed", "failed", "cancelled", "canceled"):
             logger.info(
                 "[REDIS-LISTENER] Job %s already in terminal state '%s', ignoring '%s' message.",
                 job_id, job_info["current_status"], status,
@@ -84,7 +98,7 @@ def handle_job_status_update(data, r=None):
 
         # Distributed lock: prevent multiple listener processes from handling
         # the same terminal status (Redis pubsub fans out to all subscribers).
-        if status in ("completed", "failed"):
+        if status in ("completed", "failed", "cancelled", "canceled"):
             lock_key = f"job_terminal_lock:{job_id}"
             if r is not None and not r.set(lock_key, "1", nx=True, ex=300):
                 logger.info(
@@ -117,6 +131,7 @@ def handle_job_status_update(data, r=None):
                     "UPDATE jobs SET status = 'failed', message = 'Failed to create secure output directory.' WHERE job_id = %s",
                     (job_id,),
                 )
+                _clear_job_progress(db, job_id)
                 db.commit()
                 logger.error(
                     "Could not create job output directory for job %s.", job_id
@@ -258,6 +273,7 @@ def handle_job_status_update(data, r=None):
                     "UPDATE jobs SET status = %s, message = %s, execution_time = %s WHERE job_id = %s",
                     ("failed", "Job finished but produced no valid output files.", execution_time, job_id),
                 )
+                _clear_job_progress(db, job_id)
                 db.execute(
                     "INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)",
                     (job_id, "failed", "Job finished but produced no valid output files."),
@@ -442,6 +458,20 @@ def handle_job_status_update(data, r=None):
                 (job_id, "failed", error_message),
             )
 
+        elif status in ("cancelled", "canceled"):
+            cancel_message = data.get("message") or "Job cancelled."
+            db.execute(
+                "UPDATE jobs SET status = %s, message = %s, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
+                ("cancelled", cancel_message, job_id),
+            )
+            db.execute(
+                "INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)",
+                (job_id, "cancelled", cancel_message),
+            )
+
+        if status in ("completed", "failed", "cancelled", "canceled"):
+            _clear_job_progress(db, job_id)
+
         db.commit()
 
         job_row = db.execute(
@@ -513,50 +543,88 @@ def handle_job_status_update(data, r=None):
                 )
 
 
-def listen_for_job_updates():
-    """Subscribe to Redis job status events and broadcast updates."""
-    r = redis.Redis(connection_pool=redis_pool)
-    pubsub = r.pubsub(ignore_subscribe_messages=True)
-    pubsub.psubscribe(f"{Config.REDIS_JOB_STATUS_CHANNEL}:*")
-    pubsub.subscribe("pubsub:flow_update")
-    logger.info("[REDIS-LISTENER] Subscribed to job status and flow update channels.")
-
-    for message in pubsub.listen():
+def listen_for_job_updates(stop_event=None):
+    """Subscribe to Redis job status events and broadcast updates with exponential reconnect backoff."""
+    backoff = 1.0
+    max_backoff = 30.0
+    while stop_event is None or not stop_event.is_set():
+        pubsub = None
         try:
-            channel = message['channel'].decode('utf-8') if isinstance(message['channel'], bytes) else message['channel']
-            
-            if channel == "pubsub:flow_update":
+            r = redis.Redis(connection_pool=redis_pool)
+            pubsub = r.pubsub(ignore_subscribe_messages=True)
+            pubsub.psubscribe(f"{Config.REDIS_JOB_STATUS_CHANNEL}:*")
+            pubsub.subscribe("pubsub:flow_update")
+            logger.info("[REDIS-LISTENER] Subscribed to job status and flow update channels.")
+            backoff = 1.0
+
+            for message in pubsub.listen():
+                if stop_event is not None and stop_event.is_set():
+                    return
                 try:
+                    channel = message['channel'].decode('utf-8') if isinstance(message['channel'], bytes) else message['channel']
+
+                    if channel == "pubsub:flow_update":
+                        try:
+                            data = json.loads(message["data"])
+                            project_id = data.get("project_id")
+
+                            if project_id:
+                                # Broadcast to project room
+                                socketio.emit('flow_update', data, room=f'project_{project_id}')
+                                logger.debug(f"[SOCKETIO] Relayed flow update for project {project_id}")
+                        except Exception as e:
+                            logger.error(f"[REDIS-LISTENER] Error processing flow update: {e}")
+                        continue
+
                     data = json.loads(message["data"])
-                    project_id = data.get("project_id")
-                    
-                    if project_id:
-                        # Broadcast to project room
-                        socketio.emit('flow_update', data, room=f'project_{project_id}')
-                        logger.debug(f"[SOCKETIO] Relayed flow update for project {project_id}")
-                except Exception as e:
-                    logger.error(f"[REDIS-LISTENER] Error processing flow update: {e}")
-                continue
+                    handle_job_status_update(data, r)
 
-            data = json.loads(message["data"])
-            handle_job_status_update(data, r)
-
-        except json.JSONDecodeError:
-            logger.error(
-                "[REDIS-LISTENER] Could not decode JSON from message: %s",
-                message.get("data"),
+                except json.JSONDecodeError:
+                    logger.error(
+                        "[REDIS-LISTENER] Could not decode JSON from message: %s",
+                        message.get("data"),
+                    )
+                except Exception:
+                    job_id_for_error = "unknown"
+                    try:
+                        msg_data = message.get("data", b"{}")
+                        job_id_for_error = json.loads(msg_data.decode("utf-8", "ignore")).get(
+                            "job_id", "unknown"
+                        )
+                    except Exception:  # pragma: no cover - defensive logging
+                        pass
+                    logger.error(
+                        "[REDIS-LISTENER] Unexpected error processing message for job %s.",
+                        job_id_for_error,
+                        exc_info=True,
+                    )
+            if stop_event is not None and stop_event.is_set():
+                return
+            logger.warning("[REDIS-LISTENER] Redis pubsub stream ended; reconnecting in %.1fs.", backoff)
+        except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError, redis.exceptions.RedisError, OSError) as exc:
+            if stop_event is not None and stop_event.is_set():
+                return
+            logger.warning(
+                "[REDIS-LISTENER] Redis connection lost (%s); reconnecting in %.1fs.",
+                exc,
+                backoff,
             )
         except Exception:
-            job_id_for_error = "unknown"
-            try:
-                msg_data = message.get("data", b"{}")
-                job_id_for_error = json.loads(msg_data.decode("utf-8", "ignore")).get(
-                    "job_id", "unknown"
-                )
-            except Exception:  # pragma: no cover - defensive logging
-                pass
-            logger.error(
-                "[REDIS-LISTENER] Unexpected error processing message for job %s.",
-                job_id_for_error,
-                exc_info=True,
+            if stop_event is not None and stop_event.is_set():
+                return
+            logger.exception(
+                "[REDIS-LISTENER] Unexpected listener error; reconnecting in %.1fs.",
+                backoff,
             )
+        finally:
+            if pubsub is not None:
+                try:
+                    pubsub.close()
+                except Exception:  # pragma: no cover
+                    pass
+        if stop_event is not None:
+            if stop_event.wait(backoff):
+                return
+        else:
+            time.sleep(backoff)
+        backoff = min(max_backoff, backoff * 2.0)

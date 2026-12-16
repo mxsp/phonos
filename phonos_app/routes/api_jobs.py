@@ -1065,10 +1065,13 @@ def _retry_user_model_job(db, job, user_id):
         return jsonify({'status': 'error', 'message': 'Original job input is unavailable; cannot retry.'}), 400
 
     try:
+        from ..helpers.listeners import _clear_job_progress
+
         db.execute(
-            "UPDATE jobs SET status = 'queued', message = NULL, created_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
+            "UPDATE jobs SET status = 'queued', message = NULL, execution_time = NULL, created_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
             (job_id,),
         )
+        _clear_job_progress(db, job_id)
         updated = db.execute(
             "UPDATE external_job_queue SET status = 'pending', completed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
             (job_db_id,),
@@ -1249,11 +1252,14 @@ def retry_job(job_id):
 
     db.execute('BEGIN')
     try:
-        # Reset job status and message
+        from ..helpers.listeners import _clear_job_progress
+
+        # Reset job status, message, execution_time, and any stale cold-start progress
         db.execute(
-            "UPDATE jobs SET status = 'submitted', message = NULL, created_at = CURRENT_TIMESTAMP, policy = %s WHERE job_id = %s",
+            "UPDATE jobs SET status = 'submitted', message = NULL, execution_time = NULL, created_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, policy = %s WHERE job_id = %s",
             (job_metadata_json, job_id),
         )
+        _clear_job_progress(db, job_id)
         db.execute('INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)', (job_id, 'submitted', 'Job retried by user.'))
         db.commit()
     except psycopg2.Error:
@@ -1936,6 +1942,10 @@ def view_output(job_id):
 
                 metadata['artifacts_info'] = artifacts_info
 
+            from ..helpers.proteinmpnn_view import populate_proteinmpnn_view
+            if populate_proteinmpnn_view(job, job_output_dir, artifacts_info, metadata):
+                metadata['has_input_pdb'] = True
+
         # SPECIAL HANDLING FOR METAL3D: Scan for prediction output files
         if job.get('model') == 'type-6':
             if job_output_dir and os.path.exists(job_output_dir):
@@ -2049,6 +2059,8 @@ def view_output(job_id):
         if job.get('model') in ['type-9', 'boltz2', 'type-boltz2'] and metadata.get('boltz2_output'):
             is_pdb_output = True
             # Note: CIF will be converted to PDB on download via download_output endpoint
+        if metadata.get('has_input_pdb'):
+            is_pdb_output = True
 
         # SPECIAL HANDLING FOR EVO2: the result JSON holds the generated bases and
         # per-base sampling probabilities; build_evo2_view shapes it for the page.
@@ -2057,12 +2069,57 @@ def view_output(job_id):
             output_file = job.get('output_file')
             if output_file and os.path.exists(output_file):
                 try:
-                    with open(output_file, 'r') as f:
-                        evo2_view = build_evo2_view(json.load(f), job.get('sequence'))
+                    with open(output_file, 'r', encoding='utf-8') as f:
+                        evo2_raw = json.load(f)
+                    if isinstance(evo2_raw, dict) and evo2_raw.get('zip_data_b64') and not evo2_raw.get('sequence'):
+                        metadata['evo2_is_zip'] = True
+                    seed_seq = job.get('sequence') or (metadata.get('custom_params') or {}).get('sequence')
+                    evo2_view = build_evo2_view(
+                        evo2_raw,
+                        seed_seq,
+                        metadata=metadata,
+                        execution_time=job.get('execution_time'),
+                    )
                 except Exception as e:
                     logger.error(f"Error reading Evo2 output file: {e}")
 
-        # ALPHAGENOME: build rich interactive regulatory tracks / variant scores / ISM / gradients view
+            # Ensure generated FASTA/JSON artifacts in the job folder appear in the sidebar
+            # even when metadata.artifacts_info wasn't populated (evo2 bypasses generic fallback).
+            if job_output_dir and os.path.exists(job_output_dir):
+                try:
+                    existing_filenames = {a.get('filename') for a in artifacts_info if a.get('filename')}
+                    for filename in sorted(
+                        os.listdir(job_output_dir),
+                        key=lambda fn: (0 if fn.lower().endswith(('.fasta', '.fa')) else 1, fn),
+                    ):
+                        if filename in existing_filenames:
+                            continue
+                        lower = filename.lower()
+                        if not lower.endswith(('.fasta', '.fa', '.json', '.zip')):
+                            continue
+                        file_path = os.path.join(job_output_dir, filename)
+                        if not (os.path.isfile(file_path) and os.path.getsize(file_path) > 0):
+                            continue
+                        if lower.endswith('_full.fasta'):
+                            label = 'Full Sequence - Input + Output (FASTA)'
+                        elif lower.endswith('_generated.fasta'):
+                            label = 'Generated Portion Only (FASTA)'
+                        elif lower.endswith('.json'):
+                            label = 'Raw Output (JSON)'
+                        else:
+                            label = filename
+                        artifacts_info.append({
+                            'name': filename,
+                            'filename': filename,
+                            'display_name': label,
+                            'size': os.path.getsize(file_path),
+                            'path': file_path,
+                        })
+                    metadata['artifacts_info'] = artifacts_info
+                except Exception as e:
+                    logger.error(f"Error scanning Evo2 artifacts at {job_output_dir}: {e}")
+
+        # ALPHAGENOME: build rich interactive regulatory tracks / variant scores / ISM / gradients / cells view
         alphagenome_view = None
         if job.get('model') == 'alphagenome':
             from ..helpers.alphagenome_view import build_alphagenome_view
@@ -2074,7 +2131,7 @@ def view_output(job_id):
                         ag_raw = json.load(f)
                 except Exception as e:
                     logger.error(f"Error reading AlphaGenome output file: {e}")
-            alphagenome_view = build_alphagenome_view(ag_raw, metadata)
+            alphagenome_view = build_alphagenome_view(ag_raw, metadata, job_id=job.get('job_id'))
 
         # CELLGEMMA: the result JSON holds every emitted gene with its expression decomposition.
         cellgemma_view = None
@@ -2201,60 +2258,11 @@ def view_output(job_id):
                                 except Exception as e:
                                     logger.error(f"[NIM] Error extracting pLDDT from structure: {e}")
 
-                    # ProteinMPNN-RE: save input PDB and parse FASTA sequences
+                    # ProteinMPNN-RE: save input PDB, extract native AA sequence, and parse designed FASTA
                     if job.get('model') == 'proteinmpnn-re':
-                        # Save input PDB from job sequence field (PDB content stored at submission)
-                        input_pdb_content = job.get('sequence', '')
-                        if input_pdb_content and 'ATOM' in input_pdb_content:
-                            input_pdb_path = os.path.join(job_output_dir, '_input_protein.pdb')
-                            if not os.path.exists(input_pdb_path):
-                                try:
-                                    with open(input_pdb_path, 'w') as f:
-                                        f.write(input_pdb_content)
-                                    artifacts_info.append({
-                                        'filename': '_input_protein.pdb',
-                                        'display_name': 'Input Structure (PDB)',
-                                        'path': input_pdb_path,
-                                        'size': os.path.getsize(input_pdb_path),
-                                        'type': 'input',
-                                    })
-                                    metadata['input_pdb_filename'] = '_input_protein.pdb'
-                                    is_pdb_output = True
-                                    logger.info(f"[ProteinMPNN-RE] Saved input PDB for job {job.get('job_id')}")
-                                except Exception as e:
-                                    logger.error(f"[ProteinMPNN-RE] Error saving input PDB: {e}")
-                            else:
-                                metadata['input_pdb_filename'] = '_input_protein.pdb'
-                                is_pdb_output = True
-
-                        # Parse FASTA output sequences for template display
-                        fasta_sequences = []
-                        for a in artifacts_info:
-                            fname = a.get('filename', '')
-                            if fname.lower().endswith(('.fasta', '.fa')):
-                                fasta_path = a.get('path') or os.path.join(job_output_dir, fname)
-                                if os.path.exists(fasta_path):
-                                    try:
-                                        with open(fasta_path, 'r') as f:
-                                            fasta_text = f.read()
-                                        current_seq = None
-                                        for line in fasta_text.split('\n'):
-                                            line = line.strip()
-                                            if line.startswith('>'):
-                                                if current_seq:
-                                                    fasta_sequences.append(current_seq)
-                                                current_seq = {'header': line[1:], 'sequence': ''}
-                                            elif current_seq and line:
-                                                current_seq['sequence'] += line
-                                        if current_seq:
-                                            fasta_sequences.append(current_seq)
-                                        logger.info(f"[ProteinMPNN-RE] Parsed {len(fasta_sequences)} sequences from {fname}")
-                                    except Exception as e:
-                                        logger.error(f"[ProteinMPNN-RE] Error parsing FASTA {fname}: {e}")
-                                break
-                        if fasta_sequences:
-                            metadata['fasta_sequences'] = fasta_sequences
-                            metadata['is_fasta_output'] = True
+                        from ..helpers.proteinmpnn_view import populate_proteinmpnn_view
+                        if populate_proteinmpnn_view(job, job_output_dir, artifacts_info, metadata):
+                            is_pdb_output = True
 
                 except Exception as e:
                     logger.error(f"Error scanning NIM model output files: {e}")
@@ -3397,7 +3405,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
     job_task = model_info.get('task') or 'protein_folding'
     supported_inputs = set(model_info.get('input_modes') or [])
     # MolMIM and GenMol take only a SMILES: typed in (submitted like a sequence) or read from a SMILES file.
-    # Without this they were refused here as "not ready", for the web form and for Copilot alike.
+    # Without this they were refused here as "not ready", for the web form and for Pandora alike.
     smiles_only_model = 'smiles' in supported_inputs and not ({'sequence', 'pdb', 'file'} & supported_inputs)
     # CellGemma's input is a perturbation (custom_params); its label stands in for the sequence below.
     perturbation_model = 'perturbation' in supported_inputs
@@ -3448,6 +3456,34 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
                     validated_params[extra_key] = custom_params[extra_key]
             custom_params = validated_params
             job_metadata['custom_params'] = custom_params
+
+    # AlphaGenome 2: resolve optional project file for single-cell expression conditioning / encode_cells
+    if (model_type == 'alphagenome' or job_task == 'regulatory_genomics') and isinstance(custom_params, dict):
+        cc_file_ref = str(custom_params.get('cell_conditioning_file') or '').strip()
+        if cc_file_ref:
+            cc_row = None
+            if cc_file_ref.isdigit():
+                cc_row = db.execute(
+                    'SELECT id, project_id, path, name FROM files WHERE id = %s', (int(cc_file_ref),)
+                ).fetchone()
+            if not cc_row:
+                cc_row = db.execute(
+                    'SELECT job_id AS id, project_id, output_file AS path, output_display_name AS name '
+                    'FROM jobs WHERE job_id = %s AND output_file IS NOT NULL',
+                    (cc_file_ref,),
+                ).fetchone()
+            if not cc_row or int(cc_row['project_id']) != int(project_id):
+                return jsonify({'status': 'error', 'message': 'Single-cell conditioning file was not found in this project.'}), 404
+            cc_path = cc_row['path']
+            if not cc_path or not os.path.isfile(cc_path):
+                return jsonify({'status': 'error', 'message': 'Single-cell conditioning file is missing on the server.'}), 404
+            custom_params['cell_conditioning_path'] = cc_path
+            if not str(custom_params.get('cell_condition_name') or '').strip() and cc_row['name']:
+                custom_params['cell_condition_name'] = os.path.splitext(cc_row['name'])[0]
+            meta_cp = dict(custom_params)
+            meta_cp.pop('cell_conditioning_path', None)
+            meta_cp['cell_conditioning_file_name'] = cc_row['name'] or os.path.basename(cc_path)
+            job_metadata['custom_params'] = meta_cp
 
     if perturbation_model:
         from ..helpers.cellgemma_jobs import prepare_submission as _cellgemma_prepare
@@ -3831,13 +3867,16 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
         )
         has_alphagenome_coords = (
             (model_type == 'alphagenome' or job_task == 'regulatory_genomics')
-            and str((custom_params or {}).get('prediction_mode') or 'sequence').strip().lower() in {'interval', 'variant', 'score_variant', 'ism', 'gradients'}
+            and str((custom_params or {}).get('prediction_mode') or 'sequence').strip().lower() in {'interval', 'variant', 'score_variant', 'ism', 'gradients', 'encode_cells'}
             and bool(
                 str((custom_params or {}).get('chromosome') or '').strip()
                 or str((custom_params or {}).get('interval_str') or '').strip()
                 or str((custom_params or {}).get('variant_str') or '').strip()
                 or str((custom_params or {}).get('ism_interval') or '').strip()
                 or str((custom_params or {}).get('gene_id') or '').strip()
+                or str((custom_params or {}).get('cell_conditioning_path') or '').strip()
+                or str((custom_params or {}).get('cell_conditioning_file') or '').strip()
+                or str((custom_params or {}).get('cell_conditioning_json') or '').strip()
             )
         )
         if (

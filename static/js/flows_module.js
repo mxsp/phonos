@@ -164,7 +164,7 @@ class FlowsManager {
             const [projectsResponse, modelsResponse, userModelsResponse, filesResponse] = await Promise.all([
                 API.get('/api/projects'),
                 API.get('/api/available_models'),
-                API.get('/api/user-models').catch(() => ({ models: [] })), // Handle no user models
+                API.get('/api/user-models?include_public=true').catch(() => ({ models: [] })), // Handle no user models; other users' public models are listed too
                 API.get(`/api/projects/${projectId}/files`).catch(() => ([])) // Handle no files
             ]);
             if (stale()) return;

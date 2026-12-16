@@ -1,6 +1,6 @@
-"""Custom Models (BYOM), Model Library, and Fleet/Provider tools for Phonos Copilot.
+"""Custom Models (BYOM), Model Library, and Fleet/Provider tools for Phonos Pandora.
 
-Gives Copilot first-class visibility into:
+Gives Pandora first-class visibility into:
 - User-registered and shared Bring-Your-Own-Model (BYOM) endpoints in ``user_models``,
 - The 27+ model Phonos Model Library (catalog, licenses, hardware fit, deploy status,
   container health, logs, and approval-gated admin deploy/lifecycle actions),
@@ -107,6 +107,12 @@ def _hydrate_custom_row(row: dict, *, user_id: int, by_um: dict[int, str], db) -
     runs_on = resolve_custom_run_location(endpoint_url, endpoint_mode)
     schema = _safe_json(row.get("input_schema"), [])
     uid = int(row["id"])
+    raw_name = str(row.get("model_name") or f"Custom Model #{uid}")
+    loc_label = runs_on.get("label") if isinstance(runs_on, dict) else ""
+    if loc_label in ("FyreFly Cloud GPU", "FyreFly Cloud CPU") and raw_name.endswith(" (self-hosted)"):
+        raw_name = raw_name[:-len(" (self-hosted)")] + f" ({loc_label})"
+    desc = str(row.get("model_description") or "")
+    lib_id = by_um.get(uid)
     item = {
         "id": uid,
         "agent_model_id": f"user-model-{uid}",
@@ -114,9 +120,10 @@ def _hydrate_custom_row(row: dict, *, user_id: int, by_um: dict[int, str], db) -
         "user_id": row.get("user_id"),
         "project_id": row.get("project_id"),
         "project_name": row.get("project_name"),
-        "model_name": str(row.get("model_name") or f"Custom Model #{uid}"),
-        "model_description": str(row.get("model_description") or ""),
+        "model_name": raw_name,
+        "model_description": desc,
         "model_type": str(row.get("model_type") or "custom"),
+        "is_library_managed": bool(lib_id or "Managed by Server Settings -> Model Library" in desc),
         "input_schema": schema,
         "output_format": str(row.get("output_format") or "json"),
         "credit_cost": int(row.get("credit_cost") or 0),
@@ -383,7 +390,7 @@ def _runnable_id_for_library(
     active_custom_ids: set[int],
     overrides: dict[str, str],
 ) -> dict:
-    """Tell Copilot exactly how a Model Library entry can be invoked right now (if at all)."""
+    """Tell Pandora exactly how a Model Library entry can be invoked right now (if at all)."""
     from ..helpers.model_deploy import has_live_builtin
     from production.config import Config
 
@@ -1336,9 +1343,9 @@ MODEL_LIBRARY_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "propose_custom_model_job",
-        "Prepare a user-confirmed run against a custom BYOM or deployed Model Library self-hosted model. "
-        "Accepts numeric id, user-model-<id>, slug, library key (e.g. omegafold, p2rank) or name. "
-        "Pass schema fields in inputs (file fields take integer project file_id). Nothing runs until confirmed.",
+        "Prepare a UI confirmation card for a custom BYOM or deployed Model Library self-hosted model. "
+        "Prefer run_model / run_models (which validate and submit directly and return a job_id for wait_for_job) "
+        "when running inside an agent workflow; use propose_custom_model_job only when you want a UI draft card.",
         _schema({
             "custom_model_id": {"type": "string", "description": "Custom model id, user-model-<id>, slug, library id or name."},
             "project_id": {"type": "integer", "description": "Project id; defaults to the open project."},

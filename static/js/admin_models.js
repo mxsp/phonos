@@ -572,11 +572,10 @@ window.HubModels = function (util) {
                     buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-action="${verb}" data-m-id="${esc(m.id)}"`, verb === 'start' ? T('hub.models.start', 'Start') : T('hub.models.stop', 'Stop'), 'model:' + m.id + ':' + verb));
                     if (verb === 'stop') buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-action="restart" data-m-id="${esc(m.id)}"`, T('hub.models.restart', 'Restart'), 'model:' + m.id + ':restart'));
                 }
-                if (d.status !== 'missing') {
-                    buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-autostart="${d.autostart ? '0' : '1'}" data-m-id="${esc(m.id)}" aria-pressed="${d.autostart ? 'true' : 'false'}" title="${esc(T('hub.models.autostartHelp', 'Off by default: a heavy model then only runs when you start it.'))}"`, d.autostart ? T('hub.containers.autostartOn', 'Autostart: on') : T('hub.containers.autostartOff', 'Autostart: off'), 'model:' + m.id + ':autostart'));
-                }
                 buttons.push(actionBtnHtml('btn btn-danger btn-sm', `data-m-action="remove" data-m-id="${esc(m.id)}"`, T('hub.models.remove', 'Remove'), 'model:' + m.id + ':remove'));
             }
+            // The Start setting (manually / with Phonos / on a submitted job) is chosen in the Download & deploy
+            // dialog (owner 2026-12-13: no separate Start button on the card).
             if (m.connectable) buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-connect="${esc(m.id)}"`, T('hub.models.connect', 'Use existing server…'), 'model:' + m.id + ':use'));
             if (m.active_url) buttons.push(actionBtnHtml('btn btn-secondary btn-sm', `data-m-unuse="${esc(m.id)}"`, m.has_builtin === false ? T('hub.models.disconnect', 'Disconnect') : T('hub.models.useCloud', 'Back to cloud'), 'model:' + m.id + ':unuse'));
             const theme = cardTheme(m);
@@ -797,7 +796,41 @@ window.HubModels = function (util) {
             <div class="aa-field hub-field"><label class="form-label" for="md-memory">${esc(T('hub.models.memLimit', 'Memory limit (GB)'))}</label>
             <input type="number" class="form-input" id="md-memory" min="1" max="2048" step="1" placeholder="${esc(T('hub.models.memAuto', 'Automatic (about {gb} GB on CPU)', { gb: need }))}">
             <small class="ml-muted">${esc(T('hub.models.memHelp', 'The container can never use more than this, and never swap. Phonos keeps part of the machine’s RAM free for the system and refuses a model that does not fit, instead of letting it freeze the computer.'))}</small></div>
-            <label class="hub-switch"><input type="checkbox" id="md-autostart"><span><strong>${esc(T('hub.models.autostart', 'Start with Phonos (autostart)'))}</strong><small class="ml-muted">${esc(T('hub.models.autostartHelp', 'Off by default: a heavy model then only runs when you start it.'))}</small></span></label></fieldset>`;
+            </fieldset>${deployStartBlock(m)}`;
+    }
+
+    // The Start setting is chosen in the deploy dialog too (owner 2026-12-13), with the same three choices as
+    // the card's "Start: …" button. "When a job is submitted" starts the model on the target it is deployed to.
+    function deployStartBlock(m) {
+        const d = m.deployment;
+        const c = odCfg(m.id) || {};
+        const mode = odCfg(m.id) ? 'job' : (d && d.autostart ? 'phonos' : 'manual');
+        const def = (od.data || {}).default_idle_minutes || 15;
+        const radio = (v, label) => `<label><input type="radio" name="md-start" value="${v}"${mode === v ? ' checked' : ''}> ${esc(label)}</label>`;
+        return `<fieldset class="ml-options ml-deploy-start"><legend>${esc(T('hub.models.startTitle', 'When does this model start?'))}</legend>
+            ${radio('manual', T('hub.models.smManual', 'Manually (Start button)'))}
+            ${radio('phonos', T('hub.models.smPhonos', 'With Phonos (autostart)'))}
+            ${radio('job', T('hub.models.smJob', 'When a job is submitted — always listed for users, stopped again after idle'))}
+            <div class="ml-start-job">
+                <label>${esc(T('hub.od.idle', 'Stop after idle (min)'))} <input class="form-input" type="number" min="1" max="1440" id="md-sm-idle" value="${esc(c.idle_minutes || '')}" placeholder="${esc(def)}"></label>
+                <label>${esc(T('hub.od.timeout', 'Start timeout (min)'))} <input class="form-input" type="number" min="1" max="180" id="md-sm-timeout" value="${esc(c.start_timeout_min || '')}" placeholder="20"></label>
+                <label class="ml-start-check"><input type="checkbox" id="md-sm-build"${c.deploy_if_missing ? ' checked' : ''}> ${esc(T('hub.od.buildHelp', 'Build it there first if it is not deployed (can take a while)'))}</label>
+            </div>
+            <small class="ml-muted">${esc(T('hub.models.startDeployHelp', 'Manually is the default: a heavy model then only runs when you start it.'))}</small></fieldset>`;
+    }
+
+    // After a deploy was accepted: store the chosen Start setting (autostart went with the deploy request).
+    async function saveDeployStart(id, mode, target) {
+        if (mode === 'job') {
+            await api('/api/admin/model-ondemand', { method: 'PUT', body: JSON.stringify({ models: { [id]: {
+                target,
+                idle_minutes: Number(($('md-sm-idle') || {}).value || 0),
+                start_timeout_min: Number(($('md-sm-timeout') || {}).value || 0),
+                deploy_if_missing: !!($('md-sm-build') && $('md-sm-build').checked) } } }) });
+        } else if (odCfg(id)) {
+            await api('/api/admin/model-ondemand', { method: 'PUT', body: JSON.stringify({ models: { [id]: null } }) });
+        }
+        await loadOndemand();
     }
 
     function renderOptions(m) {
@@ -846,19 +879,30 @@ window.HubModels = function (util) {
             $('mdeploy-err').classList.add('show');
             return;
         }
+        const startMode = (document.querySelector('#f-deploy input[name="md-start"]:checked') || {}).value || 'manual';
+        const target = $('md-target').value;
+        if (startMode === 'job' && od.data && !(od.data.targets || []).some((t) => t.id === target)) {
+            $('mdeploy-err').textContent = T('hub.models.startJobTarget', 'This machine cannot start the model on a submitted job. Choose another start setting or machine.');
+            $('mdeploy-err').classList.add('show');
+            return;
+        }
         const submitBtn = e.target && e.target.querySelector('button[type="submit"]');
         await withButtonLoading(submitBtn, async () => {
             try {
                 const r = await post('/api/admin/models/' + encodeURIComponent(id) + '/deploy', {
-                    target: $('md-target').value,
+                    target,
                     expose_lan: $('md-lan').checked,
                     port: Number($('md-port').value),
                     gpu: device === 'auto' ? 'auto' : device === 'gpu',
                     options: readOptions(),
                     accept_license: accept,
                     memory_gb: $('md-memory') && $('md-memory').value ? Number($('md-memory').value) : null,
-                    autostart: !!($('md-autostart') && $('md-autostart').checked),
+                    autostart: startMode === 'phonos',
+                    start: startMode,
                 });
+                try { await saveDeployStart(id, startMode, target); } catch (err) {
+                    toast(T('hub.models.startNotSaved', 'Deploy started, but the start setting was not saved: {msg}', { msg: err.message }), true);
+                }
                 $('m-deploy').hidden = true;
                 await refresh();
                 watchJob(r.job_id);
@@ -946,14 +990,10 @@ window.HubModels = function (util) {
         }
     }
 
-    async function setModelAutostart(id, on, btn) {
-        await withButtonLoading(btn, async () => {
-            try {
-                await api('/api/admin/models/' + encodeURIComponent(id) + '/autostart', { method: 'PUT', body: JSON.stringify({ autostart: on }) });
-                toast(on ? T('hub.containers.autostartSet', 'Phonos starts it when Phonos starts.') : T('hub.containers.autostartCleared', 'It only runs when you start it.'));
-                await refresh();
-            } catch (e) { toast(e.message, true); }
-        }, 'model:' + id + ':autostart');
+    /* ---------- Start setting per model: manually / with Phonos / when a job is submitted ---------- */
+    function odCfg(id) {
+        const row = ((od.data || {}).models || []).find((x) => x.id === id);
+        return row ? row.on_demand : null;
     }
 
     async function unuseServer(id, btn) {
@@ -1049,7 +1089,7 @@ window.HubModels = function (util) {
     function syncCloudInternet() {
         const on = !!(cloud.data && cloud.data.allow_internet);
         $('mc-internet').hidden = on;
-        $('mc-submit').disabled = !on;
+        $('mcg-submit').disabled = !on;
     }
 
     function openCloudAdd() {
@@ -1058,7 +1098,7 @@ window.HubModels = function (util) {
         $('mc-pubkey').textContent = id.public_key || '';
         $('mc-user-show').textContent = id.username || 'phonos';
         $('mc-cloudinit').textContent = id.cloud_init || '';
-        $('mc-err').textContent = '';
+        $('mcg-err').textContent = '';
         $('f-cloud').reset();
         $('mc-user').value = id.username || 'phonos';
         syncCloudInternet();
@@ -1068,20 +1108,20 @@ window.HubModels = function (util) {
 
     async function submitCloud(e) {
         e.preventDefault();
-        $('mc-err').textContent = '';
-        const btn = $('mc-submit');
+        $('mcg-err').textContent = '';
+        const btn = $('mcg-submit');
         btn.disabled = true;
         try {
             const r = await post('/api/admin/cloud-gpus', {
-                host: $('mc-host').value.trim(), name: $('mc-name').value.trim(),
-                user: $('mc-user').value.trim() || 'phonos', port: Number($('mc-port').value) || 22,
+                host: $('mc-host').value.trim(), name: $('mcg-name').value.trim(),
+                user: $('mc-user').value.trim() || 'phonos', port: Number($('mcg-port').value) || 22,
             });
             window.Hub.closeModal('m-cloud');
             if (!r.started && r.message) toast(r.message, true);
             await loadCloud();
             openCloudLog(r.item.id);
         } catch (err) {
-            $('mc-err').textContent = err.message;
+            $('mcg-err').textContent = err.message;
         } finally {
             btn.disabled = false;
             syncCloudInternet();
@@ -1245,7 +1285,7 @@ window.HubModels = function (util) {
     }
 
     /* ---------------- FyreFly Cloud GPU: use it (API key) and, on the relay, keys / GPUs / limits ---------------- */
-    const ffc = { conn: null, relay: null, token: '' };
+    const ffc = { conn: null, relay: null, usage: null };
     const money = (v) => '$' + Number(v || 0).toFixed(2);
 
     async function loadFfc() {
@@ -1253,11 +1293,18 @@ window.HubModels = function (util) {
         try {
             ffc.conn = await api('/api/admin/fyrefly-cloud/connection');
             renderFfcConn();
+            loadFfcUsage();
+            loadFfcBackends();
+            loadFfcAutostart();
         } catch (e) { $('ffc-status').textContent = e.message; }
         try {
             ffc.relay = await api('/api/admin/fyrefly-cloud');
-            $('ffc-relay').hidden = false;
-            renderFfcRelay();
+            const r = ffc.relay || {};
+            // Every admin on the local network can read this endpoint; only a server that is set up as a relay
+            // (Nebius credentials, or accounts/keys it already serves) gets the card.
+            const isRelay = !r.nebius_problem || (r.keys || []).length > 0 || (r.settings || {}).enabled;
+            $('ffc-relay').hidden = !isRelay;
+            if (isRelay) renderFfcRelay();
         } catch (e) {
             $('ffc-relay').hidden = true;  // not on the local network, or not the relay: nothing to show
         }
@@ -1269,13 +1316,16 @@ window.HubModels = function (util) {
         const a = c.account || {};
         for (const p of ['ffc', 'kffc']) {
             if (!$(p + '-status')) continue;
-            if (document.activeElement !== $(p + '-url')) $(p + '-url').value = c.url || 'https://cloud.fyreflysystems.de';
+            const dflt = (c.presets || {}).default || '';
+            $(p + '-url').placeholder = dflt;
+            if (document.activeElement !== $(p + '-url')) $(p + '-url').value = c.url || dflt;
             $(p + '-disconnect').hidden = !c.connected;
             $(p + '-key').placeholder = c.connected ? (c.key_hint || 'ffc_…') + ' ' + T('hub.ffc.replace', '(enter a new key to replace it)') : 'ffc_…';
             $(p + '-status').innerHTML = c.connected
                 ? `<span class="hub-dot ok"></span> ${esc(T('hub.ffc.connected', 'Connected as "{name}". Budget {spent} of {budget} used.', { name: a.name || '?', spent: money(a.spent_usd), budget: money(a.budget_usd) }))}`
                 : `<span class="hub-dot"></span> ${esc(T('hub.ffc.notConnected', 'Not connected.'))}`;
         }
+        document.dispatchEvent(new CustomEvent('ffc:rendered'));
     }
 
     async function ffcConnect(e) {
@@ -1289,6 +1339,10 @@ window.HubModels = function (util) {
                 ffc.conn = await api('/api/admin/fyrefly-cloud/connection', { method: 'PUT', body: JSON.stringify({ url: $(p + '-url').value.trim(), key }) });
                 $(p + '-key').value = '';
                 renderFfcConn();
+                loadFfcUsage();
+                loadFfcBackends();
+                loadFfcAutostart();
+                document.dispatchEvent(new CustomEvent('ffc:changed'));
                 toast(T('hub.ffc.ok', 'FyreFly Cloud connected. Pick "FyreFly Cloud GPU" under "Run on" when you deploy a model.'));
                 if (lib.data) await refresh(true);
             } catch (err) { toast(err.message, true); }
@@ -1303,6 +1357,10 @@ window.HubModels = function (util) {
                 await api('/api/admin/fyrefly-cloud/connection', { method: 'DELETE' });
                 ffc.conn = await api('/api/admin/fyrefly-cloud/connection');
                 renderFfcConn();
+                loadFfcUsage();
+                loadFfcBackends();
+                loadFfcAutostart();
+                document.dispatchEvent(new CustomEvent('ffc:changed'));
                 if (lib.data) await refresh(true);
             } catch (err) { toast(err.message, true); }
         });
@@ -1322,83 +1380,285 @@ window.HubModels = function (util) {
         } catch (e) { $('kffc-status').textContent = e.message; }
     }
 
+    /* Relay side (this server rents the GPUs): a summary here; keys, accounts and costs live in the console. */
     function renderFfcRelay() {
         const r = ffc.relay || {};
         const st = r.settings || {};
         const vms = r.vms || [];
-        const keys = r.keys || [];
-        const num = (id, label, val, step) => `<label>${esc(label)}<input class="form-input" type="number" step="${step}" id="${id}" value="${esc(val)}"></label>`;
+        const alerts = (r.alerts || []).length;
+        const activeKeys = (r.keys || []).filter((k) => k.status === 'active' || k.status === 'rotating').length;
         $('ffc-relay-body').innerHTML = `
-            ${r.nebius_problem ? `<p class="ml-bad">${esc(r.nebius_problem)}</p>` : `<p class="hub-muted">${esc(T('hub.ffc.regions', 'Nebius regions: {r}', { r: (r.regions || []).join(', ') }))} · ${esc(T('hub.ffc.spent', 'spent today {v}', { v: money(r.spend_today_usd) }))}</p>`}
-            <label class="hub-switch"><input type="checkbox" id="ffc-enabled"${st.enabled ? ' checked' : ''}>
-                <span><strong>${esc(T('hub.ffc.enabled', 'Rent GPUs for FyreFly Cloud keys'))}</strong>
-                <small class="ml-muted">${esc(T('hub.ffc.enabledHelp', 'Off: no new GPUs, and running pool GPUs are deleted.'))}</small></span></label>
-            <div class="ml-ffc-grid">
-                ${num('ffc-maxprice', T('hub.ffc.maxPrice', 'Max $ per GPU-hour'), st.max_price_per_hour, '0.1')}
-                ${num('ffc-idle', T('hub.ffc.idle', 'Delete after idle (min)'), st.idle_minutes, '1')}
-                ${num('ffc-cap', T('hub.ffc.cap', 'Daily cap ($)'), st.daily_cap_usd, '1')}
-                ${num('ffc-maxvms', T('hub.ffc.maxVms', 'Max GPUs at once'), st.max_vms, '1')}
-                ${num('ffc-mincc', T('hub.ffc.minCc', 'Min. GPU generation (9 = Hopper, 10+ = Blackwell)'), st.min_compute_capability, '0.1')}
-            </div>
-            <button type="button" class="btn btn-primary btn-sm" id="ffc-save">${esc(T('common.save', 'Save'))}</button>
-            <button type="button" class="btn btn-danger btn-sm" id="ffc-stopall">${esc(T('hub.ffc.stopAll', 'Stop everything now'))}</button>
-            <h4 style="margin:14px 0 4px">${esc(T('hub.ffc.gpus', 'GPUs'))}</h4>
-            ${vms.length ? `<table class="ml-ffc-table"><tr><th>GPU</th><th>${esc(T('hub.ffc.region', 'Region'))}</th><th>$/h</th><th>${esc(T('hub.ffc.state', 'State'))}</th><th>${esc(T('hub.ffc.models', 'Models'))}</th><th>${esc(T('hub.ffc.cost', 'Cost'))}</th></tr>
-                ${vms.map((v) => `<tr><td>${esc(v.gpu)}</td><td>${esc(v.region)}</td><td>${esc(v.price_per_hour)}</td><td>${esc(v.state)}${v.error ? ' · ' + esc(v.error) : ''}</td><td>${esc((v.models || []).join(', '))}</td><td>${money(v.spent_usd)}</td></tr>`).join('')}</table>`
-                : `<p class="hub-muted">${esc(T('hub.ffc.noGpus', 'No GPU rented right now.'))}</p>`}
-            <h4 style="margin:14px 0 4px">${esc(T('hub.ffc.keys', 'API keys'))}</h4>
-            ${ffc.token ? `<div class="ml-ffc-token">${esc(T('hub.ffc.tokenOnce', 'New key, shown only now. Copy it into the customer’s Phonos (Model Library → FyreFly Cloud GPU):'))}<code id="ffc-token">${esc(ffc.token)}</code>
-                <button type="button" class="btn btn-secondary btn-sm" data-copy="ffc-token">${esc(T('hub.cloud.copy', 'Copy'))}</button></div>` : ''}
-            <form id="f-ffc-key" class="ml-form">
-                <input class="form-input" id="ffc-kname" placeholder="${esc(T('hub.ffc.keyName', 'Who is it for?'))}" maxlength="80" required>
-                <input class="form-input" id="ffc-kbudget" type="number" step="1" min="1" value="20" aria-label="Budget in USD" style="max-width:110px">
-                <button type="submit" class="btn btn-primary btn-sm">${esc(T('hub.ffc.createKey', 'Create key'))}</button>
-            </form>
-            ${keys.length ? `<table class="ml-ffc-table"><tr><th>${esc(T('hub.ffc.name', 'Name'))}</th><th>${esc(T('hub.ffc.key', 'Key'))}</th><th>${esc(T('hub.ffc.budget', 'Used / budget'))}</th><th>${esc(T('hub.ffc.status', 'Status'))}</th><th></th></tr>
-                ${keys.map((k) => `<tr><td>${esc(k.name)}</td><td class="hub-mono">${esc(k.prefix)}</td><td>${money(k.spent_usd)} / ${money(k.budget_usd)}</td><td>${esc(k.status)}</td>
-                <td>${k.revoked ? '' : `<button type="button" class="btn btn-danger btn-sm" data-ffc-revoke="${esc(k.id)}">${esc(T('hub.ffc.revoke', 'Revoke'))}</button>`}</td></tr>`).join('')}</table>`
-                : `<p class="hub-muted">${esc(T('hub.ffc.noKeys', 'No keys yet.'))}</p>`}`;
+            <h4 style="margin:14px 0 4px">${esc(T('hub.ffc.relayTitle', 'This server is a FyreFly Cloud relay'))}</h4>
+            ${r.nebius_problem ? `<p class="ml-bad">${esc(r.nebius_problem)}</p>` : ''}
+            <p class="hub-muted">${esc(T('hub.ffc.relaySummary', 'Pool {state} · {gpus} GPUs running · {keys} active keys · this month {month} · today {today}', {
+                state: st.enabled ? T('hub.ffc.on', 'on') : T('hub.ffc.off', 'off'), gpus: vms.length, keys: activeKeys,
+                month: money(r.month_cost_usd), today: money(r.spend_today_usd) }))}${alerts ? ` · <strong>${esc(T('hub.ffc.alerts', '{n} open alerts', { n: alerts }))}</strong>` : ''}</p>
+            <a class="btn btn-primary btn-sm" href="/fyrefly-cloud/console">${esc(T('hub.ffc.openConsole', 'Open the FyreFly Cloud console'))}</a>
+            <span class="hub-muted">${esc(T('hub.ffc.consoleHelp', 'Costs, GPUs, accounts, API keys, alerts and pool settings (local network only).'))}</span>`;
     }
 
-    async function ffcRelayAction(e) {
-        const t = e.target.closest('button');
-        if (!t) return;
-        if (t.dataset.copy) { copyFrom(t.dataset.copy, t); return; }
-        if (t.id === 'ffc-stopall') {
-            if (!(await hubConfirm(T('hub.ffc.stopAllConfirm', 'Stop everything? No new GPUs are rented and every pool GPU is deleted now; running jobs fail.'), { danger: true, ok: T('hub.ffc.stopAll', 'Stop everything now') }))) return;
-        } else if (t.dataset.ffcRevoke) {
-            if (!(await hubConfirm(T('hub.ffc.revokeConfirm', 'Revoke this key? Phonos instances using it stop working at once.'), { danger: true, ok: T('hub.ffc.revoke', 'Revoke') }))) return;
-        } else if (t.id !== 'ffc-save') {
-            return;
-        }
-        await withButtonLoading(t, async () => {
-            try {
-                if (t.id === 'ffc-save') {
-                    await api('/api/admin/fyrefly-cloud/pool', { method: 'PUT', body: JSON.stringify({
-                        enabled: $('ffc-enabled').checked, max_price_per_hour: Number($('ffc-maxprice').value),
-                        idle_minutes: Number($('ffc-idle').value), daily_cap_usd: Number($('ffc-cap').value), max_vms: Number($('ffc-maxvms').value),
-                        min_compute_capability: Number($('ffc-mincc').value) }) });
-                    toast(T('hub.ffc.saved', 'Relay settings saved.'));
-                } else if (t.id === 'ffc-stopall') {
-                    await post('/api/admin/fyrefly-cloud/pool/stop-all');
-                    toast(T('hub.ffc.stopped', 'Stopped. Pool GPUs are deleted within seconds.'));
-                } else if (t.dataset.ffcRevoke) {
-                    await api('/api/admin/fyrefly-cloud/keys/' + encodeURIComponent(t.dataset.ffcRevoke), { method: 'DELETE' });
-                }
-                ffc.relay = await api('/api/admin/fyrefly-cloud');
-                renderFfcRelay();
-            } catch (err) { toast(err.message, true); }
-        });
-    }
-
-    async function ffcCreateKey(e) {
-        if (e.target.id !== 'f-ffc-key') return;
-        e.preventDefault();
+    /* Client side: what this server's users spent on FyreFly Cloud, and per-user monthly limits. */
+    async function loadFfcUsage() {
+        if (!$('ffc-usage')) return;
+        $('ffc-usage').hidden = !(ffc.conn && ffc.conn.connected);
+        if ($('ffc-usage').hidden) { ffc.usage = null; return; }
         try {
-            const r = await post('/api/admin/fyrefly-cloud/keys', { name: $('ffc-kname').value.trim(), budget_usd: Number($('ffc-kbudget').value) });
-            ffc.token = r.key;
-            ffc.relay = await api('/api/admin/fyrefly-cloud');
-            renderFfcRelay();
+            ffc.usage = await api('/api/admin/fyrefly-cloud/connection/usage');
+            renderFfcUsage();
+        } catch (e) { $('ffc-usage-body').textContent = e.message; }
+    }
+
+    function renderFfcUsage() {
+        const u = ffc.usage || {};
+        const lim = u.limits || {};
+        const relayTotal = u.relay && u.relay.total ? u.relay.total.cost_usd : null;
+        const bar = (p) => (p == null ? '' : `<div class="ml-ffc-meter${p >= 100 ? ' over' : p >= (lim.warn_pct || 80) ? ' warn' : ''}"><span style="width:${Math.min(100, p)}%"></span></div>`);
+        const table = (rows, label, withLimit) => rows.length ? `<table class="ml-ffc-table"><tr><th>${esc(label)}</th><th>${esc(T('hub.ffc.calls', 'Calls'))}</th><th>${esc(T('hub.ffc.cost', 'Cost'))}</th>${withLimit ? `<th>${esc(T('hub.ffc.limit', 'Monthly limit'))}</th><th>${esc(T('hub.ffc.gpuHours', 'GPU hours (contingent)'))}</th>` : ''}</tr>
+            ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.calls}</td><td>${money(r.cost_usd)}</td>${withLimit ? `<td>${r.limit_usd ? `${money(r.limit_usd)} (${r.used_pct} %)${bar(r.used_pct)}` : '<span class="hub-muted">–</span>'}</td><td>${Number(r.gpu_hours || 0).toFixed(2)} h${r.gpu_hours_limit ? ` / ${r.gpu_hours_limit} h${bar(r.gpu_hours_pct)}` : ''}</td>` : ''}</tr>`).join('')}</table>`
+            : `<p class="hub-muted">${esc(T('hub.ffc.noUsage', 'No cloud calls this month yet.'))}</p>`;
+        const usdOverrides = lim.users || {};
+        const hrOverrides = lim.users_gpu_hours || {};
+        const overrideIds = [...new Set([...Object.keys(usdOverrides), ...Object.keys(hrOverrides)])];
+        const userName = Object.fromEntries((u.users || []).map((x) => [String(x.id), x.name]));
+        const fmtOverride = (id) => {
+            const parts = [];
+            if (Object.prototype.hasOwnProperty.call(usdOverrides, id)) parts.push(money(usdOverrides[id]));
+            if (Object.prototype.hasOwnProperty.call(hrOverrides, id)) parts.push(`${Number(hrOverrides[id])} h`);
+            return `${esc(userName[id] || 'user ' + id)} ${esc(parts.join(' / '))} <button type="button" class="btn btn-secondary btn-sm" data-ffc-unlimit="${esc(id)}">×</button>`;
+        };
+        $('ffc-usage-body').innerHTML = `
+            <p class="hub-muted">${esc(T('hub.ffc.usageMonth', '{month}: {total} over {calls} calls on this server.', { month: u.month || '', total: money(u.total_usd), calls: u.calls || 0 }))}
+                ${relayTotal != null ? esc(T('hub.ffc.relayTotal', 'FyreFly charged your key {v} so far this month, including GPU start-up and idle time shared after each GPU is deleted.', { v: money(relayTotal) })) : ''}</p>
+            <h4 style="margin:10px 0 4px">${esc(T('hub.ffc.byUser', 'By user'))}</h4>${table(u.by_user || [], T('hub.ffc.user', 'User'), true)}
+            <h4 style="margin:10px 0 4px">${esc(T('hub.ffc.byProject', 'By project'))}</h4>${table(u.by_project || [], T('hub.ffc.project', 'Project'), false)}
+            <h4 style="margin:10px 0 4px">${esc(T('hub.ffc.byModel', 'By model'))}</h4>${table(u.by_model || [], T('hub.ffc.model', 'Model'), false)}
+            <h4 style="margin:14px 0 4px">${esc(T('hub.ffc.limits', 'Limits per user and month'))}</h4>
+            <p class="hub-muted">${esc(T('hub.ffc.limitsHelp', 'A user over their limit gets an error instead of a cloud GPU call until the 1st of next month. 0 = no limit.'))}</p>
+            <form id="f-ffc-limits" class="ml-form">
+                <label>${esc(T('hub.ffc.defaultLimit', 'Default per user ($)'))} <input class="form-input" id="ffc-deflimit" type="number" min="0" step="1" value="${esc(lim.default_user_monthly_usd || 0)}" style="max-width:110px"></label>
+                <label>${esc(T('hub.ffc.defaultHours', 'Default GPU hours per user'))} <input class="form-input" id="ffc-defhours" type="number" min="0" step="0.5" value="${esc(lim.default_user_monthly_gpu_hours || 0)}" style="max-width:100px"></label>
+                <select class="form-input" id="ffc-limuser" aria-label="${esc(T('hub.ffc.user', 'User'))}"><option value="">${esc(T('hub.ffc.pickUser', 'Own limit for…'))}</option>${(u.users || []).map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select>
+                <input class="form-input" id="ffc-limval" type="number" min="0" step="1" placeholder="$" aria-label="${esc(T('hub.ffc.limit', 'Monthly limit'))}" style="max-width:100px">
+                <input class="form-input" id="ffc-limhours" type="number" min="0" step="0.5" placeholder="GPU h" aria-label="${esc(T('hub.ffc.hoursLimit', 'GPU hours per month'))}" style="max-width:100px">
+                <button type="submit" class="btn btn-primary btn-sm">${esc(T('common.save', 'Save'))}</button>
+            </form>
+            ${overrideIds.length ? `<p class="hub-muted">${esc(T('hub.ffc.overrides', 'Own limits:'))} ${overrideIds.map(fmtOverride).join(' · ')}</p>` : ''}`;
+    }
+
+    /* On-demand model containers: which model, where it starts, idle stop, start timeout, build if missing. */
+    const od = { data: null };
+    async function loadOndemand() {
+        try {
+            od.data = await api('/api/admin/model-ondemand');
+            if ($('od-body')) renderOndemand();
+            if (lib.data && $('ml-grid')) renderModels();  // the cards show each model's Start setting
+        } catch (e) { if ($('od-body')) $('od-body').textContent = e.message; }
+    }
+
+    function renderOndemand() {
+        const d = od.data || {}, targets = d.targets || [];
+        const stTxt = (s) => ({ running: T('hub.od.running', 'running'), stopped: T('hub.od.stopped', 'stopped (starts on a job)'), deploying: T('hub.od.deploying', 'building…'), missing: T('hub.od.missing', 'not built on its target'), cloud: T('hub.od.cloud', 'FyreFly GPU on a job') }[s] || s || '–');
+        const rows = d.models || [];
+        $('od-body').innerHTML = `
+            <label>${esc(T('hub.od.defaultIdle', 'Default idle stop (min)'))} <input class="form-input" id="od-def-idle" type="number" min="1" max="1440" value="${esc(d.default_idle_minutes || 15)}" style="max-width:90px"></label>
+            <table class="ml-ffc-table"><tr><th>${esc(T('hub.od.model', 'Model'))}</th><th>${esc(T('hub.od.on', 'On demand'))}</th><th>${esc(T('hub.od.where', 'Starts on'))}</th><th>${esc(T('hub.od.idle', 'Stop after idle (min)'))}</th><th>${esc(T('hub.od.timeout', 'Start timeout (min)'))}</th><th>${esc(T('hub.od.build', 'Build if missing'))}</th><th>${esc(T('hub.od.state', 'Container'))}</th><th></th></tr>
+            ${rows.map((m) => { const c = m.on_demand || {}; const on = !!m.on_demand; return `<tr data-od="${esc(m.id)}">
+                <td>${esc(m.name)}${m.disk_gb ? ` <small class="ml-muted">${esc(m.disk_gb)} GB</small>` : ''}</td>
+                <td><input type="checkbox" data-od-on${on ? ' checked' : ''} aria-label="${esc(T('hub.od.on', 'On demand'))} ${esc(m.name)}"></td>
+                <td><select class="form-input" data-od-target style="max-width:170px">${targets.map((t) => `<option value="${esc(t.id)}"${(c.target || m.deployed_on || 'local') === t.id ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
+                <td><input class="form-input" type="number" min="1" max="1440" data-od-idle value="${esc(c.idle_minutes || '')}" placeholder="${esc(d.default_idle_minutes || 15)}" style="max-width:75px"></td>
+                <td><input class="form-input" type="number" min="1" max="180" data-od-timeout value="${esc(c.start_timeout_min || '')}" placeholder="20" style="max-width:75px"></td>
+                <td><input type="checkbox" data-od-build${c.deploy_if_missing ? ' checked' : ''} aria-label="${esc(T('hub.od.build', 'Build if missing'))}"></td>
+                <td>${esc(on ? stTxt(m.state) : (m.state || '–'))}${m.running_jobs ? ` <small class="ml-muted">${esc(T('hub.od.jobs', '{n} job(s)', { n: m.running_jobs }))}</small>` : ''}</td>
+                <td>${on && m.state !== 'cloud' ? (m.state === 'running' ? `<button type="button" class="btn btn-secondary btn-sm" data-od-stop="${esc(m.id)}">${esc(T('hub.od.stop', 'Stop'))}</button>` : `<button type="button" class="btn btn-secondary btn-sm" data-od-start="${esc(m.id)}">${esc(T('hub.od.start', 'Start now'))}</button>`) : ''}</td></tr>`; }).join('')}
+            </table>
+            <button type="button" class="btn btn-primary btn-sm" id="od-save" style="margin-top:8px">${esc(T('common.save', 'Save'))}</button>`;
+    }
+
+    async function ondemandClick(e) {
+        const b = e.target.closest('button');
+        if (!b) return;
+        try {
+            if (b.dataset.odStart || b.dataset.odStop) {
+                const mid = b.dataset.odStart || b.dataset.odStop;
+                await post(`/api/admin/model-ondemand/${encodeURIComponent(mid)}/${b.dataset.odStart ? 'start' : 'stop'}`);
+                toast(b.dataset.odStart ? T('hub.od.starting', 'Starting… (building can take a while)') : T('hub.od.stopped2', 'Stopped.'));
+                setTimeout(loadOndemand, 1500);
+                return;
+            }
+            if (b.id !== 'od-save') return;
+            const models = {};
+            document.querySelectorAll('#od-body tr[data-od]').forEach((tr) => {
+                const on = tr.querySelector('[data-od-on]').checked;
+                const idle = tr.querySelector('[data-od-idle]').value, to = tr.querySelector('[data-od-timeout]').value;
+                const was = ((od.data.models || []).find((m) => m.id === tr.dataset.od) || {}).on_demand;
+                if (!on) { if (was) models[tr.dataset.od] = null; return; }
+                models[tr.dataset.od] = { target: tr.querySelector('[data-od-target]').value, idle_minutes: idle ? Number(idle) : 0,
+                    start_timeout_min: to ? Number(to) : 0, deploy_if_missing: tr.querySelector('[data-od-build]').checked };
+            });
+            od.data = await api('/api/admin/model-ondemand', { method: 'PUT', body: JSON.stringify({ default_idle_minutes: Number($('od-def-idle').value || 15), models }) });
+            toast(T('hub.od.saved', 'On-demand settings saved. These models are now listed for users and start when a job is submitted.'));
+            renderOndemand();
+        } catch (err) { toast(err.message, true); }
+    }
+
+    /* Backends per model: local → FyreFly GPU → NVIDIA, FyreFly mode (off / dynamic / deployed + keep time). */
+    async function loadFfcBackends() {
+        if (!$('ffc-backends')) return;
+        $('ffc-backends').hidden = !(ffc.conn && ffc.conn.connected);
+        if ($('ffc-backends').hidden) { ffc.backends = null; return; }
+        try {
+            ffc.backends = await api('/api/admin/fyrefly-cloud/connection/backends');
+            renderFfcBackends();
+        } catch (e) { $('ffc-backends-body').textContent = e.message; }
+    }
+
+    function renderFfcBackends() {
+        const b = ffc.backends || {}, L = b.labels || {};
+        const short = { local: T('hub.ffc.bLocal', 'Local'), fyrefly: T('hub.ffc.bFyrefly', 'FyreFly GPU'), nvidia: 'NVIDIA' };
+        const gpu = (s) => ({ ready: T('hub.ffc.stReady', 'GPU ready'), starting: T('hub.ffc.stStarting', 'GPU starting'), cold: T('hub.ffc.stCold', 'no GPU') }[s] || '');
+        const rows = (b.models || []);
+        $('ffc-backends-body').innerHTML = `
+            <p class="hub-muted">${esc(T('hub.ffc.bHelp', 'Order when several backends can run a model: local, then FyreFly GPU, then NVIDIA. Pin one per model if you prefer. FyreFly modes: Dynamic = shown to users all the time, a GPU boots only when a job is submitted and is deleted after 3 idle minutes. Deployed = the GPU boots now and stays for the keep time after the last job. Both are charged per GPU hour.'))}</p>
+            ${b.problem ? `<p class="ml-bad">${esc(b.problem)}</p>` : ''}
+            <label>${esc(T('hub.ffc.bProvider', 'Default provider for all models'))} <select class="form-input" id="ffc-b-provider" style="max-width:300px">
+                ${[['auto', T('hub.ffc.pAuto', 'Auto: local, then FyreFly GPU, then NVIDIA')], ['local', T('hub.ffc.pLocal', 'Local first, then NVIDIA, then FyreFly GPU')], ['fyrefly', T('hub.ffc.pFyrefly', 'FyreFly GPU first, then local, then NVIDIA')], ['nvidia', T('hub.ffc.pNvidia', 'NVIDIA NIM first (as before)')]].map(([v, l]) => `<option value="${v}"${(b.default_provider || 'auto') === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+                <small class="ml-muted">${esc(T('hub.ffc.pExcluded', 'Not for AlphaGenome (Google API). A per-model pin below wins.'))}</small></label>
+            <label>${esc(T('hub.ffc.bDefaultKeep', 'Default keep time for deployed models (min)'))} <input class="form-input" id="ffc-b-keep" type="number" min="1" max="1440" value="${esc(b.default_keep_minutes || 3)}" style="max-width:100px"></label>
+            ${rows.length ? `<table class="ml-ffc-table"><tr><th>${esc(T('hub.ffc.model', 'Model'))}</th><th>${esc(T('hub.ffc.bAvail', 'Can run on'))}</th><th>${esc(T('hub.ffc.bUsing', 'Running on'))}</th><th>${esc(T('hub.ffc.bPin', 'Run on'))}</th><th>${esc(T('hub.ffc.bMode', 'FyreFly'))}</th><th>${esc(T('hub.ffc.bKeep', 'Keep (min)'))}</th></tr>
+                ${rows.map((m) => `<tr><td>${esc(m.name)}${m.offered ? '' : ` <small class="ml-muted">${esc(T('hub.ffc.bNotOffered', 'not offered by FyreFly'))}</small>`}</td>
+                    <td>${(m.available || []).map((x) => esc(short[x] || x)).join(' · ') || '–'}</td>
+                    <td>${m.using ? esc(short[m.using] || m.using) : '–'}${m.using === 'fyrefly' && m.gpu_state ? ` <small class="ml-muted">${esc(gpu(m.gpu_state))}</small>` : ''}</td>
+                    <td><select class="form-input" data-b-pin="${esc(m.id)}" style="max-width:150px">${['auto', 'local', 'fyrefly', 'nvidia'].map((o) => `<option value="${o}"${m.choice === o ? ' selected' : ''}>${esc(o === 'auto' ? T('hub.ffc.bAuto', 'Auto (order)') : short[o])}</option>`).join('')}</select></td>
+                    <td><select class="form-input" data-b-mode="${esc(m.id)}" style="max-width:130px"${m.offered ? '' : ' disabled'}>${['off', 'dynamic', 'deployed'].map((o) => `<option value="${o}"${(m.fyrefly || {}).mode === o ? ' selected' : ''}>${esc({ off: T('hub.ffc.bOff', 'Off'), dynamic: T('hub.ffc.bDynamic', 'Dynamic'), deployed: T('hub.ffc.bDeployed', 'Deployed') }[o])}</option>`).join('')}</select></td>
+                    <td><input class="form-input" type="number" min="1" max="1440" data-b-keep="${esc(m.id)}" value="${(m.fyrefly || {}).keep_minutes || ''}" placeholder="${esc(b.default_keep_minutes || 3)}" style="max-width:80px"></td></tr>`).join('')}</table>`
+                : `<p class="hub-muted">${esc(T('hub.ffc.bNone', 'FyreFly Cloud offers no models right now.'))}</p>`}
+            <button type="button" class="btn btn-primary btn-sm" id="ffc-b-save" style="margin-top:8px">${esc(T('common.save', 'Save'))}</button>`;
+    }
+
+    async function ffcBackendsClick(e) {
+        const t = e.target.closest('button');
+        if (!t || t.id !== 'ffc-b-save') return;
+        const fyrefly = {}, choice = {};
+        document.querySelectorAll('[data-b-mode]').forEach((s) => {
+            const keep = document.querySelector(`[data-b-keep="${CSS.escape(s.dataset.bMode)}"]`);
+            fyrefly[s.dataset.bMode] = { mode: s.value, keep_minutes: keep && keep.value ? Number(keep.value) : 0 };
+        });
+        document.querySelectorAll('[data-b-pin]').forEach((s) => { choice[s.dataset.bPin] = s.value; });
+        try {
+            ffc.backends = await api('/api/admin/fyrefly-cloud/connection/backends', { method: 'PUT', body: JSON.stringify({
+                default_keep_minutes: Number($('ffc-b-keep').value || 3), default_provider: $('ffc-b-provider').value, fyrefly, choice }) });
+            toast(T('hub.ffc.bSaved', 'Saved. Deployed models start their GPU now; dynamic ones on the next submitted job.'));
+            renderFfcBackends();
+            if (lib.data) refresh(true);
+        } catch (err) { toast(err.message, true); }
+    }
+
+    /* Autostart rights: default, per model (with "Start now"), per user. */
+    async function loadFfcAutostart() {
+        if (!$('ffc-autostart')) return;
+        $('ffc-autostart').hidden = !(ffc.conn && ffc.conn.connected);
+        if ($('ffc-autostart').hidden) { ffc.auto = null; return; }
+        try {
+            ffc.auto = await api('/api/admin/fyrefly-cloud/connection/autostart');
+            renderFfcAutostart();
+        } catch (e) { $('ffc-autostart-body').textContent = e.message; }
+    }
+
+    function renderFfcAutostart() {
+        const a = ffc.auto || {}, r = a.rules || {};
+        const names = Object.fromEntries((a.users || []).map((u) => [String(u.id), u.name]));
+        const stateTxt = (s) => ({ ready: T('hub.ffc.stReady', 'GPU ready'), starting: T('hub.ffc.stStarting', 'GPU starting'), cold: T('hub.ffc.stCold', 'no GPU') }[s] || s || '–');
+        const sel = (attr, id, val) => `<select class="form-input" ${attr}="${esc(id)}" style="max-width:190px">
+            <option value=""${val === undefined ? ' selected' : ''}>${esc(T('hub.ffc.asDefault', 'Default'))}</option>
+            <option value="1"${val === true ? ' selected' : ''}>${esc(T('hub.ffc.asAllow', 'May start a GPU'))}</option>
+            <option value="0"${val === false ? ' selected' : ''}>${esc(T('hub.ffc.asDeny', 'Only use a running GPU'))}</option></select>`;
+        const rModels = r.models || {};
+        $('ffc-autostart-body').innerHTML = `
+            <p class="hub-muted">${esc(T('hub.ffc.asHelp', 'A cloud GPU costs money from its first minute. Users who may start one get it the moment they submit a job (or open the model, except models set to start only on a submitted job). The others use a GPU that is already running (warm hours, another user, or "Start now" here); otherwise their job stops with a clear message.'))}</p>
+            <label class="hub-switch"><input type="checkbox" id="ffc-as-default"${r.default ? ' checked' : ''}><span><strong>${esc(T('hub.ffc.asDefaultLabel', 'Users may start a cloud GPU by default'))}</strong></span></label>
+            <label class="hub-switch"><input type="checkbox" id="ffc-as-submit"${r.on_submit ? ' checked' : ''}><span><strong>${esc(T('hub.ffc.asSubmit', 'Start the GPU as soon as a job is submitted'))}</strong>
+                <small class="ml-muted">${esc(T('hub.ffc.asSubmitHelp', 'Off: the GPU starts when the job actually reaches the model.'))}</small></span></label>
+            <h4 style="margin:10px 0 4px">${esc(T('hub.ffc.asModels', 'Per model'))}</h4>
+            ${(a.models || []).length ? `<table class="ml-ffc-table"><tr><th>${esc(T('hub.ffc.model', 'Model'))}</th><th>${esc(T('hub.ffc.state', 'State'))}</th><th>${esc(T('hub.ffc.asRule', 'Autostart'))}</th><th></th></tr>
+                ${a.models.map((m) => `<tr><td>${esc(m)}</td><td>${esc(stateTxt((a.model_state || {})[m]))}</td>
+                <td><select class="form-input" data-as-model="${esc(m)}" style="max-width:190px"><option value=""${rModels[m] === undefined ? ' selected' : ''}>${esc(T('hub.ffc.asPerUser', 'Per user rules'))}</option>
+                    <option value="0"${rModels[m] === false ? ' selected' : ''}>${esc(T('hub.ffc.asNobody', 'Nobody starts it (admin only)'))}</option></select></td>
+                <td><button type="button" class="btn btn-secondary btn-sm" data-as-start="${esc(m)}">${esc(T('hub.ffc.startNow', 'Start now'))}</button></td></tr>`).join('')}</table>`
+                : `<p class="hub-muted">${esc(T('hub.ffc.asNoModels', 'No model is deployed to FyreFly Cloud yet.'))}</p>`}
+            <h4 style="margin:10px 0 4px">${esc(T('hub.ffc.asUsers', 'Per user'))}</h4>
+            <div class="ml-form"><select class="form-input" id="ffc-as-user" style="max-width:200px"><option value="">${esc(T('hub.ffc.pickUser2', 'Pick a user…'))}</option>${(a.users || []).map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join('')}</select>
+                ${sel('id', 'ffc-as-uval', true)}<button type="button" class="btn btn-secondary btn-sm" id="ffc-as-uadd">${esc(T('hub.ffc.asSet', 'Set'))}</button></div>
+            ${Object.keys(r.users || {}).length ? `<table class="ml-ffc-table">${Object.entries(r.users).map(([id, v]) => `<tr><td>${esc(names[id] || 'user ' + id)}</td><td>${sel('data-as-user', id, v)}</td></tr>`).join('')}</table>` : ''}
+            <button type="button" class="btn btn-primary btn-sm" id="ffc-as-save" style="margin-top:8px">${esc(T('common.save', 'Save'))}</button>`;
+        const uval = $('ffc-as-uval');
+        if (uval) uval.removeAttribute('data-as-user');
+    }
+
+    async function ffcAutostartClick(e) {
+        const b = e.target.closest('button');
+        if (!b) return;
+        const r = (ffc.auto || {}).rules || {};
+        try {
+            if (b.dataset.asStart) {
+                const res = await post('/api/admin/fyrefly-cloud/connection/start/' + encodeURIComponent(b.dataset.asStart));
+                toast(T('hub.ffc.started', 'Starting the GPU ({s}). It stays while it is used, then the idle timer deletes it.', { s: res.stage || res.state || '' }));
+                return loadFfcAutostart();
+            }
+            if (b.id === 'ffc-as-uadd') {
+                const id = $('ffc-as-user').value;
+                if (!id) return;
+                const val = $('ffc-as-uval').value;
+                const nextUsers = { ...(r.users || {}) };
+                if (val === '') {
+                    delete nextUsers[id];
+                } else {
+                    nextUsers[id] = val === '1';
+                }
+                r.users = nextUsers;
+                if (ffc.auto && !ffc.auto.rules) ffc.auto.rules = r;
+                return renderFfcAutostart();
+            }
+            if (b.id !== 'ffc-as-save') return;
+            const models = {};
+            document.querySelectorAll('[data-as-model]').forEach((s) => { if (s.value === '0') models[s.dataset.asModel] = false; });
+            const users = {};
+            document.querySelectorAll('[data-as-user]').forEach((s) => { if (s.value !== '') users[s.dataset.asUser] = s.value === '1'; });
+            ffc.auto.rules = (await api('/api/admin/fyrefly-cloud/connection/autostart', { method: 'PUT', body: JSON.stringify({
+                default: $('ffc-as-default').checked, on_submit: $('ffc-as-submit').checked, models, users }) })).rules;
+            toast(T('hub.ffc.asSaved', 'Autostart rules saved.'));
+            renderFfcAutostart();
+        } catch (err) { toast(err.message, true); }
+    }
+
+    async function ffcSaveLimits(e) {
+        if (e.target.id !== 'f-ffc-limits') return;
+        e.preventDefault();
+        const lim = (ffc.usage || {}).limits || {};
+        const users = { ...(lim.users || {}) };
+        const hours = { ...(lim.users_gpu_hours || {}) };
+        if ($('ffc-limuser').value && $('ffc-limval').value !== '') users[$('ffc-limuser').value] = Number($('ffc-limval').value);
+        if ($('ffc-limuser').value && $('ffc-limhours').value !== '') hours[$('ffc-limuser').value] = Number($('ffc-limhours').value);
+        try {
+            await api('/api/admin/fyrefly-cloud/connection/limits', { method: 'PUT', body: JSON.stringify({
+                default_user_monthly_usd: Number($('ffc-deflimit').value || 0), users,
+                default_user_monthly_gpu_hours: Number($('ffc-defhours').value || 0), users_gpu_hours: hours }) });
+            toast(T('hub.ffc.limitsSaved', 'Limits saved.'));
+            await loadFfcUsage();
+        } catch (err) { toast(err.message, true); }
+    }
+
+    async function ffcUsageClick(e) {
+        const b = e.target.closest('button[data-ffc-unlimit]');
+        if (!b) return;
+        const lim = (ffc.usage || {}).limits || {};
+        const users = { ...(lim.users || {}) };
+        const users_gpu_hours = { ...(lim.users_gpu_hours || {}) };
+        delete users[b.dataset.ffcUnlimit];
+        delete users_gpu_hours[b.dataset.ffcUnlimit];
+        try {
+            await api('/api/admin/fyrefly-cloud/connection/limits', { method: 'PUT', body: JSON.stringify({ users, users_gpu_hours }) });
+            await loadFfcUsage();
         } catch (err) { toast(err.message, true); }
     }
 
@@ -1408,8 +1668,11 @@ window.HubModels = function (util) {
         f.dataset.wired = '1';
         f.addEventListener('submit', ffcConnect);
         $('ffc-disconnect').addEventListener('click', ffcDisconnect);
-        $('ffc-relay-body').addEventListener('click', ffcRelayAction);
-        $('ffc-relay-body').addEventListener('submit', ffcCreateKey);
+        $('ffc-usage-body').addEventListener('submit', ffcSaveLimits);
+        $('ffc-usage-body').addEventListener('click', ffcUsageClick);
+        $('ffc-autostart-body').addEventListener('click', ffcAutostartClick);
+        $('ffc-backends-body').addEventListener('click', ffcBackendsClick);
+        if ($('od-body')) $('od-body').addEventListener('click', ondemandClick);
     }
 
     function wire() {
@@ -1439,7 +1702,6 @@ window.HubModels = function (util) {
             else if (d.mDeploy) openDeploy(d.mDeploy);
             else if (d.mJob) watchJob(d.mJob);
             else if (d.mAction) containerAction(d.mId, d.mAction, t);
-            else if (d.mAutostart) setModelAutostart(d.mId, d.mAutostart === '1', t);
             else if (d.mCheck) checkTarget(d.mCheck, t);
             else if (d.cLog) openCloudLog(d.cLog);
             else if (d.cSetup) cloudSetup(d.cSetup, false, t);
@@ -1559,6 +1821,7 @@ window.HubModels = function (util) {
             autoRefresh();
             loadCloud();
             loadFfc();
+            loadOndemand();
             try {
                 await refresh();
                 scan();  // auto-detect every time the tab is opened

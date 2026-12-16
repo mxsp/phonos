@@ -1,4 +1,4 @@
-/* Model Library subtabs: Overview, Biotech, Ollama, Database.
+/* Model Library subtabs: Overview, Biotech, Ollama, Database, FyreFly Cloud.
  * Plugs into the hub: Object.assign(Hub, window.HubLibraryTabs(util)).
  *
  * The open subtab is remembered per browser and, inside the main app, part of the address
@@ -8,7 +8,7 @@
 window.HubLibraryTabs = function (util) {
     'use strict';
     const { esc, T, $ } = util;
-    const TABS = ['overview', 'biotech', 'ollama', 'database'];
+    const TABS = ['overview', 'biotech', 'ollama', 'cloud'];
     const KEY = 'phonos-library-tab';
     const HASH = '#model-library';
     let current = null;
@@ -89,6 +89,10 @@ window.HubLibraryTabs = function (util) {
         const panel = document.querySelector('[data-panel="models"]');
         if (!panel || panel.dataset.libWired) return;
         panel.dataset.libWired = '1';
+        const dbTab = $('lib-tab-database');
+        if (dbTab) dbTab.hidden = true;
+        const dbPane = $('lib-pane-database');
+        if (dbPane) dbPane.hidden = true;
         panel.addEventListener('click', (e) => {
             const tab = e.target.closest('[data-lib-tab]');
             if (tab) { show(tab.dataset.libTab); return; }

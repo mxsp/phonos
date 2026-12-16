@@ -1,7 +1,7 @@
-"""Copilot's live view of the platform: what the user's page shows *now*, and captures of it.
+"""Pandora's live view of the platform: what the user's page shows *now*, and captures of it.
 
 * **Page context, live.** ``agent-context.js`` reports a small, sanitised slice of the page with every
-  message.  It now also posts it here whenever it changes (debounced), so during a long turn Copilot can
+  message.  It now also posts it here whenever it changes (debounced), so during a long turn Pandora can
   look again with ``see_page`` and notice what changed (a job finished, the user opened another file,
   selected other residues, ran a cell).
 * **Captures.** ``see_page(capture=true)`` asks the open page for a picture: the 3D viewer (Mol*'s own

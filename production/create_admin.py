@@ -71,6 +71,30 @@ def create_admin_user():
         # Update users table with credential reference
         cursor.execute("UPDATE users SET user_credential_id = %s WHERE id = %s", (credential_id, user_id))
 
+        # Create personal workspace and default Hello World project
+        personal_slug = f"user-{user_id}-personal"
+        cursor.execute(
+            """INSERT INTO teams (name, slug, description, creator_id)
+               VALUES (%s, %s, %s, %s) ON CONFLICT (slug) DO UPDATE SET slug = EXCLUDED.slug RETURNING id""",
+            (f"{username}'s Workspace", personal_slug, "Personal workspace", user_id),
+        )
+        team_id = cursor.fetchone()['id']
+        cursor.execute(
+            """INSERT INTO team_members (team_id, user_id, role)
+               VALUES (%s, %s, 'owner') ON CONFLICT (team_id, user_id) DO NOTHING""",
+            (team_id, user_id),
+        )
+        cursor.execute(
+            """INSERT INTO projects (team_id, creator_id, name, description, is_private)
+               VALUES (%s, %s, %s, %s, 1) RETURNING id""",
+            (team_id, user_id, "Hello World", "Default starter project for getting started with Phonos and Pandora."),
+        )
+        project_id = cursor.fetchone()['id']
+        cursor.execute(
+            "INSERT INTO project_assignments (project_id, user_id, role) VALUES (%s, %s, 'Project Manager')",
+            (project_id, user_id),
+        )
+
         conn.commit()
         conn.close()
 

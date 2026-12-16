@@ -258,17 +258,24 @@
             <!-- Terminal Panel -->
             <div class="nb-panel" id="panel-terminal">
                 <div class="nb-panel-header">
-                    <span class="nb-panel-title" data-i18n="notebook.terminal">TERMINAL</span>
+                    <span class="nb-panel-title" data-i18n="notebook.kernelConsole">KERNEL CONSOLE</span>
                     <div class="nb-panel-actions">
-                        <button class="nb-icon-btn small" id="new-terminal-btn" title="New Terminal" data-i18n="[title]notebook.newTerminal">
+                        <button class="nb-icon-btn small" id="new-terminal-btn" title="Restart console" data-i18n="[title]notebook.consoleRestart">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                         </button>
-                        <button class="nb-icon-btn small" id="kill-terminal-btn" title="Kill Terminal" data-i18n="[title]notebook.killTerminal">
+                        <button class="nb-icon-btn small" id="kill-terminal-btn" title="Detach console" data-i18n="[title]notebook.consoleDetach">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                         </button>
                     </div>
                 </div>
-                <div class="nb-panel-content" id="terminal-container" style="padding: 0; background: #000;"></div>
+                <div class="nb-terminal-bar">
+                    <span class="nb-terminal-state" id="nb-terminal-state" data-state="idle">
+                        <span class="nb-terminal-dot" aria-hidden="true"></span>
+                        <span id="nb-terminal-state-label" data-i18n="notebook.terminalNotConnected">Not connected</span>
+                    </span>
+                    <button type="button" class="nb-terminal-action" id="nb-terminal-reconnect" title="Reconnect to the kernel" data-i18n="notebook.terminalReconnect">Reconnect</button>
+                </div>
+                <div class="nb-panel-content nb-terminal-surface" id="terminal-container"></div>
             </div>
 
             <!-- AI Models Panel (hidden for now) -->
@@ -1380,16 +1387,17 @@
     </script>
 {% include '_phonos_shell.html' %}
 {% if _copilot_state %}
-    <!-- Phonos Copilot on the Notebook IDE: it sees the open notebook and selected cell, and can read, edit and
+    <!-- Phonos Pandora on the Notebook IDE: it sees the open notebook and selected cell, and can read, edit and
          run cells (each edit/run approved by the user). -->
     <button type="button" class="nb-copilot-launcher" data-agent-open="panel" aria-label="Open Assistant"
             title="Assistant (Ctrl+Shift+A)">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
         </svg>
-        <span>Copilot</span>
+        <span>Pandora</span>
     </button>
     <div id="phonos-agent-root"></div>
+    <script defer src="{{ url_for('static', filename='js/copilot-prompt-examples.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-context.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-ui-pilot.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-setup.js') }}"></script>

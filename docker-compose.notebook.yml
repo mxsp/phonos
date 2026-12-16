@@ -47,4 +47,4 @@ networks:
           gateway: 172.18.0.1
 
 # Build command: docker compose -f docker-compose.notebook.yml build
-# Create network: docker network create phonos-notebooks --subnet=172.28.0.0/16
+# Create network: docker network create phonos-notebooks --subnet=172.18.0.0/16

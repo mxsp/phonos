@@ -21,7 +21,7 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,200}$")
 _EXT_FORMAT = {"pdb": "pdb", "ent": "pdb", "cif": "cif", "mmcif": "cif", "sdf": "sdf", "mol": "sdf",
                "fasta": "fasta", "fa": "fasta", "faa": "fasta", "json": "json", "txt": "text", "csv": "text"}
 _PRIORITY_FIELDS = ("pdb_text", "pdb_content", "pdb", "pdb_string", "structure_pdb", "cif", "mmcif", "structure",
-                    "fasta", "fasta_text", "sequence", "smiles", "sdf", "mol", "output", "result", "data", "content")
+                    "mfasta", "fasta", "fasta_text", "sequence", "smiles", "sdf", "mol", "output", "result", "data", "content")
 
 
 def sniff(content: str) -> Optional[str]:
@@ -50,7 +50,7 @@ def _from_result(result: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
             candidates.append(first.get("structure") if isinstance(first, dict) else first)
     candidates += [v for v in result.values() if isinstance(v, str) and len(v) > 100]
     for value in candidates:
-        if isinstance(value, str) and len(value.strip()) > 10:
+        if isinstance(value, str) and len(value.strip()) > 3:
             fmt = sniff(value)
             if fmt:
                 return fmt, value.strip()
@@ -99,6 +99,52 @@ def read_output_file(name: str, folders: Iterable[str]) -> Tuple[Optional[str], 
         except ValueError:
             fmt = "text"
     return fmt, content
+
+
+def read_sidecar_metadata(
+    result: Any,
+    job_id: Optional[str],
+    folders: Iterable[str],
+    *,
+    max_bytes: int = 2 * 1024 * 1024,
+) -> Dict[str, Any]:
+    """Load structured sidecar metadata saved alongside an extracted artifact (PDB/CIF/SDF/FASTA).
+
+    ``custom_endpoint_runner`` embeds compact sidecar metadata inline at ``result['metadata']``
+    and always writes ``<job_id>_metadata.json`` (referenced by ``result['metadata_file']``)
+    when a model returns sibling scores, confidences, ensemble stats, or physicality rows.
+    """
+    if isinstance(result, dict):
+        inline = result.get("metadata")
+        if isinstance(inline, dict) and inline:
+            return inline
+        meta_file = result.get("metadata_file")
+    else:
+        meta_file = None
+
+    candidates = []
+    if isinstance(meta_file, str) and meta_file.strip():
+        candidates.append(meta_file.strip())
+    if job_id and isinstance(job_id, str):
+        default_name = f"{job_id}_metadata.json"
+        if default_name not in candidates:
+            candidates.append(default_name)
+
+    folder_list = list(folders)
+    for name in candidates:
+        path = _safe_file(name, folder_list)
+        if not path:
+            continue
+        try:
+            if os.path.getsize(path) > max_bytes:
+                continue
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                parsed = json.load(fh)
+            if isinstance(parsed, dict) and parsed:
+                return parsed
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def detect_output(result: Any, output_file: Optional[str], folders: Iterable[str]) -> Tuple[Optional[str], Optional[str]]:

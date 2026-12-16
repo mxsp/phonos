@@ -176,8 +176,8 @@ def test_addon_prediction_shape_and_prompt_fallback(env, monkeypatch):
         graph = cellgemma_addon.gene_graph("MYC", None)
         assert graph["source"] == "illustrative" and graph["nodes"][0]["is_target"]
 
-        # Default max_new_tokens matches the model card's full 8192-token budget.
-        assert cg.build_request({"kind": "drug", "smiles": "CCO"})["max_new_tokens"] == 8192
+        # Default max_new_tokens: 2048 since 2026-12-12 (owner: faster; 8192 = full list on request).
+        assert cg.build_request({"kind": "drug", "smiles": "CCO"})["max_new_tokens"] == 2048
 
         # Saved add-on runs carry a job name and appear in project and dashboard job lists.
         from phonos_app.helpers.paths import get_safe_project_path

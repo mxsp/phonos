@@ -1075,6 +1075,12 @@ def verify_email(token):
         db.execute('UPDATE users SET user_credential_id = (SELECT id FROM user_credentials WHERE user_id = %s) WHERE id = %s', (user_id, user_id))
         db.commit()
 
+        try:
+            from ..helpers.teams import ensure_default_hello_world_project
+            ensure_default_hello_world_project(db, user_id)
+        except Exception as proj_exc:
+            logger.debug(f"Default Hello World project creation note for verified user {user_id}: {proj_exc}")
+
         message = 'Email verified successfully! You can now log in.'
         if gate_enabled():
             message = ('Email verified successfully! Phonos is open through the Trusted Tester Program: '

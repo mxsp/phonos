@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token }}">
-    <title>Copilot — Phonos</title>
+    <title>Pandora — Phonos</title>
     <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
 
     <link rel="stylesheet" href="{{ url_for('static', filename='fonts/inter.css') }}">
@@ -31,13 +31,14 @@
         {% endif %}
 
         <main id="phonos-agent-root" class="agent-page-root" aria-live="polite">
-            <noscript>Phonos Copilot needs JavaScript. Enable it and reload this page.</noscript>
+            <noscript>Phonos Pandora needs JavaScript. Enable it and reload this page.</noscript>
         </main>
     </div>
 
     <script src="{{ url_for('static', filename='js/clipboard-polyfill.js') }}"></script>
     <script src="{{ url_for('static', filename='js/phonos_graph.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/agent-graph.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/copilot-prompt-examples.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/agent-context.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/agent-ui-pilot.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/agent-setup.js') }}" defer></script>

@@ -300,6 +300,20 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
 
     query += " ORDER BY um.created_at DESC"
 
+    try:
+        from phonos_app.helpers.model_deploy import _get_json as _dep_get_json
+        _lib_reg = _dep_get_json(db, "model_custom_ids", {}) or {}
+    except Exception:
+        _lib_reg = {}
+    _um_to_lib = {}
+    if isinstance(_lib_reg, dict):
+        for _cat_id, _entry in _lib_reg.items():
+            if isinstance(_entry, dict) and _entry.get("id") is not None:
+                try:
+                    _um_to_lib[int(_entry["id"])] = str(_cat_id)
+                except (TypeError, ValueError):
+                    pass
+
     result = db.execute(query, tuple(params))
 
     models = []
@@ -307,15 +321,50 @@ def get_user_models(user_id: int, project_id: Optional[int] = None, include_publ
         endpoint_url = _row_value(row, 'worker_endpoint_url')
         endpoint_mode = _row_value(row, 'endpoint_mode') or 'direct_http'
         runs_on = resolve_custom_run_location(endpoint_url, endpoint_mode)
+        raw_name = str(row['model_name'] or '')
+        loc_label = runs_on.get('label') if isinstance(runs_on, dict) else ''
+        if loc_label in ('FyreFly Cloud GPU', 'FyreFly Cloud CPU') and raw_name.endswith(' (self-hosted)'):
+            raw_name = raw_name[:-len(' (self-hosted)')] + f' ({loc_label})'
+        desc = str(row['model_description'] or '')
+        lib_id = _um_to_lib.get(int(row['id']))
+        lib_cat = ''
+        lib_meta = None
+        if lib_id:
+            try:
+                from .model_catalog import CATALOG_BY_ID
+                cat = CATALOG_BY_ID.get(lib_id) or {}
+                lib_cat = str(cat.get('category') or '')
+                links = cat.get('links') or {}
+                lib_meta = {
+                    'task': str(cat.get('task') or ''),
+                    'notes': str(cat.get('notes') or ''),
+                    'cpu_note': str(cat.get('cpu_note') or ''),
+                    'citation': str(cat.get('citation') or ''),
+                    'license_code': str(cat.get('license_code') or ''),
+                    'license_weights': str(cat.get('license_weights') or ''),
+                    'gpu': str(cat.get('gpu') or ''),
+                    'paper_url': str(links.get('paper') or ''),
+                    'github_url': str(links.get('code') or ''),
+                    'weights_url': str(links.get('weights') or ''),
+                    'terms_url': str(cat.get('terms_url') or links.get('code_license') or ''),
+                }
+            except Exception:
+                lib_cat = ''
+                lib_meta = None
+        is_lib_managed = bool(lib_id or 'Managed by Server Settings -> Model Library' in desc)
         models.append({
             'id': row['id'],
             'model_id': row['model_id'],
             'user_id': row['user_id'],
             'project_id': row['project_id'],
             'project_name': row['project_name'],
-            'model_name': row['model_name'],
-            'model_description': row['model_description'],
+            'model_name': raw_name,
+            'model_description': desc,
             'model_type': row['model_type'],
+            'library_id': lib_id,
+            'library_category': lib_cat,
+            'library_meta': lib_meta,
+            'is_library_managed': is_lib_managed,
             'input_schema': json.loads(row['input_schema']) if isinstance(row['input_schema'], str) else row['input_schema'],
             'output_format': row['output_format'],
             'outline_color': row['outline_color'],

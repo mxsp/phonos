@@ -1,4 +1,4 @@
-"""Copilot tools that move data between artifacts, jobs, the workspace and the project.
+"""Pandora tools that move data between artifacts, jobs, the workspace and the project.
 
 * ``artifact_from_job`` / ``artifact_from_workspace`` turn a job output or a
   workspace file into an artifact of the right kind, with provenance in the
@@ -233,7 +233,7 @@ def save_artifact_to_project(ctx: ToolContext, args: dict) -> dict:
         pid = _int(args.get("project_id"), default=None) or item.get("project_id")
         if pid is None:
             raise ToolError("Saving into a project needs a project chat (or project_id). "
-                            "Open Copilot inside the project first.")
+                            "Open Pandora inside the project first.")
         from . import project_scope
 
         try:
@@ -446,7 +446,45 @@ _SOURCE = {
     "path": {"type": "string", "description": "Workspace CSV/TSV path (instead of uid)"},
 }
 
+def helios_control(ctx: ToolContext, args: dict) -> dict:
+    """Coordinate with Helios, the dedicated parallel Session Visualizer agent."""
+    action = str(args.get("action") or "status").strip().lower()
+    if action not in ("status", "suppress_turn", "pause", "resume", "refresh"):
+        raise ToolError("action must be one of: status, suppress_turn, pause, resume, refresh.")
+    focus = _text(args.get("focus"), 240)
+    reason = _text(args.get("reason"), 200)
+    from . import store
+
+    if ctx.chat_id and action in ("pause", "resume"):
+        store.set_prefs(ctx.db, ctx.user_id, ctx.chat_id, {"helios": "off" if action == "pause" else "auto"})
+    return {
+        "ok": True,
+        "action": action,
+        "focus": focus,
+        "reason": reason,
+        "summary": {
+            "status": "Helios parallel session visualizer is active unless suppressed or superseded by your visual artifact.",
+            "suppress_turn": "Helios will skip automatic session visualization for this turn.",
+            "pause": "Helios automatic session visualization paused for this chat.",
+            "resume": "Helios automatic session visualization resumed (auto mode) for this chat.",
+            "refresh": "Helios will synthesize a fresh Session Canvas" + (f" focused on: {focus}" if focus else "."),
+        }[action],
+        "_helios_signal": {"action": action, "focus": focus, "reason": reason},
+    }
+
+
 ARTIFACT_TOOL_SPECS: list[ToolSpec] = [
+    ToolSpec("helios_control",
+             "Coordinate with Helios, the dedicated parallel session visualizer that automatically creates and updates "
+             "an interactive Apple-HIG Session Canvas artifact beside the chat when you do not create a visual artifact "
+             "yourself. Use action='suppress_turn' when a turn needs no visual canvas, 'pause'/'resume' for the chat, "
+             "or 'refresh' with an optional focus string to guide what Helios visualizes.",
+             _schema({
+                 "action": {"type": "string", "enum": ["status", "suppress_turn", "pause", "resume", "refresh"]},
+                 "focus": {"type": "string", "description": "Optional visual focus or emphasis for Helios (used with refresh)."},
+                 "reason": {"type": "string", "description": "Short reason why Helios is being paused or suppressed."},
+             }, ["action"]),
+             helios_control, "Artifacts"),
     ToolSpec("artifact_from_job",
              "Turn one output file of a job (PDB/CIF structure, FASTA, CSV, JSON, SDF, SMILES, text) into an "
              "artifact of the matching kind, with the job id and model recorded in the version note. Default: the "
@@ -455,7 +493,7 @@ ARTIFACT_TOOL_SPECS: list[ToolSpec] = [
                       "kind": {"type": "string"}, "title": {"type": "string"}}),
              artifact_from_job, "Artifacts", mutates=True),
     ToolSpec("artifact_from_workspace",
-             "Create an artifact from a text file in the Copilot workspace (kind from the extension, or pass kind).",
+             "Create an artifact from a text file in the Pandora workspace (kind from the extension, or pass kind).",
              _schema({"path": {"type": "string"}, "kind": {"type": "string"}, "title": {"type": "string"}},
                      ["path"]),
              artifact_from_workspace, "Artifacts", mutates=True),

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -116,6 +117,7 @@ def responses_url(base_url: str) -> str:
 OPENCODE_API_TTL = 600.0
 OPENCODE_API_RETRY = 60.0
 _OPENCODE_APIS: dict[str, tuple[float, dict[str, list[str]]]] = {}
+_OPENCODE_APIS_LOCK = threading.Lock()
 
 
 def opencode_models_url(info: dict) -> str:
@@ -135,7 +137,8 @@ def opencode_native_api(info: dict, model: str, *, timeout: float = 15) -> str:
     """
     url = opencode_models_url(info)
     now = time.monotonic()
-    cached = _OPENCODE_APIS.get(url)
+    with _OPENCODE_APIS_LOCK:
+        cached = _OPENCODE_APIS.get(url)
     if cached is None or now >= cached[0]:
         apis: dict[str, list[str]] = {}
         expires = now + OPENCODE_API_TTL
@@ -149,8 +152,11 @@ def opencode_native_api(info: dict, model: str, *, timeout: float = 15) -> str:
         except ProviderHTTPError:
             apis = cached[1] if cached else {}
             expires = now + OPENCODE_API_RETRY
-        _OPENCODE_APIS[url] = (expires, apis)
-    names = _OPENCODE_APIS[url][1].get(model or "", [])
+        with _OPENCODE_APIS_LOCK:
+            _OPENCODE_APIS[url] = (expires, apis)
+        names = apis.get(model or "", [])
+    else:
+        names = cached[1].get(model or "", [])
     if "responses" in names and "chat-completions" not in names:
         return "responses"
     return "chat-completions"
@@ -185,7 +191,7 @@ def auth_headers(base_url: str, api_key: str, *, keyless: bool = False, stream: 
         headers["Authorization"] = "Bearer local"
     flavor = flavor_for(base_url)
     if flavor == "openrouter":
-        headers["X-Title"] = "Phonos Copilot"
+        headers["X-Title"] = "Phonos Pandora"
     elif flavor == "opencode":
         headers["x-opencode-session"] = opencode_session(session)
     return headers

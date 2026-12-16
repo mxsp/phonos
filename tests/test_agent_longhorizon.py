@@ -336,6 +336,7 @@ def test_runner_switches_to_the_fallback_model_when_overloaded(client, monkeypat
 
     chat_id = _setup(client, fallback_model="local-small")
     models = []
+    monkeypatch.setattr(runner, "pause", lambda _s: None)
 
     def fake_stream(**kwargs):
         models.append(kwargs["model"])
@@ -346,9 +347,46 @@ def test_runner_switches_to_the_fallback_model_when_overloaded(client, monkeypat
 
     monkeypatch.setattr(runner, "stream_completion", fake_stream)
     events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "x"}).get_data(as_text=True))
-    assert models == ["local", "local-small"]
-    assert any(e["type"] == "notice" and "fallback" in e["text"] for e in events)
+    # Default: 1 initial attempt + 3 failed retries on primary, then switch to fallback
+    assert models == ["local", "local", "local", "local", "local-small"]
+    retries = [e for e in events if e["type"] == "retry"]
+    assert len(retries) == 3 and [r["attempt"] for r in retries] == [1, 2, 3]
+    assert any(e["type"] == "notice" and "3 failed retries" in e["text"] and "fallback" in e["text"] for e in events)
     assert events[-1]["fallback"] is True and events[-1]["model"] == "local-small"
+
+
+def test_runner_fallback_counts_request_retries_and_supports_alias(client, monkeypatch):
+    from phonos_app.agent import runner
+
+    chat_id = _setup(
+        client,
+        model_aliases=[{"name": "Helios", "profile": "default", "model": "deepseek-v4.1-flash"}],
+        fallback_profile="alias",
+        fallback_model="alias:helios",
+        fallback_after_retries=3,
+    )
+    seen_models = []
+    seen_sys = []
+    monkeypatch.setattr(runner, "pause", lambda _s: None)
+
+    def fake_stream(**kwargs):
+        seen_models.append(kwargs["model"])
+        seen_sys.append(kwargs["messages"][0]["content"])
+        if kwargs["model"] == "local":
+            # Simulate llm._send yielding 3 request-level retries before raising
+            for attempt in (1, 2, 3):
+                yield {"type": "retry", "attempt": attempt, "wait_s": 1.0, "http_status": 503, "detail": "busy"}
+            raise llm.ProviderError("Service unavailable", 503, "overloaded")
+        yield {"type": "text", "text": "from Helios fallback"}
+        yield {"type": "done", "tool_calls": [], "usage": {}}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "x"}).get_data(as_text=True))
+    # 3 request-level retries already exhausted -> switches straight to Helios without double-retrying!
+    assert seen_models == ["local", "deepseek-v4.1-flash"]
+    assert 'alias "Helios"' in seen_sys[1] and "based on `deepseek-v4.1-flash`" in seen_sys[1]
+    assert any(e["type"] == "notice" and "Helios" in e["text"] and "3 failed retries" in e["text"] for e in events)
+    assert events[-1]["fallback"] is True and events[-1]["model"] == "deepseek-v4.1-flash"
 
 
 def test_runner_retries_once_after_a_context_error(client, monkeypatch):

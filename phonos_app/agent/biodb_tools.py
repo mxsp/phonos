@@ -1,4 +1,4 @@
-"""Copilot tools for genes, variants, pathways, drugs and interactions.
+"""Pandora tools for genes, variants, pathways, drugs and interactions.
 
 NCBI Entrez (Gene, ClinVar, GenBank, GEO, SRA …), Ensembl VEP, gnomAD, the GWAS Catalog, the Human Protein
 Atlas, GTEx, Reactome, KEGG, QuickGO, InterPro, Open Targets, ClinicalTrials.gov, openFDA, BindingDB, BioGRID

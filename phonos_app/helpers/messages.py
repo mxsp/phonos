@@ -45,7 +45,7 @@ def _enrich_message(db, message: dict) -> dict:
 
     is_copilot = (message.get('message_type') == 'copilot')
     message['is_copilot'] = is_copilot
-    message['sender_display'] = 'Phonos Copilot' if is_copilot else (message.get('sender_username') or 'Unknown')
+    message['sender_display'] = 'Phonos Pandora' if is_copilot else (message.get('sender_username') or 'Unknown')
 
     # Referenced project file metadata
     if message.get('file_id') and message.get('file_name'):
@@ -83,7 +83,7 @@ def _enrich_message(db, message: dict) -> dict:
             message['reply_to'] = {
                 'id': pdict['id'],
                 'is_copilot': p_is_copilot,
-                'sender_display': 'Phonos Copilot' if p_is_copilot else (pdict.get('sender_username') or 'Member'),
+                'sender_display': 'Phonos Pandora' if p_is_copilot else (pdict.get('sender_username') or 'Member'),
                 'excerpt': excerpt,
             }
         else:

@@ -1,7 +1,7 @@
 """HTTP routes for interface preferences, the paper library, the research journal,
 the evidence log and background runs.
 
-Registered on the Copilot blueprint (``router.agent_bp``), so the same opt-in
+Registered on the Pandora blueprint (``router.agent_bp``), so the same opt-in
 gate, session login and CSRF rules apply.
 """
 
@@ -136,7 +136,7 @@ def library_find():
 
     db = get_db()
     if not _web_allowed(db):
-        return _error("Web access is switched off for Copilot.", 403)
+        return _error("Web access is switched off for Pandora.", 403)
     key = _lib_scope(db)
     query = (request.args.get("q") or "").strip()[:400]
     if not query:
@@ -159,7 +159,7 @@ def library_add_route():
 
     db = get_db()
     if not _web_allowed(db):
-        return _error("Web access is switched off for Copilot.", 403)
+        return _error("Web access is switched off for Pandora.", 403)
     key = _lib_scope(db, write=True)
     payload = request.get_json(silent=True) or {}
     ids = payload.get("ids") or ([payload["id"]] if payload.get("id") else [])

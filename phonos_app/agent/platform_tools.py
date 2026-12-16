@@ -1,4 +1,4 @@
-"""Copilot tools for artifacts, the knowledge graph, workflows and platform access.
+"""Pandora tools for artifacts, the knowledge graph, workflows and platform access.
 
 * Artifacts: ``create_artifact`` / ``update_artifact`` / ``list_artifacts`` /
   ``read_artifact`` keep versioned outputs next to the chat (``artifacts.py``).
@@ -252,7 +252,7 @@ def graph_delete(ctx: ToolContext, args: dict) -> dict:
 
 def graph_cypher(ctx: ToolContext, args: dict) -> dict:
     if not graph.neo4j_config(ctx.db).get("enabled"):
-        raise ToolError("No Neo4j database is connected. An administrator can add one in Copilot Settings → Connections.")
+        raise ToolError("No Neo4j database is connected. An administrator can add one in Pandora Settings → Connections.")
     scope = _graph_scope(ctx, args)
     params = args.get("params") if isinstance(args.get("params"), dict) else {}
     params = {**params, "scope": scope}
@@ -315,7 +315,7 @@ def workflow_status(ctx: ToolContext, args: dict) -> dict:
 # platform
 # ---------------------------------------------------------------------------
 def connections(db, user: dict) -> dict:
-    """Status of everything Copilot depends on. Never returns secret values."""
+    """Status of everything Pandora depends on. Never returns secret values."""
     from . import settings as agent_settings
 
     is_admin = bool(user.get("is_admin"))
@@ -396,7 +396,7 @@ def platform_status(ctx: ToolContext, args: dict) -> dict:
     if missing:
         bits.append(f"{len(missing)} provider(s) without key")
     return {"ok": True, "summary": "; ".join(bits) + ".", **data,
-            "hint": "Keys are set in Server Settings → Providers or Copilot Settings; never ask the user to paste a key into the chat."}
+            "hint": "Keys are set in Server Settings → Providers or Pandora Settings; never ask the user to paste a key into the chat."}
 
 
 def list_containers_tool(ctx: ToolContext, args: dict) -> dict:
@@ -534,7 +534,7 @@ PLATFORM_SPECS: list[ToolSpec] = [
              _schema({"project_id": {"type": "integer"}}), workflow_status, "Pipelines"),
 
     ToolSpec("platform_status",
-             "Check what this Phonos instance is connected to: the Copilot LLM endpoint, Docker and the Phonos Shell, "
+             "Check what this Phonos instance is connected to: the Pandora LLM endpoint, Docker and the Phonos Shell, "
              "self-hosted model containers, the graph backend and which science providers have API keys (presence "
              "only, never values). Use it to diagnose 'why does X not work' and to tell users what to configure.",
              _schema(), platform_status, "Platform"),

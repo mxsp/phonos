@@ -3,15 +3,15 @@
 Rules
 -----
 * Docker never starts a Phonos container by itself: every container Phonos creates has restart policy
-  ``no`` (databases, model servers, the Copilot sandbox and browser, Phonos Shell).  After a reboot nothing
+  ``no`` (databases, model servers, the Pandora sandbox and browser, Phonos Shell).  After a reboot nothing
   of Phonos runs until Phonos is started.
 * **Autostart** is an explicit, per-container choice stored here (``<data dir>/autostart.json``) and,
   for Model Library deployments, in the deployment record.  When Phonos starts it starts those
   containers, and only those (memory guard permitting).  Phonos' own Redis is part of Phonos and is
   started by ``redis_bootstrap`` when Phonos starts.
 * Nothing is deployed, built or downloaded automatically: the launcher never re-deploys a missing model,
-  and the Copilot sandbox and browser images are built only when an admin presses *Prepare*.
-* The Copilot sandbox and browser containers serve a running Phonos only: they are stopped when Phonos
+  and the Pandora sandbox and browser images are built only when an admin presses *Prepare*.
+* The Pandora sandbox and browser containers serve a running Phonos only: they are stopped when Phonos
   exits (and leftovers when it starts) and started again on demand.
 * Containers made by older versions are migrated on the first start: Docker's ``always`` /
   ``unless-stopped`` becomes ``no``.  Databases that had it stay in autostart (now started by Phonos);
@@ -194,7 +194,7 @@ HELPER_LABELS = ("phonos.sandbox", "phonos.browser", "phonos.voice")
 
 
 def stop_helpers(reason: str) -> List[str]:
-    """Stop the Copilot sandbox, browser and voice containers: they only serve a running Phonos."""
+    """Stop the Pandora sandbox, browser and voice containers: they only serve a running Phonos."""
     stopped = []
     try:
         rows = _api().json("GET", "/containers/json", params={"all": "0"}, timeout=5) or []

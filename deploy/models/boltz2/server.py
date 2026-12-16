@@ -20,8 +20,21 @@ WARMUP = {"polymers": [{"id": "A", "molecule_type": "protein", "sequence": "MKTA
 
 def load():
     os.makedirs(CACHE, exist_ok=True)
+    sentinel = os.path.join(CACHE, ".warmup_ok")
+    # Skip the slow dummy warmup only when a prior warmup (or full S3 weight sync) completed cleanly.
+    if os.environ.get("PHONOS_SKIP_WARMUP_IF_CACHED") == "1" and (
+        os.path.isfile(sentinel) or os.path.isfile(os.path.join(CACHE, ".phonos_cached"))
+    ):
+        return
     # A tiny prediction downloads the weights, so "ready" really means ready.
     infer(WARMUP)
+    try:
+        tmp = sentinel + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("ok\n")
+        os.replace(tmp, sentinel)
+    except OSError:
+        pass
 
 
 def _flag(val, default=False):
@@ -36,6 +49,54 @@ def _flag(val, default=False):
         if s in ("0", "false", "no", "off"):
             return False
     return bool(val)
+
+
+def _extract_msa_text(msa_obj):
+    """Extract A3M/FASTA alignment text from a string or NVIDIA NIM nested ``msa`` dict."""
+    if not msa_obj:
+        return ""
+    if isinstance(msa_obj, str):
+        return msa_obj.strip()
+    if isinstance(msa_obj, dict):
+        if isinstance(msa_obj.get("alignment"), str) and msa_obj["alignment"].strip():
+            return msa_obj["alignment"].strip()
+        parts = []
+        for sub in msa_obj.values():
+            found = _extract_msa_text(sub)
+            if found:
+                parts.append(found)
+        if parts:
+            return "\n".join(parts)
+    return ""
+
+
+def _format_affinities(affinity_list, spec):
+    """Return ligand-keyed ``affinities`` dict compatible with NVIDIA Boltz-2 NIM and ``boltz2_worker.py``."""
+    if not affinity_list:
+        return {}
+    binder = None
+    for prop in (spec.get("properties") or []):
+        if isinstance(prop, dict) and isinstance(prop.get("affinity"), dict) and prop["affinity"].get("binder"):
+            binder = str(prop["affinity"]["binder"])
+            break
+    if not binder:
+        for seq_item in (spec.get("sequences") or []):
+            if isinstance(seq_item, dict) and isinstance(seq_item.get("ligand"), dict) and seq_item["ligand"].get("id"):
+                binder = str(seq_item["ligand"]["id"])
+                break
+    binder = binder or "L"
+    raw = affinity_list[0]
+    if not isinstance(raw, dict):
+        return {}
+    if raw and all(isinstance(v, dict) for v in raw.values()):
+        return raw
+    formatted = {}
+    for k, v in raw.items():
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            formatted[k] = [float(v)]
+        else:
+            formatted[k] = v
+    return {binder: formatted}
 
 
 def build_spec(body, workdir):
@@ -66,7 +127,7 @@ def build_spec(body, workdir):
         if p.get("cyclic"):
             entry["cyclic"] = True
         if kind == "protein":
-            msa = str(p.get("msa") or "").strip()
+            msa = _extract_msa_text(p.get("msa"))
             if msa.startswith(">"):
                 msa_path = os.path.join(workdir, f"msa_{index}.a3m")
                 with open(msa_path, "w") as fh:
@@ -180,7 +241,7 @@ def infer(body):
         "ptm_scores": [c.get("ptm") for c in confidence],
         "iptm_scores": [c.get("iptm") for c in confidence],
         "complex_plddt_scores": [c.get("complex_plddt") for c in confidence],
-        "affinities": affinity[0] if affinity else None,
+        "affinities": _format_affinities(affinity, spec) if affinity else {},
         **({"pae": pae} if pae else {}),
     }
 

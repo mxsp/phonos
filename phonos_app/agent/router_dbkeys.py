@@ -1,4 +1,4 @@
-"""API keys of the scientific databases (Copilot settings → Scientific databases), administrators only.
+"""API keys of the scientific databases (Pandora settings → Scientific databases), administrators only.
 
 ``GET /api/agent/db-keys`` lists the services and whether a key is set; ``PUT``, ``DELETE`` and
 ``POST …/test`` store, remove and check one.  Keys go in and never come out (``helpers/service_keys.py``).
@@ -15,7 +15,7 @@ from .router import _error, _json, _require_admin, _user, agent_bp
 
 @agent_bp.before_request
 def _fresh_database_keys():
-    """Copilot routes that query a database (library, tools) see a key saved in another process within seconds."""
+    """Pandora routes that query a database (library, tools) see a key saved in another process within seconds."""
     if request.path.startswith("/api/agent") and request.method != "GET":
         service_keys.refresh()
 

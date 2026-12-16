@@ -37,7 +37,6 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/model_io.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/custom-models-spa.css') }}">
-    <link rel="preload" href="{{ url_for('static', filename='css/notifications-sidebar.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
     <link rel="preload" href="{{ url_for('static', filename='css/file-upload-preview.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
     <link rel="preload" href="{{ url_for('static', filename='css/wolfram_nb.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
     <link rel="preload" href="{{ url_for('static', filename='css/databases.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
@@ -58,6 +57,8 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/sidebar-update.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/addons.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/mol_visualizer.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/welcome-wizard.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/notifications-sidebar.css') }}">
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card, .submit-job-card, .inline-job-submission, .inline-job-submission .card, #wizard-container .card, .fm-fullframe .dash-v4-panel, .fm-fullframe .dash-v4-command-bar" defer></script>
 </head>
 <body data-page="dashboard">
@@ -194,16 +195,17 @@
                         <span data-i18n="nav.notebook">Notebook</span>
                     </button>
 {% if _copilot_state %}
-                    <button class="nav-item" data-agent-open aria-label="Copilot" title="Open Copilot (Ctrl+Shift+A: side panel)">
+                    <button class="nav-item" data-agent-open aria-label="Pandora" title="Open Pandora (Ctrl+Shift+A: side panel)">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                         </svg>
-                        <span>Copilot</span>
+                        <span>Pandora</span>
                     </button>
 {% endif %}
                 </div>
 
-                {% if session.get('is_admin') %}
+                {% set _is_admin = session.get('is_admin') or session.get('system_role') == 'admin' %}
+                {% if _is_admin %}
                 <div class="nav-section">
                     <div class="nav-section-title" role="heading" aria-level="3" data-i18n="nav.admin">Admin</div>
                     <button class="nav-item" data-view="containers" data-i18n-aria="hub.tabs.containers" aria-label="Containers" title="Containers">
@@ -319,14 +321,14 @@
 
                 <div class="header-actions">
 {% if _copilot_state %}
-                    <button class="btn btn-ghost btn-icon" id="pa-header-toggle" aria-label="Toggle Copilot side panel" aria-expanded="false" title="Toggle Copilot side panel (Ctrl+Shift+A)" data-agent-open="panel">
+                    <button class="btn btn-ghost btn-icon" id="pa-header-toggle" aria-label="Toggle Pandora side panel" aria-expanded="false" title="Toggle Pandora side panel (Ctrl+Shift+A)" data-agent-open="panel">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                         </svg>
                     </button>
 {% endif %}
 
-                    <button class="btn btn-ghost btn-icon" id="notifications-btn" data-i18n-aria="header.notifications" data-i18n-title="header.notifications" aria-label="Notifications" title="Notifications">
+                    <button type="button" class="btn btn-ghost btn-icon" id="notifications-btn" data-i18n-aria="header.notifications" data-i18n-title="header.notifications" aria-label="Notifications" title="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="notifications-sidebar">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
                             <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
@@ -569,29 +571,93 @@
         </div>
     </div>
 
-    <!-- Notifications Sidebar -->
-    <aside id="notifications-sidebar" class="notifications-sidebar hidden">
-        <div class="notifications-header">
-            <h3 data-i18n="notifications.title">Notifications</h3>
-            <div class="notifications-actions">
-                <button id="mark-all-read-btn" class="btn btn-ghost btn-sm" data-i18n="notifications.markAllRead">Mark all read</button>
-                <button id="close-notifications-btn" class="btn btn-ghost btn-icon" aria-label="Close notifications">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    <!-- Notifications Popup -->
+    <div id="notifications-backdrop" class="notifications-backdrop" hidden></div>
+    <aside id="notifications-sidebar" class="notifications-sidebar notifications-popup hidden" role="dialog" aria-modal="false" aria-labelledby="notifications-popup-title" aria-hidden="true">
+        <div class="notifications-header notif-header">
+            <div class="notif-header-title">
+                <h3 id="notifications-popup-title" data-i18n="notifications.title">Notifications</h3>
+                <span class="notif-unread-pill" id="notifications-unread-pill" hidden></span>
+            </div>
+            <div class="notifications-actions notif-header-actions">
+                <button type="button" id="mark-all-read-btn" class="notif-header-btn" data-i18n-title="notifications.markAllRead" title="Mark all read" disabled>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 6 7 17l-5-5"/>
+                        <path d="m22 10-7.5 7.5L13 16"/>
+                    </svg>
+                    <span data-i18n="notifications.markAllRead">Mark all read</span>
+                </button>
+                <button type="button" id="notifications-prefs-btn" class="notif-icon-btn" aria-label="Notification preferences" aria-expanded="false" aria-controls="notifications-prefs-bar" data-i18n-title="notifications.preferences" title="Notification preferences">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="4" y1="21" x2="4" y2="14"/>
+                        <line x1="4" y1="10" x2="4" y2="3"/>
+                        <line x1="12" y1="21" x2="12" y2="12"/>
+                        <line x1="12" y1="8" x2="12" y2="3"/>
+                        <line x1="20" y1="21" x2="20" y2="16"/>
+                        <line x1="20" y1="12" x2="20" y2="3"/>
+                        <line x1="2" y1="14" x2="6" y2="14"/>
+                        <line x1="10" y1="8" x2="14" y2="8"/>
+                        <line x1="18" y1="16" x2="22" y2="16"/>
+                    </svg>
+                </button>
+                <button type="button" id="close-notifications-btn" class="notif-icon-btn" aria-label="Close notifications" data-i18n-title="notifications.close" title="Close">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"/>
+                        <line x1="6" y1="6" x2="18" y2="18"/>
+                    </svg>
                 </button>
             </div>
         </div>
-        <div class="notifications-body" id="notifications-list">
+
+        <div class="notif-prefs-bar" id="notifications-prefs-bar" hidden>
+            <div class="notif-prefs-row">
+                <div class="notif-prefs-copy">
+                    <span class="notif-prefs-label" data-i18n="notifications.desktopAlerts">Desktop alerts</span>
+                    <span class="notif-prefs-status" id="notif-desktop-status">Browser alerts for finished jobs</span>
+                </div>
+                <label class="notif-switch" aria-label="Toggle desktop alerts">
+                    <input type="checkbox" id="notif-desktop-toggle">
+                    <span class="notif-switch-track"></span>
+                </label>
+            </div>
+        </div>
+
+        <div class="notif-filters" role="tablist" aria-label="Filter notifications">
+            <button type="button" class="notif-filter-tab is-active" role="tab" aria-selected="true" data-filter="all" data-i18n="notifications.filterAll">All</button>
+            <button type="button" class="notif-filter-tab" role="tab" aria-selected="false" data-filter="unread">
+                <span data-i18n="notifications.filterUnread">Unread</span>
+                <span class="notif-tab-count" id="notif-filter-unread-count" hidden>0</span>
+            </button>
+            <button type="button" class="notif-filter-tab" role="tab" aria-selected="false" data-filter="jobs" data-i18n="notifications.filterJobs">Jobs</button>
+            <button type="button" class="notif-filter-tab" role="tab" aria-selected="false" data-filter="projects" data-i18n="notifications.filterProjects">Projects</button>
+            <button type="button" class="notif-filter-tab" role="tab" aria-selected="false" data-filter="system" data-i18n="notifications.filterSystem">System</button>
+        </div>
+
+        <div class="notifications-body notif-list" id="notifications-list" role="list">
             <!-- Rendered via JS -->
+        </div>
+
+        <div class="notif-footer" id="notifications-footer">
+            <span class="notif-footer-meta" id="notifications-footer-meta"></span>
+            <div class="notif-footer-actions">
+                <button type="button" id="clear-notifications-btn" class="notif-footer-btn notif-footer-btn--danger" data-i18n="notifications.clearAll" hidden>Clear all</button>
+                <div class="notif-clear-confirm" id="notifications-clear-confirm" hidden>
+                    <span class="notif-confirm-label" data-i18n="notifications.clearConfirm">Clear all?</span>
+                    <button type="button" id="confirm-clear-notifications-btn" class="notif-confirm-btn notif-confirm-btn--danger" data-i18n="notifications.confirm">Clear</button>
+                    <button type="button" id="cancel-clear-notifications-btn" class="notif-confirm-btn" data-i18n="notifications.cancel">Cancel</button>
+                </div>
+            </div>
         </div>
     </aside>
 
     <!-- Pass server data to JavaScript -->
+    {% set _is_admin = session.get('is_admin') or session.get('system_role') == 'admin' %}
     <script>
         window.PHONOS_CONFIG = {
             username: {{ session.get('username', 'User') | tojson }},
             userId: {{ session.get('user_id', 0) | tojson }},
-            isAdmin: {{ session.get('is_admin', False) | tojson }},
-            systemRole: {{ session.get('system_role', 'admin' if session.get('is_admin') else 'scientist') | tojson }},
+            isAdmin: {{ _is_admin | tojson }},
+            systemRole: {{ session.get('system_role', 'admin' if _is_admin else 'scientist') | tojson }},
             enable2FA: {{ (config.get('ENABLE_2FA', False)) | tojson }},
             localLabMode: {{ (config.get('LOCAL_LAB_MODE', True)) | tojson }},
             currentPlan: {{ current_plan | tojson }},
@@ -605,18 +671,21 @@
     <script defer src="{{ url_for('static', filename='js/sidebar-update.js') }}"></script>
     <!-- Add Ons: sidebar section, gallery and sandboxed runner (#addons, #addon) -->
     <script defer src="{{ url_for('static', filename='js/addons.js') }}"></script>
-    <!-- Knowledge graph view: the Project page's Graph tab (and Copilot's) mount it. Needs no Copilot. -->
+    <!-- Knowledge graph view: the Project page's Graph tab (and Pandora's) mount it. Needs no Pandora. -->
     <script defer src="{{ url_for('static', filename='js/phonos_graph.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-graph.js') }}"></script>
 {% if _copilot_state %}
-    <!-- Phonos Copilot: the sidebar entry and header button open the full page /agent; Ctrl+Shift+A toggles the right-hand panel. -->
+    <!-- Phonos Pandora: the sidebar entry and header button open the full page /agent; Ctrl+Shift+A toggles the right-hand panel. -->
     <div id="phonos-agent-root"></div>
+    <script defer src="{{ url_for('static', filename='js/copilot-prompt-examples.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-context.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-ui-pilot.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent-setup.js') }}"></script>
     <script defer src="{{ url_for('static', filename='js/agent.js') }}"></script>
 {% endif %}
-    {% if session.get('is_admin') %}<script defer src="{{ url_for('static', filename='js/server_views.js') }}"></script>{% endif %}
+    <!-- First-login welcome wizard: research profile for Pandora, Pandora vs job submission, projects (where models run stays an admin setting) -->
+    <script defer src="{{ url_for('static', filename='js/welcome-wizard.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/server_views.js') }}"></script>
     <!-- Legacy monolithic scripts (used when Vite bundle is not active) -->
     <script>
     (function() {
@@ -628,6 +697,7 @@
             document.write('<script defer src="{{ url_for('static', filename='js/theme-manager.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/model_io.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/ligand_diagram.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/simple_tasks.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/app.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/mol_visualizer.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/app-shell.js') }}"><\/script>');

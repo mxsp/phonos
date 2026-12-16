@@ -1,4 +1,4 @@
-/* Phonos knowledge graph view, shared by the Project page and Copilot.
+/* Phonos knowledge graph view, shared by the Project page and Pandora.
  *
  *   PhonosGraph.mount(hostElement, {
  *     projectId, projectName,           // omit projectId for the personal graph
@@ -295,7 +295,7 @@
         if (!allNodes.length) {
             host.appendChild(h('div', { class: 'pg-graph-empty' }, [
                 h('p', { text: 'The graph is empty.' }),
-                h('p', { class: 'pg-muted', text: 'Run Auto-Map to scan this project\'s files, structures, sequences, jobs, team members and chat — or ask Copilot to add scientific findings.' }),
+                h('p', { class: 'pg-muted', text: 'Run Auto-Map to scan this project\'s files, structures, sequences, jobs, team members and chat — or ask Pandora to add scientific findings.' }),
                 opts.onAutoMap ? button('Auto-Map project', 'pg-btn pg-btn-primary', opts.onAutoMap, 'spark') : null,
             ]));
             return null;
@@ -1160,7 +1160,7 @@
                         load();
                     } catch (err) { showError(err.message); }
                 }, 'download') : null,
-                given(opts.onAsk) ? button('Ask Copilot', 'pg-btn pg-btn-sm', function () {
+                given(opts.onAsk) ? button('Ask Pandora', 'pg-btn pg-btn-sm', function () {
                     opts.onAsk('Use the project knowledge graph (graph_query) to ');
                 }, 'spark') : null,
                 button('', 'pg-icon-btn', function () { load(); }, 'refresh'),
@@ -1294,7 +1294,7 @@
             const ingest = { labels_off: info.policy.ingest.labels_off.slice(), sources_off: info.policy.ingest.sources_off.slice() };
             let prune = false;
             const noop = function () {};
-            menu.appendChild(h('p', { class: 'pg-muted pg-dd-hint', text: 'Untick to stop storing. Turned-off types are never written by the project import, public-database lookups or Copilot.' }));
+            menu.appendChild(h('p', { class: 'pg-muted pg-dd-hint', text: 'Untick to stop storing. Turned-off types are never written by the project import, public-database lookups or Pandora.' }));
             info.catalog.layers.forEach(function (layer) {
                 menu.appendChild(checkSection(layer.title, layer.labels.map(function (label) { return { id: label, text: label }; }), ingest.labels_off, noop));
             });

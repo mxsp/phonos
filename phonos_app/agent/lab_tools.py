@@ -1,4 +1,4 @@
-"""Copilot science/platform tools that produce artifacts or enrich the graph.
+"""Pandora science/platform tools that produce artifacts or enrich the graph.
 
 * ``cellgemma_predict`` runs one prediction on the self-hosted CellGemma
   container through the same relay helpers as the CellGemma Studio page
@@ -98,7 +98,12 @@ def cellgemma_predict(ctx: ToolContext, args: dict) -> dict:
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     try:
-        result = cg.call_predict(url, body, timeout=min(cg.PREDICT_TIMEOUT_S, CELLGEMMA_TIMEOUT_S))
+        from ..helpers import dynamic_timeout
+
+        # Dynamic per model (helpers/dynamic_timeout): a cold GPU gets the longer allowance, a warm one the
+        # learned time; the tool's own ceiling keeps a turn from blocking forever.
+        limit = min(1800, dynamic_timeout.timeout_for(ctx.db, "cellgemma", base=cg.PREDICT_TIMEOUT_S))
+        result = cg.call_predict(url, body, timeout=limit)
     except cg.CellGemmaError as exc:
         raise ToolError(str(exc)) from exc
     request = result.get("request") or body

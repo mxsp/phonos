@@ -1,4 +1,4 @@
-"""Model Library -> Ollama: install the engine, download open language models, try them, use them in Copilot.
+"""Model Library -> Ollama: install the engine, download open language models, try them, use them in Pandora.
 
 Administrators only; every change also needs the CSRF token. The work is done by
 :mod:`phonos_app.helpers.ollama_engine`. Ollama itself is never reachable from the browser.
@@ -95,7 +95,7 @@ def _overview() -> dict:
 
 
 def _copilot_state(db) -> dict:
-    """Which installed model Copilot uses right now, if it is one of these."""
+    """Which installed model Pandora uses right now, if it is one of these."""
     from ..agent import providers, settings as agent_settings
 
     current = agent_settings.public_settings(db)
@@ -190,7 +190,7 @@ def api_ollama_remove():
 
 
 def _register_profile(db, model: str) -> None:
-    """Make the engine selectable in Copilot (for a chat or for sub-agents) without changing the default."""
+    """Make the engine selectable in Pandora (for a chat or for sub-agents) without changing the default."""
     from ..agent import settings as agent_settings
 
     try:
@@ -201,8 +201,8 @@ def _register_profile(db, model: str) -> None:
         agent_settings.save_profile(db, int(session.get("user_id") or 0), {
             "id": engine.PROFILE_ID, "label": "Ollama in Phonos", "base_url": base, "models_url": base + "/models",
             "model": known.get("model") or model})
-    except Exception as exc:  # noqa: BLE001 - the download matters more than the Copilot entry
-        logger.warning("Could not register Ollama as a Copilot endpoint: %s", exc)
+    except Exception as exc:  # noqa: BLE001 - the download matters more than the Pandora entry
+        logger.warning("Could not register Ollama as a Pandora endpoint: %s", exc)
 
 
 @app.route("/api/admin/ollama/models", methods=["POST"])
@@ -259,7 +259,7 @@ def api_ollama_delete():
 @admin_required
 @csrf_protect
 def api_ollama_use_in_copilot():
-    """Make an installed model Copilot's default. Nothing is saved unless the model really answers."""
+    """Make an installed model Pandora's default. Nothing is saved unless the model really answers."""
     from ..agent import settings as agent_settings
     from ..agent import setup
 
@@ -272,7 +272,7 @@ def api_ollama_use_in_copilot():
                                    {"provider": engine.PROFILE_ID, "base_url": base, "model": name})
         except agent_settings.SettingsError as exc:
             return _err(str(exc), 422)
-        _audit("use in Copilot", name)
+        _audit("use in Pandora", name)
         return jsonify({"status": "success", "model": result["model"]})
 
     return _guarded(run)

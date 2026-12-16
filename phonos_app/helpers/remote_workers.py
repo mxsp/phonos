@@ -481,7 +481,7 @@ def heartbeat(db, token: str, payload: Dict[str, Any], remote_addr: str) -> Dict
         link = _clean_link(payload)
         if w.get("link") == "ssh":  # set up by Phonos over SSH; the worker itself only sees loopback
             link = {"link": "ssh", "tunnel_mode": "off", "tunnel_url": None, "lan": False}
-        address = pick_address(addresses, remote_addr)
+        address = str(w.get("pinned_address") or "").strip() or pick_address(addresses, remote_addr)
         w.update(addresses=addresses, port=port, last_seen=_now(), remote_addr=_clean_text(remote_addr, 64),
                  docker=_clean_docker(payload.get("docker")) or w.get("docker") or {},
                  worker_version=_clean_text(payload.get("worker_version"), 20) or w.get("worker_version"),

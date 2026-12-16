@@ -599,7 +599,8 @@ def test_agent_turn_asks_for_approval_in_ask_mode(env, monkeypatch):
         session["is_admin"] = True
     assert client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
                                                    "web_enabled": False, "max_steps": 10}).status_code == 200
-    chat_id = client.post("/api/agent/chats", json={"project_id": pid}).get_json()["chat"]["id"]
+    chat_id = client.post("/api/agent/chats", json={"project_id": pid, "work_mode": "semi"}).get_json()["chat"]["id"]
+    client.put(f"/api/agent/chats/{chat_id}/prefs", json={"privilege_level": "ask"})  # the default is auto-run now
     response = client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "run it", "context": {}})
     events = _events(response.get_data(as_text=True))
     assert [e for e in events if e["type"] == "approval"], "ask mode must pause for the user"

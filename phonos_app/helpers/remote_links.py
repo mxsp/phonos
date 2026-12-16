@@ -298,12 +298,30 @@ def ensure(db) -> Dict[str, Any]:
                              "link_port": int(w.get("link_port") or 0)}
             if link == "tunnel" and allowed and w.get("link_port"):
                 want[f"link:{tid}"] = (int(w["link_port"]), _link_handler(tid))
+        want_kind: Dict[str, tuple] = {}
         fwds = [(d.get("target"), mid, d) for mid, d in deployments.items() if d.get("target") in targets]
         fwds += [(tid, mid, r) for (tid, mid), r in _RESERVED.items() if tid in targets]
         for tid, mid, d in fwds:
             if d.get("forward_port") and d.get("host_port", d.get("port")):
-                want[f"fwd:{tid}:{mid}"] = (int(d["forward_port"]), _forward_handler(tid, int(d.get("host_port") or d["port"])))
-                _PORT_KIND[int(d["forward_port"])] = (tid, _WORKERS[tid]["link"])
+                k = f"fwd:{tid}:{mid}"
+                want[k] = (int(d["forward_port"]), _forward_handler(tid, int(d.get("host_port") or d["port"])))
+                want_kind[k] = (int(d["forward_port"]), (tid, _WORKERS[tid]["link"]))
+        try:  # pool GPUs: their forwarder belongs to the VM record, because the pool frees the deployment record
+            from . import cloud_pool as cp
+
+            for vm in (cp._get(db, cp.VMS_KEY, {}) or {}).values():  # noqa: SLF001
+                tid = vm.get("target_id")
+                if tid not in targets:
+                    continue
+                for mid, spec in (vm.get("forward_ports") or {}).items():
+                    host = int((spec or {}).get("host") or 0)
+                    port = int((spec or {}).get("forward") or 0)
+                    if host and port:
+                        k = f"fwd:{tid}:{mid}"
+                        want[k] = (port, _forward_handler(tid, host))
+                        want_kind[k] = (port, (tid, _WORKERS[tid]["link"]))
+        except Exception as exc:  # noqa: BLE001 - never fail every link over the pool
+            logger.warning("Cloud GPU pool forwarders could not be updated: %s", exc)
         for key in [k for k in _LISTENERS if k not in want or _LISTENERS[k].port != want[k][0]]:
             _LISTENERS.pop(key).close()
         for key, (port, handler) in want.items():
@@ -311,6 +329,9 @@ def ensure(db) -> Dict[str, Any]:
                 _start(key, port, handler)
             else:  # keep the socket, use the current config (new tunnel URL, moved model port)
                 _LISTENERS[key].handler = handler
+            if key in _LISTENERS and key in want_kind:
+                p_num, kind_info = want_kind[key]
+                _PORT_KIND[p_num] = kind_info
     try:  # SSH links of cloud GPUs (their -L ports are what "ssh" workers dial)
         from . import cloud_workers
 
@@ -331,7 +352,6 @@ def reserve_forward(tid: str, model_id: str, host_port: int, forward_port: int =
     with _LOCK:
         key = f"fwd:{tid}:{model_id}"
         port = forward_port or (_LISTENERS[key].port if key in _LISTENERS else free_port())
-        _RESERVED[(tid, model_id)] = {"forward_port": port, "host_port": host_port}
         lst = _LISTENERS.get(key)
         if lst and lst.port != port:
             _LISTENERS.pop(key).close()
@@ -340,8 +360,13 @@ def reserve_forward(tid: str, model_id: str, host_port: int, forward_port: int =
             lst.handler = _forward_handler(tid, host_port)
         else:
             lst = _start(key, port, _forward_handler(tid, host_port))
+            if lst is None and forward_port:
+                # Requested port was occupied by another process; fall back to a fresh free port.
+                port = free_port()
+                lst = _start(key, port, _forward_handler(tid, host_port))
             if lst is None:
                 raise RuntimeError(f"Cannot open the local model forwarder on 127.0.0.1:{port}.")
+        _RESERVED[(tid, model_id)] = {"forward_port": port, "host_port": host_port}
         link = (_WORKERS.get(tid) or {}).get("link", "lan")
         _PORT_KIND[port] = (tid, link)
         return port

@@ -73,6 +73,7 @@ def _safe_submodules(pkg_name: str) -> list[str]:
 hiddenimports = sorted(set([
     *_walk_pkg_modules("phonos_app"),
     *_walk_pkg_modules("phonos_lib"),
+    *_walk_pkg_modules("phonos_mcp"),
     *collect_submodules("flask_socketio"),
     *collect_submodules("engineio"),
     *collect_submodules("socketio"),

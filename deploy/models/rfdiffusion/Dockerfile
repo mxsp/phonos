@@ -1,14 +1,21 @@
-# Phonos self-hosted RFdiffusion (modelled on the upstream docker/Dockerfile). Needs an NVIDIA GPU.
+# Phonos self-hosted RFdiffusion (PyTorch 2.4 + CUDA 12.4 + DGL 2.4.0). Needs an NVIDIA GPU (Ampere/Ada/Hopper).
 # Build from deploy/models:  docker build -f rfdiffusion/Dockerfile --build-arg DEVICE=cuda -t phonos/model-rfdiffusion .
-FROM nvcr.io/nvidia/pytorch:23.01-py3
+FROM python:3.11-slim
 ARG DEVICE=cuda
-ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 https://github.com/RosettaCommons/RFdiffusion.git /opt/RFdiffusion
-RUN pip install dgl -f https://data.dgl.ai/wheels/cu113/repo.html && \
-    pip install hydra-core pyrsistent e3nn wandb pynvml decorator "fastapi>=0.110" "uvicorn[standard]>=0.29" && \
-    pip install /opt/RFdiffusion/env/SE3Transformer && \
-    pip install --no-deps /opt/RFdiffusion
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
+RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates bzip2 libgomp1 && rm -rf /var/lib/apt/lists/*
+# DGL 2.4.0 CUDA 12.4 binaries are paired with PyTorch 2.4.x; data.dgl.ai is no longer reachable,
+# so fetch the official relocatable dglteam conda package (SHA-256 verified) directly into site-packages.
+RUN pip install "torch==2.4.1" --index-url https://download.pytorch.org/whl/cu124 && \
+    pip install "numpy<2" scipy networkx psutil requests tqdm pydantic "torchdata==0.8.0" \
+        hydra-core pyrsistent "e3nn==0.5.1" wandb pynvml decorator \
+        "fastapi>=0.110" "uvicorn[standard]>=0.29"
+RUN curl -fsSL https://conda.anaconda.org/dglteam/label/th24_cu124/linux-64/dgl-2.4.0.th24.cu124-py311_0.tar.bz2 -o /tmp/dgl.tar.bz2 && \
+    echo "59239b538a61cd85b7396b9ba7d902ec0d4a58d771fadfbb28c9166b3f5b11b4  /tmp/dgl.tar.bz2" | sha256sum -c - && \
+    tar -xjf /tmp/dgl.tar.bz2 -C /usr/local --wildcards 'lib/python3.11/site-packages/*' && \
+    rm -f /tmp/dgl.tar.bz2
+RUN git clone --depth 1 https://github.com/RosettaCommons/RFdiffusion.git /opt/RFdiffusion && \
+    pip install --no-deps /opt/RFdiffusion/env/SE3Transformer /opt/RFdiffusion
 WORKDIR /app
 COPY common/phonos_server.py rfdiffusion/server.py /app/
 VOLUME ["/cache"]

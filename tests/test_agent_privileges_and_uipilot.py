@@ -206,7 +206,7 @@ def test_guide_mode_is_a_tour_with_its_own_harness():
     )
     assert "Page Guide" in prompt
     assert "Interactive Onboarding Guide Mode" not in prompt
-    assert "Full Copilot" in prompt
+    assert "Full Pandora" in prompt
 
 
 def test_work_modes_prompt_injection_and_store_key():
@@ -238,7 +238,7 @@ def test_work_modes_prompt_injection_and_store_key():
 
 
 def test_runner_privilege_resolution():
-    assert runner.resolve_privilege_level({}, {}) == "smart"
+    assert runner.resolve_privilege_level({}, {}) == "auto"
     assert runner.resolve_privilege_level({}, {"privilege_level": "ui_pilot"}) == "ui_pilot"
     assert runner.resolve_privilege_level({}, {}, {"write_mode": True}) == "auto"
     assert runner.resolve_superadmin({"is_admin": False}, {"superadmin": True}) is False

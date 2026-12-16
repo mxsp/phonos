@@ -79,6 +79,13 @@ def test_normalize_and_validate():
     assert problems == ["missing required parameter 'q'"]
 
 
+def test_validate_repairs_a_nested_object_and_a_grouped_integer():
+    schema = {"type": "object", "properties": {"params": {"type": "object"}, "limit": {"type": "integer"}},
+              "required": []}
+    fixed, problems = toolcalls.validate({"params": '{"seed": 1, "steps": 20}', "limit": "1,000"}, schema)
+    assert fixed == {"params": {"seed": 1, "steps": 20}, "limit": 1000} and problems == []
+
+
 def test_text_protocol_roundtrip_and_stream_filter():
     known = {"calculate"}
     content = 'Working on it. <tool_call>{"name": "calculate", "arguments": {"expression": "1+1"}}</tool_call>'
@@ -400,7 +407,7 @@ def test_runner_wraps_up_at_step_limit(client, monkeypatch):
              "function": {"name": "calculate", "arguments": json.dumps({"expression": str(calls["n"])})}}]}
 
     monkeypatch.setattr(runner, "stream_completion", fake_stream)
-    chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
+    chat_id = client.post("/api/agent/chats", json={"work_mode": "semi"}).get_json()["chat"]["id"]
     events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "loop"}).get_data(as_text=True))
     # Every step produced something new, so the limit was extended twice (2 → 4 → 6) before the wrap-up.
     assert calls["n"] == 2 * (1 + runner.MAX_EXTENSIONS) + 1
@@ -438,7 +445,7 @@ def test_runner_does_not_extend_a_stuck_loop(client, monkeypatch):
              "function": {"name": "calculate", "arguments": json.dumps({"expression": "1+1"})}}]}
 
     monkeypatch.setattr(runner, "stream_completion", fake_stream)
-    chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
+    chat_id = client.post("/api/agent/chats", json={"work_mode": "semi"}).get_json()["chat"]["id"]
     events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "loop"}).get_data(as_text=True))
     assert events[-1]["extensions"] == 0 and events[-1]["step_limit"] is True
     assert calls["n"] == 4
@@ -687,3 +694,61 @@ def test_runner_runs_text_calls_from_native_mode(client, monkeypatch):
     results = [e for e in events if e["type"] == "tool_result"]
     assert results and results[0]["name"] == "calculate" and results[0]["ok"]
     assert "<function=" not in "".join(e["text"] for e in events if e["type"] == "delta")
+
+
+def test_hindsight_reviewer_advises_the_orchestrator_once(client, monkeypatch):
+    """A second model reads the final answer backwards; with "revise" its advice goes back to the orchestrator."""
+    from phonos_app.agent import llm, runner
+
+    client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local"})
+    seen = []
+
+    def orchestrator(**kwargs):
+        seen.append(kwargs["messages"][-1]["content"])
+        if len(seen) == 1:
+            yield {"type": "done", "usage": {}, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "calculate", "arguments": '{"expression": "6*7"}'}}]}
+        elif len(seen) == 2:
+            yield {"type": "text", "text": "The result is 43."}
+            yield {"type": "done", "tool_calls": [], "usage": {}}
+        else:
+            yield {"type": "text", "text": "Correction: the result is 42."}
+            yield {"type": "done", "tool_calls": [], "usage": {}}
+
+    reviews = []
+
+    def reviewer(**kwargs):
+        reviews.append(kwargs["messages"][1]["content"])
+        verdict = '{"verdict": "revise", "issues": ["Says 43, calculate returned 42."], "advice": "Use 42."}'
+        yield {"type": "text", "text": verdict}
+        yield {"type": "done", "tool_calls": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3}}
+
+    monkeypatch.setattr(runner, "stream_completion", orchestrator)
+    monkeypatch.setattr(llm, "stream_completion", reviewer)
+    chat_id = client.post("/api/agent/chats", json={"work_mode": "semi"}).get_json()["chat"]["id"]
+    events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "6*7?"}).get_data(as_text=True))
+    verdicts = [e for e in events if e["type"] == "hindsight"]
+    assert [v["verdict"] for v in verdicts] == ["running", "revise"]     # one review round outside Baller mode
+    assert len(reviews) == 1 and "calculate" in reviews[0] and "The result is 43." in reviews[0]
+    assert "Hindsight review" in seen[2] and "Says 43" in seen[2]
+    assert "Correction: the result is 42." in "".join(e["text"] for e in events if e["type"] == "delta")
+
+
+def test_hindsight_reviewer_can_be_switched_off(client, monkeypatch):
+    from phonos_app.agent import llm, runner
+
+    client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
+                                            "hindsight_review": "off"})
+
+    def orchestrator(**kwargs):
+        yield {"type": "text", "text": "x" * 400}
+        yield {"type": "done", "tool_calls": [], "usage": {}}
+
+    def reviewer(**kwargs):
+        raise AssertionError("the reviewer is off")
+
+    monkeypatch.setattr(runner, "stream_completion", orchestrator)
+    monkeypatch.setattr(llm, "stream_completion", reviewer)
+    chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
+    events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "hi"}).get_data(as_text=True))
+    assert not [e for e in events if e["type"] == "hindsight"] and "error" not in [e["type"] for e in events]

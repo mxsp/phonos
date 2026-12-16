@@ -1,4 +1,4 @@
-"""Server-side SVG charts for Copilot artifacts (bar, line, scatter, histogram).
+"""Server-side SVG charts for Pandora artifacts (bar, line, scatter, histogram).
 
 Pure Python, no plotting library.  Every piece of text is XML-escaped, the
 output carries no scripts or event handlers, and the figure brings its own

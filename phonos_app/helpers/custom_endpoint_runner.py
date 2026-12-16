@@ -18,6 +18,7 @@ import os
 import re
 import time
 import urllib.parse
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -199,7 +200,7 @@ def coerce_schema_inputs(model_row: Dict[str, Any], input_data: Dict[str, Any]) 
 
 
 _SIDECAR_BLOB_KEYS = {
-    "structure", "structures", "pdb", "pdbs", "cif", "mmcif", "sdf",
+    "structure", "structures", "pdb", "pdbs", "packed_pdbs", "cif", "mmcif", "sdf",
     "mfasta", "fasta", "ligand_positions", "protein", "input_pdb",
     "pae", "raw_output",
 }
@@ -303,6 +304,7 @@ def _detect_bio_payload(raw_value: Any, preferred_ext: str = "json") -> Tuple[st
         # Auto-inspect well-known structure/sequence keys in response dicts
         for candidate_key, ext in (
             ("pdb", "pdb"),
+            ("pdb_text", "pdb"),
             ("pdb_string", "pdb"),
             ("structure_pdb", "pdb"),
             ("cif", "cif"),
@@ -310,6 +312,7 @@ def _detect_bio_payload(raw_value: Any, preferred_ext: str = "json") -> Tuple[st
             ("structure_cif", "cif"),
             ("sdf", "sdf"),
             ("mol", "sdf"),
+            ("mfasta", "fasta"),
             ("fasta", "fasta"),
             ("sequence", "fasta"),
             ("dna", "fasta"),
@@ -317,6 +320,10 @@ def _detect_bio_payload(raw_value: Any, preferred_ext: str = "json") -> Tuple[st
             val = raw_value.get(candidate_key)
             if isinstance(val, str) and len(val.strip()) > 10:
                 return (_fasta_text(val, candidate_key) if ext == "fasta" else val), ext
+        # ESMFold / OmegaFold / AlphaFold2 / RFdiffusion / BioEmu-2 style pdbs array
+        pdbs = raw_value.get("pdbs")
+        if isinstance(pdbs, list) and pdbs and isinstance(pdbs[0], str) and len(pdbs[0].strip()) > 10:
+            return pdbs[0], "pdb"
         # Boltz-2 / OpenFold style structures array
         structures = raw_value.get("structures")
         if isinstance(structures, list) and structures and isinstance(structures[0], dict):
@@ -377,6 +384,7 @@ def build_upstream_request(
     *,
     job_id: str = "probe",
     user_id: Optional[int] = None,
+    project_id: Optional[int] = None,
 ) -> Tuple[str, Dict[str, str], Dict[str, Any]]:
     """Construct ``(url, headers, json_payload)`` for the configured ``endpoint_mode``."""
     input_data = coerce_schema_inputs(model_row, input_data)
@@ -400,6 +408,24 @@ def build_upstream_request(
         "User-Agent": f"Phonos-BYOM/1.0 ({mode})",
     }
     headers.update(sanitize_custom_headers(model_row.get("custom_headers_json") or "{}"))
+
+    # Attach internal attribution + idempotency headers ONLY when targeting a local FyreFly Cloud forwarder
+    # (the forwarder strips X-Phonos-* before sending upstream to the relay).
+    try:
+        from . import fyrefly_cloud_client as fcc
+
+        is_fwd = fcc.is_forwarder_url(url)
+    except Exception:  # noqa: BLE001
+        is_fwd = False
+    if is_fwd:
+        if job_id and job_id not in ("probe", "test-probe", "health-probe"):
+            headers.setdefault("X-Phonos-Job-Id", str(job_id)[:128])
+        if user_id is not None and str(user_id).strip().isdigit():
+            headers.setdefault("X-Phonos-User-Id", str(int(user_id)))
+        if project_id is not None and str(project_id).strip().isdigit():
+            headers.setdefault("X-Phonos-Project-Id", str(int(project_id)))
+        if not any(k.lower() == "idempotency-key" for k in headers):
+            headers["Idempotency-Key"] = f"byom-{job_id}-{uuid.uuid4().hex[:8]}"
 
     if api_key and auth_type != "none":
         if auth_type == "x-api-key":
@@ -447,20 +473,73 @@ def build_upstream_request(
     return url, headers, payload
 
 
+def _retry_after_s(resp: Any, attempt: int) -> float:
+    try:
+        raw = resp.headers.get("Retry-After") if getattr(resp, "headers", None) else None
+        if raw is not None:
+            wait = float(str(raw).strip())
+            if wait > 0:
+                return min(30.0, max(1.0, wait))
+    except (TypeError, ValueError):
+        pass
+    return min(30.0, float(2 ** attempt))
+
+
 def invoke_upstream_sync(
     model_row: Dict[str, Any],
     input_data: Dict[str, Any],
     *,
     job_id: str = "probe",
     user_id: Optional[int] = None,
+    project_id: Optional[int] = None,
     timeout_s: int = 180,
+    max_retries: int = 4,
 ) -> Dict[str, Any]:
-    """Invoke the custom endpoint synchronously (including NVCF 202 polling for ``nvidia_nim``)."""
-    url, headers, payload = build_upstream_request(model_row, input_data, job_id=job_id, user_id=user_id)
+    """Invoke the custom endpoint synchronously (including NVCF 202 polling for ``nvidia_nim``).
+
+    Safely retries transient ``ConnectionError`` (healing loopback FyreFly forwarders) and HTTP ``429``/``503``.
+    Never retries ``ReadTimeout`` or ``504`` to avoid duplicating running GPU inference.
+    """
+    url, headers, payload = build_upstream_request(
+        model_row, input_data, job_id=job_id, user_id=user_id, project_id=project_id,
+    )
     mode = (model_row.get("endpoint_mode") or "direct_http").strip().lower()
     t0 = time.monotonic()
+    read_to = max(20, int(timeout_s))
+    attempts = max(1, int(max_retries))
+    try:
+        from . import fyrefly_cloud_client as fcc
 
-    resp = requests.post(url, json=payload, headers=headers, timeout=(15, max(20, int(timeout_s))))
+        is_fwd = fcc.is_forwarder_url(url)
+    except Exception:  # noqa: BLE001
+        is_fwd = False
+
+    resp = None
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = requests.post(url, json=payload, headers=headers, timeout=(15, read_to))
+        except requests.exceptions.ConnectionError as exc:
+            if attempt >= attempts:
+                raise
+            logger.warning("Custom endpoint connection error for job %s (%s, attempt %d/%d): %s",
+                           job_id, url, attempt, attempts, exc)
+            if is_fwd:
+                try:
+                    from . import inprocess_runner
+
+                    inprocess_runner.wait_for_endpoint(None, job_id, timeout=min(30.0, float(read_to)), url=url)
+                except Exception:  # noqa: BLE001
+                    time.sleep(min(10.0, float(2 * attempt)))
+            else:
+                time.sleep(min(10.0, float(2 * attempt)))
+            continue
+        if resp.status_code in (429, 503) and attempt < attempts:
+            wait = _retry_after_s(resp, attempt)
+            logger.warning("Custom endpoint returned HTTP %s for job %s (attempt %d/%d); retrying in %.1fs",
+                           resp.status_code, job_id, attempt, attempts, wait)
+            time.sleep(wait)
+            continue
+        break
 
     # Handle NVIDIA NIM / NVCF 202 Accepted async polling automatically
     if mode == "nvidia_nim" and resp.status_code == 202:
@@ -475,6 +554,8 @@ def invoke_upstream_sync(
                 continue
             resp = poll_resp
             break
+        if resp.status_code == 202:
+            raise TimeoutError(f"NVIDIA NIM request {req_id} did not complete within {int(timeout_s)}s (still HTTP 202).")
 
     latency_ms = int((time.monotonic() - t0) * 1000)
     if not resp.ok:
@@ -520,7 +601,7 @@ def probe_custom_endpoint(model_row: Dict[str, Any], sample_input: Optional[Dict
 
     if sample_input:
         try:
-            res = invoke_upstream_sync(model_row, sample_input, job_id="test-probe", user_id=user_id, timeout_s=45)
+            res = invoke_upstream_sync(model_row, sample_input, job_id="test-probe", user_id=user_id, timeout_s=45, max_retries=1)
             return {
                 "ok": True,
                 "mode": model_row.get("endpoint_mode") or "direct_http",
@@ -558,12 +639,24 @@ def _job_timeout_s(model_row: Dict[str, Any]) -> int:
 
     The old ceiling of 30 minutes cut off the slow Model Library models (AlphaFold 3 is estimated at
     an hour, AlphaFold2 and OpenFold3 at half an hour) while their containers were still working.
+    FyreFly Cloud forwarder URLs also receive a cold-start floor (>= COLD_START_WAIT, 2700 s) so fast
+    models (P2Rank, ESM-2, LigandMPNN, Foldseek, Chai-1, OmegaFold, GNINA) never time out mid-GPU boot.
     """
     try:
         est = int(model_row.get("estimated_runtime_seconds") or 180)
     except (TypeError, ValueError):
         est = 180
-    return max(30, min(MAX_JOB_TIMEOUT_S, est * 3))
+    base = max(30, min(MAX_JOB_TIMEOUT_S, est * 3))
+    url = (model_row.get("worker_endpoint_url") or "").strip()
+    if url:
+        try:
+            from . import fyrefly_cloud_client as fcc
+
+            if fcc.is_forwarder_url(url):
+                base = min(MAX_JOB_TIMEOUT_S, base + max(2700, int(fcc.COLD_START_WAIT)))
+        except Exception:  # noqa: BLE001
+            pass
+    return base
 
 
 def _emit_custom_job_update(
@@ -676,11 +769,22 @@ def execute_custom_model_job_async(
         try:
             with app.app_context():
                 call_input = resolve_file_inputs(get_db(), model_row, input_data, project_id)
+            endpoint_url = (model_row.get("worker_endpoint_url") or "").strip()
+            if endpoint_url:
+                try:
+                    from . import fyrefly_cloud_client as fcc
+                    from . import inprocess_runner
+
+                    if fcc.is_forwarder_url(endpoint_url):
+                        inprocess_runner.wait_for_endpoint(None, job_id, timeout=180.0, app=app, url=endpoint_url)
+                except Exception:  # noqa: BLE001
+                    pass
             res = invoke_upstream_sync(
                 model_row,
                 call_input,
                 job_id=job_id,
                 user_id=user_id,
+                project_id=project_id,
                 timeout_s=timeout_s,
             )
             ext = res["extension"]
@@ -711,8 +815,10 @@ def execute_custom_model_job_async(
             msg_payload = json.dumps(msg_dict)
 
             with app.app_context():
+                from .listeners import _clear_job_progress
+
                 db = get_db()
-                db.execute(
+                cur_done = db.execute(
                     """
                     UPDATE jobs
                     SET status = 'completed',
@@ -721,10 +827,15 @@ def execute_custom_model_job_async(
                         execution_time = %s,
                         message = %s,
                         updated_at = CURRENT_TIMESTAMP
-                    WHERE job_id = %s
+                    WHERE job_id = %s AND status NOT IN ('completed', 'failed', 'cancelled', 'canceled')
                     """,
                     (filename, fsize, exec_sec, msg_payload, job_id),
                 )
+                if getattr(cur_done, "rowcount", 1) == 0:
+                    db.rollback()
+                    logger.info("Custom endpoint job %s already terminal/cancelled; skipping completed overwrite", job_id)
+                    return
+                _clear_job_progress(db, job_id)
                 db.execute(
                     "UPDATE external_job_queue SET status = 'completed', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
                     (job_db_id,),
@@ -773,11 +884,18 @@ def execute_custom_model_job_async(
             logger.error("Custom endpoint job %s failed: %s", job_id, exc)
             try:
                 with app.app_context():
+                    from .listeners import _clear_job_progress
+
                     db = get_db()
-                    db.execute(
-                        "UPDATE jobs SET status = 'failed', message = %s, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
+                    cur_fail = db.execute(
+                        "UPDATE jobs SET status = 'failed', message = %s, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE job_id = %s AND status NOT IN ('completed', 'failed', 'cancelled', 'canceled')",
                         (str(exc)[:1000], job_id),
                     )
+                    if getattr(cur_fail, "rowcount", 1) == 0:
+                        db.rollback()
+                        return
+                    _clear_job_progress(db, job_id)
                     db.execute(
                         "UPDATE external_job_queue SET status = 'failed', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE job_id = %s",
                         (job_db_id,),

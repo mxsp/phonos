@@ -1,4 +1,4 @@
-"""Copilot tools for scholarly search and literature mapping.
+"""Pandora tools for scholarly search and literature mapping.
 
 Beyond ``paper_search`` (one query, three sources): filtered search that combines OpenAlex, Europe PMC,
 Semantic Scholar, Crossref and arXiv with real filters (years, type, open access, minimum citations, author,
@@ -451,11 +451,12 @@ def scholar_search(ctx: ToolContext, args: dict) -> dict:
     if not records and result["errors"] and not result["sources"]:
         raise ToolError("No source answered: " + "; ".join(f"{k}: {v}" for k, v in result["errors"].items()), kind="unavailable")
     saved: set[str] = set()
-    try:
-        scope = _graph_scope(ctx, args)
-        saved = {p["key"] for p in library.list_papers(ctx.db, scope, limit=500)}
-    except Exception:  # noqa: BLE001 - the library flag is a convenience
-        pass
+    if not getattr(ctx.db, "_guarded", False):
+        try:
+            scope = _graph_scope(ctx, args)
+            saved = {p["key"] for p in library.list_papers(ctx.db, scope, limit=500)}
+        except Exception:  # noqa: BLE001 - the library flag is a convenience
+            pass
     out = {"ok": True, "query": query, "papers": [_row(r, saved) for r in records], "sources": result["sources"],
            "errors": result["errors"], "resolved": result["resolved"],
            "filtered_out": result["dropped"] or None}

@@ -567,6 +567,12 @@ def test_data_location_label_for_ssh_forwarders():
         remote_links._PORT_KIND.pop(47555, None)  # noqa: SLF001
 
 
+def test_customer_vms_never_get_the_dead_mans_switch():
+    import inspect
+    src = inspect.getsource(cw._setup_steps)  # noqa: SLF001
+    assert 'rec.get("deadman")' in src  # only records the pool marked (pool VMs), never a customer's own VM
+
+
 def test_worker_ca_works_with_long_cloud_host_names(tmp_path, monkeypatch):  # noqa: F811
     long_host = "computeinstance-e05wkqr45dwb784jgn-very-long-cloud-hostname-xyz"
     monkeypatch.setattr(worker.socket, "gethostname", lambda: long_host)

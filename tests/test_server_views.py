@@ -88,3 +88,23 @@ def test_server_settings_live_under_settings_and_copilot_has_no_floating_button(
     assert "pa-launcher" not in agent_js and "pa-launcher" not in agent_css
     # Copilot still opens from the sidebar entry and the header button (and Ctrl+Shift+A)
     assert dash.count("data-agent-open") >= 2 and "event.ctrlKey && event.shiftKey" in agent_js
+
+
+def test_non_admin_dashboard_loads_server_views_and_custom_models_links_back_to_dashboard(flask_app):  # noqa: F811
+    """Non-admins visiting /dashboard#model-library must not hit 'View not found', and
+    /custom-models must not send non-admins into the admin-only #model-library hash."""
+    non_admin_dash = _client(flask_app, 2).get("/dashboard").get_data(as_text=True)
+    assert "js/server_views.js" in non_admin_dash
+    assert 'data-view="model-library"' not in non_admin_dash
+
+    admin_dash = _client(flask_app, 1).get("/dashboard").get_data(as_text=True)
+    assert "js/server_views.js" in admin_dash
+    assert 'data-view="model-library"' in admin_dash
+
+    non_admin_cm = _client(flask_app, 2).get("/custom-models").get_data(as_text=True)
+    assert 'href="/dashboard#model-library"' not in non_admin_cm
+    assert 'href="/dashboard"' in non_admin_cm
+
+    admin_cm = _client(flask_app, 1).get("/custom-models").get_data(as_text=True)
+    assert 'href="/dashboard#model-library"' in admin_cm
+

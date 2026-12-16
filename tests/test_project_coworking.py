@@ -220,7 +220,7 @@ def test_project_chat_context_upload_copilot_and_reactions(cowork_env):
     assert copilot_msg is not None
     assert copilot_msg["is_copilot"] is True
     assert copilot_msg["message_type"] == "copilot"
-    assert copilot_msg["sender_display"] == "Phonos Copilot"
+    assert copilot_msg["sender_display"] == "Phonos Pandora"
     assert copilot_msg["parent_message_id"] == user_msg["id"]
     assert "EGFR Binder Sprint" in copilot_msg["content"] or len(copilot_msg["content"]) > 20
 

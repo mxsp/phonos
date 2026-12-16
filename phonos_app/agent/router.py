@@ -1,4 +1,4 @@
-"""HTTP surface of Phonos Copilot: page, JSON API and the SSE chat stream."""
+"""HTTP surface of Phonos Pandora: page, JSON API and the SSE chat stream."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from flask import (
 
 from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
-from . import approvals, autonomy, chat_graph_sync, jobtokens, locks, msgqueue, notes, page_context, routing, ui_prefs
+from . import approvals, autonomy, chat_graph_sync, jobtokens, llm_access, locks, msgqueue, notes, page_context, routing, ui_prefs
 from . import settings as agent_settings
 from . import project_scope, session_graph, shell_exec, store, transcripts, viewer_context, workspace
 from .db import ensure_schema, independent_db
@@ -47,10 +47,10 @@ _ACTIVE_LOCK = threading.Lock()
 
 @agent_bp.before_request
 def _copilot_gate():
-    """Copilot is opt-in: users see it once it is enabled; admins can always open it to set it up.
+    """Pandora is opt-in: users see it once it is enabled; admins can always open it to set it up.
 
     The knowledge graph (``/api/agent/graph...``) stays available either way: the Project page's
-    Graph tab shows jobs, files and models and needs no model. Copilot's own graph tools still do.
+    Graph tab shows jobs, files and models and needs no model. Pandora's own graph tools still do.
     """
     if not request.path.startswith(("/agent", "/api/agent")):
         return None
@@ -134,13 +134,15 @@ def agent_page():
 @login_required
 def health():
     db = get_db()
+    user = _user(db)
     ensure_schema(db)
-    settings = agent_settings.read_settings(db)
+    settings = agent_settings.public_settings(db)
+    shown = llm_access.redact_settings(settings, user)
     return _json({
         "status": "ok",
         "tools": tool_summary(),
-        "model": settings.get("model"),
-        "provider": settings.get("provider_label"),
+        "model": shown.get("model"),
+        "provider": shown.get("provider_label"),
         "api_key_set": bool(settings.get("api_key_set")),
         "web_enabled": bool(settings.get("web_enabled")),
     })
@@ -156,6 +158,9 @@ def config():
     user = _user(db)
     ensure_schema(db)
     settings = agent_settings.public_settings(db)
+    shown = llm_access.redact_settings(settings, user)
+    if "model_aliases" in shown:
+        shown["model_aliases"] = llm_access.filter_aliases(db, settings, user, settings.get("model_aliases"))
     return _json({
         "status": "success",
         "user": {
@@ -167,10 +172,11 @@ def config():
             "storage_quota": user.get("storage_quota"),
             "storage_used": user.get("storage_used"),
         },
-        "settings": settings,
-        "routes": routing.describe(db, settings),
-        "presets": agent_settings.preset_list(),
-        "profiles": agent_settings.list_profiles(db),
+        "settings": shown,
+        "routes": llm_access.redact_routes(settings, user, routing.describe(db, settings)),
+        "presets": agent_settings.preset_list() if not shown.get("provider_hidden") else [],
+        "profiles": llm_access.redact_profiles(
+            settings, user, llm_access.filter_profiles(db, settings, user, agent_settings.list_profiles(db))),
         "shell": shell_exec.availability(bool(user.get("is_admin"))),
         "efforts": list(agent_settings.EFFORTS),
         "permission_modes": list(agent_settings.PERMISSION_MODES),
@@ -180,7 +186,7 @@ def config():
         "keys": agent_settings.key_status(db) if user.get("is_admin") else [],
         "tools": tool_summary(),
         "limits": {
-            "max_steps": 40,
+            "max_steps": agent_settings.MAX_STEPS_LIMIT,
             "max_history": 120,
             "max_text_chars": 24000,
         },
@@ -191,8 +197,13 @@ def config():
 @login_required
 def read_settings():
     db = get_db()
+    user = _user(db)
     ensure_schema(db)
-    return _json({"status": "success", "settings": agent_settings.public_settings(db)})
+    settings = agent_settings.public_settings(db)
+    shown = llm_access.redact_settings(settings, user)
+    if "model_aliases" in shown:
+        shown["model_aliases"] = llm_access.filter_aliases(db, settings, user, settings.get("model_aliases"))
+    return _json({"status": "success", "settings": shown})
 
 
 @agent_bp.route("/api/agent/settings", methods=["PUT"])
@@ -217,6 +228,7 @@ def write_settings():
 @login_required
 def models():
     db = get_db()
+    user = _user(db)
     truthy = ("1", "true", "yes")
     try:
         profile = request.args.get("profile") or None
@@ -228,6 +240,7 @@ def models():
         )
     except agent_settings.SettingsError as exc:
         return _error(str(exc), 502)
+    result = llm_access.filter_models(db, agent_settings.read_settings(db), user, profile, result)
     return _json({"status": "success", **result})
 
 
@@ -369,8 +382,18 @@ def chats():
     db = get_db()
     user = _user(db)
     ensure_schema(db)
+    from . import bgruns
+
     project_id = request.args.get("project", type=int)
-    return _json({"status": "success", "chats": store.list_chats(db, user["id"], project_id=project_id)})
+    settings = agent_settings.read_settings(db)
+    running_ids = bgruns.running_chat_ids(db, user["id"])
+    chats = []
+    for c in store.list_chats(db, user["id"], project_id=project_id):
+        redacted = llm_access.redact_chat(settings, user, c)
+        if isinstance(redacted, dict):
+            redacted = {**redacted, "running": int(redacted.get("id") or 0) in running_ids}
+        chats.append(redacted)
+    return _json({"status": "success", "chats": chats})
 
 
 @agent_bp.route("/api/agent/chats", methods=["POST"])
@@ -381,9 +404,25 @@ def create_chat():
     user = _user(db)
     payload = request.get_json(silent=True) or {}
     settings = agent_settings.read_settings(db)
-    # What the composer picked (endpoint profile / model) wins; the rest is the admin's orchestrator default.
-    start = routing.new_chat_route(db, settings, payload.get("provider"), payload.get("model"))
-    profile = start.profile if start.profile != agent_settings.DEFAULT_PROFILE else ""
+    # What the composer picked (endpoint profile / model / alias:<id>) wins; the rest is the admin's orchestrator default.
+    from . import model_aliases
+
+    raw_provider = str(payload.get("provider") or "").strip()
+    raw_model = str(payload.get("model") or "").strip()
+    start = routing.new_chat_route(db, settings, raw_provider, raw_model)
+    if not llm_access.is_allowed(db, settings, user, start.profile, start.model):
+        return _error("Your administrator has not made this model available. Pick another one.", 403)
+    picked_alias = bool(start.alias_id) and (
+        raw_provider == model_aliases.ALIAS_PROFILE or model_aliases.is_alias_ref(raw_model)
+    )
+    if picked_alias:
+        stored_model = model_aliases.alias_ref(start.alias_id)
+        stored_provider = model_aliases.ALIAS_PROFILE
+        profile = model_aliases.ALIAS_PROFILE
+    else:
+        stored_model = start.model
+        profile = start.profile if start.profile != agent_settings.DEFAULT_PROFILE else ""
+        stored_provider = profile or (settings.get("provider_label") or "")
     project_id = payload.get("project_id")
     if project_id not in (None, ""):
         try:
@@ -396,16 +435,51 @@ def create_chat():
         db,
         user["id"],
         title=payload.get("title") or "",
-        model=start.model,
-        provider=profile or (settings.get("provider_label") or ""),
+        model=stored_model,
+        provider=stored_provider,
         project_id=project_id,
     )
     start_prefs = dict(ui_prefs.get(db, user["id"]).get("defaults") or {})
+    # New chats start in the server's default work mode (Baller unless the admin changed it); a user's own
+    # saved check-in choice wins, and the payload may ask for one chat without it.
+    wanted_mode = str(payload.get("work_mode") or "").strip().lower()
+    if wanted_mode in agent_settings.WORK_MODES:
+        start_prefs["work_mode"] = wanted_mode
+    elif "work_mode" not in start_prefs:
+        start_prefs["work_mode"] = settings.get("work_mode_default") or "baller"
     if profile:
         start_prefs["profile"] = profile
     if start_prefs:
         store.set_prefs(db, user["id"], chat["id"], start_prefs)
-    return _json({"status": "success", "chat": chat, "prefs": _public_prefs(store.get_prefs(db, chat["id"]))}, 201)
+    _warm_sandbox_for(db, user, chat, prefs=start_prefs)
+    shown_chat = llm_access.redact_chat(settings, user, chat, profile=profile)
+    shown_prefs = llm_access.redact_prefs(settings, user, _public_prefs(store.get_prefs(db, chat["id"])))
+    return _json({"status": "success", "chat": shown_chat, "prefs": shown_prefs}, 201)
+
+
+def _warm_sandbox_for(db, user: dict, chat: dict, *, prefs: dict | None = None,
+                      force_baller: bool = False) -> None:
+    """Opening a chat or activating Baller mode auto-deploys the needed containers in the background
+    (code sandbox and, when enabled in Baller mode, the integrated browser sidecar)."""
+    try:
+        settings = agent_settings.read_settings(db)
+        eff_prefs = prefs if prefs is not None else store.get_prefs(db, chat["id"])
+        is_baller = bool(force_baller or autonomy.resolve(settings, eff_prefs, chat, user).baller)
+        if user.get("is_admin") and settings.get("shell_enabled", True):
+            if settings.get("sandbox_deploy") == "session" or is_baller:
+                project_id = chat.get("project_id")
+                if project_id or settings.get("exec_backend") == "sandbox":
+                    from ..helpers import sandbox_container as sbx
+
+                    sbx.configure(settings)
+                    sbx.warm(int(user["id"]), network=bool(settings.get("sandbox_network")),
+                             project_id=int(project_id) if project_id else None, force=is_baller)
+        if is_baller and settings.get("browser_enabled") and settings.get("web_enabled"):
+            from ..helpers import browser_container as bc
+
+            bc.warm(build=True)
+    except Exception:  # noqa: BLE001 - Docker missing etc.: the chat opens all the same
+        pass
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>", methods=["GET"])
@@ -416,11 +490,17 @@ def get_chat(chat_id: int):
     chat = store.get_chat(db, user["id"], chat_id)
     if not chat:
         return _error("Chat not found.", 404)
+    raw_prefs = store.get_prefs(db, chat_id)
+    _warm_sandbox_for(db, user, chat, prefs=raw_prefs)
+    settings = agent_settings.read_settings(db)
+    shown_chat = llm_access.redact_chat(settings, user, chat, profile=raw_prefs.get("profile"))
+    shown_prefs = llm_access.redact_prefs(settings, user, _public_prefs(raw_prefs))
+    shown_messages = llm_access.redact_messages(settings, user, store.messages_for(db, chat_id))
     return _json({
         "status": "success",
-        "chat": chat,
-        "prefs": _public_prefs(store.get_prefs(db, chat_id)),
-        "messages": store.messages_for(db, chat_id),
+        "chat": shown_chat,
+        "prefs": shown_prefs,
+        "messages": shown_messages,
     })
 
 
@@ -431,6 +511,15 @@ def patch_chat(chat_id: int):
     db = get_db()
     user = _user(db)
     payload = request.get_json(silent=True) or {}
+    settings = agent_settings.read_settings(db)
+    if payload.get("model"):
+        current = store.get_chat(db, user["id"], chat_id)
+        if not current:
+            return _error("Chat not found.", 404)
+        prefs_now = store.get_prefs(db, chat_id)
+        profile = payload.get("provider") or prefs_now.get("profile") or current.get("provider") or ""
+        if not llm_access.is_allowed(db, settings, user, profile, payload.get("model")):
+            return _error("Your administrator has not made this model available. Pick another one.", 403)
     chat = store.update_chat(
         db, user["id"], chat_id,
         title=payload.get("title"),
@@ -440,7 +529,7 @@ def patch_chat(chat_id: int):
     )
     if not chat:
         return _error("Chat not found.", 404)
-    return _json({"status": "success", "chat": chat})
+    return _json({"status": "success", "chat": llm_access.redact_chat(settings, user, chat)})
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>", methods=["DELETE"])
@@ -586,7 +675,7 @@ def _kick_once(flask_app, chat_id: int) -> bool | None:
             started = True
             return True
     except Exception:  # noqa: BLE001 - never lose the claim on the chat
-        flask_app.logger.exception("Could not start the queued Copilot message of chat %s", chat_id)
+        flask_app.logger.exception("Could not start the queued Pandora message of chat %s", chat_id)
         return None
     finally:
         if not started:
@@ -643,6 +732,7 @@ def post_message(chat_id: int):
         return _queue_message(db, flask_app, user, chat_id, prompt, context, extras,
                               interrupt=bool(payload.get("interrupt")))
     run, background = _begin_turn(flask_app, user, chat, prompt, context, extras, cancel, db)
+    settings_snapshot = agent_settings.read_settings(db)
 
     def events() -> Iterator[str]:
         index = 0
@@ -652,7 +742,7 @@ def post_message(chat_id: int):
             while True:
                 batch, done = run.wait(index, timeout=10)
                 for event in batch:
-                    yield _sse(event)
+                    yield _sse(llm_access.redact_sse_event(settings_snapshot, user, event))
                 index += len(batch)
                 if done and index >= len(run.events):
                     break
@@ -862,7 +952,120 @@ def stats():
         days = int(request.args.get("days", "30"))
     except (TypeError, ValueError):
         days = 30
-    return _json({"status": "success", **store.stats(db, user["id"], days)})
+    chat_id = request.args.get("chat_id", type=int)
+    if chat_id is not None and not store.get_chat(db, user["id"], chat_id):
+        return _error("Chat not found.", 404)
+    raw_stats = store.stats(db, user["id"], days, chat_id=chat_id)
+    shown_stats = llm_access.redact_stats(agent_settings.read_settings(db), user, raw_stats)
+    return _json({"status": "success", **shown_stats})
+
+
+@agent_bp.route("/api/agent/harness/lessons", methods=["GET"])
+@login_required
+def harness_lessons_list():
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    from . import lessons as agent_lessons
+
+    rows = agent_lessons.all_rows(db)
+    active_ids = {row.get("id") for row in agent_lessons.active(db, limit=agent_lessons.MAX_ROWS)}
+    for row in rows:
+        row["active"] = row.get("id") in active_ids
+    return _json({"status": "success", "lessons": rows, "active_count": len(active_ids)})
+
+
+@agent_bp.route("/api/agent/harness/lessons", methods=["DELETE"])
+@agent_bp.route("/api/agent/harness/lessons/<int:lesson_id>", methods=["DELETE"])
+@login_required
+@csrf_protect
+def harness_lessons_delete(lesson_id: int | None = None):
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    from . import lessons as agent_lessons
+
+    removed = agent_lessons.clear(db, lesson_id)
+    return _json({"status": "success", "removed": removed})
+
+
+@agent_bp.route("/api/agent/harness/propose", methods=["POST"])
+@login_required
+@csrf_protect
+def harness_propose_diff():
+    """Run Harness2 Propose-Probe-Compose (read-only) and return candidate additions + unified diff."""
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    from pathlib import Path
+    from . import harness_edit, hindsight as agent_hindsight, lessons as agent_lessons
+    from .llm import stream_completion
+
+    active_lessons = agent_lessons.active(db, limit=12)
+    if not active_lessons:
+        return _json({
+            "status": "success", "notes": "KEEP_BASE: no repeated or high-confidence lessons yet.",
+            "decisions": [], "diff": "", "lessons_used": 0,
+        })
+    harness_path = Path(__file__).resolve().with_name("harness.py")
+    lines = harness_path.read_text(encoding="utf-8").splitlines()
+    section_names = list(harness_edit.sections(lines).keys())
+    settings = agent_settings.read_settings(db)
+    orch = routing.orchestrator_default(db, settings)
+    chosen = agent_hindsight.route(db, settings, orch) or orch
+    if not chosen or not chosen.model:
+        return _error("No judge or orchestrator model is configured for Harness2 Propose.", 400)
+    lesson_lines = "\n".join(
+        f"- [{item.get('confidence')}, hits={item.get('hits')}] when: {item.get('cue')} -> {item.get('lesson')}"
+        for item in active_lessons
+    )
+    sys_prompt = (
+        "You are the Harness2 Proposer for Phonos Pandora. Given recurring lessons from backpropagation "
+        "judge reviews and the section names of DEFAULT_HARNESS, propose at most 3 concise one-sentence "
+        "rule additions — or an empty list if KEEP_BASE is best. Reply with ONE JSON object only: "
+        '{"additions": [{"section": "<exact section title>", "text": "<20-320 char rule>", "cues": ["..."]}]}'
+    )
+    user_prompt = (
+        "Existing DEFAULT_HARNESS section titles:\n" + "\n".join(f"- {s}" for s in section_names)
+        + "\n\nActive Harness2 lessons:\n" + lesson_lines
+    )
+    try:
+        info = agent_settings.provider(db, chosen.profile_arg)
+        parts: list[str] = []
+        for ev in stream_completion(
+            db=db, model=chosen.model, info=info, profile_id=chosen.profile_arg,
+            messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
+            temperature=0.0, timeout_s=90, max_tokens=2048, deadline_s=90,
+        ):
+            if ev.get("type") == "text":
+                parts.append(ev.get("text") or "")
+        raw = "".join(parts)
+    except Exception as exc:  # noqa: BLE001
+        return _error(f"Harness2 proposer model failed: {exc}", 502)
+    additions = []
+    for obj in agent_hindsight._json_objects(raw):  # noqa: SLF001
+        if isinstance(obj.get("additions"), list):
+            additions = obj["additions"]
+            break
+    candidate, decisions, notes = harness_edit.apply_additions(lines, additions)
+    diff = harness_edit.render_diff(lines, candidate) if any(d.kept for d in decisions) else ""
+    return _json({
+        "status": "success",
+        "model": chosen.model,
+        "notes": notes or f"Proposed {sum(1 for d in decisions if d.kept)} verified addition(s).",
+        "decisions": [
+            {"section": d.section, "text": d.text, "cues": d.cues, "kept": d.kept, "reason": d.reason}
+            for d in decisions
+        ],
+        "diff": diff,
+        "lessons_used": len(active_lessons),
+    })
 
 
 @agent_bp.route("/api/agent/context", methods=["POST"])
@@ -920,12 +1123,13 @@ def submit_agent_job():
         chat = store.get_chat(db, user["id"], chat_id)
         # The token is only issued for runs the chat's level allows; a chat set back to "ask" since then loses it.
         free = autonomy.resolve(agent_settings.read_settings(db), store.get_prefs(db, chat_id), chat, user) if chat else None
-        if free is None or free.permission == "ask":
+        rule = free.rule("propose_job", "jobs") if free is not None else ""
+        if free is None or rule == "ask" or (free.permission == "ask" and rule != "auto"):
             return _error("Auto-run is not enabled for this chat.", 403)
         if not jobtokens.verify(auto_token, user["id"], chat_id, draft):
             return _error("The auto-run permission expired or does not match this job.", 403)
     # Support BYOM custom model jobs (user-model-<id>, user_model_<id>, custom-<id>,
-    # 16-char model_id slug, Model Library catalog key, or name) directly from Copilot.
+    # 16-char model_id slug, Model Library catalog key, or name) directly from Pandora.
     from ..helpers.models import canonical_model_id
     from config import Config as _Cfg
     from . import model_tools
@@ -1157,8 +1361,9 @@ def model_catalog():
             "name": cm["model_name"],
             "short_name": cm["model_name"],
             "description": cm["model_description"],
-            "source": "custom",
+            "source": "hosted" if cm.get("is_library_managed") else "custom",
             "library_id": cm.get("library_id"),
+            "is_library_managed": bool(cm.get("is_library_managed")),
             "endpoint_mode": cm["endpoint_mode"],
             "runs_on": cm["runs_on"],
             "output_extension": cm["output_format"],
@@ -1271,11 +1476,19 @@ def write_viewer_context():
 @login_required
 @csrf_protect
 def write_page_context():
-    """The page reports what it shows whenever that changes, so Copilot's see_page is live."""
+    """The page reports what it shows whenever that changes, so Pandora's see_page is live."""
     from . import live_view
 
-    user = _user(get_db())
+    db = get_db()
+    user = _user(db)
     clean = live_view.put_page(user["id"], request.get_json(silent=True) or {})
+    if clean is not None:
+        try:  # FyreFly Cloud: opening a cloud model's page starts its GPU (task 57 round 3)
+            from ..helpers import fyrefly_cloud_client as fcc
+
+            fcc.prewarm_from_page(db, clean, user["id"])
+        except Exception:  # noqa: BLE001 - never break the page context over a warm-up
+            pass
     return _json({"status": "success", "stored": clean is not None})
 
 
@@ -1346,7 +1559,8 @@ def chat_prefs(chat_id: int):
     user = _user(db)
     if not store.get_chat(db, user["id"], chat_id):
         return _error("Chat not found.", 404)
-    return _json({"status": "success", "prefs": _public_prefs(store.get_prefs(db, chat_id))})
+    settings = agent_settings.read_settings(db)
+    return _json({"status": "success", "prefs": llm_access.redact_prefs(settings, user, _public_prefs(store.get_prefs(db, chat_id)))})
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>/prefs", methods=["PUT"])
@@ -1370,6 +1584,8 @@ def update_chat_prefs(chat_id: int):
         lvl = str(payload.get("privilege_level") or autonomy.DEFAULT_LEVEL).strip().lower()
         if lvl not in agent_settings.PRIVILEGE_LEVELS:
             return _error("privilege_level must be smart, ask, auto, or ui_pilot.", 422)
+        if lvl not in autonomy.allowed_levels(agent_settings.read_settings(db), user):
+            return _error("Your operator has not enabled this level for your account.", 403)
         updates["privilege_level"] = lvl
         updates["permission"] = lvl if lvl in ("smart", "ask") else "auto"
         store.update_chat(db, user["id"], chat_id, write_mode=lvl in ("auto", "ui_pilot"))
@@ -1384,25 +1600,42 @@ def update_chat_prefs(chat_id: int):
             return _error("tour_mode must be empty, onboarding or guide.", 422)
         updates["tour_mode"] = tm
     if "work_mode" in payload:
-        wm = str(payload.get("work_mode") or "semi").strip().lower()
+        wm = str(payload.get("work_mode") or "semi").strip().lower()  # an explicit "" switches Baller off
         if wm not in agent_settings.WORK_MODES:
             return _error("work_mode must be interactive, semi, or baller.", 422)
         updates["work_mode"] = wm
     if "sub_profile" in payload or "sub_model" in payload:
         sub_profile = str(payload.get("sub_profile") or "").strip()
-        if sub_profile and sub_profile != agent_settings.DEFAULT_PROFILE and not agent_settings.get_profile(db, sub_profile):
+        if sub_profile and sub_profile not in (agent_settings.DEFAULT_PROFILE, "alias") and not agent_settings.get_profile(db, sub_profile):
             return _error("Unknown endpoint profile for the subagents.", 422)
         # A model id belongs to its endpoint, so the two are always set (or cleared) together.
         updates["sub_profile"] = sub_profile
         updates["sub_model"] = str(payload.get("sub_model") or "").strip()[:160] if sub_profile else ""
+        if sub_profile and not llm_access.is_allowed(db, agent_settings.read_settings(db), user,
+                                                     sub_profile, updates["sub_model"]):
+            return _error("Your administrator has not made this model available for agents.", 403)
+    if "judge_profile" in payload or "judge_model" in payload:
+        judge_profile = str(payload.get("judge_profile") or "").strip()
+        judge_model = str(payload.get("judge_model") or "").strip()[:160]
+        if judge_profile.lower() == "off" or judge_model.lower() == "off":
+            updates["judge_profile"] = "off"
+            updates["judge_model"] = ""
+        else:
+            if judge_profile and judge_profile not in (agent_settings.DEFAULT_PROFILE, "alias") and not agent_settings.get_profile(db, judge_profile):
+                return _error("Unknown endpoint profile for the backpropagation judge.", 422)
+            updates["judge_profile"] = judge_profile
+            updates["judge_model"] = judge_model if judge_profile else ""
+            if judge_profile and not llm_access.is_allowed(db, agent_settings.read_settings(db), user,
+                                                           judge_profile, updates["judge_model"]):
+                return _error("Your administrator has not made this model available for the judge.", 403)
     if "effort" in payload:
         effort = str(payload.get("effort") or "")
         if effort not in agent_settings.EFFORTS:
-            return _error("effort must be empty, low, medium or high.", 422)
+            return _error("effort must be empty, off, low, medium or high.", 422)
         updates["effort"] = effort
     if "profile" in payload:
         profile = str(payload.get("profile") or "")
-        if profile and profile != agent_settings.DEFAULT_PROFILE and not agent_settings.get_profile(db, profile):
+        if profile and profile not in (agent_settings.DEFAULT_PROFILE, "alias") and not agent_settings.get_profile(db, profile):
             return _error("Unknown endpoint profile.", 422)
         updates["profile"] = profile
         store.update_chat(db, user["id"], chat_id, provider=profile or "")
@@ -1411,8 +1644,111 @@ def update_chat_prefs(chat_id: int):
         updates["checkpoint"] = None
     if "agent_graph" in payload:
         updates["agent_graph"] = bool(payload.get("agent_graph"))
+    if "helios" in payload:
+        hmode = str(payload.get("helios") or "auto").strip().lower()
+        if hmode not in ("auto", "always", "off"):
+            return _error("helios must be auto, always, or off.", 422)
+        updates["helios"] = hmode
+    if "helios_profile" in payload or "helios_model" in payload:
+        h_profile = str(payload.get("helios_profile") or "").strip()
+        h_model = str(payload.get("helios_model") or "").strip()[:160]
+        if h_profile.lower() == "off" or h_model.lower() == "off":
+            updates["helios"] = "off"
+            updates["helios_profile"] = ""
+            updates["helios_model"] = ""
+        else:
+            if h_profile and h_profile not in (agent_settings.DEFAULT_PROFILE, "alias") and not agent_settings.get_profile(db, h_profile):
+                return _error("Unknown endpoint profile for Helios.", 422)
+            updates["helios_profile"] = h_profile
+            updates["helios_model"] = h_model if h_profile else ""
+            if h_profile and not llm_access.is_allowed(db, agent_settings.read_settings(db), user,
+                                                       h_profile, updates["helios_model"]):
+                return _error("Your administrator has not made this model available for Helios.", 403)
     prefs = store.set_prefs(db, user["id"], chat_id, updates)
-    return _json({"status": "success", "prefs": _public_prefs(prefs), "chat": store.get_chat(db, user["id"], chat_id)})
+    settings = agent_settings.read_settings(db)
+    fresh_chat = store.get_chat(db, user["id"], chat_id)
+    if updates.get("work_mode") == "baller" and fresh_chat:
+        _warm_sandbox_for(db, user, fresh_chat, prefs=prefs, force_baller=True)
+    shown_chat = llm_access.redact_chat(settings, user, fresh_chat, profile=prefs.get("profile"))
+    shown_prefs = llm_access.redact_prefs(settings, user, _public_prefs(prefs))
+    return _json({"status": "success", "prefs": shown_prefs, "chat": shown_chat})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/helios", methods=["POST"])
+@login_required
+@csrf_protect
+def run_chat_helios(chat_id: int):
+    """On-demand Helios Session Visualizer: synthesize or refresh the Apple-HIG Session Canvas."""
+    from . import artifacts as agent_artifacts
+    from . import helios
+
+    db = get_db()
+    user = _user(db)
+    chat = store.get_chat(db, user["id"], chat_id)
+    if not chat:
+        return _error("Chat not found.", 404)
+    payload = request.get_json(silent=True) or {}
+    focus = str(payload.get("focus") or "").strip()[:240]
+    prefs = store.get_prefs(db, chat_id)
+    raw_settings = agent_settings.read_settings(db)
+    orch = routing.chat_route(db, raw_settings, chat, prefs)
+    h_route = helios.route(db, raw_settings, orch, prefs={**prefs, "helios": "always"})
+    msgs = store.messages_for(db, chat_id)[-80:]
+    last_user = ""
+    last_answer = ""
+    tool_calls: list[dict] = []
+    for m in msgs:
+        role = m.get("role")
+        if role == "user":
+            txt = str(m.get("content") or "").strip()
+            if txt and not txt.startswith("[harness]"):
+                last_user = txt
+        elif role == "assistant":
+            txt = str(m.get("content") or "").strip()
+            if txt:
+                last_answer = txt
+        elif role == "tool":
+            raw_c = str(m.get("content") or "")
+            try:
+                parsed_c = json.loads(raw_c) if raw_c.strip().startswith("{") else {}
+            except ValueError:
+                parsed_c = {}
+            tool_calls.append({
+                "tool": m.get("name") or "tool",
+                "ok": bool(parsed_c.get("ok", True)) if isinstance(parsed_c, dict) else True,
+                "summary": str(parsed_c.get("summary") or parsed_c.get("error") or raw_c[:180]) if isinstance(parsed_c, dict) else raw_c[:180],
+            })
+    existing_uid = str(prefs.get("helios_artifact_uid") or "").strip() or None
+    existing_art = agent_artifacts.get(db, user["id"], existing_uid) if existing_uid else None
+    other_arts = [a for a in agent_artifacts.list_for_chat(db, user["id"], chat_id) if a.get("uid") != existing_uid]
+    digest = helios.build_session_digest(
+        chat_title=chat.get("title") or "Session",
+        request=last_user or chat.get("title") or "Visualize this session",
+        answer=last_answer,
+        tool_calls=tool_calls,
+        plan=prefs.get("plan"),
+        artifacts_list=other_arts,
+        focus=focus,
+    )
+    h_res = helios.visualize(
+        db, h_route, digest=digest,
+        existing_title=str((existing_art or {}).get("title") or ""),
+        session_id=f"phonos-helios-{chat_id}",
+        allow_fallback=True,
+    )
+    if not h_res.html:
+        return _error(h_res.detail or "Helios could not generate a visual canvas.", 500)
+    item, ev = helios.save_canvas(
+        db, user_id=user["id"], chat_id=chat_id, project_id=chat.get("project_id"),
+        title=h_res.title, html_doc=h_res.html,
+        model_label=h_res.alias_name or h_res.model or "Helios",
+        existing_uid=existing_uid,
+    )
+    h_res.uid = str(item.get("uid") or "")
+    h_res.version = int(item.get("version") or 1)
+    if h_res.uid and h_res.uid != existing_uid:
+        store.set_prefs(db, user["id"], chat_id, {"helios_artifact_uid": h_res.uid})
+    return _json({"status": "success", "artifact": item, "helios": h_res.as_event(), "event": ev})
 
 
 # ---------------------------------------------------------------------------
@@ -1436,6 +1772,7 @@ def get_chat_session_graph(chat_id: int):
     graph = session_graph.get_graph(db, chat, messages=messages, prefs=prefs)
     if lite:
         graph = session_graph.lite(graph)
+    graph = llm_access.redact_session_graph(agent_settings.read_settings(db), user, graph)
     return _json({"status": "success", "graph": graph, "version": session_graph.version(db, chat_id)})
 
 
@@ -1444,10 +1781,14 @@ def get_chat_session_graph(chat_id: int):
 def get_chat_session_graph_node(chat_id: int, node_key: str):
     """One node with its full arguments, results and texts (the graph itself is sent without them)."""
     db = get_db()
-    if not store.get_chat(db, _user(db)["id"], chat_id):
+    user = _user(db)
+    if not store.get_chat(db, user["id"], chat_id):
         return _error("Chat not found.", 404)
     node = session_graph.read_node(db, chat_id, node_key)
-    return _json({"status": "success", "node": node}) if node else _error("Node not found.", 404)
+    if not node:
+        return _error("Node not found.", 404)
+    node = llm_access.redact_session_graph_node(agent_settings.read_settings(db), user, node)
+    return _json({"status": "success", "node": node})
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>/session-graph/rebuild", methods=["POST"])
@@ -1462,6 +1803,7 @@ def rebuild_chat_session_graph(chat_id: int):
     messages = store.messages_for(db, chat_id)
     prefs = store.get_prefs(db, chat_id)
     graph = session_graph.rebuild_graph(db, chat, messages=messages, prefs=prefs)
+    graph = llm_access.redact_session_graph(agent_settings.read_settings(db), user, graph)
     return _json({"status": "success", "graph": graph})
 
 
@@ -1866,6 +2208,44 @@ def shell_status():
 
 
 
+@agent_bp.route("/api/agent/runtime/sandbox/<any(deploy, remove):action>", methods=["POST"])
+@login_required
+@csrf_protect
+def runtime_sandbox_action(action):
+    """Operator controls for the caller's (or a project's) code container: ``deploy`` now or ``remove`` now."""
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    if action not in ("deploy", "remove"):
+        return _error("Unknown sandbox action.", 404)
+    project_id = request.args.get("project", type=int)
+    try:
+        from ..helpers import sandbox_container as sbx
+
+        settings = agent_settings.read_settings(db)
+        sbx.configure(settings)
+        if action == "remove":
+            removed = sbx.remove(sbx.owner_of(int(user["id"]), project_id))
+            result = {"state": "removed" if removed else "missing"}
+        else:
+            # "deploy" works in both modes: the operator asked for it explicitly.
+            image_ok = True
+            try:
+                sbx.ensure_image(build=True)
+            except sbx.SandboxPreparing:
+                image_ok = False
+            if image_ok:
+                sbx.ensure(int(user["id"]), network=bool(settings.get("sandbox_network")), project_id=project_id)
+                result = {"state": "running"}
+            else:
+                result = {"state": "preparing"}
+    except Exception as exc:  # noqa: BLE001 - Docker missing etc.
+        return _error(f"The sandbox could not {action}: {exc}", 502)
+    return _json({"status": "success", **result})
+
+
 # ---------------------------------------------------------------------------
 # code sandbox and browser images: built only when an admin asks (no automatic builds)
 # ---------------------------------------------------------------------------
@@ -1878,6 +2258,7 @@ def runtime_status():
     try:
         from ..helpers import sandbox_container as sbx
 
+        sbx.configure(agent_settings.read_settings(db))
         out["sandbox"] = sbx.status(int(user["id"]), request.args.get("project", type=int))
     except Exception as exc:  # noqa: BLE001
         out["sandbox"] = {"error": str(exc)}
@@ -1913,6 +2294,7 @@ def runtime_prepare(kind):
         if kind == "sandbox":
             from ..helpers import sandbox_container as sbx
 
+            sbx.configure(agent_settings.read_settings(db))
             result = sbx.prepare()
         elif kind == "browser":
             from ..helpers import browser_container as bc
@@ -1935,22 +2317,32 @@ def runtime_prepare(kind):
 @agent_bp.route("/api/agent/projects", methods=["GET"])
 @login_required
 def projects_list():
-    """Projects the user can open, with their role and whether Copilot may write there."""
+    """Projects the user actually has access to, with their role and whether Pandora may write there.
+
+    Matches ``GET /api/projects``: even administrators only see their own assigned/shared-team projects
+    by default (pass ``?scope=all_lab`` as admin to explicitly inspect every lab project).
+    """
     db = get_db()
     ensure_schema(db)
     user = _user(db)
-    if user.get("is_admin"):
+    scope_mode = str(request.args.get("scope") or "").strip().lower()
+    include_archived = str(request.args.get("include_archived") or "").strip().lower() in ("1", "true", "yes")
+    all_lab = bool(user.get("is_admin")) and scope_mode == "all_lab"
+    archive_clause = "" if include_archived else " AND COALESCE(p.is_archived, 0) = 0"
+    if all_lab:
         rows = db.execute(
             "SELECT p.id, p.name, p.is_archived, p.updated_at FROM projects p "
-            "ORDER BY p.updated_at DESC, p.id DESC LIMIT 300"
+            "WHERE 1=1" + archive_clause + " ORDER BY p.updated_at DESC, p.id DESC LIMIT 300"
         ).fetchall()
     else:
         uid = user["id"]
         rows = db.execute(
             "SELECT DISTINCT p.id, p.name, p.is_archived, p.updated_at FROM projects p "
             "LEFT JOIN project_assignments pa ON pa.project_id = p.id AND pa.user_id = %s "
-            "LEFT JOIN team_members tm ON tm.team_id = p.team_id AND tm.user_id = %s "
-            "WHERE p.creator_id = %s OR pa.user_id IS NOT NULL OR tm.user_id IS NOT NULL "
+            "LEFT JOIN teams t ON t.id = COALESCE(p.team_id, p.organization_id) "
+            "LEFT JOIN team_members tm ON tm.team_id = COALESCE(p.team_id, p.organization_id) AND tm.user_id = %s "
+            "AND (t.slug IS NULL OR (t.slug NOT LIKE 'personal-%%' AND t.slug NOT LIKE 'user-%%-personal')) "
+            "WHERE (p.creator_id = %s OR pa.user_id IS NOT NULL OR tm.user_id IS NOT NULL)" + archive_clause + " "
             "ORDER BY p.updated_at DESC, p.id DESC LIMIT 300",
             (uid, uid, uid),
         ).fetchall()
@@ -1965,7 +2357,7 @@ def projects_list():
     for row in rows:
         item = dict(row)
         try:
-            scope = project_scope.resolve(db, user, item["id"])
+            scope = project_scope.resolve(db, user, item["id"], allow_admin_override=all_lab)
         except project_scope.ScopeError:
             continue
         out.append({"id": item["id"], "name": item.get("name"), "archived": bool(item.get("is_archived")),
@@ -2001,7 +2393,7 @@ def open_transcript(file_id: int):
     try:
         data = transcripts.load_file(path)
     except (OSError, ValueError) as exc:
-        return _error(f"This file cannot be opened in Copilot: {exc}", 422)
+        return _error(f"This file cannot be opened in Pandora: {exc}", 422)
     chat_id = data.get("chat_id")
     own = store.get_chat(db, user["id"], int(chat_id)) if str(chat_id or "").isdigit() else None
     if own and own.get("project_id") == scope.project_id:

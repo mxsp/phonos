@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import json
 import logging
 import os
 import random
@@ -192,18 +193,76 @@ def key_fingerprint(key_b64: str) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
 
 
-def cloud_init(username: str = DEFAULT_USER) -> str:
-    """cloud-config for the provider's "user data" field: creates the user with Phonos's key and sudo."""
+def _ci_indent(text: str, spaces: int = 6) -> str:
+    pad = " " * spaces
+    return "\n".join(pad + ln for ln in text.splitlines())
+
+
+def cloud_init(username: str = DEFAULT_USER, *, shared_fs_mount_tag: str = "") -> str:
+    """cloud-config for the provider's "user data" field: creates the user with Phonos's key, sudo, docker group,
+    sshd keep-alive, and helper scripts for Nebius Container Registry IAM login and regional weights cache."""
     user = username if _USER_RE.match(username or "") else DEFAULT_USER
-    return ("#cloud-config\n"
-            "users:\n"
-            "  - default\n"
-            f"  - name: {user}\n"
-            "    shell: /bin/bash\n"
-            "    groups: [sudo]\n"
-            "    sudo: \"ALL=(ALL) NOPASSWD:ALL\"\n"
-            "    ssh_authorized_keys:\n"
-            f"      - {public_key()}\n")
+    cr_login = """#!/bin/sh
+set -e
+REG="$1"
+[ -n "$REG" ] || exit 0
+case "$REG" in
+  cr.*.nebius.cloud*|*.nebius.cloud*)
+    HOST=$(printf '%s' "$REG" | cut -d/ -f1)
+    TOK=$(curl -fsS -H "Metadata-Flavor: Google" \
+      "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token" \
+      | python3 -c "import json,sys; print(json.load(sys.stdin).get('access_token',''))" 2>/dev/null || true)
+    if [ -n "$TOK" ]; then
+      printf '%s' "$TOK" | docker login --username iam --password-stdin "$HOST" >/dev/null
+    fi
+    ;;
+esac
+"""
+    runcmd = [
+        "mkdir -p /var/lib/phonos-cache /mnt/phonos-cache",
+        f"chown -R {user}:{user} /var/lib/phonos-cache",
+        "systemctl disable --now unattended-upgrades.service apt-daily-upgrade.timer apt-daily.timer 2>/dev/null || true",
+        "systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true",
+    ]
+    if shared_fs_mount_tag:
+        tag = re.sub(r"[^A-Za-z0-9._-]", "", shared_fs_mount_tag)[:32]
+        if tag:
+            runcmd.insert(
+                1,
+                f"grep -q '{tag} /mnt/phonos-cache' /etc/fstab || echo '{tag} /mnt/phonos-cache virtiofs ro,nofail 0 0' >> /etc/fstab",
+            )
+            runcmd.insert(2, "mount /mnt/phonos-cache || true")
+    lines = [
+        "#cloud-config",
+        "users:",
+        "  - default",
+        f"  - name: {user}",
+        "    shell: /bin/bash",
+        "    groups: [sudo, docker]",
+        '    sudo: "ALL=(ALL) NOPASSWD:ALL"',
+        "    ssh_authorized_keys:",
+        f"      - {public_key()}",
+        "write_files:",
+        "  - path: /etc/ssh/sshd_config.d/60-phonos-worker.conf",
+        "    permissions: '0644'",
+        "    content: |",
+        "      ClientAliveInterval 15",
+        "      ClientAliveCountMax 4",
+        "  - path: /etc/apt/apt.conf.d/99phonos-no-auto-reboot",
+        "    permissions: '0644'",
+        "    content: |",
+        '      APT::Periodic::Unattended-Upgrade "0";',
+        '      Unattended-Upgrade::Automatic-Reboot "false";',
+        "  - path: /usr/local/bin/phonos-registry-login",
+        "    permissions: '0755'",
+        "    content: |",
+        _ci_indent(cr_login),
+        "runcmd:",
+    ]
+    for cmd in runcmd:
+        lines.append(f"  - [sh, -c, {json.dumps(cmd)}]")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def identity_info() -> Dict[str, Any]:
@@ -276,6 +335,13 @@ def create_record(db, payload: Dict[str, Any]) -> Dict[str, Any]:
     with _LOCK:
         recs = records(db)
         for r in recs.values():
+            if not r.get("host"):
+                continue
+            if r.get("pool_vm") and not r.get("link_wanted") and r.get("state") == "ready":
+                # Hibernated pool VM whose ephemeral public IP was released by Nebius.
+                if r.get("host") == host:
+                    r["host"] = ""
+                continue
             if r.get("host") == host and int(r.get("port") or 22) == port:
                 raise CloudError(f"{host} is already added as '{r.get('name')}'.")
         cid = "c-" + uuid.uuid4().hex[:8]
@@ -405,6 +471,15 @@ def run_remote(rec: Dict[str, Any], script: str, on_line: Callable[[str], None],
         return proc.wait()
     finally:
         timer.cancel()
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def capture_remote(rec: Dict[str, Any], script: str, timeout: float = 120) -> Tuple[int, List[str]]:
@@ -464,7 +539,15 @@ for d in /sys/bus/pci/devices/*; do
   case "$(cat "$d/class" 2>/dev/null)" in 0x03*) echo "nvidia_pci=${d##*/}" ;; esac
 done
 if command -v nvidia-smi >/dev/null 2>&1; then
-  if nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv,noheader,nounits 2>/dev/null | sed 's/^/gpu=/' | grep .; then
+  nv_ok=0
+  for _try in 1 2 3; do
+    if nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv,noheader,nounits 2>/dev/null | sed 's/^/gpu=/' | grep .; then
+      nv_ok=1
+      break
+    fi
+    sleep 3
+  done
+  if [ "$nv_ok" = 1 ]; then
     echo driver=ok
   else
     echo driver=broken
@@ -569,9 +652,7 @@ NEED_LABELS = {
 _INSTALL_HEAD = r"""
 set -e
 S="sudo -n"; [ "$(id -u)" = 0 ] && S=""
-apt_get() { $S env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confold -qq "$@"; }
-echo "Updating the package lists"
-apt_get update
+apt_get() { $S env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 apt-get -o DPkg::Lock::Timeout=120 -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confold -qq "$@"; }
 """
 _INSTALL_PARTS = {
     "python": r"""
@@ -607,7 +688,7 @@ $S systemctl restart docker
     "driver": r"""
 echo "Installing the NVIDIA driver (this takes a few minutes)"
 apt_get install -y ubuntu-drivers-common
-$S ubuntu-drivers install
+$S env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 ubuntu-drivers install
 """,
 }
 _KEEPALIVE = r"""
@@ -619,7 +700,9 @@ $S systemctl reload ssh 2>/dev/null || $S systemctl reload sshd 2>/dev/null || t
 
 def install_script(items: List[str]) -> str:
     parts = [_INSTALL_PARTS[i] for i in ("python", "curl", "driver", "docker", "docker_group", "toolkit") if i in items]
-    return _INSTALL_HEAD + "".join(parts) + _KEEPALIVE + 'echo "install_done=1"\n'
+    needs_apt = any(i in items for i in ("python", "curl", "driver", "docker", "toolkit"))
+    update = 'echo "Updating the package lists"\napt_get update\n' if needs_apt else ""
+    return _INSTALL_HEAD + update + "".join(parts) + _KEEPALIVE + 'echo "install_done=1"\n'
 
 
 def worker_script(rec: Dict[str, Any], token: str) -> str:
@@ -635,6 +718,9 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 done
 [ "$ok" = 1 ] || {{ echo "Phonos is not reachable through the SSH link (port {api} on the VM)."; exit 3; }}
 echo "Phonos reachable through the SSH link"
+S="sudo -n"; [ "$(id -u)" = 0 ] && S=""
+# Stop any prior worker service/process so a retry after an SSH drop never hits Address already in use on :2377.
+$S systemctl stop phonos-worker.service 2>/dev/null || true
 curl -fsS "http://127.0.0.1:{api}/api/remote-workers/v1/setup.sh" -o "$HOME/phonos-worker.sh"
 PHONOS_WORKER_ENROL_TOKEN='{token}' sh "$HOME/phonos-worker.sh" setup --server "http://127.0.0.1:{api}" --no-lan --name '{name}' --yes
 # Start with the machine as a system service running as this user (no user systemd / D-Bus / linger needed,
@@ -652,6 +738,47 @@ sleep 3
 $S systemctl is-active --quiet phonos-worker.service || {{ echo "The worker service did not start:"; $S journalctl -u phonos-worker -n 30 --no-pager; exit 4; }}
 echo "Worker service running (starts with the machine)"
 echo "worker_done=1"
+"""
+
+
+def deadman_script(no_contact_s: int, max_uptime_s: int) -> str:
+    """Pool VMs only: a root timer powers the VM off when the worker has not reached Phonos (the relay) for
+    ``no_contact_s`` or the VM has been up longer than ``max_uptime_s``. Stops the GPU bill even when the relay
+    itself is down; the relay deletes/stops the VM when it is back. Guards with ``up > no_contact_s`` so a
+    hibernated VM woken hours later is never killed by a pre-sleep ``last_ok`` timestamp."""
+    nc_s, mu_s = int(no_contact_s), int(max_uptime_s)
+    return rf"""
+set -e
+S="sudo -n"; [ "$(id -u)" = 0 ] && S=""
+F="$HOME/.phonos-worker/last_ok"
+$S tee /usr/local/sbin/phonos-deadman >/dev/null <<DEADMAN
+#!/bin/sh
+# Phonos cloud pool VM: power off when the relay has been out of reach too long, or the VM is too old.
+F="$F"
+up=\$(cut -d. -f1 /proc/uptime)
+if [ "\$up" -gt {mu_s} ]; then logger -t phonos-deadman "uptime \${{up}}s over the limit: power off"; systemctl poweroff; exit 0; fi
+[ "\$up" -gt {nc_s} ] || exit 0
+[ -f "\$F" ] || exit 0
+age=\$(( \$(date +%s) - \$(stat -c %Y "\$F") ))
+if [ "\$age" -gt {nc_s} ]; then
+  if ss -tnH state established '( sport = :22 )' 2>/dev/null | grep -q .; then
+    logger -t phonos-deadman "relay heartbeat stale (\${{age}}s) but SSH link is active; deferring poweroff"
+    exit 0
+  fi
+  logger -t phonos-deadman "no relay contact for \${{age}}s: power off"
+  systemctl poweroff
+fi
+DEADMAN
+$S chmod 755 /usr/local/sbin/phonos-deadman
+printf '%s\n' "[Unit]" "Description=Phonos pool VM dead man's switch" "" "[Service]" "Type=oneshot" \
+  "ExecStart=/usr/local/sbin/phonos-deadman" | $S tee /etc/systemd/system/phonos-deadman.service >/dev/null
+printf '%s\n' "[Unit]" "Description=Phonos pool VM dead man's switch (every minute)" "" "[Timer]" "OnBootSec=3min" \
+  "OnUnitActiveSec=1min" "AccuracySec=10s" "" "[Install]" "WantedBy=timers.target" \
+  | $S tee /etc/systemd/system/phonos-deadman.timer >/dev/null
+$S systemctl daemon-reload
+$S systemctl enable --now phonos-deadman.timer
+echo "Dead man's switch on: power off after {nc_s // 60} min without the relay or {mu_s // 3600} h uptime"
+echo "deadman_done=1"
 """
 
 
@@ -983,11 +1110,53 @@ def _stop_link(cid: str) -> None:
         cur = _LINKS.pop(cid, None)
     if cur:
         cur.stop()
+        if cur is not threading.current_thread():
+            cur.join(timeout=6)
 
 
 def restart_link(db, cid: str) -> None:
     _stop_link(cid)
     sync(db)
+
+
+def pause_link(db, cid: str) -> None:
+    """Stop the SSH link while a pool VM is hibernated (stopped at Nebius), keeping its record and pinned host key."""
+    rec = get_record(db, cid)
+    fields: Dict[str, Any] = {"link_wanted": False}
+    if rec and rec.get("pool_vm"):
+        # Ephemeral public IPs are released on stop; clear host so a recycled IP never blocks a new pool VM.
+        fields["host"] = ""
+    _update(db, cid, **fields)
+    _stop_link(cid)
+
+
+def resume_on_new_ip(db, cid: str, new_host: str) -> Optional[Dict[str, Any]]:
+    """Reconnect a hibernated pool VM after Nebius start() assigns a fresh ephemeral public IP.
+
+    Keeps the pinned ``HostKeyAlias`` and existing enrolled worker so ``phonos-worker.service`` (which
+    starts on boot) comes back online without re-running apt, venv, or pairing.
+    """
+    rec = get_record(db, cid)
+    if not rec:
+        return None
+    host = clean_host(new_host)
+    rec = _update(db, cid, host=host, link_wanted=True, state="ready", error="", busy_until=0) or rec
+    if rec.get("target_id"):
+        from . import model_deploy as dep
+
+        with _rw()._LOCK, dep._STORE_LOCK:  # noqa: SLF001
+            workers = _rw()._get(db, _rw().WORKERS_KEY, {})  # noqa: SLF001
+            if rec["target_id"] in workers and isinstance(workers[rec["target_id"]], dict):
+                workers[rec["target_id"]]["cloud_host"] = host
+                _rw()._set(db, _rw().WORKERS_KEY, workers)  # noqa: SLF001
+            targets = [t for t in dep._get_json(db, "model_targets", []) if isinstance(t, dict)]  # noqa: SLF001
+            for t in targets:
+                if t.get("id") == rec["target_id"]:
+                    t.update(address=f"{host} (SSH)")
+            dep._set_json(db, "model_targets", targets)  # noqa: SLF001
+    _stop_link(cid)
+    sync(db)
+    return rec
 
 
 def link_state(cid: str) -> Dict[str, Any]:
@@ -1247,6 +1416,19 @@ def _setup_steps(job: _Job) -> None:
     with job.app.app_context():
         token = issue_enrol_token(job.db(), job.cid)
     rc = run_remote(rec, worker_script(rec, token), lambda ln: job.log(ln), timeout=900)
+    if rc == 255:
+        job.log("SSH connection dropped during worker install (exit 255); waiting 10 s and retrying once…", "warn")
+        time.sleep(10)
+        if tcp_open(rec["host"], int(rec["port"]), timeout=10):
+            with job.app.app_context():
+                restart_link(job.db(), job.cid)
+                token = issue_enrol_token(job.db(), job.cid)
+            r_deadline = time.monotonic() + 30
+            while time.monotonic() < r_deadline:
+                if link_state(job.cid)["state"] in ("up", "elsewhere"):
+                    break
+                time.sleep(1)
+            rc = run_remote(job.rec(), worker_script(job.rec(), token), lambda ln: job.log(ln), timeout=900)
     if rc != 0:
         try:  # what the worker itself said, before the VM may be deleted
             run_remote(rec, WORKER_DIAG_SCRIPT, lambda ln: job.log(ln, "warn"), timeout=60)
@@ -1254,6 +1436,17 @@ def _setup_steps(job: _Job) -> None:
             pass
         raise CloudError(f"Installing the worker failed (exit code {rc}); see the log above.")
 
+    dm = rec.get("deadman") if isinstance(rec.get("deadman"), dict) else None
+    if dm:  # rented by the FyreFly Cloud pool: the VM must stop by itself if the relay disappears
+        dm_script = deadman_script(int(dm.get("no_contact_s") or 900), int(dm.get("max_uptime_s") or 45000))
+        rc = run_remote(rec, dm_script, lambda ln: job.log(ln), timeout=120)
+        if rc == 255:
+            job.log("SSH connection dropped installing dead man's switch (exit 255); retrying once…", "warn")
+            time.sleep(8)
+            if tcp_open(rec["host"], int(rec["port"]), timeout=10):
+                rc = run_remote(job.rec(), dm_script, lambda ln: job.log(ln), timeout=120)
+        if rc != 0:
+            raise CloudError(f"Installing the dead man's switch failed (exit code {rc}).")
     job.log("Waiting for the worker's first heartbeat…")
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:

@@ -70,9 +70,29 @@ FYREFLY_CLOUD_LOCATION = {
     "region": "",
 }
 
+FYREFLY_CLOUD_CPU_LOCATION = {
+    "kind": "cloud",
+    "compute": "cpu",
+    "label": "FyreFly Cloud CPU",
+    "detail": "Runs on FyreFly Cloud CPU compute, started on demand and stopped when idle. Inputs leave your network to FyreFly.",
+    "data_leaves": True,
+    "region": "",
+}
+
+
+def _fyrefly_kind_for(mid: Optional[str], db=None) -> str:
+    if not mid:
+        return "fyrefly"
+    try:
+        from . import fyrefly_cloud_client as fcc
+
+        return "fyrefly_cpu" if fcc.model_compute(db, mid) == "cpu" else "fyrefly"
+    except Exception:  # noqa: BLE001
+        return "fyrefly"
+
 
 def _worker_forward_kind(parsed) -> Optional[str]:
-    """'lan' | 'tunnel' | 'ssh' when a localhost URL is Phonos's forwarder to a model on a Local Remote Worker."""
+    """'lan' | 'tunnel' | 'ssh' | 'fyrefly' | 'fyrefly_cpu' when a localhost URL is Phonos's forwarder."""
     try:
         port = parsed.port
     except ValueError:
@@ -87,8 +107,21 @@ def _worker_forward_kind(parsed) -> Optional[str]:
             return kind
         from . import fyrefly_cloud_client
 
-        if any(c["listener"].port == port for c in list(fyrefly_cloud_client._FWD.values())):  # noqa: SLF001
-            return "fyrefly"
+        live_mid = next(
+            (m for m, c in list(fyrefly_cloud_client._FWD.items()) if c.get("listener") and c["listener"].port == port),  # noqa: SLF001
+            None,
+        )
+        if live_mid is not None:
+            try:
+                from flask import has_app_context
+
+                if has_app_context():
+                    from .database import get_db
+
+                    return _fyrefly_kind_for(live_mid, get_db())
+            except Exception:  # noqa: BLE001
+                pass
+            return _fyrefly_kind_for(live_mid, None)
         from flask import has_app_context
 
         if has_app_context():  # forwarders not started yet (e.g. right after a restart): ask the records
@@ -98,9 +131,15 @@ def _worker_forward_kind(parsed) -> Optional[str]:
 
             db = get_db()
             workers = rw._get(db, rw.WORKERS_KEY, {})  # noqa: SLF001
-            for d in dep.list_deployments(db).values():
+            from . import backend_router as br
+
+            routes = rw._get(db, br.ROUTES_KEY, {}) or {}  # noqa: SLF001
+            for r_mid, p in routes.items():
+                if int(p or 0) == int(port):
+                    return _fyrefly_kind_for(r_mid, db)  # a FyreFly forwarder the router wrote, even before it is started
+            for d_mid, d in dep.list_deployments(db).items():
                 if int(d.get("forward_port") or 0) == port and d.get("target") == "fyrefly-cloud":
-                    return "fyrefly"
+                    return _fyrefly_kind_for(d_mid, db)
                 if int(d.get("forward_port") or 0) == port and d.get("target") in workers:
                     link = workers[d["target"]].get("link")
                     return link if link in ("tunnel", "ssh") else "lan"
@@ -296,6 +335,8 @@ def resolve_custom_run_location(url: Optional[str], endpoint_mode: Optional[str]
         return dict(CLOUD_SSH_LOCATION)
     if hk == "fyrefly":
         return dict(FYREFLY_CLOUD_LOCATION)
+    if hk == "fyrefly_cpu":
+        return dict(FYREFLY_CLOUD_CPU_LOCATION)
     if hk == "nvidia":
         return {
             "kind": "cloud",
@@ -371,6 +412,8 @@ def resolve_run_location(model: Dict[str, Any], overrides: Optional[Dict[str, st
             return dict(CLOUD_SSH_LOCATION)
         if kind == "fyrefly":
             return dict(FYREFLY_CLOUD_LOCATION)
+        if kind == "fyrefly_cpu":
+            return dict(FYREFLY_CLOUD_CPU_LOCATION)
         if kind == "remote":
             return {"kind": "self-hosted", "label": "Self-hosted endpoint",
                     "detail": "An endpoint your admin configured outside this network.",

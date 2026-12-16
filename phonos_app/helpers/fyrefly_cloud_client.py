@@ -840,11 +840,13 @@ def _forward_handler(model_id: str, cfg: Dict[str, Any]):
                     raw_err = b""
                     try:
                         raw_err = exc.read(65536) or b""
-                        info = json.loads(raw_err.decode() or "{}")
+                        parsed_err = json.loads(raw_err.decode() or "{}")
+                        info = parsed_err if isinstance(parsed_err, dict) else {}
                     except (ValueError, OSError):
                         info = {}
                     exc.close()
-                    if (info.get("error") or {}).get("code") == "pool_off":
+                    err_obj = info.get("error") if isinstance(info.get("error"), dict) else {}
+                    if err_obj.get("code") == "pool_off":
                         status, rhead, rbody = exc.code, exc.headers, io.BytesIO(raw_err)
                         break
                     if exc.code == 429 and not info.get("progress"):
@@ -1398,7 +1400,8 @@ def _job_progress(job_id: str, info: Optional[Dict[str, Any]], prefix: str = "Fy
                 db.commit()
                 return
             p = dict(info.get("progress") or {})
-            if info.get("status") == "queued" or (info.get("error") or {}).get("code") == "queued":
+            err_obj = info.get("error") if isinstance(info.get("error"), dict) else {}
+            if info.get("status") == "queued" or err_obj.get("code") == "queued":
                 p = {"stage": "queued", "label": f"Waiting for the model (position {info.get('position') or '?'})",
                      "pct": p.get("pct", 0)}
             p.setdefault("label", "Starting the FyreFly Cloud CPU" if kind == "cpu" else "Starting the FyreFly Cloud GPU")

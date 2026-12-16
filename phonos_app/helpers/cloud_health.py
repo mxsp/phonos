@@ -25,7 +25,7 @@ import logging
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from . import remote_links
 from .model_catalog import HEALTH_PATH

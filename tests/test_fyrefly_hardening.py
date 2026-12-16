@@ -368,15 +368,16 @@ def test_jobs_tick_warms_gpu_for_type9_and_library_user_model_jobs(monkeypatch):
 
     db = _MemDB()
     rw._set(db, "model_custom_ids", {"omegafold": {"id": 55, "owner": 1}})
+    now_ts = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     db.execute(
         "INSERT INTO jobs (job_id, project_id, creator_id, model, status, updated_at) "
         "VALUES (%s, %s, %s, %s, %s, %s)",
-        ("j-b2", 1, 10, "type-9", "submitted", "2026-12-14 08:00:00"),
+        ("j-b2", 1, 10, "type-9", "submitted", now_ts),
     )
     db.execute(
         "INSERT INTO jobs (job_id, project_id, creator_id, model, status, updated_at) "
         "VALUES (%s, %s, %s, %s, %s, %s)",
-        ("j-of", 1, 10, "user-model-55", "submitted", "2026-12-14 08:00:01"),
+        ("j-of", 1, 10, "user-model-55", "submitted", now_ts),
     )
     db.commit()
 

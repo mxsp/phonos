@@ -200,7 +200,8 @@ def test_copilot_tools_can_search_offline(docker, srv, no_internet):  # noqa: F8
 
 def test_view_confirms_offline_and_sends_the_source_everywhere():
     js = open(os.path.join(ROOT, "static/js/databases.js"), encoding="utf-8").read()
-    assert "answer.source === 'offline'" in js  # an older server that ignores the parameter is not trusted
+    assert "this.state.source = 'online'" in js
+    assert "!d.localOnly" in js
     for piece in ("'&limit=20&page=' + currentPage + this._src('&')", "encodeURIComponent(fmt) + this._src('&')",
                   "encodeURIComponent(entryId) + this._src('?')", "requested + this._src('&')"):
         assert piece in js, piece
@@ -212,14 +213,14 @@ def test_model_library_has_four_subtabs(flask_app):  # noqa: F811
     html = _client(flask_app, 1).get("/admin/fragment/models").get_data(as_text=True)
     import re
 
-    assert re.findall(r'data-lib-tab="(\w+)"', html) == ["overview", "biotech", "ollama", "database"]
+    assert re.findall(r'data-lib-tab="(\w+)"', html) == ["overview", "biotech", "ollama", "cloud"]
     panes = re.findall(r'<div class="lib-pane" id="lib-pane-(\w+)"[^>]*?( hidden)?>', html)
-    assert panes == [("overview", ""), ("biotech", " hidden"), ("ollama", " hidden"), ("database", " hidden")]
-    at = {name: html.index(f'id="lib-pane-{name}"') for name in ("overview", "biotech", "ollama", "database")}
-    assert at["overview"] < html.index('id="ml-found"') < html.index('id="ml-hf-card"') < at["biotech"] < html.index('id="ml-grid"') < at["ollama"]
+    assert panes == [("overview", ""), ("biotech", " hidden"), ("ollama", " hidden"), ("cloud", " hidden"), ("database", " hidden")]
+    at = {name: html.index(f'id="lib-pane-{name}"') for name in ("overview", "biotech", "ollama", "cloud", "database")}
+    assert at["overview"] < html.index('id="ml-found"') < html.index('id="ml-hf-card"') < at["biotech"] < html.index('id="ml-grid"') < at["ollama"] < at["cloud"] < html.index('id="ml-ffc-card"') < at["database"]
     assert html.index('id="ml-downloads"') < at["overview"]  # visible in every subtab
     assets = json.loads(re.search(r"data-assets='([^']*)'", html).group(1).replace("&#34;", '"').replace("&quot;", '"'))
-    for f in ("admin_library_tabs.js", "admin_ollama.js", "admin_databases.js", "admin_library.css"):
+    for f in ("admin_library_tabs.js", "admin_ollama.js", "admin_databases.js", "admin_cloud.js", "admin_library.css"):
         assert f in assets and os.path.exists(os.path.join(ROOT, "static", f.rsplit(".", 1)[1], f))
 
 

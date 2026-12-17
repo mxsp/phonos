@@ -493,7 +493,8 @@ def _events(body: str) -> list[dict]:
 
 def _turn(client, prompt):
     client.put("/api/agent/settings", json={"base_url": "http://127.0.0.1:11434/v1", "model": "local",
-                                            "max_steps": 6, "tool_loading": "all", "web_enabled": True})
+                                            "max_steps": 6, "tool_loading": "all", "web_enabled": True,
+                                            "hindsight_review": "off", "helios_visualizer": "off"})
     chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
     return _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": prompt}).get_data(as_text=True))
 

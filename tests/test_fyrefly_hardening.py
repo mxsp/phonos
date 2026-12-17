@@ -1102,6 +1102,55 @@ def test_forward_handler_retries_bounded_transient_network_errors(monkeypatch):
         fcc._stop_forwarder("esm2")
 
 
+def _start_raw_relay(handler):
+    """Run a deterministic raw-socket HTTP relay (avoids ThreadingHTTPServer/eventlet poll races)."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+    srv.settimeout(0.2)
+    stop = threading.Event()
+
+    def _serve():
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                head, _, body = buf.partition(b"\r\n\r\n")
+                length = 0
+                for ln in head.decode("latin-1").split("\r\n")[1:]:
+                    if ln.lower().startswith("content-length:"):
+                        length = int(ln.split(":", 1)[1].strip() or 0)
+                while len(body) < length:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    body += chunk
+                conn.sendall(handler(body[:length]))
+            finally:
+                conn.close()
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+
+    def _close():
+        stop.set()
+        srv.close()
+        thread.join(timeout=1.0)
+
+    return srv.getsockname()[1], _close
+
+
 def test_forward_handler_stops_polling_promptly_on_client_disconnect(monkeypatch):
     from phonos_app.helpers import fyrefly_cloud_client as fcc
 
@@ -1112,27 +1161,20 @@ def test_forward_handler_stops_polling_promptly_on_client_disconnect(monkeypatch
     hits = [0]
     first_hit = threading.Event()
 
-    class _Relay503(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            _ = self.rfile.read(length)
-            hits[0] += 1
-            first_hit.set()
-            body = json.dumps({"status": "starting"}).encode()
-            self.send_response(503)
-            self.send_header("Retry-After", "10")
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    def _relay_503(_body: bytes) -> bytes:
+        hits[0] += 1
+        first_hit.set()
+        body = json.dumps({"status": "starting"}).encode()
+        return (
+            b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 10\r\n"
+            b"Content-Type: application/json\r\nConnection: close\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+            + body
+        )
 
-        def log_message(self, *_a):
-            pass
-
-    relay = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Relay503)
-    threading.Thread(target=relay.serve_forever, daemon=True).start()
+    relay_port, close_relay = _start_raw_relay(_relay_503)
     try:
-        port = fcc._start_forwarder("omegafold", f"http://127.0.0.1:{relay.server_port}", "k", 0)
+        port = fcc._start_forwarder("omegafold", f"http://127.0.0.1:{relay_port}", "k", 0)
         sock = socket.create_connection(("127.0.0.1", port), timeout=5)
         sock.sendall(
             b"POST /predict HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n"
@@ -1146,7 +1188,7 @@ def test_forward_handler_stops_polling_promptly_on_client_disconnect(monkeypatch
         assert hits[0] == 1
     finally:
         fcc._stop_forwarder("omegafold")
-        relay.server_close()
+        close_relay()
 
 
 def test_forward_handler_decodes_chunked_request_body_and_sets_write_timeout(monkeypatch):
@@ -1159,24 +1201,17 @@ def test_forward_handler_decodes_chunked_request_body_and_sets_write_timeout(mon
 
     received_bodies: List[bytes] = []
 
-    class _RelayEcho(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            data = self.rfile.read(length)
-            received_bodies.append(data)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+    def _relay_echo(data: bytes) -> bytes:
+        received_bodies.append(data)
+        return (
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+            + f"Content-Length: {len(data)}\r\n\r\n".encode()
+            + data
+        )
 
-        def log_message(self, *_a):
-            pass
-
-    relay = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RelayEcho)
-    threading.Thread(target=relay.serve_forever, daemon=True).start()
+    relay_port, close_relay = _start_raw_relay(_relay_echo)
     try:
-        port = fcc._start_forwarder("chai1", f"http://127.0.0.1:{relay.server_port}", "k", 0)
+        port = fcc._start_forwarder("chai1", f"http://127.0.0.1:{relay_port}", "k", 0)
         part1 = b'{"seq":"MKT'
         part2 = b'LLV"}'
         chunked_req = (
@@ -1202,7 +1237,7 @@ def test_forward_handler_decodes_chunked_request_body_and_sets_write_timeout(mon
         assert resp.endswith(b'{"seq":"MKTLLV"}')
     finally:
         fcc._stop_forwarder("chai1")
-        relay.server_close()
+        close_relay()
 
 
 # ===========================================================================

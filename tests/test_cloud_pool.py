@@ -861,6 +861,7 @@ def test_registry_disk_rightsizing_and_deploy_kwargs(hpool):
 
 def test_real_nebius_driver_sdk_payloads_golden_fs_start_stop(monkeypatch):
     from types import SimpleNamespace
+    pytest.importorskip("nebius", reason="optional .[cloud] extra (nebius) is not installed")
     import nebius.api.nebius.compute.v1 as compute_v1
 
     captured = {}
@@ -1301,6 +1302,7 @@ def test_e2e_http_ui_contract_hibernate_wake_and_weekend_drain(hpool, monkeypatc
 
 
 def test_nebius_grpc_code_8_and_14_raise_capacity_error(monkeypatch):
+    pytest.importorskip("nebius", reason="optional .[cloud] extra (nebius) is not installed")
     import nebius.api.nebius.compute.v1 as compute_v1
 
     class StubSDK:

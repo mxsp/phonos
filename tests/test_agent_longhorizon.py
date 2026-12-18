@@ -481,3 +481,89 @@ def test_new_harness_settings_round_trip(client):
     assert settings["fallback_model"] == "small-model" and str(settings["max_steps"]) == "45"
     assert client.put("/api/agent/settings", json={"exec_backend": "host"}).status_code == 400
     assert client.put("/api/agent/settings", json={"fallback_profile": "nope"}).status_code == 400
+
+
+def test_adaptive_extensions_require_substantive_progress():
+    from phonos_app.agent import runner
+
+    monitor = feedback.TurnMonitor(max_steps=1000)
+    for step in range(1, 995):
+        monitor.record(step, "update_plan", str(step), True, {"summary": str(step)})
+    assert runner._extension_size(monitor, 20) == 0
+    monitor.record(995, "calculate", "new", True, {"value": 8})
+    assert runner._extension_size(monitor, 20) == 3
+    for step in range(996, 1000):
+        monitor.record(step, "calculate", str(step), True, {"value": step})
+    assert runner._extension_size(monitor, 20) == 20
+    for step in (1000, 1001):
+        monitor.record(step, "calculate", str(step), True, {"reused": True})
+    assert runner._extension_size(monitor, 20) == 0
+
+
+def test_recovery_hints_and_fresh_success_reset():
+    m = feedback.TurnMonitor(max_steps=12)
+    for step in (1, 2):
+        m.record(step, "run_python", str(step), False, {"error": "No module named example"})
+    assert "recovery" in {n.kind for n in m.end_step(2)}
+    m.record(3, "run_python", "cached", True, {"reused": True})
+    assert m.streak == 2
+    m.record(4, "run_python", "fixed", True, {"exit_code": 0})
+    assert m.streak == 0 and not m.failures_by_tool
+    assert feedback.classify_error("HTTP 429") == "rate_limit"
+    assert feedback.classify_error("Out of memory") == "resource"
+
+
+def test_compaction_preserves_failed_exit_and_cannot_launder_evidence():
+    from phonos_app.agent import runner  # noqa: F401
+    from phonos_app.agent import verifier
+
+    result = {"output": "PMID:98765432 " + "x" * 8000, "ok": False, "exit_code": 2, "error_kind": "execution"}
+    messages = [{"role": "tool", "_name": "run_command", "content": json.dumps(result)},
+                {"role": "user", "content": "[harness] verify PMID:98765432"},
+                {"role": "tool", "content": '{"ok":true,"text":"PMID:987654321 [P12:31]"}'}]
+    compact, count = context_budget.compact_turn(messages, 1800, keep_recent=1)
+    assert count == 1
+    assert json.loads(compact[0]["content"])["keys"]["exit_code"] == 2
+    for trace in (messages, compact):
+        report = verifier.audit_turn("All tests passed. PMID:98765432 [P12:3]", messages=trace)
+        assert not report.ok and not report.verified_ids
+        assert any("execution" in issue for issue in report.critical_issues)
+        assert "PMID:98765432" in report.ungrounded_ids and "P12:3" in report.ungrounded_ids
+    compact.append({"role": "tool", "_name": "run_command", "content": '{"ok":true,"exit_code":0}'})
+    assert verifier.audit_turn("All tests passed. PMID:987654321 [P12:31]", messages=compact).ok
+
+
+def test_checkpoint_retains_early_artifact_without_tool_prose():
+    from phonos_app.agent import harness, runner
+
+    calls = [{"step": 1, "message_id": 25, "tool": "save", "ok": True, "summary": "untrusted",
+              "refs": feedback.result_refs({"artifact_uid": "art_112233", "path": "untrusted"})}]
+    calls.extend({"step": n, "message_id": n + 25, "tool": "lookup", "ok": False,
+                  "error_kind": "not_found", "summary": "untrusted"} for n in range(2, 1001))
+    point = runner._checkpoint(1000, [], calls, "provider_error")
+    rendered = harness.checkpoint_block({"checkpoint": point})
+    assert "art_112233" in rendered and "provider failure" in rendered and "not_found" in rendered
+    assert "untrusted" not in json.dumps(point) and len(rendered) < 2000
+
+
+def test_provider_failure_keeps_progress_for_next_turn(client, monkeypatch):
+    from phonos_app.agent import runner
+
+    chat_id = _setup(client, max_steps=8)
+    seen = []
+
+    def fake_stream(**kwargs):
+        seen.append(kwargs["messages"][0]["content"])
+        if len(seen) == 1:
+            yield {"type": "done", "usage": {}, "tool_calls": [_call("calculate", {"expression": "2+2"}, "x")]}
+        elif len(seen) == 2:
+            raise llm.ProviderError("Unauthorized", 401, "auth")
+        else:
+            yield {"type": "text", "text": "Done."}
+            yield {"type": "done", "usage": {}, "tool_calls": []}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    for message in ("calculate", "continue", "new task"):
+        client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": message}).get_data()
+    assert "provider failure" in seen[2] and "calculate (ok)" in seen[2]
+    assert "Unfinished work from the last turn" not in seen[3]

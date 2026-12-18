@@ -337,19 +337,23 @@ def _ensure(owner: Any, network: bool) -> str:
         labels = config.get("Labels") or {}
         stale = (config.get("Image") != image or labels.get(NETWORK_LABEL) != ("1" if network else "0")
                  or labels.get(OWNER_LABEL) != container_name(owner))
-        if stale and not _running.get(owner):
+        if stale and _running.get(owner):
+            # Never run under a previous caller's network policy. A warmup can
+            # replace the container once all active executions finish.
+            raise SandboxPreparing("Sandbox settings changed. Wait for active runs to finish and reopen the chat.")
+        if stale:
             remove(owner)
             info = None
     api = cm.client()
     if info is None:
         _make_room()
         created = api.json("POST", "/containers/create", params={"name": container_name(owner)},
-                           body=create_body(owner, image, network=network))
+                           body=create_body(owner, image, network=network), timeout=90)
         cid = created["Id"]
     else:
         cid = info["Id"]
     if info is None or not (info.get("State") or {}).get("Running"):
-        api.json("POST", f"/containers/{cid}/start", ok=(204, 304))
+        api.json("POST", f"/containers/{cid}/start", ok=(204, 304), timeout=40)
     _last_used[owner] = time.monotonic()
     _share_use(owner)
     _start_reaper()
@@ -380,7 +384,8 @@ def warm(user_id: int, *, network: bool = False, project_id: Optional[int] = Non
         except Exception:  # noqa: BLE001 - Docker missing: nothing to warm
             return {"state": "unavailable"}
         if info is not None and (info.get("State") or {}).get("Running") \
-                and (info.get("Config") or {}).get("Image") == image_ref():
+                and (info.get("Config") or {}).get("Image") == image_ref() \
+                and ((info.get("Config") or {}).get("Labels") or {}).get(NETWORK_LABEL) == ("1" if network else "0"):
             _last_used[owner] = time.monotonic()
             _share_use(owner)
             _start_reaper()

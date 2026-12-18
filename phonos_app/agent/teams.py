@@ -1412,6 +1412,7 @@ def _team_sync(ctx: ToolContext, name: str, args: dict) -> dict:
         scope=extras.get("scope"),
         chat_id=ctx.chat_id,
         tier_plan=extras.get("tier_plan"),
+        exec_extras=extras,
     ):
         if ev.get("type") == "_results":
             results = ev["results"]

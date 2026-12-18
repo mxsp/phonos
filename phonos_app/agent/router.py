@@ -183,6 +183,7 @@ def config():
     ensure_schema(db)
     settings = agent_settings.public_settings(db)
     shown = llm_access.redact_settings(settings, user)
+    execution = shell_exec.execution_settings(settings, user)
     if "model_aliases" in shown:
         shown["model_aliases"] = llm_access.filter_aliases(db, settings, user, settings.get("model_aliases"))
     return _json({
@@ -203,6 +204,9 @@ def config():
         "profiles": llm_access.redact_profiles(
             settings, user, llm_access.filter_profiles(db, settings, user, agent_settings.list_profiles(db))),
         "shell": shell_exec.availability(bool(user.get("is_admin"))),
+        "execution": {**execution, "available": execution["shell_enabled"] and bool(shell_exec.availability(
+            bool(user.get("is_admin")), execution["exec_backend"], users_allowed=execution["sandbox_users"]
+        ).get("available"))},
         "efforts": list(agent_settings.EFFORTS),
         "permission_modes": list(agent_settings.PERMISSION_MODES),
         "privilege_levels": list(agent_settings.PRIVILEGE_LEVELS),
@@ -490,15 +494,16 @@ def _warm_sandbox_for(db, user: dict, chat: dict, *, prefs: dict | None = None,
         settings = agent_settings.read_settings(db)
         eff_prefs = prefs if prefs is not None else store.get_prefs(db, chat["id"])
         is_baller = bool(force_baller or autonomy.resolve(settings, eff_prefs, chat, user).baller)
-        if user.get("is_admin") and settings.get("shell_enabled", True):
-            if settings.get("sandbox_deploy") == "session" or is_baller:
-                project_id = chat.get("project_id")
-                if project_id or settings.get("exec_backend") == "sandbox":
-                    from ..helpers import sandbox_container as sbx
+        project_id = chat.get("project_id")
+        execution = shell_exec.execution_settings(settings, user, project=bool(project_id))
+        if (execution["shell_enabled"] and execution["exec_backend"] == "sandbox"
+                and (settings.get("sandbox_deploy") == "session" or is_baller)
+                and (not project_id or project_scope.resolve(db, user, project_id).writable)):
+            from ..helpers import sandbox_container as sbx
 
-                    sbx.configure(settings)
-                    sbx.warm(int(user["id"]), network=bool(settings.get("sandbox_network")),
-                             project_id=int(project_id) if project_id else None, force=is_baller)
+            sbx.configure(settings)
+            sbx.warm(int(user["id"]), network=execution["sandbox_network"],
+                     project_id=int(project_id) if project_id else None, force=is_baller)
         if is_baller and settings.get("browser_enabled") and settings.get("web_enabled"):
             from ..helpers import browser_container as bc
 
@@ -914,7 +919,7 @@ def tools():
     settings = agent_settings.read_settings(db)
     catalog = public_catalog(web_enabled=bool(settings.get("web_enabled")),
                              is_admin=bool(user.get("is_admin")),
-                             shell_enabled=bool(settings.get("shell_enabled", True)))
+                             shell_enabled=shell_exec.execution_settings(settings, user)["shell_enabled"])
     return _json({
         "status": "success",
         "tools": catalog,
@@ -943,7 +948,7 @@ def run_tool(name: str):
             "ui_call": True,
             "phonos_url": _sc.phonos_url(request.environ),
             "username": user.get("username"),
-            "shell_enabled": bool(settings.get("shell_enabled", True)),
+            **shell_exec.execution_settings(settings, user, project=bool(payload.get("project_id"))),
             "web_enabled": bool(settings.get("web_enabled")),
             **routing.tool_extras(db, settings, routing.orchestrator_default(db, settings)),
         },

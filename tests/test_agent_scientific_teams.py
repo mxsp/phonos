@@ -123,10 +123,14 @@ def test_schema_migration_tool_uniqueness_and_depth_isolation(env):
                         "run_command", "phonos_cli", "ws_delete", "graph_delete", "deploy_library_model"):
             assert blocked not in lead_names
 
-    # Role-specific privileges: analysis_lead (admin) gets run_python, non-admin does NOT bypass admin_only;
+    # Both workers and admins get sandboxed Python in writable contexts.
     # modeling_lead gets run_models; literature_lead gets library_add
-    assert "run_python" in teams.lead_tool_names("analysis_lead", is_admin=True, writable=True)
-    assert "run_python" not in teams.lead_tool_names("analysis_lead", is_admin=False, writable=True)
+    for admin in (True, False):
+        names = set(teams.lead_tool_names("analysis_lead", is_admin=admin, writable=True))
+        assert {"run_python", "python_session"} <= names
+        assert not {"run_command", "phonos_cli"} & names
+        readonly = set(teams.lead_tool_names("analysis_lead", is_admin=admin, writable=False))
+        assert not {"run_python", "python_session"} & readonly
     assert "run_python" not in teams.lead_tool_names("literature_lead", is_admin=True, writable=True)
     assert "run_models" in teams.lead_tool_names("modeling_lead", writable=True)
     assert "library_add" in teams.lead_tool_names("literature_lead", writable=True)

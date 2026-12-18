@@ -1,7 +1,6 @@
 """Open language models offered in Model Library -> Ollama.
 
-Names, download sizes and licences were read from the Ollama registry on 2026-12-11 (``size`` is the
-sum of the model's layers, in decimal GB). ``tools``: the model can call tools, which Pandora needs.
+Download sizes are estimates in decimal GB and vary by tag and quantization. ``tools``: the model can call tools, which Pandora needs.
 Any other model can be pulled by name; this list is only the short way.
 """
 from __future__ import annotations
@@ -33,10 +32,12 @@ _ROWS = [
     ("ministral-3:8b", "Ministral 3 8B", "8B", 6.02, APACHE, True, "Multilingual, reliable tool calls."),
     ("qwen2.5-coder:7b", "Qwen2.5 Coder 7B", "7B", 4.68, APACHE, True, "Writes and explains code."),
     ("deepseek-r1:8b", "DeepSeek-R1 8B", "8B", 5.23, MIT, False, "Thinks step by step before it answers."),
+    ("qwen3:14b", "Qwen3 14B", "14B", 9.3, APACHE, True, "Mid-size reasoning and tool use for reviewing evidence."),
     ("gpt-oss:20b", "gpt-oss 20B", "20B", 13.79, APACHE, True, "Open model by OpenAI with good tool use; wants a 16 GB GPU."),
     ("mistral-small3.2:24b", "Mistral Small 3.2", "24B", 15.18, APACHE, True, "Strong general model, also reads images."),
     ("qwen3.5:27b", "Qwen3.5 27B", "27B", 17.48, APACHE, True, "High quality on a 24 GB GPU."),
     ("medgemma:27b", "MedGemma 27B", "27B", 17.40, _HAIDEF, False, "Large medical text model. For research, not for diagnosis."),
+    ("qwen3-coder:30b", "Qwen3 Coder 30B", "30B", 19.0, APACHE, True, "Code review, debugging and multi-file edits with tools."),
     ("qwen3:32b", "Qwen3 32B", "32B", 20.20, APACHE, True, "High quality reasoning and tool use on a 24 GB GPU."),
     ("gpt-oss:120b", "gpt-oss 120B", "120B", 65.37, APACHE, True, "For servers with 80 GB of GPU memory or more."),
 ]

@@ -177,3 +177,42 @@ def test_repl_keeps_state_between_cells(tmp_path):
         assert second.returncode == 0 and second.stdout.startswith("42") and '"cell": 2' in second.stdout
     finally:
         run("reset")
+
+
+def test_output_retains_real_tail_across_split_docker_frames():
+    from phonos_app.agent import store
+    import json
+
+    output = shell_exec._OutputWindow(65536)
+    pending = bytearray()
+    for data in [b"START"] + [b"x" * 8000] * 100 + [b"FINAL DIAGNOSTIC"]:
+        frame = b"\x01\x00\x00\x00" + len(data).to_bytes(4, "big") + data
+        for part in (frame[:5], frame[5:]):
+            pending.extend(part)
+            pending = shell_exec._demux(pending, output)
+    assert not pending and output.truncated and len(output.head) + len(output.tail) == 65536
+    text = json.loads(store.trim_result({"ok": False, "exit_code": 1, "output": output.text()}))["output"]
+    assert text.startswith("START") and text.endswith("FINAL DIAGNOSTIC")
+
+
+@pytest.mark.parametrize("code, flags, kind", [
+    (0, {"stopped": True}, "interrupted"), (None, {}, "interrupted"),
+    (137, {"timed_out": True}, "timeout"), (1, {}, "dependency"),
+])
+def test_command_outcome_is_actionable(monkeypatch, code, flags, kind):
+    monkeypatch.setattr(cowork_tools.shell_exec, "availability", lambda *a, **k: {"available": True})
+    monkeypatch.setattr(cowork_tools.shell_exec, "run", lambda *a, **k: {
+        "exit_code": code, "output": "ModuleNotFoundError: No module named example", **flags})
+    result = cowork_tools.run_command(_ctx(), {"command": "example"})
+    assert not result["ok"] and result["error_kind"] == kind and result["error"]
+
+
+def test_busy_project_never_reuses_another_network_policy(docker):
+    docker.images.add(sbx.image_ref())
+    owner = sbx.owner_of(10, 32)
+    sbx.ensure(10, project_id=32, network=True)
+    with sbx.running(owner):
+        with pytest.raises(sbx.SandboxPreparing):
+            sbx.ensure(11, project_id=32, network=False)
+    sbx.ensure(11, project_id=32, network=False)
+    assert docker.containers[sbx.container_name(owner)]["body"]["HostConfig"]["NetworkMode"] == "none"

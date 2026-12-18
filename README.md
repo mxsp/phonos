@@ -55,12 +55,12 @@
 | Family | Model | Port | License | GPU Requirement | One-Click Deploy (`deploy/models/`) | Notes |
 |---|---|---|---|---|---|---|
 | **Structure** | **ESMFold** | `8101` | MIT | Recommended (8 GB+ VRAM) | Yes (`esmfold`) | Single-sequence structure; CPU works for short sequences |
-| **Structure** | **AlphaFold2 (ColabFold)** | `8108` | Apache-2.0 code / CC-BY-4.0 weights | Required (16 GB+ VRAM) | Yes (`alphafold2`) | Supports local `Containers → ColabFold / MMseqs2` DB (`:8120`) or opt-in public MSA server |
+| **Structure** | **AlphaFold2 (ColabFold)** | `8108` | MIT + Apache-2.0 code / CC-BY-4.0 weights | Required (16 GB+ VRAM) | Yes (`alphafold2`) | Supports local `Containers → ColabFold / MMseqs2` DB (`:8120`) or opt-in public MSA server |
 | **Structure** | **OmegaFold** | `8128` | Apache-2.0 code; weights license not stated upstream (verify) | Recommended (8 GB+ VRAM) | Yes (`omegafold`) | Single-sequence folding without MSAs; CPU supported for short chains |
 | **Complexes** | **Boltz-2** | `8103` | MIT (code & weights) | Recommended (16 GB+ VRAM) | Yes (`boltz2`) | Protein–ligand co-folding + affinity estimation |
 | **Complexes** | **Chai-1** | `8112` | Apache-2.0 | Required (24 GB+ VRAM) | Yes (`chai1`) | Protein/nucleic-acid/ligand complexes |
 | **Complexes** | **OpenFold3** | `8107` | Apache-2.0 (gated HF weights) | Required (40 GB+ VRAM) | Yes (`openfold3`) | Requires `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms |
-| **Complexes** | **AlphaFold 3** | `8111` | CC-BY-NC-SA-4.0 code / GDM terms (non-commercial) | Required (40 GB+ VRAM) | Yes (`alphafold3`) + Containers tab | Runtime download of authorized weights (GCS / custom URL / private HF repo after terms acceptance) or bind-mount `af3.bin.zst` & DBs in Containers |
+| **Complexes** | **AlphaFold 3** | `8111` | Apache-2.0 code / GDM terms (non-commercial) | Required (40 GB+ VRAM) | Yes (`alphafold3`) + Containers tab | Runtime download of authorized weights (GCS / custom URL / private HF repo after terms acceptance) or bind-mount `af3.bin.zst` & DBs in Containers |
 | **Complexes** | **Protenix** | `8117` | Apache-2.0 | Required (24 GB+ VRAM) | Catalog / External (`Use existing server`) | Connect external Protenix endpoint |
 | **Dynamics** | **BioEmu-2** | `8135` | MIT | Required (24 GB+ VRAM, CC 7.5+) | Yes (`bioemu2`) | All-atom biomolecular conformational ensembles & co-folding |
 | **Protein Design** | **ProteinMPNN** | `8102` | MIT | Optional (fast on CPU) | Yes (`proteinmpnn`) | Weights shipped with repo (~50 MB) |

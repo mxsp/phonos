@@ -4177,6 +4177,19 @@
                     : (event.partial
                         ? ('partial salvaged' + (event.tools_used ? ' · ' + event.tools_used + ' tools' : '') + (event.error ? ' (' + event.error + ')' : ''))
                         : ('failed' + (event.error ? ': ' + event.error : '')));
+                const report = event.verification_report;
+                if (report) {
+                    const missing = (report.ungrounded_ids || []).length;
+                    const count = Object.keys(report.sources || {}).length;
+                    const label = missing ? missing + ' unsupported reference(s)' :
+                        count ? count + ' sourced reference(s)' : report.observations ? 'No references cited' : 'No tool evidence';
+                    card._els.chips.appendChild(h('span', {
+                        class: 'pa-sub-chip' + (missing || !report.observations ? ' is-error' : ''),
+                        text: label,
+                        title: (report.ungrounded_ids || []).join(', ') || 'References matched to successful tool results'
+                    }));
+                    if (event.corrected) card._els.meta.textContent += ' · revision requested';
+                }
                 if (event.answer) {
                     clear(card._els.text);
                     card._els.text.appendChild(renderMarkdown(event.answer));
@@ -7051,7 +7064,7 @@
             roleBox,
             routeNote,
             field('Default thinking effort', effort, 'Sent as reasoning_effort; endpoints that do not support it are retried without it.'),
-            h('label', { class: 'pa-check' }, [shellOn, h('span', { text: 'Terminal tools: let Pandora run commands in the administrator\'s Phonos Shell container' })]),
+            h('label', { class: 'pa-check' }, [shellOn, h('span', { text: 'Enable code execution in Pandora' })]),
             h('p', { class: 'pa-muted', text: shell.available ? 'Phonos Shell: available on this server.' : ('Phonos Shell: ' + (shell.reason || 'not available')) }),
             field('Default for new chats', permission, 'Used when a user has not picked their own level.'),
             field('Baller mode for new chats', workMode, 'Users switch it off per chat; the simple interface hides the switch.'),
@@ -7287,9 +7300,11 @@
             editor.appendChild(h('div', { class: 'pa-ws-placeholder' }, [
                 icon('folder', 28),
                 h('p', { text: 'Select a file to view or edit it.' }),
-                h('p', { class: 'pa-muted', text: state.config && state.config.shell && state.config.shell.available
-                    ? 'This folder is ~/copilot in your Phonos Shell when Pandora runs a command; results sync back here.'
-                    : 'Pandora drafts code and data here; download files or run them where you work.' }),
+                h('p', { class: 'pa-muted', text: state.config?.execution?.available
+                    ? (state.chat?.project_id || state.config.execution.exec_backend === 'sandbox'
+                        ? 'Pandora can run code in the isolated sandbox. Results sync back to this workspace.'
+                        : 'Pandora can run code in your Phonos Shell. Results sync back to this workspace.')
+                    : 'Pandora can draft code and data here. Code execution is currently unavailable.' }),
             ]));
         }
         renderChanges(changesHost, function () { renderWorkspacePanel(host); });

@@ -320,6 +320,9 @@ def trim_result(result: dict) -> str:
                     "role": row.get("role"),
                     "task": str(row.get("task") or "")[:360],
                     "ok": bool(row.get("ok", True)),
+                    "partial": bool(row.get("partial")),
+                    "salvaged": bool(row.get("salvaged")),
+                    "verification_report": row.get("verification_report") or {},
                     "error": str(row.get("error") or "")[:400],
                     "answer": ans,
                     "tools_used": list(row.get("tools_used") or [])[:40],
@@ -339,7 +342,7 @@ def trim_result(result: dict) -> str:
                 "results": compact_rows,
                 "_truncated": True,
             }
-            for k in ("artifacts", "error", "verification", "hint"):
+            for k in ("artifacts", "error", "verification", "hint", "partial"):
                 if result.get(k):
                     shrunk_sub[k] = result[k]
             try:
@@ -360,6 +363,8 @@ def trim_result(result: dict) -> str:
         for key, value in result.items():
             if key in ("ok", "summary", "error", "job_id", "file_id", "path", "model", "status", "count"):
                 shrunk[key] = value
+            elif key == "output" and isinstance(value, str) and len(value) > 4000:
+                shrunk[key] = value[:1800] + "\n… (output truncated) …\n" + value[-2100:]
             elif isinstance(value, str) and len(value) > 4000:
                 shrunk[key] = value[:4000] + f"\n… (truncated {len(value) - 4000} chars)"
             elif isinstance(value, list) and len(value) > 40:

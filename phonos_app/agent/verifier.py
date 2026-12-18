@@ -92,16 +92,15 @@ def extract_identifiers(text: str) -> dict[str, set[str]]:
 def _corpus_contains(corpus_low: str, corpus_raw: str, kind: str, ident: str) -> bool:
     if not ident:
         return True
-    if kind in ("Job", "Artifact"):
-        return ident in corpus_raw
-    if kind == "Library":
-        # Match either [P12:3] or P12:3 or paper id P12 in corpus
-        return ident.lower() in corpus_low or ident.split(":", 1)[0].lower() in corpus_low
+    # Match the entire identifier. A different chunk of the same paper, a
+    # longer numeric ID or a shared prefix is not evidence for the citation.
+    case_sensitive = kind in ("Job", "Artifact")
+    needle = ident if case_sensitive else ident.lower()
+    haystack = corpus_raw if case_sensitive else corpus_low
+    boundary = r"[a-zA-Z0-9_-]" if case_sensitive else r"[a-z0-9_]"
     if kind == "DOI":
-        return ident.lower() in corpus_low
-    if kind in ("PMID", "CID"):
-        return ident in corpus_raw
-    return ident.lower() in corpus_low
+        return bool(re.search(r"(?<![0-9])" + re.escape(needle) + r"(?=$|[\s,;)\]>\"'`]|[.](?:\s|$))", haystack))
+    return bool(re.search(f"(?<!{boundary})" + re.escape(needle) + f"(?!{boundary})", haystack))
 
 
 def _extract_sequences(corpus: str) -> list[str]:
@@ -495,6 +494,23 @@ class VerificationReport:
         return "\n".join(lines) + "\n"
 
 
+def _outcome(msg: dict) -> dict:
+    """Read execution state from a live result or its compacted stub."""
+    try:
+        payload = json.loads(msg.get("content") or "")
+    except (ValueError, TypeError):
+        return {}
+    if isinstance(payload, dict) and payload.get("elided"):
+        payload = payload.get("keys")
+    return payload if isinstance(payload, dict) else {}
+
+
+def _failed(facts: dict) -> bool:
+    return bool(facts.get("ok") is False or facts.get("error_kind") or facts.get("timed_out")
+                or facts.get("stopped") or facts.get("exit_code") not in (None, 0)
+                or str(facts.get("status", "")).lower() in {"failed", "error", "cancelled", "canceled", "timed_out"})
+
+
 def _build_corpus(messages: list[dict] | None, start_index: int = 0, extra_texts: list[str] | None = None) -> str:
     chunks: list[str] = []
     for msg in (messages or [])[max(0, start_index):]:
@@ -506,6 +522,18 @@ def _build_corpus(messages: list[dict] | None, start_index: int = 0, extra_texts
             text = " ".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
         else:
             text = str(content or "")
+        if role == "user" and text.startswith("[harness]"):
+            continue  # Feedback can quote precisely the unsupported claim being challenged.
+        if role == "tool" and (_failed(_outcome(msg)) or text.endswith("… (shortened to fit the context budget)")):
+            continue
+        if role == "tool" and (msg.get("_name") or msg.get("name")) in {"delegate_task", "delegate_parallel"}:
+            # A helper draft, its task and the verifier's own warnings can all
+            # mention unsupported citations. Only pass through observed handles.
+            from .context_budget import helper_sources
+
+            payload = _outcome(msg)
+            chunks.extend(payload.get("helper_sources") or helper_sources(payload))
+            continue
         if text:
             chunks.append(text)
     for extra in extra_texts or ():
@@ -610,13 +638,15 @@ def audit_turn(
     corpus = _build_corpus(messages, start_index=turn_start, extra_texts=extras)
     has_elided = '"elided": true' in corpus or '"elided":true' in corpus
     # Detect whether turn invoked bio-model runs without literature tools
-    tool_names = {str(m.get("_name") or "") for m in messages[max(0, turn_start):] if m.get("role") == "tool"}
+    outcomes = [(m.get("_name") or m.get("name"), _outcome(m))
+                for m in messages[max(0, turn_start):] if m.get("role") == "tool"]
+    tool_names = {name for name, result in outcomes if not _failed(result)}
     used_models = bool(tool_names & {"run_model", "run_models", "job_scores", "compare_jobs", "cellgemma_predict",
                                      "run_simulation", "submit_simulation_batch", "analyse_trajectory",
                                      "prepare_simulation", "run_quantum_circuit"})
     used_lit = bool(tool_names & {"paper_search", "pubmed_search", "pubmed_abstract", "library_search",
                                   "library_read", "scholar_search", "deep_research"})
-    return audit_answer(
+    report = audit_answer(
         answer,
         corpus=corpus,
         db=db,
@@ -624,6 +654,15 @@ def audit_turn(
         has_elided=has_elided,
         used_models_only=used_models and not used_lit,
     )
+    executions = [result for name, result in outcomes if name in {"run_command", "run_python", "python_session"}]
+    if executions and not any(r.get("exit_code") == 0 and not _failed(r) for r in executions):
+        if re.search(r"\b(?:all tests passed|the (?:script|command|cell|tests?) (?:ran successfully|passed|succeeded)"
+                     r"|exit code (?:was )?0)\b", answer, re.I):
+            report.critical_issues.append("No successful code execution in this turn supports the reported success. "
+                                          "Check the exit status and report any failure or missing result.")
+            report.ok = False
+            report.score_penalty = min(60, report.score_penalty + 18)
+    return report
 
 
 def tool_verify_claims(ctx: ToolContext, args: dict) -> dict:

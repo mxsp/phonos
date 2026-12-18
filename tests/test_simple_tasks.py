@@ -206,3 +206,15 @@ def test_wizard_uses_the_task_list():
     for name in ("dashboard.html", "analytics.html"):
         html = (ROOT / "templates" / name).read_text(encoding="utf-8")
         assert html.index("simple_tasks.js") < html.index("js/app.js"), f"{name}: simple_tasks.js must load before app.js"
+
+
+def test_field_filters_cover_existing_tasks_and_allow_shared_models():
+    data = node_json("""
+    console.log(JSON.stringify({
+        missing: S.TASKS.filter(t => !S.jobFields(t.id).length).map(t => t.id),
+        shared: S.jobFields(null, 'type-9'),
+        custom: S.jobFields(null, 'user-42'),
+        genetics: S.jobFields('variant'),
+    }));
+    """)
+    assert data == {"missing": [], "shared": ["Folding", "Small molecules"], "custom": [], "genetics": ["Genetics"]}

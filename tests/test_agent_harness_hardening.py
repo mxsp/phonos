@@ -1074,3 +1074,52 @@ def test_chembl_activities_compact_summary_and_compact_turn_preserves_values(mon
     assert stub["elided"] is True
     assert "2.1 nM" in stub["summary"] and "8.68" in stub["head"]
     assert subagents.SUB_CONTEXT_CHARS >= 200_000
+
+
+def test_helper_checks_citations_and_blocks_repeated_failure(client, monkeypatch):
+    with app.app_context():
+        uid = get_db().execute("SELECT id FROM users WHERE username = 'hadmin'").fetchone()["id"]
+    calls = []
+    attempts = []
+
+    def execute(ctx, name, args, **kwargs):
+        attempts.append(args)
+        if args["expression"] == "1":
+            return {"ok": False, "error": "PMID:11122233 not found"}
+        return {"ok": True, "pmid": "45678901"}
+
+    def stream(**kwargs):
+        calls.append(kwargs["messages"][-1])
+        n = len(calls)
+        if n <= 4:
+            yield {"type": "done", "tool_calls": [{"id": str(n), "type": "function", "function": {
+                "name": "calculate", "arguments": json.dumps({"expression": "1" if n < 4 else "2"})}}]}
+            return
+        yield {"type": "text", "text": "PMID:11122233" if n == 5 else "PMID:45678901"}
+        yield {"type": "done", "tool_calls": []}
+
+    monkeypatch.setattr(llm, "stream_completion", stream)
+    monkeypatch.setattr(tool_registry, "execute_tool", execute)
+    events = []
+    result = subagents.run_one(
+        app=app, user={"id": uid, "username": "hadmin"}, task="Check PMID:11122233", role="analyst",
+        context_text="", profile_id=None, model="local", web_enabled=False, reasoning_effort=None,
+        emit=events.append, should_stop=lambda: False, sub_id="check", max_steps=7)
+    assert len(attempts) == 3 and result["tool_traces"][2]["error_kind"] == "blocked_repeat"
+    assert result["ok"] and result["corrected"] and len(calls) == 6
+    assert "absent from successful" in calls[-1]["content"]
+    assert result["verification_report"]["sources"] == {"PMID:45678901": [4]}
+    assert events[-1]["verification_report"] == result["verification_report"]
+
+
+def test_helper_last_step_incomplete_text_is_partial(client, monkeypatch):
+    def stream(**kwargs):
+        yield {"type": "text", "text": "Unfinished analysis"}
+        yield {"type": "done", "finish_reason": "length", "tool_calls": []}
+
+    monkeypatch.setattr(llm, "stream_completion", stream)
+    result = subagents.run_one(
+        app=app, user={"id": 1, "username": "hadmin"}, task="Review", role="reviewer",
+        context_text="", profile_id=None, model="local", web_enabled=False, reasoning_effort=None,
+        emit=lambda event: None, should_stop=lambda: False, sub_id="short", max_steps=1)
+    assert not result["ok"] and result["partial"] and "Unfinished analysis" in result["answer"]

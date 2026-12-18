@@ -35809,6 +35809,9 @@ const App = {
 
             // Render simple mode category cards and apply saved mode
             this.renderSimpleModeCategories(projectId, availableModels);
+            for (const mode of ['simple', 'advanced']) {
+                window.SimpleTasks?.mountFieldPicker?.(document.getElementById(mode + '-mode-step1-' + projectId), scopedUserModels);
+            }
             this.toggleWizardMode(projectId, savedWizardMode);
             this.showModelInteractionTipOnce(projectId);
 

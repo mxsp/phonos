@@ -2,7 +2,7 @@
 
 Phonos is a launcher for other people's models (think "Ollama for biotech"): it ships no weights, it downloads
 them from upstream when an operator asks. So every entry records where the model really comes from and under
-which terms. Code and weights are licensed separately upstream (AlphaFold 3: CC-BY-NC-SA code, restricted weights;
+which terms. Code and weights are licensed separately upstream (AlphaFold 3: Apache-2.0 code, restricted weights;
 ProtT5: MIT code, AFL-3.0 weights; Nucleotide Transformer: non-commercial; ...), so each entry carries both.
 
 Fields written onto every catalog entry by :func:`apply`:
@@ -142,7 +142,7 @@ INFO: Dict[str, Dict[str, Any]] = {
         "Model card: 'released under Apache 2.0', free for academic and commercial use; access needs a Hugging Face login and accepting the "
         "repo conditions (Phonos checks this). Upstream asks that work citing OpenFold also cites AlphaFold 3.", via="huggingface"),
     "alphafold3": _i(
-        "CC-BY-NC-SA-4.0", "AlphaFold 3 Model Parameters Terms of Use (non-commercial, request required)", "no",
+        "Apache-2.0", "AlphaFold 3 Model Parameters Terms of Use (non-commercial, request required)", "no",
         {"code": _GH + "google-deepmind/alphafold3", "code_license": _GH + "google-deepmind/alphafold3/blob/main/LICENSE",
          "weights": _GH + "google-deepmind/alphafold3#obtaining-model-parameters",
          "weights_license": _GH + "google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md",
@@ -155,7 +155,7 @@ INFO: Dict[str, Dict[str, Any]] = {
         "Weights are never baked into the container image: after accepting terms, deploy via Model Library (authorized GCS / custom URL / private HF repo) "
         "or mount your local folder read-only in Containers. Web server: https://alphafoldserver.com.", accept=True),
     "alphafold2": _i(
-        "Apache-2.0", "CC-BY-4.0 (AlphaFold2 parameters)", "yes",
+        "MIT AND Apache-2.0", "CC-BY-4.0 (AlphaFold2 parameters)", "yes",
         {"code": _GH + "sokrypton/ColabFold", "code_license": _GH + "sokrypton/ColabFold/blob/main/LICENSE",
          "weights": _GH + "google-deepmind/alphafold#model-parameters",
          "weights_license": "https://creativecommons.org/licenses/by/4.0/legalcode",

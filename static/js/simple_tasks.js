@@ -466,7 +466,73 @@
         return rows;
     }
 
+    // Navigation only. A model can appear in more than one field.
+    const fields = {
+        'Genetics': ['dna', 'variant', 'cell'],
+        'Folding': ['fold', 'bind'],
+        'Small molecules': ['bind', 'dock', 'molecules'],
+        'Protein design': ['binder', 'mpnn'],
+    };
+    const libraryIds = {
+        'Genetics': ['dnabert2', 'nucleotide-transformer', 'type-8'],
+        'Folding': ['type-0', 'type-2', 'esmfold', 'alphafold2', 'alphafold3', 'omegafold', 'chai1', 'boltz2', 'bioemu2'],
+        'Small molecules': ['type-3', 'admet-ai', 'chemberta', 'gnina', 'reinvent4', 'p2rank', 'boltz2'],
+        'Protein design': ['type-4', 'rfdiffusion', 'ligandmpnn', 'thermompnn'],
+    };
+    function jobFields(taskId, modelId) {
+        return Object.keys(fields).filter(field => taskId
+            ? fields[field].includes(taskId)
+            : libraryIds[field].includes(modelId) ||
+              TASKS.some(task => fields[field].includes(task.id) && task.models.includes(modelId)));
+    }
+
+    function mountFieldPicker(panel, userModels) {
+        if (!panel) return;
+        const grid = panel.querySelector('.simple-category-grid, .model-selection-grid');
+        if (!grid) return;
+        const ids = new Map(userModels.map(m => ['user-' + m.id, m.library_id]));
+        const cards = Array.from(grid.children).filter(el => el.matches('.simple-category-card, .model-selection-card'));
+        const groups = cards.map(card => jobFields(card.dataset.categoryId, ids.get(card.dataset.modelId) || card.dataset.modelId));
+        const options = Object.keys(fields).filter(field => groups.some(group => group.includes(field)));
+        if (groups.some(group => !group.length)) options.push('Other');
+        if (options.length < 2) return;
+        const bar = document.createElement('div');
+        bar.className = 'job-field-picker';
+        bar.setAttribute('role', 'group');
+        bar.setAttribute('aria-label', 'Filter by field');
+        bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:var(--space-2);margin-bottom:var(--space-4)';
+        const headings = Array.from(grid.children).filter(el => el.querySelector('h4'));
+        function select(field) {
+            for (const button of bar.children) {
+                const active = button.dataset.field === field;
+                button.setAttribute('aria-pressed', String(active));
+                button.className = 'btn btn-sm ' + (active ? 'btn-primary' : 'btn-secondary');
+            }
+            cards.forEach((card, i) => {
+                const visible = field === 'All' || (field === 'Other' ? !groups[i].length : groups[i].includes(field));
+                card.style.display = visible ? '' : 'none';
+            });
+            for (const heading of headings) {
+                let el = heading.nextElementSibling;
+                while (el && cards.includes(el) && el.style.display === 'none') el = el.nextElementSibling;
+                heading.style.display = field === 'All' || cards.includes(el) ? '' : 'none';
+            }
+        }
+        for (const field of ['All', ...options]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.field = field;
+            const count = groups.filter(g => field === 'All' || (field === 'Other' ? !g.length : g.includes(field))).length;
+            button.textContent = field + ' (' + count + ')';
+            button.addEventListener('click', () => select(field));
+            bar.appendChild(button);
+        }
+        grid.before(bar);
+        select('All');
+    }
+
     const api = {
+        jobFields, mountFieldPicker,
         TASKS: TASKS, QUALITY: QUALITY, QUALITY_LEVELS: QUALITY_LEVELS, CREATIVITY: CREATIVITY, TISSUES: TISSUES,
         byId: byId, resolveModel: resolveModel, fieldsFor: fieldsFor, validate: validate, buildJob: buildJob, summary: summary,
         qualityParams: qualityParams, defaultsOf: defaultsOf, hasQuality: function (task, modelId) { return !!(task.quality && QUALITY[modelId]); },

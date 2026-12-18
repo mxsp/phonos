@@ -91,6 +91,9 @@ TESTS=(
   tests/test_alphagenome_and_af3.py
   tests/test_cellgemma_jobs.py
   tests/test_visualizer_workbench.py
+  tests/test_agent_subagent_compose.py
+  tests/test_agent_scientific_teams.py
+  tests/test_simple_tasks.py
   tests/test_agent_harness_hardening.py
   tests/test_fyrefly_hardening.py
   tests/test_pandora_upgrades.py

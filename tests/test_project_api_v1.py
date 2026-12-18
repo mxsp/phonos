@@ -189,7 +189,7 @@ class ProjectAPITestCase(unittest.TestCase):
         job = r.get_json()["job"]
         job_id = job["job_id"]
         self.assertTrue(job["input_encrypted"])
-        self.assertEqual(job["model"], "type-0")
+        self.assertEqual(job["model"], "esmfold")
 
         # The job exists in the project, queued.
         jrow = self._row("SELECT status, project_id, sequence FROM jobs WHERE job_id = %s", (job_id,))
@@ -210,7 +210,7 @@ class ProjectAPITestCase(unittest.TestCase):
         decoded = r.get_json()["job"]["input"]
         self.assertEqual(decoded["sequence"], TEST_SEQUENCE)
         self.assertEqual(decoded["params"], TEST_PARAMS)
-        self.assertEqual(decoded["model"], "type-0")
+        self.assertEqual(decoded["model"], "esmfold")
 
     def test_result_decrypts_and_caches_encrypted(self):
         job_id = self._submit_job().get_json()["job"]["job_id"]

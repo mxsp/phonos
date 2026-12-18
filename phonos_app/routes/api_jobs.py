@@ -1339,6 +1339,142 @@ def retry_job(job_id):
     return jsonify({'status': 'success', 'message': 'Job has been re-submitted.'}), 200
 
 
+# Statuses a job can be stopped from: it is queued or on its way through a worker / the cloud GPU.
+STOPPABLE_JOB_STATUSES = ('submitted', 'queued', 'pending', 'processing', 'running')
+
+
+@app.route('/api/jobs/<string:job_id>/stop', methods=['POST'])
+@login_required
+@csrf_protect
+def stop_job(job_id):
+    """Stop a queued or running job.
+
+    The job is marked ``cancelled`` and the terminal lock is taken, so a late result from the worker
+    (or from a FyreFly Cloud GPU that is still computing) can no longer flip it back to completed.
+    The kept cloud payload is dropped as well, or ``startup_recovery`` would resubmit it once.
+    """
+    db = get_db()
+    user_id = session['user_id']
+    job = db.execute('SELECT * FROM jobs WHERE job_id = %s', (job_id,)).fetchone()
+    if not job:
+        return jsonify({'status': 'error', 'message': 'Job not found.'}), 404
+    role = get_project_assignment(db, user_id, job['project_id'])
+    if not role or role not in JOB_SUBMISSION_ALLOWED_ROLES:
+        return jsonify({'status': 'error', 'message': 'You do not have permission to stop this job.'}), 403
+    if job['status'] not in STOPPABLE_JOB_STATUSES:
+        return jsonify({'status': 'error',
+                        'message': f"Only a queued or running job can be stopped (this one is {job['status']})."}), 400
+
+    message = 'Stopped by user.'
+    db.execute('BEGIN')
+    try:
+        from ..helpers.listeners import _clear_job_progress
+
+        placeholders = ', '.join(['%s'] * len(STOPPABLE_JOB_STATUSES))
+        db.execute(
+            "UPDATE jobs SET status = 'cancelled', message = %s, updated_at = CURRENT_TIMESTAMP "
+            f"WHERE job_id = %s AND status IN ({placeholders})",
+            (message, job_id, *STOPPABLE_JOB_STATUSES),
+        )
+        db.execute('INSERT INTO job_logs (job_id, status, message) VALUES (%s, %s, %s)',
+                   (job_id, 'cancelled', message))
+        _clear_job_progress(db, job_id)
+        db.commit()
+    except psycopg2.Error:
+        db.rollback()
+        logger.error(f"DB error while stopping job {job_id} for user {user_id}.", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'Database error while stopping the job.'}), 500
+
+    # Claim the terminal state so a late worker result cannot overwrite 'cancelled' (helpers/listeners.py),
+    # and forget the payload kept for the one-shot FyreFly Cloud resubmit.
+    try:
+        r = get_redis_connection()
+        r.set(f"job_terminal_lock:{job_id}", "1", nx=True, ex=300)
+    except redis.RedisError:
+        logger.warning("Could not set the terminal lock for stopped job %s", job_id)
+    try:
+        from ..helpers.inprocess_runner import drop_payload
+
+        drop_payload(db, job_id)
+        db.commit()
+    except Exception:  # noqa: BLE001 - best effort
+        logger.debug("Could not drop the kept payload of stopped job %s", job_id, exc_info=True)
+
+    stopped_job = db.execute('SELECT * FROM jobs WHERE job_id = %s', (job_id,)).fetchone()
+    stopped_job_data = {k: serialize_datetime(v) for k, v in dict(stopped_job).items()}
+    assignments = db.execute('SELECT user_id FROM project_assignments WHERE project_id = %s',
+                             (job['project_id'],)).fetchall()
+    for assignment in assignments:
+        socketio.emit('job_update', {'job': stopped_job_data}, room=f"user_{assignment['user_id']}")
+    return jsonify({'status': 'success', 'message': 'Job stopped.', 'job_id': job_id}), 200
+
+
+@app.route('/api/jobs/<string:job_id>/rerun', methods=['POST'])
+@login_required
+@csrf_protect
+def rerun_job(job_id):
+    """Run a finished job again as a NEW job, keeping the original and its result.
+
+    ``/retry`` reuses the same job id and overwrites the old run, which is right for a failed job but
+    loses the comparison for a finished one (e.g. the same structure with a different MSA source).
+    Values from ``custom_params`` in the request body override the original ones.
+    """
+    db = get_db()
+    user_id = session['user_id']
+    job = db.execute('SELECT * FROM jobs WHERE job_id = %s', (job_id,)).fetchone()
+    if not job:
+        return jsonify({'status': 'error', 'message': 'Job not found.'}), 404
+    role = get_project_assignment(db, user_id, job['project_id'])
+    if not role or role not in JOB_SUBMISSION_ALLOWED_ROLES:
+        return jsonify({'status': 'error', 'message': 'You do not have permission to run jobs in this project.'}), 403
+    if job['status'] in STOPPABLE_JOB_STATUSES:
+        return jsonify({'status': 'error',
+                        'message': 'This job is still running. Stop it first, or wait for it to finish.'}), 400
+
+    try:
+        from ..helpers.models import canonical_model_id as _canonical_model_id
+        model = _canonical_model_id(job['model']) or job['model']
+    except Exception:  # noqa: BLE001
+        model = job['model']
+    denied = denied_response(db, user_id, model)
+    if denied:
+        return denied
+
+    policy: dict[str, Any] = {}
+    if job['policy']:
+        try:
+            policy = json.loads(job['policy'])
+        except (TypeError, json.JSONDecodeError):
+            policy = {}
+    custom_params = policy.get('custom_params')
+    if not isinstance(custom_params, dict):
+        custom_params = {}
+    overrides = (request.get_json(silent=True) or {}).get('custom_params')
+    if isinstance(overrides, dict):
+        custom_params = {**custom_params, **overrides}
+
+    payload: dict[str, Any] = {
+        'model': model,
+        'name': (request.get_json(silent=True) or {}).get('name') or f"{job['name'] or job['job_id']} (rerun)",
+        'sequence': job['sequence'] or '',
+        'custom_params': custom_params,
+    }
+    if job['input_file_id']:
+        payload['file_id'] = job['input_file_id']
+    if not payload['sequence'] and not payload.get('file_id'):
+        return jsonify({'status': 'error', 'message': 'The original input is unavailable; cannot rerun.'}), 400
+
+    response = _handle_job_submission(job['project_id'], payload, user_id=user_id)
+    flask_response, status = (response[0], response[1]) if isinstance(response, tuple) else (
+        response, getattr(response, 'status_code', 200))
+    data = flask_response.get_json(silent=True) or {}
+    if status >= 400 or data.get('status') == 'error':
+        return flask_response, status
+    logger.info("Job %s rerun as %s by user %s", job_id, data.get('job_id'), user_id)
+    return jsonify({'status': 'success', 'message': 'Job started again as a new job.',
+                    'job_id': data.get('job_id'), 'source_job_id': job_id}), 202
+
+
 @app.route('/api/jobs/<string:job_id>/duplicate', methods=['GET'])
 @login_required
 def duplicate_job_config(job_id):

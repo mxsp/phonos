@@ -10623,6 +10623,7 @@ console.log(data);`
                                 </svg>
                             </button>
                         ` : ''}
+                        ${App.jobActionButtons(job)}
                         <button class="btn btn-ghost btn-sm" onclick="App.renameJob('${job.job_id}', '${escapeJs(job.name || job.job_id)}')" title="Rename">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
@@ -42644,6 +42645,29 @@ const App = {
                             </button>
                         </div>
                     ` : ''}
+                    ${App.isJobStoppable(job.status) ? `
+                        <div class="job-details-actions">
+                            <button class="btn btn-primary" onclick="App.stopJob('${job.job_id}')"
+                                style="background: var(--accent-error, #ef4444); border-color: var(--accent-error, #ef4444); color: #fff;">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <rect x="6" y="6" width="12" height="12" rx="2"/>
+                                </svg>
+                                Stop Job
+                            </button>
+                        </div>
+                    ` : ''}
+                    ${['completed', 'cancelled', 'canceled'].includes(String(job.status || '').toLowerCase()) ? `
+                        <div class="job-details-actions">
+                            <button class="btn btn-primary" onclick="App.rerunJob('${job.job_id}')"
+                                style="background: var(--accent-success, #10b981); border-color: var(--accent-success, #10b981); color: #fff;">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                                    <path d="M3 3v5h5"/>
+                                </svg>
+                                Run Again
+                            </button>
+                        </div>
+                    ` : ''}
                 </div>
             `;
 
@@ -43592,6 +43616,39 @@ const App = {
         }, 100);
     },
 
+    // A job is stoppable while it is queued or on its way through a worker / a cloud GPU.
+    // Keep in sync with STOPPABLE_JOB_STATUSES in routes/api_jobs.py.
+    isJobStoppable(status) {
+        return ['submitted', 'queued', 'pending', 'processing', 'running']
+            .includes(String(status || '').toLowerCase());
+    },
+
+    // Stop / Run again buttons for one job. 'failed' keeps its existing Retry button (same job id),
+    // so Run again is offered for the finished runs where the original result is worth keeping.
+    jobActionButtons(job, sizeClass) {
+        const size = sizeClass || 'btn-sm';
+        const id = escapeJs(job.job_id);
+        const status = String(job.status || '').toLowerCase();
+        if (this.isJobStoppable(status)) {
+            return `<button class="btn btn-ghost ${size}" onclick="event.stopPropagation(); App.stopJob('${id}')"
+                        title="Stop job" style="color: var(--accent-error, #ef4444);">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="6" y="6" width="12" height="12" rx="2"/>
+                        </svg>
+                    </button>`;
+        }
+        if (status === 'completed' || status === 'cancelled' || status === 'canceled') {
+            return `<button class="btn btn-ghost ${size}" onclick="event.stopPropagation(); App.rerunJob('${id}')"
+                        title="Run again as a new job" style="color: var(--accent-success, #10b981);">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                            <path d="M3 3v5h5"/>
+                        </svg>
+                    </button>`;
+        }
+        return '';
+    },
+
     async retryJob(jobId) {
         try {
             await API.post(`/api/jobs/${jobId}/retry`, {});
@@ -43600,6 +43657,40 @@ const App = {
             Views.load('jobs');
         } catch (error) {
             Toast.error(error.message || 'Failed to retry job');
+        }
+    },
+
+    // Stop a queued or running job. The work already done on a cloud GPU is billed either way,
+    // so the confirm says as much instead of promising a refund.
+    async stopJob(jobId) {
+        const confirmed = await Modal.confirm({
+            title: 'Stop job',
+            message: 'Stop this job? Any compute already used is still billed, and a partial result is not kept. '
+                   + 'You can start it again afterwards with Run again.',
+            confirmText: 'Stop job',
+            confirmClass: 'btn-error'
+        });
+        if (!confirmed) return;
+        try {
+            await API.post(`/api/jobs/${jobId}/stop`, {});
+            Toast.success('Job stopped');
+            this.closeJobSidebar?.();
+            Views.load('jobs');
+        } catch (error) {
+            Toast.error(error.message || 'Failed to stop job');
+        }
+    },
+
+    // Run a finished job again as a NEW job, so the original run and its result stay for comparison.
+    async rerunJob(jobId) {
+        try {
+            const res = await API.post(`/api/jobs/${jobId}/rerun`, {});
+            Toast.success('Started again as a new job');
+            this.closeJobSidebar?.();
+            Views.load('jobs');
+            return res;
+        } catch (error) {
+            Toast.error(error.message || 'Failed to start the job again');
         }
     },
 

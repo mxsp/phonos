@@ -195,6 +195,33 @@ def test_diffdock_orders_poses_by_rank(monkeypatch, tmp_path):
     assert "foo: 1" in seen["config"] and seen["ligand"] == "CCO"
 
 
+def test_diffdock_warmup_uses_bundled_examples_and_retries(tmp_path, monkeypatch):
+    server = load_server("diffdock")
+    repo = tmp_path / "repo"
+    examples = repo / "examples"
+    examples.mkdir(parents=True)
+    for name in ("6moa", "1a46"):
+        (examples / f"{name}_protein_processed.pdb").write_text(f"ATOM {name}")
+        (examples / f"{name}_ligand.sdf").write_text(f"LIG {name} M  END")
+    (repo / "inference.py").write_text("")
+    monkeypatch.setattr(server, "find_repo", lambda: str(repo))
+    monkeypatch.setenv("DIFFDOCK_CACHE_DIR", str(tmp_path / "cache"))
+    calls = []
+
+    def fake_dock(protein, ligand, ligand_type, poses, steps, **kw):
+        calls.append((protein, ligand, ligand_type, poses, steps))
+        if len(calls) == 1:
+            raise RuntimeError("No edges and no nodes")
+        return ["pose"], [0.5]
+
+    monkeypatch.setattr(server, "dock", fake_dock)
+    server.load()
+    assert len(calls) == 2
+    assert calls[0][1].startswith("LIG 6moa") and calls[1][1].startswith("LIG 1a46")
+    assert calls[0][2:] == ("sdf", 1, 20) and calls[1][2:] == ("sdf", 1, 20)
+    assert (tmp_path / "cache" / ".diffdock_warmup_ok").is_file()
+
+
 def test_diffdock_rejects_option_like_smiles(tmp_path):
     server = load_server("diffdock")
     server.STATE["repo"] = str(tmp_path)
@@ -670,10 +697,26 @@ def test_alphafold2_picks_msa_source(tmp_path, monkeypatch):
         server.clean("MK-")
     monkeypatch.setattr(server, "MSA_URL", "")
     monkeypatch.setattr(server, "PUBLIC_MSA", False)
-    path, extra = server.plan("MKT", str(tmp_path))
-    assert path.endswith("query.fasta") and extra == ["--msa-mode", "single_sequence"]
+    path, extra, used = server.plan("MKT", str(tmp_path))
+    assert path.endswith("query.fasta") and extra == ["--msa-mode", "single_sequence"] and used == "single_sequence"
     monkeypatch.setattr(server, "PUBLIC_MSA", True)
-    assert server.plan("MKT", str(tmp_path))[1] == ["--msa-mode", "mmseqs2_uniref_env"]
+    assert server.plan("MKT", str(tmp_path))[1:] == (["--msa-mode", "mmseqs2_uniref_env"], "colabfold_server")
+
+
+def test_alphafold2_msa_source_per_request(tmp_path, monkeypatch):
+    # FyreFly Cloud starts the container without MSA env, so a job must be able to ask for the MSA itself
+    # (tester-7's CD33 job 158 on :5041 ran single-sequence: mean pLDDT 37, pTM 0.28).
+    server = load_server("alphafold2")
+    monkeypatch.setattr(server, "MSA_URL", "")
+    monkeypatch.setattr(server, "PUBLIC_MSA", False)
+    assert server.msa_choice({}) == "" and server.msa_choice({"msa_mode": "auto"}) == ""
+    assert server.msa_choice({"msa_mode": "colabfold"}) == "colabfold"
+    assert server.msa_choice({"msa_source": "none"}) == "none"
+    with pytest.raises(ValueError):
+        server.msa_choice({"msa_mode": "jackhmmer"})
+    assert server.plan("MKT", str(tmp_path), "colabfold")[1:] == (["--msa-mode", "mmseqs2_uniref_env"], "colabfold_server")
+    monkeypatch.setattr(server, "PUBLIC_MSA", True)
+    assert server.plan("MKT", str(tmp_path), "none")[1:] == (["--msa-mode", "single_sequence"], "single_sequence")
 
 
 def test_alphafold2_uses_local_msa_service(tmp_path, monkeypatch):
@@ -691,8 +734,8 @@ def test_alphafold2_uses_local_msa_service(tmp_path, monkeypatch):
         return Resp()
 
     monkeypatch.setattr(server.urllib.request, "urlopen", fake_open)
-    path, extra = server.plan("MKT", str(tmp_path))
-    assert seen["url"] == "http://127.0.0.1:8140/v1/msa" and extra == []
+    path, extra, used = server.plan("MKT", str(tmp_path))
+    assert seen["url"] == "http://127.0.0.1:8140/v1/msa" and extra == [] and used == "local_database"
     assert path.endswith("query.a3m") and open(path).read().startswith(">query")
 
 

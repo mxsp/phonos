@@ -78,6 +78,12 @@ DEFAULTS = {
     "helios_visualizer": "auto",
     "helios_profile": "",
     "helios_model": "",
+    # Two-tier model policy: Helios (economy, default worker tier) and Prometheus (frontier,
+    # quota-limited). Empty tier fields auto-discover model aliases named Helios / Prometheus.
+    "tier_policy": "on",
+    "tier_helios": "",
+    "tier_prometheus": "",
+    "tier_frontier_calls": "2",
     "enabled": "0",
     # Harness
     "harness_prompt": "",
@@ -93,6 +99,10 @@ DEFAULTS = {
     # Execution and browsing
     "exec_backend": "sandbox",
     "sandbox_network": "0",
+    # Non-admins may run model-written code in the isolated sandbox (no network, no Phonos token,
+    # read-only root, CPU/memory limits). The Phonos Shell and the phonos CLI stay admin-only.
+    "sandbox_users": "1",
+    "sandbox_users_network": "0",   # internet inside non-admins' sandboxes (admins: sandbox_network)
     # Pandora's code container (helpers/sandbox_container.py): "session" deploys it when a chat session
     # starts (downloading/building the image if needed), "on_demand" only with the first code run.
     "sandbox_deploy": "session",
@@ -489,7 +499,19 @@ def test_vault_key(db, provider_id: str, api_key: str | None = None) -> dict:
     try:
         result = _providers.list_models(info)
     except _providers.ProviderHTTPError as exc:
+        try:
+            from ..helpers.model_providers import record_test_result
+
+            record_test_result(db, provider_id, {"ok": False, "detail": str(exc.detail)})
+        except Exception:  # noqa: BLE001
+            pass
         raise SettingsError(exc.detail) from exc
+    try:
+        from ..helpers.model_providers import record_test_result
+
+        record_test_result(db, provider_id, {"ok": True, "detail": f"{len(result['models'])} model(s)"})
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": True, "provider": provider_id, "models": len(result["models"]),
             "sample": [m["id"] for m in result["models"][:8]]}
 
@@ -574,6 +596,8 @@ def read_settings(db) -> dict:
         "exec_backend": rows.get("exec_backend") if rows.get("exec_backend") in EXEC_BACKENDS
         else DEFAULTS["exec_backend"],
         "sandbox_network": rows.get("sandbox_network", DEFAULTS["sandbox_network"]) == "1",
+        "sandbox_users": rows.get("sandbox_users", DEFAULTS["sandbox_users"]) == "1",
+        "sandbox_users_network": rows.get("sandbox_users_network", DEFAULTS["sandbox_users_network"]) == "1",
         "sandbox_deploy": rows.get("sandbox_deploy") if rows.get("sandbox_deploy") in SANDBOX_DEPLOY
         else DEFAULTS["sandbox_deploy"],
         "sandbox_idle_minutes": _int_or(rows.get("sandbox_idle_minutes"), int(DEFAULTS["sandbox_idle_minutes"])),
@@ -614,6 +638,11 @@ def read_settings(db) -> dict:
         else DEFAULTS["helios_visualizer"],
         "helios_profile": rows.get("helios_profile") or "",
         "helios_model": rows.get("helios_model") or "",
+        "tier_policy": "off" if (rows.get("tier_policy") or DEFAULTS["tier_policy"]) == "off" else "on",
+        "tier_helios": rows.get("tier_helios") or "",
+        "tier_prometheus": rows.get("tier_prometheus") or "",
+        "tier_frontier_calls": str(max(0, min(20, _int_or(
+            rows.get("tier_frontier_calls"), int(DEFAULTS["tier_frontier_calls"]))))),
         "enabled": copilot_enabled(db, rows),
         "enabled_source": enabled_source(rows),
         "user_models": _user_models(rows.get("user_models")),
@@ -708,6 +737,10 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "helios_visualizer",
         "helios_profile",
         "helios_model",
+        "tier_policy",
+        "tier_helios",
+        "tier_prometheus",
+        "tier_frontier_calls",
         "enabled",
         "harness_prompt",
         "tool_mode",
@@ -719,6 +752,8 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "auto_continue",
         "exec_backend",
         "sandbox_network",
+        "sandbox_users",
+        "sandbox_users_network",
         "sandbox_deploy",
         "sandbox_idle_minutes",
         "sandbox_idle_image",
@@ -791,7 +826,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         except (TypeError, ValueError) as exc:
             raise SettingsError("fallback_after_retries must be a whole number (0–10).") from exc
         updates["fallback_after_retries"] = str(max(0, min(10, n_fb)))
-    for flag in ("auto_continue", "sandbox_network", "browser_enabled"):
+    for flag in ("auto_continue", "sandbox_network", "sandbox_users", "sandbox_users_network", "browser_enabled"):
         if flag in payload:
             updates[flag] = "1" if payload.get(flag) else "0"
     if "sandbox_deploy" in payload:
@@ -896,6 +931,24 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         updates["helios_profile"] = profile_id
     if "helios_model" in payload:
         updates["helios_model"] = _strip(payload.get("helios_model"))[:160]
+    if "tier_policy" in payload:
+        value = payload.get("tier_policy")
+        mode = ("on" if value else "off") if isinstance(value, bool) else (_strip(value).lower() or "on")
+        if mode not in ("on", "off"):
+            raise SettingsError("The tier policy must be on or off.")
+        updates["tier_policy"] = mode
+    if "tier_helios" in payload:
+        updates["tier_helios"] = _strip(payload.get("tier_helios"))[:160]
+    if "tier_prometheus" in payload:
+        updates["tier_prometheus"] = _strip(payload.get("tier_prometheus"))[:160]
+    if "tier_frontier_calls" in payload:
+        try:
+            calls = int(str(payload.get("tier_frontier_calls")).strip())
+        except (TypeError, ValueError) as exc:
+            raise SettingsError("Frontier-tier calls per turn must be a whole number (0-20).") from exc
+        if not 0 <= calls <= 20:
+            raise SettingsError("Frontier-tier calls per turn must be between 0 and 20.")
+        updates["tier_frontier_calls"] = str(calls)
     if "hindsight_heavy_steps" in payload:
         try:
             heavy_steps = int(payload.get("hindsight_heavy_steps"))
@@ -1068,10 +1121,20 @@ def fetch_models(db, *, refresh: bool = False, profile_id: str | None = None) ->
 
 def test_provider(db, profile_id: str | None = None) -> dict:
     info = provider(db, profile_id)
-    result = fetch_models_full(db, refresh=True, profile_id=profile_id)
+    test_key = "llm" if not profile_id else f"llm:{profile_id}"
+    try:
+        result = fetch_models_full(db, refresh=True, profile_id=profile_id)
+    except SettingsError as exc:
+        try:
+            from ..helpers.model_providers import record_test_result
+
+            record_test_result(db, test_key, {"ok": False, "detail": str(exc)})
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     model = _strip(info.get("model"))
     ids = {m["id"] for m in result["models"]}
-    return {
+    payload = {
         "ok": True,
         "base_url": info["base_url"],
         "kind": result.get("kind"),
@@ -1079,6 +1142,54 @@ def test_provider(db, profile_id: str | None = None) -> dict:
         "key_source": info["api_key_source"],
         "model": model,
         "model_listed": (model in ids) if model and ids else None,
+    }
+    try:
+        from ..helpers.model_providers import record_test_result
+
+        record_test_result(db, test_key, {"ok": True, "detail": f"{len(result['models'])} model(s)"})
+    except Exception:  # noqa: BLE001
+        pass
+    return payload
+
+
+def llm_key_health(db, settings: dict | None = None) -> dict:
+    """Key presence/source/masked hint and last connection-test health for the chat LLM endpoint."""
+    current = settings if isinstance(settings, dict) else read_settings(db)
+    last: dict = {}
+    try:
+        from ..helpers.model_providers import get_last_test
+
+        last = get_last_test(db, "llm")
+    except Exception:  # noqa: BLE001
+        last = {}
+    has_key = bool(current.get("api_key_set"))
+    working = bool(last.get("ok")) if (has_key and isinstance(last, dict) and "ok" in last) else None
+    keyless = bool(current.get("keyless"))
+    if keyless:
+        status = "keyless"
+    elif not has_key:
+        status = "missing"
+    elif working is True:
+        status = "working"
+    elif working is False:
+        status = "failing"
+    else:
+        status = "configured_untested"
+    return {
+        "has_key": has_key,
+        "key_source": current.get("api_key_source") or "none",
+        "key_hint": current.get("api_key_hint") or "",
+        "keyless": keyless,
+        "working": working,
+        "status": status,
+        "last_test": {
+            "ok": last.get("ok") if isinstance(last, dict) else None,
+            "at": last.get("at") if isinstance(last, dict) else None,
+            "latency_ms": last.get("latency_ms") if isinstance(last, dict) else None,
+            "detail": str((last or {}).get("detail") or "")[:240] if isinstance(last, dict) else "",
+        } if last else {},
+        "provider_label": current.get("provider_label"),
+        "model": current.get("model"),
     }
 
 
@@ -1204,10 +1315,19 @@ def _upsert_setting(db, key: str, value: str, user_id: int | None) -> None:
 
 
 def agent_roles() -> tuple[str, ...]:
-    """The subagent roles a model can be assigned to (``subagents.ROLES``)."""
+    """The agent and Team Lead roles a model can be assigned to.
+
+    Leaf roles come from ``subagents.ROLES``; the Tier-1 Team Lead roles are included so an
+    administrator can pin a specific lead (e.g. a red-team or modeling lead) in
+    ``subagent_roles`` without disabling the two-tier policy for everyone else.
+    """
     from .subagents import ROLES
 
-    return tuple(ROLES)
+    try:
+        from .teams import LEAD_ROLES
+    except Exception:  # noqa: BLE001 - defensive during partial imports
+        LEAD_ROLES = {}
+    return tuple(ROLES) + tuple(LEAD_ROLES)
 
 
 def load_agent_roles(raw) -> dict[str, dict]:

@@ -329,9 +329,9 @@ def test_model_library_provider_fleet_and_admin_gates(env):
     assert chai["result"]["license"]["commercial_use"] == "yes"
     assert chai["result"]["input_schema"]
 
-    # propose_job on undeployed Model Library entry gives actionable guidance
-    st, err = _tool(client, "propose_job", {"model_id": "chai1", "project_id": env["projects"]["BioProj"], "sequence": "MKT"})
-    assert st == 400 and "Model Library" in err["message"]
+    # chai1 is a built-in model card now: propose_job returns a confirmation draft
+    st, prop = _tool(client, "propose_job", {"model_id": "chai1", "project_id": env["projects"]["BioProj"], "sequence": "MKT"})
+    assert st == 200 and prop["result"]["draft"]["model"] == "chai1"
 
     # check_model_providers reports missing NVIDIA key without exposing secrets
     st, prov = _tool(client, "check_model_providers")

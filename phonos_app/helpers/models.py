@@ -19,6 +19,18 @@ MODEL_SHORT_NAME_LOOKUP = {
 MODEL_ID_ALIASES = {
     "boltz2": "type-9",
     "type-boltz2": "type-9",
+    # Canonical model ids now match the Model Library catalog ids.  Keep the
+    # old "-re" / legacy NIM ids readable for stored jobs, old API keys and
+    # endpoint overrides without presenting them as selectable models.
+    "esmfold-re": "esmfold",
+    "type-0": "esmfold",
+    "alphafold2-re": "alphafold2",
+    "alphafold2-re-multimer": "alphafold2",
+    "type-2": "alphafold2",
+    "diffdock-re": "diffdock",
+    "type-3": "diffdock",
+    "proteinmpnn-re": "proteinmpnn",
+    "type-4": "proteinmpnn",
 }
 
 _USER_MODEL_PREFIX_RE = re.compile(r"^(?:user[-_]?model[-_]|custom[-_])(\d+)$", re.IGNORECASE)

@@ -21,21 +21,21 @@ try:
 except Exception:  # pragma: no cover - minimal worker environments
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
-NVIDIA_ALPHAFOLD2_RE_URL = _nim_url(('alphafold2-re', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
+NVIDIA_ALPHAFOLD2_RE_URL = _nim_url(('alphafold2', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 
 
 def current_nvidia_alphafold2_re_url() -> str:
     """NVIDIA_ALPHAFOLD2_RE_URL as configured right now (the constant above is its value when the server started)."""
-    return _live_url(('alphafold2-re', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
+    return _live_url(('alphafold2', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 
 
 # AlphaFold2-RE Multimer API configuration
-NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL = _nim_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
+NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL = _nim_url(('alphafold2', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 
 
 def current_nvidia_alphafold2_re_multimer_url() -> str:
     """NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL as configured right now (the constant above is its value when the server started)."""
-    return _live_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
+    return _live_url(('alphafold2', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 
 
 # NVCF status polling endpoint
@@ -371,6 +371,7 @@ def _handle_request_exceptions(e, model_name: str):
 # PAGE ROUTE
 # ============================================================================
 
+@app.route('/alphafold2')
 @app.route('/alphafold2-re')
 @login_required
 def alphafold2_re_page():
@@ -386,10 +387,11 @@ def alphafold2_re_page():
 # MONOMER API ROUTES
 # ============================================================================
 
+@app.route('/api/alphafold2/predict', methods=['POST'])
 @app.route('/api/alphafold2-re/predict', methods=['POST'])
 @login_required
 @csrf_protect
-@model_access_required("alphafold2-re")
+@model_access_required("alphafold2")
 def alphafold2_re_predict():
     """
     Predict protein structure using AlphaFold2-RE (monomer).
@@ -518,7 +520,7 @@ def alphafold2_re_predict():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'model': 'alphafold2-re',
+                    'model': 'alphafold2',
                     'started_at': time.time()
                 })
                 r.setex(f"alphafold2re:task:{nvcf_reqid}", ALPHAFOLD2_TASK_TTL, task_meta)
@@ -538,6 +540,7 @@ def alphafold2_re_predict():
         return _cloudflare_error(520)
 
 
+@app.route('/api/alphafold2/status/<task_id>', methods=['GET'])
 @app.route('/api/alphafold2-re/status/<task_id>', methods=['GET'])
 @login_required
 def alphafold2_re_status(task_id):
@@ -632,10 +635,11 @@ def alphafold2_re_status(task_id):
 # MULTIMER API ROUTES
 # ============================================================================
 
+@app.route('/api/alphafold2/multimer/predict', methods=['POST'])
 @app.route('/api/alphafold2-re-multimer/predict', methods=['POST'])
 @login_required
 @csrf_protect
-@model_access_required("alphafold2-re-multimer")
+@model_access_required("alphafold2")
 def alphafold2_re_multimer_predict():
     """
     Predict protein complex structure using AlphaFold2-RE Multimer.
@@ -812,7 +816,7 @@ def alphafold2_re_multimer_predict():
                 r = get_redis_connection()
                 task_meta = json.dumps({
                     'user_id': session['user_id'],
-                    'model': 'alphafold2-re-multimer',
+                    'model': 'alphafold2',
                     'num_sequences': len(sequences_clean),
                     'started_at': time.time()
                 })
@@ -833,6 +837,7 @@ def alphafold2_re_multimer_predict():
         return _cloudflare_error(520)
 
 
+@app.route('/api/alphafold2/multimer/status/<task_id>', methods=['GET'])
 @app.route('/api/alphafold2-re-multimer/status/<task_id>', methods=['GET'])
 @login_required
 def alphafold2_re_multimer_status(task_id):
@@ -928,6 +933,7 @@ def alphafold2_re_multimer_status(task_id):
 # INFO ROUTE
 # ============================================================================
 
+@app.route('/api/alphafold2/info', methods=['GET'])
 @app.route('/api/alphafold2-re/info', methods=['GET'])
 @login_required
 def alphafold2_re_info():
@@ -935,8 +941,8 @@ def alphafold2_re_info():
     try:
         return jsonify({
             'models': {
-                'alphafold2-re': {
-                    'name': 'AlphaFold2-RE',
+                'alphafold2': {
+                    'name': 'AlphaFold2',
                     'provider': 'DeepMind',
                     'description': 'Single protein (monomer) structure prediction using AlphaFold2',
                     'max_sequence_length': 4096,
@@ -956,8 +962,8 @@ def alphafold2_re_info():
                     },
                     'output': 'PDB structure',
                 },
-                'alphafold2-re-multimer': {
-                    'name': 'AlphaFold2-RE Multimer',
+                'alphafold2-multimer': {
+                    'name': 'AlphaFold2 Multimer',
                     'provider': 'DeepMind',
                     'description': 'Protein complex (multimer) structure prediction using AlphaFold2-Multimer',
                     'max_sequences': 6,

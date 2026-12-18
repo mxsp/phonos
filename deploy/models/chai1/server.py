@@ -139,8 +139,12 @@ def rank_outputs(out_dir):
 
 
 def load():
-    if DEVICE != "cuda":
-        raise RuntimeError("Chai-1 needs an NVIDIA GPU (DEVICE=cuda).")
+    if DEVICE == "cuda":
+        import torch
+
+        if not torch.cuda.is_available():
+            raise RuntimeError("Chai-1 was built for CUDA (DEVICE=cuda), but torch sees no NVIDIA GPU. "
+                               "Pass --gpus all or rebuild with DEVICE=cpu.")
     from chai_lab.chai1 import run_inference  # noqa: F401  (import check)
 
     try:
@@ -159,12 +163,13 @@ def infer(body):
     recycles = _int_param(body, "num_trunk_recycles", 3, 1, 10)
     timesteps = _int_param(body, "num_diffn_timesteps", 200, 10, 400)
     seed = _int_param(body, "seed", 42, 0, 2**31 - 1)
+    device = torch.device("cuda:0" if DEVICE == "cuda" and torch.cuda.is_available() else "cpu")
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "in.fasta"
         path.write_text(fasta, encoding="utf-8")
         out = Path(work) / "out"
         run_inference(fasta_file=path, output_dir=out, num_trunk_recycles=recycles, num_diffn_timesteps=timesteps,
-                      seed=seed, device=torch.device("cuda:0"), use_esm_embeddings=True)
+                      seed=seed, device=device, use_esm_embeddings=True)
         ranked = rank_outputs(out)
         if not ranked:
             raise RuntimeError("Chai-1 wrote no structure.")

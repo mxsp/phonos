@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from phonos_server import create_app
+from phonos_server import DEVICE, create_app
 
 POSE_RE = re.compile(r"^rank(\d+)_confidence(-?\d+(?:\.\d+)?)\.sdf$")
 WARMUP_PDB = "".join(
@@ -29,6 +29,27 @@ def find_repo():
     raise RuntimeError("Could not find DiffDock's inference.py in the image (set DIFFDOCK_DIR).")
 
 
+def _warmup_samples():
+    """Valid protein/ligand pairs bundled with DiffDock for the first-run warmup (fallback stub last)."""
+    repo = STATE.get("repo") or find_repo()
+    out = []
+    for name in ("6moa", "1a46", "6ahs", "6o5u"):
+        pdb = os.path.join(repo, "examples", f"{name}_protein_processed.pdb")
+        sdf = os.path.join(repo, "examples", f"{name}_ligand.sdf")
+        if os.path.isfile(pdb) and os.path.isfile(sdf):
+            with open(pdb, encoding="utf-8") as fh:
+                protein = fh.read()
+            with open(sdf, encoding="utf-8") as fh:
+                ligand = fh.read()
+            out.append((protein, ligand, "sdf"))
+    return out or [(WARMUP_PDB, "CCO", None)]
+
+
+def _warmup_sample():
+    """First bundled example complex (kept for callers/tests that expect a single pair)."""
+    return _warmup_samples()[0]
+
+
 def load():
     STATE["repo"] = find_repo()
     cache_dir = os.environ.get("DIFFDOCK_CACHE_DIR", "/cache")
@@ -37,8 +58,24 @@ def load():
         os.path.isfile(sentinel) or os.path.isfile(os.path.join(cache_dir, ".phonos_cached"))
     ):
         return
-    # A tiny docking run downloads the checkpoints and language-model weights.
-    dock(WARMUP_PDB, "CCO", None, 1, 5)
+    # A docking run downloads the checkpoints and language-model weights and exercises the full
+    # pipeline. Use DiffDock's default 20 steps: with very few steps the first translation noise
+    # can jump the ligand far enough that crop_beyond removes every receptor residue on the next
+    # step ("No edges and no nodes"). Use one of DiffDock's own example complexes because a
+    # hand-built stub PDB produces malformed residue features; try the next example if a random
+    # run still fails.
+    last_error = None
+    warmed = False
+    for protein, ligand, ligand_type in _warmup_samples():
+        try:
+            dock(protein, ligand, ligand_type, 1, 20)
+            warmed = True
+            last_error = None
+            break
+        except Exception as exc:  # noqa: BLE001 - try the next bundled sample before failing the deploy
+            last_error = exc
+    if not warmed and last_error is not None:
+        raise last_error
     try:
         os.makedirs(cache_dir, exist_ok=True)
         tmp = sentinel + ".tmp"
@@ -100,12 +137,19 @@ def dock(protein, ligand, ligand_type, num_poses, steps, no_final_step_noise=Tru
         out_dir = os.path.join(tmp, "out")
         cmd = [sys.executable, "-m", "inference", "--config", _config_with(num_poses, steps, tmp, no_final_step_noise),
                "--protein_path", protein_path, "--ligand", ligand_arg, "--out_dir", out_dir]
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=4 * 3600, cwd=STATE["repo"])
+        # Upstream inference.py picks CUDA whenever torch sees a GPU. For a CPU-routed container hide the
+        # device explicitly so a host that happens to expose one cannot silently move a CPU job onto it.
+        run_env = dict(os.environ)
+        if DEVICE != "cuda":
+            run_env["CUDA_VISIBLE_DEVICES"] = ""
+            run_env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=4 * 3600, cwd=STATE["repo"], env=run_env)
         if out.returncode != 0:
             raise RuntimeError((out.stderr or out.stdout)[-3000:] or "DiffDock failed")
         positions, confidence = parse_poses(out_dir)
     if not positions:
-        raise RuntimeError("DiffDock produced no poses. See the container logs.")
+        detail = ((out.stderr or "") + "\n" + (out.stdout or "")).strip()[-2000:]
+        raise RuntimeError("DiffDock produced no poses." + (f" Output: {detail}" if detail else " See the container logs."))
     return positions, confidence
 
 

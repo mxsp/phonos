@@ -187,6 +187,13 @@ ROLES = {
                  "recommend_model / model_guide for missing orthogonal validation or specialist models like ADMET-AI, "
                  "ThermoMPNN, LigandMPNN, P2Rank, GNINA, or AlphaGenome 2), and alternative explanations. Verify key "
                  "points with the tools. List the concrete problems first, most serious first, then what holds up."),
+    "validator": ("Validator", "You are the independent discovery-validation auditor. Run "
+                  "`discovery_validation(action='validate', task=..., dossier=..., evidence_corpus=..., tools_used=[...])` "
+                  "on the dossier, then use `verify_claims`, `clinical_trials` (TERMINATED/WITHDRAWN/SUSPENDED), "
+                  "`pubmed_search`, `gene_expression` and `opentargets_search` to fill or confirm the missing lanes. "
+                  "Attack the dual-use cancer/aging trade-off, normal-tissue/off-tumor risk, common-essential "
+                  "dependencies, failed trials and license provenance. Return VERDICT: PASS | CONDITIONAL | VETO with "
+                  "ranked, exact refutations (IDs, PMIDs, NCTs) and the smallest set of calls needed to clear a VETO."),
     "summarizer": ("Summarizer", "You condense the given material into a precise, well-structured summary. "
                    "Keep numbers, ids and caveats. Do not add facts that are not in the material."),
     "crispr": ("CRISPR Specialist", "You assist with CRISPR gene-editing design using the crispr_* tools, "
@@ -205,6 +212,7 @@ EXCLUDED_TOOLS = {
     "save_note", "delete_note", "propose_job", "database_import",
     # Tier-1 Team Lead & campaign mutation tools are never exposed to Tier-2 leaf subagents:
     "spawn_team_lead", "spawn_team_parallel", "message_team_lead", "team_status", "promote_team_files",
+    "spawn_subgoals", "worktree_status", "merge_worktrees",
     "blackboard_post", "ledger_record", "hypothesis_add", "hypothesis_update",
     "campaign_start", "campaign_milestone", "campaign_park", "record_project_lesson",
 }
@@ -216,6 +224,7 @@ ROLE_PACKS: dict[str, set[str]] = {
     "analyst": {"bio", "stats", "chem", "3d", "graph", "journal"},
     "coder": {"bio", "stats"},
     "reviewer": {"research", "literature", "bio", "stats", "graph", "journal"},
+    "validator": {"research", "literature", "omics", "bio", "stats", "graph", "journal"},
     "summarizer": {"literature", "docs.pdf", "journal", "graph"},
     "crispr": {"crispr", "research", "literature", "omics.genes", "omics.variants", "bio"},
     "general": {"research", "literature", "bio", "graph", "journal"},
@@ -274,7 +283,22 @@ def _schemas(web_enabled: bool, *, is_admin: bool = False, project_scoped: bool 
 
 
 def normalise_role(value) -> str:
-    role = str(value or "general").strip().lower()
+    role = str(value or "general").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "critic": "validator",
+        "red_team": "validator",
+        "redteam": "validator",
+        "validation": "validator",
+        "auditor": "validator",
+        "verifier": "validator",
+        "skeptic": "validator",
+        "literature": "researcher",
+        "data": "analyst",
+        "code": "coder",
+        "summary": "summarizer",
+        "helper": "general",
+    }
+    role = aliases.get(role, role)
     return role if role in ROLES else "general"
 
 

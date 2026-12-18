@@ -186,7 +186,7 @@ def on_demand_ids(db) -> Dict[str, Dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------- state, start, stop
-def state(db, mid: str) -> str:
+def state(db, mid: str, deps: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
     """running / stopped / deploying / missing / cloud."""
     from . import model_deploy as dep
 
@@ -195,12 +195,33 @@ def state(db, mid: str) -> str:
         return "cloud"
     if dep.active_job_for(mid):
         return "deploying"
-    d = dep.list_deployments(db).get(mid) or {}
+    records = deps if deps is not None else dep.list_deployments(db)
+    d = (records or {}).get(mid) or {}
     if not d or d.get("status") in ("failed", "missing") or (cfg.get("target") and d.get("target") != cfg.get("target")):
         return "missing"
     if d.get("status") == "running" and d.get("live_state") not in ("exited", "stopped", "dead"):
         return "running"
     return "stopped"
+
+
+def _touch(db, mid: str) -> None:
+    """Refresh the idle clock: a container that is starting/loading must never look idle to tick()."""
+    try:
+        note(db, mid, "ready")
+    except Exception as exc:  # noqa: BLE001 - an activity write must not abort the start
+        logger.warning("On-demand: could not update activity for %s: %s", mid, exc)
+
+
+def _iso_ts(value: Any) -> float:
+    try:
+        from datetime import datetime
+
+        text = str(value or "").strip()
+        if not text:
+            return 0.0
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _answers(url: str, timeout: float = 3.0) -> bool:
@@ -235,6 +256,9 @@ def _evict_one_idle(db, target_id: str, exclude_mid: str) -> Optional[str]:
     for omid, ocfg in st.items():
         if omid == exclude_mid or ocfg.get("target") != target_id:
             continue
+        lock = _STARTING.get(omid)
+        if lock is not None and lock.locked():
+            continue  # another container is still starting: never evict it before it is up
         od = deps.get(omid) or {}
         if od.get("target") != target_id or od.get("status") != "running":
             continue
@@ -289,7 +313,16 @@ def ensure_started(app, db, mid: str, progress: Optional[Callable[[str], None]] 
     lock = _STARTING.setdefault(mid, threading.Lock())
     with lock:  # one start per model; parallel jobs wait for the same container
         deadline = _now() + cfg["start_timeout_min"] * 60
-        st = state(db, mid)
+        # The deployment record can be stale (e.g. a stop timed out although Docker stopped the
+        # container). Reconcile before deciding whether to start it, and refresh the idle clock so
+        # tick() cannot stop the container while we are bringing it up.
+        _touch(db, mid)
+        deps = None
+        try:
+            deps = dep.reconcile_deployments(db)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("On-demand: refreshing %s before start failed: %s", mid, exc)
+        st = state(db, mid, deps=deps if isinstance(deps, dict) else None)
         if st == "missing":
             if not cfg["deploy_if_missing"]:
                 raise RuntimeError("The model's container is not deployed on its on-demand target. Deploy it in the "
@@ -319,17 +352,42 @@ def ensure_started(app, db, mid: str, progress: Optional[Callable[[str], None]] 
             except Exception:  # noqa: BLE001
                 pass
         last_note = 0.0
+        last_touch = _now()
+        restarts = 0
         while _now() < deadline:
             try:
-                dep.reconcile_deployments(db)
-            except Exception:  # noqa: BLE001
-                pass
-            d = dep.list_deployments(db).get(mid) or {}
-            if d.get("status") in ("failed", "missing") and not dep.active_job_for(mid):
-                raise RuntimeError("The model container did not come up: " + (d.get("error") or "see the Model Library."))
-            if d.get("status") == "running" and d.get("url") and _answers(d["url"]):
+                recs = dep.reconcile_deployments(db)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("On-demand: refreshing %s failed: %s", mid, exc)
+                recs = None
+            d = ((recs or {}).get(mid) if isinstance(recs, dict) else None) or dep.list_deployments(db).get(mid) or {}
+            if dep.active_job_for(mid):
+                pass  # a deploy job is still building/starting it
+            elif d.get("status") == "running" and d.get("url") and _answers(d["url"]):
                 note(db, mid, "ready")
                 return d["url"]
+            elif d.get("status") in ("failed", "missing"):
+                raise RuntimeError("The model container did not come up: " + (d.get("error") or "see the Model Library."))
+            elif d.get("status") == "stopped":
+                if restarts >= 1:
+                    raise RuntimeError("The model container stopped before it was ready. Check its logs in the Model Library.")
+                restarts += 1
+                try:
+                    for _evict_try in range(9):
+                        try:
+                            dep.container_action(db, mid, "start")
+                            break
+                        except Exception as exc:  # noqa: BLE001
+                            if _is_memory_budget_error(exc) and _evict_one_idle(db, cfg["target"], mid):
+                                continue
+                            raise RuntimeError(f"Could not start the model container: {exc}") from None
+                except RuntimeError:
+                    raise
+                _touch(db, mid)
+                last_touch = _now()
+            if _now() - last_touch > 20:
+                _touch(db, mid)
+                last_touch = _now()
             if _now() - last_note > 60:
                 say("Waiting for the model container to be ready…")
                 last_note = _now()
@@ -496,8 +554,16 @@ def tick(app) -> list:
         now = _now()
         act_changed = False
         for mid, cfg in st.items():
-            if cfg["target"] == "fyrefly-cloud" or state(db, mid) != "running":
+            if cfg["target"] == "fyrefly-cloud":
                 continue
+            start_lock = _STARTING.get(mid)
+            if start_lock is not None and start_lock.locked():
+                continue  # ensure_started() is bringing this container up: never stop it mid-start
+            if state(db, mid) != "running":
+                continue
+            d = dep.list_deployments(db).get(mid) or {}
+            if d.get("target_unreachable"):
+                continue  # do not queue stop requests against an unreachable host every minute
             a = act.get(mid) or {}
             if isinstance(a.get("leases"), dict):
                 live = _prune_leases(a, now)
@@ -508,8 +574,11 @@ def tick(app) -> list:
             last = float(a.get("last") or 0)
             if _live_running(a, now) > 0:
                 continue  # a live job is using it (dead PIDs and >6h leases self-heal above)
-            if not last:
-                note(db, mid, "ready")  # first sight of a running on-demand container: start its idle clock now
+            started_at = _iso_ts(d.get("updated_at"))
+            if not last or (started_at and started_at > last):
+                # First sight of a newly started/running container (or the deployment record was just
+                # updated): start its idle clock now, never stop it because of stale activity.
+                note(db, mid, "ready")
                 continue
             if now - last >= cfg["idle_minutes"] * 60:
                 try:
@@ -518,6 +587,12 @@ def tick(app) -> list:
                     logger.info("On-demand: stopped %s after %s idle minutes", mid, cfg["idle_minutes"])
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("On-demand: stopping %s failed: %s", mid, exc)
+                    # A timed-out stop may have stopped the container anyway; reconcile so the next
+                    # tick sees the real Docker state instead of retrying the stop forever.
+                    try:
+                        dep.reconcile_deployments(db)
+                    except Exception:  # noqa: BLE001
+                        pass
         if act_changed:
             with _LOCK:
                 _rw()._set(db, ACTIVITY_KEY, act)  # noqa: SLF001

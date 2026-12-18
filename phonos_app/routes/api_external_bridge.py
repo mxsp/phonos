@@ -54,18 +54,28 @@ logger = logging.getLogger(__name__)
 # match wins. Missing keys fall through unchanged so callers can still pass
 # a raw id like 'type-9' if they want.
 MODEL_TYPE_MAP = {
-    # ESMFold (canonical id type-0)
-    'esmfold': 'type-0',
-    'type-0': 'type-0',
-    # AlphaFold2 (canonical id type-2)
-    'alphafold2': 'type-2',
-    'type-2': 'type-2',
-    # DiffDock (canonical id type-3)
-    'diffdock': 'type-3',
-    'type-3': 'type-3',
-    # ProteinMPNN (canonical id type-4)
-    'proteinmpnn': 'type-4',
-    'type-4': 'type-4',
+    # Canonical built-in ids now match the Model Library catalog.
+    'esmfold': 'esmfold',
+    'type-0': 'esmfold',
+    'esmfold-re': 'esmfold',
+    'esmfold_re': 'esmfold',
+    'alphafold2': 'alphafold2',
+    'type-2': 'alphafold2',
+    'alphafold2-re': 'alphafold2',
+    'alphafold2_re': 'alphafold2',
+    'alphafold2-re-multimer': 'alphafold2',
+    'alphafold2_re_multimer': 'alphafold2',
+    'alphafold2-multimer': 'alphafold2',
+    'alphafold2_multimer': 'alphafold2',
+    'diffdock': 'diffdock',
+    'type-3': 'diffdock',
+    'diffdock-re': 'diffdock',
+    'diffdock_re': 'diffdock',
+    'proteinmpnn': 'proteinmpnn',
+    'type-4': 'proteinmpnn',
+    'proteinmpnn-re': 'proteinmpnn',
+    'proteinmpnn_re': 'proteinmpnn',
+    'chai1': 'chai1',
     # Fold+Dock (canonical id type-5)
     'fold+dock': 'type-5',
     'fold-dock': 'type-5',
@@ -87,19 +97,6 @@ MODEL_TYPE_MAP = {
     # RFdiffusion (canonical id type-12)
     'rfdiffusion': 'type-12',
     'type-12': 'type-12',
-    # Hyphenated / RE models
-    'esmfold-re': 'esmfold-re',
-    'esmfold_re': 'esmfold-re',
-    'alphafold2-re': 'alphafold2-re',
-    'alphafold2_re': 'alphafold2-re',
-    'alphafold2-re-multimer': 'alphafold2-re-multimer',
-    'alphafold2_re_multimer': 'alphafold2-re-multimer',
-    'alphafold2-multimer': 'alphafold2-re-multimer',
-    'alphafold2_multimer': 'alphafold2-re-multimer',
-    'diffdock-re': 'diffdock-re',
-    'diffdock_re': 'diffdock-re',
-    'proteinmpnn-re': 'proteinmpnn-re',
-    'proteinmpnn_re': 'proteinmpnn-re',
     # Misc catalog entries
     'openfold3': 'openfold3',
     'boltz2-enhanced': 'boltz2-enhanced',
@@ -111,7 +108,14 @@ MODEL_TYPE_MAP = {
     'msa search': 'msa-search',
 }
 
-REVERSE_MODEL_MAP = {v: k for k, v in MODEL_TYPE_MAP.items()}
+REVERSE_MODEL_MAP = {
+    'esmfold': 'esmfold', 'alphafold2': 'alphafold2', 'diffdock': 'diffdock',
+    'proteinmpnn': 'proteinmpnn', 'chai1': 'chai1', 'type-5': 'fold+dock',
+    'type-6': 'metal3d', 'evo2': 'evo2', 'alphagenome': 'alphagenome',
+    'type-9': 'boltz2', 'type-12': 'rfdiffusion', 'openfold3': 'openfold3',
+    'boltz2-enhanced': 'boltz2-enhanced', 'molmim': 'molmim', 'genmol': 'genmol',
+    'msa-search': 'msa-search',
+}
 
 
 def require_worker_api_key(f):
@@ -292,7 +296,7 @@ def external_bridge_list_models():
             "models": [
                 {
                     "id": "esmfold",
-                    "internal_type": "type-0",
+                    "internal_type": "esmfold",
                     "name": "ESMFold",
                     "description": "Fast protein structure prediction"
                 },
@@ -306,9 +310,11 @@ def external_bridge_list_models():
     models = []
 
     model_info = {
-        'type-0': {'id': 'esmfold', 'name': 'ESMFold', 'description': 'Fast protein structure prediction from Meta AI'},
-        'type-2': {'id': 'alphafold2', 'name': 'AlphaFold2', 'description': 'High-accuracy protein structure prediction'},
-        'type-3': {'id': 'diffdock', 'name': 'DiffDock', 'description': 'Molecular docking for protein-ligand interactions'},
+        'esmfold': {'id': 'esmfold', 'name': 'ESMFold', 'description': 'Fast protein structure prediction from Meta AI'},
+        'alphafold2': {'id': 'alphafold2', 'name': 'AlphaFold2', 'description': 'High-accuracy protein structure prediction'},
+        'diffdock': {'id': 'diffdock', 'name': 'DiffDock', 'description': 'Molecular docking for protein-ligand interactions'},
+        'proteinmpnn': {'id': 'proteinmpnn', 'name': 'ProteinMPNN', 'description': 'Protein sequence design for a backbone'},
+        'chai1': {'id': 'chai1', 'name': 'Chai-1', 'description': 'Biomolecular complex structure prediction'},
         'type-boltz2': {'id': 'boltz2', 'name': 'Boltz2', 'description': 'Protein structure prediction with Boltz2'},
         'type-evo2': {'id': 'evo2', 'name': 'Evo2-40B', 'description': 'DNA sequence generation'}
     }

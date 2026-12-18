@@ -363,6 +363,52 @@ def _dechunk(body: bytes) -> bytes:
     return bytes(out)
 
 
+async def _read_http_response(reader: asyncio.StreamReader) -> bytes:
+    """Read one HTTP response without depending on the server closing the connection.
+
+    Docker usually honours ``Connection: close``, but waiting for EOF on a keep-alive response
+    made the container-label lookup hang until its timeout and closed the client with a bare EOF.
+    """
+    buf = bytearray()
+    while b"\r\n\r\n" not in buf:
+        chunk = await reader.read(4096)
+        if not chunk:
+            return bytes(buf)
+        buf.extend(chunk)
+        if len(buf) > MAX_HEAD + 2 ** 20:
+            raise ValueError("Docker response head too large")
+    head, sep, rest = bytes(buf).partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    parts = lines[0].split() if lines else []
+    method = parts[0].upper() if parts else ""
+    try:
+        status = int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        status = 0
+    headers = {}
+    for ln in lines[1:]:
+        k, _, v = ln.partition(":")
+        headers[k.strip().lower()] = v.strip()
+    body = bytearray(rest)
+    if method != "HEAD" and status not in (204, 304):
+        clen = headers.get("content-length", "")
+        if clen.isdigit():
+            need = int(clen)
+            while len(body) < need:
+                chunk = await reader.read(min(65536, need - len(body)))
+                if not chunk:
+                    break
+                body.extend(chunk)
+            body = body[:need]
+        else:
+            while True:
+                chunk = await reader.read(65536)
+                if not chunk:
+                    break
+                body.extend(chunk)
+    return head + sep + bytes(body)
+
+
 async def docker_call(docker_host: str, method: str, path: str, timeout: float = 10.0) -> Tuple[int, Any]:
     """One small JSON request to local Docker (used for info and the label check)."""
     async def run():
@@ -370,9 +416,13 @@ async def docker_call(docker_host: str, method: str, path: str, timeout: float =
         try:
             writer.write(f"{method} {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n".encode())
             await writer.drain()
-            raw = await reader.read(-1)
+            raw = await _read_http_response(reader)
         finally:
             writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+            except (OSError, RuntimeError, asyncio.TimeoutError, ConnectionError):
+                pass
         head, _, body = raw.partition(b"\r\n\r\n")
         lines = head.decode("latin-1").split("\r\n")
         status = int(lines[0].split()[1]) if lines and len(lines[0].split()) > 1 else 0
@@ -653,18 +703,26 @@ class DockerProxy:
 
     async def handle(self, creader: asyncio.StreamReader, cwriter: asyncio.StreamWriter) -> None:
         peer = cwriter.get_extra_info("peername")
+        label = ""
+        forwarded = False
         try:
             head = await _read_head(creader)
             if not head:
                 return
             head_part, _, rest = head.partition(b"\r\n\r\n")
             method, target, version, headers = _parse_head(head_part)
+            label = f"{method} {target.split('?')[0]}"
             if method.upper() == "CONNECT":
                 await self._connect(target, rest, creader, cwriter)
                 return
             decision = check_request(method, target)
             if decision.allowed and decision.container:
-                ok = await self._is_model_container(decision.container)
+                try:
+                    ok = await self._is_model_container(decision.container)
+                except (asyncio.TimeoutError, OSError, ValueError) as exc:
+                    log.warning("Container check for %s failed: %s: %s", decision.container, type(exc).__name__, exc)
+                    await _send_error(cwriter, 502, f"local Docker did not answer the container check ({type(exc).__name__}: {exc}).")
+                    return
                 if ok is False:
                     decision = Decision(False, "Only Phonos model containers may be managed.")
             if decision.allowed and decision.check_create:
@@ -705,18 +763,29 @@ class DockerProxy:
             new_head = f"{method} {target} {version}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in out_headers) + "\r\n"
             dwriter.write(new_head.encode("latin-1") + rest)
             await dwriter.drain()
+            forwarded = True
             up = asyncio.ensure_future(_pipe(creader, dwriter, half_close=True))
             await _pipe(dreader, cwriter, half_close=False)
             up.cancel()
             dwriter.close()
+            try:
+                await asyncio.wait_for(dwriter.wait_closed(), timeout=1.0)
+            except (OSError, RuntimeError, asyncio.TimeoutError, ConnectionError):
+                pass
         except (ValueError, IndexError) as exc:
             await _send_error(cwriter, 400, f"bad request ({exc}).")
-        except (ConnectionError, OSError, asyncio.TimeoutError, ssl.SSLError):
-            pass
+        except (ConnectionError, OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+            log.warning("Docker proxy request %s failed: %s: %s", label or "request", type(exc).__name__, exc)
+            if not forwarded:
+                try:
+                    await _send_error(cwriter, 502, f"local Docker request failed ({type(exc).__name__}: {exc}).")
+                except Exception:  # noqa: BLE001 - the client may already be gone
+                    pass
         finally:
             try:
                 cwriter.close()
-            except (OSError, RuntimeError):
+                await asyncio.wait_for(cwriter.wait_closed(), timeout=1.0)
+            except (OSError, RuntimeError, asyncio.TimeoutError, ConnectionError, ssl.SSLError):
                 pass
 
 

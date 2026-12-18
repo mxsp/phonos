@@ -6231,6 +6231,8 @@
             .forEach(function (pair) { execBackend.appendChild(h('option', { value: pair[0], text: pair[1] })); });
         execBackend.value = settings.exec_backend || 'sandbox';
         const sandboxNet = h('input', { type: 'checkbox', checked: !!settings.sandbox_network, disabled: !isAdmin });
+        const sandboxUsers = h('input', { type: 'checkbox', checked: settings.sandbox_users !== false, disabled: !isAdmin });
+        const sandboxUsersNet = h('input', { type: 'checkbox', checked: !!settings.sandbox_users_network, disabled: !isAdmin });
         const sandboxDeploy = h('select', { class: 'pa-select', disabled: !isAdmin });
         [['session', 'When a chat session starts – deploy the container (download or build the image if needed)'],
          ['on_demand', 'On demand – start with the first code run; the image only after Prepare sandbox']]
@@ -6361,6 +6363,7 @@
                     web_enabled: web.checked, system_prompt: operator.value,
                     history_turns: historyTurns.value, auto_continue: autoContinue.checked,
                     exec_backend: execBackend.value, sandbox_network: sandboxNet.checked,
+                    sandbox_users: sandboxUsers.checked, sandbox_users_network: sandboxUsersNet.checked,
                     sandbox_deploy: sandboxDeploy.value, sandbox_idle_minutes: sandboxIdle.value,
                     sandbox_idle_image: sandboxIdleImage.value, sandbox_image: sandboxImage.value.trim(),
                     browser_enabled: browserOn.checked, tool_loading: toolLoading.value, vision: visionMode.value,
@@ -6452,6 +6455,8 @@
                 field('Custom sandbox image', sandboxImage, 'Leave empty to build deploy/sandbox locally, or specify a registry image.'),
                 h('div', { class: 'pa-hig-switch-list' }, [
                     appleSwitchRow(sandboxNet, 'Sandbox bridge network access', 'Off is safer; when on, code inside the sandbox can reach the host network.'),
+                    appleSwitchRow(sandboxUsers, 'Code sandbox for all users', 'Pandora may run code and simulations for every signed-in user in their own isolated sandbox (no Phonos token, read-only system, CPU and memory limits). The Phonos Shell and the phonos CLI stay admin-only.'),
+                    appleSwitchRow(sandboxUsersNet, "Internet in users' sandboxes", 'Off is safer: user code cannot download or call out. On lets it pip install and fetch data. Admins follow the bridge network switch above.'),
                 ]),
                 h('div', { class: 'pa-settings-actions' }, [prepareSandbox, deploySandbox, removeSandbox, prepareBrowser]),
                 runtimeNote,
@@ -7459,7 +7464,7 @@
     // ---------------------------------------------------------------------
     // artifacts
     // ---------------------------------------------------------------------
-    const ARTIFACT_ICONS = { agent_graph: 'graph', markdown: 'file', csv: 'list', json: 'file', svg: 'spark', html: 'external', mermaid: 'spark', code: 'terminal', pdb: 'cube', cif: 'cube', fasta: 'file', smiles: 'cube', sdf: 'cube', text: 'file', image: 'spark' };
+    const ARTIFACT_ICONS = { agent_graph: 'graph', markdown: 'file', csv: 'list', json: 'file', svg: 'spark', html: 'external', mermaid: 'spark', code: 'terminal', pdb: 'cube', cif: 'cube', fasta: 'file', smiles: 'cube', sdf: 'cube', text: 'file', image: 'spark', trajectory: 'cube', simulation: 'spark', metrics: 'list' };
 
     // Mol* is large: load it the first time a structure is shown.
     let molstarLoading = null;
@@ -7518,6 +7523,375 @@
         });
         if (!lines.length) grid.appendChild(h('p', { class: 'pa-muted', text: 'No molecules.' }));
         return grid;
+    }
+
+    // ---------------------------------------------------------------------
+    // simulation artifacts: trajectory viewer, run summary, metrics
+    // ---------------------------------------------------------------------
+    const TRAJ_ELEMENT_COLORS = { C: '#8ecae6', N: '#4dabf7', O: '#ef476f', H: '#f1f3f5', S: '#ffd166', P: '#ff9f1c', F: '#63e6be', CL: '#63e6be', BR: '#b197fc', I: '#b197fc' };
+
+    function parseTrajectoryPreview(content) {
+        const text = String(content || '');
+        const frames = [];
+        let meta = [];
+        const trimmed = text.trim();
+        if (trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[') {
+            try {
+                const data = JSON.parse(trimmed);
+                let raw = Array.isArray(data) ? data : (data.frames || data.models || data.trajectory || data.coords || []);
+                if (raw && !Array.isArray(raw)) raw = [raw];
+                (raw || []).forEach(function (fr) {
+                    let coords = [];
+                    if (Array.isArray(fr)) {
+                        if (fr.length === 3 && typeof fr[0] === 'number') coords = [fr];
+                        else coords = fr.map(function (p) {
+                            if (p && typeof p === 'object') return p.coords || p.xyz || p.position || [p.x, p.y, p.z];
+                            return p;
+                        });
+                    } else if (fr && typeof fr === 'object') {
+                        const src = fr.coords || fr.positions || fr.xyz || fr.atoms || [];
+                        coords = src.map(function (p) {
+                            if (p && typeof p === 'object' && !Array.isArray(p)) return p.coords || p.xyz || p.position || [p.x, p.y, p.z];
+                            return p;
+                        });
+                    }
+                    const clean = [];
+                    coords.forEach(function (p) {
+                        if (p && p.length >= 3 && isFinite(p[0]) && isFinite(p[1]) && isFinite(p[2])) clean.push([Number(p[0]), Number(p[1]), Number(p[2])]);
+                    });
+                    if (clean.length) frames.push(clean);
+                });
+                if (data && Array.isArray(data.meta)) {
+                    meta = data.meta.map(function (m) {
+                        if (typeof m === 'string') return m.toUpperCase();
+                        return String((m && (m.element || m.name)) || 'C').toUpperCase().charAt(0);
+                    });
+                }
+                if (frames.length) return { frames: frames, meta: meta, format: 'json' };
+            } catch (err) { /* fall through to PDB/XYZ */ }
+        }
+        const blocks = text.match(/^MODEL\b[\s\S]*?^ENDMDL\b/gmi);
+        const pdbBlocks = blocks && blocks.length ? blocks : (/^(ATOM|HETATM)/m.test(text) ? [text] : []);
+        if (pdbBlocks.length) {
+            pdbBlocks.forEach(function (block) {
+                const coords = [];
+                const els = [];
+                block.split(/\r?\n/).forEach(function (line) {
+                    if (line.indexOf('ATOM') !== 0 && line.indexOf('HETATM') !== 0) return;
+                    const x = parseFloat(line.slice(30, 38));
+                    const y = parseFloat(line.slice(38, 46));
+                    const z = parseFloat(line.slice(46, 54));
+                    if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return;
+                    coords.push([x, y, z]);
+                    if (!meta.length) {
+                        const nm = (line.slice(12, 16) || '').trim();
+                        let el = (line.slice(76, 78) || '').trim();
+                        if (!el) el = nm.replace(/[^A-Za-z]/g, '').charAt(0) || 'C';
+                        els.push(el.toUpperCase());
+                    }
+                });
+                if (coords.length) {
+                    frames.push(coords);
+                    if (!meta.length && els.length) meta = els;
+                }
+            });
+            if (frames.length) return { frames: frames, meta: meta, format: 'pdb' };
+        }
+        const lines = text.split(/\r?\n/);
+        let i = 0;
+        while (i < lines.length) {
+            const n = parseInt((lines[i] || '').trim(), 10);
+            if (!isFinite(n) || n <= 0 || i + 2 + n > lines.length) { i += 1; continue; }
+            const start = i + 2;
+            const coords = [];
+            const els = [];
+            let ok = true;
+            for (let k = 0; k < n; k += 1) {
+                const parts = (lines[start + k] || '').trim().split(/\s+/);
+                if (parts.length < 4) { ok = false; break; }
+                const x = parseFloat(parts[parts.length - 3]);
+                const y = parseFloat(parts[parts.length - 2]);
+                const z = parseFloat(parts[parts.length - 1]);
+                if (!isFinite(x) || !isFinite(y) || !isFinite(z)) { ok = false; break; }
+                coords.push([x, y, z]);
+                els.push((parts[0] || 'C').toUpperCase());
+            }
+            if (ok && coords.length) {
+                frames.push(coords);
+                if (!meta.length) meta = els;
+                i = start + n;
+            } else {
+                i = start;
+            }
+        }
+        return { frames: frames, meta: meta, format: frames.length ? 'xyz' : 'text' };
+    }
+
+    function trajectoryAxes(frame) {
+        const ranges = [0, 0, 2];
+        [0, 1, 2].forEach(function (ax) {
+            let lo = Infinity, hi = -Infinity;
+            frame.forEach(function (p) { lo = Math.min(lo, p[ax]); hi = Math.max(hi, p[ax]); });
+            ranges[ax] = isFinite(hi - lo) ? hi - lo : 0;
+        });
+        const order = [0, 1, 2].sort(function (a, b) { return ranges[b] - ranges[a]; });
+        return [order[0], order[1]];
+    }
+
+    function trajectorySvgMarkup(frame, meta, axes, height) {
+        const w = 420, hPx = height || 260, pad = 18;
+        const ax = axes[0], ay = axes[1];
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        frame.forEach(function (p) {
+            minX = Math.min(minX, p[ax]); maxX = Math.max(maxX, p[ax]);
+            minY = Math.min(minY, p[ay]); maxY = Math.max(maxY, p[ay]);
+        });
+        if (!isFinite(minX)) return '';
+        const spanX = Math.max(maxX - minX, 1e-6);
+        const spanY = Math.max(maxY - minY, 1e-6);
+        const scale = Math.min((w - 2 * pad) / spanX, (hPx - 2 * pad) / spanY);
+        const offX = (w - spanX * scale) / 2;
+        const offY = (hPx - spanY * scale) / 2;
+        const labels = ['x', 'y', 'z'];
+        const parts = [
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + hPx + '" width="' + w + '" height="' + hPx + '" class="pa-traj-svg">',
+            '<rect x="0" y="0" width="' + w + '" height="' + hPx + '" rx="10" fill="#14171c"/>',
+        ];
+        for (let g = 1; g < 4; g += 1) {
+            const gx = pad + (w - 2 * pad) * g / 4;
+            const gy = pad + (hPx - 2 * pad) * g / 4;
+            parts.push('<line x1="' + gx.toFixed(1) + '" y1="' + pad + '" x2="' + gx.toFixed(1) + '" y2="' + (hPx - pad) + '" stroke="rgba(255,255,255,0.06)"/>');
+            parts.push('<line x1="' + pad + '" y1="' + gy.toFixed(1) + '" x2="' + (w - pad) + '" y2="' + gy.toFixed(1) + '" stroke="rgba(255,255,255,0.06)"/>');
+        }
+        frame.forEach(function (p, idx) {
+            const el = String((meta && meta[idx]) || 'C').toUpperCase();
+            const color = TRAJ_ELEMENT_COLORS[el] || '#adb5bd';
+            const cx = offX + (p[ax] - minX) * scale;
+            const cy = hPx - (offY + (p[ay] - minY) * scale);
+            const r = el === 'H' ? 1.6 : 2.6;
+            parts.push('<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="' + r + '" fill="' + color + '" fill-opacity="0.9"/>');
+        });
+        parts.push('<text x="' + pad + '" y="' + (hPx - 5) + '" fill="#8f887d" font-size="10">' + labels[ax] + ' →</text>');
+        parts.push('<text x="5" y="' + (pad + 10) + '" fill="#8f887d" font-size="10">' + labels[ay] + ' ↑</text>');
+        parts.push('</svg>');
+        return parts.join('');
+    }
+
+    function renderTrajectoryArtifact(content, title, isFull) {
+        const parsed = parseTrajectoryPreview(content);
+        if (!parsed.frames.length) {
+            return h('div', { class: 'pa-traj-wrap' }, [
+                h('p', { class: 'pa-muted', text: 'No coordinate frames could be previewed. Showing raw content.' }),
+                h('pre', { class: 'pa-art-code', text: String(content || '').slice(0, 200000) }),
+            ]);
+        }
+        const frames = parsed.frames;
+        const nAtoms = Math.max.apply(null, frames.slice(0, 8).map(function (f) { return f.length; }));
+        const axes = trajectoryAxes(frames[0]);
+        let idx = 0;
+        let timer = null;
+        const stage = h('div', { class: 'pa-traj-stage' });
+        const draw = function () {
+            stage.innerHTML = trajectorySvgMarkup(frames[idx], parsed.meta, axes, isFull ? 320 : 180);
+            if (frameLabel) frameLabel.textContent = 'Frame ' + (idx + 1) + ' / ' + frames.length;
+        };
+        const frameLabel = h('span', { class: 'pa-traj-frame-label pa-muted', text: 'Frame 1 / ' + frames.length });
+        const wrap = h('div', { class: 'pa-traj-wrap' }, [
+            h('div', { class: 'pa-sim-chips' }, [
+                h('span', { class: 'pa-sim-chip', text: frames.length + ' frame(s)' }),
+                h('span', { class: 'pa-sim-chip', text: nAtoms + ' atom(s)' }),
+                h('span', { class: 'pa-sim-chip', text: (parsed.format || 'trajectory').toUpperCase() }),
+                h('span', { class: 'pa-sim-chip', text: 'view: ' + ['x', 'y', 'z'][axes[0]] + '/' + ['x', 'y', 'z'][axes[1]] + ' projection' }),
+            ]),
+            stage,
+        ]);
+        if (isFull && frames.length > 1) {
+            const slider = h('input', { type: 'range', min: '0', max: String(frames.length - 1), value: '0', class: 'pa-traj-slider', 'aria-label': 'Trajectory frame' });
+            slider.addEventListener('input', function () { idx = parseInt(slider.value, 10) || 0; draw(); });
+            const playBtn = h('button', { type: 'button', class: 'pa-btn pa-btn-sm', text: 'Play' });
+            playBtn.addEventListener('click', function () {
+                if (timer) { clearInterval(timer); timer = null; playBtn.textContent = 'Play'; return; }
+                playBtn.textContent = 'Pause';
+                timer = setInterval(function () {
+                    idx = (idx + 1) % frames.length;
+                    slider.value = String(idx);
+                    draw();
+                }, 280);
+            });
+            wrap.appendChild(h('div', { class: 'pa-traj-controls' }, [playBtn, slider, frameLabel]));
+        } else if (frames.length > 1) {
+            wrap.appendChild(h('div', { class: 'pa-traj-controls' }, [frameLabel, h('span', { class: 'pa-muted', text: '· open the artifact to step through frames' })]));
+        }
+        draw();
+        return wrap;
+    }
+
+    function _simStatusTone(status) {
+        const s = String(status || '').toLowerCase();
+        if (s === 'completed') return 'is-completed';
+        if (s === 'failed' || s === 'timed_out') return 'is-failed';
+        if (s === 'cancelled') return 'is-cancelled';
+        if (s === 'running') return 'is-running';
+        return 'is-prepared';
+    }
+
+    function _metricEntries(obj, limit) {
+        const out = [];
+        Object.keys(obj || {}).forEach(function (k) {
+            const v = obj[k];
+            if (v == null || typeof v === 'object') return;
+            out.push([k, v]);
+        });
+        return out.slice(0, limit || 18);
+    }
+
+    function _formatMetricValue(v) {
+        if (typeof v === 'boolean') return v ? 'yes' : 'no';
+        if (typeof v === 'number') {
+            if (!isFinite(v)) return String(v);
+            if (Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001)) return v.toExponential(3);
+            return String(Math.round(v * 1e4) / 1e4);
+        }
+        return String(v);
+    }
+
+    function renderSimulationArtifact(content, title, isFull) {
+        let doc = null;
+        try { doc = JSON.parse(String(content || '')); } catch (err) { doc = null; }
+        if (!doc || typeof doc !== 'object') {
+            return renderJsonArtifact(content, isFull);
+        }
+        const metrics = (doc.metrics && typeof doc.metrics === 'object') ? doc.metrics : {};
+        const params = (doc.params && typeof doc.params === 'object') ? doc.params : {};
+        const warnings = [].concat(doc.warnings || (doc.results && doc.results.warnings) || []);
+        const wrap = h('div', { class: 'pa-sim-wrap' });
+        wrap.appendChild(h('div', { class: 'pa-sim-head' }, [
+            h('span', { class: 'pa-sim-badge ' + _simStatusTone(doc.status), text: String(doc.status || 'unknown') }),
+            h('span', { class: 'pa-sim-chip', text: String(doc.engine || 'engine') }),
+            doc.simulation_id ? h('span', { class: 'pa-sim-chip pa-sim-mono', text: String(doc.simulation_id) }) : null,
+            doc.finished_at ? h('span', { class: 'pa-muted', text: 'finished ' + String(doc.finished_at) }) : null,
+        ]));
+        if (doc.title) wrap.appendChild(h('div', { class: 'pa-sim-subtitle', text: String(doc.title) }));
+        const entries = _metricEntries(metrics, isFull ? 24 : 6);
+        if (entries.length) {
+            const grid = h('div', { class: 'pa-metrics-grid' });
+            entries.forEach(function (pair) {
+                grid.appendChild(h('div', { class: 'pa-metric-card' }, [
+                    h('span', { class: 'pa-metric-key', text: pair[0] }),
+                    h('strong', { class: 'pa-metric-val', text: _formatMetricValue(pair[1]) }),
+                ]));
+            });
+            wrap.appendChild(h('h4', { class: 'pa-sim-section-title', text: 'Metrics' }));
+            wrap.appendChild(grid);
+        }
+        if (isFull && Object.keys(params).length) {
+            const pgrid = h('div', { class: 'pa-sim-params' });
+            _metricEntries(params, 16).forEach(function (pair) {
+                pgrid.appendChild(h('span', { class: 'pa-sim-param' }, [
+                    h('span', { class: 'pa-muted', text: pair[0] + ': ' }),
+                    h('span', { text: _formatMetricValue(pair[1]) }),
+                ]));
+            });
+            if (pgrid.childNodes.length) {
+                wrap.appendChild(h('h4', { class: 'pa-sim-section-title', text: 'Parameters' }));
+                wrap.appendChild(pgrid);
+            }
+        }
+        if (warnings.length) {
+            const wlist = h('ul', { class: 'pa-sim-warnings' });
+            warnings.slice(0, isFull ? 20 : 3).forEach(function (w) { wlist.appendChild(h('li', { text: String(w) })); });
+            wrap.appendChild(h('h4', { class: 'pa-sim-section-title', text: 'Warnings' }));
+            wrap.appendChild(wlist);
+        }
+        if (isFull && doc.results && doc.results.stdout_tail) {
+            wrap.appendChild(h('details', { class: 'pa-sim-details' }, [
+                h('summary', { text: 'Sandbox stdout tail' }),
+                h('pre', { class: 'pa-art-code', text: String(doc.results.stdout_tail).slice(0, 12000) }),
+            ]));
+        }
+        if (isFull) {
+            wrap.appendChild(h('details', { class: 'pa-sim-details' }, [
+                h('summary', { text: 'Raw simulation record (JSON)' }),
+                h('div', { class: 'pa-sim-raw' }, [renderJsonArtifact(content, true)]),
+            ]));
+        }
+        return wrap;
+    }
+
+    function renderMetricsArtifact(content, title, isFull) {
+        let doc = null;
+        try { doc = JSON.parse(String(content || '')); } catch (err) { doc = null; }
+        if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+            return renderJsonArtifact(content, isFull);
+        }
+        const wrap = h('div', { class: 'pa-metrics-wrap' });
+        const scalarKeys = [];
+        Object.keys(doc).forEach(function (k) {
+            const v = doc[k];
+            if (v == null || typeof v === 'object') return;
+            if (k === 'warnings' || k === 'top_bitstrings') return;
+            scalarKeys.push([k, v]);
+        });
+        if (scalarKeys.length) {
+            const grid = h('div', { class: 'pa-metrics-grid' });
+            scalarKeys.slice(0, isFull ? 30 : 8).forEach(function (pair) {
+                const isConv = pair[0] === 'converged';
+                grid.appendChild(h('div', { class: 'pa-metric-card' + (isConv ? (pair[1] ? ' is-good' : ' is-bad') : '') }, [
+                    h('span', { class: 'pa-metric-key', text: pair[0] }),
+                    h('strong', { class: 'pa-metric-val', text: _formatMetricValue(pair[1]) }),
+                ]));
+            });
+            wrap.appendChild(grid);
+        }
+        const series = Array.isArray(doc.rmsd_a) ? doc.rmsd_a : (Array.isArray(doc.probabilities) ? null : null);
+        if (series && series.length > 1) {
+            const vals = series.map(Number).filter(isFinite);
+            if (vals.length > 1) {
+                let min = Math.min.apply(null, vals), max = Math.max.apply(null, vals);
+                const w = 460, hPx = 150, pad = 14;
+                const span = Math.max(max - min, 1e-6);
+                const pts = vals.map(function (v, i) {
+                    const x = pad + (w - 2 * pad) * i / (vals.length - 1);
+                    const y = hPx - pad - (hPx - 2 * pad) * (v - min) / span;
+                    return x.toFixed(1) + ',' + y.toFixed(1);
+                }).join(' ');
+                const plot = h('div', { class: 'pa-metrics-plot' });
+                plot.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + hPx + '" width="' + w + '" height="' + hPx + '" class="pa-sim-svg">' +
+                    '<rect width="' + w + '" height="' + hPx + '" rx="10" fill="#14171c"/>' +
+                    '<polyline fill="none" stroke="#22d3ee" stroke-width="2" points="' + pts + '"/>' +
+                    '<text x="' + pad + '" y="12" fill="#8f887d" font-size="10">RMSD (Å) · min ' + min.toFixed(3) + ' · max ' + max.toFixed(3) + '</text></svg>';
+                wrap.appendChild(h('h4', { class: 'pa-sim-section-title', text: 'RMSD trace' }));
+                wrap.appendChild(plot);
+            }
+        }
+        if (Array.isArray(doc.top_rmsf_residues) && doc.top_rmsf_residues.length && isFull) {
+            const tbl = h('table', { class: 'pa-art-table' }, [
+                h('thead', {}, [h('tr', {}, [h('th', { text: 'Residue' }), h('th', { text: 'RMSF (Å)' })])]),
+            ]);
+            const tb = h('tbody', {});
+            doc.top_rmsf_residues.slice(0, 15).forEach(function (r) {
+                tb.appendChild(h('tr', {}, [
+                    h('td', { text: String(r.residue || r.resname || '') }),
+                    h('td', { class: 'is-num', text: _formatMetricValue(r.rmsf_a != null ? r.rmsf_a : r.rmsf) }),
+                ]));
+            });
+            tbl.appendChild(tb);
+            wrap.appendChild(h('h4', { class: 'pa-sim-section-title', text: 'Top flexible residues' }));
+            wrap.appendChild(h('div', { class: 'pa-art-table-wrap' }, [tbl]));
+        }
+        if (Array.isArray(doc.warnings) && doc.warnings.length) {
+            const wlist = h('ul', { class: 'pa-sim-warnings' });
+            doc.warnings.slice(0, isFull ? 20 : 3).forEach(function (w) { wlist.appendChild(h('li', { text: String(w) })); });
+            wrap.appendChild(h('h4', { class: 'pa-sim-section-title', text: 'Warnings' }));
+            wrap.appendChild(wlist);
+        }
+        if (isFull) {
+            wrap.appendChild(h('details', { class: 'pa-sim-details' }, [
+                h('summary', { text: 'Raw metrics JSON' }),
+                h('div', { class: 'pa-sim-raw' }, [renderJsonArtifact(content, true)]),
+            ]));
+        }
+        return wrap;
     }
 
     function utf8Base64(text) {
@@ -7911,6 +8285,15 @@
         if ((kind === 'pdb' || kind === 'cif' || kind === 'sdf') && isFull) {
             return renderStructure(item);
         }
+        if (kind === 'trajectory') {
+            return renderTrajectoryArtifact(content, item.title, isFull);
+        }
+        if (kind === 'simulation') {
+            return renderSimulationArtifact(content, item.title, isFull);
+        }
+        if (kind === 'metrics') {
+            return renderMetricsArtifact(content, item.title, isFull);
+        }
         if (kind === 'smiles' && isFull) {
             return renderMolecules(item);
         }
@@ -8143,7 +8526,7 @@
             ]),
             h('span', { class: 'pa-art-card-open', text: 'Open' }),
         ]));
-        if (event.content && ['markdown', 'csv', 'svg', 'json', 'code', 'text', 'fasta', 'smiles', 'mermaid', 'html', 'image'].indexOf(event.kind) >= 0) {
+        if (event.content && ['markdown', 'csv', 'svg', 'json', 'code', 'text', 'fasta', 'smiles', 'mermaid', 'html', 'image', 'trajectory', 'simulation', 'metrics'].indexOf(event.kind) >= 0) {
             const preview = h('div', { class: 'pa-art-card-preview' + (event.kind === 'html' ? ' is-html' : '') }, [renderArtifactBody(event)]);
             card.appendChild(preview);
         }
@@ -8201,10 +8584,11 @@
         const matchKind = function (item, flt) {
             if (flt === 'all') return true;
             if (flt === 'helios') return isHeliosArtifact(item);
-            if (flt === 'visual') return ['html', 'svg', 'mermaid', 'image', 'agent_graph'].indexOf(item.kind) >= 0;
+            if (flt === 'visual') return ['html', 'svg', 'mermaid', 'image', 'agent_graph', 'simulation', 'metrics'].indexOf(item.kind) >= 0;
             if (flt === 'tables') return ['csv', 'json'].indexOf(item.kind) >= 0;
             if (flt === 'docs') return ['markdown', 'text'].indexOf(item.kind) >= 0;
-            if (flt === 'bio') return ['pdb', 'cif', 'sdf', 'smiles', 'fasta'].indexOf(item.kind) >= 0;
+            if (flt === 'bio') return ['pdb', 'cif', 'sdf', 'smiles', 'fasta', 'trajectory'].indexOf(item.kind) >= 0;
+            if (flt === 'sim') return ['simulation', 'trajectory', 'metrics'].indexOf(item.kind) >= 0;
             return item.kind === flt;
         };
 
@@ -8254,7 +8638,7 @@
             if (autoPick && first) select(first.uid, first.btn);
         };
 
-        [['all', 'All'], ['helios', '✦ Helios'], ['visual', 'Visual'], ['tables', 'Tables'], ['docs', 'Docs'], ['bio', 'Bio']].forEach(function (pair) {
+        [['all', 'All'], ['helios', '✦ Helios'], ['visual', 'Visual'], ['tables', 'Tables'], ['docs', 'Docs'], ['bio', 'Bio'], ['sim', 'Simulation']].forEach(function (pair) {
             const pbtn = h('button', { type: 'button', class: 'pa-filter-pill' + (pair[0] === 'all' ? ' is-active' : ''), text: pair[1] });
             pbtn.addEventListener('click', function () {
                 activeFilter = pair[0];

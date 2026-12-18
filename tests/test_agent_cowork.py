@@ -110,8 +110,10 @@ def test_catalog_has_cowork_tools_and_unique_names(cowork):
     assert catalog["run_command"]["available"] is True
     login("cosci")
     catalog = {t["name"]: t for t in client.get("/api/agent/tools").get_json()["tools"]}
-    assert catalog["run_command"]["available"] is False
-    status, data = _tool(client, "run_command", {"command": "ls"})
+    # 2026-12-18: every user may run code in the isolated sandbox; the Phonos Shell / phonos CLI stay admin-only
+    assert catalog["run_command"]["available"] is True and catalog["run_python"]["available"] is True
+    assert catalog["phonos_cli"]["available"] is False
+    status, data = _tool(client, "phonos_cli", {"args": "models"})
     assert status == 400 and "administrators" in data["message"]
 
 
@@ -236,7 +238,7 @@ def fake_shell(monkeypatch):
     import phonos_app.agent.approvals as approvals
 
     monkeypatch.setattr(approvals, "redis_client", lambda: None)
-    monkeypatch.setattr(shell_exec, "availability", lambda is_admin: {"available": bool(is_admin), "reason": ""})
+    monkeypatch.setattr(shell_exec, "availability", lambda is_admin, *a, **kw: {"available": bool(is_admin), "reason": ""})
     ran = []
 
     def fake_run(db, **kwargs):

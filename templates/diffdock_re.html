@@ -1,7 +1,7 @@
 {% extends "_configure_base.html" %}
 {% from "partials/_model_badges.html" import runs_at with context %}
 
-{% block model_id %}diffdock-re{% endblock %}
+{% block model_id %}diffdock{% endblock %}
 
 {% block title_i18n %}diffdock.title{% endblock %}
 {% block page_title_text %}Phonos - DiffDock Molecular Docking{% endblock %}
@@ -23,7 +23,7 @@
 
 {% block model_tagline %}<span data-i18n="diffdock.subheading">Diffusion-based protein-ligand docking via MIT DiffDock</span>{% endblock %}
 
-{% block header_badge %}{{ runs_at('diffdock-re') }}{% endblock %}
+{% block header_badge %}{{ runs_at('diffdock') }}{% endblock %}
 
 
 {% block input_sidebar %}
@@ -173,7 +173,7 @@
                 } else if (proteinInputType === 'pdbid') {
                     var pdbId = document.getElementById('pdb-id-input').value.trim();
                     if (!pdbId) { reject(new Error('No PDB ID entered')); return; }
-                    fetch('/api/diffdock-re/fetch-pdb', {
+                    fetch('/api/diffdock/fetch-pdb', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
                         body: JSON.stringify({ pdb_id: pdbId })
@@ -273,7 +273,7 @@
             if (!pdbId) { statusEl.textContent = 'Please enter a PDB ID'; return; }
             statusEl.textContent = 'Fetching...';
             statusEl.style.color = '#a1a1aa';
-            fetch('/api/diffdock-re/fetch-pdb', {
+            fetch('/api/diffdock/fetch-pdb', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
                 body: JSON.stringify({ pdb_id: pdbId })
@@ -361,7 +361,7 @@
                     proteinFormat = 'cif';
                 }
 
-                fetch('/api/diffdock-re/predict', {
+                fetch('/api/diffdock/predict', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
                     body: JSON.stringify({
@@ -394,7 +394,7 @@
         function pollStatus() {
             if (!taskId) return;
             pollTimer = setInterval(function() {
-                fetch('/api/diffdock-re/status/' + encodeURIComponent(taskId), { headers: { 'X-CSRF-Token': getCsrf() } })
+                fetch('/api/diffdock/status/' + encodeURIComponent(taskId), { headers: { 'X-CSRF-Token': getCsrf() } })
                 .then(function(r) { return r.json(); })
                 .then(function(data) {
                     if (data.error) {

@@ -8,6 +8,7 @@ from flask import jsonify, request, session
 from ..app import app
 from ..api_cache import invalidate_api_cache
 from ..helpers import admin_required, get_db
+from ..helpers import fyrefly_cloud_client as fcc
 from ..helpers.security import csrf_protect
 from ..helpers import model_catalog as cat
 from ..helpers import model_deploy as dep
@@ -241,6 +242,11 @@ def api_model_deploy(model_id: str):
         )
     except (ValueError, KeyError) as exc:
         return _err(str(exc))
+    except fcc.RelayError as exc:
+        # A relay refusal (e.g. model not enabled on this relay) or an unreachable relay is a
+        # configuration/upstream failure, not an internal server error: show its message.
+        code = int(getattr(exc, "code", 0) or 0)
+        return _err(str(exc), 400 if 400 <= code < 500 else 502)
     return jsonify({"status": "success", "job_id": job_id})
 
 

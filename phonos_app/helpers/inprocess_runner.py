@@ -38,11 +38,11 @@ RUNNERS: Dict[str, tuple] = {
     "boltz2-enhanced": ("boltz2_enhanced_worker.py", "process_boltz2_enhanced_job"),
     "openfold3": ("openfold3_worker.py", "process_openfold3_job"),
     "type-12": ("rfdiffusion_worker.py", "process_rfdiffusion_job"),
-    "diffdock-re": ("diffdock_re_worker.py", "process_diffdock_re_job"),
-    "proteinmpnn-re": ("proteinmpnn_re_worker.py", "process_proteinmpnn_job"),
-    "esmfold-re": ("esmfold_re_worker.py", "process_esmfold_re_job"),
-    "alphafold2-re": ("alphafold2_re_worker.py", "process_alphafold2_re_job"),
-    "alphafold2-re-multimer": ("alphafold2_re_multimer_worker.py", "process_alphafold2_multimer_job"),
+    "diffdock": ("diffdock_re_worker.py", "process_diffdock_re_job"),
+    "proteinmpnn": ("proteinmpnn_re_worker.py", "process_proteinmpnn_job"),
+    "esmfold": ("esmfold_re_worker.py", "process_esmfold_re_job"),
+    "alphafold2": ("alphafold2_re_worker.py", "process_alphafold2_re_job"),
+    "chai1": ("chai1_worker.py", "process_chai1_job"),
     "evo2": ("evo2_worker.py", "process_evo2_job"),
     "molmim": ("molmim_worker.py", "process_molmim_job"),
     "genmol": ("genmol_worker.py", "process_genmol_job"),
@@ -50,6 +50,18 @@ RUNNERS: Dict[str, tuple] = {
     "cellgemma": ("cellgemma_worker.py", "process_cellgemma_job"),
     "alphagenome": ("alphagenome_worker.py", "process_alphagenome_job"),
 }
+
+
+def canonical_model_type(model_type: Optional[str]) -> Optional[str]:
+    """Map legacy built-in ids (``type-9``, ``esmfold-re``) onto the current model id."""
+    if not model_type:
+        return model_type
+    try:
+        from .models import canonical_model_id
+
+        return canonical_model_id(str(model_type).strip())
+    except Exception:  # noqa: BLE001
+        return model_type
 
 
 def enabled() -> bool:
@@ -70,6 +82,7 @@ def _redis():
 
 def has_live_worker(model_type: str, r=None) -> bool:
     """Whether a worker for ``model_type`` sent a heartbeat recently (and so will take the job)."""
+    model_type = canonical_model_type(model_type) or model_type
     r = r if r is not None else _redis()
     if r is None:
         return False
@@ -95,6 +108,7 @@ def has_live_worker(model_type: str, r=None) -> bool:
 
 def should_run_in_process(model_type: str, r=None) -> bool:
     """True when the server should run this job itself instead of queueing it."""
+    model_type = canonical_model_type(model_type) or model_type
     return enabled() and model_type in RUNNERS and not has_live_worker(model_type, r)
 
 
@@ -117,6 +131,7 @@ def _fresh_endpoints() -> None:
 def _load_worker(model_type: str) -> Callable[..., Dict[str, Any]]:
     """A fresh copy of the worker module, so it reads the endpoint configured right now."""
     _fresh_endpoints()
+    model_type = canonical_model_type(model_type) or model_type
     filename, func = RUNNERS[model_type]
     path = os.path.join(_PRODUCTION_DIR, filename)
     spec = importlib.util.spec_from_file_location(f"phonos_inprocess_{filename[:-3]}", path)
@@ -167,6 +182,7 @@ def catalog_id(model_type: Optional[str]) -> Optional[str]:
 
     if not model_type:
         return None
+    model_type = canonical_model_type(model_type) or model_type
     if model_type in CATALOG_BY_ID:
         return model_type
     return next((mid for mid, m in CATALOG_BY_ID.items() if model_type in (m.get("builtin_ids") or [])), None)
@@ -245,6 +261,8 @@ def _endpoint_candidate_ids(model_type: Optional[str]) -> tuple[str, ...]:
         if s and s not in seen:
             seen.append(s)
 
+    _add(model_type)
+    model_type = canonical_model_type(model_type) or model_type
     _add(model_type)
     mid = catalog_id(model_type)
     _add(mid)
@@ -379,7 +397,7 @@ def run_job(app, job_payload: Dict[str, Any]) -> None:
     from .listeners import _clear_job_progress, handle_job_status_update
 
     job_id = job_payload.get("job_id")
-    model_type = job_payload.get("model")
+    model_type = canonical_model_type(job_payload.get("model")) or job_payload.get("model")
     worker_id = f"inprocess-{socket.gethostname()}"
     r = _redis()
 
@@ -501,7 +519,7 @@ def start(app, job_payload: Dict[str, Any]) -> None:
 
 def dispatch(app, job_payload: Dict[str, Any], r: Optional[Any] = None) -> str:
     """Send a job where it can run: ``'inprocess'`` (this server) or ``'queued'`` (a worker)."""
-    model_type = job_payload.get("model")
+    model_type = canonical_model_type(job_payload.get("model")) or job_payload.get("model")
     req_backend = _requested_backend(job_payload)
     if req_backend == "local_worker" and has_live_worker(model_type, r):
         (r if r is not None else _redis_required()).lpush("queue:new_jobs", json.dumps(job_payload))

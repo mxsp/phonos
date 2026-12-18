@@ -171,17 +171,19 @@ def test_docs_redirects_to_api_docs(app, fixture_user, path):
     assert resp.headers['Location'].endswith('/api-docs')
 
 
-@pytest.mark.parametrize('path,model_id', [
-    ('/esmfold-re', 'esmfold-re'),
-    ('/alphafold2-re', 'alphafold2-re'),
+@pytest.mark.parametrize('path,target', [
+    ('/esmfold-re', '/esmfold'),
+    ('/alphafold2-re', '/alphafold2'),
+    ('/diffdock-re', '/diffdock'),
+    ('/proteinmpnn-re', '/proteinmpnn'),
 ])
-def test_retired_model_pages_redirect_to_dashboard(app, fixture_user, path, model_id):
+def test_legacy_model_pages_redirect_to_canonical(app, fixture_user, path, target):
     client = app.test_client()
     with client.session_transaction() as sess:
         sess['user_id'] = fixture_user['id']
     resp = client.get(path, follow_redirects=False)
     assert resp.status_code == 302
-    assert resp.headers['Location'].endswith(f'/dashboard?retired={model_id}#submit-job')
+    assert resp.headers['Location'].endswith(target)
 
 
 @pytest.mark.parametrize('path', [

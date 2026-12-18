@@ -653,6 +653,17 @@ _INSTALL_HEAD = r"""
 set -e
 S="sudo -n"; [ "$(id -u)" = 0 ] && S=""
 apt_get() { $S env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 apt-get -o DPkg::Lock::Timeout=120 -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confold -qq "$@"; }
+apt_update() {
+  i=1
+  while [ "$i" -le 5 ]; do
+    if apt_get update; then return 0; fi
+    echo "Package list update failed (attempt $i/5); retrying in $((i * 10))s..."
+    sleep $((i * 10))
+    i=$((i + 1))
+  done
+  echo "Package list update still failing after 5 attempts; continuing with the existing package lists"
+  return 0
+}
 """
 _INSTALL_PARTS = {
     "python": r"""
@@ -680,7 +691,7 @@ curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | $S gpg --dearmo
 curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
   | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
   | $S tee /etc/apt/sources.list.d/nvidia-container-toolkit.list >/dev/null
-apt_get update
+apt_update
 apt_get install -y nvidia-container-toolkit
 $S nvidia-ctk runtime configure --runtime=docker
 $S systemctl restart docker
@@ -701,7 +712,7 @@ $S systemctl reload ssh 2>/dev/null || $S systemctl reload sshd 2>/dev/null || t
 def install_script(items: List[str]) -> str:
     parts = [_INSTALL_PARTS[i] for i in ("python", "curl", "driver", "docker", "docker_group", "toolkit") if i in items]
     needs_apt = any(i in items for i in ("python", "curl", "driver", "docker", "toolkit"))
-    update = 'echo "Updating the package lists"\napt_get update\n' if needs_apt else ""
+    update = 'echo "Updating the package lists"\napt_update\n' if needs_apt else ""
     return _INSTALL_HEAD + update + "".join(parts) + _KEEPALIVE + 'echo "install_done=1"\n'
 
 

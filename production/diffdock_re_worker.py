@@ -29,10 +29,10 @@ except ImportError:
 
 # Configuration
 try:
-    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
+    from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job, is_nvidia_url as _is_nvidia_url
 except ImportError:  # pragma: no cover - run as a package
-    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
-NVIDIA_DIFFDOCK_URL = _nim_url(('diffdock-re', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
+    from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job, is_nvidia_url as _is_nvidia_url
+NVIDIA_DIFFDOCK_URL = _nim_url(('diffdock', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
 NVIDIA_STATUS_URL = os.getenv(
     "DIFFDOCK_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"
@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover
     from production.nvidia_key import NVIDIA_API_KEY
 
 # Worker settings
-WORKER_TYPE = "diffdock-re"
+WORKER_TYPE = "diffdock"
 HEARTBEAT_INTERVAL = 30
 NODE_CONFIG_FILE = 'node_config_diffdock_re.json'
 JOB_RESULTS_QUEUE = "queue:job_results"
@@ -276,7 +276,7 @@ def setup_logging(worker_id: str):
     """Configure logging for the worker."""
     logging.basicConfig(
         level=logging.DEBUG,
-        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (diffdock-re) - %(message)s',
+        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (diffdock) - %(message)s',
         handlers=[
             logging.FileHandler(f'diffdock_re_worker_{worker_id}.log'),
             logging.StreamHandler()
@@ -333,8 +333,9 @@ def call_diffdock_re_api(
     # Capture original SMILES before potential SDF conversion (for display on output page)
     _original_smiles = ligand if ligand_file_type == 'smiles' else None
 
-    # NVIDIA cloud API no longer accepts SMILES directly — convert to SDF
-    if ligand_file_type == 'smiles':
+    # NVIDIA's hosted API no longer accepts SMILES directly — convert to SDF there only.
+    # Self-hosted DiffDock-L (including FyreFly Cloud GPU/CPU) accepts SMILES natively.
+    if ligand_file_type == 'smiles' and _is_nvidia_url(NVIDIA_DIFFDOCK_URL):
         try:
             ligand = smiles_to_sdf(ligand)
             ligand_file_type = 'sdf'
@@ -510,7 +511,7 @@ def process_diffdock_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
     result = {
         'job_id': job_id,
         'status': 'error',
-        'model_used': 'diffdock-re',
+        'model_used': 'diffdock',
         'worker_id': worker_id
     }
 

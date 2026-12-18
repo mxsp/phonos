@@ -18,6 +18,7 @@ from . import api_local_databases  # noqa: F401 - Model Library: downloadable da
 from . import api_shell  # noqa: F401 - Phonos Shell: terminal drawer + resettable CLI container
 from . import api_dependencies  # noqa: F401 - Server Settings / setup wizard: install & relaunch dependencies
 from .api_admin import *  # noqa: F401,F403 - Admin and stats routes
+from . import api_login_notice  # noqa: F401 - One-time login popup set by an administrator
 from .api_trusted_tester import *  # noqa: F401,F403 - Trusted Tester Program (apply, review, graduate)
 from .api_teams import *  # noqa: F401,F403 - Team and organization routes
 from .api_projects import *  # noqa: F401,F403 - Project management routes
@@ -48,6 +49,7 @@ from .api_diffdock_re import *  # noqa: F401,F403 - DiffDock-RE molecular dockin
 from .api_proteinmpnn_re import *  # noqa: F401,F403 - ProteinMPNN-RE sequence design (NVIDIA NIM)
 from .api_molmim import *  # noqa: F401,F403 - MolMIM molecule generation (NVIDIA NIM)
 from .api_alphafold2_re import *  # noqa: F401,F403 - AlphaFold2-RE structure prediction (NVIDIA NIM)
+from .api_chai1 import *  # noqa: F401,F403 - Chai-1 biomolecular complex structure prediction
 from .api_alphagenome import *  # noqa: F401,F403 - AlphaGenome regulatory genomics routes
 from .api_tools import *  # noqa: F401,F403 - Notebook IDE and IoT Device Bridge routes
 from .api_model_io import *  # noqa: F401,F403 - Output->input chaining (imports helpers from api_files)

@@ -22,12 +22,12 @@ try:
 except Exception:  # pragma: no cover - minimal worker environments
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
-NVIDIA_ESMFOLD_RE_URL = _nim_url(('esmfold-re', 'type-0'), "ESMFOLD_RE_API_URL", "https://health.api.nvidia.com/v1/biology/meta/esmfold")
+NVIDIA_ESMFOLD_RE_URL = _nim_url(('esmfold', 'type-0'), "ESMFOLD_RE_API_URL", "https://health.api.nvidia.com/v1/biology/meta/esmfold")
 
 
 def current_nvidia_esmfold_re_url() -> str:
     """NVIDIA_ESMFOLD_RE_URL as configured right now (the constant above is its value when the server started)."""
-    return _live_url(('esmfold-re', 'type-0'), "ESMFOLD_RE_API_URL", "https://health.api.nvidia.com/v1/biology/meta/esmfold")
+    return _live_url(('esmfold', 'type-0'), "ESMFOLD_RE_API_URL", "https://health.api.nvidia.com/v1/biology/meta/esmfold")
 
 NVIDIA_STATUS_URL = os.getenv(
     "ESMFOLD_RE_STATUS_URL",
@@ -136,6 +136,7 @@ def _cloudflare_error(status_code: int = 502) -> tuple:
 # PAGE ROUTE
 # ============================================================================
 
+@app.route('/esmfold')
 @app.route('/esmfold-re')
 @login_required
 def esmfold_re_page():
@@ -151,10 +152,11 @@ def esmfold_re_page():
 # API ROUTES
 # ============================================================================
 
+@app.route('/api/esmfold/predict', methods=['POST'])
 @app.route('/api/esmfold-re/predict', methods=['POST'])
 @login_required
 @csrf_protect
-@model_access_required("esmfold-re")
+@model_access_required("esmfold")
 def esmfold_re_predict():
     """
     Predict protein structure using ESMFold-RE (NVIDIA NIM).
@@ -255,7 +257,7 @@ def esmfold_re_predict():
                     'user_id': session['user_id'],
                     'started_at': time.time()
                 })
-                r.setex(f"esmfold-re:task:{nvcf_reqid}", 28800, task_meta)
+                r.setex(f"esmfold:task:{nvcf_reqid}", 28800, task_meta)
             except Exception as redis_err:
                 logger.warning(f"ESMFold-RE Redis store failed: {redis_err}")
 
@@ -286,6 +288,7 @@ def esmfold_re_predict():
         return _cloudflare_error(520)
 
 
+@app.route('/api/esmfold/status/<task_id>', methods=['GET'])
 @app.route('/api/esmfold-re/status/<task_id>', methods=['GET'])
 @login_required
 def esmfold_re_status(task_id):
@@ -300,7 +303,7 @@ def esmfold_re_status(task_id):
         task_meta = None
         try:
             r = get_redis_connection()
-            raw = r.get(f"esmfold-re:task:{task_id}")
+            raw = r.get(f"esmfold:task:{task_id}")
             if raw:
                 task_meta = json.loads(raw)
         except Exception as redis_err:
@@ -347,7 +350,7 @@ def esmfold_re_status(task_id):
             # Remove task from Redis
             try:
                 r = get_redis_connection()
-                r.delete(f"esmfold-re:task:{task_id}")
+                r.delete(f"esmfold:task:{task_id}")
             except Exception:
                 pass
 
@@ -358,7 +361,7 @@ def esmfold_re_status(task_id):
             # Task expired or not found
             try:
                 r = get_redis_connection()
-                r.delete(f"esmfold-re:task:{task_id}")
+                r.delete(f"esmfold:task:{task_id}")
             except Exception:
                 pass
             return jsonify({'error': True, 'message': 'Task expired or not found'}), 404
@@ -372,13 +375,14 @@ def esmfold_re_status(task_id):
         return _cloudflare_error(520)
 
 
+@app.route('/api/esmfold/info', methods=['GET'])
 @app.route('/api/esmfold-re/info', methods=['GET'])
 @login_required
 def esmfold_re_info():
     """Get ESMFold-RE model information."""
     try:
         return jsonify({
-            'model': 'ESMFold-RE',
+            'model': 'ESMFold',
             'provider': 'Meta',
             'description': 'Protein structure prediction from amino acid sequence using ESMFold',
             'max_sequence_length': ESMFOLD_RE_MAX_SEQ_LENGTH,

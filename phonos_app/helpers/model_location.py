@@ -20,12 +20,12 @@ LOCAL_NAMES = {"localhost", "host.docker.internal"}
 
 # Endpoint ids the NIM routes resolve together (see ``nim_url((...))`` in routes/).
 ENDPOINT_ALIASES = [
-    ("alphafold2-re", "type-2"),
+    ("alphafold2", "type-2"),
     ("boltz2-enhanced", "type-9"),
-    ("diffdock-re", "type-3"),
-    ("esmfold-re", "type-0"),
+    ("diffdock", "type-3"),
+    ("esmfold", "type-0"),
     ("evo2", "type-8"),
-    ("proteinmpnn-re", "type-4"),
+    ("proteinmpnn", "type-4"),
 ]
 
 
@@ -458,15 +458,14 @@ CLOUD_PREFIX = "https://health.api.nvidia.com/v1"
 # production/). ``live`` names the route constant that holds the URL the running server uses.
 ENDPOINT_SPECS: Dict[str, Dict[str, Any]] = {
     "type-0": {"env": "ESMFOLD_RE_API_URL", "path": "/biology/meta/esmfold", "live": ("api_esmfold_re", "NVIDIA_ESMFOLD_RE_URL")},
-    "esmfold-re": {"env": "ESMFOLD_RE_API_URL", "path": "/biology/meta/esmfold", "live": ("api_esmfold_re", "NVIDIA_ESMFOLD_RE_URL")},
+    "esmfold": {"env": "ESMFOLD_RE_API_URL", "path": "/biology/meta/esmfold", "live": ("api_esmfold_re", "NVIDIA_ESMFOLD_RE_URL")},
     "type-2": {"env": "ALPHAFOLD2_RE_API_URL", "path": "/biology/deepmind/alphafold2", "live": ("api_alphafold2_re", "NVIDIA_ALPHAFOLD2_RE_URL")},
-    "alphafold2-re": {"env": "ALPHAFOLD2_RE_API_URL", "path": "/biology/deepmind/alphafold2", "live": ("api_alphafold2_re", "NVIDIA_ALPHAFOLD2_RE_URL")},
-    "alphafold2-re-multimer": {"env": "ALPHAFOLD2_RE_MULTIMER_API_URL", "path": "/biology/deepmind/alphafold2-multimer",
-                               "live": ("api_alphafold2_re", "NVIDIA_ALPHAFOLD2_RE_MULTIMER_URL")},
+    "alphafold2": {"env": "ALPHAFOLD2_RE_API_URL", "path": "/biology/deepmind/alphafold2", "live": ("api_alphafold2_re", "NVIDIA_ALPHAFOLD2_RE_URL")},
     "type-3": {"env": "DIFFDOCK_API_URL", "path": "/biology/mit/diffdock", "live": ("api_diffdock_re", "NVIDIA_DIFFDOCK_URL")},
-    "diffdock-re": {"env": "DIFFDOCK_API_URL", "path": "/biology/mit/diffdock", "live": ("api_diffdock_re", "NVIDIA_DIFFDOCK_URL")},
+    "diffdock": {"env": "DIFFDOCK_API_URL", "path": "/biology/mit/diffdock", "live": ("api_diffdock_re", "NVIDIA_DIFFDOCK_URL")},
     "type-4": {"env": "PROTEINMPNN_API_URL", "path": "/biology/ipd/proteinmpnn/predict", "live": ("api_proteinmpnn_re", "NVIDIA_PROTEINMPNN_URL")},
-    "proteinmpnn-re": {"env": "PROTEINMPNN_API_URL", "path": "/biology/ipd/proteinmpnn/predict", "live": ("api_proteinmpnn_re", "NVIDIA_PROTEINMPNN_URL")},
+    "proteinmpnn": {"env": "PROTEINMPNN_API_URL", "path": "/biology/ipd/proteinmpnn/predict", "live": ("api_proteinmpnn_re", "NVIDIA_PROTEINMPNN_URL")},
+    "chai1": {"env": "CHAI1_API_URL", "path": "/biology/chaidiscovery/chai1/predict", "live": ("api_chai1", "CHAI1_URL")},
     "type-8": {"env": "EVO2_API_URL", "path": "/biology/arc/evo2-40b/generate", "live": ("api_evo2", "NVIDIA_EVO2_URL")},
     "evo2": {"env": "EVO2_API_URL", "path": "/biology/arc/evo2-40b/generate", "live": ("api_evo2", "NVIDIA_EVO2_URL")},
     "type-9": {"env": "BOLTZ2_API_URL", "path": "/biology/mit/boltz2/predict", "live": ("api_boltz2", "NVIDIA_BOLTZ2_URL")},

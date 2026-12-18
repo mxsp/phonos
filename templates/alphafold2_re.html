@@ -1,16 +1,16 @@
 {% extends "_configure_base.html" %}
-{% from "partials/_model_badges.html" import retired_badge with context %}
+{% from "partials/_model_badges.html" import runs_at with context %}
 
-{% block model_id %}alphafold2-re{% endblock %}
+{% block model_id %}alphafold2{% endblock %}
 
 {% block title_i18n %}alphafold2re.title{% endblock %}
 {% block page_title_text %}Phonos - AlphaFold2-RE Structure Prediction{% endblock %}
 
 {% block model_icon %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z"/><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-1.98-3A2.5 2.5 0 0 0 14.5 2Z"/></svg>{% endblock %}
-{% block model_name %}<span data-i18n="alphafold2re.heading">AlphaFold2-RE Structure Prediction</span>{% endblock %}
-{% block model_tagline %}<span data-i18n="alphafold2re.subheading">Accelerated AlphaFold2 with configurable MSA databases</span>{% endblock %}
+{% block model_name %}<span data-i18n="alphafold2re.heading">AlphaFold2 (ColabFold) Structure Prediction</span>{% endblock %}
+{% block model_tagline %}<span data-i18n="alphafold2re.subheading">AlphaFold2 through ColabFold with configurable MSA databases</span>{% endblock %}
 
-{% block header_badge %}{{ retired_badge("badge-hosted") }}{% endblock %}
+{% block header_badge %}{{ runs_at('alphafold2') }}{% endblock %}
 
 {% block input_sidebar %}
             <div>
@@ -236,7 +236,7 @@
             var payload = collectParams();
             payload.sequence = seq;
 
-            fetch('/api/alphafold2-re/predict', {
+            fetch('/api/alphafold2/predict', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
                 body: JSON.stringify(payload)
@@ -265,7 +265,7 @@
         function pollStatus() {
             if (!taskId) return;
             pollTimer = setInterval(function() {
-                fetch('/api/alphafold2-re/status/' + encodeURIComponent(taskId), {
+                fetch('/api/alphafold2/status/' + encodeURIComponent(taskId), {
                     headers: { 'X-CSRF-Token': getCsrf() }
                 })
                 .then(function(r) { return r.json(); })

@@ -11,7 +11,8 @@ by a model is different: a prompt injection in a web page or file could steer
 it.  So Pandora's ``run_python`` / ``run_command`` / ``python_session`` run here:
 
 * image ``phonos/sandbox:<recipe digest>`` from ``deploy/sandbox`` (Debian,
-  Python 3.12 with numpy, pandas, scipy, matplotlib, biopython, rdkit …),
+  Python 3.12 with numpy, pandas, scipy, matplotlib, biopython, rdkit and the
+  simulation stack OpenMM, MDAnalysis, ASE, xTB, ParmEd, Qiskit/Aer …),
 * ``NetworkMode: none`` by default; with the *sandbox network* setting a plain
   bridge network (internet only, never the host network),
 * no Phonos credentials in the environment,

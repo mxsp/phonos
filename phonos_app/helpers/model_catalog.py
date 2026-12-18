@@ -25,7 +25,7 @@ CATALOG: List[Dict[str, Any]] = [
         "id": "esmfold",
         "name": "ESMFold",
         "task": "Protein structure from a single sequence",
-        "builtin_ids": ["esmfold-re", "type-0"],
+        "builtin_ids": ["esmfold", "type-0"],
         "api_path": "/biology/meta/esmfold",
         "default_port": 8101,
         "license": "MIT",
@@ -40,7 +40,7 @@ CATALOG: List[Dict[str, Any]] = [
         "id": "proteinmpnn",
         "name": "ProteinMPNN",
         "task": "Sequence design for a given backbone",
-        "builtin_ids": ["proteinmpnn-re", "type-4"],
+        "builtin_ids": ["proteinmpnn", "type-4"],
         "api_path": "/biology/ipd/proteinmpnn/predict",
         "default_port": 8102,
         "license": "MIT",
@@ -70,7 +70,7 @@ CATALOG: List[Dict[str, Any]] = [
         "id": "diffdock",
         "name": "DiffDock-L",
         "task": "Molecular docking (ligand poses)",
-        "builtin_ids": ["diffdock-re", "type-3"],
+        "builtin_ids": ["diffdock", "type-3"],
         "api_path": "/biology/mit/diffdock",
         "default_port": 8104,
         "license": "MIT",
@@ -155,7 +155,7 @@ CATALOG: List[Dict[str, Any]] = [
         "id": "alphafold2",
         "name": "AlphaFold2 (ColabFold)",
         "task": "Protein structure with MSAs",
-        "builtin_ids": ["alphafold2-re", "type-2", "alphafold2-re-multimer"],
+        "builtin_ids": ["alphafold2", "type-2"],
         "api_path": "/biology/deepmind/alphafold2",
         "default_port": 8108,
         "license": "Apache-2.0 code, CC-BY-4.0 weights (ColabFold: MIT)",
@@ -276,7 +276,7 @@ _extend(CATALOG, RUN_SPECS)
 
 # Lowest NVIDIA compute capability the model's GPU kernels run on (flash-attention, bf16 and fused kernels need
 # Ampere, 8.0). Checked before a local deploy, and again inside the container (PHONOS_MIN_COMPUTE_CAPABILITY).
-MIN_COMPUTE_CAPABILITY = {"evo2": "8.0", "openfold3": "8.0", "alphafold3": "8.0", "bioemu2": "7.5"}
+MIN_COMPUTE_CAPABILITY = {"evo2": "8.0", "openfold3": "8.0", "alphafold3": "8.0", "bioemu2": "7.5", "chai1": "8.0"}
 for _m in CATALOG:
     if _m["id"] in MIN_COMPUTE_CAPABILITY:
         _m.setdefault("min_compute_capability", MIN_COMPUTE_CAPABILITY[_m["id"]])

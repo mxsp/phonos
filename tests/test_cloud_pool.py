@@ -184,19 +184,16 @@ def test_platforms_missing_from_the_feed_use_list_prices():
 
 def test_blackwell_only_for_ready_recipes(pool, monkeypatch):
     assert cp.blackwell_ready("boltz2") is True and cp.blackwell_ready("evo2") is True  # TORCH_CUDA / CUDA 12.8 base
-    assert cp.blackwell_ready("diffdock") is False  # third-party image without CUDA 12.8
+    assert cp.blackwell_ready("diffdock") is True  # TORCH_CUDA cu128 wheel replaces the upstream torch build
+    assert cp.blackwell_ready("chai1") is True
+    assert cp.blackwell_ready("alphafold2") is True  # jax[cuda12]
     assert not [o for o in nc.rank_offers(8, max_price=3.0, excluded_prefixes=[], spot_prices=dict(PRICES),
                                           regions=["eu-south1", "eu-north1"], blackwell_ok=False) if o["cc"] >= 10]
-    monkeypatch.setattr(cp, "blackwell_ready", lambda mid: mid != "diffdock")
     pool["driver"].no_capacity.update({("eu-north1", "gpu-l40s-a"), ("eu-north1", "gpu-l40s-d")})
     with pool["app"].app_context():
         cp.request_model(_db(), "boltz2")
     _tick(pool)
     assert pool["driver"].launched[0]["offer"]["platform"] == "gpu-rtx6000-a"  # Blackwell, boltz2 is ready for it
-    with pool["app"].app_context():
-        cp.request_model(_db(), "diffdock")  # would fit, but its image cannot use Blackwell: never co-hosted there
-    _tick(pool)
-    assert len(pool["driver"].launched) == 2 and pool["driver"].launched[1]["offer"]["platform"] == "gpu-h100-sxm"
 
 
 def test_torch_cuda_choice():

@@ -241,7 +241,7 @@ _VIEWER_TOOLS = {
 
 _SHELL_TOOLS = {"run_command", "run_python", "phonos_cli", "python_session"}
 _NOTE_TOOLS = {"save_note", "list_notes", "read_note", "delete_note"}
-_DELEGATE_TOOLS = {"delegate_task", "delegate_parallel", "spawn_team_lead", "spawn_team_parallel", "message_team_lead"}
+_DELEGATE_TOOLS = {"delegate_task", "delegate_parallel", "spawn_team_lead", "spawn_team_parallel", "message_team_lead", "spawn_subgoals"}
 
 
 def _clip(value: Any, limit: int = 240) -> str:

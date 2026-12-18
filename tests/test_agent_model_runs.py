@@ -165,7 +165,7 @@ def test_no_worker_is_not_offline_for_built_in_models(env):
         rfd = rows["type-12"]
         assert rfd["ready"] and rfd["mode"] == "in_process" and rfd["workers"] == 0
         assert "worker_count 0 is normal" in rfd["note"]
-        assert rows["proteinmpnn-re"]["ready"] and rows["type-9"]["ready"]
+        assert rows["proteinmpnn"]["ready"] and rows["type-9"]["ready"]
         # a model the admin switched off stays not ready, with the reason
         runtime = execute_tool(_ctx(uid), "get_model_runtime", {"model_ids": ["type-12"]})
         assert runtime["models"][0]["ready"] is True and runtime["models"][0]["mode"] == "in_process"
@@ -194,7 +194,7 @@ def test_guide_and_recipes_cover_the_models(env):
         assert {f["name"] for f in guide["fields"]} >= {"contigs", "hotspot_res", "num_designs"}
         assert {"protein_binder", "small_molecule_binder"} <= set(guide["recipes"])
         listing = execute_tool(_ctx(uid), "model_guide", {})
-        assert {"type-12", "proteinmpnn-re", "type-9", "diffdock-re"} <= {m["id"] for m in listing["models"]}
+        assert {"type-12", "proteinmpnn", "type-9", "diffdock"} <= {m["id"] for m in listing["models"]}
         for name in model_runs.RECIPES:
             recipe = execute_tool(_ctx(uid), "design_recipe", {"recipe": name})
             assert recipe["stages"] and all(s["step"] for s in recipe["stages"])
@@ -204,7 +204,7 @@ def test_guide_and_recipes_cover_the_models(env):
                     # a model that is switched off on this installation is reported with a way around it
                     assert stage["ready"] or (stage["blocked_by"] and "ready" in stage), (name, stage)
         binder = execute_tool(_ctx(uid), "design_recipe", {"recipe": "protein_binder"})["stages"]
-        assert [s["ready"] for s in binder if s.get("model") in ("type-12", "proteinmpnn-re", "type-9")] == [True] * 3
+        assert [s["ready"] for s in binder if s.get("model") in ("type-12", "proteinmpnn", "type-9")] == [True] * 3
         with pytest.raises(ToolError) as caught:
             execute_tool(_ctx(uid), "design_recipe", {"recipe": "nonsense"})
         assert "protein_binder" in str(caught.value)
@@ -302,7 +302,7 @@ def test_boltz2_complex_and_sequence_from_a_proteinmpnn_job(env, tmp_path):
         out.write_text(fasta)
         db.execute("INSERT INTO jobs (job_id, project_id, name, model, status, creator_id, output_file) "
                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                   ("job-mpnn", pid, "MPNN", "proteinmpnn-re", "completed", uid, str(out)))
+                   ("job-mpnn", pid, "MPNN", "proteinmpnn", "completed", uid, str(out)))
         db.commit()
         ctx = _ctx(uid)
         checked = execute_tool(ctx, "check_model_run", {
@@ -324,7 +324,7 @@ def test_run_models_validates_everything_before_submitting(env):
     with app.app_context():
         ctx = _ctx(uid)
         _write(uid, "design.pdb", make_pdb())
-        shared = {"model_id": "proteinmpnn-re", "project_id": pid, "workspace_path": "design.pdb"}
+        shared = {"model_id": "proteinmpnn", "project_id": pid, "workspace_path": "design.pdb"}
         with pytest.raises(ToolError) as caught:
             execute_tool(ctx, "run_models", {**shared, "runs": [
                 {"name": "ok", "design_chains": "A", "custom_params": {"num_seq_per_target": 4}},
@@ -346,7 +346,7 @@ def test_docking_takes_smiles_and_strips_the_old_ligand(env):
     with app.app_context():
         _write(uid, "complex.pdb", make_pdb())
         result = execute_tool(_ctx(uid), "run_model", {
-            "model_id": "diffdock-re", "project_id": pid, "workspace_path": "complex.pdb",
+            "model_id": "diffdock", "project_id": pid, "workspace_path": "complex.pdb",
             "ligand_smiles": "CC(=O)OC1=CC=CC=C1C(=O)O", "custom_params": {"num_poses": 5}})
         assert result["ok"]
         params = sent[-1]["params"]
@@ -435,7 +435,7 @@ def test_job_scores_rank_boltz_and_docking(env):
         _job(db, uid, pid, "b2", "type-9", "completed", {"confidence_scores": [0.9], "iptm_scores": [0.88],
                                                          "complex_plddt_scores": [0.91]})
         _job(db, uid, pid, "b3", "type-9", "running")
-        _job(db, uid, pid, "d1", "diffdock-re", "completed", {"pose_confidence": [-2.1, -0.4], "best_confidence": -0.4})
+        _job(db, uid, pid, "d1", "diffdock", "completed", {"pose_confidence": [-2.1, -0.4], "best_confidence": -0.4})
         db.commit()
         table = execute_tool(_ctx(uid), "job_scores", {"job_ids": ["b1", "b2", "b3", "missing"]})
         assert table["ranked_by"] == "iptm"

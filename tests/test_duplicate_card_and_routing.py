@@ -20,9 +20,11 @@ def test_live_builtin_models_do_not_get_a_duplicate_card():
     # These have an active, visible built-in card, so the custom card would be the duplicate.
     for cid in ("boltz2", "diffdock", "proteinmpnn", "evo2", "rfdiffusion", "openfold3", "genmol", "molmim"):
         assert dep.has_live_builtin(CATALOG_BY_ID[cid]) is True, cid
-    # These have no live built-in (all retired, or none), so they keep their custom card.
-    for cid in ("esmfold", "alphafold2", "alphafold3"):
-        assert dep.has_live_builtin(CATALOG_BY_ID[cid]) is False, cid
+    # Canonical cards for ESMFold/AlphaFold2/Chai-1 are live built-ins too.
+    for cid in ("esmfold", "alphafold2", "chai1"):
+        assert dep.has_live_builtin(CATALOG_BY_ID[cid]) is True, cid
+    # AlphaFold3 has no built-in card, so it keeps its custom card.
+    assert dep.has_live_builtin(CATALOG_BY_ID["alphafold3"]) is False
 
 
 def test_register_custom_model_skips_live_builtins():
@@ -52,7 +54,7 @@ def test_register_custom_model_skips_live_builtins():
 
 def test_live_primary_cards_stay_visible():
     # The live primaries are never hidden; retired siblings stay visible for their old results.
-    for mid in ("type-9", "diffdock-re", "proteinmpnn-re", "evo2", "type-12", "openfold3"):
+    for mid in ("type-9", "diffdock", "proteinmpnn", "evo2", "type-12", "openfold3", "esmfold", "alphafold2", "chai1"):
         assert mid not in Config.UI_HIDDEN_MODEL_IDS, mid
 
 

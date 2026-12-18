@@ -43,10 +43,10 @@ Local = deployable from Model Library on your own Docker host.
 |---|---|---|---|---|---|
 | **Boltz-2** (`type-9`) | yes, active | – | yes | yes | MIT. Only model here with predicted **binding affinity**. |
 | **OpenFold3** (`openfold3`) | yes, active | – | yes (40 GB VRAM) | yes (gated HF weights) | Apache-2.0. AlphaFold 3-class; proteins, DNA/RNA, ligands. |
-| **Chai-1** | – | – | yes, Hopper only | yes | Apache-2.0. Complexes with ligands. |
+| **Chai-1** (`chai1`) | – | – | yes (Blackwell-ready) | yes | Apache-2.0. Complexes with proteins, nucleic acids, glycans and ligands. |
 | **AlphaFold 3** (Google DeepMind) | – | weights on request | **no** (databases too large) | yes | CC-BY-NC-SA, non-commercial. Local only. |
-| AlphaFold2 / ColabFold | **retired 2026-09-24** (HTTP 410) | (DeepMind origin) | yes, Hopper only | yes | Multimer via `A:B` chains. Built-ins `alphafold2-re*` are inactive, replacement OpenFold3. |
-| ESMFold | **retired 2026-08-25** | – | yes | yes | MIT. Fast, no MSA. Built-in `esmfold-re` inactive. |
+| **AlphaFold2 / ColabFold** (`alphafold2`) | retired NVIDIA endpoint | (DeepMind origin) | yes (Blackwell-ready) | yes | Single chains or multimer via `A:B` chains / `sequences`; self-hosted or FyreFly Cloud. |
+| **ESMFold** (`esmfold`) | retired NVIDIA endpoint | – | yes | yes | MIT. Fast, no MSA; self-hosted or FyreFly Cloud. |
 | OmegaFold | – | – | yes | yes | Apache-2.0. No MSA. |
 | Protenix | – | – | no recipe | catalog only | Run it yourself, "Use existing server". |
 | Boltz2-Enhanced (`boltz2-enhanced`) | inactive | – | – | – | Superseded by `type-9`. |
@@ -54,18 +54,18 @@ Local = deployable from Model Library on your own Docker host.
 ### Docking, pockets, metals
 | Model | NIM | Google | FyreFly | Local | Status / notes |
 |---|---|---|---|---|---|
-| **DiffDock-L** (`diffdock-re`) | yes, active | – | yes, Hopper only | yes | MIT. Needs a protein structure + ligand. |
+| **DiffDock-L** (`diffdock`) | retired NVIDIA endpoint | – | yes GPU (Blackwell-ready), optional CPU | yes | MIT. Needs a protein structure + ligand; SMILES is passed natively on self-hosted/FyreFly. |
 | GNINA | – | – | yes, Hopper only | yes | Needs a **3D** ligand (SDF), optional box centre. |
 | P2Rank | – | – | yes (CPU) | yes | Pocket finding, seconds per structure. |
 | AutoDock Vina, Uni-Mol Docking | – | – | no recipe | catalog only | |
-| DiffDock v1 (`type-3`), Metal3D (`type-6`) | inactive | – | – | – | `type-3` replaced by `diffdock-re`; Metal3D has no replacement. |
+| DiffDock v1 (`type-3`), Metal3D (`type-6`) | inactive | – | – | – | `type-3` replaced by `diffdock`; Metal3D has no replacement. |
 | **Fold + Dock pipeline** (`type-5`) | yes, active | – | – | – | Sequence + ligand in, docked pose out. |
 
 ### Protein design
 | Model | NIM | Google | FyreFly | Local | Status / notes |
 |---|---|---|---|---|---|
 | **RFdiffusion** (`type-12`) | yes, active | – | yes, Hopper only | yes | New backbones, binder design with hotspots. |
-| **ProteinMPNN** (`proteinmpnn-re`) | yes, active | – | yes | yes | Sequences for a backbone. MIT. |
+| **ProteinMPNN** (`proteinmpnn`) | retired NVIDIA endpoint | – | yes | yes | Sequences for a backbone. MIT; self-hosted or FyreFly Cloud. |
 | LigandMPNN | – | – | yes | yes | Sees ligands, metals, nucleic acids. |
 | ProtGPT2 | – | – | yes | yes | Free-running protein sequence generation. |
 | ProstT5 | – | – | yes | yes | Sequence ↔ Foldseek 3Di tokens, embeddings. |
@@ -103,15 +103,15 @@ Simple mode renders nine plain-language task cards from `static/js/simple_tasks.
 |---|---|---|---|---|---|
 | 1 | **Predict a protein's 3D structure** (`fold`) | Boltz-2 (`type-9`) | OpenFold3 | Sequence (paste, FASTA, UniProt ID), Quality | Fast 2/25/1 · Standard 3/50/1 · High 5/100/3 (recycles / sampling steps / samples) |
 | 2 | **Predict how a drug binds a protein** (`bind`) | Boltz-2 (`type-9`, returns binding affinity) | Chai-1 → OpenFold3 (no affinity) | Protein sequence, Ligand (SMILES), Estimate binding strength toggle, Quality | Affinity steps 200, affinity samples 5 |
-| 3 | **Dock a molecule into a known structure** (`dock`) | DiffDock-L (`diffdock-re`) | — | Project protein structure file, Ligand (SMILES/SDF/MOL2), Quality | Fast 10 poses / 12 steps · Standard 10 / 18 · High 20 / 24 |
+| 3 | **Dock a molecule into a known structure** (`dock`) | DiffDock-L (`diffdock`) | — | Project protein structure file, Ligand (SMILES/SDF/MOL2), Quality | Fast 10 poses / 12 steps · Standard 10 / 18 · High 20 / 24 |
 | 4 | **Design a protein binder** (`binder`) | RFdiffusion (`type-12`) | — | Target structure file, optional chain & hotspots, binder length, designs (1–4) | Automatically builds target contig map (e.g. `A1-150/0 80-80`); 50 steps, noise 1.0 |
-| 5 | **Design sequences for a structure** (`mpnn`) | ProteinMPNN (`proteinmpnn-re`) | LigandMPNN (if ligands/metals present) | Structure file, number of sequences (4) | Temperature 0.1, all chains, random seed |
+| 5 | **Design sequences for a structure** (`mpnn`) | ProteinMPNN (`proteinmpnn`) | LigandMPNN (if ligands/metals present) | Structure file, number of sequences (4) | Temperature 0.1, all chains, random seed |
 | 6 | **Design or improve small molecules** (`molecules`) | MolMIM (NIM) | GenMol (expects fragment mask) | Starting SMILES, count (10), Goal: drug-likeness (QED) or lipophilicity (plogP) | CMA-ES, min similarity 0.3, 10 iterations, 30 particles |
 | 7 | **Generate DNA** (`dna`) | Arc Evo 2 (`evo2`: NIM 40B; FyreFly/local 7B) | — | DNA prompt, length in bases, Creativity (Low/Med/High → temp 0.3/0.7/1.0) | `top_k: 3`, random seed |
 | 8 | **What does this DNA variant do?** (`variant`) | AlphaGenome (Google API) | — | Variant `chr:pos:ref>alt`, Organism, Tissue (defaults to All tissues) | 100 kb window, RNA-seq + DNase + ATAC + CAGE + variant scorers |
 | 9 | **How does a cell respond to a drug or gene knockdown?** (`cell`) | CellGemma (FyreFly GPU or local) | — | Perturbation type, Drug or gene, Cell context, Concentration, control cell | Shown when CellGemma is running or on-demand; temp 0, 2048 tokens, top 50 genes |
 
-**Kept in Advanced mode:** embeddings (`ESM-2`, `AMPLIFY`, `ProtT5`, `ProstT5`, `ChemBERTa-2`, `DNABERT-2`, `Nucleotide Transformer v2`), `ADMET-AI`, `ThermoMPNN`, `REINVENT 4`, `BioEmu-2`, `Foldseek`, `P2Rank`, `GNINA`, `ProtGPT2`, `AlphaFold2/Multimer`, `OmegaFold`, and AlphaGenome ISM/gradient modes. When connected to **FyreFly Cloud**, `phonos_app/helpers/library_cards.py` automatically surfaces 13 curated Model Library models (`omegafold`, `gnina`, `p2rank`, `chai1`, `ligandmpnn`, `admet-ai`, `thermompnn`, `amplify`, `dnabert2`, `reinvent4`, `chemberta`, `esm2`, `foldseek`) as normal **New Job → Advanced** cards that boot on demand on first submission.
+**Kept in Advanced mode:** embeddings (`ESM-2`, `AMPLIFY`, `ProtT5`, `ProstT5`, `ChemBERTa-2`, `DNABERT-2`, `Nucleotide Transformer v2`), `ADMET-AI`, `ThermoMPNN`, `REINVENT 4`, `BioEmu-2`, `Foldseek`, `P2Rank`, `GNINA`, `ProtGPT2`, `AlphaFold2/Multimer`, `OmegaFold`, and AlphaGenome ISM/gradient modes. When connected to **FyreFly Cloud**, `phonos_app/helpers/library_cards.py` automatically surfaces 12 curated Model Library models (`omegafold`, `gnina`, `p2rank`, `ligandmpnn`, `admet-ai`, `thermompnn`, `amplify`, `dnabert2`, `reinvent4`, `chemberta`, `esm2`, `foldseek`); `chai1`, `alphafold2`, `diffdock`, `proteinmpnn` and `esmfold` use their built-in cards as normal **New Job → Advanced** cards that boot on demand on first submission.
 
 ## 4. Advanced mode list: every model, every input
 
@@ -120,20 +120,20 @@ Group each model's form as **Input · Sampling · Output · Expert**. Names are 
 ### Structure and complexes
 - **Boltz-2** `type-9`: Input: molecule_type (protein/dna/rna), cyclic, ligand_input_type (none/smiles/ccd), ligand_smiles, ligand_ccd, predict_affinity. Sampling: recycling_steps, sampling_steps, diffusion_samples, step_scale, sampling_steps_affinity, diffusion_samples_affinity. Expert: without_potentials, write_full_pae, affinity_mw_correction. (Self-hosted adds seed.)
 - **OpenFold3**: molecule_type, msa_input, msa_format (a3m/csv), ligand_input_type, ligand_smiles, ligand_ccd; diffusion_samples; output_format (pdb/cif).
-- **Chai-1** / **AlphaFold 3** (local only): sequence, ligand SMILES; AF3 adds ligand CCD code and `run_data_pipeline` (HMMER MSA search, needs mounted databases).
-- **AlphaFold2 / Multimer** (FyreFly/local; NIM retired): sequence (`A:B` for complexes, up to 6 chains); built-in form also had databases, algorithm, e_value, iterations, num_predictions_per_model, template_searcher, max_msa_sequences, relax_prediction, structure_models_to_relax.
-- **ESMFold**: sequence; num_recycles, return_representations (retired built-in form). **OmegaFold**: sequence.
+- **Chai-1** (`chai1`) / **AlphaFold 3** (local only): sequence, ligand SMILES; AF3 adds ligand CCD code and `run_data_pipeline` (HMMER MSA search, needs mounted databases).
+- **AlphaFold2** (`alphafold2`) (FyreFly/local; NIM retired; multimer supported): sequence (`A:B` for complexes, up to 6 chains); built-in form also had databases, algorithm, e_value, iterations, num_predictions_per_model, template_searcher, max_msa_sequences, relax_prediction, structure_models_to_relax.
+- **ESMFold** (`esmfold`): sequence; num_recycles, return_representations (legacy NIM form). **OmegaFold**: sequence.
 - **Boltz2-Enhanced** fields (inactive) to fold into Boltz-2 Expert if wanted: temperature, noise_scale, use_template, confidence_threshold, bond/symmetry constraints, ensemble_prediction + ensemble_size.
 
 ### Docking and pockets
-- **DiffDock-L** `diffdock-re`: protein (file), ligand, ligand_file_type (sdf/smiles/mol2); num_poses, time_divisions, steps; save_trajectory, is_staged, no_final_step_noise.
+- **DiffDock-L** `diffdock`: protein (file), ligand, ligand_file_type (sdf/smiles/mol2); num_poses, time_divisions, steps; save_trajectory, is_staged, no_final_step_noise.
 - **GNINA**: protein (PDB), ligand (3D SDF/MOL), num_poses; center (x,y,z), size (Å).
 - **P2Rank**: structure. **Foldseek**: query structure, max_hits.
 - **Fold+Dock** `type-5`: sequence; ligand_input_type, ligand / ligand_file; num_recycles, samples_per_complex.
 
 ### Design
 - **RFdiffusion**: contigs, input_pdb or pdb_id, hotspot_res, num_designs, diffusion_steps, noise_scale, partial_T.
-- **ProteinMPNN** `proteinmpnn-re`: input_pdb, pdb_path_chains; num_seq_per_target, sampling_temp, seed; ca_only, use_soluble_model, degraded_batch; pssm_multi, pssm_threshold, pssm_bias_flag.
+- **ProteinMPNN** `proteinmpnn`: input_pdb, pdb_path_chains; num_seq_per_target, sampling_temp, seed; ca_only, use_soluble_model, degraded_batch; pssm_multi, pssm_threshold, pssm_bias_flag.
 - **LigandMPNN**: input_pdb, model_type (ligand/protein/soluble), chains_to_design, redesigned_residues, num_seq_per_target, temperature, seed.
 - **ProtGPT2**: num_sequences, max_tokens, top_k, repetition_penalty, temperature, seed. **ProstT5**: sequence, mode (aa2fold / fold2aa / embedding), num_sequences.
 

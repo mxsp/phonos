@@ -20,25 +20,25 @@ sys.path.insert(0, str(PHONOS_DIR / 'production'))
 
 # New workers configuration
 NEW_WORKERS = {
-    'alphafold2-re': {
+    'alphafold2': {
         'script': 'alphafold2_re_worker.py',
         'config_file': 'node_config_alphafold2_re.json',
-        'worker_type': 'alphafold2-re',
+        'worker_type': 'alphafold2',
         'name': 'AlphaFold2-RE',
         'description': 'Enhanced protein structure prediction',
-        'queue_type': 'alphafold2-re',
+        'queue_type': 'alphafold2',
         'priority': 1,
         'max_instances': 2,
         'memory_gb': 8,
         'gpu_required': True
     },
-    'alphafold2-re-multimer': {
+    'alphafold2': {
         'script': 'alphafold2_re_multimer_worker.py',
         'config_file': 'node_config_alphafold2_re_multimer.json',
-        'worker_type': 'alphafold2-re-multimer',
+        'worker_type': 'alphafold2',
         'name': 'AlphaFold2-RE-Multimer',
         'description': 'Multi-protein complex prediction',
-        'queue_type': 'alphafold2-re-multimer',
+        'queue_type': 'alphafold2',
         'priority': 1,
         'max_instances': 1,
         'memory_gb': 16,

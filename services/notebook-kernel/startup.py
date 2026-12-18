@@ -69,6 +69,7 @@ _PRIMARY_INPUT = {
     'alphafold2': 'sequence',
     'alphafold2-re': 'sequence',
     'alphafold2-re-multimer': 'sequences',
+    'chai1': 'sequence',
     'rfdiffusion': 'contigs',
     'proteinmpnn': 'sequence',
     'proteinmpnn-re': 'sequence',

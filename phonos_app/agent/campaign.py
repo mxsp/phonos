@@ -757,6 +757,72 @@ def campaign_start(
     return latest_campaign(db, chat_id) or {}
 
 
+def _milestone_simulations(db, scope: str, simulation_ids: list[str] | None = None) -> list[dict]:
+    """Stored simulation records (with provenance/metrics) for a milestone."""
+    try:
+        ensure_schema(db)
+        rows = as_dicts(db.execute(
+            "SELECT simulation_id, batch_id, engine, status, title, input_path, work_dir, manifest, validation, "
+            "metrics, artifacts, error, finished_at, updated_at FROM phonos_agent_simulations "
+            "WHERE scope_key = %s ORDER BY updated_at DESC, id DESC LIMIT 60",
+            (scope,),
+        ).fetchall())
+    except Exception:  # noqa: BLE001
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return []
+    wanted = [str(s).strip() for s in (simulation_ids or []) if str(s).strip()]
+    out: list[dict] = []
+    for row in rows:
+        sid = str(row.get("simulation_id") or "")
+        if wanted and sid not in wanted:
+            continue
+        metrics = load_json(row.get("metrics"), {}) or {}
+        manifest = load_json(row.get("manifest"), {}) or {}
+        validation = load_json(row.get("validation"), {}) or {}
+        arts = load_json(row.get("artifacts"), []) or []
+        out.append({
+            "simulation_id": sid,
+            "batch_id": row.get("batch_id") or "",
+            "engine": row.get("engine") or "",
+            "status": row.get("status") or "",
+            "title": row.get("title") or "",
+            "input_path": row.get("input_path") or "",
+            "work_dir": row.get("work_dir") or "",
+            "manifest": manifest if isinstance(manifest, dict) else {},
+            "validation": validation if isinstance(validation, dict) else {},
+            "metrics": metrics if isinstance(metrics, dict) else {},
+            "artifacts": arts if isinstance(arts, list) else [],
+            "error": str(row.get("error") or "")[:240],
+            "finished_at": str(row.get("finished_at") or "")[:19],
+        })
+        if len(out) >= (len(wanted) if wanted else 20):
+            break
+    if wanted:
+        order = {sid: i for i, sid in enumerate(wanted)}
+        out.sort(key=lambda r: order.get(r["simulation_id"], 999))
+    return out
+
+
+def _sim_metric_text(metrics: dict) -> str:
+    keys = ("n_frames", "mean_rmsd_a", "final_rmsd_a", "tail_rmsd_std_a", "converged",
+            "rmsf_mean_a", "radius_of_gyration_mean_a", "total_energy_eh", "scf_converged",
+            "energy_ev", "steps", "final_potential_energy_kj_mol", "atoms")
+    parts = []
+    for key in keys:
+        if key in metrics and metrics.get(key) is not None:
+            val = metrics[key]
+            if isinstance(val, float):
+                val = round(val, 4)
+            parts.append(f"{key}={val}")
+    if not parts:
+        parts = [f"{k}={v}" for k, v in list(metrics.items())[:5]
+                 if isinstance(v, (str, int, float, bool))]
+    return ", ".join(parts[:8])
+
+
 def compile_milestone_markdown(
     db,
     *,
@@ -766,12 +832,14 @@ def compile_milestone_markdown(
     next_phase: str = "",
     summary: str = "",
     key_decisions: list[str] | None = None,
+    simulation_ids: list[str] | None = None,
 ) -> str:
     """Compile a compaction-proof Phase Milestone Markdown document from live DB state."""
     camp = latest_campaign(db, chat_id)
     hyps = hypothesis_list(db, scope, include_closed=True, limit=40)
     rows = ledger_list(db, scope, include_rejected=True, limit=120)
     bb = blackboard_read(db, scope, limit=15)
+    sims = _milestone_simulations(db, scope, simulation_ids)
     winners = [r for r in rows if r["status"] in ("pareto", "promoted")]
     controls = [r for r in rows if r["status"] in ("control_pos", "control_neg")]
     dead_ends = [r for r in rows if r["status"] == "rejected"]
@@ -807,6 +875,42 @@ def compile_milestone_markdown(
         lines += ["## Key Blackboard Notes"]
         for item in bb[:10]:
             lines.append(f"- [{item['ref']} · {item['kind']}/{item['priority']} · {item['author_role']}] {item['title']}")
+        lines.append("")
+    if sims:
+        lines += ["## Simulations & Provenance"]
+        for sim in sims:
+            metrics_txt = _sim_metric_text(sim.get("metrics") or {}) or "no metrics recorded"
+            arts = ", ".join(
+                f"{a.get('uid')} ({a.get('kind')})" if isinstance(a, dict) else str(a)
+                for a in (sim.get("artifacts") or [])[:6]
+            ) or "none"
+            validation = sim.get("validation") or {}
+            manifest = sim.get("manifest") if isinstance(sim.get("manifest"), dict) else {}
+            provenance = manifest.get("provenance") if isinstance(manifest.get("provenance"), dict) else {}
+            quality = validation.get("structure_quality") if isinstance(validation.get("structure_quality"), dict) else {}
+            warns = list(validation.get("warnings") or [])
+            sha = str(provenance.get("input_sha256") or (validation.get("provenance") or {}).get("input_sha256") or "")
+            provenance_bits = [f"engine={sim.get('engine')}", f"status={sim.get('status')}"]
+            if sim.get("batch_id"):
+                provenance_bits.append(f"batch={sim.get('batch_id')}")
+            if sim.get("input_path"):
+                provenance_bits.append(f"input={sim.get('input_path')}")
+            if sha:
+                provenance_bits.append(f"sha256={sha[:16]}…")
+            if quality:
+                if "hydrogens_present" in quality:
+                    provenance_bits.append(f"hydrogens={'yes' if quality.get('hydrogens_present') else 'no'}")
+                if quality.get("clashes"):
+                    provenance_bits.append(f"clashes={quality.get('clashes')}")
+            lines.append(f"- **{sim.get('simulation_id')}** ({sim.get('title') or 'simulation'}): "
+                         + "; ".join(provenance_bits))
+            lines.append(f"  - Metrics: {metrics_txt}")
+            lines.append(f"  - Artifacts: {arts}")
+            lines.append(f"  - Validation warnings: {len(warns)}"
+                         + (f" — {'; '.join(str(w) for w in warns[:3])}" if warns else ""))
+            if sim.get("error"):
+                lines.append(f"  - Error: {sim.get('error')}")
+        lines.append("")
     return "\n".join(lines).strip() + "\n"
 
 
@@ -1206,10 +1310,12 @@ def tool_campaign_milestone(ctx: ToolContext, args: dict) -> dict:
     next_phase = _clean_str(args.get("next_phase") or "", 100)
     summary = str(args.get("summary") or "").strip()
     decisions = _string_list(args.get("key_decisions"), limit=20, item_limit=240)
+    sim_ids = _string_list(args.get("simulation_ids") or args.get("sim_ids"), limit=40, item_limit=80)
+    sims = _milestone_simulations(ctx.db, scope, sim_ids or None)
     md = compile_milestone_markdown(
         ctx.db, scope=scope, chat_id=ctx.chat_id,
         phase_completed=phase_completed, next_phase=next_phase,
-        summary=summary, key_decisions=decisions,
+        summary=summary, key_decisions=decisions, simulation_ids=sim_ids or None,
     )
     project_id = getattr((ctx.extras or {}).get("scope"), "project_id", None)
     art = artifacts.create(
@@ -1217,10 +1323,33 @@ def tool_campaign_milestone(ctx: ToolContext, args: dict) -> dict:
         kind="markdown", title=f"Milestone · {phase_completed}"[:120],
         content=md, note=f"Phase milestone ({phase_completed} -> {next_phase or 'done'})",
     )
+    linked: list[dict] = []
+    seen_uids: set[str] = set()
+    for sim in sims:
+        for a in sim.get("artifacts") or []:
+            if not isinstance(a, dict):
+                continue
+            uid = str(a.get("uid") or "")
+            if not uid or uid in seen_uids:
+                continue
+            seen_uids.add(uid)
+            linked.append({"uid": uid, "kind": a.get("kind") or "", "title": a.get("title") or uid,
+                           "simulation_id": sim.get("simulation_id")})
+            if len(linked) >= 8:
+                break
+        if len(linked) >= 8:
+            break
+    sim_summary = [{
+        "simulation_id": s["simulation_id"], "engine": s["engine"], "status": s["status"],
+        "title": s["title"], "metrics": s["metrics"], "warnings": len(
+            (s.get("validation") or {}).get("warnings") or []), "artifacts": s["artifacts"],
+    } for s in sims]
     camp = latest_campaign(ctx.db, ctx.chat_id)
     if camp:
         milestones = list(camp["milestones"])
-        milestones.append({"phase": phase_completed, "next_phase": next_phase, "artifact_uid": art["uid"]})
+        milestones.append({"phase": phase_completed, "next_phase": next_phase, "artifact_uid": art["uid"],
+                           "simulation_ids": [s["simulation_id"] for s in sims],
+                           "linked_artifacts": [a["uid"] for a in linked]})
         new_status = "completed" if bool(args.get("complete_campaign")) else "active"
         ctx.db.execute(
             "UPDATE phonos_agent_campaigns SET phase = %s, status = %s, milestones = %s, "
@@ -1228,16 +1357,33 @@ def tool_campaign_milestone(ctx: ToolContext, args: dict) -> dict:
             (next_phase or phase_completed, new_status, json.dumps(milestones, ensure_ascii=False), camp["id"]),
         )
         ctx.db.commit()
-    return {
+    event = artifacts.event_payload(art, action="created")
+    event["artifact"] = {"uid": art["uid"], "kind": art["kind"], "title": art["title"],
+                         "version": art["version"]}
+    if linked:
+        event["linked_artifacts"] = linked
+    out = {
         "ok": True,
         "artifact_uid": art["uid"],
+        "artifact": {"uid": art["uid"], "version": art["version"], "kind": art["kind"],
+                     "title": art["title"], "filename": art["filename"], "size": art["size"]},
         "phase_completed": phase_completed,
         "next_phase": next_phase,
-        "_artifact_event": {"type": "artifact", "action": "created", "artifact": {
-            "uid": art["uid"], "kind": art["kind"], "title": art["title"], "version": art["version"],
-        }},
-        "summary": f"Compiled verified Phase Milestone '{phase_completed}' -> artifact {art['uid']}.",
+        "simulations": sim_summary,
+        "simulation_ids": [s["simulation_id"] for s in sims],
+        "linked_artifacts": linked,
+        "_artifact_event": event,
+        "summary": (f"Compiled verified Phase Milestone '{phase_completed}' -> artifact {art['uid']}"
+                    + (f" (including {len(sim_summary)} simulation(s) with provenance)" if sim_summary else "")
+                    + "."),
     }
+    if linked:
+        out["_artifact_events"] = [{
+            "type": "artifact", "action": "linked", "display": "inline",
+            "uid": a["uid"], "kind": a["kind"], "title": a["title"], "version": None,
+            "simulation_id": a.get("simulation_id"),
+        } for a in linked]
+    return out
 
 
 def tool_campaign_park(ctx: ToolContext, args: dict) -> dict:
@@ -1505,7 +1651,8 @@ CAMPAIGN_SPECS: list[ToolSpec] = [
         name="campaign_milestone",
         description=(
             "Compile the completed phase into a verified Phase Milestone Markdown Artifact (pinning Hypothesis Tree, "
-            "Pareto winners, controls, dead ends, and Blackboard decisions) and advance the campaign phase."
+            "Pareto winners, controls, dead ends, Blackboard decisions, and simulation runs with metrics/provenance "
+            "and linked artifacts; pass simulation_ids to choose runs) and advance the campaign phase."
         ),
         parameters={
             "type": "object",
@@ -1514,6 +1661,9 @@ CAMPAIGN_SPECS: list[ToolSpec] = [
                 "next_phase": {"type": "string"},
                 "summary": {"type": "string"},
                 "key_decisions": {"type": "array", "items": {"type": "string"}},
+                "simulation_ids": {"type": "array", "items": {"type": "string"},
+                                   "description": "Simulation ids to pin in the milestone provenance section "
+                                                  "(defaults to the latest simulations in scope)."},
                 "complete_campaign": {"type": "boolean"},
             },
             "required": ["phase_completed"],

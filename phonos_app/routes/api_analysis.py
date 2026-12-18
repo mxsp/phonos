@@ -111,7 +111,7 @@ def register_analysis_routes(app: Flask):
                 return jsonify({'error': 'Access denied'}), 403
 
             # Check if this is a structure prediction job
-            if job['model'] not in ['type-0', 'type-1']:  # ESMFold variants
+            if job['model'] not in ['type-0', 'type-1', 'esmfold', 'esmfold-re']:  # ESMFold variants
                 return jsonify({'error': 'Not a structure prediction job'}), 400
 
             output_file = job['output_file']

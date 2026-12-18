@@ -586,7 +586,7 @@ def review(db, chosen: routing.Route, *, request: str, trace: str, answer: str,
            deterministic_audit: str = "") -> Review:
     """Ask the independent backpropagation judge model once."""
     catalog = _clip(", ".join(sorted(tools)), 2400) if tools else ""
-    team_tools = {"delegate_task", "delegate_parallel", "spawn_team_lead", "spawn_team_parallel", "message_team_lead"}
+    team_tools = {"delegate_task", "delegate_parallel", "spawn_team_lead", "spawn_team_parallel", "message_team_lead", "spawn_subgoals"}
     has_delegate = bool(
         (tools and (team_tools & set(tools)))
         or any(t in (trace or "") for t in team_tools)

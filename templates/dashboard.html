@@ -36,6 +36,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/model_io.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/login_notice.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/custom-models-spa.css') }}">
     <link rel="preload" href="{{ url_for('static', filename='css/file-upload-preview.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
     <link rel="preload" href="{{ url_for('static', filename='css/wolfram_nb.css') }}" as="style" onload="this.onload=null;this.rel='stylesheet'">
@@ -356,7 +357,7 @@
                                 </svg>
                                 <span data-i18n="nav.settings">Settings</span>
                             </button>
-                            <button class="dropdown-item" id="dropdown-bug-report" role="menuitem">
+                            <a class="dropdown-item" id="dropdown-bug-report" role="menuitem" href="https://github.com/mxsp/phonos/issues/new?labels=bug" target="_blank" rel="noopener noreferrer">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                                     <path d="M9 9h6"/>
                                     <path d="M10 13h4"/>
@@ -368,7 +369,7 @@
                                     <path d="M16 15h4"/>
                                 </svg>
                                 <span data-i18n="header.reportBug">Report Bug</span>
-                            </button>
+                            </a>
                             <div class="dropdown-divider" role="separator"></div>
                             <button class="dropdown-item danger" id="dropdown-logout" role="menuitem">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -716,6 +717,7 @@
         }
     })();
     </script>
+    <script defer src="{{ url_for('static', filename='js/login_notice.js') }}"></script>
 {% include '_phonos_shell.html' %}
 </body>
 </html>

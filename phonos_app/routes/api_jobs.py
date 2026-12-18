@@ -1168,6 +1168,15 @@ def retry_job(job_id):
     if job['status'] != 'failed':
         return jsonify({'status': 'error', 'message': 'Only failed jobs can be retried.'}), 400
 
+    try:
+        from ..helpers.models import canonical_model_id as _canonical_model_id
+
+        _retry_model = _canonical_model_id(job['model'])
+    except Exception:  # noqa: BLE001
+        _retry_model = job['model']
+    if _retry_model and _retry_model != job['model'] and Config.get_model_definition(_retry_model):
+        job = dict(job)
+        job['model'] = _retry_model
     denied = denied_response(db, user_id, job['model'])
     if denied:
         return denied
@@ -1424,6 +1433,12 @@ def view_output(job_id):
             return "Job not found.", 404
 
         job = dict(job_row)
+        try:
+            from ..helpers.models import canonical_model_id as _canon_model
+
+            job['model'] = _canon_model(job.get('model')) or job.get('model')
+        except Exception:  # noqa: BLE001
+            pass
 
         # Allow access if user has project assignment OR is the job creator
         role = get_project_assignment(db, user_id, job['project_id'])
@@ -1519,7 +1534,7 @@ def view_output(job_id):
             a.pop('content_b64', None)
 
         # SPECIAL HANDLING FOR ALPHAFOLD/ESMFOLD: Scan for multiple ranked PDB files
-        if job.get('model') in ['type-0', 'type-2']:
+        if job.get('model') in ['type-0', 'type-2', 'esmfold', 'alphafold2', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer']:
             # Get job output directory
             if job_output_dir and os.path.exists(job_output_dir):
                 # Filter out non-existent files from artifacts_info
@@ -1666,7 +1681,7 @@ def view_output(job_id):
                     logger.error(f"Error extracting pLDDT scores: {e}")
 
         # SPECIAL HANDLING FOR DIFFDOCK/FOLD+DOCK: Scan for multiple rank*.sdf files
-        if job.get('model') in ['type-3', 'type-5', 'diffdock-re']:
+        if job.get('model') in ['type-3', 'type-5', 'diffdock', 'diffdock-re']:
             # Get job output directory if not already set
             if job_output_dir and os.path.exists(job_output_dir):
                 # Filter out non-existent files from artifacts_info (cleanup placeholders)
@@ -1895,7 +1910,7 @@ def view_output(job_id):
                 metadata['artifacts_info'] = artifacts_info
 
         # SPECIAL HANDLING FOR PROTEINMPNN: Scan for designed sequence FASTA and PDB files
-        if job.get('model') == 'type-4':
+        if job.get('model') in ['type-4', 'proteinmpnn', 'proteinmpnn-re']:
             if job_output_dir and os.path.exists(job_output_dir):
                 valid_artifacts = []
                 existing_filenames = set()
@@ -2001,8 +2016,8 @@ def view_output(job_id):
         models_with_specific_handling = [
             'type-0', 'type-2', 'type-3', 'type-4', 'type-5', 'type-6', 'type-9', 'type-12',
             'boltz2', 'type-boltz2', 'molmim', 'evo2', 'type-8',
-            'openfold3', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer',
-            'diffdock-re', 'proteinmpnn-re',
+            'openfold3', 'esmfold', 'esmfold-re', 'alphafold2', 'alphafold2-re', 'alphafold2-re-multimer',
+            'diffdock', 'diffdock-re', 'proteinmpnn', 'proteinmpnn-re', 'chai1',
         ]
         if is_molmim_job and model_id and model_id not in models_with_specific_handling:
             models_with_specific_handling.append(model_id)
@@ -2148,7 +2163,7 @@ def view_output(job_id):
             cellgemma_view = build_cellgemma_view(cg_raw, metadata)
 
         # SPECIAL HANDLING FOR NIM STRUCTURE MODELS: scan artifacts and validate files
-        NIM_STRUCTURE_MODELS = {'openfold3', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer', 'diffdock-re', 'proteinmpnn-re'}
+        NIM_STRUCTURE_MODELS = {'openfold3', 'esmfold', 'esmfold-re', 'alphafold2', 'alphafold2-re', 'alphafold2-re-multimer', 'diffdock', 'diffdock-re', 'proteinmpnn', 'proteinmpnn-re', 'chai1'}
         if job.get('model') in NIM_STRUCTURE_MODELS:
             if job_output_dir and os.path.exists(job_output_dir):
                 try:
@@ -2192,7 +2207,7 @@ def view_output(job_id):
                         if any(a.get('filename', '').lower().endswith(tuple(structure_exts)) for a in artifacts_info):
                             is_pdb_output = True
                     # Extract pLDDT scores from PDB for AlphaFold2-RE / ESMFold-RE / OpenFold3
-                    if job.get('model') in ('alphafold2-re', 'alphafold2-re-multimer', 'esmfold-re', 'openfold3') and not metadata.get('plddt_scores'):
+                    if job.get('model') in ('alphafold2', 'alphafold2-re', 'alphafold2-re-multimer', 'esmfold', 'esmfold-re', 'openfold3') and not metadata.get('plddt_scores'):
                         # First try loading from job metadata JSON (worker may have stored them)
                         output_file = job.get('output_file')
                         plddt_loaded = False
@@ -2259,7 +2274,7 @@ def view_output(job_id):
                                     logger.error(f"[NIM] Error extracting pLDDT from structure: {e}")
 
                     # ProteinMPNN-RE: save input PDB, extract native AA sequence, and parse designed FASTA
-                    if job.get('model') == 'proteinmpnn-re':
+                    if job.get('model') in ('proteinmpnn', 'proteinmpnn-re'):
                         from ..helpers.proteinmpnn_view import populate_proteinmpnn_view
                         if populate_proteinmpnn_view(job, job_output_dir, artifacts_info, metadata):
                             is_pdb_output = True
@@ -3829,6 +3844,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             # payload so workers get the structured form.
             raw_sequence = (payload.get('sequence') or '').strip()
             seq_list = payload.get('sequences')
+            if not seq_list and isinstance(custom_params, dict) and custom_params.get('sequences'):
+                seq_list = custom_params.get('sequences')
+                if isinstance(seq_list, str):
+                    seq_list = [ln.strip() for ln in seq_list.replace(',', '\n').splitlines() if ln.strip()]
             has_seq_list = isinstance(seq_list, (list, tuple)) and any(
                 isinstance(s, str) and s.strip() for s in seq_list
             )
@@ -3847,7 +3866,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             # non-empty entry below.
             multimer_models = {
                 'openfold3', 'boltz', 'boltz1', 'boltz2', 'boltz2-enhanced',
-                'alphafold2-re-multimer',
+                'alphafold2', 'alphafold2-re-multimer',
             }
             primary_input_is_list = (
                 (model_type in multimer_models or has_seq_list)
@@ -3910,11 +3929,11 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             # Only validate length for sequence inputs, not for PDB structure files
             if not is_pdb_content and not using_file_input:
                 # Set max length based on specific model type
-                if model_type == 'type-0':  # ESMFold
+                if model_type in ('type-0', 'esmfold', 'esmfold-re'):  # ESMFold
                     max_seq_length = Config.MAX_SEQUENCE_LENGTH_ESMFOLD
-                elif model_type == 'type-2':  # AlphaFold2
+                elif model_type in ('type-2', 'alphafold2', 'alphafold2-re', 'alphafold2-re-multimer'):  # AlphaFold2
                     max_seq_length = Config.MAX_SEQUENCE_LENGTH_ALPHAFOLD2
-                elif model_type == 'type-3':  # DiffDock
+                elif model_type in ('type-3', 'diffdock', 'diffdock-re'):  # DiffDock
                     max_seq_length = Config.MAX_SEQUENCE_LENGTH_DIFFDOCK
                 elif model_type == 'type-5':  # Fold+Dock Pipeline
                     max_seq_length = Config.MAX_SEQUENCE_LENGTH_FOLD_DOCK
@@ -3929,7 +3948,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             # families with non-polymer inputs, and multimer models whose
             # primary input is a list (each worker validates its own entries).
             if (
-                model_type not in ['type-3', 'type-4', 'type-6']
+                model_type not in ['type-3', 'type-4', 'type-6', 'diffdock', 'diffdock-re', 'proteinmpnn', 'proteinmpnn-re', 'chai1']
                 and not perturbation_model
                 and not is_pdb_content
                 and not has_multimer
@@ -4059,7 +4078,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             }
         # If using file input, load the protein file
         elif protein_input_type == 'file':
-            protein_file_id = custom_params.get('protein_file')
+            protein_file_id = custom_params.get('protein_file') or custom_params.get('protein')
+            if isinstance(protein_file_id, str) and any(k in protein_file_id[:500].upper() for k in ('ATOM  ', 'HETATM', 'HEADER', 'REMARK', 'MODEL ')):
+                sequence_value = protein_file_id
+                protein_file_id = None
             if protein_file_id:
                 try:
                     protein_file_id = int(protein_file_id)
@@ -4499,7 +4521,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
 
         params_payload['output_path'] = output_path
 
-    elif job_task == 'protein_sequence_design':
+    elif job_task == 'protein_sequence_design' or model_type in ('proteinmpnn', 'proteinmpnn-re', 'type-4'):
         # ProteinMPNN requires PDB structure input
         # Check if the input is PDB content
         is_pdb_input = _looks_like_pdb(sequence_value)
@@ -4553,7 +4575,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
 
         # Handle protein input from file, PDB ID, or UniProt ID
         if protein_input_type == 'file':
-            protein_file_id = custom_params.get('protein_file')
+            protein_file_id = custom_params.get('protein_file') or custom_params.get('protein')
+            if isinstance(protein_file_id, str) and any(k in protein_file_id[:500].upper() for k in ('ATOM  ', 'HETATM', 'HEADER', 'REMARK', 'MODEL ')):
+                sequence_value = protein_file_id
+                protein_file_id = None
             if protein_file_id:
                 try:
                     protein_file_id = int(protein_file_id)

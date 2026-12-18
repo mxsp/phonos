@@ -549,6 +549,69 @@ def _migrations() -> list[tuple[int, str, list[str]]]:
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_hypotheses_scope ON phonos_agent_hypotheses(scope_key, status, id DESC)",
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_campaigns_status ON phonos_agent_campaigns(status, updated_at DESC)",
         ]),
+        (11, "parallel subgoal worktrees for independent orchestration trees", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_worktrees (
+                id {pk},
+                goal_id TEXT NOT NULL,
+                worktree_id TEXT NOT NULL,
+                chat_id INTEGER NOT NULL,
+                scope_key TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                title TEXT,
+                role TEXT NOT NULL,
+                task TEXT,
+                staging_dir TEXT NOT NULL,
+                tier TEXT,
+                status TEXT NOT NULL DEFAULT 'created',
+                lead_id TEXT,
+                model TEXT,
+                summary TEXT,
+                files TEXT,
+                files_sha TEXT,
+                merged_at TIMESTAMP,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(chat_id, worktree_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_worktrees_goal "
+            "ON phonos_agent_worktrees(chat_id, goal_id, id)",
+        ]),
+        (12, "simulation runs, batches, manifests and trajectory provenance", [
+            f"""
+            CREATE TABLE IF NOT EXISTS phonos_agent_simulations (
+                id {pk},
+                simulation_id TEXT NOT NULL,
+                batch_id TEXT,
+                chat_id INTEGER,
+                scope_key TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                engine TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'prepared',
+                title TEXT,
+                input_path TEXT,
+                work_dir TEXT,
+                params TEXT,
+                manifest TEXT,
+                validation TEXT,
+                command TEXT,
+                result TEXT,
+                metrics TEXT,
+                error TEXT,
+                artifacts TEXT,
+                started_at TIMESTAMP,
+                finished_at TIMESTAMP,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(scope_key, simulation_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_simulations_scope "
+            "ON phonos_agent_simulations(scope_key, updated_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_phonos_agent_simulations_batch "
+            "ON phonos_agent_simulations(scope_key, batch_id)",
+        ]),
     ]
 
 
@@ -563,7 +626,7 @@ _MIGRATION_COLUMNS = [
     (8, "phonos_agent_notes", "everywhere", "INTEGER"),
 ]
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 12
 
 
 def schema_version(conn) -> int:

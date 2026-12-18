@@ -32,7 +32,7 @@ try:
     from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 except ImportError:  # pragma: no cover - run as a package
     from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
-NVIDIA_PROTEINMPNN_URL = _nim_url(('proteinmpnn-re', 'type-4'), "PROTEINMPNN_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
+NVIDIA_PROTEINMPNN_URL = _nim_url(('proteinmpnn', 'type-4'), "PROTEINMPNN_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
 NVIDIA_STATUS_URL = os.getenv(
     "PROTEINMPNN_RE_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"
@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover
     from production.nvidia_key import NVIDIA_API_KEY
 
 # Worker settings
-WORKER_TYPE = "proteinmpnn-re"
+WORKER_TYPE = "proteinmpnn"
 HEARTBEAT_INTERVAL = 30
 NODE_CONFIG_FILE = 'node_config_proteinmpnn_re.json'
 JOB_RESULTS_QUEUE = "queue:job_results"
@@ -117,7 +117,7 @@ def get_redis_connection(decode_responses: bool = False):
 def setup_logging(worker_id: str):
     logging.basicConfig(
         level=logging.DEBUG,
-        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (proteinmpnn-re) - %(message)s',
+        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (proteinmpnn) - %(message)s',
         handlers=[
             logging.FileHandler(f'proteinmpnn_re_worker_{worker_id}.log'),
             logging.StreamHandler()

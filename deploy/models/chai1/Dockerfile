@@ -2,9 +2,14 @@
 #   docker build -f chai1/Dockerfile --build-arg DEVICE=cuda -t phonos/model-chai1 .
 FROM python:3.11-slim
 ARG DEVICE=cuda
+# cu124 by default; Phonos passes cu128 for Blackwell GPUs (compute capability 10+)
+ARG TORCH_CUDA=cu124
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 CHAI_DOWNLOADS_DIR=/cache/chai HF_HOME=/cache/huggingface
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git && rm -rf /var/lib/apt/lists/*
-RUN pip install chai_lab "fastapi>=0.110" "uvicorn[standard]>=0.29"
+# chai_lab brings torch; afterwards replace only the torch wheel with the CUDA (or CPU) build Phonos selected
+RUN pip install chai_lab "fastapi>=0.110" "uvicorn[standard]>=0.29" && \
+    if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
+    pip install --force-reinstall --no-deps torch --index-url "$IDX"
 WORKDIR /app
 COPY common/phonos_server.py chai1/server.py /app/
 VOLUME ["/cache"]

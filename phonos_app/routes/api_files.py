@@ -255,7 +255,7 @@ def _build_model_artifact_display_name(
     lower = (filename or '').lower()
 
     # DiffDock / FoldDock / DiffDock-RE
-    if model in {'type-3', 'type-5', 'diffdock-re', 'diffdock'}:
+    if model in {'type-3', 'type-5', 'diffdock-re', 'diffdock', 'chai1'}:
         pose_match = re.search(r'_pose_(\d+)', lower)
         rank_match = re.search(r'rank(\d+)', lower)
 
@@ -281,7 +281,7 @@ def _build_model_artifact_display_name(
     # AlphaFold / ESMFold / OpenFold / ProteinMPNN
     if model in {
         'type-0', 'type-2', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer',
-        'openfold3', 'proteinmpnn-re'
+        'esmfold', 'alphafold2', 'openfold3', 'proteinmpnn', 'proteinmpnn-re', 'chai1'
     }:
         ranked_match = re.search(r'ranked_(\d+)', lower)
         relaxed_match = re.search(r'relaxed_rank_(\d+)', lower)
@@ -433,7 +433,7 @@ def _collect_job_artifacts_for_file_manager(
         model = (model_id or '').lower()
 
         # Docking-first ordering
-        if model in {'type-3', 'type-5', 'diffdock-re', 'diffdock'}:
+        if model in {'type-3', 'type-5', 'diffdock-re', 'diffdock', 'chai1'}:
             if fname.endswith(('.pdb', '.cif', '.mmcif')) and (
                 'receptor' in fname or 'protein' in fname or 'input' in fname
             ):

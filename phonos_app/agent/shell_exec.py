@@ -50,9 +50,15 @@ class ShellUnavailable(Exception):
     """The shell cannot be used (not an admin, no Docker, …)."""
 
 
-def availability(is_admin: bool) -> dict:
-    if not is_admin:
+def availability(is_admin: bool, backend: str = "shell", users_allowed: bool = True) -> dict:
+    """Can this user run code? The Phonos Shell (``backend="shell"``, carries the user's Phonos token and the
+    phonos CLI) is for administrators only. The isolated sandbox (``backend="sandbox"``: no network for
+    non-admins, no Phonos token, read-only root, resource limits) is open to every signed-in user unless the
+    admin switched that off (``users_allowed`` = the Pandora setting ``sandbox_users``)."""
+    if not is_admin and backend != "sandbox":
         return {"available": False, "reason": "The Phonos Shell is available to administrators only."}
+    if not is_admin and not users_allowed:
+        return {"available": False, "reason": "Code execution is switched off for non-admin users in the Pandora settings."}
     try:
         docker = cm.status()
     except Exception as exc:  # noqa: BLE001

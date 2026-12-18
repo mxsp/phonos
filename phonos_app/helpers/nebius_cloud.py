@@ -403,13 +403,35 @@ class NebiusDriver:
             if vm_sa:
                 spec_kwargs["service_account_id"] = vm_sa
 
-            op = await InstanceServiceClient(sdk).create(CreateInstanceRequest(
+            service = InstanceServiceClient(sdk)
+            op = await service.create(CreateInstanceRequest(
                 metadata=ResourceMetadata(parent_id=project, name=name,
                                           labels={LABEL_KEY: LABEL_VALUE, OWNER_KEY: self.owner}),
                 spec=InstanceSpec(**spec_kwargs),
             ))
-            await asyncio.wait_for(op.wait(), timeout=240)
-            return op.resource_id
+            # The create operation can take several minutes to finish although the VM already has an id and
+            # is booting; waiting for the whole operation here blocked the pool tick and timed out after 240 s,
+            # making it rent another VM while the first one came up. Return the id as soon as it is known and
+            # let the pool's normal "booting" state poll the VM until it runs.
+            rid = str(getattr(op, "resource_id", "") or "")
+            if rid:
+                return rid
+            try:
+                await asyncio.wait_for(op.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                pass
+            rid = str(getattr(op, "resource_id", "") or "")
+            if rid:
+                return rid
+            # The operation object did not expose it: look the VM up by its unique name before giving up,
+            # so a slow operation can never make the pool create a second VM for the same demand.
+            from nebius.api.nebius.compute.v1 import ListInstancesRequest
+
+            resp = await service.list(ListInstancesRequest(parent_id=project, page_size=200))
+            for item in list(getattr(resp, "items", None) or []):
+                if getattr(getattr(item, "metadata", None), "name", "") == name:
+                    return str(item.metadata.id)
+            raise RuntimeError(f"Nebius did not return an instance for {name!r} (create operation still pending).")
 
         try:
             vm_id = self._run(_create, project)

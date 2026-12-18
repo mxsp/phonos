@@ -35,7 +35,7 @@ try:
     from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
 except ImportError:  # pragma: no cover - run as a package
     from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
-NVIDIA_ALPHAFOLD2_URL = _nim_url(('alphafold2-re', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
+NVIDIA_ALPHAFOLD2_URL = _nim_url(('alphafold2', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 NVIDIA_STATUS_URL = os.getenv(
     "ALPHAFOLD2_RE_STATUS_URL",
     "https://health.api.nvidia.com/v1/status/{task_id}"
@@ -47,7 +47,7 @@ except ImportError:  # pragma: no cover
     from production.nvidia_key import NVIDIA_API_KEY
 
 # Worker settings
-WORKER_TYPE = "alphafold2-re"
+WORKER_TYPE = "alphafold2"
 HEARTBEAT_INTERVAL = 30
 NODE_CONFIG_FILE = 'node_config_alphafold2_re.json'
 JOB_RESULTS_QUEUE = "queue:job_results"
@@ -118,7 +118,7 @@ def setup_logging(worker_id: str):
     """Configure logging for the worker."""
     logging.basicConfig(
         level=logging.DEBUG,
-        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (alphafold2-re) - %(message)s',
+        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (alphafold2) - %(message)s',
         handlers=[
             logging.FileHandler(f'alphafold2_re_worker_{worker_id}.log'),
             logging.StreamHandler()
@@ -288,7 +288,7 @@ def _status_url_candidates(task_id: str) -> List[str]:
 
 
 def call_alphafold2_re_api(
-    sequence: str,
+    sequence: str = "",
     databases: List[str] = None,
     algorithm: str = "jackhmmer",
     e_value: float = 0.0001,
@@ -298,7 +298,9 @@ def call_alphafold2_re_api(
     structure_models_to_relax: str = "all",
     num_predictions_per_model: int = 1,
     max_msa_sequences: Optional[int] = None,
-    template_searcher: str = "hhsearch"
+    template_searcher: str = "hhsearch",
+    sequences: Optional[List[str]] = None,
+    msa_mode: str = "",
 ) -> Dict[str, Any]:
     """
     Call NVIDIA AlphaFold2 API for single protein structure prediction.
@@ -343,15 +345,39 @@ def call_alphafold2_re_api(
     # Normalize legacy spelling used by some older jobs.
     databases = ["small_bfd" if db == "smallbfd" else db for db in databases]
 
-    payload = {
-        "sequence": sequence,  # AlphaFold2 expects single sequence string
-        "databases": databases,
-        "algorithm": algorithm,
-        "relax_prediction": relax_prediction,
-        "structure_models_to_relax": structure_models_to_relax,
-        "e_value": float(e_value),
-        "iterations": max(1, int(iterations)),
-    }
+    seq_list = [str(x).strip() for x in (sequences or []) if str(x or "").strip()]
+    if len(seq_list) > 1:
+        payload = {
+            "sequences": seq_list,  # ColabFold / AlphaFold2-Multimer complex request
+            "databases": databases,
+            "algorithm": algorithm,
+            "relax_prediction": relax_prediction,
+            "structure_models_to_relax": structure_models_to_relax,
+            "e_value": float(e_value),
+            "iterations": max(1, int(iterations)),
+        }
+    else:
+        payload = {
+            "sequence": seq_list[0] if seq_list else sequence,  # AlphaFold2 single sequence
+            "databases": databases,
+            "algorithm": algorithm,
+            "relax_prediction": relax_prediction,
+            "structure_models_to_relax": structure_models_to_relax,
+            "e_value": float(e_value),
+            "iterations": max(1, int(iterations)),
+        }
+
+    if not is_nvidia:
+        # The ColabFold container (self-hosted / FyreFly Cloud) ignores relax_prediction and reads
+        # num_relax; without this the "Relax prediction" choice silently produced unrelaxed models.
+        relax_on = str(relax_prediction).strip().lower() not in ("false", "0", "no", "none", "")
+        if str(structure_models_to_relax).strip().lower() == "none":
+            relax_on = False
+        payload["num_relax"] = 1 if relax_on else 0
+        # The ColabFold container also ignores databases/algorithm/e_value (NVIDIA NIM fields): its MSA source is
+        # msa_mode. Without it the container default applies, which on FyreFly Cloud is "no MSA" (single sequence).
+        if msa_mode:
+            payload["msa_mode"] = msa_mode
 
     if bit_score is not None:
         payload["bit_score"] = float(bit_score)
@@ -521,22 +547,34 @@ def extract_confidence_scores(pdb_content: str) -> List[float]:
     Returns:
         List of pLDDT scores (0-100 scale)
     """
+    # One value per residue: AlphaFold writes the residue's pLDDT into the B-factor of every atom,
+    # so reading every ATOM line gave ~8 copies per residue (2801 values for 364 residues) and an
+    # atom-weighted average. Take CA, else the first atom seen for that residue. Only the first
+    # MODEL is read, so several ranked models in one text are not merged.
     plddt_scores = []
-    
+    seen = {}
+
     try:
         for line in pdb_content.split('\n'):
-            if line.startswith('ATOM') and len(line) > 60:
-                # pLDDT scores are in columns 61-66 (B-factor field in AlphaFold2 output)
-                try:
-                    plddt = float(line[60:66].strip())
-                    if 0 <= plddt <= 100:  # Valid pLDDT range
-                        plddt_scores.append(plddt)
-                except (ValueError, IndexError):
-                    continue
-                    
+            if line.startswith('ENDMDL') and seen:
+                break
+            if not line.startswith('ATOM') or len(line) < 66:
+                continue
+            try:
+                plddt = float(line[60:66].strip())
+            except ValueError:
+                continue
+            if not 0 <= plddt <= 100:
+                continue
+            key = (line[21], line[22:27])  # chain, residue number + insertion code
+            if key not in seen:
+                seen[key] = len(plddt_scores)
+                plddt_scores.append(plddt)
+            elif line[12:16].strip() == 'CA':
+                plddt_scores[seen[key]] = plddt
     except Exception as e:
         logger.warning(f"Error extracting pLDDT scores: {e}")
-    
+
     return plddt_scores
 
 
@@ -555,7 +593,7 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
     result = {
         'job_id': job_id,
         'status': 'error',
-        'model_used': 'alphafold2-re',
+        'model_used': 'alphafold2',
         'worker_id': worker_id
     }
 
@@ -563,25 +601,39 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
 
     try:
         params = job.get('params', {})
-        sequence = params.get('sequence', params.get('protein_sequence', ''))
-
-        if not sequence:
+        raw_sequences = params.get('sequences')
+        if isinstance(raw_sequences, str):
+            raw_sequences = [ln.strip() for ln in raw_sequences.replace(',', '\n').splitlines() if ln.strip()]
+        if not raw_sequences:
+            chains = params.get('chains')
+            if isinstance(chains, list):
+                raw_sequences = [c.get('sequence') if isinstance(c, dict) else str(c) for c in chains]
+        single_raw = str(params.get('sequence', params.get('protein_sequence', '')) or '').strip()
+        if not raw_sequences:
+            raw_sequences = single_raw.split(':') if ':' in single_raw else ([single_raw] if single_raw else [])
+        sequence_list = []
+        for seq in raw_sequences:
+            seq_clean = str(seq or '').upper().replace(' ', '').replace('\n', '').replace('\r', '')
+            if not seq_clean:
+                continue
+            if not validate_protein_sequence(seq_clean):
+                result['message'] = "Invalid protein sequence: must contain only standard amino acids (ACDEFGHIKLMNPQRSTVWY)"
+                return result
+            if len(seq_clean) > MAX_SEQUENCE_LENGTH:
+                result['message'] = (
+                    f"Sequence length must be between 1 and {MAX_SEQUENCE_LENGTH} amino acids "
+                    f"(got {len(seq_clean)})"
+                )
+                return result
+            sequence_list.append(seq_clean)
+        if not sequence_list:
             result['message'] = "No protein sequence provided"
             return result
-
-        # Clean and validate sequence
-        sequence_clean = sequence.upper().replace(' ', '').replace('\n', '').replace('\r', '')
-        
-        if not validate_protein_sequence(sequence_clean):
-            result['message'] = "Invalid protein sequence: must contain only standard amino acids (ACDEFGHIKLMNPQRSTVWY)"
+        if len(sequence_list) > 6:
+            result['message'] = f"AlphaFold2 supports at most 6 chains (got {len(sequence_list)})"
             return result
-
-        if len(sequence_clean) < 1 or len(sequence_clean) > MAX_SEQUENCE_LENGTH:
-            result['message'] = (
-                f"Sequence length must be between 1 and {MAX_SEQUENCE_LENGTH} amino acids "
-                f"(got {len(sequence_clean)})"
-            )
-            return result
+        sequence_clean = sequence_list[0]
+        is_multimer = len(sequence_list) > 1
 
         # Extract prediction parameters
         databases = params.get('databases', ["uniref90", "mgnify", "small_bfd"])
@@ -596,12 +648,18 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
         if max_msa_sequences is not None:
             max_msa_sequences = int(max_msa_sequences)
         template_searcher = params.get('template_searcher', 'hhsearch')
+        msa_mode = str(params.get('msa_source') or params.get('msa_mode') or '').strip().lower()
+        if msa_mode not in ('', 'auto', 'colabfold', 'none'):
+            result['message'] = "MSA source must be 'auto', 'colabfold' or 'none'"
+            return result
+        if msa_mode == 'auto':
+            msa_mode = ''
 
-        logger.info(f"Job {job_id}: Predicting structure for {len(sequence_clean)} aa protein...")
+        logger.info(f"Job {job_id}: Predicting structure for {sum(map(len, sequence_list))} aa "
+                    f"({len(sequence_list)} chain{'s' if is_multimer else ''})...")
 
-        # Call AlphaFold2-RE API
-        api_result = call_alphafold2_re_api(
-            sequence=sequence_clean,
+        # Call AlphaFold2 API (single sequence or complex chains through the same endpoint)
+        api_kwargs = dict(
             databases=databases,
             algorithm=algorithm,
             e_value=e_value,
@@ -611,8 +669,14 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
             structure_models_to_relax=structure_models_to_relax,
             num_predictions_per_model=num_predictions_per_model,
             max_msa_sequences=max_msa_sequences,
-            template_searcher=template_searcher
+            template_searcher=template_searcher,
+            msa_mode=msa_mode,
         )
+        if is_multimer:
+            api_kwargs["sequences"] = sequence_list
+        else:
+            api_kwargs["sequence"] = sequence_clean
+        api_result = call_alphafold2_re_api(**api_kwargs)
 
         execution_time = time.time() - start_time
 
@@ -627,15 +691,24 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
         plddt_avg = sum(plddt_scores) / len(plddt_scores) if plddt_scores else 0
         plddt_min = min(plddt_scores) if plddt_scores else 0
         plddt_max = max(plddt_scores) if plddt_scores else 0
+        msa_used = api_result.get('msa_mode') if isinstance(api_result, dict) else None
+        warning = None
+        if msa_used == 'single_sequence':
+            warning = ("Predicted without an MSA (single-sequence mode): confidence and accuracy are much lower "
+                       "than a normal AlphaFold2 run. Choose the ColabFold MSA server as MSA source for a full run.")
 
         # Prepare output metadata
         output_data = json.dumps({
             'sequence': sequence_clean,
-            'sequence_length': len(sequence_clean),
+            'sequences': sequence_list,
+            'sequence_length': sum(len(s) for s in sequence_list),
             'databases_used': databases,
             'algorithm': algorithm,
             'iterations': iterations,
             'relax_prediction': relax_prediction,
+            'msa_mode': msa_used,
+            'model_type': api_result.get('model_type') if isinstance(api_result, dict) else None,
+            'warning': warning,
             'plddt_scores': plddt_scores,
             'plddt_avg': plddt_avg,
             'plddt_min': plddt_min,
@@ -662,7 +735,7 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
             'structure_content': structure_content_b64,
             'structure_filename': output_filename if not output_filename.endswith('.json') else output_filename.replace('.json', '.pdb'),
             'structure_format': structure_format,
-            'sequence_length': len(sequence_clean),
+            'sequence_length': sum(len(s) for s in sequence_list),
             'databases_used': databases,
             'algorithm': algorithm,
             'iterations': iterations,
@@ -672,7 +745,8 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
             'plddt_min': plddt_min,
             'plddt_max': plddt_max,
             'confidence_score': plddt_avg,  # For compatibility with existing UI
-            'message': None
+            'msa_mode': msa_used,
+            'message': warning
         })
 
         logger.info(f"Job {job_id}: Structure prediction completed in {execution_time:.2f}s")

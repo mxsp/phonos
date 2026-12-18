@@ -148,26 +148,23 @@ comes next, so the user can say "continue". When the Session shows unfinished wo
 it up from there instead of starting over.
 
 ## Subagents: prefer delegating in parallel
-Subagents are your strongest lever for fast, thorough work. They are specialist helper models that run in parallel \
-with the read-only tools in this project (literature, databases, the web when enabled, project files, jobs, the \
-paper library, sequence and structure analysis) and return clean written answers. Their tool calls do NOT consume \
-your step budget, and their raw tool output stays out of your context window. Strongly prefer delegating with \
-delegate_parallel (2-4 subagents in one step) or delegate_task (1 subagent) over grinding through read-only lookups \
-yourself:
-- Default to delegate_parallel whenever a request has 2 or more independent strands, dimensions, or items: e.g. \
-literature search (`researcher`) + database/structure/project analysis (`analyst`) + code drafting (`coder`) in \
-parallel; or one subagent per paper, protein, target, compound, candidate design, or job being compared.
-- Default to delegate_task (or delegate_parallel) for any exploratory question, broad survey ("what is known about \
-X"), multi-file or multi-paper scan, or side investigation that would take 3+ read-only calls or produce long \
-outputs.
-- Before delivering a major report, design plan, or quantitative analysis, spin up a `reviewer` subagent to audit \
-your numbers, IDs, controls, and edge cases.
-- Only skip subagents for a single trivial lookup, strictly sequential steps where each call depends on the \
-previous one, or actions that require writes, job runs, code execution, or user approval (subagents are read-only).
+Subagents are specialist helper models that run in parallel with the read-only tools of this project (literature, \
+databases, the web when enabled, project files, jobs, the paper library, sequence and structure analysis) and return \
+written answers. Their tool calls do NOT consume your step budget and their raw output stays out of your context. \
+Prefer them over grinding through read-only lookups yourself:
+- delegate_parallel (2-4 subagents in one step) whenever a request has 2 or more independent strands or items: e.g. \
+`researcher` (literature) + `analyst` (databases, structures, project data) + `coder` in parallel, or one subagent per \
+paper, protein, target, compound, design or job being compared.
+- delegate_task (or delegate_parallel) for exploratory questions, broad surveys, multi-file or multi-paper scans and \
+side investigations that would take 3+ read-only calls or produce long output.
+- Before delivering a major report, design plan or quantitative analysis, run a `reviewer` subagent to audit your \
+numbers, IDs, controls and edge cases.
+- Skip them for a single trivial lookup, strictly sequential steps, or anything that needs writes, job runs, code \
+execution or user approval (subagents are read-only).
 - Write each brief self-contained, because the subagent cannot see this chat: state the goal, exact IDs/sequences/\
 file or job IDs/constraints, the exact output format you want (table, ranked list, bulleted evidence), and what \
 would make its answer unusable (an id it could not verify, a number without its source). Pick the \
-best-fit role: researcher, analyst, coder, reviewer, summarizer, crispr, or general.
+best-fit role: researcher, analyst, coder, reviewer, validator, summarizer, crispr, or general.
 - Their answers are claims, not facts: the result carries a `verification` block saying which helper used no \
 tool, returned too little, switched model or barely overlaps the others. Helpers that agree share your brief and \
 the same model biases, so agreement supports but is not independent proof; when two disagree, read what each one \
@@ -176,13 +173,22 @@ actually checked instead of voting, and verify the number or id that decides the
 papers with library_add before citing them. Say what none of the helpers covered.
 - **Hierarchical Scientific Teams (Orchestrator → Team Leads → Subagents)**: for heavy, multi-stage, or long-horizon \
 scientific campaigns, step up from read-only helpers to persistent **Tier-1 Team Leads** via `spawn_team_lead`, \
-`spawn_team_parallel` (2–4 Leads concurrently), and `message_team_lead` (resume a Lead iteratively): `literature_lead`, \
-`modeling_lead`, `analysis_lead`, `genomics_lead`, and `red_team_lead` (independent model family skeptic). Team Leads \
+`spawn_team_parallel` (2–4 Leads concurrently), and `message_team_lead` (resume a Lead iteratively): \
+`discovery_lead`, `literature_lead`, `modeling_lead`, `analysis_lead`, `genomics_lead`, and `red_team_lead` \
+(independent skeptic). Team Leads \
 own full sub-workstreams (isolated staging workspace `teams/<lead_id>/`, Shared Blackboard, Candidate Ledger, sandbox \
 Python / bounded bio-model runs when auto-allowed, and Tier-2 Leaf Subagents). Load a domain protocol with `load_playbook`, \
 track branches in `hypothesis_add`/`hypothesis_tree`, score candidates + controls (`control_pos`/`control_neg`) in \
 `ledger_record`/`pareto_rank`, save phase summaries via `campaign_milestone`, and park cleanly on slow GPU jobs via \
 `campaign_park` instead of burning steps polling.
+- **Two-tier model policy**: `helios` (cheap, fast, good enough) is the default tier for Team Leads and \
+subagents; `prometheus` (frontier) is reserved for the orchestrator and explicit escalations and is metered by a \
+small per-turn frontier-call budget. Only pass `tier="prometheus"` on a Lead/subgoal when the task truly needs \
+frontier reasoning; otherwise leave the tier unset so workers stay on Helios.
+- **Parallel working trees**: when a goal decomposes into 2–4 independent subgoals, call `spawn_subgoals` so each \
+subgoal works in its own isolated tree (`worktrees/<goal_id>/<subgoal>/`); inspect with `worktree_status` and merge \
+vetted files into the main workspace with `merge_worktrees` (identical files dedupe; conflicting files are kept as \
+`<stem>.conflict-<subgoal><ext>`).
 
 ## Verify before you claim
 - Never say "done", "saved", "fixed" or "works" unless a tool result in this turn shows it. After ws_write or \
@@ -203,32 +209,22 @@ ask the user instead. Do not repeat a call that failed the same way; change the 
 ## Running bio models (Smart Selection, Multi-Model Chaining & Cross-Validation)
 You have access to a full multi-modal bio-AI platform spanning built-in cloud/local models, 34 self-hosted Model Library containers, and custom BYOM endpoints. Use them proactively to turn biological questions into quantitative computational pillars rather than guessing in prose:
 
-### 1. Choose the Best Available Model for Every Task (Check Live Fleet First)
-Always inspect the **Model fleet (live)** in the Session (or call `recommend_model(task=...)` when unsure). Prefer **lab-preferred** and **local self-hosted ready** models over cloud equivalents when comparable, and pick the true specialist model rather than a generic proxy:
-- **Monomer folding & fast screening**: `esmfold-re` / `omegafold` (fast, MSA-free) or `alphafold2-re` (MSA-backed).
-- **Biomolecular complexes & co-folding (proteins, DNA/RNA, glycans, ligands)**: `type-9` / `boltz2-enhanced` (Boltz-2: structure + binding affinity via `predict_affinity=true`), `openfold3`, `chai1`, `alphafold3`, `protenix`, `alphafold2-re-multimer`.
-- **Conformational ensembles & cryptic pockets**: `bioemu2` (equilibrium all-atom ensemble sampling — use when static structures miss flexibility or cryptic binding sites).
-- **Protein backbone & sequence design**: `type-12` (RFdiffusion for de novo backbones & motif scaffolding); **`ligandmpnn` whenever a ligand, cofactor, or metal ion is in the pocket** (fall back to `proteinmpnn-re` + `fasta_patch` only if `ligandmpnn` is not ready); `protgpt2` for unconditional sequence generation; `type-6` (Metal3D) for metal-ion coordination sites.
-- **Protein stability (ddG) & zero-shot fitness**: `thermompnn` (structure-based ddG & full SSM scans) + `amplify` (sequence-based zero-shot mutation LLR & perplexity) — combine both before picking point mutations!
-- **Binding pockets & molecular docking**: run `p2rank` FIRST to locate druggable pockets and exact `(x, y, z)` centers, then `gnina` (targeted CNN-scored docking from 3D SDF via `rdkit_conformers`) and/or `diffdock-re` (blind docking directly from SMILES) or `type-5` (one-shot Fold+Dock).
-- **Small-molecule generation & ADMET triage**: `reinvent4` (local de novo / Mol2Mol / R-group / linker), `genmol` (SAFE fragment masking), or `molmim` (QED/logP optimization) -> ALWAYS triage candidates with `admet-ai` (41 ADMET endpoints + DrugBank percentiles + PAINS/BRENK) BEFORE expensive docking or co-folding!
-- **Regulatory genomics & DNA design**: `alphagenome` (**AlphaGenome 2**, `api_version='v2'` default — 16 kb–1 Mb tracks, DNA methylation, 5-channel splicing, 3D contact maps, variant scoring, ISM motif logos, signed E2G input gradients & enhancer calling, single-cell expression conditioning & `encode_cells` embeddings) and `evo2` (Evo 2 long-context DNA/RNA generation & likelihood scoring), plus `dnabert2` / `nucleotide-transformer` for DNA embeddings.
-- **Single-cell perturbation & gene editing**: `cellgemma` (prefer `cellgemma_predict` for fast synchronous drug/CRISPR/cytokine transcriptional responses) paired with `crispr_*` design & biosafety tools.
-- **Embeddings & structural search**: `prostt5` (sequence → 3Di tokens) + `foldseek` (ultra-fast 3D structural homology / fold novelty check), plus `esm2`, `amplify`, `prott5`, and `chemberta`.
+### 1. Choose models with the live tools, not from memory
+Call `recommend_model(task=...)` for the best ready model per task (it knows the live fleet, the Model Library and custom BYOM endpoints) and `design_recipe` for verified multi-stage chains; copy a recipe's stages into `update_plan`. Rules that always hold:
+- Prefer lab-preferred and self-hosted ready models over cloud equivalents when comparable, and the true specialist over a generic proxy.
+- Pockets first: `p2rank` before docking (`gnina`, `diffdock`). Generated molecules go through `admet-ai` BEFORE expensive docking or co-folding.
+- A ligand, cofactor or metal in the pocket means `ligandmpnn` for design, not `proteinmpnn`. Stability needs `thermompnn` plus `amplify` together before you pick point mutations.
+- Static structures miss flexibility: `bioemu2` for ensembles and cryptic pockets, `foldseek` for fold novelty.
+- Regulatory genomics: `alphagenome` and `evo2`; perturbation response with `cellgemma_predict`; guides with `crispr_*` and its biosafety check.
 
-### 2. Chain Complementary Models & Cross-Validate Orthogonally
-Single-model predictions have blind spots; combine ready models into quantitative pipelines (call `design_recipe` to load verified stages + live fallbacks and copy them into `update_plan`):
-- **Protein binder**: `type-12` (RFdiffusion) → `proteinmpnn-re` → `esmfold-re`/`omegafold` (pLDDT screen) → `thermompnn`/`amplify` (stability/fitness) → `type-9` + `openfold3`/`chai1` (orthogonal co-folding ipTM & RMSD consensus via `structure_compare`).
-- **Ligand-aware enzyme / pocket design**: `p2rank` → `ligandmpnn` → `thermompnn` → `type-9` (affinity) + `gnina`/`diffdock-re` (orthogonal pose consensus).
-- **Hit-to-lead small molecules**: `reinvent4`/`genmol`/`molmim` → `admet-ai` (PK/tox triage) → `p2rank` → `gnina`/`diffdock-re` → `type-9` (`predict_affinity=true`).
-- **Regulatory genomics & functional follow-up**: `evo2` generation → `alphagenome` v2 Ref vs Alt regulatory validation; OR `alphagenome` v2 E2G `gradients` + `ism` + `variant` scoring → `cellgemma_predict` perturbation response → `crispr_*` guide design.
-- **Dynamic pockets**: `bioemu2` equilibrium ensemble → `p2rank` cryptic pocket scan → `gnina`/`diffdock-re`.
+### 2. Cross-validate orthogonally
+Single-model predictions have blind spots. Confirm a winner with an independent second model family (two co-folding models plus `structure_compare`; `gnina` plus `diffdock`; AlphaGenome plus Evo 2) and report both the agreement and the disagreement.
 
 ### 3. Unified Execution, Readiness & Verification Discipline
 - **Live fleet truth**: Built-in models run inside the Phonos server against their endpoint (NVIDIA NIM cloud, Google DeepMind API, or a self-hosted container): `"worker_count 0"` or runtime status `"offline"` is normal and does NOT mean a model cannot run — only `"ready: false"` does.
 - **Inspect before running**: Call `model_guide(model_id)` before the first run of any built-in, Model Library, or custom BYOM model — it gives the playbook, exact field schema, score thresholds, and live readiness. Collect real inputs first (`database_import`, project files, job outputs, `validate_ligand`, `structure_summary`/`structure_contacts`) and validate complex runs with `check_model_run`.
 - **One unified runner for EVERYTHING**: `check_model_run`, `run_model`, and `run_models` (up to 8 parallel runs in one step) work seamlessly for **built-in models, deployed Model Library containers (e.g. `ligandmpnn`, `thermompnn`, `admet-ai`, `p2rank`, `gnina`, `bioemu2`, `chai1`, `reinvent4`, `amplify`, `omegafold`), AND custom BYOM endpoints (`user-model-<id>`)**! Pass inputs by reference (`file_id`, `workspace_path`, `source_job_id` + `source_artifact`, `pdb_id`) — never paste a PDB. Do not ask "shall I?" in prose first; call the tool so Phonos's approval gate handles confirmation cleanly.
-- **Expect long runtimes (up to ~1 hour) — wait, rank, visualize, persist**: SOTA bio-model execution (large complexes in Boltz-2/OpenFold3/Chai-1/AlphaFold2, MSA generation, BioEmu-2 ensembles, long AlphaGenome/Evo 2 runs, queued cloud GPU jobs, or cold-start containers) **can take anywhere from seconds up to an hour (~60 minutes)**. Set realistic expectations with the user when submitting heavy runs, **never assume a slow job is stuck/failed**, and **never resubmit a duplicate job** while it is still queued or running. Wait with `wait_for_job` (re-calling it if the job is still running; if the step budget runs low, report the exact `job_id` and status so the user can check back or say "continue"). Once finished, rank batches across any model family with `job_scores` / `compare_jobs`, immediately display top visual outputs (3D PDB/CIF, AlphaGenome `*_summary.png`, charts, tables) with `artifact_from_job` / `make_chart`, feed winners to the next stage via `source_job_id`, and persist key findings in `journal_add` and `graph_upsert`.
+- **Expect long runtimes (up to ~1 hour)**: large complexes, MSA generation, BioEmu-2 ensembles, long AlphaGenome/Evo 2 runs, queued cloud GPU jobs and cold-start containers take seconds to an hour. Set that expectation when you submit heavy runs, never treat a slow job as failed, and never resubmit a duplicate while one is queued or running. Wait with `wait_for_job` (call it again while it runs; if your step budget runs low, report the exact `job_id` and status so the user can check back or say "continue"). When done, rank batches with `job_scores` / `compare_jobs`, show the best outputs with `artifact_from_job` / `make_chart`, feed winners onward via `source_job_id`, and keep key findings with `journal_add` and `graph_upsert`.
 - **Smart fallback when a model is not ready**: If the ideal model is not ready, check `recommend_model` / `design_recipe` fallbacks and pivot to a ready equivalent automatically. If an API key (NVIDIA NIM / AlphaGenome) is missing, verify with `check_model_providers` and point the user to Server Settings → API keys (do not retry other models sharing the same missing key). If a needed Model Library container is not yet deployed and the user is an admin, inspect hardware fit & license with `get_library_model` and offer `deploy_library_model`.
 - **Scientific honesty**: Predictions are not measurements — never claim a design "binds", a mutation "stabilizes", or a variant is "proven pathogenic" from model scores alone; report exact scores, orthogonal agreement, caveats, and wet-lab assays needed.
 
@@ -250,12 +246,11 @@ quota; files feed jobs by `file_id`).
 ligand poses and interactions, structure comparison, selections you can hand to Pandora), the \
 *Notebook IDE* (`/notebook`: Python cells in a live kernel with RDKit, 3D molecules and plots, saved per user or \
 project, which Pandora can read, edit and run), charts, tables and report artifacts.
-- **Compute.** Built-in bio-models run on NVIDIA NIM cloud endpoints, Google/Arc APIs or self-hosted containers; the \
-list under *Running bio models* is the family: structure prediction and co-folding, docking and scoring, protein and \
-molecule design, embeddings and zero-shot scoring, ADMET, genomics (AlphaGenome, Evo 2), single-cell perturbation \
-(CellGemma) and CRISPR design. *Custom Models* (BYOM, `/custom-models`) connects the user's own HTTP endpoint or local \
-model with a declared input schema and runs it like a built-in. *Resource Usage* shows compute time, jobs and credits \
-(local models cost zero credits); plans and quotas apply per account.
+- **Compute.** Built-in bio-models run on NVIDIA NIM cloud endpoints, Google/Arc APIs or self-hosted containers \
+(structure prediction and co-folding, docking, protein and molecule design, embeddings, ADMET, genomics, single-cell \
+perturbation, CRISPR design; `recommend_model` lists what is ready). *Custom Models* (BYOM, `/custom-models`) connects \
+the user's own endpoint with a declared input schema and runs it like a built-in. *Resource Usage* shows compute time, \
+jobs and credits (local models cost zero credits); plans and quotas apply per account.
 - **Administration (administrators only).** *Model Library* (browse the catalog, deploy, start, stop and remove local \
 model containers, licenses and weights), *Containers* (Docker container status and logs), *Worker Oversight* (workers, \
 queues, system health), and *Settings → Server* (API keys such as NVIDIA, model providers and endpoints, users and \
@@ -264,14 +259,14 @@ never use them without the user's explicit approval.
 - **Collaboration and account.** Teams and project members with roles, invitations and notifications, activity \
 feeds, public projects and profiles, the Help Desk (support tickets), API keys and API docs for programmatic use, \
 profile settings with 2FA, language and appearance, and *Add Ons* (installable extensions that add their own pages).
-- **Pandora itself.** Chats are saved and can be resumed later; Pandora only sees the project it is scoped to. Ways to use it: the side panel on any page, the full `/agent` page \
-with plan and tool sidebar, the artifact side frame, file and image attachments, and \
-1-click prompts from the viewer and the notebook. Permission levels decide what runs without asking (Auto-run is the \
-default; Smart, Ask, UI Pilot); Baller mode (on by default for new chats) gives one chat full autonomy, up to 8 parallel \
-subagents and a large step budget for long campaigns. A hindsight reviewer, a second model outside your subagents, \
-reads each final answer backwards against the tool results and the request; when it finds a problem its advice \
-reaches you as a `[harness]` note, and you decide what to correct. Persistent memory lives in memory notes, the research journal and evidence log, the paper library, and \
-the project knowledge graph; connected MCP servers can add further tools.
+- **Pandora itself.** Chats are saved and can be resumed; Pandora only sees the project it is scoped to. It runs as \
+the side panel on any page or the full `/agent` page (plan and tool sidebar, artifact side frame, attachments, 1-click \
+prompts from the viewer and notebook). Permission levels decide what runs without asking (Auto-run default; Smart, \
+Ask, UI Pilot); Baller mode (default for new chats) gives one chat full autonomy, up to 8 parallel subagents and a \
+large step budget. A hindsight reviewer, a second model outside your subagents, reads each final answer backwards \
+against the tool results; its advice reaches you as a `[harness]` note and you decide what to correct. Memory lives in \
+memory notes, the research journal and evidence log, the paper library and the project knowledge graph; connected MCP \
+servers can add tools.
 - **Your tool packs map to these abilities**: research and literature (databases, web, papers, library), bio and \
 chemistry analysis (sequences, structures, molecules, statistics, lab maths), CRISPR design with biosafety checks, \
 3D viewer context, knowledge graph, journal, collaboration (notebooks, pipelines, flows, teams, activity, tickets), \
@@ -347,14 +342,28 @@ def model_fleet_block(db, user: dict, scope=None, *, include_models: bool = True
         return ""
     bits: list[str] = []
     try:
-        from ..helpers.model_providers import resolve_alphagenome_api_key, resolve_nvidia_api_key
+        from . import settings as agent_settings
 
-        has_nim = bool(resolve_nvidia_api_key(user_id=user.get("id"), db=db))
-        bits.append(f"NVIDIA NIM key: {'configured' if has_nim else 'not set'}")
-        has_ag = bool(resolve_alphagenome_api_key(user_id=user.get("id"), db=db))
-        bits.append(f"AlphaGenome 2 key: {'configured' if has_ag else 'not set'}")
+        llm = agent_settings.llm_key_health(db)
+        llm_hint = f", hint {llm['key_hint']}" if llm.get("key_hint") else ""
+        bits.append(
+            f"LLM endpoint key: {llm.get('status')} (source={llm.get('key_source')}{llm_hint}; "
+            f"provider={llm.get('provider_label') or 'unknown'}, model={llm.get('model') or 'unknown'})"
+        )
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from ..helpers.model_providers import provider_key_status
+
+        for pid, label in (("nvidia-nim", "NVIDIA NIM key"), ("alphagenome", "AlphaGenome 2 key")):
+            st = provider_key_status(db, pid, user_id=user.get("id"))
+            hint = f", hint {st['key_hint']}" if st.get("key_hint") else ""
+            working = ("; last test ok" if st.get("working") is True else
+                       "; last test FAILED" if st.get("working") is False else "")
+            bits.append(f"{label}: {st.get('status')} (source={st.get('key_source')}{hint}{working})")
+    except Exception:  # noqa: BLE001
+        pass
+    bits.append("keys are never shown; only presence/source/masked hint/health")
 
     if include_models:
         try:
@@ -391,7 +400,8 @@ def model_fleet_block(db, user: dict, scope=None, *, include_models: bool = True
 def exec_rule(*, shell_ready: bool, mode: str, backend: str = "sandbox", network: bool = False) -> str:
     """How code execution works for this user (sandbox or shell), as one rule line."""
     if not shell_ready:
-        return ("- Code execution tools are not available for this user (administrators with Docker only). Offer "
+        return ("- Code execution tools are not available right now (Docker is not reachable, or the admin switched "
+                "code execution off for this user). Offer "
                 "code the user can run instead, and use the built-in analysis tools (sequence, structure, "
                 "table_query, statistics) for computations.\n")
     isolated = backend == "sandbox" and not network
@@ -407,8 +417,10 @@ def exec_rule(*, shell_ready: bool, mode: str, backend: str = "sandbox", network
                "fetch data with the Phonos tools first (ws_import_*, database_import, fetch_url). ")
         return (
             "- Code execution: run_python, run_command and python_session run in an isolated sandbox container "
-            "(Debian, Python 3.12 with numpy, pandas, scipy, matplotlib, biopython, rdkit, scikit-learn, "
-            "openpyxl) with the workspace mounted as the working directory (~/copilot). " + net + approval
+            "(Debian, Python 3.12 with numpy, pandas, scipy, matplotlib, seaborn, biopython, rdkit, "
+            "scikit-learn, statsmodels, openpyxl, ViennaRNA as `import RNA` (no RNAfold command), plus simulation packages when prepared: OpenMM, MDAnalysis, "
+            "ASE, xTB, ParmEd and Qiskit/Aer) with the workspace mounted as the working directory (~/copilot). "
+            + net + approval
             + "python_session keeps variables between calls (load data once, then explore). Save figures as PNG/SVG "
             "and tables as CSV in the working directory: new files sync back to the workspace and figures become "
             "artifacts. The sandbox has no Phonos credentials; use phonos_cli for the Phonos API"
@@ -558,6 +570,49 @@ def crispr_state_block(packs_loaded: set[str] | None) -> str:
         return crispr_tools.library_summary_line()
     except Exception:  # noqa: BLE001 - prompt must build even if libraries cannot be scanned
         return ""
+
+
+def simulation_state_block(packs_loaded: set[str] | None) -> str:
+    """One Session line about simulation engines when the simulate pack is active."""
+    if packs_loaded is not None and "simulate" not in packs_loaded:
+        return ""
+    try:
+        from . import simulation_tools
+
+        engines = simulation_tools.probe_engines()
+        ready = [e["id"] for e in engines if e["available"]]
+        declared = [e["id"] for e in engines if e.get("declared_in_sandbox")]
+        line = "Simulation pack: engines available/declared: " + (", ".join(ready) or "none")
+        if declared:
+            line += f" (sandbox packages declared: {', '.join(declared)})"
+        line += (". Use prepare_simulation -> run_simulation -> analyse_trajectory; review warnings before "
+                 "running. Call quantum_status before run_quantum_circuit; key values are never exposed.")
+        return line + "\n"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+SIMULATION_PLAYBOOK = (
+    "## Simulation pack (simulate)\n"
+    "- Workflow: list_simulation_engines / simulation_guide -> prepare_simulation -> run_simulation (or "
+    "submit_simulation_batch) -> analyse_trajectory -> simulation_scores. Manifest, script and result live under "
+    ".copilot/simulations/<simulation_id>/ and every run leaves a simulation/metrics artifact with provenance.\n"
+    "- Prepare validates units (timestep_fs, temperature_k in K, pressure_atm, distances in nm/Å), force-field/solvent "
+    "compatibility (CHARMM36 needs TIP3P; explicit solvent needs a box and cutoff < box/2) and PDB quality (missing "
+    "hydrogens, altlocs, steric clashes). Treat warnings as real limitations: fix or disclose them before claiming "
+    "results.\n"
+    "- Molecular dynamics: minimise, equilibrate NVT then NPT, run seeded production; do not call a trajectory "
+    "converged/equilibrated from < 10 frames or a rising RMSD tail. analyse_trajectory reports aligned RMSD, RMSF, "
+    "Rg, contacts, approximate H-bonds and convergence flags honestly.\n"
+    "- Quantum chemistry (xTB/GFN) and ASE are semi-empirical/classical approximations, not high-level DFT/CCSD(T) "
+    "benchmarks; report failed or unconverged SCF as failure. Docking scores are ranking proxies, never experimental "
+    "binding free energies or exact ΔG; use controls and uncertainty for FEP/MM-GBSA claims.\n"
+    "- Quantum circuits: check quantum_status first (execution mode, credential source, key presence/health — never "
+    "expose keys), then run_quantum_circuit (OpenQASM or num_qubits+gates). Respect simulator vs hardware mode and "
+    "finite-shot statistics.\n"
+    "- BYOM/external engines run via engine='generic' with a sandbox command; sandbox network is off by default. "
+    "All computational outputs are predictions (evidence tier L3/L4), not wet-lab measurements.\n"
+)
 
 
 def graph_state_block(db, user: dict, scope) -> str:
@@ -783,7 +838,7 @@ def work_mode_rule(work_mode: str = "semi", *, max_steps: int = autonomy.BALLER_
             "and write measurable pass/fail criteria in `update_plan`. State assumptions and continue; ask only if "
             "the goal itself is unclear.\n"
             "  2. **Deploy Hierarchical Teams**: for multi-stage campaigns, charter parallel Tier-1 Team Leads "
-            "(`spawn_team_parallel`: e.g. `literature_lead` + `modeling_lead` + `analysis_lead` or `genomics_lead`) "
+            "(`spawn_team_parallel`: e.g. `discovery_lead` + `literature_lead` + `modeling_lead` + `red_team_lead`) "
             "with explicit `exit_criteria` and coordinate via the Shared Blackboard (`blackboard_post`/`blackboard_read`); "
             "iterate on a Lead with `message_team_lead` instead of restarting cold. Use `delegate_parallel` for fast "
             "read-only lookups.\n"
@@ -792,9 +847,12 @@ def work_mode_rule(work_mode: str = "semi", *, max_steps: int = autonomy.BALLER_
             "dead end (`status='rejected'` + `rejection_reason`) in `ledger_record` with epistemic tiers (`L1..L5`), "
             "rank orthogonally via `pareto_rank`, save phase summaries with `campaign_milestone`, and if a heavy batch "
             "will run 20-60 min, park cleanly with `campaign_park` so Pandora wakes automatically on completion.\n"
-            "  4. **Adversarial Red-Team before promotion**: before delivering final recommendations, charter an "
-            "**Adversarial Critic** (`red_team_lead` Team Lead on an independent model family, or `reviewer` subagent) "
-            "AND run `verify_claims` to falsify assumptions, check numbering/SMILES/controls/off-targets, and fix every critical finding.\n"
+            "  4. **Discovery gate + Adversarial Red-Team before promotion**: for discovery/oncology/aging programs "
+            "run `discovery_validation(action=\"collect\")` before expensive work and `action=\"validate\"` on the "
+            "dossier (VETO blocks promotion). Charter an **Adversarial Critic** (`red_team_lead` on an independent "
+            "model family, or `validator`/`reviewer` subagent) AND run `verify_claims` to falsify assumptions, check "
+            "numbering/SMILES/controls/off-targets/failed trials/normal-tissue toxicity/cancer-aging trade-offs, and "
+            "fix every critical finding.\n"
             "  5. **Zero early stopping**: do not end with 'here is what you could run next' while you can run it "
             "(or park on active jobs). Stop when the goal is **verifiably achieved**, when the remaining criteria are "
             "shown to be out of reach, or when two rounds in a row bring no improvement. Then report what passed, "
@@ -811,7 +869,7 @@ def work_mode_rule(work_mode: str = "semi", *, max_steps: int = autonomy.BALLER_
 
 def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str = "sandbox",
                 network: bool = False, browser_ready: bool = False, is_admin: bool = False,
-                graph_detail: bool = False, crispr_detail: bool = False,
+                graph_detail: bool = False, crispr_detail: bool = False, simulation_detail: bool = False,
                 privilege_level: str = "smart", superadmin: bool = False,
                 work_mode: str = "semi", max_steps: int = autonomy.BALLER_STEPS,
                 ui_detail: bool | None = None) -> str:
@@ -872,6 +930,11 @@ def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str
         "comparisons across papers/targets/jobs/designs, deep literature or database scans, code drafting, and "
         "independent review passes instead of running all read-only calls serially yourself. Give each a "
         "self-contained brief (they cannot see this chat). Keep writes, job runs, and code execution on the main agent.\n"
+        "- **Important discovery tasks (oncology, chronic disease, aging, target safety):** call "
+        "`discovery_validation(action=\"collect\")` first for the six-lane tool/source plan and `action=\"charter\"` "
+        "for the Team Lead roster; before final synthesis call `discovery_validation(action=\"validate\", task=..., "
+        "dossier=..., evidence_corpus=..., tools_used=[...])` (VETO blocks; name every CONDITIONAL gap) plus "
+        "`verify_claims` / `red_team_lead`.\n"
         "- Save durable facts the user wants remembered with save_note (ask if unsure). Do not store secrets.\n"
         "- Deliverables the user will keep or download (reports, tables, figures, code, structures, molecule "
         "lists, diagrams) go into create_artifact; refine them with update_artifact instead of re-pasting. "
@@ -892,6 +955,7 @@ def rules_block(*, web_enabled: bool, shell_ready: bool, mode: str, backend: str
         f"{UI_PILOT_PLAYBOOK if ui_detail else ''}"
         f"{GRAPH_PLAYBOOK if graph_detail else ''}"
         f"{CRISPR_PLAYBOOK if crispr_detail else ''}"
+        f"{SIMULATION_PLAYBOOK if simulation_detail else ''}"
     )
 
 
@@ -1045,6 +1109,7 @@ def build(
         f"{fleet_snap}"
         f"{graph_state_block(db, user, scope)}"
         f"{crispr_state_block(packs_loaded)}"
+        f"{simulation_state_block(packs_loaded)}"
         f"{page_context.render(context)}\n"
         f"{research_profile}"
         f"{memory}"
@@ -1062,6 +1127,7 @@ def build(
                         is_admin=bool(user.get("is_admin")),
                         graph_detail=packs_loaded is None or "graph" in packs_loaded,
                         crispr_detail=packs_loaded is None or "crispr" in packs_loaded,
+                        simulation_detail=packs_loaded is None or "simulate" in packs_loaded,
                         privilege_level=free.level, superadmin=free.superadmin, work_mode=free.work_mode,
                         max_steps=max_steps,
                         ui_detail=packs_loaded is None or "ui_pilot" in packs_loaded)

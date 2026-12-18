@@ -1,7 +1,7 @@
 {% extends "_configure_base.html" %}
-{% from "partials/_model_badges.html" import retired_badge with context %}
+{% from "partials/_model_badges.html" import runs_at with context %}
 
-{% block model_id %}esmfold-re{% endblock %}
+{% block model_id %}esmfold{% endblock %}
 
 {% block title_i18n %}esmfold.title{% endblock %}
 {% block page_title_text %}Phonos - ESMFold Structure Prediction{% endblock %}
@@ -11,7 +11,7 @@
 {% block model_name %}<span data-i18n="esmfold.heading">ESMFold Structure Prediction</span>{% endblock %}
 {% block model_tagline %}<span data-i18n="esmfold.subheading">Single-sequence protein structure prediction via Meta ESM</span>{% endblock %}
 
-{% block header_badge %}{{ retired_badge() }}{% endblock %}
+{% block header_badge %}{{ runs_at('esmfold') }}{% endblock %}
 
 {% block input_sidebar %}
             <div>
@@ -158,7 +158,7 @@
             setStatus('running', 'Submitting prediction...');
             if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 
-            fetch('/api/esmfold-re/predict', {
+            fetch('/api/esmfold/predict', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
                 body: JSON.stringify({ sequence: seq })
@@ -186,7 +186,7 @@
         function pollStatus() {
             if (!taskId) return;
             pollTimer = setInterval(function() {
-                fetch('/api/esmfold-re/status/' + encodeURIComponent(taskId), {
+                fetch('/api/esmfold/status/' + encodeURIComponent(taskId), {
                     headers: { 'X-CSRF-Token': getCsrf() }
                 })
                 .then(function(r) { return r.json(); })

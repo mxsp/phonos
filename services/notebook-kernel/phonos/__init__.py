@@ -328,26 +328,28 @@ class Job:
 # (short_name, snake_case, hyphenated) point to the same canonical id so that
 # every spelling resolves identically.
 _MODEL_REGISTRY: Dict[str, Tuple[str, str, str]] = {
-    # ESMFold (canonical id type-0; SDK sends 'esmfold' which is aliased)
-    'esmfold':              ('type-0', 'sequence', 'Predict 3D protein structure from an amino-acid sequence using ESMFold.'),
-    'esmfold_re':           ('esmfold-re', 'sequence', 'ESMFold-RE: structure prediction with refinement.'),
-    'esmfold-re':           ('esmfold-re', 'sequence', 'ESMFold-RE: structure prediction with refinement.'),
+    # ESMFold (canonical id matches the Model Library catalog)
+    'esmfold':              ('esmfold', 'sequence', 'Predict 3D protein structure from an amino-acid sequence using ESMFold.'),
+    'esmfold_re':           ('esmfold', 'sequence', 'ESMFold structure prediction.'),
+    'esmfold-re':           ('esmfold', 'sequence', 'ESMFold structure prediction (legacy alias).'),
     # AlphaFold2 / multimer
-    'alphafold2':           ('type-2', 'sequence', 'AlphaFold2 monomer structure prediction.'),
-    'alphafold2_re':        ('alphafold2-re', 'sequence', 'AlphaFold2-RE structure prediction with MSA.'),
-    'alphafold2-re':        ('alphafold2-re', 'sequence', 'AlphaFold2-RE structure prediction with MSA.'),
-    'alphafold2_re_multimer': ('alphafold2-re-multimer', 'sequences', 'AlphaFold2-RE multimer complex prediction.'),
-    'alphafold2-re-multimer': ('alphafold2-re-multimer', 'sequences', 'AlphaFold2-RE multimer complex prediction.'),
-    # DiffDock / DiffDock-RE
-    'diffdock':             ('type-3', 'ligand_smiles', 'DiffDock molecular docking (protein + ligand SMILES/SDF).'),
-    'diffdock_re':          ('diffdock-re', 'ligand_smiles', 'DiffDock-RE molecular docking with refinement.'),
-    'diffdock-re':          ('diffdock-re', 'ligand_smiles', 'DiffDock-RE molecular docking with refinement.'),
+    'alphafold2':           ('alphafold2', 'sequence', 'AlphaFold2 monomer structure prediction.'),
+    'alphafold2_re':        ('alphafold2', 'sequence', 'AlphaFold2 structure prediction.'),
+    'alphafold2-re':        ('alphafold2', 'sequence', 'AlphaFold2 structure prediction (legacy alias).'),
+    'alphafold2_re_multimer': ('alphafold2', 'sequences', 'AlphaFold2 multimer complex prediction.'),
+    'alphafold2-re-multimer': ('alphafold2', 'sequences', 'AlphaFold2 multimer complex prediction (legacy alias).'),
+    # Chai-1
+    'chai1':                ('chai1', 'sequence', 'Chai-1 biomolecular complex structure prediction.'),
+    # DiffDock
+    'diffdock':             ('diffdock', 'ligand_smiles', 'DiffDock molecular docking (protein + ligand SMILES/SDF).'),
+    'diffdock_re':          ('diffdock', 'ligand_smiles', 'DiffDock molecular docking.'),
+    'diffdock-re':          ('diffdock', 'ligand_smiles', 'DiffDock molecular docking (legacy alias).'),
     # RFdiffusion (canonical id type-12; aliased to 'rfdiffusion')
     'rfdiffusion':          ('type-12', 'contigs', 'De novo protein backbone design with RFdiffusion.'),
-    # ProteinMPNN / ProteinMPNN-RE
-    'proteinmpnn':          ('type-4', 'sequence', 'ProteinMPNN inverse folding / sequence design.'),
-    'proteinmpnn_re':       ('proteinmpnn-re', 'sequence', 'ProteinMPNN-RE inverse folding with refinement.'),
-    'proteinmpnn-re':       ('proteinmpnn-re', 'sequence', 'ProteinMPNN-RE inverse folding with refinement.'),
+    # ProteinMPNN
+    'proteinmpnn':          ('proteinmpnn', 'sequence', 'ProteinMPNN inverse folding / sequence design.'),
+    'proteinmpnn_re':       ('proteinmpnn', 'sequence', 'ProteinMPNN inverse folding with refinement.'),
+    'proteinmpnn-re':       ('proteinmpnn', 'sequence', 'ProteinMPNN inverse folding (legacy alias).'),
     # Boltz2 (canonical id type-9)
     'boltz2':               ('type-9', 'sequences', 'Boltz-2 protein complex structure prediction.'),
     'boltz2_enhanced':      ('boltz2-enhanced', 'sequences', 'Boltz-2+ with extra features.'),

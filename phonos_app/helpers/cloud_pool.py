@@ -104,6 +104,7 @@ DEFAULTS: Dict[str, Any] = {
     "cpu_target_id": "",
     "cpu_models": [],
     "cpu_idle_minutes": 10,
+    "cpu_start_timeout_min": 45,                # CPU containers may load/download weights slowly
     # Optional allowlist of catalog model ids offered/run by this relay (empty = all eligible models).
     "allowed_models": [],
 }
@@ -327,14 +328,15 @@ def save_settings(db, patch: Dict[str, Any]) -> Dict[str, Any]:
                       "parked_ttl_hours": (0.5, 720), "max_parked_vms": (0, 20), "preemption_cooldown_s": (0, 3600),
                       "monthly_storage_budget_usd": (0, 1000), "weekend_park_hours": (0, 168),
                       "low_use_park_hours": (0.5, 168), "min_weekly_runs_to_keep": (1, 50),
-                      "cpu_idle_minutes": (1, 1440)}
+                      "cpu_idle_minutes": (1, 1440), "cpu_start_timeout_min": (1, 180)}
             lo, hi = limits[k]
             if not lo <= num <= hi:
                 raise ValueError(f"{k} must be between {lo} and {hi}.")
             cur[k] = int(num) if k in ("max_vms", "max_model_disk_gb", "max_request_minutes",
                                        "max_parallel_per_model", "max_keep_minutes", "max_parked_vms",
                                        "wake_timeout_min", "preemption_cooldown_s",
-                                       "min_weekly_runs_to_keep", "cpu_idle_minutes") else num
+                                       "min_weekly_runs_to_keep", "cpu_idle_minutes",
+                                       "cpu_start_timeout_min") else num
     _set(db, SETTINGS_KEY, cur)
     return cur
 
@@ -1887,6 +1889,8 @@ def _deploy_models(app, db, vm: Dict[str, Any], data: Optional[Dict[str, Dict[st
                         _save_vms(db, cur_vms)
                 if d.get("target") == vm["target_id"] and url:
                     dep._save_deployment(db, model_id, None)  # noqa: SLF001
+                if model_id in _failures(db):
+                    clear_failures(db, model_id)  # a working deploy clears earlier transient failures
                 _touch_activity(db, model_id, vm_account(vm))  # a freshly loaded model gets the full idle window
                 _ledger("vm_ready", db, vm["id"], _now())  # first model ready = end of the cold start
             elif job.get("state") in ("failed", "cancelled"):

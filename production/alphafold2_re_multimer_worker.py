@@ -35,7 +35,7 @@ try:
     from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
 except ImportError:  # pragma: no cover - run as a package
     from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_read_timeout as _read_timeout, is_nvidia_url as _is_nvidia_url, job_context_headers as _job_context_headers
-NVIDIA_ALPHAFOLD2_MULTIMER_URL = _nim_url(('alphafold2-re-multimer',), "ALPHAFOLD2_RE_MULTIMER_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer")
+NVIDIA_ALPHAFOLD2_MULTIMER_URL = _nim_url(('alphafold2', 'type-2'), "ALPHAFOLD2_RE_API_URL", "https://health.api.nvidia.com/v1/biology/deepmind/alphafold2")
 NVIDIA_STATUS_URL = os.getenv(
     "ALPHAFOLD2_RE_STATUS_URL",
     "https://health.api.nvidia.com/v1/status/{task_id}"
@@ -47,7 +47,7 @@ except ImportError:  # pragma: no cover
     from production.nvidia_key import NVIDIA_API_KEY
 
 # Worker settings
-WORKER_TYPE = "alphafold2-re-multimer"
+WORKER_TYPE = "alphafold2"
 HEARTBEAT_INTERVAL = 30
 NODE_CONFIG_FILE = 'node_config_alphafold2_re_multimer.json'
 JOB_RESULTS_QUEUE = "queue:job_results"
@@ -117,7 +117,7 @@ def setup_logging(worker_id: str):
     """Configure logging for the worker."""
     logging.basicConfig(
         level=logging.DEBUG,
-        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (alphafold2-re-multimer) - %(message)s',
+        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (alphafold2) - %(message)s',
         handlers=[
             logging.FileHandler(f'alphafold2_re_multimer_worker_{worker_id}.log'),
             logging.StreamHandler()
@@ -566,7 +566,7 @@ def process_alphafold2_multimer_job(job: Dict, worker_id: str) -> Dict[str, Any]
     result = {
         'job_id': job_id,
         'status': 'error',
-        'model_used': 'alphafold2-re-multimer',
+        'model_used': 'alphafold2',
         'worker_id': worker_id
     }
 

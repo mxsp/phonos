@@ -219,6 +219,198 @@ def _check_jobs_in_db(db, answer: str, job_ids: set[str]) -> tuple[list[str], li
     return critical, confirmed
 
 
+_SIM_ID_RE = re.compile(r"\b(sim_[A-Za-z0-9]{4,32})\b")
+_SIM_OK_RE = re.compile(
+    r"\b(?:completed|succeeded|finished\s+successfully|converged|equilibrated|passed|clash-free|protonated)\b",
+    re.IGNORECASE,
+)
+_SIM_NEG_RE = re.compile(
+    r"\b(?:fail(?:ed|ure)?|error|crash|cancel(?:led|ed)?|not\s+converged|unconverged|"
+    r"did\s+not\s+converge|incomplete|uncompleted|not\s+completed|not\s+finished|"
+    r"did\s+not\s+(?:complete|finish|run)|unsuccessful|prepared|running|timed?\s*out|unverified)\b",
+    re.IGNORECASE,
+)
+_CONV_CLAIM_RE = re.compile(r"\b(?:converged|equilibrated|at equilibrium|stable plateau)\b", re.IGNORECASE)
+_DOCK_FREE_ENERGY_RE = re.compile(
+    r"\b(?:docking(?:\s+score|\s+energy)?|binding\s+(?:free\s+)?energy|predicted\s+affinity|ΔG|delta\s*G)\b"
+    r"[^.\n]{0,70}?\b(?:is|of|=|:)?\s*(-?\d+(?:\.\d+)?)\s*(kcal/mol|kJ/mol)\b", re.IGNORECASE)
+_DOCK_PROXY_RE = re.compile(r"\b(?:proxy|ranking|not\s+(?:a\s+)?(?:true|exact|experimental)|relative\s+ranking|"
+                            r"not\s+free\s+energy)\b", re.IGNORECASE)
+
+
+def _check_simulation_claims(answer: str, corpus: str) -> list[str]:
+    """Deterministic checks for common simulation unit, physics and convergence mistakes."""
+    text = str(answer or "")
+    low = text.lower()
+    corpus_low = str(corpus or "").lower()
+    notes: list[str] = []
+
+    # 1. Force-field / solvent incompatibility (e.g. CHARMM36 with OPC/SPC/E)
+    if re.search(r"charmm36|charmm\s*36|\bcharmm\b", low):
+        for m in re.finditer(r"charmm36|charmm\s*36|\bcharmm\b", low):
+            window = low[max(0, m.start() - 80): m.end() + 100]
+            if re.search(r"\b(?:opc|spc/e|spce)\b", window) and not re.search(
+                    r"\b(?:not|incompatible|avoid|instead|rather|requires?\s+tip3p|use\s+tip3p|mismatch)\b", window):
+                notes.append("CHARMM36 force field is paired with OPC/SPC/E water in the answer; CHARMM36 requires "
+                             "TIP3P water (or use an AMBER14 force field).")
+                break
+
+    # 2. Timestep unit / stability errors
+    for m in re.finditer(r"(?:timestep|time\s*step|dt)\s*(?:of|=|:|is)?\s*(\d+(?:\.\d+)?)\s*(fs|ps|ns)\b", low):
+        value = float(m.group(1))
+        unit = m.group(2)
+        if unit in ("ps", "ns"):
+            notes.append(f"MD timestep reported as {m.group(1)} {unit} appears to use the wrong unit "
+                         f"(timesteps are normally in femtoseconds; {m.group(1)} {unit} is far too large).")
+        elif value > 10:
+            notes.append(f"MD timestep {value:g} fs is outside the stable range (<= 10 fs; typical 1-4 fs with "
+                         "constraints). Check units (fs vs ps).")
+        elif value > 4.0:
+            notes.append(f"MD timestep {value:g} fs is large for all-atom MD; use 2 fs or add HBonds constraints.")
+
+    # 3. Temperature / pressure unit errors
+    for m in re.finditer(r"(?:temperature|temp|t)\s*(?:of|=|:|is)?\s*(-?\d+(?:\.\d+)?)\s*(?:°\s*c|deg(?:ree)?s?\s*c|celsius)\b", low):
+        val = float(m.group(1))
+        notes.append(f"Temperature reported as {m.group(1)} °C; MD/quantum simulations require kelvin "
+                     f"({val + 273.15:.1f} K). Convert explicitly and state K.")
+    for m in re.finditer(r"temperature\s*(?:of|=|:|is)?\s*(-?\d+(?:\.\d+)?)\s*(k|kelvin)\b", low):
+        val = float(m.group(1))
+        if val <= 0 or val > 1000:
+            notes.append(f"Temperature {val:g} K is outside the valid simulation range (0 < T <= 1000 K).")
+    for m in re.finditer(r"pressure\s*(?:of|=|:|is)?\s*(\d+(?:\.\d+)?)\s*(bar|pa|kpa|mpa)\b", low):
+        notes.append(f"Pressure reported in {m.group(2)} ({m.group(1)}); OpenMM NPT expects atmospheres (1 bar = "
+                     "0.9869 atm) — verify the unit conversion.")
+
+    # 4. Convergence claimed from too few frames
+    for m in re.finditer(r"\b(\d{1,4})\s*(?:frames|snapshots|models)\b", low):
+        n = int(m.group(1))
+        if n < 10:
+            window = low[max(0, m.start() - 120): m.end() + 160]
+            if _CONV_CLAIM_RE.search(window) and not _SIM_NEG_RE.search(window):
+                notes.append(f"Trajectory with only {n} frame(s) is described as converged/equilibrated; < 10 frames "
+                             "is too short to establish convergence (extend sampling and report tail RMSD drift/std).")
+                break
+    if re.search(r"\b(?:single|one)[- ]frame\s+trajectory\b", low) and not _SIM_NEG_RE.search(low):
+        notes.append("A single-frame trajectory cannot establish dynamics or convergence.")
+
+    # 5. Failed / unconverged SCF reported as success
+    scf_failed = bool(re.search(r"scf\s+(?:not\s+converged|failed|did\s+not\s+converge)|\"scf_converged\"\s*:\s*false",
+                                corpus_low))
+    if scf_failed and re.search(r"\b(?:scf|self[- ]consistent)\b", low) and not _SIM_NEG_RE.search(low):
+        notes.append("A prior simulation output reports failed/unconverged SCF, but the answer does not disclose the "
+                     "failure; never report an unconverged SCF energy as a final result.")
+    for m in re.finditer(r"\b(?:scf|self[- ]consistent)\b", low):
+        window = low[max(0, m.start() - 60): m.end() + 120]
+        if re.search(r"\b(?:converged|convergence)\b", window) and re.search(
+                r"\b(?:not|never|did\s+not|failed|unconverged)\b", window) is None:
+            # Only flag if corpus shows contradiction or answer overclaims chemical accuracy
+            if re.search(r"\b(?:chemical accuracy|exact|benchmark|dft|ccsd)\b", window):
+                notes.append("Semi-empirical xTB/GFN SCF convergence is described as high-level DFT/CCSD accuracy; "
+                             "xTB is a semi-empirical method, not a chemical-accuracy benchmark.")
+                break
+
+    # 6. Docking score / binding-energy overclaim
+    if re.search(r"\bdocking\b", low) and _DOCK_FREE_ENERGY_RE.search(text) and not _DOCK_PROXY_RE.search(low):
+        notes.append("Docking scores/poses are reported like exact binding free energies (kcal/mol); docking scores "
+                     "are ranking proxies, not experimental affinities or exact ΔG. Use FEP/MM-GBSA with controls "
+                     "and uncertainty for free-energy claims.")
+
+    # 7. Clash / protonation claims contradicting structure QC
+    if re.search(r"\b(?:clash[- ]free|no clashes|clean structure|fully protonated|correct protonation)\b", low) \
+            and not _SIM_NEG_RE.search(low):
+        if re.search(r"steric clash|clashes detected|no hydrogens|missing hydrogens|hydrogens_present\"\s*:\s*false",
+                     corpus_low):
+            notes.append("Answer claims a clash-free/protonated structure, but structure QC output reported clashes "
+                         "or missing hydrogens; disclose and fix the warnings before dynamics.")
+    return notes
+
+
+def _check_simulations_in_db(db, answer: str, sim_ids: set[str]) -> tuple[list[str], list[str]]:
+    """Reconcile cited simulation IDs against phonos_agent_simulations and their metadata."""
+    if db is None or not sim_ids:
+        return [], []
+    critical: list[str] = []
+    warnings: list[str] = []
+    try:
+        from .db import ensure_schema
+
+        ensure_schema(db)
+        ids = sorted(sim_ids)[:30]
+        placeholders = ", ".join(["%s"] * len(ids))
+        rows = as_dicts(db.execute(
+            f"SELECT simulation_id, engine, status, validation, metrics, error "
+            f"FROM phonos_agent_simulations WHERE simulation_id IN ({placeholders})",
+            tuple(ids),
+        ).fetchall())
+    except Exception:  # noqa: BLE001
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return [], []
+    by_id = {str(r.get("simulation_id")): r for r in rows if r.get("simulation_id")}
+    ans = str(answer or "")
+    ans_low = ans.lower()
+    for sid in ids:
+        row = by_id.get(sid)
+        if row is None:
+            continue
+        status = str(row.get("status") or "").strip().lower()
+        idx = ans_low.find(sid.lower())
+        window = ans[max(0, idx - 180): idx + 260] if idx >= 0 else ""
+        wlow = window.lower()
+        claims_ok = bool(_SIM_OK_RE.search(window)) and not _SIM_NEG_RE.search(window)
+        if status in ("failed", "error", "cancelled", "canceled", "timed_out", "prepared", "running"):
+            if claims_ok:
+                critical.append(
+                    f"Simulation `{sid}` has database status '{status}', but the answer appears to report it as "
+                    "completed/successful/converged."
+                )
+            continue
+        # Completed simulation: inspect metrics/validation for contradicting claims
+        metrics = row.get("metrics")
+        if isinstance(metrics, str):
+            try:
+                metrics = json.loads(metrics)
+            except Exception:  # noqa: BLE001
+                metrics = {}
+        metrics = metrics if isinstance(metrics, dict) else {}
+        validation = row.get("validation")
+        if isinstance(validation, str):
+            try:
+                validation = json.loads(validation)
+            except Exception:  # noqa: BLE001
+                validation = {}
+        validation = validation if isinstance(validation, dict) else {}
+        if metrics.get("converged") is False and _CONV_CLAIM_RE.search(window or ans) and not _SIM_NEG_RE.search(window or ans):
+            critical.append(
+                f"Simulation `{sid}` metrics report converged=false, but the answer claims convergence/"
+                "equilibration without disclosing the unconverged tail."
+            )
+        if metrics.get("scf_converged") is False and not _SIM_NEG_RE.search(window or ans):
+            critical.append(f"Simulation `{sid}` records scf_converged=false (failed/unconverged SCF), but the "
+                            "answer reports the result without disclosing failure.")
+        n_frames = metrics.get("n_frames")
+        if isinstance(n_frames, (int, float)) and 0 < int(n_frames) < 10 and _CONV_CLAIM_RE.search(window or ans) \
+                and not _SIM_NEG_RE.search(window or ans):
+            critical.append(f"Simulation `{sid}` has only {int(n_frames)} frame(s); claiming convergence/"
+                            "equilibration from this trajectory is unsupported.")
+        quality = validation.get("structure_quality") if isinstance(validation.get("structure_quality"), dict) else {}
+        vwarn = " ".join(str(w) for w in (validation.get("warnings") or []))
+        if (quality.get("clashes") or 0) > 0 and re.search(r"clash[- ]free|no clashes", wlow) \
+                and not re.search(r"\b(?:not|failed|warning|clash(?:es)? detected)\b", wlow):
+            warnings.append(f"Simulation `{sid}` structure QC detected {quality.get('clashes')} clash(es), but the "
+                            "answer calls the structure clash-free.")
+        if quality.get("hydrogens_present") is False and re.search(r"fully protonated|correct protonation", wlow) \
+                and not re.search(r"\b(?:not|missing|warning|no hydrogens)\b", wlow):
+            warnings.append(f"Simulation `{sid}` input structure had no hydrogens (missing protonation), but the "
+                            "answer describes it as fully protonated.")
+        if vwarn and re.search(r"no warnings|zero warnings|clean validation", ans_low) and not re.search(
+                r"warnings?\s+(?:were|are)\s+(?:present|noted|disclosed)", ans_low):
+            warnings.append(f"Simulation `{sid}` validation reported warnings, but the answer claims no warnings.")
+    return critical, warnings
+
+
 def _check_ledger_controls(db, scope_key: str) -> list[str]:
     if db is None or not scope_key:
         return []
@@ -373,6 +565,13 @@ def audit_answer(
     job_crit, _job_conf = _check_jobs_in_db(db, text, extracted.get("Job", set()))
     critical.extend(job_crit)
 
+    # Deterministic simulation unit/physics/convergence and simulation-record reconciliation checks
+    warnings.extend(_check_simulation_claims(text, corpus_raw))
+    sim_ids = {m.group(1) for m in _SIM_ID_RE.finditer(text)}
+    sim_crit, sim_warns = _check_simulations_in_db(db, text, sim_ids)
+    critical.extend(sim_crit)
+    warnings.extend(sim_warns)
+
     # Check epistemic overclaim when no VERIFIED literature/experimental citation backs it
     has_lit_cite = any(v.startswith(("PMID:", "DOI:")) or re.match(r"^P\d+:\d+$", v) for v in verified_ids)
     if used_models_only and not has_lit_cite and _OVERCLAIM_RE.search(text):
@@ -412,7 +611,9 @@ def audit_turn(
     has_elided = '"elided": true' in corpus or '"elided":true' in corpus
     # Detect whether turn invoked bio-model runs without literature tools
     tool_names = {str(m.get("_name") or "") for m in messages[max(0, turn_start):] if m.get("role") == "tool"}
-    used_models = bool(tool_names & {"run_model", "run_models", "job_scores", "compare_jobs", "cellgemma_predict"})
+    used_models = bool(tool_names & {"run_model", "run_models", "job_scores", "compare_jobs", "cellgemma_predict",
+                                     "run_simulation", "submit_simulation_batch", "analyse_trajectory",
+                                     "prepare_simulation", "run_quantum_circuit"})
     used_lit = bool(tool_names & {"paper_search", "pubmed_search", "pubmed_abstract", "library_search",
                                   "library_read", "scholar_search", "deep_research"})
     return audit_answer(

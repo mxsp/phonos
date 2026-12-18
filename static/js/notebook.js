@@ -9717,7 +9717,7 @@ window.NotebookModule = {
                     'job.wait()'
             }
         ],
-        'esmfold-re': [
+        'esmfold': [
             {
                 title: 'Refined ESMFold prediction',
                 code:
@@ -9742,7 +9742,7 @@ window.NotebookModule = {
                     'job.wait()'
             }
         ],
-        'alphafold2-re': [
+        'alphafold2': [
             {
                 title: 'AlphaFold2 with MSA refinement',
                 code:
@@ -9755,7 +9755,7 @@ window.NotebookModule = {
                     'job.wait()'
             }
         ],
-        'alphafold2-re-multimer': [
+        'alphafold2': [
             {
                 title: 'Multi-chain complex prediction',
                 code:
@@ -9831,7 +9831,7 @@ window.NotebookModule = {
                     'job.wait()'
             }
         ],
-        'proteinmpnn-re': [
+        'proteinmpnn': [
             {
                 title: 'Inverse folding with refinement',
                 code:
@@ -9869,7 +9869,7 @@ window.NotebookModule = {
                     'job.wait()'
             }
         ],
-        'diffdock-re': [
+        'diffdock': [
             {
                 title: 'DiffDock with refinement',
                 code:
@@ -10157,10 +10157,10 @@ window.NotebookModule = {
         var colorMap = {
             'type-0':'#3b82f6','type-2':'#10b981','type-3':'#a855f7','type-4':'#f59e0b',
             'type-5':'#ec4899','type-8':'#f97316','type-9':'#06b6d4','evo2':'#f97316',
-            'type-12':'#8b5cf6','alphafold2-re':'#a1a1aa','alphafold2-re-multimer':'#a1a1aa',
-            'esmfold':'#3b82f6','esmfold-re':'#60a5fa','boltz':'#ec4899','boltz1':'#ec4899','boltz2':'#ec4899',
-            'diffdock':'#a855f7','diffdock-re':'#c084fc','rfdiffusion':'#f59e0b',
-            'proteinmpnn':'#22c55e','proteinmpnn-re':'#4ade80','molmim':'#14b8a6','genmol':'#06b6d4',
+            'type-12':'#8b5cf6','alphafold2':'#a1a1aa','alphafold2':'#a1a1aa',
+            'esmfold':'#3b82f6','esmfold':'#60a5fa','boltz':'#ec4899','boltz1':'#ec4899','boltz2':'#ec4899',
+            'diffdock':'#a855f7','diffdock':'#c084fc','rfdiffusion':'#f59e0b',
+            'proteinmpnn':'#22c55e','proteinmpnn':'#4ade80','molmim':'#14b8a6','genmol':'#06b6d4',
             'evo':'#f97316','evo2':'#fb923c','openfold3':'#8b5cf6','msa-search':'#0ea5e9'
         };
         var color = isUserModel
@@ -10631,7 +10631,7 @@ window.NotebookModule = {
             var colorMap = {
                 'type-0':'#3b82f6','type-2':'#10b981','type-3':'#a855f7','type-4':'#f59e0b',
                 'type-5':'#ec4899','type-8':'#f97316','type-9':'#06b6d4','evo2':'#f97316',
-                'type-12':'#8b5cf6','alphafold2-re':'#a1a1aa','alphafold2-re-multimer':'#a1a1aa'
+                'type-12':'#8b5cf6','alphafold2':'#a1a1aa','alphafold2':'#a1a1aa'
             };
 
             // "Online Models" header — live status indicator

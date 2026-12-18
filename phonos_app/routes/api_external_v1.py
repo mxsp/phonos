@@ -87,19 +87,36 @@ API_PREFIX = '/api/external/v1'
 
 # Model type mapping
 MODEL_TYPE_MAP = {
-    'esmfold': 'type-0',
-    'alphafold2': 'type-2',
-    'diffdock': 'type-3',
+    'esmfold': 'esmfold',
+    'type-0': 'esmfold',
+    'esmfold-re': 'esmfold',
+    'alphafold2': 'alphafold2',
+    'type-2': 'alphafold2',
+    'alphafold2-re': 'alphafold2',
+    'alphafold2-re-multimer': 'alphafold2',
+    'diffdock': 'diffdock',
+    'type-3': 'diffdock',
+    'diffdock-re': 'diffdock',
+    'proteinmpnn': 'proteinmpnn',
+    'type-4': 'proteinmpnn',
+    'proteinmpnn-re': 'proteinmpnn',
+    'chai1': 'chai1',
     'boltz2': 'type-boltz2',
+    'type-boltz2': 'type-boltz2',
     'evo2': 'type-evo2',
-    'evo2-40b': 'type-evo2'
+    'type-evo2': 'type-evo2',
+    'evo2-40b': 'type-evo2',
 }
 
-REVERSE_MODEL_MAP = {v: k for k, v in MODEL_TYPE_MAP.items()}
+REVERSE_MODEL_MAP = {
+    'esmfold': 'esmfold', 'alphafold2': 'alphafold2', 'diffdock': 'diffdock',
+    'proteinmpnn': 'proteinmpnn', 'chai1': 'chai1', 'type-boltz2': 'boltz2',
+    'type-evo2': 'evo2',
+}
 
 # Model info for documentation
 MODEL_INFO = {
-    'type-0': {
+    'esmfold': {
         'id': 'esmfold',
         'name': 'ESMFold',
         'description': 'Fast protein structure prediction from Meta AI',
@@ -108,7 +125,7 @@ MODEL_INFO = {
         'output': 'pdb_structure',
         'max_length': 1000
     },
-    'type-2': {
+    'alphafold2': {
         'id': 'alphafold2',
         'name': 'AlphaFold2',
         'description': 'High-accuracy protein structure prediction from DeepMind',
@@ -117,13 +134,29 @@ MODEL_INFO = {
         'output': 'pdb_structure',
         'max_length': 2500
     },
-    'type-3': {
+    'diffdock': {
         'id': 'diffdock',
         'name': 'DiffDock',
         'description': 'Molecular docking for protein-ligand interactions',
         'type': 'docking',
         'input': 'protein_structure,ligand',
         'output': 'docked_structure'
+    },
+    'proteinmpnn': {
+        'id': 'proteinmpnn',
+        'name': 'ProteinMPNN',
+        'description': 'Protein sequence design for a 3D backbone',
+        'type': 'protein_design',
+        'input': 'structure',
+        'output': 'fasta_sequences'
+    },
+    'chai1': {
+        'id': 'chai1',
+        'name': 'Chai-1',
+        'description': 'Biomolecular complex structure prediction',
+        'type': 'structure_prediction',
+        'input': 'protein_sequence,ligand',
+        'output': 'cif_structure'
     },
     'type-boltz2': {
         'id': 'boltz2',

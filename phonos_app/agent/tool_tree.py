@@ -131,6 +131,15 @@ NODES: dict[str, Node] = {n.path: n for n in [
     _n("chem.rdkit.3d", "3D and pharmacophores",
        "rdkit_conformers (ETKDG + MMFF), rdkit_align_3d (shape/O3A), rdkit_features (pharmacophore features).",
        r"conformer|3d (shape|align)|pharmacophore|shape (overlap|similarity)|\betkdg\b"),
+    # -- simulation --------------------------------------------------------------------------------------------
+    _n("simulate", "Simulation engines, trajectories and quantum circuits",
+       "OpenMM MD, MDAnalysis, ASE, xTB, ParmEd, Qiskit/Aer/IBM quantum circuits, docking/BYOM: prepare with "
+       "deterministic validation, run in the sandbox, analyse trajectories (RMSD/RMSF/contacts/convergence) and "
+       "compare simulation scores with provenance manifests.",
+       r"simulat|molecular dynamics|\bmd\b|openmm|mdanalysis|\base\b|xtb|gfn|dft\b|force ?field|solvat|"
+       r"protonat|equilibrat|trajector|\brmsd\b|\brmsf\b|converg|\bqiskit\b|quantum|qubit|circuit|"
+       r"binding free energy|binding energy|docking|byom|parmed|energy minimi[sz]",
+       links=("bio", "chem.rdkit.3d", "stats")),
     # -- statistics --------------------------------------------------------------------------------------------
     _n("stats", "Statistics and modelling",
        "Tests that choose themselves and report effect sizes with CIs, regression, dose-response and kinetic "

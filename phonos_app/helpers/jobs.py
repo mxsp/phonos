@@ -28,6 +28,12 @@ def submit_job_helper(user_id: int, project_id: int, model_type: str, sequence: 
         dict with status, job_id and message
     """
     db = get_db()
+    try:
+        from .models import canonical_model_id
+
+        model_type = canonical_model_id(model_type) or model_type
+    except Exception:  # noqa: BLE001
+        pass
 
     # Validate model
     model_info = Config.get_model_definition(model_type)

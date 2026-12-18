@@ -12139,9 +12139,10 @@ console.log(data);`
         }
 
         try {
-            const [stats, warnings, testers, workers] = await Promise.all([
+            const [stats, warnings, loginNotices, testers, workers] = await Promise.all([
                 API.get('/api/admin/stats', { skipCache: true }),
                 API.get('/api/admin/warnings', { skipCache: true }),
+                API.get('/api/admin/login-notices', { skipCache: true }).catch(() => ({ users: 0, notices: [] })),
                 API.get('/api/admin/trusted-testers', { skipCache: true }).catch(() => ({ applications: [] })),
                 API.get('/api/workers', { skipCache: true }).catch(() => [])
             ]);
@@ -12616,6 +12617,45 @@ console.log(data);`
                     </div>
                 </div>
 
+                <!-- One-time login popup: shown once to every user on their next dashboard visit -->
+                <div class="card" style="margin-bottom: var(--space-6);">
+                    <div class="card-header flex justify-between items-center">
+                        <h3 class="card-title">Login popup (shown once per user)</h3>
+                        <button class="btn btn-primary btn-sm" onclick="Views.createLoginNotice()">New popup</button>
+                    </div>
+                    <div class="card-body" style="padding: 0;">
+                        <table class="table">
+                            <thead>
+                                <tr>
+                                    <th>Title</th>
+                                    <th>Level</th>
+                                    <th>Status</th>
+                                    <th>Seen by</th>
+                                    <th>Created</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${((loginNotices && loginNotices.notices) || []).map(n => `
+                                    <tr>
+                                        <td>${escapeHtml(n.title)}<div class="text-sm text-muted">${escapeHtml(String(n.message || '').slice(0, 140))}</div></td>
+                                        <td><span class="badge badge-${n.level === 'error' ? 'danger' : (n.level === 'warning' ? 'warning' : 'info')}">${escapeHtml(n.level)}</span></td>
+                                        <td><span class="badge badge-${n.is_active ? 'success' : 'secondary'}">${n.is_active ? 'Active' : 'Inactive'}</span></td>
+                                        <td>${Number(n.seen || 0)} of ${Number((loginNotices && loginNotices.users) || 0)}</td>
+                                        <td>${App.formatDate(n.created_at)}</td>
+                                        <td>
+                                            <button type="button" class="btn btn-ghost btn-sm" onclick="Views.toggleLoginNotice(${n.id}, ${!n.is_active})">${n.is_active ? 'Deactivate' : 'Activate'}</button>
+                                            <button type="button" class="btn btn-ghost btn-sm" onclick="Views.resetLoginNotice(${n.id})">Show again</button>
+                                            <button type="button" class="btn btn-ghost btn-sm text-danger" onclick="Views.deleteLoginNotice(${n.id})">Delete</button>
+                                        </td>
+                                    </tr>
+                                `).join('')}
+                                ${(!loginNotices || !loginNotices.notices || loginNotices.notices.length === 0) ? '<tr><td colspan="6" class="text-center text-muted">No login popups yet. Publishing one shows it once to every user on their next dashboard visit.</td></tr>' : ''}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
                 <!-- Trusted Tester Program: applicant -> tester -> regular access -->
                 <div class="card" style="margin-bottom: var(--space-6);">
                     <div class="card-header flex justify-between items-center">
@@ -12760,6 +12800,82 @@ console.log(data);`
             }
         });
         modal.show();
+    },
+
+    async createLoginNotice() {
+        const modal = new Modal({
+            title: 'New login popup',
+            content: `
+                <div class="form-group">
+                    <label class="form-label">Title</label>
+                    <input type="text" class="form-input" id="login-notice-title-input" maxlength="120" spellcheck="true" placeholder="What is new?">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Message</label>
+                    <textarea class="form-input" id="login-notice-message-input" rows="5" maxlength="2000" spellcheck="true" placeholder="Shown once to every user, plain text."></textarea>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Level</label>
+                    <select class="form-select" id="login-notice-level-input">
+                        <option value="info" selected>Info</option>
+                        <option value="warning">Warning</option>
+                        <option value="error">Important</option>
+                    </select>
+                </div>
+                <p class="text-sm text-muted">Publishing replaces the active popup. Each user sees it once, on their next visit to the dashboard.</p>
+            `,
+            onConfirm: async () => {
+                const title = document.getElementById('login-notice-title-input').value.trim();
+                const message = document.getElementById('login-notice-message-input').value.trim();
+                const level = document.getElementById('login-notice-level-input').value;
+                if (!title || !message) {
+                    Toast.error('Title and message are required');
+                    return false;
+                }
+                try {
+                    await API.post('/api/admin/login-notices', { title, message, level, is_active: 1 });
+                    Toast.success('Login popup published');
+                    this.renderAdmin();
+                    return true;
+                } catch (error) {
+                    Toast.error('Failed to publish the popup');
+                    return false;
+                }
+            }
+        });
+        modal.show();
+    },
+
+    async toggleLoginNotice(id, isActive) {
+        try {
+            await API.put(`/api/admin/login-notices/${id}`, { is_active: isActive ? 1 : 0 });
+            Toast.success(`Popup ${isActive ? 'activated' : 'deactivated'}`);
+            this.renderAdmin();
+        } catch (error) {
+            Toast.error('Failed to update the popup');
+        }
+    },
+
+    async resetLoginNotice(id) {
+        if (!confirm('Show this popup once more to every user?')) return;
+        try {
+            await API.post(`/api/admin/login-notices/${id}/reset`, {});
+            Toast.success('Everyone will see it again');
+            this.renderAdmin();
+        } catch (error) {
+            Toast.error('Failed to reset the popup');
+        }
+    },
+
+    async deleteLoginNotice(id) {
+        if (!confirm('Delete this popup?')) return;
+        try {
+            await API.delete(`/api/admin/login-notices/${id}`);
+            Toast.success('Popup deleted');
+            this.renderAdmin();
+        } catch (error) {
+            Toast.error('Failed to delete the popup');
+        }
     },
 
     async reviewTrustedTester(id, action) {
@@ -13873,13 +13989,13 @@ console.log(data);`
             'diffdock': '#f97316',
             'boltz2': '#10b981',
             'openfold3': '#0d9488',
-            'esmfold-re': '#22c55e',
-            'diffdock-re': '#f97316',
-            'proteinmpnn-re': '#6366f1',
+            'esmfold': '#22c55e',
+            'diffdock': '#f97316',
+            'proteinmpnn': '#6366f1',
             'molmim': '#ec4899',
             'genmol': '#ec4899',
-            'alphafold2-re': '#3b82f6',
-            'alphafold2-re-multimer': '#2563eb',
+            'alphafold2': '#3b82f6',
+            'alphafold2': '#2563eb',
             'msa-search': '#6b7280'
         };
 
@@ -14057,12 +14173,12 @@ console.log(data);`
                                 <option value="diffdock">DiffDock</option>
                                 <option value="boltz2">Boltz2</option>
                                 <option value="openfold3">OpenFold3</option>
-                                <option value="esmfold-re">ESMFold-RE</option>
-                                <option value="diffdock-re">DiffDock-RE</option>
-                                <option value="proteinmpnn-re">ProteinMPNN-RE</option>
+                                <option value="esmfold">ESMFold-RE</option>
+                                <option value="diffdock">DiffDock-RE</option>
+                                <option value="proteinmpnn">ProteinMPNN-RE</option>
                                 <option value="molmim">MolMIM</option>
-                                <option value="alphafold2-re">AlphaFold2-RE</option>
-                                <option value="alphafold2-re-multimer">AlphaFold2-RE-Multimer</option>
+                                <option value="alphafold2">AlphaFold2-RE</option>
+                                <option value="alphafold2">AlphaFold2-RE-Multimer</option>
                             </select>
                             <small class="text-muted" style="display: block; margin-top: 6px; font-size: 12px;">Restrict this key to a specific model type, or leave empty for all</small>
                         </div>
@@ -27813,9 +27929,9 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             'boltz2',
             'type-boltz2',
             'openfold3',
-            'esmfold-re',
-            'alphafold2-re',
-            'alphafold2-re-multimer'
+            'esmfold',
+            'alphafold2',
+            'alphafold2'
         ].includes(normalizedModel);
     },
 
@@ -28003,7 +28119,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             const model = jobData?.model;
             const metadata = jobData?.policy || {};
             const shouldTryRawOutput =
-                ['type-9', 'boltz2', 'openfold3', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer'].includes(model) ||
+                ['type-9', 'boltz2', 'openfold3', 'esmfold', 'alphafold2', 'alphafold2'].includes(model) ||
                 !!metadata?.plddt_scores ||
                 !!metadata?.boltz2_output;
 
@@ -28521,13 +28637,13 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         let projFilter = 'all';
         const structExtRe = /\.(pdb|ent|cif|mmcif|sdf|mol|mol2)$/i;
         const nonStructExtRe = /\.(fasta|fa|fna|faa|csv|tsv|txt|smi|smiles|log|md)$/i;
-        const structModels = new Set(['type-0','type-2','type-3','type-4','type-5','type-6','type-9','type-12','boltz2','boltz2-enhanced','openfold3','diffdock-re','esmfold-re','alphafold2-re','alphafold2-re-multimer']);
+        const structModels = new Set(['type-0','type-2','type-3','type-4','type-5','type-6','type-9','type-12','boltz2','boltz2-enhanced','openfold3','diffdock','esmfold','alphafold2','alphafold2']);
         const modelBadgeMap = {
             'type-0': 'OMEGAFOLD', 'type-2': 'ESMFOLD', 'type-3': 'DIFFDOCK',
             'type-4': 'ALPHAFOLD2', 'type-5': 'OPENFOLD', 'type-6': 'COLABFOLD',
             'type-9': 'BOLTZ2', 'type-12': 'RFDIFFUSION', 'boltz2': 'BOLTZ2',
-            'boltz2-enhanced': 'BOLTZ2', 'openfold3': 'OPENFOLD3', 'diffdock-re': 'DIFFDOCK-RE',
-            'esmfold-re': 'ESMFOLD', 'alphafold2-re': 'ALPHAFOLD2', 'alphafold2-re-multimer': 'AF2-MULTIMER'
+            'boltz2-enhanced': 'BOLTZ2', 'openfold3': 'OPENFOLD3', 'diffdock': 'DIFFDOCK-RE',
+            'esmfold': 'ESMFOLD', 'alphafold2': 'ALPHAFOLD2', 'alphafold2': 'AF2-MULTIMER'
         };
 
         const renderProjList = () => {
@@ -33913,10 +34029,21 @@ const App = {
             this.setBugReportButtonHighlight(false);
             this.openBugReportDialog();
         });
-        document.getElementById('dropdown-bug-report')?.addEventListener('click', () => {
+        // "Report Bug" opens a new issue on the public GitHub tracker. The body is prefilled with the version and the
+        // current view only (no user name, e-mail or server address); the reporter reads and edits it on GitHub.
+        document.getElementById('dropdown-bug-report')?.addEventListener('click', (event) => {
+            const link = event.currentTarget;
+            const view = (window.Views && window.Views.current) ? window.Views.current : 'dashboard';
+            const version = window.PHONOS_CONFIG?.appVersion || 'unknown';
+            const body = [
+                '**What happened?**', '', '', '**What did you expect?**', '', '',
+                '**Steps to reproduce**', '1. ', '', '---',
+                `Phonos v${version} \u00b7 view: ${view} \u00b7 ${navigator.userAgent}`
+            ].join('\n');
+            const base = link.getAttribute('href').split('?')[0];
+            link.setAttribute('href', `${base}?labels=bug&body=${encodeURIComponent(body)}`);
             document.getElementById('user-dropdown')?.classList.remove('active');
             this.setBugReportButtonHighlight(false);
-            this.openBugReportDialog();
         });
 
         // Logout
@@ -35736,7 +35863,7 @@ const App = {
                 let filteredFiles = files;
                 let hintText = '';
 
-                if (modelId === 'type-3' || modelId === 'diffdock-re') {
+                if (modelId === 'type-3' || modelId === 'diffdock') {
                     filteredFiles = files.filter(f => fileRealName(f).match(/\.pdb$/i));
                     hintText = 'Only PDB files are accepted for protein structure input';
                 }
@@ -35882,7 +36009,7 @@ const App = {
                 'Optimized for large-scale structural analysis.'
             ]
         },
-        'alphafold2-re': {
+        'alphafold2': {
             name: 'AlphaFold2-RE',
             author: 'DeepMind / Phonos Optimized',
             paper_url: 'https://doi.org/10.1038/s41586-021-03819-2',
@@ -35947,7 +36074,7 @@ const App = {
                 'Higher temperature/noise increase diversity; enable "unique" to dedupe.'
             ]
         },
-        'esmfold-re': {
+        'esmfold': {
             name: 'ESMFold (Hosted)',
             author: 'Meta AI (FAIR) · Hosted on Phonos',
             paper_url: 'https://doi.org/10.1126/science.ade2574',
@@ -35960,7 +36087,7 @@ const App = {
                 'For very novel or low-homology proteins, cross-check with AlphaFold2.'
             ]
         },
-        'alphafold2-re-multimer': {
+        'alphafold2': {
             name: 'AlphaFold2-Multimer',
             author: 'DeepMind · Hosted on Phonos',
             paper_url: 'https://doi.org/10.1101/2021.10.04.463034',
@@ -35973,7 +36100,7 @@ const App = {
                 'Heavier than single-chain folding; expect longer runtimes.'
             ]
         },
-        'diffdock-re': {
+        'diffdock': {
             name: 'DiffDock (Hosted)',
             author: 'MIT CSAIL / Corso et al. · Hosted on Phonos',
             paper_url: 'https://doi.org/10.48550/arXiv.2210.01776',
@@ -35986,7 +36113,7 @@ const App = {
                 'Generate several poses and review the ranked table before committing.'
             ]
         },
-        'proteinmpnn-re': {
+        'proteinmpnn': {
             name: 'ProteinMPNN (Hosted)',
             author: 'University of Washington / Dauparas et al. · Hosted on Phonos',
             paper_url: 'https://doi.org/10.1126/science.add2187',
@@ -38378,11 +38505,11 @@ const App = {
                         return;
                     }
                 } else if (model.input_modes && model.input_modes.includes('pdb')) {
-                    // PDB-based hosted models (diffdock-re uses 'protein' field, proteinmpnn-re uses 'input_pdb')
-                    const pdbFieldName = model.id === 'diffdock-re' ? 'protein' : 'input_pdb';
+                    // PDB-based hosted models (diffdock uses 'protein' field, proteinmpnn uses 'input_pdb')
+                    const pdbFieldName = model.id === 'diffdock' ? 'protein' : 'input_pdb';
                     const pdbVal = document.getElementById(`inline-param-${pdbFieldName}-${projectId}`)?.value;
                     if (!pdbVal) return Toast.error('Please select a protein PDB file');
-                    if (model.id === 'diffdock-re') {
+                    if (model.id === 'diffdock') {
                         // Ligand can come from pasted text or a selected project file.
                         const ligandSource = document.getElementById(`inline-param-ligand_input_type-${projectId}`)?.value || 'text';
                         if (ligandSource === 'file') {
@@ -38693,7 +38820,7 @@ const App = {
         let inputSummary = '';
         let extraParams = '';
 
-        if (model.id === 'type-3' || model.id === 'diffdock-re') {
+        if (model.id === 'type-3' || model.id === 'diffdock') {
             // DiffDock / DiffDock-RE
             const proteinInputType = document.getElementById(`inline-param-protein_input_type-${projectId}`)?.value || 'file';
             if (proteinInputType === 'pdb_id') {
@@ -38710,7 +38837,7 @@ const App = {
                 inputSummary = `Protein File: ${fileName}`;
             }
 
-            // diffdock-re ligand source uses 'text' | 'file' (see toggleDiffDockReLigandInput).
+            // diffdock ligand source uses 'text' | 'file' (see toggleDiffDockReLigandInput).
             const ligandType = document.getElementById(`inline-param-ligand_input_type-${projectId}`)?.value || 'text';
             if (ligandType === 'file') {
                 const ligandFileSelect = document.getElementById(`inline-param-ligand_file-${projectId}`);
@@ -40662,8 +40789,8 @@ const App = {
             if (noiseScale) jobData.custom_params.noise_scale = parseFloat(noiseScale.value) || 1.0;
         }
         else if (model.input_modes && model.input_modes.includes('pdb')) { // PDB-based hosted models
-            // diffdock-re uses field 'protein', proteinmpnn-re uses field 'input_pdb'
-            const pdbFieldName = model.id === 'diffdock-re' ? 'protein' : 'input_pdb';
+            // diffdock uses field 'protein', proteinmpnn uses field 'input_pdb'
+            const pdbFieldName = model.id === 'diffdock' ? 'protein' : 'input_pdb';
             const fileId = document.getElementById(`inline-param-${pdbFieldName}-${projectId}`)?.value
                 || jobData.custom_params?.[pdbFieldName];
             if (!fileId) {
@@ -40681,7 +40808,7 @@ const App = {
             // commonly paste a SMILES while the format selector sits at its
             // default 'sdf', which the docking API rejects with
             // "Fail to read ligand molecule description".
-            if (model.id === 'diffdock-re' && jobData.custom_params) {
+            if (model.id === 'diffdock' && jobData.custom_params) {
                 // The ligand can come from pasted text OR a selected project file.
                 // The backend only consumes the inline `ligand` content + `ligand_file_type`
                 // (there is no ligand_file field server-side), so when a file is chosen we
@@ -41035,7 +41162,7 @@ const App = {
             
             // Check for batch mode toggle - one job with multiple sequences vs multiple jobs
             // Multimer models always process all sequences in a single job
-            const isMultimerModel = model.task === 'protein_complex_folding' || model.id === 'alphafold2-re-multimer';
+            const isMultimerModel = model.task === 'protein_complex_folding' || model.id === 'alphafold2';
             const batchModeToggle = document.getElementById(`inline-batch-mode-${projectId}`);
             const batchMode = isMultimerModel ? true : (batchModeToggle?.checked || false);
             const batchConfig = { ...(baseJobData || {}) };
@@ -46774,15 +46901,15 @@ const App = {
         }
         // --- PDB-BASED HOSTED MODELS (DiffDock-RE, ProteinMPNN-RE) ---
         else if (model.input_modes && model.input_modes.includes('pdb')) {
-            const pdbFieldId = model.id === 'diffdock-re' ? `inline-param-protein-${projectId}` : `inline-param-input_pdb-${projectId}`;
+            const pdbFieldId = model.id === 'diffdock' ? `inline-param-protein-${projectId}` : `inline-param-input_pdb-${projectId}`;
 
-            if (model.id === 'diffdock-re') {
+            if (model.id === 'diffdock') {
                 html += `
                     <div class="grid grid-2" style="gap: var(--space-6); align-items: start;">
                         <div>
                             <div class="form-group">
                                 <label class="form-label" style="font-weight: 600;">Protein Structure File (PDB) <span style="color: #ef4444;">*</span></label>
-                                <select class="form-select" id="${pdbFieldId}" onchange="App.loadPreviewStructureFromFile(this.value, 'diffdock-re-viewer-${projectId}', '${projectId}', this.options[this.selectedIndex].dataset.type, this.options[this.selectedIndex].dataset.filename)">
+                                <select class="form-select" id="${pdbFieldId}" onchange="App.loadPreviewStructureFromFile(this.value, 'diffdock-viewer-${projectId}', '${projectId}', this.options[this.selectedIndex].dataset.type, this.options[this.selectedIndex].dataset.filename)">
                                     <option value="">-- Select PDB File from Project --</option>
                                     ${files.filter(f => fileRealName(f).toLowerCase().endsWith('.pdb')).map(f =>
                                         `<option value="${escapeHtml(String(f.id))}" data-type="${escapeHtml(f.type || 'upload')}" data-filename="${escapeHtml(f.artifact_filename || f.filename)}">${escapeHtml(f.filename)}</option>`
@@ -46808,7 +46935,7 @@ const App = {
                                 </select>
                             </div>
 
-                            <div id="diffdock-re-ligand-text-${projectId}" class="form-group">
+                            <div id="diffdock-ligand-text-${projectId}" class="form-group">
                                 <label class="form-label" style="font-weight: 600;">Ligand Structure <span style="color: #ef4444;">*</span></label>
                                 <textarea class="form-textarea" id="inline-param-ligand-${projectId}" rows="4"
                                     placeholder="Enter SMILES (e.g. CC(=O)OC1=CC=CC=C1C(=O)O) or paste SDF/Mol2 content"
@@ -46816,7 +46943,7 @@ const App = {
                                 <div class="form-hint">Paste ligand data in SMILES, SDF, or Mol2 format.</div>
                             </div>
 
-                            <div id="diffdock-re-ligand-file-${projectId}" class="form-group" style="display: none;">
+                            <div id="diffdock-ligand-file-${projectId}" class="form-group" style="display: none;">
                                 <label class="form-label" style="font-weight: 600;">Ligand File <span style="color: #ef4444;">*</span></label>
                                 <select class="form-select" id="inline-param-ligand_file-${projectId}">
                                     <option value="">-- Select Ligand File --</option>
@@ -46832,7 +46959,7 @@ const App = {
                             <div style="padding: var(--space-3); background: var(--color-bg-secondary); border-bottom: 1px solid var(--color-border); font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary);">
                                 Structure Preview
                             </div>
-                            <div id="diffdock-re-viewer-${projectId}" style="flex: 1; width: 100%; position: relative; background: #000;">
+                            <div id="diffdock-viewer-${projectId}" style="flex: 1; width: 100%; position: relative; background: #000;">
                                 <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,0.3); flex-direction: column; pointer-events: none;">
                                     <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
                                         <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
@@ -46855,7 +46982,7 @@ const App = {
                         </select>
                         <div class="form-hint">Select a protein structure PDB file from your project files.</div>
                     </div>
-                    ${model.id === 'proteinmpnn-re' ? `
+                    ${model.id === 'proteinmpnn' ? `
                     <div class="form-group">
                         <label class="form-label" style="font-weight: 600;">Chains to Design</label>
                         <input type="text" class="form-input" id="inline-param-pdb_path_chains-${projectId}"
@@ -47195,13 +47322,13 @@ const App = {
                         <div class="form-group" style="margin-bottom: 16px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                                 <label class="form-label" style="margin: 0; font-size: 12px; color: var(--accent-primary); font-weight: 600;">Recycling Iterations</label>
-                                <input type="number" id="esmfold-recycles-input-${projectId}" min="${recyclesField.min || 0}" max="${recyclesField.max || 20}" value="${recyclesField.default || 4}" class="form-input" style="width: 70px; text-align: center; font-weight: 600; font-family: monospace; font-size: 12px; padding: 4px 8px; border-color: var(--border-color, #27272a); color: var(--accent-primary);" oninput="const v = Math.min(${recyclesField.max || 20}, Math.max(${recyclesField.min || 0}, parseInt(this.value) || 0)); document.getElementById('inline-param-num_recycles-${projectId}').value = v;">
+                                <input type="number" id="esmfoldcycles-input-${projectId}" min="${recyclesField.min || 0}" max="${recyclesField.max || 20}" value="${recyclesField.default || 4}" class="form-input" style="width: 70px; text-align: center; font-weight: 600; font-family: monospace; font-size: 12px; padding: 4px 8px; border-color: var(--border-color, #27272a); color: var(--accent-primary);" oninput="const v = Math.min(${recyclesField.max || 20}, Math.max(${recyclesField.min || 0}, parseInt(this.value) || 0)); document.getElementById('inline-param-num_recycles-${projectId}').value = v;">
                             </div>
                             <input type="range" class="form-range" id="inline-param-num_recycles-${projectId}"
                                 min="${recyclesField.min || 0}" max="${recyclesField.max || 20}" step="1"
                                 value="${recyclesField.default || 4}"
                                 style="width: 100%;"
-                                oninput="document.getElementById('esmfold-recycles-input-${projectId}').value = this.value">
+                                oninput="document.getElementById('esmfoldcycles-input-${projectId}').value = this.value">
                             <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--color-text-muted); margin-top: 4px;">
                                 <span>Fast (0)</span>
                                 <span>High Quality (20)</span>
@@ -47989,7 +48116,7 @@ const App = {
             }
 
             // For new hosted models without a dedicated UI section, render remaining fields generically
-            const nimModels = ['esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer', 'openfold3', 'diffdock-re', 'proteinmpnn-re', 'molmim', 'genmol', 'msa-search'];
+            const nimModels = ['esmfold', 'alphafold2', 'alphafold2', 'openfold3', 'diffdock', 'proteinmpnn', 'molmim', 'genmol', 'msa-search'];
             if (remainingFields.length > 0 && nimModels.includes(model.id)) {
                 html += `<div style="margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-border);">
                     <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); margin-bottom: var(--space-4);">Parameters</div>
@@ -48151,8 +48278,8 @@ const App = {
 
     toggleDiffDockReLigandInput(projectId) {
         const type = document.getElementById(`inline-param-ligand_input_type-${projectId}`).value;
-        const textDiv = document.getElementById(`diffdock-re-ligand-text-${projectId}`);
-        const fileDiv = document.getElementById(`diffdock-re-ligand-file-${projectId}`);
+        const textDiv = document.getElementById(`diffdock-ligand-text-${projectId}`);
+        const fileDiv = document.getElementById(`diffdock-ligand-file-${projectId}`);
 
         if (textDiv) textDiv.style.display = type === 'text' ? 'block' : 'none';
         if (fileDiv) fileDiv.style.display = type === 'file' ? 'block' : 'none';
@@ -53541,27 +53668,27 @@ const Chat = {
             if (id === 'type-3') {
                 return this._diffdockSchema();
             }
-            if (id === 'diffdock-re') {
+            if (id === 'diffdock') {
                 return this._diffdockReSchema();
             }
             if (id === 'type-12') {
                 return this._rfdiffusionSchema();
             }
-            if (id === 'proteinmpnn-re') {
+            if (id === 'proteinmpnn') {
                 return this._proteinmpnnReSchema();
             }
-            if (id === 'esmfold-re') {
+            if (id === 'esmfold') {
                 return this._esmfoldReSchema();
             }
             if (id === 'openfold3') {
                 return this._openfold3Schema();
             }
-            // Boltz2 family (type-9, alphafold2-re variants, molmim use custom_fields)
+            // Boltz2 family (type-9, alphafold2 variants, molmim use custom_fields)
             if (this._isBoltz2ModelId(id) || id === 'molmim') {
                 return this._boltz2LikeSchema(model);
             }
             // Sequence-based folding / generation models
-            if (id === 'type-0' || id === 'type-2' || id === 'alphafold2-re' || id === 'alphafold2-re-multimer') {
+            if (id === 'type-0' || id === 'type-2' || id === 'alphafold2' || id === 'alphafold2') {
                 return this._sequenceSchema(model);
             }
             if (id === 'alphagenome') {

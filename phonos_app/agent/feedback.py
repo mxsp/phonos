@@ -40,7 +40,8 @@ CONTEXT_WARN = 0.75
 DELEGATE_AFTER_CALLS = 6
 DELEGATE_AFTER_STEPS = 3
 DELEGABLE_CATEGORIES = {"Science", "Web", "Databases", "Literature", "Bio"}
-DELEGATE_TOOLS = {"delegate_task", "delegate_parallel", "spawn_team_lead", "spawn_team_parallel", "message_team_lead"}
+DELEGATE_TOOLS = {"delegate_task", "delegate_parallel", "spawn_team_lead", "spawn_team_parallel", "message_team_lead", "spawn_subgoals"}
+DISCOVERY_GATE_TOOLS = {"discovery_validation"}
 
 # Error categories the runner attaches to failed tool results, with the hint
 # the model gets alongside the error.
@@ -159,6 +160,9 @@ class TurnMonitor:
     research_steps: set = field(default_factory=set)           # steps that made them
     delegated: bool = False                                    # a subagent ran this turn
     delegate_suggested: bool = False
+    discovery_required: bool = False                           # important discovery task: gate recommended
+    discovery_checked: bool = False                            # discovery_validation was called
+    discovery_suggested: bool = False
     _pending: list = field(default_factory=list)               # notes found while recording
 
     # -- recording ---------------------------------------------------------
@@ -168,7 +172,9 @@ class TurnMonitor:
         self.step_new.setdefault(step, False)
         if name in DELEGATE_TOOLS:
             self.delegated = True
-        elif ok and category in DELEGABLE_CATEGORIES and not result.get("reused"):
+        if name in DISCOVERY_GATE_TOOLS and ok:
+            self.discovery_checked = True
+        if name not in DELEGATE_TOOLS and ok and category in DELEGABLE_CATEGORIES and not result.get("reused"):
             self.research_calls += 1
             self.research_steps.add(step)
         if name == "update_plan" and ok:
@@ -281,6 +287,16 @@ class TurnMonitor:
                 "splits into independent strands (other papers, proteins, compounds, candidates or databases), "
                 "hand them to subagents with delegate_parallel: 2-4 run at once in one step and their tool output "
                 "stays out of your context. Then continue with the part that depends on their answers.")))
+        if (self.discovery_required and not self.discovery_checked
+                and not self.discovery_suggested and left > 0):
+            self.discovery_suggested = True
+            notes.append(Note("discovery_gate", "info", (
+                "This looks like an important discovery task (oncology / chronic disease / aging trade-off / target "
+                "safety). Run discovery_validation(action=\"collect\", task=..., target=..., disease=..., modality=...) "
+                "now to get the six-lane tool collection and evidence plan (cross-entity retrieval, disease-vs-aging "
+                "dual lens, structure/affinity, safety/off-tumor/ADMET, literature/trial precedent, adversarial "
+                "verification), then use discovery_validation(action=\"validate\", dossier=..., evidence_corpus=..., "
+                "tools_used=[...]) before final synthesis.")))
         return self._throttle(step, notes)
 
     def _throttle(self, step: int, notes: list[Note]) -> list[Note]:

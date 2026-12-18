@@ -39,8 +39,10 @@ def test_recipe_is_scientific_python_and_ships_the_repl():
     dockerfile = (SANDBOX_DIR / "Dockerfile").read_text()
     assert "FROM python:3.12" in dockerfile and "COPY repl.py" in dockerfile and "USER phonos" in dockerfile
     reqs = (SANDBOX_DIR / "requirements.txt").read_text()
-    for package in ("numpy", "pandas", "matplotlib", "biopython", "rdkit"):
+    for package in ("numpy", "pandas", "matplotlib", "biopython", "rdkit",
+                    "openmm", "mdanalysis", "ase", "parmed", "qiskit", "qiskit-aer"):
         assert package in reqs
+    assert "xtb" in dockerfile  # xTB binary comes from Debian apt (no Python 3.12 wheel)
     assert sbx.image_ref().startswith("phonos/sandbox:")
 
 
@@ -111,7 +113,7 @@ def _ctx(extras=None):
 def test_python_session_parses_session_meta_and_phonos_cli_uses_the_shell(monkeypatch):
     calls = []
     monkeypatch.setattr(cowork_tools, "_ws", lambda *a, **k: None)
-    monkeypatch.setattr(cowork_tools.shell_exec, "availability", lambda is_admin: {"available": True})
+    monkeypatch.setattr(cowork_tools.shell_exec, "availability", lambda is_admin, *a, **kw: {"available": True})
 
     def fake_run(db, **kwargs):
         calls.append(kwargs)

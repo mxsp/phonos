@@ -21,12 +21,12 @@ try:
 except Exception:  # pragma: no cover - minimal worker environments
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
-NVIDIA_PROTEINMPNN_URL = _nim_url(('proteinmpnn-re', 'type-4'), "PROTEINMPNN_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
+NVIDIA_PROTEINMPNN_URL = _nim_url(('proteinmpnn', 'type-4'), "PROTEINMPNN_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
 
 
 def current_nvidia_proteinmpnn_url() -> str:
     """NVIDIA_PROTEINMPNN_URL as configured right now (the constant above is its value when the server started)."""
-    return _live_url(('proteinmpnn-re', 'type-4'), "PROTEINMPNN_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
+    return _live_url(('proteinmpnn', 'type-4'), "PROTEINMPNN_API_URL", "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict")
 
 NVIDIA_STATUS_URL = os.getenv(
     "PROTEINMPNN_STATUS_URL",
@@ -131,6 +131,7 @@ def _cloudflare_error(status_code: int = 502) -> tuple:
 # PAGE ROUTE
 # ============================================================================
 
+@app.route('/proteinmpnn')
 @app.route('/proteinmpnn-re')
 @login_required
 def proteinmpnn_re_page():
@@ -146,10 +147,11 @@ def proteinmpnn_re_page():
 # API ROUTES
 # ============================================================================
 
+@app.route('/api/proteinmpnn/predict', methods=['POST'])
 @app.route('/api/proteinmpnn-re/predict', methods=['POST'])
 @login_required
 @csrf_protect
-@model_access_required("proteinmpnn-re")
+@model_access_required("proteinmpnn")
 def proteinmpnn_re_predict():
     """
     Submit a protein sequence design prediction using ProteinMPNN-RE (NVIDIA NIM).
@@ -304,7 +306,7 @@ def proteinmpnn_re_predict():
                     'pdb_path_chains': pdb_path_chains or [],
                     'num_seq_per_target': num_seq_per_target
                 })
-                r.setex(f"proteinmpnn-re:task:{nvcf_reqid}", 28800, task_meta)
+                r.setex(f"proteinmpnn:task:{nvcf_reqid}", 28800, task_meta)
             except Exception as redis_err:
                 logger.warning(f"ProteinMPNN-RE Redis store failed: {redis_err}")
 
@@ -335,6 +337,7 @@ def proteinmpnn_re_predict():
         return _cloudflare_error(520)
 
 
+@app.route('/api/proteinmpnn/status/<task_id>', methods=['GET'])
 @app.route('/api/proteinmpnn-re/status/<task_id>', methods=['GET'])
 @login_required
 def proteinmpnn_re_status(task_id):
@@ -349,7 +352,7 @@ def proteinmpnn_re_status(task_id):
         task_meta = None
         try:
             r = get_redis_connection()
-            raw = r.get(f"proteinmpnn-re:task:{task_id}")
+            raw = r.get(f"proteinmpnn:task:{task_id}")
             if raw:
                 task_meta = json.loads(raw)
         except Exception as redis_err:
@@ -396,7 +399,7 @@ def proteinmpnn_re_status(task_id):
             # Remove task from Redis
             try:
                 r = get_redis_connection()
-                r.delete(f"proteinmpnn-re:task:{task_id}")
+                r.delete(f"proteinmpnn:task:{task_id}")
             except Exception:
                 pass
 
@@ -407,7 +410,7 @@ def proteinmpnn_re_status(task_id):
             # Task expired or not found
             try:
                 r = get_redis_connection()
-                r.delete(f"proteinmpnn-re:task:{task_id}")
+                r.delete(f"proteinmpnn:task:{task_id}")
             except Exception:
                 pass
             return jsonify({'error': True, 'message': 'Task expired or not found'}), 404
@@ -421,13 +424,14 @@ def proteinmpnn_re_status(task_id):
         return _cloudflare_error(520)
 
 
+@app.route('/api/proteinmpnn/info', methods=['GET'])
 @app.route('/api/proteinmpnn-re/info', methods=['GET'])
 @login_required
 def proteinmpnn_re_info():
     """Get ProteinMPNN-RE model information."""
     try:
         return jsonify({
-            'model': 'ProteinMPNN-RE',
+            'model': 'ProteinMPNN',
             'provider': 'IPD',
             'description': 'Inverse folding model for protein sequence design from PDB structure',
             'parameters': {

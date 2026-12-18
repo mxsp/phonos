@@ -320,6 +320,7 @@ def connections(db, user: dict) -> dict:
 
     is_admin = bool(user.get("is_admin"))
     current = agent_settings.read_settings(db)
+    llm_health = agent_settings.llm_key_health(db, current)
     out: dict = {
         "llm": {
             "label": current.get("provider_label"),
@@ -327,6 +328,10 @@ def connections(db, user: dict) -> dict:
             "model": current.get("model"),
             "key_set": bool(current.get("api_key_set")),
             "key_source": current.get("api_key_source"),
+            "key_hint": llm_health.get("key_hint"),
+            "key_status": llm_health.get("status"),
+            "working": llm_health.get("working"),
+            "last_test": llm_health.get("last_test") or {},
             "keyless": bool(current.get("keyless")),
             "ok": bool(current.get("api_key_set") and current.get("model")),
         },
@@ -369,14 +374,22 @@ def connections(db, user: dict) -> dict:
         except Exception as exc:  # noqa: BLE001
             out["containers"] = {"error": str(exc)}
     try:
-        from ..helpers.model_providers import list_providers_public
+        from ..helpers.model_providers import list_providers_public, provider_key_status
 
-        out["providers"] = [
-            {"id": p["id"], "label": p["label"], "category": p["category"], "has_key": p["has_key"],
-             "key_source": p["key_source"], "keyless": p["keyless"],
-             "last_test": (p.get("last_test") or {}).get("ok") if isinstance(p.get("last_test"), dict) else None}
-            for p in list_providers_public(db, user_id=user.get("id"))
-        ]
+        providers = []
+        for p in list_providers_public(db, user_id=user.get("id")):
+            status = provider_key_status(db, p["id"], user_id=user.get("id"))
+            last = p.get("last_test") if isinstance(p.get("last_test"), dict) else {}
+            providers.append({
+                "id": p["id"], "label": p["label"], "category": p["category"], "has_key": p["has_key"],
+                "key_source": p["key_source"], "key_hint": p.get("key_hint") or status.get("key_hint") or "",
+                "keyless": p["keyless"], "working": status.get("working"),
+                "key_status": status.get("status"),
+                "last_test": last.get("ok") if last else None,
+                "last_test_at": last.get("at"),
+                "last_test_detail": str(last.get("detail") or "")[:240],
+            })
+        out["providers"] = providers
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         out["providers"] = []
@@ -388,13 +401,21 @@ def platform_status(ctx: ToolContext, args: dict) -> dict:
     user = ctx.user or {"id": ctx.user_id, "is_admin": ctx.is_admin}
     data = connections(ctx.db, user)
     missing = [p["label"] for p in data.get("providers") or [] if not p.get("has_key")]
+    failing = [p["label"] for p in data.get("providers") or [] if p.get("working") is False]
+    llm = data.get("llm") or {}
+    llm_note = ("ready" if llm.get("ok") else "not configured")
+    if llm.get("key_set"):
+        llm_note += (f", key {llm.get('key_status')} via {llm.get('key_source')}"
+                     + (f" ({llm.get('key_hint')})" if llm.get("key_hint") else ""))
     bits = [
-        f"LLM {'ready' if data['llm']['ok'] else 'not configured'}",
+        f"LLM {llm_note}",
         f"Docker {'available' if data['docker']['available'] else 'unavailable'}",
         f"Neo4j {'connected' if (data['graph'].get('neo4j') or {}).get('enabled') else 'off'} (built-in graph on)",
     ]
     if missing:
         bits.append(f"{len(missing)} provider(s) without key")
+    if failing:
+        bits.append(f"{len(failing)} provider key(s) failing last test")
     return {"ok": True, "summary": "; ".join(bits) + ".", **data,
             "hint": "Keys are set in Server Settings → Providers or Pandora Settings; never ask the user to paste a key into the chat."}
 

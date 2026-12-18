@@ -146,8 +146,8 @@ def test_template_and_js_static_invariants():
     view_html = (ROOT / "templates" / "view_output.html").read_text(encoding="utf-8")
     sidebar_line = view_html.split("structure_sidebar_models =", 1)[1].split("%}", 1)[0]
     assert "msa-search" not in sidebar_line
-    assert "proteinmpnn-re" not in sidebar_line
-    assert "mpnn_models = ['proteinmpnn-re', 'type-4']" in view_html
+    assert "proteinmpnn" in sidebar_line
+    assert "mpnn_models = ['proteinmpnn', 'type-4']" in view_html
     assert "EXTRACTED_SEQUENCE" in view_html
     # Details drawer button exists in top-nav so <=1024px viewports can always open Metrics/Sequence
     top_nav_chunk = view_html.split("</nav>", 1)[0]

@@ -804,6 +804,14 @@ def _model_def(model_id: str) -> dict | None:
         # Prefer the plain, active model over variants ("Boltz2" over "Boltz2+").
         active = [item for item in matches if item.get("is_active") is not False and not item.get("retired")]
         return (active or matches)[0]
+    try:
+        from ..helpers.models import canonical_model_id
+
+        canon = canonical_model_id(wanted)
+        if canon and canon != wanted:
+            return _model_def(canon)
+    except Exception:  # noqa: BLE001
+        pass
     return None
 
 
@@ -1984,6 +1992,11 @@ PACKS = {
     "bio": "Sequence, structure and chemistry analysis: sequence_analysis, align_sequences, structure_compare, "
            "structure_contacts, structure_ligands, molecule_similarity, admet_lipinski_profile, "
            "design_mutation_scan, lab maths (solution_calc, convert_units, protein_extinction, statistics).",
+    "simulate": "Simulation engines and reproducible workflows: list_simulation_engines, simulation_guide, "
+                "prepare_simulation (validation + manifest), run_simulation / submit_simulation_batch (Phonos "
+                "Sandbox: OpenMM/MDAnalysis/ASE/xTB/ParmEd), check_simulation / cancel_simulation, "
+                "analyse_trajectory (RMSD/RMSF/contacts/convergence), simulation_scores, quantum_status and "
+                "run_quantum_circuit (Qiskit/Aer/IBM). Loading it adds the simulation playbook to this prompt.",
     "crispr": "CRISPR-GPT gene-editing design and biosafety: crispr_safety_check, crispr_select_cas_system "
               "(SpCas9/enCas12a/SaCas9/SpRYCas9), crispr_list_libraries, crispr_design_sgrna (precomputed "
               "CRISPick KO tables -> CSV/FASTA), crispr_scan_pams (any DNA sequence), crispr_off_target_plan "
@@ -2005,6 +2018,7 @@ PACK_OF_CATEGORY = {
     "Science": "research", "Web": "research", "Databases": "research",
     "Bio": "bio", "Lab maths": "bio",
     "CRISPR": "crispr",
+    "Simulation": "simulate",
     "3D": "3d",
     "Graph": "graph",
     "Literature": "literature",
@@ -2257,6 +2271,8 @@ from .playbooks import PLAYBOOK_SPECS  # noqa: E402
 from .campaign import CAMPAIGN_SPECS  # noqa: E402
 from .verifier import VERIFIER_SPECS  # noqa: E402
 from .teams import TEAM_SPECS  # noqa: E402
+from .subgoals import SUBGOAL_SPECS  # noqa: E402
+from .simulation_tools import SIMULATION_SPECS  # noqa: E402
 
 TOOL_SPECS.extend(SCIENCE_SPECS)
 TOOL_SPECS.extend(COWORK_SPECS)
@@ -2283,6 +2299,10 @@ TOOL_SPECS.extend(PLAYBOOK_SPECS)
 TOOL_SPECS.extend(CAMPAIGN_SPECS)
 TOOL_SPECS.extend(VERIFIER_SPECS)
 TOOL_SPECS.extend(TEAM_SPECS)
+TOOL_SPECS.extend(SUBGOAL_SPECS)
+TOOL_SPECS.extend(SIMULATION_SPECS)
+from .discovery import build_specs as _discovery_specs  # noqa: E402
+TOOL_SPECS.extend(_discovery_specs())
 TOOLS = {spec.name: spec for spec in TOOL_SPECS}
 
 # Read-only network lookups checked to use no database connection: the runner may run several of them

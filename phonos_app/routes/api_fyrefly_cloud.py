@@ -154,13 +154,15 @@ def _cpu_ensure_ondemand_cfg(db, mid: str, st: dict) -> None:
     if not tid:
         return
     idle = max(1, int(st.get("cpu_idle_minutes") or 10))
+    timeout = max(1, int(st.get("cpu_start_timeout_min") or cp.DEFAULTS["cpu_start_timeout_min"]))
     cur = (ondemand.settings(db).get("models") or {}).get(mid) or {}
     if (cur.get("target") == tid and int(cur.get("idle_minutes") or 0) == idle
+            and int(cur.get("start_timeout_min") or 0) == timeout
             and cur.get("deploy_if_missing") is True and cur.get("use_gpu") is False):
         return
     try:
         ondemand.save_settings(db, {"models": {
-            mid: {"target": tid, "idle_minutes": idle, "start_timeout_min": 15,
+            mid: {"target": tid, "idle_minutes": idle, "start_timeout_min": timeout,
                   "deploy_if_missing": True, "use_gpu": False},
         }})
     except Exception as exc:  # noqa: BLE001 - worker target may not exist yet in tests

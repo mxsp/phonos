@@ -414,6 +414,53 @@ def get_last_test(db, provider_id: str) -> Dict[str, Any]:
         return {}
 
 
+def provider_key_status(db, provider_id: str, user_id: Optional[int] = None) -> Dict[str, Any]:
+    """Safe key visibility for models: presence, source, masked hint and last-test health.
+
+    Key values are never included. ``working`` is ``True``/``False`` when a connection test has been
+    recorded, else ``None`` (untested). ``status`` is one of missing / keyless / working / failing /
+    configured_untested.
+    """
+    preset = PRESET_BY_ID.get(provider_id, {})
+    keyless = bool(preset.get("keyless"))
+    try:
+        resolved = resolve_provider_credentials(provider_id, user_id=user_id, db=db)
+    except Exception:  # noqa: BLE001
+        resolved = {"api_key": "", "key_source": "none"}
+    key = str(resolved.get("api_key") or "")
+    has_key = bool(key) or keyless
+    last = get_last_test(db, provider_id)
+    if not isinstance(last, dict):
+        last = {}
+    working = bool(last.get("ok")) if (has_key and "ok" in last) else None
+    if keyless:
+        status = "keyless"
+    elif not key:
+        status = "missing"
+    elif working is True:
+        status = "working"
+    elif working is False:
+        status = "failing"
+    else:
+        status = "configured_untested"
+    return {
+        "provider_id": provider_id,
+        "label": preset.get("label") or provider_id,
+        "has_key": has_key,
+        "key_source": resolved.get("key_source") or ("keyless" if keyless else "none"),
+        "key_hint": key_hint(key),
+        "keyless": keyless,
+        "working": working,
+        "status": status,
+        "last_test": {
+            "ok": bool(last.get("ok")) if "ok" in last else None,
+            "at": last.get("at"),
+            "latency_ms": last.get("latency_ms"),
+            "detail": str(last.get("detail") or "")[:240],
+        } if last else {},
+    }
+
+
 def record_test_result(db, provider_id: str, result: Dict[str, Any]) -> None:
     """Remember the last connection test per provider (Server Settings: API Keys / Health)."""
     try:

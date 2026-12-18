@@ -23,7 +23,7 @@ from flask import (
 
 from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
-from . import approvals, autonomy, chat_graph_sync, jobtokens, llm_access, locks, msgqueue, notes, page_context, routing, ui_prefs
+from . import approvals, autonomy, chat_graph_sync, jobtokens, llm_access, locks, msgqueue, notes, page_context, routing, tiers, ui_prefs
 from . import settings as agent_settings
 from . import project_scope, session_graph, shell_exec, store, transcripts, viewer_context, workspace
 from .db import ensure_schema, independent_db
@@ -151,6 +151,30 @@ def health():
 # ---------------------------------------------------------------------------
 # settings and provider
 # ---------------------------------------------------------------------------
+def _tier_payload(db, settings: dict, user: dict) -> dict:
+    orch = routing.orchestrator_default(db, settings)
+    plan = tiers.resolve_plan(db, settings, orch)
+    desc = tiers.describe(plan)
+    if not user.get("is_admin"):
+        red = llm_access.redact_routes(
+            settings, user,
+            {"helios": desc.get("helios"), "agents": {"prometheus": desc.get("prometheus")}},
+        )
+        desc["helios"] = red.get("helios")
+        desc["prometheus"] = (red.get("agents") or {}).get("prometheus")
+    return desc
+
+
+@agent_bp.route("/api/agent/tiers", methods=["GET"])
+@login_required
+def tier_status():
+    db = get_db()
+    user = _user(db)
+    ensure_schema(db)
+    settings = agent_settings.read_settings(db)
+    return _json({"status": "success", "tiers": _tier_payload(db, settings, user)})
+
+
 @agent_bp.route("/api/agent/config", methods=["GET"])
 @login_required
 def config():
@@ -174,6 +198,7 @@ def config():
         },
         "settings": shown,
         "routes": llm_access.redact_routes(settings, user, routing.describe(db, settings)),
+        "tiers": _tier_payload(db, settings, user),
         "presets": agent_settings.preset_list() if not shown.get("provider_hidden") else [],
         "profiles": llm_access.redact_profiles(
             settings, user, llm_access.filter_profiles(db, settings, user, agent_settings.list_profiles(db))),

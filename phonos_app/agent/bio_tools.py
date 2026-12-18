@@ -1791,7 +1791,7 @@ def design_mutation_scan(ctx: ToolContext, args: dict) -> dict:
 # ---------------------------------------------------------------------------
 # specs
 # ---------------------------------------------------------------------------
-_MODEL_ID = {"model_id": {"type": "string", "description": "Model id from list_models, e.g. openfold3 or diffdock-re."}}
+_MODEL_ID = {"model_id": {"type": "string", "description": "Model id from list_models, e.g. openfold3 or diffdock."}}
 
 BIO_SPECS = [
     ToolSpec(

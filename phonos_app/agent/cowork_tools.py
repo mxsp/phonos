@@ -429,13 +429,13 @@ def delete_note(ctx: ToolContext, args: dict) -> dict:
 # ---------------------------------------------------------------------------
 # terminal (Phonos Shell container)
 # ---------------------------------------------------------------------------
-def _shell_context(ctx: ToolContext) -> dict:
+def _shell_context(ctx: ToolContext, backend: str = "shell") -> dict:
     extras = ctx.extras or {}
     if not extras.get("shell_enabled", True):
         raise ToolError("Terminal tools are switched off in the Pandora settings.")
-    available = shell_exec.availability(ctx.is_admin)
+    available = shell_exec.availability(ctx.is_admin, backend, users_allowed=extras.get("sandbox_users", True) is not False)
     if not available["available"]:
-        raise ToolError(available["reason"])
+        raise ToolError(available["reason"], kind="permission" if "administrators" in available["reason"] or "switched off" in available["reason"] else "unavailable")
     phonos_url = extras.get("phonos_url")
     if not phonos_url:
         raise ToolError("The server address for the shell is unknown; open Pandora in the browser.")
@@ -450,6 +450,8 @@ MAX_FIGURE_BYTES = 360 * 1024
 def _backend(ctx: ToolContext) -> str:
     if boundary.bound_project(ctx) is not None:
         return "sandbox"  # the project's own container; the Phonos Shell can reach the whole account
+    if not ctx.is_admin:
+        return "sandbox"  # non-admins never get the Phonos Shell
     backend = str((ctx.extras or {}).get("exec_backend") or "sandbox")
     return backend if backend in ("sandbox", "shell") else "sandbox"
 
@@ -490,10 +492,12 @@ def _figure_artifacts(ctx: ToolContext, changed: list[str]) -> tuple[list[dict],
 
 
 def _run(ctx: ToolContext, command: str, timeout_s, sync: bool = True, backend: str | None = None) -> dict:
-    info = _shell_context(ctx)
+    backend = backend or _backend(ctx)
+    if not ctx.is_admin:
+        backend = "sandbox"
+    info = _shell_context(ctx, backend)
     extras = ctx.extras or {}
     stop = extras.get("should_stop")
-    backend = backend or _backend(ctx)
     try:
         result = shell_exec.run(ctx.db, user_id=ctx.user_id, owner=_owner(ctx), username=info["username"],
                                 phonos_url=info["phonos_url"], command=command,
@@ -956,16 +960,16 @@ COWORK_SPECS = [
              _schema({"title": {"type": "string"}}, ["title"]), delete_note, "Memory", mutates=True),
 
     # terminal
-    ToolSpec("run_command", "Run a bash command in the code sandbox (Debian, Python 3.12 with numpy/pandas/scipy/matplotlib/biopython/rdkit/scikit-learn; no network unless enabled) with the workspace as working directory (~/copilot). Files written there sync back to the workspace; new PNG/SVG/CSV files become artifacts. For the phonos CLI use phonos_cli.",
+    ToolSpec("run_command", "Run a bash command in the code sandbox (Debian, Python 3.12 with numpy/pandas/scipy/matplotlib/biopython/rdkit/scikit-learn, ViennaRNA (`import RNA`) and the simulation stack OpenMM/MDAnalysis/ASE/xTB/ParmEd/Qiskit; no network unless enabled) with the workspace as working directory (~/copilot). Files written there sync back to the workspace; new PNG/SVG/CSV files become artifacts. For the phonos CLI use phonos_cli.",
              _schema({"command": {"type": "string"}, "timeout_s": {"type": "integer", "description": "5-900, default 120"},
                       "sync_workspace": {"type": "boolean"}}, ["command"]),
-             run_command, "Terminal", approval=True, admin_only=True, mutates=True),
-    ToolSpec("run_python", "Run a self-contained Python 3 script in the code sandbox (numpy, pandas, scipy, matplotlib, seaborn, biopython, rdkit, scikit-learn, statsmodels), working directory = workspace. The script is saved under .copilot/. Print results; save figures (plt.savefig) and tables to the working directory — they become artifacts. For step-by-step exploration use python_session.",
+             run_command, "Terminal", approval=True, mutates=True),
+    ToolSpec("run_python", "Run a self-contained Python 3 script in the code sandbox (numpy, pandas, scipy, matplotlib, seaborn, biopython, rdkit, scikit-learn, statsmodels, ViennaRNA as `import RNA`; simulation stack OpenMM, MDAnalysis, ASE, xTB, ParmEd, Qiskit/Aer when prepared), working directory = workspace. The script is saved under .copilot/. Print results; save figures (plt.savefig) and tables to the working directory — they become artifacts. For step-by-step exploration use python_session.",
              _schema({"code": {"type": "string"}, "timeout_s": {"type": "integer"}}, ["code"]),
-             run_python, "Terminal", approval=True, admin_only=True, mutates=True),
+             run_python, "Terminal", approval=True, mutates=True),
     ToolSpec("python_session", "Run a cell in a persistent Python session in the code sandbox: variables, imports and loaded data survive between calls (like a notebook). The value of a trailing expression is shown; open matplotlib figures are saved to figures/ and become artifacts. reset=true starts a fresh session.",
              _schema({"code": {"type": "string"}, "reset": {"type": "boolean"}, "timeout_s": {"type": "integer"}}),
-             python_session, "Terminal", approval=True, admin_only=True, mutates=True),
+             python_session, "Terminal", approval=True, mutates=True),
     ToolSpec("phonos_cli", "Run the `phonos` CLI in the Phonos Shell as the user (e.g. 'models', 'routes jobs', 'describe <route>', 'call GET /api/...', 'deploy <model>'). Arguments only, no shell syntax. The user approves each run.",
              _schema({"args": {"type": "string"}, "timeout_s": {"type": "integer"}}, ["args"]),
              phonos_cli, "Terminal", approval=True, admin_only=True, mutates=True),

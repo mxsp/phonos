@@ -1079,12 +1079,16 @@ def check_model_providers(ctx: ToolContext, args: dict) -> dict:
     providers = []
     try:
         for p in mp.list_providers_public(ctx.db, user_id=ctx.user_id):
+            status = mp.provider_key_status(ctx.db, p["id"], user_id=ctx.user_id)
             providers.append({
                 "id": p["id"],
                 "label": p["label"],
                 "category": p["category"],
                 "has_key": bool(p.get("has_key")),
                 "key_source": p.get("key_source") or "none",
+                "key_hint": p.get("key_hint") or status.get("key_hint") or "",
+                "working": status.get("working"),
+                "key_status": status.get("status"),
                 "last_test": p.get("last_test") or {},
             })
     except Exception:  # noqa: BLE001

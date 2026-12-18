@@ -146,7 +146,7 @@
         'openfold3': {
             fast: { diffusion_samples: 1 }, standard: { diffusion_samples: 1 }, high: { diffusion_samples: 3 },
         },
-        'diffdock-re': {
+        'diffdock': {
             fast: { num_poses: 5, steps: 10 }, standard: { num_poses: 10, steps: 18 }, high: { num_poses: 20, steps: 20 },
         },
     };
@@ -232,7 +232,7 @@
         {
             id: 'dock', label: 'Dock a molecule into a structure', description: 'Find where a molecule sits on a known protein',
             color: '#a855f7', gradient: 'linear-gradient(135deg, #a855f7, #9333ea)', icon: ICONS.dock,
-            models: ['diffdock-re'], quality: true,
+            models: ['diffdock'], quality: true,
             fields: [
                 { name: 'protein', kind: 'file', label: 'Protein structure', required: true, exts: ['pdb'],
                   help: 'A PDB file from this project. Upload one in the Files tab first if the list is empty.' },
@@ -240,7 +240,7 @@
                   placeholder: 'CC(=O)OC1=CC=CC=C1C(=O)O', help: 'A SMILES string, or paste SDF/MOL2 text.' },
             ],
             build: function (model, v, ctx) {
-                const cp = base(ctx, model, qualityParams('diffdock-re', qualityOf(ctx)));
+                const cp = base(ctx, model, qualityParams('diffdock', qualityOf(ctx)));
                 delete cp.protein;
                 const text = String(v.ligand || '').trim();
                 cp.ligand = text;
@@ -278,7 +278,7 @@
         {
             id: 'mpnn', label: 'Design sequences for a structure', description: 'Get amino-acid sequences that fold into your backbone',
             color: '#6366f1', gradient: 'linear-gradient(135deg, #6366f1, #4338ca)', icon: ICONS.mpnn,
-            models: ['proteinmpnn-re'],
+            models: ['proteinmpnn'],
             fields: [
                 { name: 'structure', kind: 'file', label: 'Protein structure', required: true, exts: ['pdb'],
                   help: 'A PDB file from this project.' },

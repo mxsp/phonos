@@ -36,8 +36,8 @@
 <body>
     {% set is_molmim_view = is_molmim_job if is_molmim_job is defined else (('molmim' in ((job.model or '')|lower) or 'genmol' in ((job.model or '')|lower)) or ('molmim' in (metadata.get('model_name', '')|lower) or 'genmol' in (metadata.get('model_name', '')|lower))) %}
     {% set structure_sidebar_models = ['type-0', 'type-2', 'type-3', 'type-5', 'type-9', 'type-12',
-        'boltz2', 'type-boltz2', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer',
-        'openfold3', 'diffdock-re'] %}
+        'boltz2', 'type-boltz2', 'esmfold', 'alphafold2', 'chai1',
+        'openfold3', 'diffdock', 'proteinmpnn'] %}
     {% set is_structure_sidebar = (not is_molmim_view) and (job.model in structure_sidebar_models or is_pdb_output) and job.status == 'completed' %}
     {% set msa_models = ['msa-search'] %}
     <!-- Top Navigation -->
@@ -181,7 +181,7 @@
                     {% if not structure_mode and metadata.custom_params and metadata.custom_params.get('chains') and metadata.custom_params.get('chains')|length >= 2 %}
                         {% set structure_mode = 'multimer' %}
                     {% endif %}
-                    {% if not structure_mode and job.model == 'alphafold2-re-multimer' %}
+                    {% if not structure_mode and job.model == 'alphafold2' %}
                         {% set structure_mode = 'multimer' %}
                     {% endif %}
                     {% if not structure_mode and metadata.get('task') == 'structure_prediction' %}
@@ -463,7 +463,7 @@
                                    data-filename="{{ structure_filename }}"
                                    data-model-type="{{ artifact.type or 'output' }}"
                                    {% if loop.index0 == 0 %}checked{% endif %}
-                                   {% if (job.model in ['type-3', 'type-5', 'diffdock-re']) and (artifact.type == 'protein' or structure_filename.endswith('.pdb') or 'receptor' in structure_filename.lower()) %}checked{% endif %}
+                                   {% if (job.model in ['type-3', 'type-5', 'diffdock']) and (artifact.type == 'protein' or structure_filename.endswith('.pdb') or 'receptor' in structure_filename.lower()) %}checked{% endif %}
                                    onchange="toggleStructure('{{ structure_filename }}', this.checked, '{{ artifact.type or 'output' }}')"
                                    style="cursor: pointer; width: 14px; height: 14px; accent-color: var(--accent-primary);">
                         </div>
@@ -601,7 +601,7 @@
             {% if job.status == 'completed' %}
                 
                 <!-- 1. Visualization Panel (Top Priority) -->
-                {% if is_pdb_output or (job.model in ['type-3', 'type-5']) or (job.model in ['type-9', 'boltz2', 'type-boltz2']) or job.model == 'type-12' or job.model in ['openfold3', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer', 'diffdock-re'] %}
+                {% if is_pdb_output or (job.model in ['type-3', 'type-5']) or (job.model in ['type-9', 'boltz2', 'type-boltz2']) or job.model == 'type-12' or job.model in ['openfold3', 'esmfold', 'alphafold2', 'chai1', 'diffdock', 'proteinmpnn'] %}
                 <div class="dashboard-card" style="border: 1px solid var(--accent-primary);">
                     <div class="card-header">
                         <h3 class="card-title">
@@ -798,9 +798,9 @@
 
                 <!-- 2. Metrics & Sequence Data (Tabs) -->
                 {% set boltz_models = ['type-9', 'boltz2', 'type-boltz2'] %}
-                {% set alphafold_like_models = ['type-0', 'type-2', 'esmfold-re', 'alphafold2-re', 'alphafold2-re-multimer', 'openfold3'] %}
-                {% set docking_models = ['type-3', 'type-5', 'diffdock-re'] %}
-                {% set mpnn_models = ['proteinmpnn-re', 'type-4'] %}
+                {% set alphafold_like_models = ['type-0', 'type-2', 'esmfold', 'alphafold2', 'openfold3', 'chai1'] %}
+                {% set docking_models = ['type-3', 'type-5', 'diffdock'] %}
+                {% set mpnn_models = ['proteinmpnn', 'type-4'] %}
                 {% set plddt_capable_models = boltz_models + alphafold_like_models %}
                 {% set plddt_scores_source = metadata.plddt_scores or (metadata.boltz2_output.get('plddt_scores') if metadata.boltz2_output else []) %}
                 <div class="dashboard-card{% if evo2_view %} evo2-card-shell{% endif %}" id="metrics-sequence-card">
@@ -2383,7 +2383,7 @@
         const CSRF_TOKEN = '{{ csrf_token }}';
         const IS_MOLMIM_JOB = {{ 'true' if is_molmim_view else 'false' }};
         const IS_STRUCTURE_SIDEBAR = {{ 'true' if is_structure_sidebar else 'false' }};
-        const IS_DIFFDOCK_RE_JOB = {{ 'true' if job.model == 'diffdock-re' else 'false' }};
+        const IS_DIFFDOCK_RE_JOB = {{ 'true' if job.model == 'diffdock' else 'false' }};
         const IS_BOLTZ2_JOB = {{ 'true' if job.model in ['type-9', 'boltz2', 'type-boltz2'] else 'false' }};
         // The default-loaded complex structure already contains the ligand (HETATM);
         // skip auto-loading any separate ligand SDF so it is not double-rendered.

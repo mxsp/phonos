@@ -78,6 +78,96 @@ def test_stopped_container_is_started_and_waited_for(odapp, monkeypatch):
     assert url == rec["url"] and actions == [("boltz2", "start")] and "Starting" in seen[0]
 
 
+def test_ensure_started_does_not_trip_idle_stop_and_refreshes_activity(odapp, monkeypatch):
+    """Starting a container must refresh its idle clock and tick() must skip it while the start runs."""
+    from phonos_app.helpers import remote_workers as rw
+
+    rec = {"target": "local", "status": "stopped", "live_state": "exited",
+           "url": "http://127.0.0.1:47123/biology/mit/boltz2/predict"}
+    stopped, tick_results = [], []
+    clock = {"t": 10_000.0}
+    monkeypatch.setattr(ondemand, "_now", lambda: clock["t"])
+    monkeypatch.setattr(dep, "list_deployments", lambda db: {"boltz2": rec})
+    monkeypatch.setattr(dep, "active_job_for", lambda mid: None)
+
+    def action(db, mid, what, **_kw):
+        if what == "start":
+            rec.update(status="running", live_state="running")
+        elif what == "stop":
+            stopped.append((mid, what))
+            rec.update(status="stopped", live_state="exited")
+        return "ok"
+
+    monkeypatch.setattr(dep, "container_action", action)
+
+    def reconcile(db):
+        if rec["status"] == "running" and not tick_results:
+            tick_results.append(ondemand.tick(odapp))
+        return {"boltz2": rec}
+
+    monkeypatch.setattr(dep, "reconcile_deployments", reconcile)
+    answers = iter([False, False, True])
+    monkeypatch.setattr(ondemand, "_answers", lambda url, timeout=3.0: next(answers))
+
+    with odapp.app_context():
+        db = _db()
+        ondemand.save_settings(db, {"models": {"boltz2": {"target": "local", "idle_minutes": 5}}})
+        rw._set(db, ondemand.ACTIVITY_KEY, {"boltz2": {"running": 0, "last": 1.0, "leases": {}}})
+        url = ondemand.ensure_started(odapp, db, "boltz2")
+        act = (rw._get(db, ondemand.ACTIVITY_KEY, {}) or {}).get("boltz2") or {}
+    assert url == rec["url"] and stopped == [] and tick_results == [[]]
+    assert float(act.get("last") or 0) == clock["t"]
+
+
+def test_ensure_started_recovers_stale_running_record(odapp, monkeypatch):
+    """A stale 'running' record for an already stopped container must be reconciled before waiting."""
+    recs = {"boltz2": {"target": "local", "status": "running", "live_state": "running",
+                       "url": "http://127.0.0.1:47123/biology/mit/boltz2/predict"}}
+    actions = []
+
+    def reconcile(db):
+        if not actions:  # actual Docker state: the container stopped earlier
+            recs["boltz2"].update(status="stopped", live_state="exited")
+        return recs
+
+    def action(db, mid, what, **_kw):
+        actions.append((mid, what))
+        recs["boltz2"].update(status="running", live_state="running")
+        return "ok"
+
+    monkeypatch.setattr(dep, "list_deployments", lambda db: recs)
+    monkeypatch.setattr(dep, "reconcile_deployments", reconcile)
+    monkeypatch.setattr(dep, "active_job_for", lambda mid: None)
+    monkeypatch.setattr(dep, "container_action", action)
+    monkeypatch.setattr(ondemand, "_answers", lambda url, timeout=3.0: True)
+    with odapp.app_context():
+        ondemand.save_settings(_db(), {"models": {"boltz2": {"target": "local"}}})
+        url = ondemand.ensure_started(odapp, _db(), "boltz2")
+    assert actions == [("boltz2", "start")] and url == recs["boltz2"]["url"]
+
+
+def test_tick_resets_idle_clock_for_newly_started_record(odapp, monkeypatch):
+    from datetime import datetime, timezone
+    from phonos_app.helpers import remote_workers as rw
+
+    started = datetime(2026, 12, 17, 17, 0, tzinfo=timezone.utc).timestamp()
+    rec = {"target": "local", "status": "running", "live_state": "running",
+           "url": "http://127.0.0.1:47123/x", "updated_at": "2026-12-17T17:00:00+00:00"}
+    stopped = []
+    clock = {"t": started + 30}
+    monkeypatch.setattr(ondemand, "_now", lambda: clock["t"])
+    monkeypatch.setattr(dep, "list_deployments", lambda db: {"boltz2": rec})
+    monkeypatch.setattr(dep, "active_job_for", lambda mid: None)
+    monkeypatch.setattr(dep, "container_action", lambda db, mid, what, **kw: stopped.append((mid, what)))
+    with odapp.app_context():
+        db = _db()
+        ondemand.save_settings(db, {"models": {"boltz2": {"target": "local", "idle_minutes": 5}}})
+        rw._set(db, ondemand.ACTIVITY_KEY, {"boltz2": {"running": 0, "last": started - 3600, "leases": {}}})
+        assert ondemand.tick(odapp) == []
+        act = (rw._get(db, ondemand.ACTIVITY_KEY, {}) or {}).get("boltz2") or {}
+    assert stopped == [] and float(act.get("last") or 0) == clock["t"]
+
+
 def test_missing_container_is_built_only_if_allowed(odapp, monkeypatch):
     monkeypatch.setattr(dep, "list_deployments", lambda db: {})
     monkeypatch.setattr(dep, "active_job_for", lambda mid: None)

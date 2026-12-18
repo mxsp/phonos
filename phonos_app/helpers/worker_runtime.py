@@ -40,15 +40,13 @@ _NIM_PROBE_TIMEOUT = (5, 20)       # (connect, read) seconds
 NIM_ENDPOINT_MAP: dict[str, str] = {
     # ESMFold
     "type-0": "esmfold",
-    "esmfold-re": "esmfold",
+    "esmfold": "esmfold",
     # AlphaFold2
     "type-2": "alphafold2",
-    "alphafold2-re": "alphafold2",
-    # AlphaFold2 Multimer
-    "alphafold2-re-multimer": "alphafold2-multimer",
+    "alphafold2": "alphafold2",
     # DiffDock
     "type-3": "diffdock",
-    "diffdock-re": "diffdock",
+    "diffdock": "diffdock",
     # Evo2
     "evo2": "evo2",
     # Boltz2
@@ -58,7 +56,10 @@ NIM_ENDPOINT_MAP: dict[str, str] = {
     # RFDiffusion
     "type-12": "rfdiffusion",
     # ProteinMPNN
-    "proteinmpnn-re": "proteinmpnn",
+    "type-4": "proteinmpnn",
+    "proteinmpnn": "proteinmpnn",
+    # Chai-1
+    "chai1": "chai1",
     # MolMIM
     "molmim": "molmim",
     # GenMol
@@ -76,6 +77,7 @@ NIM_ENDPOINT_URLS: dict[str, str] = {
     "openfold3":          "https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict",
     "rfdiffusion":        "https://health.api.nvidia.com/v1/biology/ipd/rfdiffusion/generate",
     "proteinmpnn":        "https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict",
+    "chai1":              "https://health.api.nvidia.com/v1/biology/chaidiscovery/chai1/predict",
     "molmim":             "https://health.api.nvidia.com/v1/biology/nvidia/molmim/generate",
     "genmol":             "https://health.api.nvidia.com/v1/biology/nvidia/genmol/generate",
     "msa-search":         "https://health.api.nvidia.com/v1/biology/colabfold/msa-search",

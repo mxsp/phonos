@@ -1989,6 +1989,44 @@ details.pa-sub-card .pa-sub-head { cursor: pointer; }
 .pa-art-figure img { max-width: 100%; height: auto; }
 .pa-art-frame { width: 100%; min-height: 60vh; border: 0; background: #fff; border-radius: var(--radius-sm, 8px); }
 
+/* Simulation artifacts: trajectory viewer, run summary and metrics */
+.pa-sim-wrap, .pa-metrics-wrap, .pa-traj-wrap { display: flex; flex-direction: column; gap: 10px; }
+.pa-sim-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pa-sim-badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 0.72rem;
+    font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; border: 1px solid transparent; }
+.pa-sim-badge.is-completed { background: rgba(48, 209, 88, 0.14); color: #6ee7a0; border-color: rgba(48, 209, 88, 0.4); }
+.pa-sim-badge.is-failed { background: rgba(255, 69, 58, 0.16); color: #fca5a5; border-color: rgba(255, 69, 58, 0.45); }
+.pa-sim-badge.is-running { background: rgba(34, 211, 238, 0.14); color: #67e8f9; border-color: rgba(34, 211, 238, 0.45); }
+.pa-sim-badge.is-cancelled, .pa-sim-badge.is-prepared { background: rgba(148, 163, 184, 0.14); color: #cbd5e1;
+    border-color: rgba(148, 163, 184, 0.35); }
+.pa-sim-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pa-sim-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 7px; font-size: 0.72rem;
+    background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.10); color: var(--text-secondary, #c9c3b7); }
+.pa-sim-mono { font-family: var(--font-mono, ui-monospace, Menlo, monospace); }
+.pa-sim-subtitle { font-size: 0.82rem; color: var(--text-secondary, #c9c3b7); }
+.pa-sim-section-title { margin: 4px 0 0; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--text-muted, #8f887d); font-weight: 700; }
+.pa-metrics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+.pa-metric-card { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 9px;
+    background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.08); min-width: 0; }
+.pa-metric-card.is-good { border-color: rgba(48, 209, 88, 0.45); background: rgba(48, 209, 88, 0.08); }
+.pa-metric-card.is-bad { border-color: rgba(255, 69, 58, 0.45); background: rgba(255, 69, 58, 0.08); }
+.pa-metric-key { font-size: 0.7rem; color: var(--text-muted, #8f887d); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-metric-val { font-size: 0.9rem; font-variant-numeric: tabular-nums; color: var(--text-primary, #f5f2ea); }
+.pa-sim-params { display: flex; flex-wrap: wrap; gap: 6px; }
+.pa-sim-param { font-size: 0.74rem; padding: 3px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.07); }
+.pa-sim-warnings { margin: 0; padding-left: 18px; font-size: 0.78rem; color: #fbbf24; display: flex; flex-direction: column; gap: 4px; }
+.pa-sim-details { font-size: 0.78rem; }
+.pa-sim-details > summary { cursor: pointer; color: var(--text-secondary, #c9c3b7); padding: 4px 0; }
+.pa-sim-raw { margin-top: 6px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 9px; overflow: auto; max-height: 360px; }
+.pa-traj-stage { border-radius: 10px; overflow: hidden; background: #14171c; border: 1px solid rgba(255, 255, 255, 0.08); }
+.pa-traj-svg, .pa-sim-svg { display: block; width: 100%; height: auto; }
+.pa-traj-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 0.78rem; }
+.pa-traj-slider { flex: 1 1 180px; accent-color: var(--pa-accent, #22d3ee); }
+.pa-traj-frame-label { font-variant-numeric: tabular-nums; }
+.pa-metrics-plot { border-radius: 10px; overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.08); }
+
 /* harness notes + turn stats */
 .pa-harness-note { margin: 6px 0; padding: 6px 10px; font-size: 0.76rem; border-radius: var(--radius-sm, 8px);
     border: 1px dashed var(--border-color-light, rgba(245, 242, 234, 0.20)); color: var(--text-secondary, #c9c3b7); }

@@ -44,9 +44,13 @@ class ConfigRegistryTests(unittest.TestCase):
             self.assertFalse(BY_ID[m["replacement"]].get("retired"), m["id"])
 
     def test_nvidia_retired_endpoints(self):
-        for mid in ("type-0", "type-2", "esmfold-re", "alphafold2-re", "alphafold2-re-multimer"):
+        # Legacy NVIDIA numeric ids stay retired for old results; the canonical model cards are active.
+        for mid in ("type-0", "type-2"):
             self.assertTrue(BY_ID[mid].get("retired"), mid)
             self.assertIs(BY_ID[mid]["is_active"], False, mid)
+        for mid in ("esmfold", "alphafold2", "diffdock", "proteinmpnn", "chai1"):
+            self.assertFalse(BY_ID[mid].get("retired", False), mid)
+            self.assertIs(BY_ID[mid]["is_active"], True, mid)
 
     def test_alias_points_at_canonical_model(self):
         self.assertEqual(BY_ID["type-8"]["alias_of"], "evo2")
@@ -74,7 +78,7 @@ class ConfigRegistryTests(unittest.TestCase):
         self.assertEqual(Config.public_model_view(BY_ID["type-9"])["ui_state"], "active")
         self.assertEqual(Config.public_model_view(BY_ID["msa-search"])["ui_state"], "offline")
         self.assertTrue(Config.public_model_view(BY_ID["msa-search"])["offline_reason"])
-        self.assertTrue(Config.public_model_view(BY_ID["proteinmpnn-re"])["degraded"])
+        self.assertEqual(Config.public_model_view(BY_ID["proteinmpnn"])["ui_state"], "active")
 
     def test_landing_table_lists_only_live_models(self):
         ids = {r["id"] for r in Config.public_model_table()}
@@ -137,7 +141,7 @@ class RegistryRouteTests(unittest.TestCase):
             self.assertIn(m["ui_state"], ("active", "offline", "retired"))
         self.assertEqual(models["type-2"]["ui_state"], "retired")
         self.assertEqual(models["type-2"]["replacement"], "openfold3")
-        self.assertEqual(models["esmfold-re"]["ui_state"], "retired")
+        self.assertIn("esmfold", models) and self.assertIn("diffdock", models) and self.assertIn("chai1", models)
 
     def test_cost_estimate_endpoints_are_gone(self):
         self.login()

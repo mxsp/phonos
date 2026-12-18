@@ -40,6 +40,10 @@ KINDS: dict[str, dict] = {
     "text": {"mime": "text/plain", "ext": "txt", "label": "Text"},
     # Raster figures (sandbox plots, browser screenshots): content is a base64 data URL.
     "image": {"mime": "image/png", "ext": "png", "label": "Image"},
+    # Simulation outputs: molecular trajectories, run records/manifests and metric tables.
+    "trajectory": {"mime": "chemical/x-pdb", "ext": "pdb", "label": "Trajectory"},
+    "simulation": {"mime": "application/json", "ext": "json", "label": "Simulation run"},
+    "metrics": {"mime": "application/json", "ext": "json", "label": "Metrics"},
 }
 
 IMAGE_DATA_URL = re.compile(r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$")
@@ -88,7 +92,9 @@ def _title(value) -> str:
 def _kind(value) -> str:
     kind = str(value or "").strip().lower()
     aliases = {"md": "markdown", "table": "csv", "tsv": "csv", "mmcif": "cif", "smi": "smiles",
-               "diagram": "mermaid", "txt": "text", "document": "markdown", "report": "markdown"}
+               "diagram": "mermaid", "txt": "text", "document": "markdown", "report": "markdown",
+               "traj": "trajectory", "frames": "trajectory", "sim": "simulation", "sim_run": "simulation",
+               "simulation_run": "simulation", "metric": "metrics", "scores": "metrics"}
     kind = aliases.get(kind, kind)
     if kind not in KINDS:
         raise ArtifactError(f"Unknown artifact kind '{value}'. Use one of: {', '.join(KINDS)}.")
@@ -135,6 +141,43 @@ def validate(kind: str, content: str) -> list[str]:
     elif kind == "image":
         if not IMAGE_DATA_URL.match(content):
             warnings.append("An image artifact must be a data:image/png|jpeg|webp;base64 URL.")
+    elif kind in ("simulation", "metrics"):
+        import json
+
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError as exc:
+            warnings.append(f"JSON does not parse: {exc}")
+        else:
+            if not isinstance(parsed, (dict, list)):
+                warnings.append(f"{kind} content should be a JSON object or array.")
+            elif kind == "simulation" and isinstance(parsed, dict):
+                missing = [k for k in ("simulation_id", "engine", "status") if not parsed.get(k)]
+                if missing:
+                    warnings.append("Simulation record is missing: " + ", ".join(missing) + ".")
+    elif kind == "trajectory":
+        import json
+
+        body = content.lstrip()
+        n_frames = 0
+        if re.search(r"^(ATOM|HETATM)", content, re.M):
+            blocks = re.findall(r"^MODEL\b.*?^ENDMDL\b", content, re.M | re.S | re.I)
+            n_frames = len(blocks) or 1
+        elif body[:1] in "[{":
+            try:
+                parsed = json.loads(content)
+                frames = parsed.get("frames") if isinstance(parsed, dict) else parsed
+                n_frames = len(frames) if isinstance(frames, list) else 0
+            except json.JSONDecodeError as exc:
+                warnings.append(f"Trajectory JSON does not parse: {exc}")
+                n_frames = 1
+        elif re.match(r"^\s*\d+\s*\n", content):
+            n_frames = len(re.findall(r"(?m)^\s*\d+\s*$", content))
+        else:
+            warnings.append("Trajectory content is not recognised as multi-model PDB, multi-frame XYZ or JSON frames.")
+            n_frames = 1
+        if 0 < n_frames < 10:
+            warnings.append(f"Trajectory has only {n_frames} frame(s); too short to establish convergence.")
     return warnings
 
 
@@ -304,7 +347,7 @@ def delete(db, user_id: int, uid: str) -> bool:
 
 
 # Kinds worth looking at right away: shown in the side frame unless the model says otherwise.
-VISUAL_KINDS = {"svg", "image", "html", "pdb", "cif", "sdf", "smiles", "mermaid"}
+VISUAL_KINDS = {"svg", "image", "html", "pdb", "cif", "sdf", "smiles", "mermaid", "trajectory", "simulation"}
 DISPLAYS = ("auto", "panel", "inline")
 
 

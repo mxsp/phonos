@@ -982,7 +982,7 @@ def download_project_archive(project_id):
 @app.route('/api/diffdock/submit', methods=['POST'])
 @login_required
 @csrf_protect
-@model_access_required("type-3")
+@model_access_required("diffdock")
 def diffdock_submit():
     """Submit a DiffDock molecular docking job using NVIDIA API."""
     data = request.get_json()
@@ -1081,19 +1081,19 @@ def diffdock_submit():
     if not role:
         return jsonify({'status': 'error', 'message': 'Project not found or access denied'}), 403
 
-    # Store job in database with type-3 model
+    # Store job in database with canonical diffdock model
     # Use protein for sequence field if available, otherwise use a placeholder
     db_sequence = protein if protein else '[PDB Content]'
     db.execute(
         'INSERT INTO jobs (project_id, creator_id, job_id, model, sequence, status) VALUES (%s, %s, %s, %s, %s, %s)',
-        (project_id, user_id, job_id, 'type-3', db_sequence, 'submitted')
+        (project_id, user_id, job_id, 'diffdock', db_sequence, 'submitted')
     )
     db.commit()
 
     # Create output directory path using the configured job output root
     output_path = os.path.join(Config.JOB_OUTPUT_DIR, job_id, 'output.json')
 
-    # Prepare job payload for type-3 worker (DiffDock with NVIDIA API)
+    # Prepare job payload for the DiffDock worker
     params = {
         'samples_per_complex': samples_per_complex,
         'inference_steps': inference_steps,
@@ -1113,7 +1113,7 @@ def diffdock_submit():
 
     job_payload = {
         'job_id': job_id,
-        'model': 'type-3',
+        'model': 'diffdock',
         'task': 'molecular_docking',
         'organization_id': str(user_id),
         'params': params,
@@ -1132,10 +1132,10 @@ def diffdock_submit():
         if not encrypted_job:
             return jsonify({'status': 'error', 'message': 'Failed to encrypt job payload'}), 500
 
-        # Push to type-3 worker queue
-        r.lpush('queue:job:type-3', encrypted_job)
+        # Push to the DiffDock worker queue
+        r.lpush('queue:job:diffdock', encrypted_job)
 
-        logger.info(f"Submitted DiffDock job {job_id} to queue:job:type-3")
+        logger.info(f"Submitted DiffDock job {job_id} to queue:job:diffdock")
 
         return jsonify({'status': 'success', 'job_id': job_id})
 

@@ -33,7 +33,7 @@ try:
     from nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
 except ImportError:  # pragma: no cover - run as a package
     from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, post_job as _post_job
-NVIDIA_ESMFOLD_RE_URL = _nim_url(('esmfold-re', 'type-0'), "ESMFOLD_RE_API_URL", "https://health.api.nvidia.com/v1/biology/meta/esmfold")
+NVIDIA_ESMFOLD_RE_URL = _nim_url(('esmfold', 'type-0'), "ESMFOLD_RE_API_URL", "https://health.api.nvidia.com/v1/biology/meta/esmfold")
 NVIDIA_STATUS_URL = os.getenv(
     "ESMFOLD_RE_STATUS_URL",
     "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/{task_id}"
@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover
     from production.nvidia_key import NVIDIA_API_KEY
 
 # Worker settings
-WORKER_TYPE = "esmfold-re"
+WORKER_TYPE = "esmfold"
 HEARTBEAT_INTERVAL = 30
 NODE_CONFIG_FILE = 'node_config_esmfold_re.json'
 JOB_RESULTS_QUEUE = "queue:job_results"
@@ -122,7 +122,7 @@ def setup_logging(worker_id: str):
     """Configure logging for the worker."""
     logging.basicConfig(
         level=logging.DEBUG,
-        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (esmfold-re) - %(message)s',
+        format=f'%(asctime)s - [%(levelname)s] - {worker_id} (esmfold) - %(message)s',
         handlers=[
             logging.FileHandler(f'esmfold_re_worker_{worker_id}.log'),
             logging.StreamHandler()
@@ -244,7 +244,7 @@ def process_esmfold_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
     result = {
         'job_id': job_id,
         'status': 'error',
-        'model_used': 'esmfold-re',
+        'model_used': 'esmfold',
         'worker_id': worker_id
     }
 

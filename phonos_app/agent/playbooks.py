@@ -5,8 +5,8 @@ Harness² caps), deep multi-stage domain protocols live here and are loaded on
 demand via ``load_playbook`` (or hinted into the turn when a campaign starts).
 
 Each playbook specifies:
-- recommended Team Lead roster (``literature_lead``, ``modeling_lead``,
-  ``analysis_lead``, ``genomics_lead``, ``red_team_lead``),
+- recommended Team Lead roster (``discovery_lead``, ``literature_lead``,
+  ``modeling_lead``, ``analysis_lead``, ``genomics_lead``, ``red_team_lead``),
 - funnel stages (cheap fast filters -> medium triage -> expensive all-atom
   validation),
 - mandatory positive & negative calibration controls,
@@ -324,6 +324,252 @@ PLAYBOOKS: dict[str, Playbook] = {
                 "PRISMA-style search accounting, and prioritized experimental gap list.",
             ),
         ),
+        Playbook(
+            id="md_simulation_convergence",
+            title="Molecular Dynamics Preparation, Equilibration & Convergence",
+            domain="Computational Biophysics & Molecular Simulation",
+            summary=(
+                "Provenance-tracked molecular dynamics workflow from structure QC through force-field/solvent "
+                "validation, minimisation, NVT/NPT equilibration, seeded production, and honest trajectory "
+                "convergence analysis (RMSD/RMSF/Rg/contacts/H-bonds)."
+            ),
+            hint=r"molecular dynamics|\bmd\b.*simulat|openmm|mdanalysis|equilibrat|trajector|rmsd|rmsf|force ?field|solvat|protonat",
+            team_roster=("literature_lead", "modeling_lead", "analysis_lead", "red_team_lead"),
+            stages=(
+                "Structure QC & Grounding (literature_lead + modeling_lead): retrieve the experimental structure "
+                "(PDB ID + resolution/ligands/missing loops), check protonation states at target pH, cofactors, "
+                "metals, disulfides, alternate locations and clashes via prepare_simulation.",
+                "Parameter & Engine Validation (modeling_lead): choose a compatible force field + water model "
+                "(CHARMM36 + TIP3P; AMBER14 + TIP3P/OPC), explicit-solvent box padding >= 1.0 nm with cutoff < "
+                "box/2 or implicit solvent, timestep 2 fs (HBonds constraints), temperature in K, pressure in atm. "
+                "Fix or disclose every validation warning before running.",
+                "Minimisation & Equilibration (modeling_lead): energy minimise, then NVT (100-500 ps, restrained "
+                "heavy atoms) then NPT (1-5 ns) until density/box volume stabilises; run_simulation in the sandbox "
+                "and keep manifest.json/result.json for provenance.",
+                "Production & Trajectory Analysis (analysis_lead): run seeded production with periodic frames, then "
+                "analyse_trajectory for aligned RMSD, RMSF, Rg, contacts and approximate H-bonds; report frames, "
+                "tail drift/std and convergence flags honestly.",
+                "Red-Team Audit (red_team_lead): check sampling length vs claim (>= 10-20 ns and stable plateau for "
+                "equilibration claims), force-field/solvent mismatches, missing hydrogens, clashes and unit slips. "
+                "Computational predictions stay L3/L4.",
+            ),
+            mandatory_controls=(
+                "Positive control: a short equilibration or known stable fold analysed with the same pipeline to "
+                "establish expected RMSD plateau behaviour.",
+                "Negative control: a deliberately mismatched force-field/solvent or unrestrained high-temperature "
+                "short run to confirm the workflow detects instability.",
+            ),
+            pass_gates=(
+                "Zero unresolved critical validation warnings (hydrogens, clashes, force-field/solvent compatibility, box/cutoff).",
+                "Trajectory has >= 10-20 frames (preferably ns-scale) with tail RMSD drift/std <= 0.5 Å before "
+                "calling a simulation converged/equilibrated.",
+                "Reported metrics trace to a specific simulation_id and provenance manifest/input SHA-256.",
+            ),
+            pitfalls=(
+                "Passing timestep in ps instead of fs or temperature in Celsius instead of K.",
+                "CHARMM36 with OPC/SPC/E water, explicit solvent without a box, or cutoff >= half the box length.",
+                "Unprotonated input structures, altloc ambiguity or steric clashes carried into dynamics.",
+                "Calling a 100 ps run or < 10-frame trajectory converged/equilibrated.",
+            ),
+            wet_lab_handoff=(
+                "Experimental validation of predicted conformational changes by cross-linking/mass spec, NMR, "
+                "HDX-MS or FRET where relevant.",
+                "Report exact force field, water model, pH/protonation, seed, box/cutoff, simulation length, "
+                "convergence flags and limitations.",
+            ),
+        ),
+        Playbook(
+            id="xtb_quantum_chemistry",
+            title="Semi-Empirical Quantum Chemistry (xTB/GFN) & Electronic Structure Triage",
+            domain="Computational Chemistry",
+            summary=(
+                "Reproducible xTB/GFN1/GFN2 optimisation and thermochemistry workflow for conformer ranking, "
+                "reaction pre-screening and geometry QC before higher-level DFT/CCSD(T)."
+            ),
+            hint=r"\bxtb\b|gfn[012]|tight.?binding|semi.?empirical|quantum chemistry|scf converg|dft\b|alpb",
+            team_roster=("literature_lead", "modeling_lead", "analysis_lead", "red_team_lead"),
+            stages=(
+                "Molecule & Electronic State Setup (modeling_lead): build/protonate the structure (3D coordinates, "
+                "total charge, multiplicity), choose GFN2-xTB and implicit solvent (ALPB) if solution chemistry.",
+                "Prepare & Validate (modeling_lead): prepare_simulation(engine='xtb') with charge, multiplicity, "
+                "method, optimisation/cycles and solvent; verify input hash and warnings; then run_simulation.",
+                "Convergence & Frequency Audit (analysis_lead): check SCF convergence and final energy; for minima "
+                "run frequencies and verify zero imaginary frequencies (transition states exactly one). Treat "
+                "failed/unconverged SCF as failure, never report partial energy as final.",
+                "Trends & Escalation (red_team_lead): use xTB for relative trends and pre-screening only; escalate "
+                "candidate barriers/binding energies to higher-level DFT with conformer and basis/solvent controls.",
+            ),
+            mandatory_controls=(
+                "Positive control: a small reference molecule with known geometry/energy convergence run identically.",
+                "Negative control: perturbed geometry or wrong spin state showing the workflow catches SCF/"
+                "convergence or geometry problems.",
+            ),
+            pass_gates=(
+                "SCF converged and geometry optimisation met gradient criteria.",
+                "No imaginary frequencies for claimed minima; energies reported with method, charge, multiplicity, "
+                "solvent and converged status.",
+                "Semi-empirical results explicitly labelled as xTB/GFN, not DFT/CCSD(T) chemical accuracy.",
+            ),
+            pitfalls=(
+                "Wrong charge or multiplicity producing meaningless SCF solutions.",
+                "Reporting failed/unconverged SCF energy or unconverged optimisation as a final result.",
+                "Treating semi-empirical xTB energies as high-level DFT/CCSD(T) benchmarks or experimental values.",
+            ),
+            wet_lab_handoff=(
+                "Verify predicted trends/barriers with higher-level DFT or experimental kinetics/spectroscopy.",
+                "Deliver optimised coordinates, energies, convergence flags and provenance manifest/artifact.",
+            ),
+        ),
+        Playbook(
+            id="quantum_circuit_execution",
+            title="Quantum Circuit Design & Execution (Qiskit/Aer/IBM)",
+            domain="Quantum Computing",
+            summary=(
+                "Build and execute quantum circuits with explicit simulator vs hardware mode, credential-source "
+                "awareness (presence/source/health only), shot-noise interpretation and reproducible metadata."
+            ),
+            hint=r"quantum circuit|\bqiskit\b|qasm|qubit|ibm quantum|quantum comput|grover|shor|bell state|hadamard",
+            team_roster=("modeling_lead", "analysis_lead", "red_team_lead"),
+            stages=(
+                "Runtime & Credential Check (modeling_lead): call quantum_status for Qiskit availability, execution "
+                "mode, credential source and key health (presence/source/masked hint only; never request or print "
+                "keys).",
+                "Circuit Construction (modeling_lead): define OpenQASM 2 or num_qubits + typed gates; verify qubit "
+                "indices, measurement basis and depth; dry-run for validation.",
+                "Execution & Shot Analysis (analysis_lead): run_quantum_circuit with explicit shots; inspect counts, "
+                "probabilities, backend and metadata; quantify finite-shot uncertainty and simulator vs hardware mode.",
+                "Red-Team Audit (red_team_lead): flag exponential statevector limits (> ~16-20 qubits), hardware "
+                "queue wait/errors, interpreting shot histograms as exact amplitudes and overstating quantum advantage.",
+            ),
+            mandatory_controls=(
+                "Positive control: a known Bell/GHZ circuit with expected outcome distribution.",
+                "Negative control: a circuit differing by one gate (e.g. missing H) to confirm the pipeline "
+                "distinguishes outcomes and reports honest metadata.",
+            ),
+            pass_gates=(
+                "Circuit validated (dry-run or execution) with counts/probabilities and shot count recorded.",
+                "No secret material in outputs/prompts; only key presence/source/health metadata reported.",
+                "Claimed results match the reported execution mode (simulator vs IBM hardware).",
+            ),
+            pitfalls=(
+                "Running exponential-size statevector simulations (> ~20 qubits).",
+                "Interpreting finite-shot histograms as exact probabilities/amplitudes.",
+                "Confusing simulator output with real quantum hardware or asking the user to paste API keys in chat.",
+            ),
+            wet_lab_handoff=(
+                "No wet-lab handoff; deliver reproducible circuit definition, counts/probabilities, histogram "
+                "artifact, backend/mode metadata and limitations.",
+            ),
+        ),
+        Playbook(
+            id="byom_simulation_provenance",
+            title="Bring-Your-Own-Model (BYOM) & External Simulation Provenance",
+            domain="Computational Simulation & Reproducibility",
+            summary=(
+                "Run custom scripts, MLIPs, docking engines or external simulation codes through the generic "
+                "simulation adapter with manifests, input hashing, deterministic seeds, sandbox isolation and "
+                "honest artifact capture."
+            ),
+            hint=r"byom|bring your own|custom (script|simulation|model)|external engine|generic engine|simulation provenance|reproduc",
+            team_roster=("modeling_lead", "analysis_lead", "red_team_lead"),
+            stages=(
+                "Input & Command Definition (modeling_lead): place reproducible inputs in the workspace, specify "
+                "the exact sandbox command/module, seed RNGs and declare expected outputs.",
+                "Prepare & Validate (modeling_lead): prepare_simulation(engine='generic', command=...) captures "
+                "input SHA-256, params and manifest under .copilot/simulations/<sim_id>/; review warnings and "
+                "confirm sandbox network is off by default.",
+                "Execute & Capture (analysis_lead): run_simulation; inspect exit code, stdout tail, result.json, "
+                "metrics and generated simulation/metrics artifacts; never treat missing outputs as success.",
+                "Provenance & Epistemic Audit (red_team_lead): verify manifest hash/parameters/seed, disclose "
+                "non-determinism, external software versions and limitations; label outputs as computational "
+                "predictions (L3/L4), never wet-lab measurements.",
+            ),
+            mandatory_controls=(
+                "Positive control: a small deterministic smoke-test case of the BYOM engine/script run through the "
+                "same manifest/sandbox path.",
+                "Negative control: invalid input or non-zero exit showing the pipeline reports failure rather than "
+                "silently succeeding.",
+            ),
+            pass_gates=(
+                "Manifest/input SHA-256 and parameters recorded; exit code 0 and captured metrics/outputs for success.",
+                "Reproducible seed and software version/environment declared; non-determinism disclosed.",
+            ),
+            pitfalls=(
+                "Network access/downloads assumed in the sandbox (off by default).",
+                "Non-deterministic seeds or uncaptured output files; reporting partial output as success.",
+                "Presenting external/BYOM predictions as experimental measurements or hiding failed exits.",
+            ),
+            wet_lab_handoff=(
+                "Deliver simulation_id, manifest/result paths, input hash, command, metrics artifact and explicit "
+                "limitations for downstream experimental or computational validation.",
+            ),
+        ),
+        Playbook(
+            id="discovery_target_safety_aging",
+            title="Discovery Target Validation: Disease Efficacy + Aging Trade-Off + Off-Tumor Safety",
+            domain="Translational Discovery & Target Safety",
+            summary=(
+                "Six-lane discovery validation for oncology, chronic disease and biological decay/aging: "
+                "cross-entity retrieval, dual-lens disease-versus-aging prioritisation, structure/affinity "
+                "tractability, safety/off-tumor/ADMET, literature/trial precedent, and adversarial red-team "
+                "verification. Run discovery_validation before expensive compute and before delivery."
+            ),
+            hint=r"target safety|target validation|aging|ageing|senescence|longevity|sasp|senolytic|"
+                 r"off.?tumor|on.?target tox|dual.?use|translational|go/?no.?go|oncology|chronic disease|"
+                 r"biological decay|genage|cellage|open genes|senmayo",
+            team_roster=("discovery_lead", "literature_lead", "modeling_lead", "red_team_lead"),
+            stages=(
+                "Tool Collection & Intake (discovery_lead): call discovery_validation(action='collect', task=..., "
+                "target=..., disease=..., modality=...) and register competing branches with pre-registered "
+                "kill_criterion in hypothesis_add.",
+                "Cross-Entity Retrieval (discovery_lead): walk target -> variant/pathway -> normal tissue "
+                "expression (GTEx/HPA) -> existing drugs/trials -> adverse events with opentargets_search, "
+                "gwas_associations, variant_annotate, reactome_lookup, gene_expression, gene_constraint and "
+                "drug_label; record exact IDs.",
+                "Dual-Lens Disease + Aging Trade-Off (discovery_lead + literature_lead): check pro/anti-longevity "
+                "polarity, senescence/SASP burden (GenAge, CellAge, SenMayo, Open Genes, Aging Atlas), tissue "
+                "regeneration and aging clocks; tag every source's license and flag trade-offs explicitly.",
+                "Literature & Trial Precedent (literature_lead): primary papers with PMID/DOI and every "
+                "terminated/withdrawn/suspended ClinicalTrials.gov v2 record with why_stopped; separate novel "
+                "hypotheses from failed or saturated programs.",
+                "Heavy Compute Gate (modeling_lead, top 1-5 candidates only): structure/complex/pocket confidence "
+                "(pLDDT/PAE/ipTM), orthogonal folding/docking consensus and relative affinity; ADMET-AI/TxGemma-style "
+                "toxicity/BBB/solubility flags; keep positive and negative calibration controls in ledger_record.",
+                "Adversarial Red-Team & Gate (red_team_lead + validator subagent): run "
+                "discovery_validation(action='validate', dossier=..., evidence_corpus=..., tools_used=[...]) and "
+                "verify_claims; attack conflicting papers, failed trials, common-essential dependencies, "
+                "normal-tissue toxicity, aging trade-offs and ungrounded IDs; return VERDICT: PASS | CONDITIONAL | VETO.",
+            ),
+            mandatory_controls=(
+                "Positive control: a target or drug with published efficacy in the disease AND an acceptable "
+                "normal-tissue safety profile (or the native ligand/complex for structural lanes).",
+                "Negative control: a known failed/terminated target or a common-essential gene that passes naive "
+                "efficacy yet fails safety/aging trade-off screening.",
+            ),
+            pass_gates=(
+                "discovery_validation returns PASS or an explicitly accepted CONDITIONAL with every gap named.",
+                "All six lanes covered with grounded IDs (PMID/DOI/NCT/PDB/UniProt/ChEMBL/CID); zero critical "
+                "deterministic-audit issues and no ungrounded identifiers.",
+                "Disease-versus-aging trade-off, off-tumor/normal-tissue risk and license provenance explicitly "
+                "stated in the dossier.",
+            ),
+            pitfalls=(
+                "Scoring a single disease in isolation and missing accelerated senescence or regeneration harm.",
+                "Calling a target clean without GTEx/HPA normal-tissue expression, gnomAD constraint or DepMap "
+                "common-essentiality checks.",
+                "Re-proposing a failed/terminated clinical program without reading the trial's why_stopped reason.",
+                "Presenting a bio-model prediction or docking score as wet-lab proof, or citing an ID absent from "
+                "tool outputs.",
+                "Mixing academic-only or restricted sources (COSMIC, KEGG, HAGR, AlphaFold 3 weights, OncoKB "
+                "therapeutic levels) into a commercial trace without license provenance.",
+            ),
+            wet_lab_handoff=(
+                "Deliver the discovery_validation dossier with lane coverage, explicit trade-off and safety "
+                "risks, exact identifier provenance, license notes, and the smallest decisive experiment "
+                "(e.g. on-target/off-tumor toxicity, senescence marker or biomarker-chosen patient cohort) that "
+                "would falsify the thesis.",
+            ),
+        ),
     )
 }
 
@@ -385,7 +631,9 @@ PLAYBOOK_SPECS: list[ToolSpec] = [
             "Load a structured multi-stage Scientific Campaign Playbook (funnel stages, recommended Team Leads, "
             "mandatory positive/negative controls, quantitative stage gates, pitfalls, wet-lab handoff). "
             "Pass no name to list available playbooks: protein_binder_design, hit_to_lead_small_molecule, "
-            "regulatory_genomics_vus, enzyme_stability_engineering, systematic_literature_synthesis."
+            "regulatory_genomics_vus, enzyme_stability_engineering, systematic_literature_synthesis, "
+            "md_simulation_convergence, xtb_quantum_chemistry, quantum_circuit_execution, "
+            "byom_simulation_provenance, discovery_target_safety_aging."
         ),
         parameters={
             "type": "object",
@@ -393,7 +641,9 @@ PLAYBOOK_SPECS: list[ToolSpec] = [
                 "playbook": {
                     "type": "string",
                     "description": "Playbook id (e.g. protein_binder_design, hit_to_lead_small_molecule, "
-                                   "regulatory_genomics_vus, enzyme_stability_engineering, systematic_literature_synthesis). "
+                                   "regulatory_genomics_vus, enzyme_stability_engineering, systematic_literature_synthesis, "
+                                   "md_simulation_convergence, xtb_quantum_chemistry, quantum_circuit_execution, "
+                                   "byom_simulation_provenance, discovery_target_safety_aging). "
                                    "Omit to list all playbooks.",
                 },
             },

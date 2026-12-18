@@ -54,11 +54,13 @@ KIND_LABELS = {
 # their inputs are declared per model.
 MODEL_INPUT_KINDS: Dict[str, tuple] = {
     # --- Structure prediction from sequence ---
-    'type-0':                 (KIND_PROTEIN,),                  # ESMFold
-    'type-2':                 (KIND_PROTEIN,),                  # AlphaFold2
-    'esmfold-re':             (KIND_PROTEIN,),                  # ESMFold-RE
-    'alphafold2-re':          (KIND_PROTEIN,),                  # AlphaFold2-RE
-    'alphafold2-re-multimer': (KIND_PROTEIN,),                  # AlphaFold2-RE Multimer
+    'type-0':                 (KIND_PROTEIN,),                  # ESMFold (legacy)
+    'esmfold':                (KIND_PROTEIN,),                  # ESMFold
+    'esmfold-re':             (KIND_PROTEIN,),                  # ESMFold (legacy)
+    'type-2':                 (KIND_PROTEIN,),                  # AlphaFold2 (legacy)
+    'alphafold2':             (KIND_PROTEIN,),                  # AlphaFold2
+    'alphafold2-re':          (KIND_PROTEIN,),                  # AlphaFold2 (legacy)
+    'alphafold2-re-multimer': (KIND_PROTEIN,),                  # AlphaFold2 (legacy)
     'type-9':                 (KIND_PROTEIN, KIND_SMILES),      # Boltz2 (optional ligand)
     'boltz2-enhanced':        (KIND_PROTEIN, KIND_SMILES),
     'openfold3':              (KIND_PROTEIN, KIND_SMILES),
@@ -70,6 +72,7 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
     'type-6':                 (KIND_PROTEIN,),                  # metal binding
 
     # --- Sequence design, stability, pockets & structure search from a backbone ---
+    'proteinmpnn':            (KIND_STRUCTURE,),
     'proteinmpnn-re':         (KIND_STRUCTURE,),
     'type-4':                 (KIND_STRUCTURE,),
     'ligandmpnn':             (KIND_STRUCTURE,),
@@ -80,6 +83,7 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
 
     # --- Docking: receptor structure + ligand ---
     'type-3':                 (KIND_STRUCTURE, KIND_LIGAND, KIND_SMILES),
+    'diffdock':               (KIND_STRUCTURE, KIND_LIGAND, KIND_SMILES),
     'diffdock-re':            (KIND_STRUCTURE, KIND_LIGAND, KIND_SMILES),
     'gnina':                  (KIND_STRUCTURE, KIND_LIGAND, KIND_SMILES),
 

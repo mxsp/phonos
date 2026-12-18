@@ -951,12 +951,13 @@ class CollaborationTestCase(MainAppTestCase):
         self.assertNotIn('type-5', models_by_id)
         self.assertNotIn('boltz2-enhanced', models_by_id)
 
-        for model_id in ('alphafold2-re', 'alphafold2-re-multimer'):
+        for model_id in ('alphafold2', 'esmfold', 'diffdock', 'proteinmpnn', 'chai1'):
             self.assertIn(model_id, models_by_id)
             model_state = models_by_id[model_id]
-            self.assertFalse(model_state.get('is_active', True))
-            self.assertFalse(model_state.get('available', True))
             self.assertTrue(model_state.get('is_visible', False))
+        # retired NVIDIA-only numeric cards stay listed for old results
+        self.assertTrue(models_by_id['type-2']['is_visible'])
+        self.assertEqual(models_by_id['type-2'].get('ui_state'), 'retired')
 
     @patch('production.boltz2_worker.requests.post')
     def test_boltz2_predict_forwards_write_full_pae(self, mock_post):

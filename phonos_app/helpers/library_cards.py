@@ -28,7 +28,6 @@ CARD_MODELS: Dict[str, str] = {
     "omegafold": "Single-sequence protein structure prediction (no MSA required)",
     "gnina": "Docking with CNN scoring: a second opinion on DiffDock poses, and an affinity-like score",
     "p2rank": "Binding-pocket detection from a protein structure in seconds",
-    "chai1": "Protein–ligand complexes: cross-checks Boltz-2 on a different architecture",
     "ligandmpnn": "Sequence design for ligand-bound backbones (sees ligands, metals and nucleic acids)",
     "admet-ai": "ADMET and physicochemical property predictions with DrugBank percentiles",
     "thermompnn": "Stability change (ddG) and site-saturation mutagenesis for a structure",

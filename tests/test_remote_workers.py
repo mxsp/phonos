@@ -343,6 +343,39 @@ async def _request(port, ctx, raw):
     return data
 
 
+def test_docker_call_reads_content_length_without_waiting_for_eof():
+    async def run():
+        reader = asyncio.StreamReader()
+        body = b'{"ok": true}'
+        reader.feed_data(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: keep-alive\r\n\r\n" % len(body) + body)
+        data = await asyncio.wait_for(worker._read_http_response(reader), 1)
+        assert data.endswith(body)
+    asyncio.run(run())
+
+
+def test_docker_proxy_reports_container_check_timeout_as_502(monkeypatch):
+    async def run():
+        proxy = worker.DockerProxy("unix:///nonexistent")
+
+        async def fail(_ident):
+            raise asyncio.TimeoutError()
+
+        monkeypatch.setattr(proxy, "_is_model_container", fail)
+        srv = await asyncio.start_server(proxy.handle, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"POST /v1.47/containers/phonos-model-a/stop HTTP/1.1\r\nHost: x\r\n\r\n")
+            await writer.drain()
+            data = await asyncio.wait_for(reader.read(-1), 2)
+            writer.close()
+        finally:
+            srv.close()
+            await srv.wait_closed()
+        assert b"502" in data.split(b"\r\n", 1)[0] and b"container check" in data
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(not hasattr(asyncio, "start_unix_server"), reason="unix sockets only")
 def test_mtls_proxy_end_to_end(tmp_path, data_dir, worker_state):
     async def run():

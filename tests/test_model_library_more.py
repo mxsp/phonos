@@ -157,8 +157,8 @@ def test_resolve_endpoint_precedence():
     assert r["source"] == "default" and r["url"] == CLOUD + "/biology/meta/esmfold"
     r = loc.resolve_endpoint("type-0", {}, "http://gpu-box:8000", env={})
     assert r["source"] == "base" and r["url"] == "http://gpu-box:8000/biology/meta/esmfold"
-    r = loc.resolve_endpoint("type-0", {"esmfold-re": "http://127.0.0.1:8101/biology/meta/esmfold"}, "http://gpu-box:8000", env={})
-    assert r["source"] == "override" and r["url"].startswith("http://127.0.0.1:8101")  # alias of type-0
+    r = loc.resolve_endpoint("type-0", {"esmfold": "http://127.0.0.1:8101/biology/meta/esmfold"}, "http://gpu-box:8000", env={})
+    assert r["source"] == "override" and r["url"].startswith("http://127.0.0.1:8101")  # canonical alias of type-0
     r = loc.resolve_endpoint("type-0", {"type-0": "http://a/x"}, "", env={"ESMFOLD_RE_API_URL": "http://env/x"})
     assert r["source"] == "env" and r["url"] == "http://env/x" and r["source_detail"] == "ESMFOLD_RE_API_URL"
     assert loc.resolve_endpoint("type-5", {}, "", env={}) is None  # pipeline: no single endpoint

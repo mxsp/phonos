@@ -74,7 +74,7 @@ from datetime import datetime, timezone
 # cowork and science catalogs at its end.
 from . import chat_summary  # noqa: E402
 from .tools import TOOLS, ToolContext, ToolError, execute_tool, schemas_for  # isort: skip
-from . import approvals, autonomy, boundary, campaign, feedback, harness, helios, hindsight, lessons, model_aliases, routing, session_graph, settings as agent_settings, store, subagents, teams, toolcalls, verifier
+from . import approvals, autonomy, boundary, campaign, discovery, feedback, harness, helios, hindsight, lessons, model_aliases, routing, session_graph, settings as agent_settings, store, subagents, teams, tiers, toolcalls, verifier
 from . import tools as tool_registry
 from .concurrency import pause
 from .context_budget import compact_history, compact_tool_schemas, compact_turn, tools_size, total_size
@@ -475,6 +475,7 @@ def run_stream(
     mode = free.permission
     raw_settings = settings
     settings = routing.with_chat_agents(db, settings, prefs)
+    tier_plan = tiers.resolve_plan(db, raw_settings, orchestrator, prefs=prefs)
     scope = None
     if chat.get("project_id"):
         from . import project_scope
@@ -596,10 +597,17 @@ def run_stream(
     prompt_steps = max_steps
     shell_enabled = bool(settings.get("shell_enabled", True))
     shell_ready = False
-    if is_admin and shell_enabled and not onboarding_mode:
+    if not is_admin:
+        # Non-admins: the isolated sandbox only (the Phonos Shell stays admin-only); internet only when the
+        # admin allows it for users (Pandora settings → "Internet in users' sandboxes").
+        settings = {**settings, "exec_backend": "sandbox",
+                    "sandbox_network": bool(settings.get("sandbox_users_network"))}
+    if shell_enabled and not onboarding_mode:
         from .shell_exec import availability
 
-        shell_ready = bool(availability(True).get("available"))
+        backend_now = str(settings.get("exec_backend") or "sandbox")
+        shell_ready = bool(availability(is_admin, backend_now if is_admin else "sandbox",
+                                        users_allowed=bool(settings.get("sandbox_users", True))).get("available"))
     if shell_ready:
         _warm_sandbox(settings, user, scope, force=is_baller)
     browser_ready = False
@@ -752,9 +760,21 @@ def run_stream(
     # Agents: each role runs on its own endpoint + model (see ``routing``); a failing agent endpoint
     # retries on the orchestrator's route.
     sub_extras = routing.tool_extras(db, settings, orchestrator)
+    chat_sub_pin = bool(str(prefs.get("sub_profile") or "").strip() or str(prefs.get("sub_model") or "").strip())
+    if tier_plan.enabled and not chat_sub_pin:
+        tier_sub_routes = tiers.subagent_routes(db, raw_settings, orchestrator, tier_plan, prefs=prefs)
+        sub_extras = {
+            **sub_extras,
+            "sub_routes": {k: rt.call() for k, rt in tier_sub_routes.items()},
+            "sub_profile": tier_plan.economy.profile_arg,
+            "sub_model": tier_plan.economy.model,
+        }
     sub_profile_arg, sub_model = sub_extras["sub_profile"], sub_extras["sub_model"]
     try:
-        lead_routes = {k: rt.call() for k, rt in routing.team_lead_routes(db, raw_settings, orchestrator, prefs=prefs).items()}
+        if tier_plan.enabled:
+            lead_routes = {k: rt.call() for k, rt in tiers.lead_routes(db, raw_settings, orchestrator, tier_plan, prefs=prefs).items()}
+        else:
+            lead_routes = {k: rt.call() for k, rt in routing.team_lead_routes(db, raw_settings, orchestrator, prefs=prefs).items()}
     except Exception:  # noqa: BLE001
         lead_routes = {}
     lead_max_steps = teams.BALLER_LEAD_MAX_STEPS if is_baller else teams.LEAD_MAX_STEPS
@@ -781,10 +801,13 @@ def run_stream(
         "browser_enabled": browser_ready,
         "exec_backend": str(settings.get("exec_backend") or "sandbox"),
         "sandbox_network": bool(settings.get("sandbox_network")),
+        "sandbox_users": bool(settings.get("sandbox_users", True)),
         "packs_loaded": sorted(packs_loaded),
         "username": user.get("username"),
         **sub_extras,
         "lead_routes": lead_routes,
+        "tier_plan": tier_plan,
+        "tiers": tiers.describe(tier_plan),
         "should_stop": cancel_event.is_set,
         "scope": scope,
         "personal_chat": scope is None,
@@ -821,7 +844,11 @@ def run_stream(
     wrap_up = False
     failures: dict[str, int] = {}
     reuse: dict[str, tuple[int, dict]] = {}  # identical read-only calls in this turn
-    monitor = feedback.TurnMonitor(max_steps=max_steps, baller=is_baller)
+    try:
+        discovery_required = discovery.requires_gate(prompt, work_mode="baller" if is_baller else "semi")
+    except Exception:  # noqa: BLE001 - the gate hint must never break a turn
+        discovery_required = False
+    monitor = feedback.TurnMonitor(max_steps=max_steps, baller=is_baller, discovery_required=discovery_required)
     notes_sent = 0
     last_calls: list[dict] = []
     had_checkpoint = bool(prefs.get("checkpoint"))
@@ -1744,7 +1771,7 @@ def run_stream(
                                 avoid_codenames=avoid_names, max_parallel=teams.MAX_PARALLEL_LEADS,
                                 lead_max_steps=lead_max_steps, lead_max_children=lead_max_children,
                                 lead_max_jobs=lead_max_jobs, sub_max_steps=sub_max_steps,
-                                free=free, exec_extras=extras,
+                                free=free, exec_extras=extras, tier_plan=tier_plan,
                             ):
                                 if event.get("type") == "_results":
                                     lead_results = event["results"]
@@ -2145,6 +2172,7 @@ def run_stream(
                 "context_pct": final_ctx_pct,
                 "feedback_rounds": reviews_done,
                 "heavy_task": turn_heavy,
+                "tiers": tiers.describe(tier_plan),
             },
         }
     finally:

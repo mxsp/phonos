@@ -254,10 +254,10 @@ def test_wait_for_endpoint_resolves_builtin_alias_keys(monkeypatch):
     # Verify all required built-in alias mappings resolve to their catalog + builtin_ids
     for alias, expected_members in (
         ("type-9", {"type-9", "boltz2", "boltz2-enhanced"}),
-        ("type-2", {"type-2", "alphafold2", "alphafold2-re", "alphafold2-re-multimer"}),
-        ("type-3", {"type-3", "diffdock", "diffdock-re"}),
-        ("type-0", {"type-0", "esmfold", "esmfold-re"}),
-        ("type-4", {"type-4", "proteinmpnn", "proteinmpnn-re"}),
+        ("type-2", {"type-2", "alphafold2"}),
+        ("type-3", {"type-3", "diffdock"}),
+        ("type-0", {"type-0", "esmfold"}),
+        ("type-4", {"type-4", "proteinmpnn"}),
         ("type-12", {"type-12", "rfdiffusion"}),
     ):
         assert expected_members.issubset(set(runner._endpoint_candidate_ids(alias)))
@@ -350,7 +350,7 @@ def test_model_names_includes_builtin_ids_and_library_user_models():
     assert {"boltz2", "type-9", "boltz2-enhanced", "user-model-42"}.issubset(b_names)
 
     af_names = set(fcc._model_names("alphafold2", db=db))
-    assert {"alphafold2", "type-2", "alphafold2-re", "alphafold2-re-multimer"}.issubset(af_names)
+    assert {"alphafold2", "type-2"}.issubset(af_names)
 
     rf_names = set(fcc._model_names("rfdiffusion", db=db))
     assert {"rfdiffusion", "type-12"}.issubset(rf_names)

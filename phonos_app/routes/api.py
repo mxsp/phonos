@@ -153,6 +153,15 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
 
     if not model_type:
         return jsonify({'status': 'error', 'message': 'Missing model selection.'}), 400
+    try:
+        from ..helpers.models import canonical_model_id
+
+        canonical = canonical_model_id(str(model_type).strip())
+        if canonical and canonical != model_type and Config.get_model_definition(canonical):
+            model_type = canonical
+            payload['model'] = model_type
+    except Exception:  # noqa: BLE001
+        pass
 
     model_info = Config.get_model_definition(model_type)
     if not model_info:
@@ -576,6 +585,10 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
             multimer_sequences = _extract_multimer_sequences(custom_params.get('chains') if isinstance(custom_params, dict) else None)
             # Support both single sequence and multiple sequences
             sequences_value = payload.get('sequences', [])
+            if (not sequences_value and isinstance(custom_params, dict) and custom_params.get('sequences')):
+                sequences_value = custom_params.get('sequences')
+                if isinstance(sequences_value, str):
+                    sequences_value = [ln.strip() for ln in sequences_value.replace(',', '\n').splitlines() if ln.strip()]
             if isinstance(sequences_value, list) and sequences_value:
                 # Multiple sequences - pass as array
                 sequence_value = ''
@@ -622,11 +635,11 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
             # Determine max sequence length based on model type
             # Only validate length for sequence inputs, not for PDB structure files
             if not is_pdb_content and not using_file_input:
-                if model_type == 'type-0':  # ESMFold
+                if model_type in ('type-0', 'esmfold', 'esmfold-re'):  # ESMFold
                     max_seq_length = Config.MAX_SEQUENCE_LENGTH_ESMFOLD
-                elif model_type == 'type-2':  # AlphaFold2
+                elif model_type in ('type-2', 'alphafold2', 'alphafold2-re', 'alphafold2-re-multimer'):  # AlphaFold2
                     max_seq_length = Config.MAX_SEQUENCE_LENGTH_ALPHAFOLD2
-                elif model_type == 'type-3':  # DiffDock
+                elif model_type in ('type-3', 'diffdock', 'diffdock-re'):  # DiffDock
                     max_seq_length = Config.MAX_SEQUENCE_LENGTH_DIFFDOCK
                 elif model_type == 'type-5':  # Fold+Dock
                     max_seq_length = Config.MAX_SEQUENCE_LENGTH_FOLD_DOCK
@@ -638,7 +651,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
                     return jsonify({'status': 'error', 'message': f'Sequence exceeds {max_seq_length} characters.'}), 400
 
             # Skip amino acid validation for DiffDock, ProteinMPNN, SMILES models, and for PDB files (which contain structural data, not sequences)
-            if model_type not in ['type-3', 'type-4'] and not is_pdb_content and 'smiles' not in supported_inputs and not has_multimer:
+            if model_type not in ['type-3', 'type-4', 'diffdock', 'diffdock-re', 'proteinmpnn', 'proteinmpnn-re', 'chai1'] and not is_pdb_content and 'smiles' not in supported_inputs and not has_multimer:
                 _molecule_type, valid_chars, sequence_label = _sequence_validation_profile()
                 invalid = set(sequence_value.upper()) - valid_chars
                 if invalid:
@@ -719,6 +732,9 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
 
         if protein_input_type == 'file':
             protein_file_id = custom_params.get('protein_file') or custom_params.get('protein')
+            if isinstance(protein_file_id, str) and any(k in protein_file_id[:500].upper() for k in ('ATOM  ', 'HETATM', 'HEADER', 'REMARK', 'MODEL ')):
+                sequence_value = protein_file_id
+                protein_file_id = None
             if protein_file_id:
                 try:
                     # Try as integer first (regular file)
@@ -753,11 +769,12 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
                 except Exception as e:
                     return jsonify({'status': 'error', 'message': f'Error loading protein file: {str(e)}'}), 500
 
-        # For NIM-style docking (diffdock-re), pass ligand/ligand_file_type directly without conversion
-        if model_type == 'diffdock-re':
+        # For NIM-style docking (canonical diffdock), pass ligand/ligand_file_type directly without conversion
+        is_nim_diffdock = model_type in ('diffdock', 'diffdock-re')
+        if is_nim_diffdock:
             ligand = custom_params.get('ligand', '').strip()
             if not ligand:
-                return jsonify({'status': 'error', 'message': 'Ligand input is required for DiffDock-RE.'}), 400
+                return jsonify({'status': 'error', 'message': 'Ligand input is required for DiffDock.'}), 400
             params_payload['ligand'] = ligand
             params_payload['ligand_file_type'] = custom_params.get('ligand_file_type', 'sdf')
         else:
@@ -769,11 +786,11 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
         # Debug logging
         logger.info(f"[DiffDock] model_type: {model_type}")
         logger.info(f"[DiffDock] custom_params keys: {list(custom_params.keys())}")
-        if model_type != 'diffdock-re':
+        if not is_nim_diffdock:
             logger.info(f"[DiffDock] ligand_input_type: {ligand_input_type}")
             logger.info(f"[DiffDock] ligand_file value: {custom_params.get('ligand_file')}")
 
-        if model_type != 'diffdock-re':
+        if not is_nim_diffdock:
             # If using file input, load the ligand file content (old DiffDock type-3)
             if ligand_input_type == 'file':
                 ligand_file_id = custom_params.get('ligand_file')
@@ -887,7 +904,7 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any]):
         if sequence_value:
             if any(keyword in sequence_value[:500].upper() for keyword in ['HEADER', 'ATOM  ', 'HETATM', 'REMARK']):
                 params_payload['pdb_content'] = sequence_value
-                params_payload['protein'] = sequence_value  # for DiffDock-RE worker
+                params_payload['protein'] = sequence_value  # for DiffDock worker
             else:
                 params_payload['protein_sequence'] = sequence_value
 

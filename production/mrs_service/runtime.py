@@ -487,11 +487,11 @@ def get_model_latency_estimate(model_type: str) -> float:
 
     # Default estimates by model type
     defaults = {
-        "type-0": 30000,   # ESMFold ~30s
-        "type-2": 120000,  # AlphaFold2 ~2min
-        "type-3": 60000,   # DiffDock ~1min
-        "type-9": 90000,   # Boltz2 ~1.5min
-        "evo2": 45000,     # Evo2 ~45s
+        "type-0": 30000, "esmfold": 30000,             # ESMFold ~30s
+        "type-2": 120000, "alphafold2": 120000,        # AlphaFold2 ~2min
+        "type-3": 60000, "diffdock": 60000,            # DiffDock ~1min
+        "type-9": 90000,                               # Boltz2 ~1.5min
+        "evo2": 45000,                                 # Evo2 ~45s
     }
 
     return defaults.get(model_type, 60000)

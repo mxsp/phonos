@@ -195,6 +195,27 @@ def test_start_on_submitted_job_rents_no_gpu_at_deploy(fapp, monkeypatch):
             _db().commit()
 
 
+def test_deploy_route_reports_relay_refusal_instead_of_500(fapp, monkeypatch):
+    """A relay 4xx (e.g. model allowed_models allowlist) is shown to the admin, not hidden as HTTP 500."""
+    admin = _client(fapp, 1)
+
+    def refuse(*a, **k):
+        raise fcc.RelayError("This model is not enabled on this FyreFly Cloud relay.", 404)
+
+    monkeypatch.setattr(dep, "start_deploy", refuse)
+    r = admin.post("/api/admin/models/diffdock/deploy", json={"target": "fyrefly-cloud"})
+    assert r.status_code == 400, r.get_data(as_text=True)
+    assert r.get_json()["message"] == "This model is not enabled on this FyreFly Cloud relay."
+
+    def unreachable(*a, **k):
+        raise fcc.RelayError("FyreFly Cloud is not reachable: timed out", 0)
+
+    monkeypatch.setattr(dep, "start_deploy", unreachable)
+    r = admin.post("/api/admin/models/diffdock/deploy", json={"target": "fyrefly-cloud"})
+    assert r.status_code == 502
+    assert "not reachable" in r.get_json()["message"]
+
+
 def test_long_calls_answer_202_and_the_result_is_fetched_later(fapp, monkeypatch):
     import threading
     import time as _time
@@ -443,24 +464,24 @@ def test_omegafold_and_alphafold2_on_fyrefly_gpu_are_not_self_hosted(fapp):
     with fapp.app_context():
         db = _db()
         set_lab_setting(db, fcc.SETTINGS_KEY, json.dumps({"url": "https://relay.example", "key": "ffc_test"}))
-        set_lab_setting(db, br.ROUTES_KEY, json.dumps({"omegafold": 47121, "alphafold2": 47122}))
+        set_lab_setting(db, br.ROUTES_KEY, json.dumps({"omegafold": 47121, "esm2": 47122}))
         db.commit()
 
         omega = mc.CATALOG_BY_ID.get("omegafold")
-        af2 = mc.CATALOG_BY_ID.get("alphafold2")
-        assert omega and af2
+        esm2 = mc.CATALOG_BY_ID.get("esm2")
+        assert omega and esm2
 
         # Simulate legacy rows that were previously registered with the default "self-hosted" label
         omega_url = "http://127.0.0.1:47121" + (omega.get("infer_path") or "/predict")
-        af2_url = "http://127.0.0.1:47122" + (af2.get("infer_path") or "/predict")
+        esm2_url = "http://127.0.0.1:47122" + (esm2.get("infer_path") or "/predict")
         dep._register_custom_model(db, omega, omega_url, actor_id=1, label="self-hosted")
-        dep._register_custom_model(db, af2, af2_url, actor_id=1, label="self-hosted")
+        dep._register_custom_model(db, esm2, esm2_url, actor_id=1, label="self-hosted")
 
         # Syncing schemas + listing user models must auto-heal stale "(self-hosted)" labels
         models = get_user_models(user_id=1, include_public=True)
         by_lib = {m.get("library_id"): m for m in models if m.get("library_id")}
 
-        for mid in ("omegafold", "alphafold2"):
+        for mid in ("omegafold", "esm2"):
             assert mid in by_lib
             row = by_lib[mid]
             assert "(self-hosted)" not in row["model_name"].lower(), (row["model_name"], row["worker_endpoint_url"], row["runs_on"])
@@ -469,13 +490,13 @@ def test_omegafold_and_alphafold2_on_fyrefly_gpu_are_not_self_hosted(fapp):
             assert row["runs_on"]["kind"] == "cloud"
             assert row["is_library_managed"] is True
 
-        # Verify the underlying user_models DB rows themselves were healed (not only on read)
+        # Verify the underlying user_models DB rows themselves were healed (not only in read)
         db_names = {
             r["id"]: r["model_name"]
             for r in db.execute("SELECT id, model_name FROM user_models").fetchall()
         }
         assert "(FyreFly Cloud GPU)" in db_names[by_lib["omegafold"]["id"]]
-        assert "(FyreFly Cloud GPU)" in db_names[by_lib["alphafold2"]["id"]]
+        assert "(FyreFly Cloud GPU)" in db_names[by_lib["esm2"]["id"]]
 
         # Re-registering via _register_custom_model with label="FyreFly Cloud GPU" preserves the label
         dep._register_custom_model(db, omega, omega_url, actor_id=1, label="FyreFly Cloud GPU")

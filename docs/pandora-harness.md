@@ -215,3 +215,48 @@ there.
   without editing individual chat or role settings.
 
 See [`docs/agent-lab.md`](./agent-lab.md) (§18) for the full Pandora architecture, API routes, and test coverage.
+
+## 9. 2026-12-17 Discovery Tool-Collection & Validation Gate (Disease + Aging + Safety)
+
+Discovery questions (oncology, chronic disease, biological decay/aging, target safety, translational go/no-go) fail in
+predictable ways when a single disease is scored in isolation: normal-tissue toxicity is missed, senescence/regeneration
+trade-offs are ignored, terminated programs are re-proposed, structural claims lack confidence metrics, or cited IDs never
+appeared in a tool result. Pandora now has one deterministic orchestrator tool and a matching role ladder rather than a
+monolithic prompt.
+
+- **`discovery_validation` (`agent/discovery.py`, always offered as a core read-only tool)**:
+  - `action="collect"` classifies the task (conservative discovery/importance assessment) and returns a **six-lane
+    evidence plan**: cross-entity retrieval; dual-lens disease efficacy + aging/senescence trade-off; structure, complex
+    and binding-affinity reasoning; safety/off-tumor toxicity/CNS-ADMET; literature and clinical-trial precedent; and
+    adversarial verification. Each lane lists the exact Phonos tools, external sources (Open Targets, cBioPortal,
+    GTEx/HPA, HAGR GenAge/CellAge/DrugAge/LongevityMap, Open Genes, Aging Atlas, SenMayo, ClinicalTrials.gov v2, PubMed
+    E-utilities, Boltz-2/OpenFold3/Chai-1/RF3, ADMET-AI, etc.), required evidence, responsible Team Lead and ready-to-fill
+    example calls (`{target}` / `{disease}` substituted).
+  - `action="validate"` runs the deterministic verifier (`verifier.audit_answer`) on the dossier plus lane coverage and
+    license provenance, and returns **`VERDICT: PASS | CONDITIONAL | VETO`**, a 0–100 score, critical issues, warnings,
+    the red-team checklist and exact next calls. Hard lanes (cross-entity, literature/trial precedent, adversarial
+    verification) plus required dual-lens/safety lanes missing from the trace are blocking; supporting lanes and license
+    caveats produce CONDITIONAL. A `VETO` is blocking and must be fixed before delivery.
+  - `action="charter"` proposes Tier-1 Team Lead charters (discovery, literature, red team, plus modeling/analysis when
+    relevant) with exit criteria; `action="full"` returns plan + audit + charters.
+  - License provenance flags academic-only/restricted sources (COSMIC, KEGG, HAGR/GenAge/CellAge, Open Genes, AlphaFold 3
+    weights, Biomni data lake, OncoKB therapeutic levels, DepMap third-party files, DrugBank percentiles).
+- **Orchestrator hooks**: `DEFAULT_HARNESS` subagent rules and the Baller workflow require `discovery_validation` before
+  expensive GPU work and before final synthesis on important discovery tasks. `feedback.TurnMonitor` detects an
+  important discovery turn (`discovery.requires_gate`) and emits one `discovery_gate` harness note if
+  `discovery_validation` has not yet been called.
+- **Team Leads (`agent/teams.py`)**: new Tier-1 **`discovery_lead`** (cross-entity + dual-lens aging/senescence +
+  safety triage; aliases: discovery, translational, aging, longevity, triage, safety) with its own tool pack and staging
+  privileges. All Leads receive `discovery_validation`; `red_team_lead` now explicitly runs it and attacks failed trials,
+  common-essential dependencies, normal-tissue expression, cancer/aging trade-offs and license contamination.
+- **Subagents (`agent/subagents.py`)**: new read-only **`validator`** role (aliases: critic, red_team, verifier,
+  skeptic, auditor) with omics+literature packs, instructed to run `discovery_validation(action="validate")`, fill missing
+  lanes and return a ranked VERDICT.
+- **Playbook (`agent/playbooks.py`)**: `discovery_target_safety_aging` loads the six-stage protocol, mandatory positive/
+  negative target controls, pass gates, pitfalls and wet-lab handoff on demand.
+
+Verifying it:
+
+```bash
+.venv/bin/python -m pytest tests/test_agent_discovery_gate.py -q
+```

@@ -116,11 +116,16 @@ MODEL_HEALTH_ENDPOINTS = {
     'openfold3':               'https://health.api.nvidia.com/v1/biology/openfold/openfold3/predict',
     'type-12':                 'https://health.api.nvidia.com/v1/biology/ipd/rfdiffusion/generate',
     # NIM RE-variants (share upstream endpoints with type-X siblings)
+    'alphafold2':              'https://health.api.nvidia.com/v1/biology/deepmind/alphafold2',
     'alphafold2-re':           'https://health.api.nvidia.com/v1/biology/deepmind/alphafold2',
     'alphafold2-re-multimer':  'https://health.api.nvidia.com/v1/biology/deepmind/alphafold2-multimer',
+    'esmfold':                 'https://health.api.nvidia.com/v1/biology/meta/esmfold',
     'esmfold-re':              'https://health.api.nvidia.com/v1/biology/meta/esmfold',
+    'diffdock':                'https://health.api.nvidia.com/v1/biology/mit/diffdock',
     'diffdock-re':             'https://health.api.nvidia.com/v1/biology/mit/diffdock',
+    'proteinmpnn':             'https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict',
     'proteinmpnn-re':          'https://health.api.nvidia.com/v1/biology/ipd/proteinmpnn/predict',
+    'chai1':                   'https://health.api.nvidia.com/v1/biology/chaidiscovery/chai1/predict',
     'molmim':                  'https://health.api.nvidia.com/v1/biology/nvidia/molmim/generate',
 }
 HEALTH_CACHE_TTL = 300              # 5 min cache per model

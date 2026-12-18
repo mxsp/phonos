@@ -51,7 +51,7 @@ Use this to build pipelines programmatically without duplicating the table.
 {
   "status": "success",
   "kinds":  [{"id": "protein_sequence", "label": "Protein sequence", "delivery": "sequence"}, ...],
-  "models": [{"id": "esmfold-re", "accepts": ["protein_sequence"], "output_extension": ".pdb", "available": true}, ...],
+  "models": [{"id": "esmfold", "accepts": ["protein_sequence"], "output_extension": ".pdb", "available": true}, ...],
   "extensions": {"structure": ["cif", "ent", "mmcif", "pdb", "pdb1"], ...}
 }
 ```
@@ -64,11 +64,11 @@ Classify one job output and list the models that can consume it.
 {
   "status": "success",
   "source":  {"type": "job_artifact", "job_id": "...", "project_id": 42,
-              "produced_by": "proteinmpnn-re", "download_url": "/download_job_artifact/..."},
+              "produced_by": "proteinmpnn", "download_url": "/download_job_artifact/..."},
   "payload": {"format": "fasta", "kinds": ["protein_sequence"], "needs_file": false,
               "sequences": [{"name": "design_1", "sequence": "MKT...", "kind": "protein_sequence", "length": 128}],
               "smiles": [], "ligand_codes": []},
-  "targets": [{"id": "esmfold-re", "short_name": "ESMFold-RE", "task": "protein_folding",
+  "targets": [{"id": "esmfold", "short_name": "ESMFold", "task": "protein_folding",
                "matched_kinds": ["protein_sequence"], "delivery": "sequence", "available": true}],
   "unavailable_targets": []
 }

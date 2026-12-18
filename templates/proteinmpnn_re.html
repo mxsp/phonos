@@ -1,7 +1,7 @@
 {% extends "_configure_base.html" %}
 {% from "partials/_model_badges.html" import runs_at with context %}
 
-{% block model_id %}proteinmpnn-re{% endblock %}
+{% block model_id %}proteinmpnn{% endblock %}
 
 {% block title_i18n %}proteinmpnn.title{% endblock %}
 {% block page_title_text %}Phonos - ProteinMPNN Sequence Design{% endblock %}
@@ -24,7 +24,7 @@
 {% block model_icon %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18"/></svg>{% endblock %}
 {% block model_name %}<span data-i18n="proteinmpnn.heading">ProteinMPNN Sequence Design</span>{% endblock %}
 {% block model_tagline %}<span data-i18n="proteinmpnn.subheading">Deep learning-based protein sequence design from backbone structure</span>{% endblock %}
-{% block header_badge %}{{ runs_at('proteinmpnn-re') }}{% endblock %}
+{% block header_badge %}{{ runs_at('proteinmpnn') }}{% endblock %}
 
 {% block input_sidebar %}
             <div>
@@ -160,7 +160,7 @@
 
                 loadViewerFromPdb(pdb);
 
-                fetch('/api/proteinmpnn-re/predict', {
+                fetch('/api/proteinmpnn/predict', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
                     body: JSON.stringify({ input_pdb: pdb, num_seqs: numSeqs })
@@ -192,7 +192,7 @@
         function pollStatus() {
             if (!taskId) { return; }
             pollTimer = setInterval(function() {
-                fetch('/api/proteinmpnn-re/status/' + encodeURIComponent(taskId), { headers: { 'X-CSRF-Token': getCsrf() } })
+                fetch('/api/proteinmpnn/status/' + encodeURIComponent(taskId), { headers: { 'X-CSRF-Token': getCsrf() } })
                 .then(function(r) { return r.json(); })
                 .then(function(data) {
                     if (data.status === 'completed' || data.status === 'done') {

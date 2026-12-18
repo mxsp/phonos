@@ -492,7 +492,15 @@ def _stop_forwarder(model_id: str) -> None:
     with _LOCK:
         cur = _FWD.pop(model_id, None)
     if cur:
-        cur["listener"].close()
+        try:
+            port = cur["listener"].port
+            cur["listener"].close()
+            from . import remote_links
+
+            if remote_links.port_kind(port) in ("lan", "tunnel"):
+                remote_links._PORT_KIND.pop(int(port), None)  # noqa: SLF001 - stale label after stop
+        except Exception:  # noqa: BLE001
+            pass
 
 
 RESULT_RETRIES = 8          # a failed result poll is retried: the relay keeps the result for an hour
@@ -952,6 +960,14 @@ def _model_names(model_id: str, db=None) -> list:
     for bid in m.get("builtin_ids") or ():
         if bid:
             names.add(str(bid))
+    try:  # keep old stored job ids attributable after the canonical-id rename
+        from .models import MODEL_ID_ALIASES, canonical_model_id
+
+        for alias in MODEL_ID_ALIASES:
+            if canonical_model_id(alias) == model_id:
+                names.add(alias)
+    except Exception:  # noqa: BLE001
+        pass
     if db is not None:
         try:
             reg = _rw()._get(db, "model_custom_ids", {}) or {}  # noqa: SLF001

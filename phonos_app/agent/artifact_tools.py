@@ -47,13 +47,15 @@ EXT_KIND = {
     ".svg": "svg", ".html": "html", ".htm": "html", ".mmd": "mermaid", ".mermaid": "mermaid",
     ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image",
     ".txt": "text", ".log": "text", ".yaml": "code", ".yml": "code", ".xml": "text",
+    ".xyz": "trajectory", ".traj": "trajectory", ".dcd": "trajectory", ".xtc": "trajectory",
+    ".trr": "trajectory", ".qasm": "code", ".prmtop": "text", ".inpcrd": "text",
 }
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 CODE_LANG = {".py": "python", ".r": "r", ".sh": "bash", ".js": "javascript", ".ts": "typescript",
              ".sql": "sql", ".jl": "julia", ".yaml": "yaml", ".yml": "yaml", ".toml": "toml"}
 # Preference when the caller does not name a job output.
 JOB_PREFERENCE = (".pdb", ".cif", ".mmcif", ".png", ".svg", ".sdf", ".fasta", ".fa", ".faa",
-                  ".csv", ".tsv", ".json", ".smi", ".txt", ".log")
+                  ".xyz", ".traj", ".csv", ".tsv", ".json", ".smi", ".txt", ".log")
 MAX_DIFF_LINES = 600
 MAX_QUERY_ROWS = 200
 MAX_SAVED_ROWS = 20000

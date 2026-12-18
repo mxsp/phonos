@@ -82,7 +82,7 @@ Managed through `/api/admin/models*` ([`phonos_app/routes/api_model_library.py`]
 When you click **Use** (`POST /api/admin/models/<model_id>/use`) on a deployed or external server:
 
 1. **Custom Model Creation / Update (`_register_custom_model`)**: Creates or reactivates `<Model Name> (self-hosted)` in `user_models` with `endpoint_mode="direct_http"`, `is_public=True`, output format (`pdb`, `cif`, `sdf`, `fasta`, `json`), and the full parameter schema (`INPUTS`) from [`phonos_app/helpers/model_catalog_more.py`](../phonos_app/helpers/model_catalog_more.py). Immediately runnable from **Custom Models** and **New Job**.
-2. **Built-In Endpoint Override (`_set_override`)**: Deletes and inserts rows in `phonos_model_endpoint_overrides` with `provider_id="self-hosted"` for every `builtin_id` alias (for example `["boltz2-enhanced", "type-9"]`, `["esmfold-re", "type-0"]`), resetting the in-memory `nim_endpoints` cache.
+2. **Built-In Endpoint Override (`_set_override`)**: Deletes and inserts rows in `phonos_model_endpoint_overrides` with `provider_id="self-hosted"` for every `builtin_id` alias (for example `["boltz2-enhanced", "type-9"]`, `["esmfold", "type-0"]`), resetting the in-memory `nim_endpoints` cache.
 3. **Health Check Contract**: Built-in `/v1/health/ready` returns HTTP `200` (`{"status": "ready", "device": ...}`) once loaded and HTTP `503` while weights load or if startup errors occurred.
 
 ---
@@ -177,6 +177,6 @@ Relay servers running with Nebius Cloud credentials (`pip install -e ".[cloud]"`
 - **On-Demand Model Containers (`phonos_app/helpers/ondemand.py`)**:
   - Allows non-running catalog models to stay listed and start containers automatically on job submission on `local`, a paired Remote Worker, or `fyrefly-cloud`, with configurable idle auto-stop (`/api/admin/model-ondemand`).
 - **Curated Model Library Job Cards (`phonos_app/helpers/library_cards.py`)**:
-  - Automatically syncs 13 curated catalog models (`omegafold`, `gnina`, `p2rank`, `chai1`, `ligandmpnn`, `admet-ai`, `thermompnn`, `amplify`, `dnabert2`, `reinvent4`, `chemberta`, `esm2`, `foldseek`) into **New Job → Advanced** whenever a connected FyreFly Cloud relay offers them.
+  - Automatically syncs 12 curated catalog models (`omegafold`, `gnina`, `p2rank`, `ligandmpnn`, `admet-ai`, `thermompnn`, `amplify`, `dnabert2`, `reinvent4`, `chemberta`, `esm2`, `foldseek`) into **New Job → Advanced** whenever a connected FyreFly Cloud relay offers them.
 - **Adaptive Call Timeouts (`phonos_app/helpers/dynamic_timeout.py`)**:
   - Tracks per-model runtime EMA and peak duration in `lab_settings` (`model_time_stats`) and automatically expands limits up to `COLD_START_S` (45 min) after cold-start timeouts/refusals, preventing premature timeouts during GPU provisioning and weight downloads.

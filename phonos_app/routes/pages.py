@@ -1390,22 +1390,22 @@ def settings_redirect():
     return redirect('/dashboard#settings', code=302)
 
 
-# --- Retired model pages ---
-# NVIDIA retired these endpoints (see production/config.py, is_active False).
-# The page routes live in api_esmfold_re.py / api_alphafold2_re.py, so the
-# redirect is a before_request hook: it wins whatever the registration order.
-# There is no separate AF2-multimer page (only API routes under /api/alphafold2-re/multimer*).
-RETIRED_MODEL_PAGES = {
-    '/esmfold-re': 'esmfold-re',
-    '/alphafold2-re': 'alphafold2-re',
+# --- Legacy model page redirects ---
+# The old "-re" ids were NIM endpoint names; canonical pages now live at /esmfold etc.
+LEGACY_MODEL_PAGES = {
+    '/esmfold-re': '/esmfold',
+    '/alphafold2-re': '/alphafold2',
+    '/alphafold2-re-multimer': '/alphafold2',
+    '/diffdock-re': '/diffdock',
+    '/proteinmpnn-re': '/proteinmpnn',
 }
 
 
 @app.before_request
-def redirect_retired_model_pages():
-    model_id = RETIRED_MODEL_PAGES.get(request.path.rstrip('/') or '/')
-    if model_id and request.method == 'GET':
-        return redirect(f'/dashboard?retired={model_id}#submit-job', code=302)
+def redirect_legacy_model_pages():
+    target = LEGACY_MODEL_PAGES.get(request.path.rstrip('/') or '/')
+    if target and request.method == 'GET':
+        return redirect(target, code=302)
 
 
 # --- Centralized Error Handlers ---

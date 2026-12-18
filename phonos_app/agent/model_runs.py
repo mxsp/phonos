@@ -95,11 +95,11 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         ],
         "outputs": "<job>_design_<n>.pdb for every design, <job>_combined.pdb and <job>_input.pdb. Check the chain "
                    "ids of the designed segment with structure_summary before the next stage.",
-        "next": ["proteinmpnn-re"],
+        "next": ["proteinmpnn"],
         "example": {"custom_params": {"contigs": "A1-119/0 70-100", "hotspot_res": "A30,A33,A45",
                                        "diffusion_steps": 50, "num_designs": 4}},
     },
-    "proteinmpnn-re": {
+    "proteinmpnn": {
         "role": "sequence designer",
         "summary": "ProteinMPNN: designs amino-acid sequences that fold into a given backbone.",
         "use_for": ["sequences for RFdiffusion backbones", "redesigning a natural protein's sequence",
@@ -118,7 +118,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "outputs": "A .fasta file. The header of a designed sequence typically has score (lower is better), "
                    "global_score and seq_recovery; multi-chain sequences are typically joined with '/' "
                    "(job_scores reads the scores, fasta_chain picks one chain).",
-        "next": ["type-9", "openfold3", "esmfold-re"],
+        "next": ["type-9", "openfold3", "esmfold"],
         "example": {"custom_params": {"num_seq_per_target": 8, "sampling_temp": "0.2"}, "design_chains": "B"},
     },
     "type-9": {
@@ -145,7 +145,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
             "probability_binary (0-1) is the binder-vs-decoy score. Only compare values for the SAME target; for "
             "designed proteins they are a ranking signal, not a Kd.",
         ],
-        "next": ["diffdock-re", "type-12"],
+        "next": ["diffdock", "type-12"],
         "example": {"sequence": "<protein sequence>", "ligand_smiles": "CC(=O)OC1=CC=CC=C1C(=O)O",
                     "custom_params": {"predict_affinity": True, "diffusion_samples": 3}},
     },
@@ -159,7 +159,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "next": [],
         "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>"},
     },
-    "esmfold-re": {
+    "esmfold": {
         "role": "fast folding check",
         "summary": "ESMFold: single-sequence structure prediction, seconds per protein, no MSA.",
         "use_for": ["quick designability check of many ProteinMPNN sequences before the expensive co-folding",
@@ -170,7 +170,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "next": ["type-9"],
         "example": {"sequence": "<protein sequence>"},
     },
-    "diffdock-re": {
+    "diffdock": {
         "role": "docking",
         "summary": "DiffDock: blind docking by diffusion - poses of a small molecule on a protein structure, "
                    "ranked by a learned confidence.",
@@ -192,7 +192,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "use_for": ["analogs of a hit with better drug-likeness"],
         "inputs": "The seed SMILES, as ligand_smiles or custom_params.smi (no protein or structure).",
         "outputs": ".smi list of generated molecules.",
-        "next": ["type-9", "diffdock-re"],
+        "next": ["type-9", "diffdock"],
         "example": {"custom_params": {"smi": "<SMILES>", "num_molecules": 10, "property_name": "QED"}},
     },
     "genmol": {
@@ -203,7 +203,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
                   "e.g. 'C124CN3C1.S3(=O)(=O)CC.C4C#N.[*{20-20}]' (the mask [*{20-20}] is filled with 20 atoms). "
                   "No protein or structure.",
         "outputs": "A JSON list of molecules with scores.",
-        "next": ["type-9", "diffdock-re"],
+        "next": ["type-9", "diffdock"],
         "example": {"custom_params": {"smiles": "<template>", "num_molecules": 20, "scoring": "QED"}},
     },
     "alphagenome": {
@@ -240,7 +240,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "not_for": ["protein 3D structure prediction (translate and fold with ESMFold/Boltz-2/OpenFold3 instead)"],
         "inputs": "DNA sequence prompt (ACGT) and generation/scoring parameters (num_tokens, temperature).",
         "outputs": "Generated FASTA/JSON sequences and log-likelihood scores; turn tables/plots into artifacts.",
-        "next": ["alphagenome", "esmfold-re"],
+        "next": ["alphagenome", "esmfold"],
         "example": {"sequence": "ATGCGATCG...", "custom_params": {"num_tokens": 256, "temperature": 0.7}},
     },
     "cellgemma": {
@@ -256,7 +256,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "next": ["alphagenome"],
         "example": {"custom_params": {"perturbation": "TP53", "cell_type": "K562"}},
     },
-    "alphafold2-re": {
+    "alphafold2": {
         "role": "MSA-backed monomer structure predictor",
         "summary": "AlphaFold2: high-accuracy single-chain protein structure prediction using evolutionary MSAs.",
         "use_for": ["high-accuracy monomer folding when evolutionary homologs exist",
@@ -264,17 +264,17 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "not_for": ["small-molecule ligand complexes (use Boltz-2 or OpenFold3)"],
         "inputs": "Protein amino-acid sequence.",
         "outputs": "Ranked PDB structures with per-residue pLDDT in B-factor and PAE metrics; open top PDB via artifact_from_job.",
-        "next": ["diffdock-re", "type-6"],
+        "next": ["diffdock", "type-6"],
         "example": {"sequence": "<protein sequence>"},
     },
-    "alphafold2-re-multimer": {
+    "alphafold2-multimer": {
         "role": "protein-protein complex predictor",
         "summary": "AlphaFold2-Multimer: predicts 3D structures of multi-chain protein complexes with ipTM/pTM interface confidence.",
         "use_for": ["validating protein-protein binder interfaces alongside Boltz-2 / OpenFold3"],
         "not_for": ["small-molecule ligands (use Boltz-2 / OpenFold3)"],
         "inputs": "Multi-chain sequences (chains=[...]).",
         "outputs": "Complex PDB structures + ipTM/pTM scores; open best PDB via artifact_from_job.",
-        "next": ["type-12", "proteinmpnn-re"],
+        "next": ["type-12", "proteinmpnn"],
         "example": {"chains": [{"sequence": "<target>", "molecule_type": "protein"}, {"sequence": "<binder>", "molecule_type": "protein"}]},
     },
     "boltz2-enhanced": {
@@ -283,7 +283,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "use_for": ["high-accuracy complex prediction and affinity ranking"],
         "inputs": "sequence or chains=[...] + optional ligand_smiles / ligand_ccd.",
         "outputs": "mmCIF structures, ligand SDFs, confidence/ipTM/affinity metadata.",
-        "next": ["diffdock-re"],
+        "next": ["diffdock"],
         "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>", "custom_params": {"predict_affinity": True}},
     },
     "type-6": {
@@ -292,7 +292,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "use_for": ["locating Zn/Fe/Mg/Ca/Cu coordination pockets on natural or designed proteins"],
         "inputs": "Protein PDB structure (file_id, workspace_path, source_job_id+source_artifact, or pdb_id).",
         "outputs": "Predicted metal coordinates/cube density and annotated PDB.",
-        "next": ["proteinmpnn-re"],
+        "next": ["proteinmpnn"],
         "example": {"pdb_id": "1CA2"},
     },
     "msa-search": {
@@ -301,7 +301,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "use_for": ["generating reusable MSAs before AlphaFold2, Boltz-2, or OpenFold3 runs"],
         "inputs": "Protein sequence.",
         "outputs": "A3M alignment file usable as msa_input in downstream jobs.",
-        "next": ["openfold3", "type-9", "alphafold2-re"],
+        "next": ["openfold3", "type-9", "alphafold2"],
         "example": {"sequence": "<protein sequence>"},
     },
     "type-5": {
@@ -315,10 +315,10 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
     },
 }
 # Legacy/alias model ids share curated playbooks
-PLAYBOOKS["type-0"] = PLAYBOOKS["esmfold-re"]
-PLAYBOOKS["type-2"] = PLAYBOOKS["alphafold2-re"]
-PLAYBOOKS["type-3"] = PLAYBOOKS["diffdock-re"]
-PLAYBOOKS["type-4"] = PLAYBOOKS["proteinmpnn-re"]
+PLAYBOOKS["type-0"] = PLAYBOOKS["esmfold"]
+PLAYBOOKS["type-2"] = PLAYBOOKS["alphafold2"]
+PLAYBOOKS["type-3"] = PLAYBOOKS["diffdock"]
+PLAYBOOKS["type-4"] = PLAYBOOKS["proteinmpnn"]
 PLAYBOOKS["type-8"] = PLAYBOOKS["evo2"]
 
 # Curated playbooks for self-hosted Model Library models (callable directly via run_model/run_models once deployed)
@@ -342,7 +342,7 @@ PLAYBOOKS.update({
         "not_for": ["predicting binding affinity to small molecules (use Boltz-2 / GNINA)"],
         "inputs": "Protein PDB (file_id) and optional chain/mutations (omit mutations for full-sequence SSM scan).",
         "reading_scores": ["ddG < -0.5 kcal/mol suggests stabilizing mutations (more negative = more stabilizing); ddG > +1.0 kcal/mol is destabilizing."],
-        "next": ["esmfold-re", "omegafold", "type-9"],
+        "next": ["esmfold", "omegafold", "type-9"],
         "example": {"file_id": "<PDB file_id>", "custom_params": {"chain": "A"}},
     },
     "bioemu2": {
@@ -353,7 +353,7 @@ PLAYBOOKS.update({
         "not_for": ["fast single-structure screening of 50+ sequences (use ESMFold/OmegaFold first)"],
         "inputs": "sequence (or multi-chain with ':' / additional_chains), optional ligand_smiles / ligand_ccd, mode ('equilibrium'|'structure'), num_samples.",
         "reading_scores": ["Inspect physicality filter pass rate, pairwise RMSD spread across MODEL frames, and cryptic pockets via P2Rank."],
-        "next": ["p2rank", "gnina", "diffdock-re"],
+        "next": ["p2rank", "gnina", "diffdock"],
         "example": {"sequence": "<protein sequence>", "custom_params": {"mode": "equilibrium", "num_samples": 8}},
     },
     "chai1": {
@@ -364,7 +364,7 @@ PLAYBOOKS.update({
         "not_for": ["binding affinity regression (pair with Boltz-2 predict_affinity or GNINA)"],
         "inputs": "sequence, optional additional_chains (protein:/dna:/rna:/glycan:) and ligand_smiles.",
         "reading_scores": ["ipTM >= 0.75 and pTM >= 0.75 with low cross-model RMSD (<= 2 A vs Boltz-2) indicate high-confidence complex geometry."],
-        "next": ["gnina", "diffdock-re", "p2rank"],
+        "next": ["gnina", "diffdock", "p2rank"],
         "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>"},
     },
     "alphafold3": {
@@ -403,7 +403,7 @@ PLAYBOOKS.update({
         "not_for": ["docking ligands directly (hand pocket coordinates to GNINA or DiffDock)"],
         "inputs": "Protein PDB (file_id).",
         "reading_scores": ["Pocket probability >= 0.5 (score > 10) indicates a strong druggable pocket; pass its center_x,center_y,center_z to GNINA."],
-        "next": ["gnina", "diffdock-re", "type-12"],
+        "next": ["gnina", "diffdock", "type-12"],
         "example": {"file_id": "<PDB file_id>"},
     },
     "gnina": {
@@ -441,7 +441,7 @@ PLAYBOOKS.update({
         "not_for": ["target binding potency (pair with GNINA / DiffDock / Boltz-2)"],
         "inputs": "smiles (one per line, optionally 'SMILES name') OR ligand_file (.sdf/.smi project file_id).",
         "reading_scores": ["Flag hERG / AMES / DILI / ClinTox probabilities > 0.5; check QED, Lipinski violations, PAINS/BRENK alerts, and DrugBank percentiles."],
-        "next": ["gnina", "diffdock-re", "type-9"],
+        "next": ["gnina", "diffdock", "type-9"],
         "example": {"custom_params": {"smiles": "CC(=O)Oc1ccccc1C(=O)O aspirin\nCN1C=NC2=C1C(=O)N(C(=O)N2C)C caffeine"}},
     },
     "reinvent4": {
@@ -452,7 +452,7 @@ PLAYBOOKS.update({
         "not_for": ["3D pocket-conditioned docking (chain outputs into ADMET-AI -> GNINA / Boltz-2)"],
         "inputs": "mode ('denovo'|'mol2mol'|'libinvent'|'linkinvent'), optional smiles / scaffold / warheads, num_molecules.",
         "reading_scores": ["Filter unique valid SMILES with ADMET-AI + rdkit_alerts/rdkit_similarity before docking."],
-        "next": ["admet-ai", "gnina", "diffdock-re", "type-9"],
+        "next": ["admet-ai", "gnina", "diffdock", "type-9"],
         "example": {"custom_params": {"mode": "mol2mol", "smiles": "CC(=O)Oc1ccccc1C(=O)O", "num_molecules": 32}},
     },
     "amplify": {
@@ -463,7 +463,7 @@ PLAYBOOKS.update({
         "not_for": ["3D structural stability ddG (pair with ThermoMPNN when a PDB is available)"],
         "inputs": "sequence (or batch sequences), mode ('embeddings'|'mutate'|'score'), optional mutations (e.g. 'M1V, K2R'), top_k.",
         "reading_scores": ["Positive mutation LLR (log P(mut) - log P(wt) > 0) suggests evolutionarily favored substitutions; lower perplexity = more protein-like."],
-        "next": ["esmfold-re", "omegafold", "thermompnn", "type-9"],
+        "next": ["esmfold", "omegafold", "thermompnn", "type-9"],
         "example": {"sequence": "<protein sequence>", "custom_params": {"mode": "mutate", "top_k": 10}},
     },
     "esm2": {
@@ -471,7 +471,7 @@ PLAYBOOKS.update({
         "summary": "ESM-2: Meta protein language-model mean-pooled embeddings for clustering, similarity, and ML features.",
         "use_for": ["embedding protein families or designed libraries for downstream clustering/classification in Python"],
         "inputs": "sequence or batch sequences (one per line).",
-        "next": ["amplify", "esmfold-re"],
+        "next": ["amplify", "esmfold"],
         "example": {"sequence": "<protein sequence>"},
     },
     "prott5": {
@@ -479,7 +479,7 @@ PLAYBOOKS.update({
         "summary": "ProtT5-XL: Rostlab encoder embeddings for protein functional annotation and similarity.",
         "use_for": ["high-dimensional protein embeddings complementary to ESM-2 / AMPLIFY"],
         "inputs": "sequence or batch sequences.",
-        "next": ["foldseek", "esmfold-re"],
+        "next": ["foldseek", "esmfold"],
         "example": {"sequence": "<protein sequence>"},
     },
     "prostt5": {
@@ -488,7 +488,7 @@ PLAYBOOKS.update({
         "use_for": ["ultra-fast Foldseek remote homology searches directly from sequence WITHOUT running a 3D fold first",
                     "3Di-based inverse folding and structure-aware embeddings"],
         "inputs": "sequence + translation direction / mode.",
-        "next": ["foldseek", "esmfold-re", "omegafold"],
+        "next": ["foldseek", "esmfold", "omegafold"],
         "example": {"sequence": "<protein sequence>"},
     },
     "foldseek": {
@@ -497,7 +497,7 @@ PLAYBOOKS.update({
         "use_for": ["finding structural homologs, fold novelty checks for de novo RFdiffusion designs, and remote functional annotation"],
         "inputs": "Protein PDB (file_id) or 3Di tokens from ProstT5.",
         "reading_scores": ["TM-score >= 0.5 indicates same fold; low TM-score (< 0.4) confirms genuine fold novelty for de novo designs."],
-        "next": ["esm2", "alphafold2-re", "proteinmpnn-re"],
+        "next": ["esm2", "alphafold2", "proteinmpnn"],
         "example": {"file_id": "<PDB file_id>"},
     },
     "chemberta": {
@@ -529,33 +529,53 @@ PLAYBOOKS.update({
         "summary": "ProtGPT2: autoregressive protein language model generating novel natural-like protein sequences.",
         "use_for": ["unconditioned or prompt-conditioned de novo protein sequence generation before folding with ESMFold/OmegaFold"],
         "inputs": "optional seed prompt + num_sequences / max_length.",
-        "next": ["amplify", "esmfold-re", "omegafold", "foldseek"],
+        "next": ["amplify", "esmfold", "omegafold", "foldseek"],
         "example": {"custom_params": {"prompt": "MKT", "num_sequences": 5}},
     },
 })
 
 # What to run when a recipe's preferred model is switched off or not deployed on this installation.
 FALLBACKS: dict[str, tuple[str, ...]] = {
-    "esmfold-re": ("omegafold", "openfold3", "type-9", "chai1"),
-    "omegafold": ("esmfold-re", "openfold3", "type-9", "chai1"),
+    "esmfold": ("omegafold", "openfold3", "type-9", "chai1"),
+    "omegafold": ("esmfold", "openfold3", "type-9", "chai1"),
     "openfold3": ("type-9", "chai1", "alphafold3", "bioemu2"),
     "type-9": ("openfold3", "chai1", "alphafold3", "bioemu2"),
     "chai1": ("type-9", "openfold3", "alphafold3", "bioemu2"),
     "alphafold3": ("type-9", "openfold3", "chai1"),
     "bioemu2": ("type-9", "chai1", "openfold3"),
-    "proteinmpnn-re": ("ligandmpnn",),
-    "ligandmpnn": ("proteinmpnn-re",),
-    "diffdock-re": ("gnina", "type-9", "type-5"),
-    "gnina": ("diffdock-re", "type-9"),
+    "proteinmpnn": ("ligandmpnn",),
+    "ligandmpnn": ("proteinmpnn",),
+    "diffdock": ("gnina", "type-9", "type-5"),
+    "gnina": ("diffdock", "type-9"),
     "genmol": ("reinvent4", "molmim"),
     "molmim": ("reinvent4", "genmol"),
     "reinvent4": ("genmol", "molmim"),
-    "thermompnn": ("amplify", "proteinmpnn-re"),
+    "thermompnn": ("amplify", "proteinmpnn"),
     "amplify": ("thermompnn", "esm2"),
     "esm2": ("amplify", "prott5"),
-    "prostt5": ("esmfold-re", "omegafold"),
+    "prostt5": ("esmfold", "omegafold"),
     "dnabert2": ("nucleotide-transformer", "evo2"),
 }
+
+# Legacy id aliases (old NIM "-re" ids and retired type-N ids) resolve to the canonical playbooks.
+for _legacy, _canon in (
+    ("type-0", "esmfold"), ("esmfold-re", "esmfold"),
+    ("type-2", "alphafold2"), ("alphafold2-re", "alphafold2"), ("alphafold2-re-multimer", "alphafold2"),
+    ("type-3", "diffdock"), ("diffdock-re", "diffdock"),
+    ("type-4", "proteinmpnn"), ("proteinmpnn-re", "proteinmpnn"),
+):
+    if _canon in PLAYBOOKS:
+        PLAYBOOKS.setdefault(_legacy, PLAYBOOKS[_canon])
+
+for _legacy, _canon in (
+    ("type-0", "esmfold"), ("esmfold-re", "esmfold"),
+    ("type-2", "alphafold2"), ("alphafold2-re", "alphafold2"), ("alphafold2-re-multimer", "alphafold2"),
+    ("type-3", "diffdock"), ("diffdock-re", "diffdock"),
+    ("type-4", "proteinmpnn"), ("proteinmpnn-re", "proteinmpnn"),
+):
+    if _canon in FALLBACKS:
+        FALLBACKS.setdefault(_legacy, FALLBACKS[_canon])
+
 
 RECIPES: dict[str, dict[str, Any]] = {
     "protein_binder": {
@@ -570,11 +590,11 @@ RECIPES: dict[str, dict[str, Any]] = {
                    "diffusion_steps 50. Wait with wait_for_job.",
              "gate": "Designs are plausible if the binder chain is compact and touches the hotspots "
                      "(structure_contacts)."},
-            {"id": "sequences", "model": "proteinmpnn-re",
+            {"id": "sequences", "model": "proteinmpnn",
              "do": "run_models over the best designs: source_job_id + source_artifact '<job>_design_<i>.pdb', "
                    "design_chains = the binder chain, num_seq_per_target 8, sampling_temp 0.2.",
              "gate": "Keep sequences with the best (lowest) score per design."},
-            {"id": "screen", "model": "esmfold-re",
+            {"id": "screen", "model": "esmfold",
              "do": "Optional fast screen: run_models with the binder sequences (source_job_id of the MPNN job, "
                    "fasta_chain = binder chain). Keep mean pLDDT >= 80."},
             {"id": "validate", "model": "type-9",
@@ -597,18 +617,18 @@ RECIPES: dict[str, dict[str, Any]] = {
                                      "residues to preserve).",
              "tools": ["pdb_search", "pdb_entry", "database_import", "structure_ligands", "structure_contacts"]},
             {"id": "route", "do": "Choose A or B and say which: "
-                                   "A) redesign the natural scaffold: proteinmpnn-re on the template chain "
+                                   "A) redesign the natural scaffold: proteinmpnn on the template chain "
                                    "(ligand stripped) with num_seq_per_target 16-32, sampling_temp 0.2-0.3, then patch "
                                    "the native pocket residues back into each sequence (python or ws_edit). "
                                    "B) new scaffolds around the pocket: type-12 motif scaffolding that keeps the pocket "
                                    "residues as motif segments (contigs like '20-40/A28-31/10-20/A49-52/20-40'), then "
-                                   "proteinmpnn-re, then patch the motif residues back."},
+                                   "proteinmpnn, then patch the motif residues back."},
             {"id": "validate", "model": "type-9",
              "do": "run_models: sequence + ligand_smiles, predict_affinity true, diffusion_samples 3. job_scores by "
                    "iptm.",
              "gate": "Complex confidence >= 0.8, ligand ipTM >= 0.7, backbone RMSD to the design <= 2 A and the "
                      "ligand sits in the intended pocket (structure_contacts: pocket residues within 4 A, no clashes)."},
-            {"id": "pose_check", "model": "diffdock-re",
+            {"id": "pose_check", "model": "diffdock",
              "do": "Dock the ligand into the best 3-5 predicted protein structures (the Boltz-2 output). Agreement "
                    "with the Boltz-2 pose within 2 A is a consensus."},
             {"id": "report", "do": "Rank, say plainly these are predictions, and what an assay would need "
@@ -622,8 +642,8 @@ RECIPES: dict[str, dict[str, Any]] = {
             {"id": "motif", "do": "Import the structure, list the motif residues (structure_contacts, "
                                   "structure_summary) and write the contigs."},
             {"id": "backbones", "model": "type-12", "do": "contigs '<new>/<motif>/<new>', num_designs 8."},
-            {"id": "sequences", "model": "proteinmpnn-re", "do": "Design sequences, then patch the motif residues back."},
-            {"id": "validate", "model": "esmfold-re",
+            {"id": "sequences", "model": "proteinmpnn", "do": "Design sequences, then patch the motif residues back."},
+            {"id": "validate", "model": "esmfold",
              "do": "Fold the sequences; keep pLDDT >= 80 and motif RMSD <= 1 A (structure_compare) to the original."},
         ],
     },
@@ -631,8 +651,8 @@ RECIPES: dict[str, dict[str, Any]] = {
         "title": "Redesign the sequence of a known structure",
         "when": "Improve solubility or stability or diversify a sequence while keeping the fold.",
         "stages": [
-            {"id": "design", "model": "proteinmpnn-re", "do": "num_seq_per_target 16, use_soluble_model if wanted."},
-            {"id": "screen", "model": "esmfold-re", "do": "Fold every sequence; keep pLDDT >= 80."},
+            {"id": "design", "model": "proteinmpnn", "do": "num_seq_per_target 16, use_soluble_model if wanted."},
+            {"id": "screen", "model": "esmfold", "do": "Fold every sequence; keep pLDDT >= 80."},
             {"id": "compare", "do": "structure_compare each prediction with the original (RMSD <= 2 A)."},
         ],
     },
@@ -643,7 +663,7 @@ RECIPES: dict[str, dict[str, Any]] = {
             {"id": "generate", "model": "genmol", "do": "Or molmim from a hit's SMILES: 20-50 candidates."},
             {"id": "filter", "do": "admet_lipinski_profile; drop molecules outside drug-like ranges; "
                                    "molecule_similarity to the seed."},
-            {"id": "dock", "model": "diffdock-re", "do": "run_models over the shortlist (ligand_smiles each)."},
+            {"id": "dock", "model": "diffdock", "do": "run_models over the shortlist (ligand_smiles each)."},
             {"id": "affinity", "model": "type-9",
              "do": "run_models with predict_affinity true for the best poses; job_scores by affinity."},
         ],
@@ -652,7 +672,7 @@ RECIPES: dict[str, dict[str, Any]] = {
         "title": "Validate a predicted or designed structure",
         "when": "You have a sequence and want to know if it folds and is consistent across predictors.",
         "stages": [
-            {"id": "fold", "model": "esmfold-re", "do": "Quick pLDDT."},
+            {"id": "fold", "model": "esmfold", "do": "Quick pLDDT."},
             {"id": "cofold", "model": "type-9", "do": "Boltz-2 (with the ligand if there is one)."},
             {"id": "second", "model": "openfold3", "do": "Independent second prediction."},
             {"id": "compare", "do": "structure_compare between the predictions; agreement within 2 A is a good sign."},
@@ -701,13 +721,13 @@ RECIPES: dict[str, dict[str, Any]] = {
             {"id": "pocket", "model": "p2rank",
              "do": "Identify druggable binding pockets on the target PDB (or use structure_ligands + structure_contacts if holo)."},
             {"id": "design", "model": "ligandmpnn",
-             "do": "Run ligandmpnn directly on the holo PDB (preserving ligand/metal contacts); falls back to proteinmpnn-re + fasta_patch if not deployed."},
+             "do": "Run ligandmpnn directly on the holo PDB (preserving ligand/metal contacts); falls back to proteinmpnn + fasta_patch if not deployed."},
             {"id": "stability", "model": "thermompnn",
              "do": "Score stability (ddG) of top designed backbones/mutations (or zero-shot fitness via amplify)."},
             {"id": "cofold", "model": "type-9",
              "do": "Co-fold top sequences with ligand_smiles (predict_affinity=true) and rank via job_scores (ipTM, confidence, affinity)."},
             {"id": "dock_check", "model": "gnina",
-             "do": "Orthogonal pose & affinity check with GNINA (or diffdock-re) at the pocket center; confirm <= 2 A consensus RMSD."},
+             "do": "Orthogonal pose & affinity check with GNINA (or diffdock) at the pocket center; confirm <= 2 A consensus RMSD."},
         ],
     },
     "stability_optimization": {
@@ -718,7 +738,7 @@ RECIPES: dict[str, dict[str, Any]] = {
              "do": "Run full site-saturation mutagenesis (SSM) on the protein PDB to find mutations with ddG < -0.5 kcal/mol."},
             {"id": "evolutionary_scan", "model": "amplify",
              "do": "Cross-check top candidates with AMPLIFY zero-shot mutation LLR (mode='mutate') to avoid evolutionarily deleterious substitutions."},
-            {"id": "refold", "model": "esmfold-re",
+            {"id": "refold", "model": "esmfold",
              "do": "Refold combined multi-mutant candidates (or use omegafold / type-9) and verify pLDDT >= 85 and backbone RMSD <= 1.5 A via structure_compare."},
             {"id": "report", "do": "Deliver ranked mutation table CSV + 3D structure artifact and record winning variants in journal_add / graph_upsert."},
         ],
@@ -734,7 +754,7 @@ RECIPES: dict[str, dict[str, Any]] = {
             {"id": "pocket", "model": "p2rank",
              "do": "Locate the receptor binding pocket center (x, y, z) on the target PDB."},
             {"id": "dock", "model": "gnina",
-             "do": "Dock filtered top candidates (convert SMILES -> 3D SDF via rdkit_conformers for GNINA, or use diffdock-re directly from SMILES)."},
+             "do": "Dock filtered top candidates (convert SMILES -> 3D SDF via rdkit_conformers for GNINA, or use diffdock directly from SMILES)."},
             {"id": "affinity", "model": "type-9",
              "do": "Co-fold top docked hits with Boltz-2 (predict_affinity=true) and rank by consensus CNNaffinity + Boltz-2 affinity via job_scores."},
         ],
@@ -748,7 +768,7 @@ RECIPES: dict[str, dict[str, Any]] = {
             {"id": "pockets", "model": "p2rank",
              "do": "Run P2Rank across representative ensemble frames to detect transient / cryptic pockets absent in the static apo structure."},
             {"id": "dock", "model": "gnina",
-             "do": "Dock candidate ligands into the open-pocket ensemble frame (or diffdock-re / type-9) and compare binding geometry."},
+             "do": "Dock candidate ligands into the open-pocket ensemble frame (or diffdock / type-9) and compare binding geometry."},
         ],
     },
     "protein_homolog_search": {
@@ -756,7 +776,7 @@ RECIPES: dict[str, dict[str, Any]] = {
         "when": "Annotating an uncharacterized sequence or checking whether a de novo design has structural homologs.",
         "stages": [
             {"id": "tokenize_or_fold", "model": "prostt5",
-             "do": "Translate sequence directly to Foldseek 3Di tokens (fast) or fold 3D structure with esmfold-re / omegafold."},
+             "do": "Translate sequence directly to Foldseek 3Di tokens (fast) or fold 3D structure with esmfold / omegafold."},
             {"id": "search", "model": "foldseek",
              "do": "Search structural databases for remote homologs (TM-score >= 0.5 = shared fold; < 0.4 = novel fold)."},
             {"id": "embed", "model": "esm2",
@@ -808,6 +828,20 @@ def _alphagenome_key_state(ctx: ToolContext) -> bool:
         except Exception:  # noqa: BLE001
             pass
         return bool(os.environ.get("ALPHAGENOME_API_KEY") or os.environ.get("ALPHA_GENOME_API_KEY"))
+
+
+def _provider_key_info(ctx: ToolContext, provider_id: str) -> dict:
+    """Masked key status for a provider (presence/source/health only; never key material)."""
+    try:
+        from ..helpers.model_providers import provider_key_status
+
+        return provider_key_status(ctx.db, provider_id, user_id=ctx.user_id)
+    except Exception:  # noqa: BLE001
+        try:
+            ctx.db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"has_key": False, "key_source": "none", "key_hint": "", "working": None, "status": "unknown"}
 
 
 def _endpoint_for(model_id: str) -> tuple[str, str]:
@@ -927,19 +961,35 @@ def execution_info(ctx: ToolContext, model: dict, *, key_present: bool | None = 
                         "(PHONOS_INPROCESS_JOBS is off or no runner exists); a job would wait for a worker.")
         return info
     if kind == "nvidia_cloud":
+        kstatus = _provider_key_info(ctx, "nvidia-nim")
         has_key = _nvidia_key_state(ctx) if key_present is None else key_present
         info["has_key"] = has_key
+        info["key_source"] = kstatus.get("key_source")
+        info["key_hint"] = kstatus.get("key_hint")
+        info["working"] = kstatus.get("working")
+        info["key_status"] = kstatus.get("status")
         if not has_key:
             info["note"] = ("It calls NVIDIA's cloud NIM and no NVIDIA API key is configured "
                             "(Server Settings -> API keys); every NVIDIA-hosted model fails the same way.")
             return info
+        if kstatus.get("working") is False:
+            info["note"] = ("NVIDIA NIM key is configured but its last connection test failed; re-test it in "
+                            "Server Settings -> API keys before relying on this model.")
     elif kind == "google_cloud":
+        kstatus = _provider_key_info(ctx, "alphagenome")
         has_ag_key = _alphagenome_key_state(ctx)
         info["has_key"] = has_ag_key
+        info["key_source"] = kstatus.get("key_source")
+        info["key_hint"] = kstatus.get("key_hint")
+        info["working"] = kstatus.get("working")
+        info["key_status"] = kstatus.get("status")
         if not has_ag_key:
             info["note"] = ("It calls Google DeepMind's AlphaGenome 2 API and no AlphaGenome API key is configured "
                             "(Server Settings -> API keys), or deploy the self-hosted container in Model Library.")
             return info
+        if kstatus.get("working") is False:
+            info["note"] = ("AlphaGenome 2 key is configured but its last connection test failed; re-test it in "
+                            "Server Settings -> API keys or deploy the self-hosted container.")
     info["ready"] = True
     where = {
         "nvidia_cloud": "NVIDIA's cloud NIM",
@@ -1024,6 +1074,19 @@ def fleet_block(ctx: ToolContext) -> str:
                 ready_lines.append(f"- {lid} {mname} ({aid}): {role}; ready ({runs_kind}, self-hosted library)")
             else:
                 ready_lines.append(f"- {aid} ({mname}): {role}; ready ({runs_kind}, custom BYOM)")
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        from ..helpers.model_providers import provider_key_status
+
+        key_bits = []
+        for pid, label in (("nvidia-nim", "NVIDIA NIM"), ("alphagenome", "AlphaGenome 2")):
+            st = provider_key_status(ctx.db, pid, user_id=ctx.user_id)
+            hint = f", hint {st['key_hint']}" if st.get("key_hint") else ""
+            key_bits.append(f"{label}: {st.get('status')} (source={st.get('key_source')}{hint})")
+        lines.append("Provider key health (presence/source/masked hint only; never print or request keys): "
+                     + "; ".join(key_bits) + ".")
     except Exception:  # noqa: BLE001
         pass
 
@@ -1996,7 +2059,7 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
     has_struct_arg = any(args.get(k) not in (None, "") for k in ("file_id", "workspace_path", "source_job_id", "pdb_id", "structure"))
     wants_structure = (
         (bool({"pdb", "file"} & modes) and "sequence" not in modes)
-        or model_id in ("type-12", "proteinmpnn-re", "diffdock-re", "type-3", "type-4")
+        or model_id in ("type-12", "proteinmpnn", "diffdock", "type-3", "type-4")
         or (model_id == "type-6" and has_struct_arg)
     )
 
@@ -2131,7 +2194,7 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
                 params["hotspot_res"] = ",".join(hotspots)
             supplied |= {"input_pdb", "pdb_id"}
             params["input_pdb_content"] = cleaned
-        elif model_id == "proteinmpnn-re":
+        elif model_id == "proteinmpnn":
             chains = _chain_set(args.get("design_chains"))
             if chains:
                 if not chains <= set(inventory["chains"]):
@@ -2148,7 +2211,7 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
                 except ValueError:
                     errors.append("sampling_temp must be numbers between 0 and 1 (e.g. '0.1' or '0.1,0.2').")
                 params["sampling_temp"] = ",".join(temps)
-        elif model_id in ("diffdock-re", "type-3"):
+        elif model_id in ("diffdock", "type-3"):
             if not ligand and not params.get("ligand"):
                 errors.append("DiffDock needs ligand_smiles (the molecule to dock).")
             if ligand:
@@ -2172,7 +2235,7 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
             params["chains"] = chains
             preview["input"]["chains"] = [{"id": c["chain_id"], "length": len(c["sequence"])} for c in chains]
         if ligand:
-            if model_id in ("type-9", "openfold3", "boltz2-enhanced", "type-5"):
+            if model_id in ("type-9", "openfold3", "boltz2-enhanced", "type-5", "chai1", "alphafold3"):
                 params["ligand_smiles"] = ligand
                 if model_id == "type-5":
                     params.setdefault("ligand", ligand)
@@ -2645,7 +2708,7 @@ def job_metrics(ctx: ToolContext, job: dict) -> dict:
         try:
             project = _require_project(ctx, job.get("project_id"))
             arts = _job_artifacts(project, job)
-            if model_str == "proteinmpnn-re" or (not metrics and any(a["name"].lower().endswith((".fasta", ".fa", ".faa")) for a in arts)):
+            if model_str == "proteinmpnn" or (not metrics and any(a["name"].lower().endswith((".fasta", ".fa", ".faa")) for a in arts)):
                 fastas = [a for a in arts if a["name"].lower().endswith((".fasta", ".fa", ".faa"))]
                 if fastas:
                     text, _ = _read_text(fastas[0]["path"], 2_000_000)
@@ -2724,7 +2787,7 @@ def job_scores(ctx: ToolContext, args: dict) -> dict:
 _RUN_ARGS = {
     "model_id": {
         "type": "string",
-        "description": "Any built-in model id (type-12, proteinmpnn-re, type-9, openfold3, diffdock-re, alphagenome, evo2, molmim, genmol, cellgemma), "
+        "description": "Any built-in model id (type-12, proteinmpnn, type-9, openfold3, diffdock, alphagenome, evo2, molmim, genmol, cellgemma), "
                        "deployed Model Library id (ligandmpnn, thermompnn, bioemu2, chai1, alphafold3, omegafold, p2rank, gnina, admet-ai, reinvent4, amplify, esm2, foldseek, prostt5, chemberta, dnabert2), "
                        "or custom BYOM id (user-model-<id>).",
     },

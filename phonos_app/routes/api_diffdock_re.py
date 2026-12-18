@@ -15,18 +15,18 @@ from ..helpers.security import csrf_protect
 
 
 # DiffDock-RE API configuration
-from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, HOSTED_READ_TIMEOUT  # never send the key off nvidia.com
+from phonos_app.helpers.nim_endpoints import auth_headers as _auth_headers, key_missing as _key_missing, live_nim_url as _live_url, post_read_timeout as _read_timeout, hosted_wait_headers as _wait_headers, is_nvidia_url as _is_nvidia_url, HOSTED_READ_TIMEOUT  # never send the key off nvidia.com
 try:
     from phonos_app.helpers.nim_endpoints import nim_url as _nim_url  # cloud or self-hosted NIM
 except Exception:  # pragma: no cover - minimal worker environments
     def _nim_url(_ids, env_var, default):
         return os.getenv(env_var, default)
-NVIDIA_DIFFDOCK_URL = _nim_url(('diffdock-re', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
+NVIDIA_DIFFDOCK_URL = _nim_url(('diffdock', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
 
 
 def current_nvidia_diffdock_url() -> str:
     """NVIDIA_DIFFDOCK_URL as configured right now (the constant above is its value when the server started)."""
-    return _live_url(('diffdock-re', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
+    return _live_url(('diffdock', 'type-3'), "DIFFDOCK_API_URL", "https://health.api.nvidia.com/v1/biology/mit/diffdock")
 
 NVIDIA_STATUS_URL = os.getenv(
     "DIFFDOCK_STATUS_URL",
@@ -134,6 +134,7 @@ def _cloudflare_error(status_code: int = 502) -> tuple:
 # PAGE ROUTE
 # ============================================================================
 
+@app.route('/diffdock')
 @app.route('/diffdock-re')
 @login_required
 def diffdock_re_page():
@@ -149,10 +150,11 @@ def diffdock_re_page():
 # API ROUTES
 # ============================================================================
 
+@app.route('/api/diffdock/predict', methods=['POST'])
 @app.route('/api/diffdock-re/predict', methods=['POST'])
 @login_required
 @csrf_protect
-@model_access_required("diffdock-re")
+@model_access_required("diffdock")
 def diffdock_re_predict():
     """
     Submit a molecular docking prediction using DiffDock-RE.
@@ -239,18 +241,20 @@ def diffdock_re_predict():
                     'error': True,
                     'message': 'SMILES string too long (max 2000 characters)'
                 }), 400
-            # NVIDIA cloud API no longer accepts SMILES directly — convert to SDF
-            try:
-                from phonos_app.helpers.databases import convert_smiles_to_sdf
-                ligand = convert_smiles_to_sdf(ligand)
-                ligand_file_type = 'sdf'
-                logger.info(f"DiffDock-RE: Converted SMILES to SDF ({len(ligand)} chars)")
-            except (ValueError, ImportError) as conv_err:
-                logger.error(f"DiffDock-RE SMILES→SDF conversion failed: {conv_err}")
-                return jsonify({
-                    'error': True,
-                    'message': f'Failed to process SMILES ligand: {str(conv_err)}'
-                }), 400
+            # NVIDIA's hosted API no longer accepts SMILES directly — convert to SDF there only.
+            # Self-hosted DiffDock-L (including FyreFly Cloud GPU/CPU) accepts SMILES natively.
+            if _is_nvidia_url(endpoint_url):
+                try:
+                    from phonos_app.helpers.databases import convert_smiles_to_sdf
+                    ligand = convert_smiles_to_sdf(ligand)
+                    ligand_file_type = 'sdf'
+                    logger.info(f"DiffDock: Converted SMILES to SDF ({len(ligand)} chars)")
+                except (ValueError, ImportError) as conv_err:
+                    logger.error(f"DiffDock SMILES→SDF conversion failed: {conv_err}")
+                    return jsonify({
+                        'error': True,
+                        'message': f'Failed to process SMILES ligand: {str(conv_err)}'
+                    }), 400
         else:
             # SDF/Mol2 size limit
             if len(ligand) > 1_000_000:
@@ -350,7 +354,7 @@ def diffdock_re_predict():
                     'num_poses': num_poses,
                     'ligand_file_type': ligand_file_type
                 })
-                r.setex(f"diffdock-re:task:{nvcf_reqid}", 28800, task_meta)
+                r.setex(f"diffdock:task:{nvcf_reqid}", 28800, task_meta)
             except Exception as redis_err:
                 logger.warning(f"DiffDock-RE Redis store failed: {redis_err}")
 
@@ -381,6 +385,7 @@ def diffdock_re_predict():
         return _cloudflare_error(520)
 
 
+@app.route('/api/diffdock/status/<task_id>', methods=['GET'])
 @app.route('/api/diffdock-re/status/<task_id>', methods=['GET'])
 @login_required
 def diffdock_re_status(task_id):
@@ -395,7 +400,7 @@ def diffdock_re_status(task_id):
         task_meta = None
         try:
             r = get_redis_connection()
-            raw = r.get(f"diffdock-re:task:{task_id}")
+            raw = r.get(f"diffdock:task:{task_id}")
             if raw:
                 task_meta = json.loads(raw)
         except Exception as redis_err:
@@ -446,7 +451,7 @@ def diffdock_re_status(task_id):
             # Remove task from Redis
             try:
                 r = get_redis_connection()
-                r.delete(f"diffdock-re:task:{task_id}")
+                r.delete(f"diffdock:task:{task_id}")
             except Exception:
                 pass
 
@@ -461,7 +466,7 @@ def diffdock_re_status(task_id):
             # Task expired or not found
             try:
                 r = get_redis_connection()
-                r.delete(f"diffdock-re:task:{task_id}")
+                r.delete(f"diffdock:task:{task_id}")
             except Exception:
                 pass
             return jsonify({'error': True, 'message': 'Task expired or not found'}), 404
@@ -475,6 +480,7 @@ def diffdock_re_status(task_id):
         return _cloudflare_error(520)
 
 
+@app.route('/api/diffdock/fetch-pdb', methods=['POST'])
 @app.route('/api/diffdock-re/fetch-pdb', methods=['POST'])
 @login_required
 @csrf_protect
@@ -521,13 +527,14 @@ def diffdock_re_fetch_pdb():
         return _cloudflare_error(520)
 
 
+@app.route('/api/diffdock/info', methods=['GET'])
 @app.route('/api/diffdock-re/info', methods=['GET'])
 @login_required
 def diffdock_re_info():
     """Get DiffDock-RE model information."""
     try:
         return jsonify({
-            'model': 'DiffDock-RE',
+            'model': 'DiffDock',
             'provider': 'MIT',
             'description': 'Diffusion-based molecular docking for predicting protein-ligand binding poses',
             'parameters': {

@@ -456,3 +456,10 @@ def test_download_offers_the_engine_to_copilot_without_changing_the_default(flas
     assert c.delete("/api/admin/ollama/engine", json={"delete_models": True}).status_code == 200
     with flask_app.app_context():
         assert settings.get_profile(get_db(), engine.PROFILE_ID) is None
+
+
+def test_pandora_reasoning_and_coding_models():
+    for name in ("qwen3:14b", "qwen3-coder:30b"):
+        model = catalog.entry(catalog.clean_name(name))
+        assert model["tools"] and model["size_bytes"] > 0
+        assert catalog.license_record(name)["license"] == "Apache-2.0"

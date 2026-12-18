@@ -437,9 +437,9 @@ def _shell_context(ctx: ToolContext, backend: str = "shell") -> dict:
     if not available["available"]:
         raise ToolError(available["reason"], kind="permission" if "administrators" in available["reason"] or "switched off" in available["reason"] else "unavailable")
     phonos_url = extras.get("phonos_url")
-    if not phonos_url:
+    if backend == "shell" and not phonos_url:
         raise ToolError("The server address for the shell is unknown; open Pandora in the browser.")
-    return {"phonos_url": phonos_url, "username": extras.get("username") or (ctx.user or {}).get("username") or f"user{ctx.user_id}"}
+    return {"phonos_url": phonos_url or "", "username": extras.get("username") or (ctx.user or {}).get("username") or f"user{ctx.user_id}"}
 
 
 FIGURE_EXTENSIONS = {".png": "image", ".jpg": "image", ".jpeg": "image", ".svg": "svg", ".csv": "csv"}
@@ -513,7 +513,23 @@ def _run(ctx: ToolContext, command: str, timeout_s, sync: bool = True, backend: 
     code = result.get("exit_code")
     state = "timed out" if result.get("timed_out") else ("stopped" if result.get("stopped") else f"exit {code}")
     changed = result.get("files_changed") or []
-    result["ok"] = code == 0
+    result["ok"] = code == 0 and not result.get("timed_out") and not result.get("stopped")
+    if not result["ok"]:
+        from .feedback import classify_error
+
+        if result.get("stopped") or code is None:
+            state = "interrupted, completion unconfirmed"
+        if result.get("timed_out"):
+            state = "timed out"
+        diagnostic = str(result.get("output") or "").strip().splitlines()
+        last = diagnostic[-1][:320] if diagnostic else ""
+        kind = classify_error(last)
+        if code is None or result.get("stopped"):
+            kind = "interrupted"
+        if result.get("timed_out"):
+            kind = "timeout"
+        result["error_kind"] = "execution" if kind == "tool_error" else kind
+        result["error"] = f"Command {state}" + (f". {last}" if last else "")
     result["summary"] = (f"`{command[:80]}` → {state} in {result.get('duration_s')}s"
                          + (f"; {len(changed)} workspace file(s) changed" if changed else ""))
     if result.get("timed_out"):
@@ -585,6 +601,7 @@ def python_session(ctx: ToolContext, args: dict) -> dict:
             result["note"] = ("A new session was started: variables from earlier cells are not defined (the "
                               "sandbox was restarted or idle). Re-run setup code if needed.")
     if result.get("exit_code") == 124:
+        result.update(ok=False, timed_out=True, error_kind="timeout", error="Cell timed out and session reset.")
         result["hint"] = "The cell timed out and the session was reset; all variables are lost."
     result["summary"] = (f"cell {meta.get('cell', '?')} → " + ("ok" if result.get("ok") else "error")
                          + f" in {result.get('duration_s')}s"
@@ -735,6 +752,14 @@ def compose(results: list[dict]) -> dict:
         row = {"codename": name, "role": str(item.get("role") or "general"), "ok": ok,
                "steps": int(item.get("steps") or 0), "tools": len(tools),
                "answer_chars": len(answer), "cites": bool(ids_by_helper[name])}
+        traces = item.get("tool_traces") or []
+        report = item.get("verification_report") or {}
+        successes = report.get("observations", sum(t.get("ok") is True for t in traces))
+        row["observations"] = successes
+        row["partial"] = bool(item.get("partial") or item.get("salvaged"))
+        row["unverified"] = report.get("ungrounded_ids", [])[:8]
+        if tools and not successes:
+            flags.append(f"{name} returned no confirmed tool observations. Verify its claims independently.")
         if item.get("tier") is not None:
             row["tier"] = int(item["tier"])
         if item.get("jobs_used"):
@@ -804,7 +829,21 @@ def compose(results: list[dict]) -> dict:
                                 f"Numeric divergence on {metric}: {first} reported {div['a_val']} while "
                                 f"{second} reported {div['b_val']} — verify which tool result is authoritative."
                             )
-    out: dict = {"helpers": helpers, "pairs": pairs[:6], "flags": flags[:10]}
+    follow_up = []
+    for row in helpers:
+        if not row["ok"] or row["partial"]:
+            action = "Check retained observations and finish only the missing part of the brief."
+        elif row["unverified"]:
+            action = "Verify unsupported references against primary results or omit them."
+        elif not row["observations"]:
+            action = "Treat as interpretation only. Check factual claims against a source."
+        else:
+            continue
+        follow_up.append({"helper": row["codename"], "action": action, "ids": row["unverified"]})
+    for div in numeric_divergences[:6]:
+        follow_up.append({"helpers": [div["a"], div["b"]], "metric": div["metric"],
+                          "action": "Check the original values and units before merging the answers."})
+    out: dict = {"helpers": helpers, "pairs": pairs[:6], "flags": flags[:10], "follow_up": follow_up}
     if shared_ids:
         out["shared_ids"] = sorted(shared_ids)[:12]
     if numeric_divergences:
@@ -821,6 +860,9 @@ def delegate_result(results: list[dict], *, ctx: ToolContext | None = None, save
     out = {"ok": (ok > 0) or (salvaged > 0), "results": results,
            "summary": summary,
            "verification": compose(results)}
+    out["partial"] = ok < len(results) or any(row.get("partial") for row in results)
+    if not out["ok"]:
+        out["error"] = "No helper completed. Inspect individual errors before retrying."
     if save and ctx is not None and results:
         briefs, events = save_answers(ctx, results)
         if briefs:

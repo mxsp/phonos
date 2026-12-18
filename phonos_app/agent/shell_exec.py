@@ -50,6 +50,18 @@ class ShellUnavailable(Exception):
     """The shell cannot be used (not an admin, no Docker, …)."""
 
 
+def execution_settings(settings: dict, user: dict, *, project: bool = False) -> dict:
+    """Resolve the same worker policy for chat, direct tools and session warmup."""
+    admin = bool(user.get("is_admin"))
+    users_allowed = bool(settings.get("sandbox_users", True))
+    return {
+        "shell_enabled": bool(settings.get("shell_enabled", True)) and (admin or users_allowed),
+        "exec_backend": "sandbox" if project or not admin else settings.get("exec_backend") or "sandbox",
+        "sandbox_network": bool(settings.get("sandbox_network" if admin else "sandbox_users_network")),
+        "sandbox_users": users_allowed,
+    }
+
+
 def availability(is_admin: bool, backend: str = "shell", users_allowed: bool = True) -> dict:
     """Can this user run code? The Phonos Shell (``backend="shell"``, carries the user's Phonos token and the
     phonos CLI) is for administrators only. The isolated sandbox (``backend="sandbox"``: no network for
@@ -93,7 +105,34 @@ def _get_archive(cid: str, path: str = WORKDIR) -> bytes | None:
     return raw
 
 
-def _demux(buffer: bytearray, out: list[bytes]) -> bytearray:
+class _OutputWindow:
+    """Capture the beginning and the actual end with bounded memory."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.total = 0
+        self.head = bytearray()
+        self.tail = bytearray()
+
+    def append(self, chunk: bytes) -> None:
+        self.total += len(chunk)
+        take = min(len(chunk), self.limit // 2 - len(self.head))
+        self.head.extend(chunk[:take])
+        self.tail.extend(chunk[take:])
+        excess = len(self.tail) - (self.limit - self.limit // 2)
+        if excess > 0:
+            del self.tail[:excess]
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > self.limit
+
+    def text(self) -> str:
+        separator = "\n… (output truncated) …\n".encode() if self.truncated else b""
+        return (self.head + separator + self.tail).decode("utf-8", "replace")
+
+
+def _demux(buffer: bytearray, out: list[bytes] | _OutputWindow) -> bytearray:
     """Split Docker's multiplexed stream frames (8-byte header) into payloads."""
     while len(buffer) >= 8:
         stream_type = buffer[0]
@@ -150,19 +189,18 @@ def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, 
     if code not in ("101", "200"):
         sock.close()
         raise cm.DockerError(500, f"exec start: {status_line}")
-    chunks: list[bytes] = []
-    pending = _demux(bytearray(rest), chunks)
-    total = sum(len(c) for c in chunks)
-    truncated = False
-    deadline = time.monotonic() + timeout_s + 15
+    # Keep draining the socket even after hitting the display budget. Closing it
+    # early loses the final diagnostic and can race the workspace sync.
+    output = _OutputWindow(MAX_OUTPUT)
+    pending = _demux(bytearray(rest), output)
+    started = time.monotonic()
+    deadline = started + timeout_s + 15
     stopped = False
     sock.settimeout(1.0)
     try:
-        while True:
+        while time.monotonic() < deadline:
             if should_stop and should_stop():
                 stopped = True
-                break
-            if time.monotonic() > deadline:
                 break
             try:
                 data = sock.recv(65536)
@@ -171,21 +209,9 @@ def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, 
             if not data:
                 break
             pending.extend(data)
-            before = len(chunks)
-            pending = _demux(pending, chunks)
-            for chunk in chunks[before:]:
-                total += len(chunk)
-            if total > MAX_OUTPUT * 4:
-                truncated = True
-                break
+            pending = _demux(pending, output)
     finally:
         sock.close()
-    output = b"".join(chunks).decode("utf-8", "replace")
-    if len(output) > MAX_OUTPUT:
-        head_part = output[: MAX_OUTPUT // 2]
-        tail_part = output[-MAX_OUTPUT // 2:]
-        output = head_part + "\n… (output truncated) …\n" + tail_part
-        truncated = True
     exit_code = None
     for _ in range(10):
         state = cm.client().json("GET", f"/exec/{exec_id}/json")
@@ -193,8 +219,10 @@ def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, 
             exit_code = state.get("ExitCode")
             break
         time.sleep(0.2)
-    timed_out = exit_code == 137
-    return {"exit_code": exit_code, "output": output, "truncated": truncated,
+    # SIGKILL can also be an OOM kill. An early exit 137 is not a timeout.
+    timed_out = not stopped and exit_code == 137 and time.monotonic() - started >= timeout_s - 0.5
+    return {"exit_code": exit_code, "output": output.text(), "truncated": output.truncated or bool(pending),
+            "output_bytes": output.total,
             "timed_out": timed_out, "stopped": stopped}
 
 

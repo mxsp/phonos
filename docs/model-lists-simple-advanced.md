@@ -44,7 +44,7 @@ Local = deployable from Model Library on your own Docker host.
 | **Boltz-2** (`type-9`) | yes, active | – | yes | yes | MIT. Only model here with predicted **binding affinity**. |
 | **OpenFold3** (`openfold3`) | yes, active | – | yes (40 GB VRAM) | yes (gated HF weights) | Apache-2.0. AlphaFold 3-class; proteins, DNA/RNA, ligands. |
 | **Chai-1** (`chai1`) | – | – | yes (Blackwell-ready) | yes | Apache-2.0. Complexes with proteins, nucleic acids, glycans and ligands. |
-| **AlphaFold 3** (Google DeepMind) | – | weights on request | **no** (databases too large) | yes | CC-BY-NC-SA, non-commercial. Local only. |
+| **AlphaFold 3** (Google DeepMind) | – | weights on request | **no** (databases too large) | yes | Apache-2.0 code, non-commercial weights. Local only. |
 | **AlphaFold2 / ColabFold** (`alphafold2`) | retired NVIDIA endpoint | (DeepMind origin) | yes (Blackwell-ready) | yes | Single chains or multimer via `A:B` chains / `sequences`; self-hosted or FyreFly Cloud. |
 | **ESMFold** (`esmfold`) | retired NVIDIA endpoint | – | yes | yes | MIT. Fast, no MSA; self-hosted or FyreFly Cloud. |
 | OmegaFold | – | – | yes | yes | Apache-2.0. No MSA. |

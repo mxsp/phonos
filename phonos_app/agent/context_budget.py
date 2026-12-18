@@ -13,10 +13,23 @@ import re
 
 _WS_RE = re.compile(r"\s+")
 _KEEP_KEYS = (
-    "ok", "status", "error", "summary", "id", "job_id", "file_id", "project_id",
+    "ok", "error_kind", "exit_code", "timed_out", "stopped", "truncated", "status", "error", "summary", "id", "job_id", "file_id", "project_id",
     "pdb_id", "pmid", "doi", "accession", "chembl_id", "artifact_uid", "model", "path",
     "lead_id", "entry_key", "node_key", "campaign_id", "evidence_tier", "staging_dir",
 )
+
+
+def helper_sources(payload: dict) -> list[str]:
+    """Only keep matches to numbered observations from completed helpers."""
+    labels = []
+    for row in payload.get("results") or []:
+        if not isinstance(row, dict) or not row.get("ok") or row.get("partial"):
+            continue
+        report = row.get("verification_report")
+        sources = report.get("sources") if isinstance(report, dict) else None
+        if isinstance(sources, dict):
+            labels.extend(label for label, indices in sources.items() if indices)
+    return list(dict.fromkeys(labels))
 
 
 def _is_harness_note(message: dict) -> bool:
@@ -185,9 +198,11 @@ def compact_turn(messages: list[dict], budget_chars: int, *, keep_recent: int = 
         try:
             parsed = json.loads(content)
             if isinstance(parsed, dict):
+                if (message.get("_name") or message.get("name")) in {"delegate_task", "delegate_parallel"}:
+                    preserved["helper_sources"] = [s for s in helper_sources(parsed) if len(s) <= 120][:16]
                 for key in _KEEP_KEYS:
                     val = parsed.get(key)
-                    if val not in (None, "", [], {}):
+                    if isinstance(val, (str, int, float, bool)) and val != "":
                         preserved[key] = str(val)[:500] if isinstance(val, str) else val
         except (TypeError, ValueError):
             pass
@@ -195,7 +210,7 @@ def compact_turn(messages: list[dict], budget_chars: int, *, keep_recent: int = 
             "elided": True,
             "tool": message.get("_name") or "",
             "chars": len(content),
-            "head": content[:600],
+            "head": content[:240] if preserved else content[:600],
             "note": "Older result shortened to fit the context budget. Call the tool again if you need it.",
         }
         if preserved.get("summary"):
@@ -203,6 +218,8 @@ def compact_turn(messages: list[dict], budget_chars: int, *, keep_recent: int = 
         if preserved:
             stub_obj["keys"] = preserved
         stub = json.dumps(stub_obj, ensure_ascii=False)
+        if len(stub) >= len(content):
+            continue
         out[index] = {**message, "content": stub}
         total -= len(content) - len(stub)
         elided += 1

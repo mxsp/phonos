@@ -622,3 +622,31 @@ def test_database_import_into_project(project, monkeypatch):
     assert {"2CRN.pdb", "3CRN.pdb"} <= set(_project_files(pid))
     status, data = _tool(client, "database_import", {"database": "pdb", "identifier": "1CRN"})
     assert status == 400 and "project" in data["message"]
+
+
+def test_worker_sandbox_policy_from_open_to_run(cowork, monkeypatch):
+    from phonos_app.agent import shell_exec
+    from phonos_app.helpers import sandbox_container
+
+    client, ids, login = cowork
+    warmed, ran = [], []
+    monkeypatch.setattr(shell_exec.cm, "status", lambda: {"available": True})
+    monkeypatch.setattr(sandbox_container, "warm", lambda uid, **kw: warmed.append((uid, kw)))
+    monkeypatch.setattr(shell_exec, "run", lambda db, **kw: ran.append(kw) or {"exit_code": 0, "output": "42"})
+    client.put("/api/agent/settings", json={"exec_backend": "shell", "sandbox_network": True,
+                                           "sandbox_users_network": False, "sandbox_users": True})
+    login("cosci")
+    config = client.get("/api/agent/config").get_json()
+    assert config["execution"]["available"] and not config["shell"]["available"]
+    assert config["execution"]["exec_backend"] == "sandbox"
+    _chat(client)
+    assert warmed and warmed[-1][0] == ids["cosci"] and not warmed[-1][1]["network"]
+    status, data = _tool(client, "run_command", {"command": "echo 42"})
+    assert status == 200 and data["result"]["output"] == "42"
+    assert ran[-1]["backend"] == "sandbox" and not ran[-1]["network"]
+    login("coadmin")
+    client.put("/api/agent/settings", json={"sandbox_users": False})
+    login("cosci")
+    assert not client.get("/api/agent/config").get_json()["execution"]["available"]
+    assert _tool(client, "run_command", {"command": "echo 42"})[0] == 400
+    assert len(ran) == 1

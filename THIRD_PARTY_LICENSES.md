@@ -115,7 +115,7 @@ Code and weights often differ. `Commercial` refers to the model's own terms; Pho
 | Evo 2 | Apache-2.0 | Apache-2.0 (HF card) | yes | no | [code](https://github.com/ArcInstitute/evo2) · [weights](https://huggingface.co/arcinstitute/evo2_7b) · [paper](https://doi.org/10.1101/2025.02.18.638918) |
 | RFdiffusion | BSD-3-Clause | BSD-3-Clause per upstream, **verify** (SE(3)-Transformer / RoseTTAFold-derived parts not itemised) | yes (README) | no | [code](https://github.com/RosettaCommons/RFdiffusion) · [license](https://github.com/RosettaCommons/RFdiffusion/blob/main/LICENSE) · [paper](https://doi.org/10.1038/s41586-023-06415-8) |
 | OpenFold3 | Apache-2.0 | Apache-2.0, HF repo gated | yes | via Hugging Face | [code](https://github.com/aqlaboratory/openfold-3) · [weights](https://huggingface.co/OpenFold/OpenFold3) |
-| **AlphaFold 3** | CC-BY-NC-SA-4.0 | **AF3 Model Parameters Terms**: non-commercial organizations, request required, no redistribution | **no** | **yes** | [code](https://github.com/google-deepmind/alphafold3) · [request weights](https://forms.gle/svvpY4u2jsHEwWYS6) · [weights terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) · [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) · [AlphaFold Server](https://alphafoldserver.com) · [paper](https://doi.org/10.1038/s41586-024-07487-w) |
+| **AlphaFold 3** | Apache-2.0 | **AF3 Model Parameters Terms**: non-commercial organizations, request required, no redistribution | **no** | **yes** | [code](https://github.com/google-deepmind/alphafold3) · [request weights](https://forms.gle/svvpY4u2jsHEwWYS6) · [weights terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) · [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) · [AlphaFold Server](https://alphafoldserver.com) · [paper](https://doi.org/10.1038/s41586-024-07487-w) |
 | AlphaFold2 (via ColabFold) | Apache-2.0 (ColabFold MIT) | CC-BY-4.0 | yes | no | [AF2](https://github.com/google-deepmind/alphafold#model-parameters-license) · [ColabFold](https://github.com/sokrypton/ColabFold) · [paper](https://doi.org/10.1038/s41586-021-03819-2) |
 | Chai-1 | Apache-2.0 | Apache-2.0 | yes | no | [code](https://github.com/chaidiscovery/chai-lab) · [paper](https://doi.org/10.1101/2024.10.10.615955) |
 | Protenix (catalog only) | Apache-2.0 | Apache-2.0 for v0.5 / v1; **protenix-v2 weights proprietary** | conditional | no | [code](https://github.com/bytedance/Protenix) · [paper](https://doi.org/10.1101/2025.01.08.631967) |
@@ -140,7 +140,15 @@ Code and weights often differ. `Commercial` refers to the model's own terms; Pho
 | GenMol (NVIDIA NIM) | Apache-2.0 | **NVIDIA Open Model License** | conditional | yes | [code](https://github.com/NVIDIA-Digital-Bio/genmol) · [license](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) · [paper](https://arxiv.org/abs/2501.06158) |
 | **MolMIM** (NVIDIA NIM) | proprietary | **NVIDIA AI Foundation Models Community License**, "research and development only" | **no** | yes | [NGC page](https://catalog.ngc.nvidia.com/orgs/nvidia/clara/models/molmim) · [paper](https://arxiv.org/abs/2208.09016) |
 
-Changes against earlier versions of this file: ESMFold is MIT, not Apache-2.0 / CC-BY-4.0; DiffDock, ProteinMPNN, ProtT5, Chai-1 and AlphaFold2 are now confirmed against upstream; OmegaFold, GNINA, Uni-Mol, ChemBERTa-2 and DNABERT-2 are gated because no weights terms are stated; Protenix-v2 weights are proprietary.
+### Container license review
+
+All 29 model Dockerfiles were checked against the catalog. Of their linked source license files, 27 were reachable through GitHub. CellGemma and ProtGPT2 rely on Hugging Face pages that were unavailable during this review. Their entries retain the previously recorded information. Verify those pages and the terms of any separately distributed weights before use. This review covers the upstream code labels, not every dependency or historical image.
+
+- The current [AlphaFold 3 source license](https://github.com/google-deepmind/alphafold3/blob/main/LICENSE) is Apache-2.0. Its [parameter terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) and [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) still restrict use. Check the license at the selected revision for older builds.
+- The AlphaFold2 image combines [ColabFold under MIT](https://github.com/sokrypton/ColabFold/blob/main/LICENSE) and [AlphaFold under Apache-2.0](https://github.com/google-deepmind/alphafold/blob/main/LICENSE). Its parameters require attribution.
+- OmegaFold, GNINA, Uni-Mol, ChemBERTa-2 and DNABERT-2 require acceptance because the weight terms are unclear. Protenix-v2 weights are proprietary.
+
+The optional Ollama catalog lists [Qwen3 14B](https://ollama.com/library/qwen3:14b) and [Qwen3 Coder 30B](https://ollama.com/library/qwen3-coder:30b) under Apache-2.0. The registry was unavailable for this review. Confirm the selected tag and license when downloading. Phonos distributes neither set of weights.
 
 Databases and services used by the models:
 
@@ -195,7 +203,7 @@ Downloaded at image build time from the original sources and checked against SHA
 | Foldseek | GPL-3.0 | `deploy/models/foldseek` | Unmodified upstream binary downloaded at build time into its own container; no linking. | Same as above. |
 | MMseqs2 | GPL-3.0 | `deploy/databases/colabfold` | Unmodified static binary downloaded at build time, separate process. | Same as above. |
 | piper-tts, phonemizer, espeak-ng | GPL-3.0(-or-later) | `deploy/voice` (Copilot voice sidecar); piper-tts also in the opt-in `[voice]` extra | Unmodified PyPI packages installed at build time into their own container; Phonos sends text and receives WAV over HTTP, no linking. | Same as for GNINA. If you install the `[voice]` extra into a Phonos build you distribute, that build must comply with GPL-3.0. |
-| CC-BY-NC-SA / non-commercial assets | CC-BY-NC-SA-4.0 and others | AlphaFold 3 code & weights, AlphaGenome weights/API, Nucleotide Transformer | Not included in the repository. Gated in the product (acceptance required). | Never redistribute AF3 or AlphaGenome weights; keep share-alike for derivatives of NT. |
+| CC-BY-NC-SA / non-commercial assets | CC-BY-NC-SA-4.0 and others | AlphaFold 3 weights, AlphaGenome weights/API, Nucleotide Transformer | Not included in the repository. Gated in the product (acceptance required). | Never redistribute AF3 or AlphaGenome weights; keep share-alike for derivatives of NT. |
 
 No AGPL dependencies were found. The Phonos license is itself not OSI open source (source-available, non-commercial). Its non-commercial restriction applies to Phonos code only and does not change third-party licenses above.
 

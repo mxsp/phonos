@@ -380,9 +380,10 @@ def _salvage_work(
     if traces:
         ok_n = sum(1 for t in traces if t.get("ok", True))
         fail_n = len(traces) - ok_n
-        lines.append(f"\n## Verified tool results already collected ({ok_n} ok, {fail_n} failed)")
+        lines.append(f"\n## Tool observations (check before relying on them) ({ok_n} ok, {fail_n} failed)")
         budget = 9500
-        for idx, tr in enumerate(traces[:25], start=1):
+        # Preserve the latest diagnostic even when early previews exhaust the budget.
+        for idx, tr in reversed(list(enumerate(traces, start=1))[-25:]):
             name = str(tr.get("name") or "tool")
             status = "OK" if tr.get("ok", True) else "FAILED"
             args = tr.get("arguments") or {}
@@ -408,6 +409,31 @@ def _salvage_work(
     return "\n".join(lines)[:16000]
 
 
+def _trace_window(traces: list[dict]) -> list[dict]:
+    return traces[:8] + traces[-32:] if len(traces) > 40 else traces[:]
+
+
+def _evidence_report(answer: str, observations: list[tuple[int, str]]) -> dict:
+    """Map cited identifiers to numbered successful observations, never to the brief."""
+    from . import verifier
+
+    sources = {}
+    missing = []
+    observations_lower = [(idx, text.lower(), text) for idx, text in observations]
+    for kind, ids in verifier.extract_identifiers(answer).items():
+        for ident in sorted(ids):
+            if len(sources) + len(missing) >= 32:
+                break
+            label = f"{kind}:{ident}" if kind not in ("Library", "Artifact", "Job", "NCT", "ChEMBL") else ident
+            matches = [idx for idx, low, text in observations_lower if verifier._corpus_contains(low, text, kind, ident)]
+            if matches:
+                sources[label] = matches[:4]
+            else:
+                missing.append(label)
+    return {"sources": sources, "ungrounded_ids": missing, "observations": len(observations),
+            "critical_issues": ["No successful tool result supports " + label for label in missing[:4]]}
+
+
 def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile_id: str | None,
             model: str, web_enabled: bool, reasoning_effort: str | None, emit: Callable[[dict], None],
             should_stop: Callable[[], bool], sub_id: str, page_context: dict | None = None,
@@ -424,7 +450,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     any text arrived (the chat's own, normally); ``tool_mode`` is the settings' ``auto`` /
     ``native`` / ``text``.  ``parent_sub_id`` is set when spawned by a Tier-1 Team Lead.
     """
-    from . import context_budget, feedback, tool_tree, toolcalls
+    from . import context_budget, feedback, tool_tree, toolcalls, verifier
     from . import settings as agent_settings
     from . import tools as tool_registry
     from .db import independent_db
@@ -436,6 +462,9 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     codename = (codename or "").strip() or pick_codename()
     started = time.monotonic()
     current = {"profile_id": profile_id or None, "model": model, "label": endpoint or model}
+    def interrupted() -> bool:
+        return should_stop() or time.monotonic() - started >= SUB_TIMEOUT_S
+
     if _same_route(fallback, current):
         fallback = None
     fell_back: dict | None = None
@@ -475,6 +504,10 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     used: list[str] = []
     tool_traces: list[dict] = []
     partial_texts: list[str] = []
+    observations: list[tuple[int, str]] = []
+    failures: dict[str, int] = {}
+    corrected = False
+    monitor = feedback.TurnMonitor(max_steps=step_limit)
     usage_total: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
     error = ""
     steps = 0
@@ -487,7 +520,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     try:
         with app.app_context():
             with independent_db() as db:
-                extras = {"subagent": True, "web_enabled": web_enabled, "should_stop": should_stop}
+                extras = {"subagent": True, "web_enabled": web_enabled, "should_stop": interrupted}
                 if scope is not None:
                     extras["scope"] = scope
                 ctx = ToolContext(db=db, user_id=user["id"], is_admin=is_admin, chat_id=chat_id,
@@ -554,7 +587,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                         break
                     if progress is not None:
                         progress["steps"] = steps
-                    if should_stop() or time.monotonic() - started > SUB_TIMEOUT_S:
+                    if interrupted():
                         error = "stopped" if should_stop() else "timed out"
                         break
                     eff_budget = max(8000, sub_budget - (0 if text_tools else context_budget.tools_size(tools)))
@@ -573,6 +606,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                             "assistant from what you found, and say clearly what is missing.")})
                     while True:  # one model call; repeats after a switch of tool protocol, context compaction or route
                         text_parts, calls, raw_blocks, reasoning_text = [], [], None, ""
+                        finish_reason = ""
                         hold = toolcalls.StreamFilter()
                         pending = ""
                         last_flush = time.monotonic()
@@ -589,8 +623,8 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                                 info=info, reasoning_effort=reasoning_effort, max_tokens=max_tokens,
                                 tool_choice="none" if final else None,
                             )
-                            for event in (_until_stopped(sub_events, should_stop) if info else sub_events()):
-                                if should_stop():
+                            for event in (_until_stopped(sub_events, interrupted) if info else sub_events()):
+                                if interrupted():
                                     error = "stopped"
                                     break
                                 kind = event.get("type")
@@ -607,6 +641,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                                             pending = ""
                                             last_flush = time.monotonic()
                                 elif kind == "done":
+                                    finish_reason = event.get("finish_reason") or ""
                                     calls = event.get("tool_calls") or []
                                     raw_blocks = event.get("raw_blocks")
                                     reasoning_text = event.get("reasoning") or ""
@@ -645,15 +680,15 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                         if pending:
                             emit({"type": "subagent_delta", "sub_id": sub_id, "text": pending})
                         break
-                    if error or should_stop():
+                    if error or interrupted():
                         partial_chunk = "".join(text_parts).strip()
                         if partial_chunk:
                             partial_texts.append(partial_chunk)
-                        if should_stop() and not error:
+                        if interrupted() and not error:
                             error = "stopped"
                         break
                     content = "".join(text_parts)
-                    if not calls and not final and (toolcalls.has_text_call(content) or text_tools):
+                    if not calls and (toolcalls.has_text_call(content) or text_tools):
                         content, calls = toolcalls.extract_text_calls(
                             content, allowed_names | known, allow_fenced=text_tools
                         )
@@ -661,9 +696,31 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                     tail = hold.flush() if calls else (hold.flush() + hold.release())
                     if tail:
                         emit({"type": "subagent_delta", "sub_id": sub_id, "text": tail})
-                    if final:
-                        calls = []
+                    if final and calls:
+                        error = "The helper requested another tool on its final step."
+                        break
                     if not calls:
+                        if finish_reason in {"length", "max_tokens", "interrupted"} or not content.strip():
+                            if content.strip():
+                                partial_texts.append(content.strip())
+                            if not final and not corrected:
+                                corrected = True
+                                messages.append({"role": "assistant", "content": content or "(empty response)"})
+                                messages.append({"role": "user", "content":
+                                    "[harness] Your answer was incomplete. Give a shorter, complete summary with sources and gaps."})
+                                continue
+                            error = "The helper returned an incomplete answer."
+                            break
+                        report = _evidence_report(content, observations)
+                        if report["ungrounded_ids"] and not corrected and not final:
+                            corrected = True
+                            partial_texts.append(content)
+                            messages.append({"role": "assistant", "content": content})
+                            messages.append({"role": "user", "content":
+                                "[harness] Your draft cites identifiers absent from successful tool results. "
+                                "Check the sources, remove unsupported claims or label them unverified. "
+                                "Identifiers to check: " + ", ".join(report["ungrounded_ids"][:6])})
+                            continue
                         answer = content
                         break
                     if content.strip():
@@ -684,7 +741,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                         entry["_reasoning"] = reasoning_text
                     messages.append(entry)
                     for index, call in enumerate(calls):
-                        if should_stop():
+                        if interrupted():
                             error = "stopped"
                             break
                         fn = call.get("function") or {}
@@ -728,7 +785,11 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                                         if text_tools:
                                             apply_mode()
                                 args, issues = toolcalls.validate(args, spec.parameters)
-                                if issues:
+                                signature = toolcalls.call_signature(name, args)
+                                if failures.get(signature, 0) >= 2:
+                                    result = {"ok": False, "error": "This lookup failed twice. Change approach or report the gap."}
+                                    error_kind = "blocked_repeat"
+                                elif issues:
                                     valid = ", ".join(list((spec.parameters or {}).get("properties") or {})[:12])
                                     result = {
                                         "ok": False,
@@ -752,6 +813,14 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                         if not result.get("ok", True):
                             result["ok"] = False
                             feedback.annotate_error(result, error_kind)
+                        if interrupted():
+                            error = "stopped"
+                            break
+                        signature = toolcalls.call_signature(name, args or {})
+                        if not result.get("ok", True):
+                            failures[signature] = failures.get(signature, 0) + 1
+                        else:
+                            failures.pop(signature, None)
                         tool_dur = round(time.monotonic() - t0, 2)
                         used.append(name)
                         tool_idx = len(used)
@@ -786,6 +855,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                             "name": name,
                             "arguments": args if isinstance(args, dict) else {},
                             "ok": tool_ok,
+                            "error_kind": result.get("error_kind"),
                             "summary": tool_summary,
                             "preview": tool_preview[:1600],
                             "duration_s": tool_dur,
@@ -794,14 +864,26 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                               "name": name, "arguments": args if isinstance(args, dict) else {},
                               "ok": tool_ok, "summary": tool_summary, "preview": tool_preview,
                               "duration_s": tool_dur, "graph_changed": kg_changed})
-                        messages.append({"role": "tool", "tool_call_id": call_id, "_name": name,
-                                         "content": trim_result(result)})
+                        text = trim_result(result)
+                        messages.append({"role": "tool", "tool_call_id": call_id, "_name": name, "content": text})
+                        succeeded = tool_ok and not verifier._failed(result)
+                        monitor.record(steps, name, signature, succeeded, result)
+                        if succeeded and not result.get("reused"):
+                            observations.append((tool_idx, text))
+                            if len(observations) > 64:
+                                del observations[8]
+                    notes = [note for note in monitor.end_step(steps) if note.kind in {
+                        "recovery", "no_progress", "error_streak", "tool_failing", "repeat"}]
+                    if notes:
+                        messages.append({"role": "user", "content": feedback.render(notes)})
                 else:
                     error = error or "The subagent reached its step limit."
                     answer = answer or ("".join(text_parts) if steps else "")
     except Exception as exc:  # noqa: BLE001 - preserve all gathered tool outputs & partial notes on unexpected crash
         error = error or _scrub(f"Subagent crashed ({type(exc).__name__}): {exc}", (info or {}).get("api_key"))
     duration = round(time.monotonic() - started, 1)
+    if duration >= SUB_TIMEOUT_S and error == "stopped":
+        error = "timed out"
     finished_cleanly = bool(answer.strip()) and not error
     salvaged = False
     if not finished_cleanly and (partial_texts or tool_traces):
@@ -819,7 +901,10 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
         "ok": finished_cleanly,
         "partial": salvaged,
         "salvaged": salvaged,
-        "answer": answer.strip()[:16000], "error": error, "tools_used": used, "tool_traces": tool_traces[:40],
+        "answer": answer.strip()[:16000], "error": error, "tools_used": used,
+        "tool_traces": _trace_window(tool_traces),
+        "verification_report": _evidence_report(answer[:16000] if finished_cleanly else "", observations),
+        "corrected": corrected,
         "steps": steps, "duration_s": duration, "model": current["model"], "endpoint": current["label"], "usage": usage_total,
     }
     if fell_back:
@@ -827,6 +912,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     emit({"type": "subagent_done", "sub_id": sub_id, "codename": codename, "ok": result["ok"], "partial": salvaged,
           "error": error, "answer": result["answer"][:4000], "duration_s": duration, "tools_used": len(used),
           "tools_list": used, "steps": steps, "model": current["model"], "endpoint": current["label"],
+          "verification_report": result["verification_report"], "corrected": corrected,
           "fallback": bool(fell_back)})
     return result
 
@@ -847,6 +933,12 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
     events: "queue.Queue[dict]" = queue.Queue()
     results: dict[str, dict] = {}
     live_progress: dict[str, dict] = {}
+    deadline = time.monotonic() + SUB_TIMEOUT_S
+    cancelled = threading.Event()
+
+    def expired() -> bool:
+        return cancelled.is_set() or should_stop() or time.monotonic() >= deadline
+
     threads = []
     cap = max(1, int(max_parallel or MAX_PARALLEL))
     taken: set[str] = set(avoid_codenames or set())
@@ -874,7 +966,7 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
             "sub_id": sid, "codename": cname, "ok": False, "partial": bool(salvaged_ans),
             "salvaged": bool(salvaged_ans), "error": reason,
             "role": normalise_role(spec.get("role")), "task": task_txt,
-            "answer": salvaged_ans, "tools_used": used_list, "tool_traces": traces[:40],
+            "answer": salvaged_ans, "tools_used": used_list, "tool_traces": _trace_window(traces),
             "steps": int(prog.get("steps") or 0),
             "model": str(prog.get("model") or model), "endpoint": str(prog.get("endpoint") or ""),
         }
@@ -889,16 +981,16 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
                 app=app, user=user, task=str(spec.get("task") or ""), role=spec.get("role"),
                 context_text=str(spec.get("context") or ""), profile_id=route["profile_id"], model=route["model"],
                 web_enabled=web_enabled, reasoning_effort=reasoning_effort, emit=events.put,
-                should_stop=should_stop, sub_id=sub_id, page_context=page_context, max_tokens=max_tokens,
+                should_stop=expired, sub_id=sub_id, page_context=page_context, max_tokens=max_tokens,
                 scope=scope, chat_id=chat_id, endpoint=route["label"], fallback=fallback, tool_mode=tool_mode,
                 codename=cname, max_steps=sub_max_steps, alias_name=route["alias_name"], progress=prog,
                 parent_sub_id=parent_sub_id,
             )
         except Exception as exc:  # noqa: BLE001 - one failed helper must not break the turn or lose partial work
-            res = _salvage_from_progress(sub_id, cname, spec, f"Subagent failed: {exc}")
+            res = _salvage_from_progress(sub_id, cname, spec, _scrub(f"Subagent failed: {exc}"))
             results[sub_id] = res
             events.put({"type": "subagent_done", "sub_id": sub_id, "codename": cname, "ok": False,
-                        "partial": res["partial"], "error": str(exc), "answer": res["answer"][:4000],
+                        "partial": res["partial"], "error": res["error"], "answer": res["answer"][:4000],
                         "tools_used": len(res["tools_used"]), "tools_list": res["tools_used"],
                         "steps": res["steps"]})
 
@@ -910,13 +1002,14 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
     stop_seen_at: float | None = None
     while any(thread.is_alive() for thread in threads) or not events.empty():
         drained = False
-        while True:
+        for _ in range(128):
             try:
                 yield events.get_nowait()
                 drained = True
             except queue.Empty:
                 break
-        if should_stop():
+        if expired():
+            cancelled.set()
             if stop_seen_at is None:
                 stop_seen_at = time.monotonic()
             elif time.monotonic() - stop_seen_at > 1.5:
@@ -925,10 +1018,11 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
                 for idx, spec in enumerate(tasks[:cap]):
                     sid = f"{id_prefix}-{idx + 1}"
                     if sid not in results:
-                        res = _salvage_from_progress(sid, picked_names[idx], spec, "stopped")
+                        reason = "stopped" if should_stop() else "timed out"
+                        res = _salvage_from_progress(sid, picked_names[idx], spec, reason)
                         results[sid] = res
                         yield {"type": "subagent_done", "sub_id": sid, "codename": picked_names[idx],
-                               "ok": False, "partial": res["partial"], "error": "stopped",
+                               "ok": False, "partial": res["partial"], "error": reason,
                                "answer": res["answer"][:4000],
                                "tools_used": len(res["tools_used"]), "tools_list": res["tools_used"],
                                "steps": res["steps"]}

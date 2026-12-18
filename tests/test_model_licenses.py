@@ -125,7 +125,7 @@ def test_permissive_models_need_no_gate():
 
 def test_code_and_weights_licenses_that_differ_are_kept_apart():
     af3 = cat.CATALOG_BY_ID["alphafold3"]
-    assert af3["license_code"] == "CC-BY-NC-SA-4.0" and "Terms of Use" in af3["license_weights"]
+    assert af3["license_code"] == "Apache-2.0" and "Terms of Use" in af3["license_weights"]
     assert cat.CATALOG_BY_ID["prott5"]["license_weights"] == "AFL-3.0"
     assert cat.CATALOG_BY_ID["esmfold"]["license_code"] == "MIT"
     for mid in ("foldseek", "gnina"):

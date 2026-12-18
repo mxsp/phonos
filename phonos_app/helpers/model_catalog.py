@@ -134,7 +134,7 @@ CATALOG: List[Dict[str, Any]] = [
         "builtin_ids": [],
         "api_path": "/biology/deepmind/alphafold3/predict",
         "default_port": 8111,
-        "license": "CC-BY-NC-SA-4.0 code; weights under Google DeepMind's AlphaFold 3 terms (non-commercial)",
+        "license": "Apache-2.0 code; weights under Google DeepMind's AlphaFold 3 terms (non-commercial)",
         "weights": "Request access from Google DeepMind (forms.gle/svvpY4u2jsHEwWYS6; ~1 GB af3.bin.zst). Download at runtime via Model Library (authorized GCS / custom URL / private HF repo) after accepting terms, or mount read-only under Containers.",
         "code": "github.com/google-deepmind/alphafold3",
         "gpu": "required", "min_vram_gb": 40, "min_ram_gb": 64,

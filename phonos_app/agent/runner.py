@@ -243,11 +243,22 @@ def _transient(exc) -> bool:
 
 
 def _making_progress(monitor) -> bool:
-    """No error streak, and one of the last two steps produced new information."""
+    """Require fresh work or measurable progress in the last two steps."""
     if monitor.streak >= feedback.STREAK:
         return False
     recent = sorted(monitor.step_new)[-2:]
-    return any(monitor.step_new.get(s) for s in recent)
+    return any(s in monitor.useful_steps for s in recent)
+
+
+def _extension_size(monitor, block_steps: int) -> int:
+    """Spend a full block only on sustained progress, a short block on mixed results."""
+    recent = sorted(monitor.step_new)[-6:]
+    if not _making_progress(monitor):
+        return 0
+    useful = sum(s in monitor.useful_steps for s in recent)
+    if 2 * useful <= len(recent) or monitor.streak:
+        return min(block_steps, 3)
+    return block_steps
 
 
 def _now() -> datetime:
@@ -437,11 +448,15 @@ def _turn_start(messages: list[dict]) -> int:
 
 
 def _checkpoint(steps: int, plan, last_calls: list[dict], reason: str) -> dict:
+    # Store only typed references. Tool prose and command lines must not become system instructions.
+    recent = last_calls[-8:]
+    earlier = [c for c in last_calls[:-8] if c.get("refs") and c.get("ok")]
     return {
         "reason": reason,
         "steps": steps,
         "open_steps": [str(p.get("step"))[:200] for p in feedback.open_plan_steps(plan)][:12],
-        "last_calls": last_calls[-8:],
+        "last_calls": [{k: v for k, v in call.items() if k != "summary"} for call in recent],
+        "milestones": [{k: v for k, v in call.items() if k != "summary"} for call in earlier[-6:]],
         "ts": _now().isoformat(timespec="seconds"),
     }
 
@@ -488,7 +503,6 @@ def run_stream(
         # Tools default to the open entity: make the chat's project that entity unless the
         # page already points at something inside it (a job or file).
         context = dict(boundary.page(db, scope.project_id, context) or {})
-        settings = {**settings, "exec_backend": "sandbox"}  # the project's own container
         if not context.get("entity"):
             context["entity"] = {"type": "project", "id": scope.project_id, "label": scope.name}
     # Files attached to this message (uploaded into the chat's workspace by the composer).
@@ -595,20 +609,13 @@ def run_stream(
     max_steps = turn_steps(settings, free)
     # The prompt states the block size; extensions during the turn announce themselves.
     prompt_steps = max_steps
-    shell_enabled = bool(settings.get("shell_enabled", True))
-    shell_ready = False
-    if not is_admin:
-        # Non-admins: the isolated sandbox only (the Phonos Shell stays admin-only); internet only when the
-        # admin allows it for users (Pandora settings → "Internet in users' sandboxes").
-        settings = {**settings, "exec_backend": "sandbox",
-                    "sandbox_network": bool(settings.get("sandbox_users_network"))}
-    if shell_enabled and not onboarding_mode:
-        from .shell_exec import availability
+    from .shell_exec import availability, execution_settings
 
-        backend_now = str(settings.get("exec_backend") or "sandbox")
-        shell_ready = bool(availability(is_admin, backend_now if is_admin else "sandbox",
-                                        users_allowed=bool(settings.get("sandbox_users", True))).get("available"))
-    if shell_ready:
+    settings = {**settings, **execution_settings(settings, user, project=scope is not None)}
+    shell_enabled = settings["shell_enabled"]
+    shell_ready = shell_enabled and not onboarding_mode and bool(
+        availability(is_admin, settings["exec_backend"], users_allowed=settings["sandbox_users"]).get("available"))
+    if shell_ready and (scope is None or scope.writable):
         _warm_sandbox(settings, user, scope, force=is_baller)
     browser_ready = False
     if settings.get("browser_enabled") and web_enabled and not onboarding_mode:
@@ -853,6 +860,14 @@ def run_stream(
     last_calls: list[dict] = []
     had_checkpoint = bool(prefs.get("checkpoint"))
 
+    def save_progress(reason: str) -> None:
+        nonlocal had_checkpoint
+        if not last_calls:
+            return
+        store.set_prefs(db, user["id"], chat["id"], {
+            "checkpoint": _checkpoint(step, prefs.get("plan"), last_calls, reason)})
+        had_checkpoint = True
+
     def load_packs(new_packs) -> list[str]:
         """Load tool packs for this chat; returns the packs that were new."""
         nonlocal tools, known
@@ -966,11 +981,12 @@ def run_stream(
                     and model_calls < max_steps + EXTRA_MODEL_CALLS and _making_progress(monitor)):
                 # Long-horizon: the work is still moving, so keep going instead of stopping.
                 extensions += 1
-                max_steps += block_steps
+                extra = _extension_size(monitor, block_steps)
+                max_steps += extra
                 monitor.max_steps = max_steps
                 yield {"type": "notice", "text": (
                     f"Step limit reached while the work is still progressing; Pandora continues with "
-                    f"{block_steps} more steps (extension {extensions} of {max_extensions}).")}
+                    f"{extra} more steps (extension {extensions} of {max_extensions}).")}
             if step >= max_steps and not wrap_up:
                 # Step limit reached while the model still wanted tools: ask for a summary, no tools.
                 wrap_up = True
@@ -1185,6 +1201,7 @@ def run_stream(
                             db, chat["id"], "assistant", stored,
                             model=model, usage=usage, interrupted=True,
                         )
+                        save_progress("provider_error")
                         yield {"type": "error", "detail": detail, "code": code,
                                "message_id": message["id"]}
                         return
@@ -1929,12 +1946,15 @@ def run_stream(
                             ok = False
                 if not isinstance(result, dict):
                     result = {"ok": ok, "result": result}
+                if spec is not None and (spec.mutates or spec.approval):
+                    # Even a failed command can have written files before exiting.
+                    reuse.clear()
+                if ok:
+                    failures.pop(signature, None)
                 if not ok:
                     failures[signature] = failures.get(signature, 0) + 1
                     result["ok"] = False
                     feedback.annotate_error(result, error_kind)
-                elif spec is not None and (spec.mutates or spec.approval):
-                    reuse.clear()  # something changed: earlier reads may be stale
                 elif tool_registry.reusable(spec) and not result.get("reused") and signature not in reuse:
                     reuse[signature] = (step, {k: v for k, v in result.items() if not str(k).startswith("_")})
                 artifact_events = []
@@ -1984,7 +2004,15 @@ def run_stream(
                     tool_entry["_images"] = [img for img in images if isinstance(img, dict)][:4]
                 messages.append(tool_entry)
                 summary = result.get("summary") or result.get("error") or ""
-                last_calls.append({"tool": name, "ok": ok, "summary": str(summary)[:160]})
+                receipt = {"tool": name[:80], "step": step, "message_id": tool_message["id"],
+                           "ok": ok, "summary": str(summary)[:160]}
+                if not ok:
+                    receipt["error_kind"] = result["error_kind"]
+                elif not result.get("reused"):
+                    refs = feedback.result_refs(result)
+                    if refs:
+                        receipt["refs"] = refs
+                last_calls.append(receipt)
                 action = result.get("client_action")
                 if isinstance(action, dict) and action.get("type") == "plan":
                     prefs = store.set_prefs(db, user["id"], chat["id"], {"plan": action.get("steps")})
@@ -2061,6 +2089,8 @@ def run_stream(
                         yield {"type": "tools_loaded", "packs": added, "tool_count": len(tools)}
             if stopped:
                 break
+            if step % 5 == 0 or step == max_steps:
+                save_progress("in_progress")
             # -- system feedback for the next step ------------------------------------------
             eff_budget = effective_budget()
             ratio = (total_size(messages) / eff_budget) if eff_budget > 0 else None
@@ -2139,10 +2169,11 @@ def run_stream(
                             except Exception:  # noqa: BLE001
                                 db.rollback()
                         yield h_res.as_event()
-        if wrap_up:
-            prefs = store.set_prefs(db, user["id"], chat["id"], {
-                "checkpoint": _checkpoint(step, prefs.get("plan"), last_calls, "step_limit")})
-        elif had_checkpoint and not stopped:
+        if stopped:
+            save_progress("stopped")
+        elif wrap_up:
+            save_progress("step_limit")
+        elif had_checkpoint:
             prefs = store.set_prefs(db, user["id"], chat["id"], {"checkpoint": None})
         final_ctx_chars = total_size(messages) + tools_size(tools)
         final_ctx_budget = effective_budget()

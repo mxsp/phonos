@@ -260,3 +260,19 @@ Verifying it:
 ```bash
 .venv/bin/python -m pytest tests/test_agent_discovery_gate.py -q
 ```
+
+## Long runs and recovery
+
+The main loop saves a checkpoint every five tool steps, at a step limit, on cancellation and after a terminal provider error. A successful follow-up clears the checkpoint. Each save retains open plan steps, the last eight calls and up to six earlier calls with result identifiers. The message IDs refer to the current chat. A checkpoint is a guide for resuming on request. It cannot restore a process, guarantee a write committed or replay a tool.
+
+An extension requires fresh work in the last two steps. Cached reads, plan edits, incomplete helper batches and unchanged polls cannot earn more steps on their own. When at most half of the last six steps produced useful results, or the latest call failed, the next extension is capped at three steps. The existing overall limits still apply.
+
+## How to read helper reports
+
+The live helper card distinguishes references found in successful results from unsupported references. A match means that an identifier appeared in a result. It cannot establish the truth of a claim. Each helper can use one remaining step to revise an incomplete or unsupported answer. Two identical failures block another attempt during that delegation.
+
+The parent receives numbered source matches, missing identifiers and follow-up actions. It checks citations against those matches, excluding failed results, helper drafts and feedback messages. An interrupted group retains the completed siblings and reports partial work separately. The timeout stops waiting for an unresponsive tool after a short grace period. It cannot force an external service to cancel a request already sent.
+
+## Worker code execution
+
+Regular users can run commands, Python scripts and persistent Python sessions in an isolated sandbox. Eligible team leads can use Python in writable contexts. Leaf helpers remain read-only. Administrators manage runtime settings, images and the credentialed Phonos Shell. The worker network setting applies independently of the admin network setting. Check the exit code and the final diagnostic before relying on output, especially after truncation or a timeout.

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 
 COOLDOWN = 3
@@ -58,6 +59,11 @@ ERROR_HINTS = {
     "permission": "The user lacks access for this. Do not try other ways around the check; tell the user.",
     "timeout": "It took too long. Narrow the request, or tell the user it is still running.",
     "unavailable": "This feature is not available here. Tell the user what is missing and offer an alternative.",
+    "rate_limit": "Respect Retry-After. Work on an independent step until the provider is available.",
+    "resource": "Check memory or disk pressure. Reduce the workload before any retry.",
+    "dependency": "Check the selected runtime and its installed dependencies before retrying.",
+    "execution": "Inspect the final diagnostic, fix the cause, then run a focused check before claiming success.",
+    "interrupted": "Completion is unknown. Check for partial changes before retrying any action.",
     "tool_error": "Read the error, adjust once, or explain the problem to the user.",
 }
 
@@ -71,11 +77,17 @@ POLLING_TOOLS = {
 def classify_error(message: str) -> str:
     """A coarse category for a tool error message (used when the tool did not set one)."""
     text = (message or "").lower()
+    if "rate limit" in text or "too many requests" in text or "http 429" in text:
+        return "rate_limit"
+    if any(s in text for s in ("out of memory", "memoryerror", "no space left", "disk full")):
+        return "resource"
+    if "modulenotfounderror" in text or "no module named" in text or "command not found" in text:
+        return "dependency"
+    if any(s in text for s in ("permission", "access denied", "not have access", "not allowed",
+                               "forbidden", "read-only", "administrators only")):
+        return "permission"
     if "not found" in text or "no such" in text or "does not exist" in text or "unknown " in text:
         return "not_found"
-    if "permission" in text or "access" in text or "not allowed" in text or "forbidden" in text \
-            or "read-only" in text or "administrators only" in text:
-        return "permission"
     if "timed out" in text or "timeout" in text or "took too long" in text:
         return "timeout"
     if "not available" in text or "switched off" in text or "disabled" in text or "not configured" in text:
@@ -88,11 +100,25 @@ def annotate_error(result: dict, kind: str = "") -> dict:
     if not isinstance(result, dict) or result.get("ok", True):
         return result
     kind = kind or str(result.get("error_kind") or "") or classify_error(str(result.get("error") or ""))
+    if result.get("stopped"):
+        kind = "interrupted"
+    elif result.get("timed_out"):
+        kind = "timeout"
     if result.get("denied"):
         kind = "denied"
     result["error_kind"] = kind
     result.setdefault("hint", ERROR_HINTS.get(kind, ERROR_HINTS["tool_error"]))
     return result
+
+
+def result_refs(result: dict) -> dict:
+    """Small scalar handles only. Arbitrary output stays in the original tool message."""
+    refs = {}
+    for key in ("artifact_uid", "file_id", "job_id", "pmid", "doi", "exit_code"):
+        value = result.get(key)
+        if type(value) in (str, int) and re.fullmatch(r"[a-zA-Z0-9._:/-]{1,96}", str(value)):
+            refs[key] = value
+    return refs
 
 
 def result_hash(result) -> str:
@@ -163,6 +189,9 @@ class TurnMonitor:
     discovery_required: bool = False                           # important discovery task: gate recommended
     discovery_checked: bool = False                            # discovery_validation was called
     discovery_suggested: bool = False
+    # Track which steps produced useful evidence for a potential extension.
+    useful_steps: set = field(default_factory=set)
+    recent_failures: dict = field(default_factory=dict)
     _pending: list = field(default_factory=list)               # notes found while recording
 
     # -- recording ---------------------------------------------------------
@@ -181,18 +210,24 @@ class TurnMonitor:
             self.plan_updated_step = step
             self.plan_set_this_turn = True
         if ok:
+            if result.get("reused"):
+                return
             self.streak = 0
+            self.failures_by_tool.pop(name, None)
+            self.last_error_by_tool.pop(name, None)
+            self.recent_failures.pop(name, None)
             ignored = {"duration_ms", "waited_s"}
             if name == "wait_for_job":
                 ignored.add("summary")
             digest = result_hash({k: v for k, v in result.items() if k not in ignored})
             key = (signature, digest)
             first = self.seen_results.get(key)
-            if result.get("reused"):
-                return  # answered from this turn's cache: nothing new
             if first is None:
                 self.seen_results[key] = step
-                self.step_new[step] = True
+                if name != "update_plan" and not (name in DELEGATE_TOOLS and result.get("partial")):
+                    self.step_new[step] = True
+                    if name not in POLLING_TOOLS or result.get("finished"):
+                        self.useful_steps.add(step)
             elif name not in POLLING_TOOLS:
                 self._pending.append(Note("repeat", "info", (
                     f"{name} returned exactly the same result as in step {first}. You already have it; "
@@ -208,6 +243,7 @@ class TurnMonitor:
                     self.job_progress[job] = fp
                     if advanced:
                         self.step_new[step] = True
+                        self.useful_steps.add(step)
                     self.job_waits[job] = self.job_waits.get(job, 0) + 1
                     waits = self.job_waits[job]
                     if is_gpu_boot or advanced:
@@ -234,13 +270,17 @@ class TurnMonitor:
                                 "background: tell the user, and end the turn instead of waiting again.")))
             return
         # failure
+        kind = result.get("error_kind") or classify_error(str(result.get("error") or ""))
+        self.recent_failures[name] = kind
         self.streak += 1
         error = str(result.get("error") or "")[:240]
         self.last_error_by_tool[name] = error
         self.failures_by_tool.setdefault(name, set()).add(signature)
-        if result.get("error_kind") in ("denied", "approval_timeout", "blocked_repeat"):
+        if kind in ("denied", "approval_timeout", "blocked_repeat", "permission", "interrupted"):
             # Already handled by the result itself; a denial is not a reason to nag.
             return
+        if kind in ("resource", "dependency", "rate_limit", "execution", "timeout"):
+            self._pending.append(Note("recovery", "warn", f"{name} ({kind}). {ERROR_HINTS[kind]}"))
         if len(self.failures_by_tool[name]) >= STREAK:
             self._pending.append(Note("tool_failing", "warn", (
                 f"{name} has failed {len(self.failures_by_tool[name])} times with different arguments "
@@ -251,7 +291,8 @@ class TurnMonitor:
     def end_step(self, step: int, *, plan: list | None = None, context_ratio: float | None = None) -> list[Note]:
         notes = list(self._pending)
         self._pending.clear()
-        if self.streak >= STREAK:
+        if self.streak >= STREAK and not set(self.recent_failures.values()) <= {
+                "denied", "approval_timeout", "permission", "interrupted", "blocked_repeat"}:
             notes.append(Note("error_streak", "warn", (
                 f"The last {self.streak} tool calls failed. Pause and rethink: re-read the errors and hints, "
                 "check your assumptions (ids, file names, inputs), change the approach, or tell the user "

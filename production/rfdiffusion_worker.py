@@ -65,6 +65,7 @@ except ImportError:  # pragma: no cover - run as a package
     from production.nim_endpoints import nim_url as _nim_url, auth_headers as _auth_headers, key_missing as _key_missing, is_nvidia_url as _is_nvidia_url, post_read_timeout as _read_timeout, post_job as _post_job
 NVIDIA_API_BASE = _nim_url((), "RFDIFFUSION_API_BASE", "https://health.api.nvidia.com/v1/biology")
 RFDIFFUSION_ENDPOINT = _nim_url(("type-12",), "RFDIFFUSION_API_URL", f"{NVIDIA_API_BASE}/ipd/rfdiffusion/generate")
+NVIDIA_MAX_DIFFUSION_STEPS = 50
 NVIDIA_STATUS_ENDPOINT = os.environ.get("RFDIFFUSION_STATUS_URL", "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status")
 
 # Redis configuration
@@ -279,6 +280,15 @@ def call_rfdiffusion_api(
         "Content-Type": "application/json",
         "Accept": "application/json"
     }
+
+    # NVIDIA's hosted RFdiffusion rejects more than 50 steps ("Input should be less than or equal to 50", job of
+    # 2026-12-18); Phonos and the self-hosted container allow up to 200, so cap only for the hosted API.
+    if _is_nvidia_url(RFDIFFUSION_ENDPOINT) and int(diffusion_steps) > NVIDIA_MAX_DIFFUSION_STEPS:
+        logger.info("RFdiffusion: %s diffusion steps capped at %s for NVIDIA's hosted API",
+                    diffusion_steps, NVIDIA_MAX_DIFFUSION_STEPS)
+        diffusion_steps = NVIDIA_MAX_DIFFUSION_STEPS
+        if partial_T is not None:
+            partial_T = min(int(partial_T), diffusion_steps)
 
     payload = {
         "input_pdb": input_pdb,

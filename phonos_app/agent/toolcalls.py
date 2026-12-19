@@ -109,8 +109,8 @@ class ArgumentError(ValueError):
     """The arguments could not be read as a JSON object."""
 
 
-def _escape_control_chars_in_strings(text: str) -> str:
-    """Escape raw newlines/tabs inside JSON double-quoted string literals.
+def _repair_json(text: str) -> str:
+    """Remove structural trailing commas and escape control characters in JSON strings.
 
     Models frequently emit multi-line Markdown, HTML, or code inside JSON string
     values without escaping newlines; escaping only inside quoted strings rescues
@@ -119,8 +119,10 @@ def _escape_control_chars_in_strings(text: str) -> str:
     out: list[str] = []
     in_str = False
     escaped = False
-    for ch in text:
+    for index, ch in enumerate(text):
         if not in_str:
+            if ch == "," and _TRAILING_COMMA.match(text, index):
+                continue
             if ch == '"':
                 in_str = True
             out.append(ch)
@@ -164,11 +166,8 @@ def parse_arguments(raw) -> dict:
     if 0 <= first < last:
         candidates.append(unfenced[first:last + 1])
     for candidate in list(candidates):
-        cleaned = _TRAILING_COMMA.sub(r"\1", candidate)
-        if cleaned != candidate:
-            candidates.append(cleaned)
-        repaired = _escape_control_chars_in_strings(cleaned)
-        if repaired != cleaned:
+        repaired = _repair_json(candidate)
+        if repaired != candidate:
             candidates.append(repaired)
     for candidate in candidates:
         try:
@@ -357,7 +356,7 @@ def validate(arguments: dict, schema: dict | None) -> tuple[dict, list[str]]:
                 continue
         if expected == "array" and not isinstance(value, bool) and isinstance(value, (str, int, float, dict)):
             if isinstance(value, str) and value.strip().startswith("["):
-                arr_raw = _TRAILING_COMMA.sub(r"\1", value.strip())
+                arr_raw = _repair_json(value.strip())
                 try:
                     parsed = json.loads(arr_raw)
                     if isinstance(parsed, list):
@@ -533,7 +532,7 @@ def extract_text_calls(content: str, known, *, allow_fenced: bool = False) -> tu
     def json_body(body: str):
         body = _FENCE.sub("", body or "").strip()
         try:
-            return json.loads(_TRAILING_COMMA.sub(r"\1", body))
+            return json.loads(_repair_json(body))
         except (TypeError, ValueError):
             pass
         try:
@@ -576,7 +575,10 @@ def extract_text_calls(content: str, known, *, allow_fenced: bool = False) -> tu
     if not calls:
         return content, []
     cleaned = content
-    for start, end in sorted(spans, reverse=True):
+    # Patterns are grouped by syntax, but execution follows the source order.
+    # A JSON array owns one span regardless of how many calls it contains.
+    calls = [call for _, call in sorted(zip(spans, calls), key=lambda pair: pair[0])]
+    for start, end in sorted(set(spans), reverse=True):
         cleaned = cleaned[:start] + cleaned[end:]
     return _WRAPPERS.sub("", cleaned).strip(), calls
 

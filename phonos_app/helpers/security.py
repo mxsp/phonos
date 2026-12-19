@@ -577,6 +577,11 @@ def apply_security_headers(response):
                     'http://127.0.0.1:5000',
                 })
 
+            if request.path.startswith('/api/admin/'):
+                # Admin APIs (the relay's operator API needs no login on the LAN since 2026-12-19): no cross-site
+                # reads, not even from the Phonos websites; only the page's own origin.
+                allowed_origins = {request_origin}
+
             if origin.rstrip('/') in allowed_origins:
                 response.headers['Access-Control-Allow-Origin'] = origin
                 response.headers['Access-Control-Allow-Credentials'] = 'true'

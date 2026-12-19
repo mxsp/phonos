@@ -102,7 +102,7 @@ const examples = {
 function parseFASTA(text) {
     if (!text || !text.trim()) return '';
 
-    const lines = text.trim().split('\n');
+    const lines = text.trim().split(/\r\n|\r|\n/);
     let sequence = '';
 
     for (const line of lines) {

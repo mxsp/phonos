@@ -127,7 +127,7 @@ MODEL_INFO = {
     },
     'alphafold2': {
         'id': 'alphafold2',
-        'name': 'AlphaFold2',
+        'name': 'ColabFold (AlphaFold2)',
         'description': 'High-accuracy protein structure prediction from DeepMind',
         'type': 'structure_prediction',
         'input': 'protein_sequence',

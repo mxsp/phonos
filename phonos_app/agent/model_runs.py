@@ -1516,8 +1516,41 @@ def _artifact_text(ctx: ToolContext, job_ref: str, artifact: str, limit: int = M
     return text, chosen["name"]
 
 
+def _as_pdb(text: str) -> str:
+    """PDB text for a structure that may be mmCIF (Boltz-2, Chai-1 and AlphaFold write .cif).
+
+    The structure tools read PDB columns, so an mmCIF that was passed through came back as "no ATOM records"
+    (2026-12-18: DiffDock on a Boltz-2 result, 601 valid ATOM rows). Text that is not mmCIF, or cannot be converted
+    (PDB has one column for the chain id), is returned unchanged.
+    """
+    if "_atom_site." not in text:
+        return text
+    try:
+        from io import StringIO
+
+        from Bio.PDB import MMCIFParser, PDBIO
+
+        structure = MMCIFParser(QUIET=True).get_structure("input", StringIO(text))
+        if any(len(chain.id) > 1 for chain in structure.get_chains()):
+            return text
+        buffer = StringIO()
+        writer = PDBIO()
+        writer.set_structure(structure)
+        writer.save(buffer)
+        pdb = buffer.getvalue()
+        return pdb if any(line.startswith(("ATOM", "HETATM")) for line in pdb.splitlines()) else text
+    except Exception:  # noqa: BLE001 - the caller reports what is wrong with the original text
+        return text
+
+
 def _structure_input(ctx: ToolContext, args: dict) -> tuple[str, str, str]:
-    """``(pdb_text, label, pdb_id)`` from one of the structure sources."""
+    """``(pdb_text, label, pdb_id)`` from one of the structure sources (mmCIF is converted to PDB)."""
+    text, label, pdb_id = _structure_source(ctx, args)
+    return _as_pdb(text), label, pdb_id
+
+
+def _structure_source(ctx: ToolContext, args: dict) -> tuple[str, str, str]:
+    """``(text, label, pdb_id)`` exactly as stored: PDB or mmCIF."""
     sources = [k for k in ("file_id", "workspace_path", "source_job_id", "pdb_id", "structure")
                if args.get(k) not in (None, "")]
     if len(sources) > 1:

@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# phonos-model — build, run and test a Phonos model container with one command.
+#
+# Works the same on this machine, on a GPU server, or on a rented cloud GPU (point DOCKER_HOST / --host at it):
+#
+#   ./phonos-model up chai1                       # auto: GPU if Docker sees one, right PyTorch wheel for it
+#   ./phonos-model up alphafold2 --msa colabfold  # AlphaFold2 (ColabFold) with the public ColabFold MSA server
+#   ./phonos-model test alphafold2                # one small real prediction + quality check
+#   ./phonos-model up chai1 --host ssh://ubuntu@203.0.113.7     # build and run on a cloud GPU VM over SSH
+#   ./phonos-model up chai1 --registry ghcr.io/fyrefly-systems  # pull a prebuilt image instead of a 10-minute build
+#   ./phonos-model down chai1 | logs chai1 | status | build chai1 | push chai1 --registry REG
+#
+# The container speaks the NVIDIA-BioNeMo-compatible API Phonos uses; in Phonos add it under
+# Model Library -> "Custom endpoint" (or let Phonos deploy it itself: same recipes, same flags).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CMD="${1:-help}"; shift || true
+MODEL=""; case "${1:-}" in -*|"") ;; *) MODEL="$1"; shift;; esac
+
+DEVICE=auto; TORCH_CUDA=""; PORT=""; MEMORY=""; REGISTRY="${PHONOS_MODEL_REGISTRY:-}"; TAG=""
+MSA=""; MSA_URL=""; EXPOSE=0; HOST_OPT=""; HF="${HF_TOKEN:-}"; NO_CACHE=0; RUN_ENV=(); TEST_ARGS=()
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; cat <<'EOF'
+
+Options
+  --device auto|cuda|cpu   default auto (cuda when Docker can start a container with --gpus all)
+  --torch-cuda cu124|cu128 PyTorch wheel; default from the GPU: Blackwell (compute capability >= 10) -> cu128, else cu124
+  --port N                 host port (default: the model's port in README.md, bound to 127.0.0.1)
+  --expose                 bind 0.0.0.0 instead of 127.0.0.1 (models have NO authentication: trusted networks only)
+  --memory GB              container RAM limit (default: 80 % of the Docker host; "0" = none, for dedicated cloud GPUs)
+  --registry REG --tag T   try REG/phonos-model-<id>:<tag> first (default tag = the torch wheel, e.g. cu128)
+  --msa none|colabfold     AlphaFold2 default MSA source (colabfold = public server, SENDS THE SEQUENCE OUT)
+  --msa-url URL            AlphaFold2: your own Phonos ColabFold database container
+  --env KEY=VALUE          extra container variable (repeatable)
+  --hf-token TOKEN         Hugging Face token for gated models (or HF_TOKEN in the environment)
+  --host URL               Docker host to use, e.g. ssh://user@gpu-vm (sets DOCKER_HOST)
+  --no-cache               docker build --no-cache
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --device) DEVICE="$2"; shift 2;; --torch-cuda) TORCH_CUDA="$2"; shift 2;; --port) PORT="$2"; shift 2;;
+    --expose) EXPOSE=1; shift;; --memory) MEMORY="$2"; shift 2;; --registry) REGISTRY="${2%/}"; shift 2;;
+    --tag) TAG="$2"; shift 2;; --msa) MSA="$2"; shift 2;; --msa-url) MSA_URL="$2"; shift 2;;
+    --env) RUN_ENV+=("$2"); shift 2;; --hf-token) HF="$2"; shift 2;; --host) HOST_OPT="$2"; shift 2;;
+    --no-cache) NO_CACHE=1; shift;; -h|--help) usage; exit 0;; *) TEST_ARGS+=("$1"); shift;;
+  esac
+done
+[ -n "$HOST_OPT" ] && export DOCKER_HOST="$HOST_OPT"
+
+say() { printf '\033[1m%s\033[0m\n' "$*" >&2; }
+die() { printf 'phonos-model: %s\n' "$*" >&2; exit 1; }
+need_model() {
+  [ -n "$MODEL" ] || die "which model? e.g. chai1, alphafold2 (folders in $HERE)"
+  [ -f "$HERE/$MODEL/Dockerfile" ] || die "no recipe $HERE/$MODEL/Dockerfile (models: $(cd "$HERE" && ls -d */ | tr -d / | grep -vE '^(common|__pycache__)$' | tr '\n' ' '))"
+}
+command -v docker >/dev/null || die "Docker is not installed (https://docs.docker.com/engine/install/)"
+docker info >/dev/null 2>&1 || die "cannot talk to Docker${DOCKER_HOST:+ at $DOCKER_HOST} (is it running? are you in the docker group?)"
+
+IMAGE() { echo "phonos/model-$MODEL"; }
+NAME() { echo "phonos-model-$MODEL"; }
+default_port() { awk -F'|' -v id="\`$MODEL\`" '{gsub(/ /,"",$2); if ($2==id) {gsub(/[ `]/,"",$4); print $4; exit}}' "$HERE/README.md" 2>/dev/null; }
+api_path() { sed -n 's/.*create_app([^,]*, *"\(\/[^"]*\)".*/\1/p' "$HERE/$MODEL/server.py" | head -1; }
+
+# Can this Docker host start GPU containers?  Prints the GPU's compute capability(ies) on success.
+gpu_caps() {
+  docker run --rm --gpus all --entrypoint nvidia-smi python:3.11-slim --query-gpu=compute_cap --format=csv,noheader 2>/dev/null \
+    || { [ -z "${DOCKER_HOST:-}" ] && nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null; } || true
+}
+resolve_device() {
+  GPU_CAP=""
+  if [ "$DEVICE" = auto ] || [ "$DEVICE" = cuda ]; then
+    GPU_CAP="$(gpu_caps | sort -rn | head -1 | tr -d ' ')"
+    if [ -z "$GPU_CAP" ]; then
+      [ "$DEVICE" = cuda ] && die "no NVIDIA GPU visible to Docker. Install the NVIDIA driver + container toolkit (nvidia-ctk runtime configure --runtime=docker) or use --device cpu."
+      DEVICE=cpu
+    else DEVICE=cuda; fi
+  fi
+  if [ "$DEVICE" = cuda ] && [ -z "$TORCH_CUDA" ]; then
+    case "$GPU_CAP" in 1[0-9].*|[2-9][0-9].*) TORCH_CUDA=cu128;; "") TORCH_CUDA=cu128;; *) TORCH_CUDA=cu124;; esac
+  fi
+  [ "$DEVICE" = cpu ] && TORCH_CUDA="${TORCH_CUDA:-cu124}"
+  TAG="${TAG:-$TORCH_CUDA}"
+  say "device=$DEVICE${GPU_CAP:+ (compute capability $GPU_CAP)} torch=$TORCH_CUDA"
+}
+
+cmd_build() {
+  need_model; resolve_device
+  local img; img="$(IMAGE)"
+  if [ -n "$REGISTRY" ] && [ "$DEVICE" = cuda ]; then
+    say "pulling $REGISTRY/phonos-model-$MODEL:$TAG"
+    if docker pull "$REGISTRY/phonos-model-$MODEL:$TAG"; then docker tag "$REGISTRY/phonos-model-$MODEL:$TAG" "$img"; return 0; fi
+    say "not in the registry; building from the recipe"
+  fi
+  say "building $img (first build downloads several GB; PyTorch + CUDA libraries)"
+  local flags=(--pull -t "$img" --build-arg "DEVICE=$DEVICE" --build-arg "TORCH_CUDA=$TORCH_CUDA" -f "$HERE/$MODEL/Dockerfile")
+  [ "$NO_CACHE" = 1 ] && flags+=(--no-cache)
+  docker build "${flags[@]}" "$HERE"
+}
+
+host_mem_gb() { docker info --format '{{.MemTotal}}' | awk '{printf "%d", $1/1073741824}'; }
+
+cmd_up() {
+  need_model; cmd_build
+  local name img port bind mem; name="$(NAME)"; img="$(IMAGE)"
+  port="${PORT:-$(default_port)}"; port="${port:-8100}"
+  bind=127.0.0.1; [ "$EXPOSE" = 1 ] && bind=0.0.0.0
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  local run=(run -d --name "$name" -p "$bind:$port:8000" -v "phonos-model-$MODEL-cache:/cache" --label "phonos.model=$MODEL"
+             -e "PHONOS_DEVICE=$DEVICE" -e PHONOS_SKIP_WARMUP_IF_CACHED=1 --restart no --oom-score-adj 500 --pids-limit 4096)
+  # A memory limit protects a desktop PC from a model that eats all RAM; dedicated cloud GPUs pass --memory 0.
+  mem="${MEMORY:-$(( $(host_mem_gb) * 8 / 10 ))}"
+  [ "$mem" != 0 ] && run+=(--memory "${mem}g" --memory-swap "${mem}g")
+  [ "$DEVICE" = cuda ] && run+=(--gpus all --ipc host)
+  [ "$MODEL" = chai1 ] && [ "$DEVICE" = cuda ] && run+=(-e PHONOS_MIN_COMPUTE_CAPABILITY=8.0)
+  if [ "$MODEL" = alphafold2 ]; then
+    [ "$MSA" = colabfold ] && run+=(-e PHONOS_COLABFOLD_MSA_SERVER=1)
+    [ -n "$MSA_URL" ] && run+=(-e "PHONOS_MSA_URL=$MSA_URL")
+  fi
+  for kv in "${RUN_ENV[@]:-}"; do [ -n "$kv" ] && run+=(-e "$kv"); done
+  if [ -n "$HF" ]; then run+=(-e HF_TOKEN); export HF_TOKEN="$HF"; fi
+  say "starting $name on $bind:$port"
+  docker "${run[@]}" "$img" >/dev/null
+  wait_ready "$name" "$port"
+}
+
+# /v1/health/ready is 200 when the model is loaded, 503 while weights download. Fail fast on a dead container.
+wait_ready() {
+  local name="$1" port="$2" t0 state out code body err
+  say "waiting for the model to load (first start downloads weights: Chai-1 ~ 6 GB, AlphaFold2 ~ 4 GB)…"
+  t0=$(date +%s)
+  while :; do
+    state="$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo gone)"
+    if [ "$state" != running ]; then
+      docker logs --tail 40 "$name" >&2 || true
+      die "container is $state (exit $(docker inspect -f '{{.State.ExitCode}}' "$name" 2>/dev/null || echo ?))"
+    fi
+    out="$(docker exec "$name" curl -s -w '\n%{http_code}' http://127.0.0.1:8000/v1/health/ready 2>/dev/null || echo 000)"
+    code="${out##*$'\n'}"; body="${out%$'\n'*}"
+    [ "$code" = 200 ] && break
+    if [ "$code" = 503 ]; then
+      err="$(printf '%s' "$body" | sed -n 's/.*"error": *"\([^"]*\)".*/\1/p')"
+      if [ -n "$err" ]; then docker logs --tail 40 "$name" >&2 || true; die "model failed to load: $err"; fi
+    fi
+    if [ $(( $(date +%s) - t0 )) -gt "${PHONOS_READY_TIMEOUT:-3600}" ]; then
+      docker logs --tail 40 "$name" >&2 || true; die "not ready after ${PHONOS_READY_TIMEOUT:-3600} s"
+    fi
+    sleep 5
+  done
+  say "ready after $(( $(date +%s) - t0 )) s"
+  echo "  health : http://127.0.0.1:$port/v1/health/ready"
+  echo "  API    : http://127.0.0.1:$port$(api_path)"
+  [ -n "${DOCKER_HOST:-}" ] && echo "  remote : ssh -N -L $port:127.0.0.1:$port ${DOCKER_HOST#ssh://}   # then use the URLs above on this machine"
+  echo "  test   : $0 test $MODEL --port $port${MSA:+ --msa $MSA}"
+}
+
+cmd_test() {
+  need_model
+  local port="${PORT:-$(default_port)}"; port="${port:-8100}"
+  [ -n "${DOCKER_HOST:-}" ] && say "remote Docker host: open the SSH tunnel first (see 'up' output)"
+  exec python3 -I "$HERE/smoke_test.py" "$MODEL" "http://127.0.0.1:$port" ${MSA:+--msa "$MSA"} ${TEST_ARGS[@]+"${TEST_ARGS[@]}"}
+}
+
+cmd_status() { docker ps -a --filter label=phonos.model --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}\t{{.Image}}'; }
+cmd_down() { need_model; docker rm -f "$(NAME)"; }
+cmd_logs() { need_model; docker logs -f --tail 100 "$(NAME)"; }
+cmd_push() {
+  need_model; [ -n "$REGISTRY" ] || die "--registry REG is required (e.g. ghcr.io/fyrefly-systems; docker login first)"
+  resolve_device; local ref="$REGISTRY/phonos-model-$MODEL:$TAG"
+  docker tag "$(IMAGE)" "$ref" && docker push "$ref" && say "pushed $ref (use --registry $REGISTRY on any GPU host, or PHONOS_MODEL_REGISTRY=$REGISTRY in Phonos / the cloud pool)"
+}
+
+case "$CMD" in
+  up) cmd_up;; build) cmd_build;; test) cmd_test;; status) cmd_status;; down) cmd_down;; logs) cmd_logs;; push) cmd_push;;
+  help|-h|--help) usage;; *) usage; exit 1;;
+esac

@@ -20,10 +20,13 @@ public addresses on ports 80/443 only.
 from __future__ import annotations
 
 import hashlib
+import http.client
+import json
 import logging
 import os
 import secrets
 import threading
+import time
 from typing import Any, Dict, Optional, Tuple
 
 from . import container_manager as cm
@@ -180,6 +183,27 @@ def _token_of(info: Dict[str, Any]) -> str:
     return ""
 
 
+def _wait_ready(port: int, timeout: float = 10.0) -> None:
+    """Docker can accept connections before Chromium has finished launching."""
+    deadline = time.monotonic() + timeout
+    while True:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+        try:
+            conn.request("GET", "/health")
+            response = conn.getresponse()
+            if response.status == 200:
+                body = json.loads(response.read(4096))
+                if isinstance(body, dict) and body.get("ok") is True:
+                    return
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        finally:
+            conn.close()
+        if time.monotonic() >= deadline:
+            raise BrowserPreparing("Chromium did not become ready in time. Check the phonos-browser logs.")
+        time.sleep(0.2)
+
+
 def ensure() -> Tuple[str, str]:
     """``(base_url, token)`` of a running browser sidecar; builds/starts it when needed."""
     ext = external()
@@ -200,7 +224,9 @@ def ensure() -> Tuple[str, str]:
         token = _token_of(info)
         if not (info.get("State") or {}).get("Running"):
             api.json("POST", f"/containers/{info['Id']}/start", ok=(204, 304))
-    return f"http://127.0.0.1:{host_port()}", token
+    port = host_port()
+    _wait_ready(port)
+    return f"http://127.0.0.1:{port}", token
 
 
 def warm(*, build: bool = True) -> Dict[str, Any]:

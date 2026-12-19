@@ -21,7 +21,9 @@ import urllib.parse
 
 from ..helpers import data_crypto
 from ..helpers.library_templates import ollama_port
+from . import limits as _limits
 from . import providers as _providers
+from . import model_aliases as aliases_api
 from .db import as_dict, ensure_schema
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -36,7 +38,7 @@ MODEL_CACHE_SECONDS = 600
 TOOL_MODES = ("auto", "native", "text")
 EXEC_BACKENDS = ("sandbox", "shell")
 TOOL_LOADING = ("deferred", "all")
-MAX_STEPS_LIMIT = 60
+MAX_STEPS_LIMIT = 200
 
 DEFAULTS = {
     "provider_label": "Google Gemini",
@@ -82,17 +84,23 @@ DEFAULTS = {
     # quota-limited). Empty tier fields auto-discover model aliases named Helios / Prometheus.
     "tier_policy": "on",
     "tier_helios": "",
+    "tier_helios_fallbacks": "[]",
     "tier_prometheus": "",
+    "tier_prometheus_fallbacks": "[]",
     "tier_frontier_calls": "2",
     "enabled": "0",
     # Harness
     "harness_prompt": "",
+    # Editable time/step/character limits of subagents, Team Leads, lessons (JSON; see agent/limits.py).
+    "harness_limits": "",
     "tool_mode": "auto",
     "max_tokens": "8192",
     # Model calling: optional fallback when the main model fails after N retries.
     "fallback_profile": "",
     "fallback_model": "",
     "fallback_after_retries": "3",
+    # Ordered multi-provider fallback chain: JSON [{profile, model}] (alias refs allowed).
+    "fallback_chain": "",
     # Long-horizon work
     "history_turns": "8",
     "auto_continue": "1",
@@ -440,6 +448,22 @@ def key_providers() -> list[dict]:
 def key_status(db) -> list[dict]:
     """One row per cloud provider: where its key comes from, never the key itself."""
     rows = _read_rows(db)
+    # Which endpoints (main = "default", or profiles) run on each provider, so the UI can offer
+    # "Add as endpoint" for a key that no endpoint uses yet.
+    used_by: dict[str, list[str]] = {}
+    main_preset = provider_for_url(rows.get("base_url") or "")
+    if main_preset:
+        used_by.setdefault(main_preset["id"], []).append(DEFAULT_PROFILE)
+    for key in sorted(rows):
+        if not key.startswith(PROFILE_PREFIX):
+            continue
+        try:
+            item = json.loads(rows[key] or "{}")
+        except ValueError:
+            continue
+        preset_hit = provider_for_url(item.get("base_url") or "") if isinstance(item, dict) else None
+        if preset_hit and item.get("id"):
+            used_by.setdefault(preset_hit["id"], []).append(str(item["id"]))
     out = []
     for preset in key_providers():
         stored = _vault_read(rows, preset["id"])
@@ -454,6 +478,8 @@ def key_status(db) -> list[dict]:
             "env": bool(env),
             "source": "database" if stored else ("environment" if env else "none"),
             "set": bool(stored or env),
+            "endpoints": used_by.get(preset["id"], []),
+            "endpoint_ids": [pid for pid in used_by.get(preset["id"], []) if pid != DEFAULT_PROFILE],
         })
     return out
 
@@ -586,11 +612,13 @@ def read_settings(db) -> dict:
         "key_managed": False,
         "env_locked": bool(_env("PHONOS_AGENT_BASE_URL") or override),
         "harness_prompt": rows.get("harness_prompt") or "",
+        "harness_limits": _limits.refresh(rows.get("harness_limits")),
         "tool_mode": tool_mode if tool_mode in TOOL_MODES else "auto",
         "max_tokens": rows.get("max_tokens") or DEFAULTS["max_tokens"],
         "fallback_profile": rows.get("fallback_profile") or "",
         "fallback_model": rows.get("fallback_model") or "",
         "fallback_after_retries": max(0, min(10, _int_or(rows.get("fallback_after_retries"), int(DEFAULTS["fallback_after_retries"])))),
+        "fallback_chain": load_fallback_chain(rows.get("fallback_chain")),
         "history_turns": rows.get("history_turns") or DEFAULTS["history_turns"],
         "auto_continue": rows.get("auto_continue", DEFAULTS["auto_continue"]) == "1",
         "exec_backend": rows.get("exec_backend") if rows.get("exec_backend") in EXEC_BACKENDS
@@ -639,7 +667,9 @@ def read_settings(db) -> dict:
         "helios_profile": rows.get("helios_profile") or "",
         "helios_model": rows.get("helios_model") or "",
         "tier_policy": "off" if (rows.get("tier_policy") or DEFAULTS["tier_policy"]) == "off" else "on",
+        "tier_helios_fallbacks": aliases_api.clean_targets(rows.get("tier_helios_fallbacks")),
         "tier_helios": rows.get("tier_helios") or "",
+        "tier_prometheus_fallbacks": aliases_api.clean_targets(rows.get("tier_prometheus_fallbacks")),
         "tier_prometheus": rows.get("tier_prometheus") or "",
         "tier_frontier_calls": str(max(0, min(20, _int_or(
             rows.get("tier_frontier_calls"), int(DEFAULTS["tier_frontier_calls"]))))),
@@ -705,6 +735,59 @@ def public_settings(db) -> dict:
     return data
 
 
+def tier_updates(db, payload, aliases):
+    """Validate draft routing identically on preview and save."""
+    updates = {}
+    if "tier_policy" in payload:
+        value = payload.get("tier_policy")
+        mode = ("on" if value else "off") if isinstance(value, bool) else (_strip(value).lower() or "on")
+        if mode not in ("on", "off"):
+            raise SettingsError("The tier policy must be on or off.")
+        updates["tier_policy"] = mode
+    for tier_key in ("tier_helios", "tier_prometheus"):
+        if tier_key in payload:
+            value = _strip(payload.get(tier_key))
+            if len(value) > 250:
+                raise SettingsError("Tier target is too long.")
+            if aliases_api.is_alias_ref(value) and not aliases_api.lookup(aliases, value):
+                raise SettingsError("Choose an enabled alias for " + tier_key[5:].capitalize() + ".")
+            if "|" in value:
+                t_prof, _, t_model = value.partition("|")
+                t_prof, t_model = t_prof.strip(), t_model.strip()
+                if not t_model:
+                    raise SettingsError("A tier target needs a model (endpoint|model).")
+                if t_prof not in ("", DEFAULT_PROFILE) and not get_profile(db, t_prof):
+                    raise SettingsError(f"The endpoint profile of {tier_key} does not exist.")
+                value = f"{t_prof or DEFAULT_PROFILE}|{t_model}"
+            updates[tier_key] = value
+    if "tier_frontier_calls" in payload:
+        try:
+            calls = int(str(payload.get("tier_frontier_calls")).strip())
+        except (TypeError, ValueError) as exc:
+            raise SettingsError("Frontier-tier calls per turn must be a whole number (0-20).") from exc
+        if not 0 <= calls <= 20:
+            raise SettingsError("Frontier-tier calls per turn must be between 0 and 20.")
+        updates["tier_frontier_calls"] = str(calls)
+    for tier in ("tier_helios", "tier_prometheus"):
+        key = tier + "_fallbacks"
+        if key not in payload:
+            if tier in updates and updates[tier] != (_read_rows(db).get(tier) or ""):
+                updates[key] = "[]"
+            continue
+        raw = payload[key]
+        targets = aliases_api.clean_targets(raw)
+        if not isinstance(raw, list) or len(raw) != len(targets):
+            raise SettingsError("Each fallback needs a distinct endpoint and model.")
+        for target in targets:
+            profile = target["profile"]
+            if profile != DEFAULT_PROFILE and not get_profile(db, profile):
+                raise SettingsError("A fallback endpoint no longer exists.")
+            if updates.get(tier) == profile + "|" + target["model"]:
+                raise SettingsError("Remove the primary model from its fallback list.")
+        updates[key] = json.dumps(targets)
+    return updates
+
+
 def save_settings(db, user_id: int, payload: dict) -> dict:
     ensure_schema(db)
     allowed = {
@@ -739,15 +822,19 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         "helios_model",
         "tier_policy",
         "tier_helios",
+        "tier_helios_fallbacks",
         "tier_prometheus",
+        "tier_prometheus_fallbacks",
         "tier_frontier_calls",
         "enabled",
         "harness_prompt",
+        "harness_limits",
         "tool_mode",
         "max_tokens",
         "fallback_profile",
         "fallback_model",
         "fallback_after_retries",
+        "fallback_chain",
         "history_turns",
         "auto_continue",
         "exec_backend",
@@ -785,8 +872,20 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
             if pid != DEFAULT_PROFILE and not get_profile(db, pid):
                 raise SettingsError(f"Alias '{item['name']}' points to an unknown endpoint profile ({pid}).")
         updates["model_aliases"] = json.dumps(cleaned_aliases, ensure_ascii=False)
+    if "harness_limits" in payload:
+        try:
+            cleaned_limits = _limits.clean(payload.get("harness_limits"))
+        except _limits.LimitError as exc:
+            raise SettingsError(str(exc)) from exc
+        updates["harness_limits"] = json.dumps(cleaned_limits, sort_keys=True) if cleaned_limits else ""
+        _limits.refresh(cleaned_limits)
     if "harness_prompt" in payload:
-        updates["harness_prompt"] = str(payload.get("harness_prompt") or "").strip()[:32000]
+        cap = _limits.get("harness_prompt_chars")
+        text = str(payload.get("harness_prompt") or "").strip()
+        if len(text) > cap:
+            raise SettingsError(f"The harness instruction is {len(text):,} characters; the limit is {cap:,} "
+                                "(raise it under Limits & time budgets).")
+        updates["harness_prompt"] = text
     if "tool_mode" in payload:
         mode = _strip(payload.get("tool_mode")).lower() or "auto"
         if mode not in TOOL_MODES:
@@ -820,6 +919,21 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         updates["fallback_profile"] = profile_id
     if "fallback_model" in payload:
         updates["fallback_model"] = _strip(payload.get("fallback_model"))[:160]
+    if "fallback_chain" in payload:
+        chain = _validate_chain(db, payload.get("fallback_chain"), what="fallback chain")
+        updates["fallback_chain"] = json.dumps(chain)
+        head = chain[0] if chain else {"profile": "", "model": ""}
+        if "fallback_profile" not in payload:
+            updates["fallback_profile"] = "" if head["profile"] == DEFAULT_PROFILE else head["profile"]
+        if "fallback_model" not in payload:
+            updates["fallback_model"] = head["model"]
+    elif "fallback_profile" in payload or "fallback_model" in payload:
+        # An older client edits the single fallback: it becomes the head of the chain.
+        rest = load_fallback_chain(_read_rows(db).get("fallback_chain"))[1:]
+        head_p = updates.get("fallback_profile", "")
+        head_m = updates.get("fallback_model", "")
+        chain = ([{"profile": head_p or DEFAULT_PROFILE, "model": head_m}] if head_m else []) + rest
+        updates["fallback_chain"] = json.dumps(load_fallback_chain(chain))
     if "fallback_after_retries" in payload:
         try:
             n_fb = int(payload.get("fallback_after_retries"))
@@ -931,24 +1045,9 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         updates["helios_profile"] = profile_id
     if "helios_model" in payload:
         updates["helios_model"] = _strip(payload.get("helios_model"))[:160]
-    if "tier_policy" in payload:
-        value = payload.get("tier_policy")
-        mode = ("on" if value else "off") if isinstance(value, bool) else (_strip(value).lower() or "on")
-        if mode not in ("on", "off"):
-            raise SettingsError("The tier policy must be on or off.")
-        updates["tier_policy"] = mode
-    if "tier_helios" in payload:
-        updates["tier_helios"] = _strip(payload.get("tier_helios"))[:160]
-    if "tier_prometheus" in payload:
-        updates["tier_prometheus"] = _strip(payload.get("tier_prometheus"))[:160]
-    if "tier_frontier_calls" in payload:
-        try:
-            calls = int(str(payload.get("tier_frontier_calls")).strip())
-        except (TypeError, ValueError) as exc:
-            raise SettingsError("Frontier-tier calls per turn must be a whole number (0-20).") from exc
-        if not 0 <= calls <= 20:
-            raise SettingsError("Frontier-tier calls per turn must be between 0 and 20.")
-        updates["tier_frontier_calls"] = str(calls)
+    if any(key.startswith("tier_") for key in payload):
+        aliases = cleaned_aliases if "model_aliases" in payload else _model_aliases(_read_rows(db).get("model_aliases"))
+        updates.update(tier_updates(db, payload, aliases))
     if "hindsight_heavy_steps" in payload:
         try:
             heavy_steps = int(payload.get("hindsight_heavy_steps"))
@@ -991,7 +1090,7 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
         if not 0 <= temperature <= 2:
             raise SettingsError("Temperature must be between 0 and 2.")
         updates["temperature"] = str(temperature)
-    for name, low, high in (("max_steps", 1, MAX_STEPS_LIMIT), ("history_turns", 1, 50), ("timeout_s", 15, 900), ("history_messages", 4, 100),
+    for name, low, high in (("max_steps", 1, MAX_STEPS_LIMIT), ("history_turns", 1, 50), ("timeout_s", 15, 3600), ("history_messages", 4, 100),
                             ("context_chars", 8000, 2_000_000),
                             ("max_tokens", 256, 128000), ("sandbox_idle_minutes", 1, 1440)):
         if name in payload:
@@ -1005,7 +1104,26 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
     if "web_enabled" in payload:
         updates["web_enabled"] = "1" if payload.get("web_enabled") else "0"
     if "system_prompt" in payload:
-        updates["system_prompt"] = _strip(payload.get("system_prompt"))[:4000]
+        updates["system_prompt"] = _strip(payload.get("system_prompt"))[:_limits.get("operator_prompt_chars")]
+
+    # "★ Alias" as the endpoint without an alias silently ran on the main endpoint's default model.
+    rows_now = None
+    for p_key, m_key, what in (("orchestrator_profile", "orchestrator_model", "the orchestrator"),
+                               ("subagent_profile", "subagent_model", "the default agent"),
+                               ("fallback_profile", "fallback_model", "the fallback"),
+                               ("hindsight_profile", "hindsight_model", "the judge"),
+                               ("helios_profile", "helios_model", "the Helios visualizer")):
+        if p_key not in payload and m_key not in payload:
+            continue
+        if rows_now is None:
+            rows_now = _read_rows(db)
+        prof = updates.get(p_key, rows_now.get(p_key) or "")
+        model = updates.get(m_key, rows_now.get(m_key) or "")
+        if prof == "alias" and not _strip(model):
+            raise SettingsError(f"Pick an alias for {what} (alias:<id>), or choose an endpoint instead of ★ Alias.")
+    main_switch = None
+    if "base_url" in updates:
+        main_switch = _keep_routes_on_old_main(db, user_id, payload, updates)
 
     for key, value in updates.items():
         if key not in allowed:
@@ -1049,7 +1167,209 @@ def save_settings(db, user_id: int, payload: dict) -> dict:
                 ("api_key", sealed, user_id),
             )
     db.commit()
-    return public_settings(db)
+    out = public_settings(db)
+    if main_switch:
+        out["main_switch"] = main_switch
+    return out
+
+
+def load_fallback_chain(raw) -> list[dict]:
+    """Clean the stored global fallback chain: ``[{profile, model}]``, alias refs allowed, max 8."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else []
+        except ValueError:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        model = _strip(item.get("model"))[:160]
+        profile = _strip(item.get("profile"))[:80] or DEFAULT_PROFILE
+        if model.lower().startswith("alias:"):
+            profile = "alias"
+        elif profile == "alias":
+            model = "alias:" + model if model else ""
+        if not model or (profile, model) in seen:
+            continue
+        seen.add((profile, model))
+        out.append({"profile": profile, "model": model})
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _validate_chain(db, raw, *, what: str) -> list[dict]:
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list):
+        raise SettingsError(f"The {what} must be a list of {{profile, model}}.")
+    chain = load_fallback_chain(raw)
+    for item in chain:
+        prof = item["profile"]
+        if prof not in (DEFAULT_PROFILE, "alias") and not get_profile(db, prof):
+            raise SettingsError(f"The {what} names an endpoint that does not exist: {prof}.")
+    return chain
+
+
+def _base_norm(url) -> str:
+    return _strip(url).rstrip("/").lower()
+
+
+def _keep_routes_on_old_main(db, user_id: int, payload: dict, updates: dict) -> dict | None:
+    """Switching the main endpoint to another provider must not re-target every saved model.
+
+    Routes store a model id against the profile ``default`` (the main endpoint).  When the main
+    endpoint moves to a different base URL, every route that named a concrete model on the old
+    one would silently send that id to the new provider (HTTP 404 "model not found").  Instead,
+    the old main endpoint is kept as an endpoint profile and those routes, aliases, chains, tier
+    targets and the user model allow-list are re-pointed to it.  Routes without a model (they
+    mean "the endpoint's default model") keep following the main endpoint.  Settings the same
+    save sets explicitly are left alone.  Returns what moved, or None.
+    """
+    rows = _read_rows(db)
+    old_base = _strip(rows.get("base_url"))
+    new_base = updates.get("base_url") or ""
+    if not old_base or _base_norm(old_base) == _base_norm(new_base):
+        return None
+
+    def on_main(profile) -> bool:
+        return _strip(profile) in ("", DEFAULT_PROFILE)
+
+    def concrete(model) -> bool:
+        model = _strip(model)
+        return bool(model) and not model.lower().startswith("alias:")
+
+    plan: dict[str, str] = {}
+    moved: list[str] = []
+    pairs = (("orchestrator_profile", "orchestrator_model", "Orchestrator"),
+             ("subagent_profile", "subagent_model", "Default agent"),
+             ("fallback_profile", "fallback_model", "Fallback"),
+             ("hindsight_profile", "hindsight_model", "Judge"),
+             ("helios_profile", "helios_model", "Helios visualizer"))
+    targets = []
+    for p_key, m_key, label in pairs:
+        if p_key in payload or m_key in payload:
+            continue
+        if on_main(rows.get(p_key)) and concrete(rows.get(m_key)):
+            targets.append((p_key, label, _strip(rows.get(m_key))))
+    roles = load_agent_roles(rows.get("subagent_roles"))
+    role_hits = [] if "subagent_roles" in payload else [
+        r for r, e in roles.items() if on_main(e.get("profile")) and concrete(e.get("model"))]
+    chain = [] if "fallback_chain" in payload else load_fallback_chain(rows.get("fallback_chain"))
+    chain_hits = [i for i, e in enumerate(chain) if e["profile"] == DEFAULT_PROFILE and concrete(e["model"])]
+    from .model_aliases import parse as parse_aliases
+
+    aliases = [] if "model_aliases" in payload else parse_aliases(rows.get("model_aliases"))
+    alias_hits = [a for a in aliases if a["profile"] == DEFAULT_PROFILE
+                  or any(f["profile"] == DEFAULT_PROFILE for f in a.get("fallbacks") or [])]
+    from .model_aliases import lookup as lookup_alias
+
+    def tier_on_main(key) -> bool:
+        value = _strip(rows.get(key))
+        if key in payload or value == "@off" or not concrete(value):
+            return False
+        if "|" in value:
+            return value.startswith(DEFAULT_PROFILE + "|")
+        return lookup_alias(rows.get("model_aliases") or "", value) is None  # a bare model id
+
+    tier_chains = {key: aliases_api.clean_targets(rows.get(key))
+                   for key in ("tier_helios_fallbacks", "tier_prometheus_fallbacks") if key not in payload}
+    tier_chains = {key: chain for key, chain in tier_chains.items() if any(on_main(t["profile"]) for t in chain)}
+    tier_hits = [k for k in ("tier_helios", "tier_prometheus") if tier_on_main(k)]
+    users = [] if "user_models" in payload else _user_models(rows.get("user_models"))
+    user_hits = [u for u in users if on_main(u.get("profile"))]
+    if not (targets or role_hits or chain_hits or alias_hits or tier_hits or tier_chains or user_hits):
+        return None
+
+    # The profile that keeps the old main endpoint: an existing one on the same URL, else a new one.
+    keep_id = ""
+    for key, raw in rows.items():
+        if not key.startswith(PROFILE_PREFIX):
+            continue
+        try:
+            item = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        if isinstance(item, dict) and _base_norm(item.get("base_url")) == _base_norm(old_base):
+            keep_id = str(item.get("id") or "")
+            break
+    if not keep_id:
+        preset = provider_for_url(old_base) or next(
+            (p for p in PRESETS if _base_norm(p.get("base_url")) == _base_norm(old_base)), None)
+        base_id = preset["id"] if preset else ("main-" + (_providers.host_of(old_base) or "endpoint").replace(".", "-"))
+        base_id = "".join(ch for ch in base_id.lower() if ch.isalnum() or ch in "-_")[:36] or "previous-main"
+        keep_id, n = base_id, 2
+        while rows.get(PROFILE_PREFIX + keep_id):
+            keep_id, n = f"{base_id}-{n}", n + 1
+        old_key = _open_key(rows.get("api_key") or "") if rows.get("api_key") else ""
+        sealed = ""
+        if old_key:
+            try:
+                sealed = data_crypto.seal(PROFILE_KEY_LABEL, old_key)
+            except Exception:  # noqa: BLE001 - the vault key for the provider still applies
+                sealed = ""
+        item = {
+            "id": keep_id,
+            "label": (_strip(rows.get("provider_label")) or (preset or {}).get("label") or keep_id)[:80],
+            "base_url": old_base,
+            "models_url": _strip(rows.get("models_url")) or old_base.rstrip("/") + "/models",
+            "model": _strip(rows.get("model"))[:160],
+            "fast_model": "",
+            "api_key": sealed,
+        }
+        _upsert_setting(db, PROFILE_PREFIX + keep_id, json.dumps(item), user_id)
+        created = True
+    else:
+        created = False
+
+    for p_key, label, model in targets:
+        plan[p_key] = keep_id
+        moved.append(f"{label}: {model}")
+    if role_hits:
+        for role in role_hits:
+            roles[role] = {**roles[role], "profile": keep_id}
+            moved.append(f"Agent role {role}: {roles[role].get('model')}")
+        plan["subagent_roles"] = json.dumps(roles, sort_keys=True)
+    if chain_hits:
+        for i in chain_hits:
+            chain[i] = {**chain[i], "profile": keep_id}
+            moved.append(f"Fallback {i + 1}: {chain[i]['model']}")
+        plan["fallback_chain"] = json.dumps(chain)
+    if alias_hits:
+        for alias in aliases:
+            if alias["profile"] == DEFAULT_PROFILE:
+                alias["profile"] = keep_id
+                moved.append(f"Alias {alias['name']}: {alias['model']}")
+            for fb in alias.get("fallbacks") or []:
+                if fb["profile"] == DEFAULT_PROFILE:
+                    fb["profile"] = keep_id
+        plan["model_aliases"] = json.dumps(aliases, ensure_ascii=False)
+    for key, chain in tier_chains.items():
+        for target in chain:
+            if on_main(target["profile"]):
+                target["profile"] = keep_id
+        plan[key] = json.dumps(chain)
+    for key in tier_hits:
+        model = _strip(rows.get(key)).split("|", 1)[-1]
+        plan[key] = f"{keep_id}|{model}"
+        moved.append(f"{'Helios' if key == 'tier_helios' else 'Prometheus'} tier: {model}")
+    if user_hits:
+        for entry in users:
+            if on_main(entry.get("profile")):
+                entry["profile"] = keep_id
+        plan["user_models"] = json.dumps(users)
+        moved.append(f"User model list: {len(user_hits)} model(s)")
+    for key, value in plan.items():
+        if key in updates:
+            continue
+        _upsert_setting(db, key, value, user_id)
+    model_cache_clear()
+    return {"profile": keep_id, "created": created, "moved": moved,
+            "label": _strip(rows.get("provider_label")) or keep_id}
 
 
 def provider(db, profile_id: str | None = None) -> dict:
@@ -1524,6 +1844,10 @@ def delete_profile(db, profile_id: str) -> bool:
     kept = {role: entry for role, entry in roles.items() if entry.get("profile") != profile_id}
     if kept != roles:
         _upsert_setting(db, "subagent_roles", json.dumps(kept, sort_keys=True), None)
+    chain = load_fallback_chain(rows.get("fallback_chain"))
+    kept_chain = [entry for entry in chain if entry["profile"] != profile_id]
+    if kept_chain != chain:
+        _upsert_setting(db, "fallback_chain", json.dumps(kept_chain), None)
     db.commit()
     model_cache_clear()
     return bool(cursor.rowcount)

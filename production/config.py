@@ -1496,8 +1496,8 @@ class Config:
         {
             'id': 'alphafold2',
             'node_id': 'node-alphafold2',
-            'name': 'AlphaFold2 (ColabFold)',
-            'short_name': 'AlphaFold2',
+            'name': 'ColabFold (AlphaFold2)',
+            'short_name': 'ColabFold',
             'description': 'Predict protein structures and complexes with AlphaFold2 through ColabFold (self-hosted, FyreFly Cloud or NVIDIA NIM).',
             'task': 'protein_folding',
             'input_modes': ['sequence', 'file'],
@@ -1520,14 +1520,16 @@ class Config:
                     'label': 'MSA source (ColabFold / FyreFly Cloud)',
                     'type': 'select',
                     'required': False,
-                    'default': 'auto',
+                    'default': 'colabfold',
                     'options': [
                         {'value': 'auto', 'label': 'Server default (on FyreFly Cloud: no MSA)'},
-                        {'value': 'colabfold', 'label': 'Public ColabFold MSA server (best accuracy)'},
+                        {'value': 'colabfold', 'label': 'Public ColabFold MSA server (best accuracy)',
+                         'notice': "Your protein sequence will be sent to the public ColabFold MSA server (api.colabfold.com), a third party outside FyreFly, to build the alignment that makes AlphaFold2 accurate. Do not use this option for confidential or unpublished sequences: choose 'None: single sequence' instead (faster, much less accurate). The result file records which source was used."},
                         {'value': 'none', 'label': 'None: single sequence (fast, much less accurate)'},
                     ],
-                    'help': 'The MSA is the main quality lever of AlphaFold2. The public ColabFold server sends the '
-                            'sequence to api.colabfold.com. Ignored by NVIDIA NIM, which uses the fields below.',
+                    'help': 'The MSA is the main quality lever of AlphaFold2. The public ColabFold server (default) sends the '
+                            'sequence to api.colabfold.com, a third party; pick None to keep it on this server. '
+                            'Ignored by NVIDIA NIM, which uses the fields below.',
                 },
                 {
                     'name': 'databases',
@@ -2477,7 +2479,7 @@ class Config:
         'type-9': ('Boltz2', 'Boltz', 'cyan', 'hex', 'Structure prediction'),
         'openfold3': ('OpenFold3', 'OF3', 'teal', 'hex', 'Biomolecular structure'),
         'type-12': ('RFDiffusion', 'RFDiff', 'purple', 'design', 'Protein design'),
-        'alphafold2': ('AlphaFold2', 'AF2', 'blue', 'fold', 'Protein structure'),
+        'alphafold2': ('ColabFold', 'CF', 'blue', 'fold', 'Protein structure with AlphaFold2'),
         'boltz2-enhanced': ('Boltz2+', 'Boltz+', 'red', 'hex', 'Advanced structure prediction'),
         'esmfold': ('ESMFold', 'ESM', 'green', 'fold', 'Protein folding'),
         'diffdock': ('DiffDock', 'DDock', 'orange', 'dock', 'Molecular docking'),
@@ -2643,7 +2645,7 @@ class Config:
         ('type-12', 'design', 'RFdiffusion', 'target PDB \u2192 backbones'),
         ('proteinmpnn', 'design', 'ProteinMPNN', 'backbone PDB \u2192 sequences'),
         ('diffdock', 'docking', 'DiffDock', 'protein + SMILES \u2192 poses'),
-        ('alphafold2', 'structure', 'AlphaFold2', 'sequence / complex \u2192 structure'),
+        ('alphafold2', 'structure', 'ColabFold (AlphaFold2)', 'sequence / complex \u2192 structure'),
         ('esmfold', 'structure', 'ESMFold', 'sequence \u2192 structure'),
         ('chai1', 'structure', 'Chai-1', 'sequence / complex / ligand \u2192 structure'),
         ('evo2', 'genomics', 'Evo 2', 'DNA prompt \u2192 DNA'),

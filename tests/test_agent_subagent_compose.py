@@ -125,7 +125,9 @@ def test_group_timeout_preserves_finished_sibling_and_partial_work(monkeypatch):
         return {"sub_id": kwargs["sub_id"], "ok": True, "answer": "finished"}
 
     monkeypatch.setattr(subagents, "run_one", run)
-    monkeypatch.setattr(subagents, "SUB_TIMEOUT_S", .05)
+    from phonos_app.agent import limits
+    real_get = limits.get
+    monkeypatch.setattr(limits, "get", lambda key: .05 if key == "sub_timeout_s" else real_get(key))
     try:
         events = list(subagents.run_many(app=None, user={}, tasks=[{"task": "slow"}, {"task": "quick"}],
                       profile_id=None, model="test", web_enabled=False, reasoning_effort=None, should_stop=lambda: False))

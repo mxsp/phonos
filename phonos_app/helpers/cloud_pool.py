@@ -46,6 +46,7 @@ DEMAND_KEY = "cloud_pool_demand"
 ACTIVITY_KEY = "cloud_pool_activity"
 SPEND_KEY = "cloud_pool_spend"
 DEMAND_TTL = 600          # a request not repeated for 10 minutes is dropped
+BOOT_STOPPED_GRACE_S = 180  # a just-rented VM reports STOPPED until Nebius schedules it: not a preemption
 DEMAND_BUSY_S = 120       # a model asked for within 2 minutes keeps its GPU (someone is waiting for it)
 VRAM_HEADROOM = 0.9       # share of a GPU's VRAM the pool plans with
 BASE_DISK_GB = 80         # OS + Docker + build cache on top of the models' own disk needs
@@ -107,6 +108,8 @@ DEFAULTS: Dict[str, Any] = {
     "cpu_start_timeout_min": 45,                # CPU containers may load/download weights slowly
     # Optional allowlist of catalog model ids offered/run by this relay (empty = all eligible models).
     "allowed_models": [],
+    # Only list (and run) models that passed a real check on a cloud GPU with their current recipe: ffc_verified.py.
+    "require_verified": True,
 }
 DEADMAN_NO_CONTACT_S = 900          # a pool VM powers itself off after 15 minutes without the relay
 MAX_SETUP_FAILURES = 2              # per model within FAILURE_WINDOW: then the pool stops renting for it
@@ -229,7 +232,7 @@ def save_settings(db, patch: Dict[str, Any]) -> Dict[str, Any]:
     for k, v in (patch or {}).items():
         if k not in DEFAULTS:
             continue
-        if k in ("enabled", "allow_build_fallback", "smart_parking"):
+        if k in ("enabled", "allow_build_fallback", "smart_parking", "require_verified"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be true or false.")
             cur[k] = v
@@ -534,9 +537,17 @@ def eligible(db, model_id: str) -> Dict[str, Any]:
 
 
 def eligible_models(db) -> List[str]:
+    """Models the relay could run technically (recipe, GPU fit, token). Not what customers see: see listed_models."""
     from .model_catalog import CATALOG_BY_ID
 
     return sorted(mid for mid in CATALOG_BY_ID if eligible(db, mid)["ok"])
+
+
+def listed_models(db) -> List[str]:
+    """What the relay OFFERS (``GET /api/cloud/v1/models``): eligible AND verified (``ffc_verified``)."""
+    from . import ffc_verified
+
+    return [mid for mid in eligible_models(db) if ffc_verified.is_verified(db, mid)]
 
 
 # =========================================================================== records
@@ -1621,6 +1632,11 @@ def _step(app, db, vm: Dict[str, Any], st: Dict[str, Any], activity: Dict[str, A
     if state == "waking" and vstate in (nc.STOPPED, nc.STOPPING) and now - float(vm.get("wake_started") or 0) < 45.0:
         # Nebius start() is eventually consistent; allow brief STOPPED/STOPPING lag right after wake.
         return
+    if (state == "booting" and vstate in (nc.STOPPED, nc.STOPPING)
+            and now - float(vm.get("created") or now) < BOOT_STOPPED_GRACE_S):
+        # A freshly created instance reports STOPPED before it starts. Deleting it here as "preempted" killed 19 of
+        # 31 rented GPUs within seconds on 2026-12-18 (Chai-1/DiffDock never got a machine). Wait for it to run.
+        return
     if vstate in (nc.STOPPED, nc.STOPPING, nc.ERROR, nc.GONE):
         raw = (getattr(driver(), "last_raw", {}) or {}).get(vm["vm_id"], "")
         if vstate in (nc.STOPPED, nc.STOPPING):
@@ -1891,6 +1907,8 @@ def _deploy_models(app, db, vm: Dict[str, Any], data: Optional[Dict[str, Dict[st
                     dep._save_deployment(db, model_id, None)  # noqa: SLF001
                 if model_id in _failures(db):
                     clear_failures(db, model_id)  # a working deploy clears earlier transient failures
+                if model_id in (vm.get("no_reuse") or []):
+                    vm["no_reuse"] = [m for m in vm["no_reuse"] if m != model_id]  # rebuilt: reusing it is fine again
                 _touch_activity(db, model_id, vm_account(vm))  # a freshly loaded model gets the full idle window
                 _ledger("vm_ready", db, vm["id"], _now())  # first model ready = end of the cold start
             elif job.get("state") in ("failed", "cancelled"):
@@ -1904,6 +1922,11 @@ def _deploy_models(app, db, vm: Dict[str, Any], data: Optional[Dict[str, Dict[st
                 errors[model_id] = "Deploying on the cloud GPU failed: " + (last_line or "see the deploy log")[:300]
                 if job.get("state") == "failed":
                     _note_failure(db, [model_id], errors[model_id])
+                    # A container that was REUSED on a woken VM and then failed to initialize is probably stale (built
+                    # from a recipe that has since been fixed: Chai-1 libcufile, 2026-12-18). Rebuild it next time
+                    # instead of restarting the same broken container until the pool pauses the model for 30 minutes.
+                    if "Model initialization failed" in errors[model_id] and model_id not in (vm.get("no_reuse") or []):
+                        vm["no_reuse"] = sorted({*(vm.get("no_reuse") or []), model_id})
                 vm["models"] = [m for m in _models_on(vm) if m != model_id]
             continue
         if vm_url(db, vm, model_id):
@@ -1913,7 +1936,8 @@ def _deploy_models(app, db, vm: Dict[str, Any], data: Optional[Dict[str, Dict[st
             jobs[model_id] = dep.start_deploy(
                 app, db, model_id, vm["target_id"], expose_lan=False, use_gpu=True,
                 port=cached_port, actor_id=None,
-                reuse_existing=(model_id in cached or bool(vm.get("wake_count"))),
+                reuse_existing=((model_id in cached or bool(vm.get("wake_count")))
+                                and model_id not in (vm.get("no_reuse") or [])),
                 image_registry=reg, image_tag=tag, allow_build_fallback=allow_fallback,
                 shared_fs_cache=shared_fs, weights_s3_uri=s3_uri, weights_s3_endpoint=s3_ep,
             )

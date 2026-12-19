@@ -1055,9 +1055,9 @@ def _script_for(engine: str, sim_id: str, work_dir: str, manifest: dict, params:
             "cmd = PARAMS.get('command')\n"
             "if not cmd:\n"
             "    print('No command specified.', file=sys.stderr); sys.exit(2)\n"
-            "proc = subprocess.run(cmd, shell=True, cwd=os.getcwd(), capture_output=True, text=True)\n"
-            "print(proc.stdout[-12000:])\n"
-            "if proc.stderr: print(proc.stderr[-4000:], file=sys.stderr)\n"
+            # Stream through the bounded sandbox capture, including the child's metrics.
+            "proc = subprocess.run(cmd, shell=True, cwd=os.getcwd())\n"
+            "print()  # keep the wrapper result on its own line\n"
             "RESULT['metrics']['exit_code'] = proc.returncode\n"
             "if proc.returncode != 0:\n"
             "    RESULT['warnings'].append('Command exited with code %s' % proc.returncode)\n"
@@ -1120,8 +1120,7 @@ def prepare_simulation(ctx: ToolContext, args: dict) -> dict:
         },
     }
     script = _script_for(engine, sim_id, work_dir, manifest, params)
-    command = ("python3 " + work_dir + "/run.py") if engine != "generic" else (
-        "python3 " + work_dir + "/run.py")
+    command = "python3 " + work_dir + "/run.py"
     manifest["command"] = command
     try:
         cowork_tools._ws(workspace.write_text, ctx.db, _owner(ctx), f"{work_dir}/manifest.json",
@@ -1174,8 +1173,16 @@ def _parse_result_json(output: str) -> dict:
             try:
                 data = json.loads(line.split(":", 1)[1].strip())
                 if isinstance(data, dict):
-                    found.update(data)
-            except Exception:  # noqa: BLE001
+                    # The generic wrapper emits its exit code after the child's result.
+                    # Merge both records, with later values winning for duplicate metrics.
+                    for key, value in data.items():
+                        if key == "metrics" and isinstance(value, dict):
+                            found.setdefault(key, {}).update(value)
+                        elif key in ("outputs", "warnings") and isinstance(value, list):
+                            found.setdefault(key, []).extend(value)
+                        elif key not in ("metrics", "outputs", "warnings"):
+                            found[key] = value
+            except (ValueError, RecursionError):
                 continue
     return found
 
@@ -1205,8 +1212,10 @@ def _run_record(ctx: ToolContext, record: dict, *, timeout_s: int | None = None)
         raise ToolError(f"Simulation {sim_id} could not start: {exc}") from exc
     output = _scrub(str(result.get("output") or ""))
     parsed = _parse_result_json(output)
-    ok = bool(result.get("ok")) and not result.get("timed_out")
+    ok = bool(result.get("ok")) and not (result.get("timed_out") or result.get("stopped"))
     status = "completed" if ok else ("timed_out" if result.get("timed_out") else "failed")
+    if result.get("stopped"):
+        status = "cancelled"
     metrics = parsed.get("metrics") if isinstance(parsed.get("metrics"), dict) else {}
     error = "" if ok else (output[-1200:] or str(result.get("summary") or "simulation failed"))
     result_payload = {

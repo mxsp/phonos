@@ -101,30 +101,48 @@ findings persist as advice, not as rules).
 
 ## 6. Proposing a prompt edit (`agent/harness_edit.py`, `scripts/propose_harness.py`)
 
-`scripts/propose_harness.py` carries Harness²'s Propose–Probe–Compose into the prompt itself, one step at a
-time and never automatically:
+Run the proposal command manually. Only `--propose` calls the configured model. Each invocation with
+that flag generates a fresh proposal and may incur provider charges.
 
 ```bash
-python3 scripts/propose_harness.py                  # the ledger, read-only, no model call
-python3 scripts/propose_harness.py --propose        # model → at most 3 additions → checks → unified diff
-python3 scripts/propose_harness.py --propose --apply --probe
+.venv/bin/python scripts/propose_harness.py
+.venv/bin/python scripts/propose_harness.py --propose --probe --report /tmp/pandora-review.json
 ```
 
-- **Propose** – the model sees the section titles of `DEFAULT_HARNESS` and the lessons that repeated
-  (cue / lesson / evidence / count), and may suggest at most three one-sentence additions. "KEEP_BASE" —
-  nothing — is a first-class answer.
-- **Probe** – `harness_edit.apply_additions()` checks every suggestion before a diff exists: the section must
-  exist, the text must be 20–320 characters, it must not be a near-duplicate of a line already in the prompt
-  (difflib ratio > 0.82), at most three are accepted, the added text is capped at 1200 characters, and the
-  instruction as a whole must stay under 26 000 characters. A dropped suggestion prints its reason; nothing
-  is trimmed silently.
-- **Compose** – the survivors are rendered as a unified diff of `phonos_app/agent/harness.py`. Only
-  `--apply` writes, it keeps `harness.py.propose-<timestamp>.bak`, and `--probe` runs the harness and
-  hindsight tests afterwards. A restart is still needed for Pandora to use the new prompt.
+The evaluator borrows the idea of comparing alternatives with explicit checks from
+[AlphaEvolve](https://deepmind.google/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/).
+It compares the original prompt with combinations of up to three additions from one response.
+Each addition must cite existing harness lesson cues. The evaluator checks the section, syntax,
+duplicate rules, the 20–320 character range for each addition, the 1,200 character total for additions
+and the 30,000 character limit for the prompt.
 
-`DEFAULT_HARNESS` was 23 262 characters on 2026-12-13 — close to Harness²'s own 24 000-character always-on
-cap — so the cap is a real constraint, not a formality: most lessons should become ledger entries and stay
-there.
+Each distinct cue contributes its hit count capped at ten, multiplied by one for low confidence, two
+for medium or three for high. Shorter edits win ties. This score measures evidence coverage.
+It cannot establish how well a model will follow a rule. The optional JSON report contains the
+ranked subsets by zero-based proposal index, their scores, prompt fingerprints and the probe exit code.
+
+The probe runs the selected prompt in a separate Python process with a temporary data directory,
+in-memory Redis and periodic scheduling disabled. A timeout after 180 seconds returns code 124.
+The live prompt stays untouched during evaluation. An explicit `--apply` runs the probe before writing,
+checks for a concurrent edit and creates a timestamped backup before atomically replacing the file.
+A restart loads the changed default. A custom prompt configured in Settings still takes precedence.
+
+### Queue and worker recovery
+
+A worker reads a pending message and removes it in the same transaction that stores the user message.
+A failed insert rolls back both operations. A failed worker startup leaves the message available to
+retry. A persistent failure before the insert stops automatic chaining so the worker cannot spin.
+Opening the chat can retry pending work. Startup recovery skips superseded turns and messages that
+still match a pending queue entry. New runs bind the exact input message in the queue transaction.
+Only legacy runs use the first 500 characters of the prompt. Recovery skips interrupted writes with
+uncertain outcomes. A repeated guarded action for the same input is suppressed by its receipt.
+External effects and database writes cannot be committed atomically. Check unknown outcomes manually.
+
+Redis leases identify a single turn. The worker renews its lease with a separate heartbeat and during cancellation polling.
+A delayed stop or cleanup checks ownership atomically. Cross-worker exclusion requires shared
+Redis with scripting enabled. Without Redis the local mutex covers only one process. A process
+blocked longer than the lease may lose ownership before it can poll. External actions already sent
+to a provider may have completed even if a worker failed before saving the response.
 
 ## 7. 2026-12-14 Hardening Pass (OpenCode Go, Thinking Models & Long-Horizon Reliability)
 
@@ -276,3 +294,67 @@ The parent receives numbered source matches, missing identifiers and follow-up a
 ## Worker code execution
 
 Regular users can run commands, Python scripts and persistent Python sessions in an isolated sandbox. Eligible team leads can use Python in writable contexts. Leaf helpers remain read-only. Administrators manage runtime settings, images and the credentialed Phonos Shell. The worker network setting applies independently of the admin network setting. Check the exit code and the final diagnostic before relying on output, especially after truncation or a timeout.
+
+
+## Local code execution and simulation checks
+
+The optional Docker test uses the locally prepared sandbox image, a temporary database and an anonymous volume.
+It runs without network access. The test removes its own container and volume when it finishes.
+
+```bash
+PHONOS_TEST_SANDBOX_DOCKER=1 .venv/bin/python -m pytest -q tests/test_agent_simulation.py -k real_sandbox_numerical_simulation
+```
+
+The test checks a numerical oscillator against its analytical solution, Python session state, audit records,
+large output, a failing command and a timeout. It bypasses managed container discovery to isolate test data
+from existing workspaces. It requires a running local Docker daemon and a prepared image.
+
+A generic simulation can report metrics by printing a line like the following near the end of its output.
+
+```text
+PHONOS_RESULT_JSON: {"metrics":{"x":0.54},"outputs":["plot.csv"],"warnings":[]}
+```
+
+Keep each result on one line. The runner merges metrics in print order and appends outputs and warnings.
+The wrapper reports the final command exit code. Long logs retain only their beginning and end.
+
+
+### Selecting Helios and Prometheus
+
+In Pandora settings, choose automatic discovery, an enabled alias, a manual endpoint and fallback
+list, or Disabled for each tier. Preview resolves the draft without inference or saving. Saving
+a tier leaves shared aliases intact. Helios supplies the worker default. The separate visualizer,
+judge, chat model and pinned routes retain their own settings. The Prometheus limit counts
+explicit Team Lead escalations per turn, including subgoals. A Lead can make multiple requests.
+The chat selector can lower the admin limit. Zero keeps escalation requests on Helios.
+
+Runs lists the last 30 turns and up to 300 recent actions per turn. Pause and stop apply at
+step boundaries. The panel links saved artifact revisions. Compare any two revisions in
+the artifact viewer. Restoring an older revision appends a copy and rejects stale edits.
+
+## 9. 2026-12-19 Editable limits and time awareness (`agent/limits.py`)
+
+Every budget that used to be a constant is now one JSON settings row, `harness_limits`, edited under
+**Settings → Harness → Limits & Time Budgets** (admin). An empty field means the default; saving applies
+to the next turn in every worker (each settings read refreshes the process snapshot).
+
+| Group | Keys (default) |
+|---|---|
+| Subagents | `sub_timeout_s` (1800, was 600), `sub_llm_timeout_s` (300, was 180), `sub_max_steps` (12) / `_baller` (24), `sub_max_parallel` (4) / `_baller` (8), `sub_context_chars` (200k), `sub_brief_chars` (12k), `sub_answer_chars` (16k) |
+| Team Leads | `lead_timeout_s` (2700, was 900), `lead_llm_timeout_s` (300, was 180), `lead_max_steps` (18) / `_baller` (26), `lead_context_chars` (240k) |
+| Orchestrator | `turn_time_budget_s` (0 = none) |
+| Time awareness | `wrap_up_reserve_s` (90; at least 10 % of a budget) |
+| Prompt sizes | `harness_prompt_chars` (200k, was 32k), `operator_prompt_chars` (32k, was 4k), `message_chars` (200k, was 32k) |
+| Harness² | `lessons_in_prompt` (8, was 5), `lessons_chars` (2400, was 900), `edit_max_additions` (5, was 3), `edit_addition_chars` (600, was 320), `edit_added_chars` (3000, was 1200), `edit_prompt_chars` (200k, was 30k) |
+
+Also raised: `max_steps` up to 200 (was 60), request `timeout_s` up to 3600 s (was 900).
+
+**Time awareness.** A helper's system prompt states its wall-clock budget. `limits.Clock` posts one
+`[harness] clock` note at 50 % and one at 75 % of the budget; once less than the wrap-up reserve is left
+the helper gets its last, tool-free step ("time budget is nearly used") and returns a real answer instead of
+being killed. The hard stop is the budget plus a grace (`min(60 s, 25 %)`), so the final step can finish;
+`run_many`'s outer deadline is budget + 2 × grace. A Team Lead's own subagents stop when the Lead's clock
+runs out. The orchestrator's Session block shows the time (UTC) and all budgets; with `turn_time_budget_s`
+set, it also gets clock notes and a Done/Findings/Remaining/Next wrap-up before the budget ends.
+
+Tests: `tests/test_harness_limits.py`.

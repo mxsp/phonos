@@ -6,10 +6,23 @@ ARG DEVICE=cuda
 ARG TORCH_CUDA=cu124
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 CHAI_DOWNLOADS_DIR=/cache/chai HF_HOME=/cache/huggingface
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git && rm -rf /var/lib/apt/lists/*
-# chai_lab brings torch; afterwards replace only the torch wheel with the CUDA (or CPU) build Phonos selected
-RUN pip install chai_lab "fastapi>=0.110" "uvicorn[standard]>=0.29" && \
+# chai_lab brings torch (it pins torch<2.7, i.e. 2.6 = cu124 from PyPI). cu124/CPU: swap only the torch wheel.
+# Newer CUDA (cu128 for Blackwell) has no torch<2.7 build, so install the oldest cu128 torch, 2.7.1, WITH its
+# dependencies: a --no-deps swap to the latest torch left out its CUDA runtime wheels (libcufile.so.0 missing;
+# torch 2.10+ moved them into cuda-toolkit[...]) — 2026-12-18 cloud deploy failure. pip only warns about the pin.
+ARG CHAI_TORCH_VERSION=2.7.1
+# chai_lab is pinned (2026-12-18) like the torch wheel: an unpinned install picked up whatever PyPI had that day. Bump it
+# together with the torch pin, rebuild and run ./phonos-model test chai1. The last step imports the stack, so a broken
+# build fails here and not on the first request of a rented GPU.
+ARG CHAI_LAB_VERSION=0.6.1
+RUN pip install "chai_lab==${CHAI_LAB_VERSION}" "fastapi>=0.110" "uvicorn[standard]>=0.29" && \
     if [ "$DEVICE" = "cuda" ]; then IDX=https://download.pytorch.org/whl/${TORCH_CUDA}; else IDX=https://download.pytorch.org/whl/cpu; fi && \
-    pip install --force-reinstall --no-deps torch --index-url "$IDX"
+    if [ "$DEVICE" = "cuda" ] && [ "$TORCH_CUDA" != "cu124" ]; then \
+      pip install "torch==${CHAI_TORCH_VERSION}+${TORCH_CUDA}" --index-url "$IDX" --extra-index-url https://pypi.org/simple; \
+    else \
+      pip install --force-reinstall --no-deps torch --index-url "$IDX"; \
+    fi && \
+    python -c "import torch, chai_lab; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
 WORKDIR /app
 COPY common/phonos_server.py chai1/server.py /app/
 VOLUME ["/cache"]

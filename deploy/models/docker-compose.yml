@@ -1,0 +1,76 @@
+# Chai-1 and AlphaFold2 (ColabFold) as plain Docker Compose services: the same images Phonos deploys itself.
+#
+#   cd deploy/models
+#   docker compose up -d --build chai1 alphafold2          # CPU build (works anywhere, slow)
+#   TORCH_CUDA=cu128 DEVICE=cuda docker compose --profile gpu up -d --build chai1-gpu alphafold2-gpu
+#   docker compose logs -f alphafold2-gpu
+#
+# On a cloud GPU VM over SSH:   DOCKER_HOST=ssh://ubuntu@<vm> docker compose --profile gpu up -d --build ...
+# Prefer ./phonos-model (picks CPU/GPU and the PyTorch wheel for you, waits until the model is loaded, can pull a prebuilt
+# image) unless you need Compose. Ports and the API paths are the ones in README.md; models have NO authentication, so the
+# ports are bound to 127.0.0.1. Weights are downloaded once into the named volumes below.
+#
+# TORCH_CUDA: cu128 for Blackwell GPUs (RTX 50xx, RTX PRO 6000, B200; compute capability >= 10), cu124 for older ones.
+# AlphaFold2 MSA: PHONOS_COLABFOLD_MSA_SERVER=1 uses the public ColabFold server (the sequence leaves your machine);
+# a request can still choose "msa_mode": "none" | "colabfold". PHONOS_MSA_URL=<your db container> keeps it local.
+
+x-model: &model
+  restart: "no"
+  oom_score_adj: 500
+  pids_limit: 4096
+  ports: []
+
+x-gpu: &gpu
+  <<: *model
+  ipc: host
+  deploy:
+    resources:
+      reservations:
+        devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+services:
+  chai1:
+    <<: *model
+    image: phonos/model-chai1:cpu
+    build: {context: ., dockerfile: chai1/Dockerfile, args: {DEVICE: cpu}}
+    ports: ["127.0.0.1:8112:8000"]
+    volumes: ["chai1-cache:/cache"]
+    environment: {PHONOS_DEVICE: cpu}
+    mem_limit: ${PHONOS_MODEL_MEMORY:-24g}
+
+  chai1-gpu:
+    <<: *gpu
+    profiles: [gpu]
+    image: phonos/model-chai1:${TORCH_CUDA:-cu128}
+    build: {context: ., dockerfile: chai1/Dockerfile, args: {DEVICE: cuda, TORCH_CUDA: "${TORCH_CUDA:-cu128}"}}
+    ports: ["127.0.0.1:8112:8000"]
+    volumes: ["chai1-cache:/cache"]
+    environment: {PHONOS_DEVICE: cuda, PHONOS_MIN_COMPUTE_CAPABILITY: "8.0"}
+
+  alphafold2:
+    <<: *model
+    image: phonos/model-alphafold2:cpu
+    build: {context: ., dockerfile: alphafold2/Dockerfile, args: {DEVICE: cpu}}
+    ports: ["127.0.0.1:8108:8000"]
+    volumes: ["alphafold2-cache:/cache"]
+    environment:
+      PHONOS_DEVICE: cpu
+      PHONOS_COLABFOLD_MSA_SERVER: ${PHONOS_COLABFOLD_MSA_SERVER:-0}
+      PHONOS_MSA_URL: ${PHONOS_MSA_URL:-}
+    mem_limit: ${PHONOS_MODEL_MEMORY:-24g}
+
+  alphafold2-gpu:
+    <<: *gpu
+    profiles: [gpu]
+    image: phonos/model-alphafold2:cuda
+    build: {context: ., dockerfile: alphafold2/Dockerfile, args: {DEVICE: cuda}}
+    ports: ["127.0.0.1:8108:8000"]
+    volumes: ["alphafold2-cache:/cache"]
+    environment:
+      PHONOS_DEVICE: cuda
+      PHONOS_COLABFOLD_MSA_SERVER: ${PHONOS_COLABFOLD_MSA_SERVER:-0}
+      PHONOS_MSA_URL: ${PHONOS_MSA_URL:-}
+
+volumes:
+  chai1-cache: {}
+  alphafold2-cache: {}

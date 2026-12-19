@@ -117,14 +117,14 @@ def _get_artifact(ctx: ToolContext, uid, version=None) -> dict:
     return item
 
 
-def _too_big(what: str) -> ToolError:
-    return ToolError(f"{what} is larger than {artifacts.MAX_CONTENT // 1024} KB, too big for an artifact. "
+def _too_big(what: str, kind: str = "") -> ToolError:
+    return ToolError(f"{what} is larger than {artifacts.max_content(kind) // 1024} KB, too big for an artifact. "
                      "Copy it into the workspace instead (ws_import_job_output / ws_read).")
 
 
-def _check_size(content: str, what: str) -> None:
-    if len(content.encode("utf-8")) > artifacts.MAX_CONTENT:
-        raise _too_big(what)
+def _check_size(content: str, what: str, kind: str = "") -> None:
+    if len(content.encode("utf-8")) > artifacts.max_content(kind):
+        raise _too_big(what, kind)
 
 
 # ---------------------------------------------------------------------------
@@ -168,13 +168,16 @@ def artifact_from_job(ctx: ToolContext, args: dict) -> dict:
             raise ToolError(str(exc)) from exc
         kind, language = "image", ""
     else:
-        if int(chosen.get("size") or 0) > artifacts.MAX_CONTENT:
-            raise _too_big(chosen["name"])
-        content, truncated = _read_text(chosen["path"], artifacts.MAX_CONTENT)
-        if truncated:
-            raise _too_big(chosen["name"])
-        _check_size(content, chosen["name"])
         kind, language = kind_for(chosen["name"])
+        if args.get("kind"):
+            kind = str(args["kind"])
+        limit = artifacts.max_content(kind)
+        if int(chosen.get("size") or 0) > limit:
+            raise _too_big(chosen["name"], kind)
+        content, truncated = _read_text(chosen["path"], limit)
+        if truncated:
+            raise _too_big(chosen["name"], kind)
+        _check_size(content, chosen["name"], kind)
     if args.get("kind"):
         kind = str(args["kind"])
     job_id = str(job.get("job_id"))
@@ -213,8 +216,10 @@ def artifact_from_workspace(ctx: ToolContext, args: dict) -> dict:
         if b"\x00" in data[:8192]:
             raise ToolError(f"{clean} is a binary file; artifacts support text and PNG/JPEG/WebP images.")
         content = data.decode("utf-8", "replace")
-        _check_size(content, clean)
         kind, language = kind_for(clean)
+        if args.get("kind"):
+            kind = str(args["kind"])
+        _check_size(content, clean, kind)
     if args.get("kind"):
         kind = str(args["kind"])
     title = _text(args.get("title"), 160) or os.path.basename(clean)

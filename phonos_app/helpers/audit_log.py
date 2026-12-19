@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from typing import Optional, Any
-from flask import request, session, g
+from flask import request, session, g, has_request_context
 
 from .database import get_db
 
@@ -132,16 +132,18 @@ def log_audit_event(
         db = get_db()
 
         # Get user info from session if not provided
-        if user_id is None:
+        if user_id is None and has_request_context():
             user_id = session.get('user_id')
-        if username is None:
+        if username is None and has_request_context():
             username = session.get('username')
 
         # Get request info
-        ip_address = request.remote_addr if request else None
-        user_agent = request.user_agent.string if request else None
-        session_id = session.get('_id') if session else None
-        request_id = getattr(g, 'request_id', None) if g else None
+        # Scheduler jobs (pool ticks, startup recovery) log without a request: never touch request/session there.
+        in_request = has_request_context()
+        ip_address = request.remote_addr if in_request else None
+        user_agent = request.user_agent.string if in_request else None
+        session_id = session.get('_id') if in_request else None
+        request_id = getattr(g, 'request_id', None) if in_request else None
 
         # Serialize details to JSON
         details_json = json.dumps(details) if details else None

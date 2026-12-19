@@ -59,7 +59,7 @@ class FakeDocker:
             cid = (name.replace("-", "") + "f" * 64)[:64]
             self.containers[name] = {"Id": cid, "Name": "/" + name, "Config": {"Labels": body["Labels"],
                                      "Image": body["Image"]}, "State": {"Status": "created", "Running": False},
-                                     "body": body}
+                                     "HostConfig": body["HostConfig"], "body": body}
             for m in body["HostConfig"]["Mounts"]:
                 self.volumes.add(m["Source"])
             return {"Id": cid}
@@ -136,7 +136,7 @@ def test_ensure_builds_creates_and_starts(docker):
     assert c["Id"] == cid and c["State"]["Running"]
     assert docker.builds == [sc.image_ref()]
     hc = c["body"]["HostConfig"]
-    assert hc["NetworkMode"] == "host"
+    assert hc["NetworkMode"] == sc.network_mode()
     assert hc["Memory"] == sc.MEMORY and hc["PidsLimit"] == sc.PIDS and hc["NanoCpus"] == sc.NANO_CPUS
     assert hc["Mounts"][0]["Source"] == "phonos-shell-u7-home"
     env = dict(e.split("=", 1) for e in c["body"]["Env"])
@@ -349,3 +349,38 @@ def test_cli_call_by_name(cli, monkeypatch, capsys):
     assert '"ok": true' in capsys.readouterr().out
     with pytest.raises(cli.CliError, match="Did you mean"):
         cli.main(["call", "proj"])
+
+
+
+# --------------------------------------------------------------------------- network (security review 2026-12-19)
+def test_bridge_network_when_phonos_listens_everywhere(monkeypatch):
+    monkeypatch.delenv("PHONOS_SHELL_NETWORK", raising=False)
+    monkeypatch.setenv("PHONOS_BIND_HOST_EFFECTIVE", "0.0.0.0")
+    monkeypatch.setenv("PHONOS_PORT_EFFECTIVE", "5041")
+    body = sc.create_body(7, "ada", "img", "n", "http://host.docker.internal:5041")
+    assert body["HostConfig"]["NetworkMode"] == "bridge"
+    assert body["HostConfig"]["ExtraHosts"] == ["host.docker.internal:host-gateway"]
+    assert sc.phonos_url({"SERVER_PORT": "5041", "wsgi.url_scheme": "http"}) == "http://host.docker.internal:5041"
+    assert sc.own_url().endswith("://host.docker.internal:5041")
+
+
+def test_host_network_only_for_a_loopback_bound_phonos(monkeypatch):
+    monkeypatch.delenv("PHONOS_SHELL_NETWORK", raising=False)
+    monkeypatch.setenv("PHONOS_BIND_HOST_EFFECTIVE", "127.0.0.1")
+    body = sc.create_body(7, "ada", "img", "n", "http://127.0.0.1:5000")
+    assert body["HostConfig"]["NetworkMode"] == "host" and "ExtraHosts" not in body["HostConfig"]
+    assert sc.phonos_url({"SERVER_PORT": "5000"}) == "http://127.0.0.1:5000"
+    monkeypatch.setenv("PHONOS_SHELL_NETWORK", "bridge")
+    assert sc.network_mode() == "bridge"
+
+
+def test_old_host_network_container_is_recreated(docker, monkeypatch):
+    monkeypatch.delenv("PHONOS_SHELL_NETWORK", raising=False)
+    monkeypatch.setenv("PHONOS_BIND_HOST_EFFECTIVE", "127.0.0.1")
+    sc.ensure(9, "bo", "http://127.0.0.1:5000")
+    assert not any(m == "DELETE" for m, *_ in docker.calls)
+    monkeypatch.setenv("PHONOS_BIND_HOST_EFFECTIVE", "0.0.0.0")
+    sc.ensure(9, "bo", "http://host.docker.internal:5000")
+    assert any(m == "DELETE" and p.startswith("/containers/") for m, p, *_ in docker.calls)
+    assert "phonos-shell-u9-home" in docker.volumes  # the home volume stays
+    assert docker.containers["phonos-shell-u9"]["body"]["HostConfig"]["NetworkMode"] == "bridge"

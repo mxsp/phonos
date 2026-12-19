@@ -389,7 +389,7 @@ const FileUploadPreview = {
          * Parse FASTA file
          */
         fasta(content) {
-            const lines = content.split('\n');
+            const lines = content.split(/\r\n|\r|\n/);
             const headers = [];
             let sequence = '';
 

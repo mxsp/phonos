@@ -28,6 +28,76 @@ curl http://localhost:8101/v1/health/ready
 
 ---
 
+## Quick Start: `phonos-model` (Chai-1, AlphaFold2 / ColabFold and every other recipe here)
+
+One script for a laptop, a GPU server and a rented cloud GPU. It needs only Docker (plus the NVIDIA Container Toolkit for
+a GPU). It picks CPU or GPU by asking Docker, picks the right PyTorch wheel (**cu128 for Blackwell**, compute capability
+10+, e.g. RTX 50xx / RTX PRO 6000 / B200; cu124 otherwise), builds or pulls the image, starts it with the same safety
+flags Phonos uses (memory limit, `--restart no`, weights in a named volume), waits until the model is loaded and tells you
+the URL. Phonos does not have to be installed.
+
+```bash
+cd deploy/models
+./phonos-model up chai1                          # Chai-1: complexes of protein / DNA / RNA / ligands (GPU, >= 24 GB VRAM)
+./phonos-model up alphafold2 --msa colabfold     # AlphaFold2 via ColabFold with the public MSA server (see below)
+./phonos-model test alphafold2 --msa colabfold   # real ubiquitin prediction + quality check (pLDDT >= 80 or it fails)
+./phonos-model test chai1                        # real ubiquitin prediction, pTM >= 0.5
+./phonos-model status | logs <model> | down <model>
+```
+
+API after `up` (the NVIDIA-BioNeMo-compatible shape Phonos uses): `POST http://127.0.0.1:8112/biology/chaidiscovery/chai1/predict`
+and `POST http://127.0.0.1:8108/biology/deepmind/alphafold2`; health at `/v1/health/ready` (503 while weights load). In
+Phonos add the URL as a custom endpoint, or let Model Library deploy the same recipe for you.
+`docker compose` works too (`docker-compose.yml`: `chai1`, `alphafold2`, and with `--profile gpu` `chai1-gpu`,
+`alphafold2-gpu`; `TORCH_CUDA=cu128 DEVICE=cuda`).
+
+### Cloud GPU (a rented VM, Nebius or anything with Docker + NVIDIA driver)
+
+```bash
+# 1. on the VM, once: Docker + NVIDIA Container Toolkit (Nebius "ubuntu24.04 + nvidia" images already have both)
+# 2. from your machine; the build runs on the VM, nothing but the recipe folder is sent
+./phonos-model up chai1 --host ssh://ubuntu@<vm-ip> --memory 0
+ssh -N -L 8112:127.0.0.1:8112 ubuntu@<vm-ip>      # the script prints this; then ./phonos-model test chai1 --port 8112
+./phonos-model down chai1 --host ssh://ubuntu@<vm-ip>   # and DELETE THE VM: a stopped VM still bills for its disk
+```
+
+A cloud GPU costs money while it builds. Build once, push, and pull everywhere else (a pull takes 1-3 minutes, a build
+10-20):
+
+```bash
+docker login ghcr.io
+./phonos-model up chai1 && ./phonos-model push chai1 --registry ghcr.io/<org>        # -> ghcr.io/<org>/phonos-model-chai1:cu128
+./phonos-model up chai1 --registry ghcr.io/<org> --host ssh://ubuntu@<vm-ip>         # pulls, builds only if missing
+```
+
+The same `<registry>/phonos-model-<id>:<tag>` convention is what the Phonos Model Library and the FyreFly Cloud pool use
+(`PHONOS_MODEL_REGISTRY` / `NEBIUS_IMAGE_REGISTRY`, tag `cu128`), so one push also speeds up every pool GPU. The
+`Model images` workflow (`.github/workflows/models-images.yml`) builds and pushes them on request.
+
+### AlphaFold2 and the MSA question (why a result can be "wrong but green")
+
+AlphaFold2 accuracy comes from the multiple sequence alignment. The container supports three sources:
+
+| Source | How | Notes |
+|---|---|---|
+| Public ColabFold server | `--msa colabfold` (container default) or `"msa_mode": "colabfold"` per request | Fast, no database to host. **The sequence leaves your machine**; get consent for private sequences. |
+| Your own ColabFold database | `--msa-url http://<db-container>:8000` (see `deploy/databases/colabfold`) | Stays on your network; single chains only; several hundred GB. |
+| None | `--msa none` or `"msa_mode": "none"` | Single sequence: mean pLDDT around 40 for a typical protein. Works, but is not AlphaFold2 quality. |
+
+The answer always carries `"msa_mode"` (`colabfold_server` / `local_database` / `single_sequence`), so a single-sequence
+run is never mistaken for a full one. A container started without any MSA setting uses a single sequence, which is what
+made an AlphaFold2 job on the FyreFly Cloud GPU return pLDDT 37 on 2026-12-18; the cloud pool and the Phonos form now pass
+the choice per request.
+
+### Keeping the recipes buildable
+
+Both recipes pin what used to float (`COLABFOLD_REF` commit and `JAX_VERSION` for AlphaFold2; `chai_lab` and
+`CHAI_TORCH_VERSION` for Chai-1) and run an import check as the last build step, so a broken dependency fails the build
+and not the first request of a paid GPU. To update: change the pin, `./phonos-model build <model> --no-cache`, run
+`./phonos-model test <model>`, and only then deploy.
+
+---
+
 ## Memory Safety (`phonos_app/helpers/resource_guard.py`)
 
 Large models (CellGemma loads about 16 GB of weights) used to start without any memory limit and with
@@ -117,7 +187,7 @@ Nothing of Phonos runs unless someone started it or put it in autostart:
 | `evo2` | **Arc Evo 2** | `8105` | `/biology/arc/evo2-40b/generate` | Apache-2.0 | Required (24 GB / 32 GB) | DNA/RNA sequence generation (`1B` / `7B` / `40B`); GPU required (`evo2_40b` needs FP8 / multi-GPU) |
 | `rfdiffusion` | **RFdiffusion** | `8106` | `/biology/ipd/rfdiffusion/generate` | BSD-3-Clause | Required (12 GB / 16 GB) | De novo backbone design via contig maps |
 | `openfold3` | **OpenFold3** | `8107` | `/biology/openfold/openfold3/predict` | Apache-2.0 (gated weights) | Required (40 GB / 64 GB) | Needs `HF_TOKEN` after accepting `OpenFold/OpenFold3` terms on Hugging Face |
-| `alphafold2` | **AlphaFold2 (ColabFold)** | `8108` | `/biology/deepmind/alphafold2` | MIT + Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback. Several chains (`sequences`, up to 6) run AlphaFold-Multimer; JAX CUDA 12 supports Blackwell GPUs. |
+| `alphafold2` | **ColabFold (AlphaFold2)** | `8108` | `/biology/deepmind/alphafold2` | MIT + Apache-2.0 / CC-BY-4.0 | Required (16 GB / 32 GB) | Uses local ColabFold DB (`:8120`), opt-in public server, or single-sequence fallback. Several chains (`sequences`, up to 6) run AlphaFold-Multimer; JAX CUDA 12 supports Blackwell GPUs. |
 | `alphafold3` | **AlphaFold 3** | `8111` | `/biology/deepmind/alphafold3/predict` | Apache-2.0 code / DeepMind weights terms (non-commercial; terms must be accepted) | Required (40 GB / 64 GB) | Deployable from **Model Library** (runtime download of authorized GCS / custom URL / private HF weights after terms acceptance) OR bind-mount weights & DBs under **Containers** |
 | `chai1` | **Chai-1** | `8112` | `/biology/chaidiscovery/chai1/predict` | Apache-2.0 | Required (24 GB / 32 GB) | Biomolecular complex prediction (proteins, nucleic acids, ligands); PyTorch is built for the selected CUDA wheel (cu128 for Blackwell). |
 | `bioemu2` | **BioEmu-2** | `8135` | `/biology/microsoft/bioemu2/sample` | MIT | Required (24 GB / 32 GB, CC 7.5+) | All-atom biomolecular conformational ensembles & co-folding (proteins, complexes, DNA/RNA, ligands); single-sequence local by default, optional local ColabFold DB or public MSA server |

@@ -26,10 +26,12 @@ The ledger stores generalised failure patterns, never task content: the reviewer
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
-from .db import as_dict, as_dicts, ensure_schema
+from . import limits
+from .db import as_dict, as_dicts, ensure_schema, load_json
 
 SCOPE = "harness"             # one ledger for the model's behaviour, not per user or per project
 MAX_ROWS = 120
@@ -77,16 +79,36 @@ def record(db, *, cue, lesson, evidence: str = "", confidence: str = "low",
     evidence_text = _clean(evidence, MAX_EVIDENCE)
     if row:
         current = as_dict(row) or {}
+        changed = current["lesson"] != lesson_text
+        if changed and source != "harness2_contrast":
+            db.execute("UPDATE phonos_agent_lessons SET conflicts = COALESCE(conflicts, 0) + 1 WHERE id = %s",
+                       (current["id"],))
+            db.commit()
+            return {**current, "conflicts": (current.get("conflicts") or 0) + 1}
+        history = load_json(current.get("history"), [])
+        if changed:
+            history.append({k: current.get(k) for k in ("lesson", "confidence", "evidence", "model", "source", "hits")})
         strongest = level if _RANK[level] > _RANK.get(str(current.get("confidence") or "low"), 1) else current["confidence"]
         new_source = _clean(source, 40) if source == "harness2_contrast" else (current.get("source") or _clean(source, 40))
+        # A verified correction replaces the draft. Later unverified observations
+        # can increment hits but must not overwrite the evidence for that correction.
+        if source != "harness2_contrast":
+            lesson_text = current["lesson"]
+            if current.get("source") == "harness2_contrast":
+                evidence_text = current.get("evidence") or ""
+                model = current.get("model") or ""
+        if changed:
+            strongest = level
+        hits = 1 if changed else int(current.get("hits") or 1) + 1
         db.execute(
-            "UPDATE phonos_agent_lessons SET hits = hits + 1, confidence = %s, evidence = %s, source = %s, model = %s, "
+            "UPDATE phonos_agent_lessons SET history = %s, hits = %s, lesson = %s, confidence = %s, evidence = %s, source = %s, model = %s, "
             "updated_at = CURRENT_TIMESTAMP WHERE id = %s",
-            (strongest, evidence_text or current.get("evidence") or "", new_source,
+            (json.dumps(history[-5:]), hits, lesson_text, strongest, evidence_text or ("" if changed else current.get("evidence")) or "", new_source,
              model or current.get("model") or "", current["id"]),
         )
         db.commit()
-        return {**current, "hits": int(current.get("hits") or 1) + 1, "confidence": strongest, "source": new_source}
+        return {**current, "lesson": lesson_text, "evidence": evidence_text or current.get("evidence") or "",
+                "hits": hits, "confidence": strongest, "source": new_source}
     db.execute(
         "INSERT INTO phonos_agent_lessons (scope_key, cue_key, cue, lesson, evidence, confidence, source, model) "
         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
@@ -162,7 +184,7 @@ def active(db, *, limit: int = PROMPT_LESSONS, query: str = "", scope_key: str =
     return ranked[: max(1, int(limit))]
 
 
-def prompt_block(db, *, limit: int = PROMPT_LESSONS, query: str = "", mark_shown: bool = False,
+def prompt_block(db, *, limit: int | None = None, query: str = "", mark_shown: bool = False,
                  project_scope: str = "") -> str:
     """The ``## Lessons`` section of the system prompt, or ``""`` when there is nothing to show.
 
@@ -170,8 +192,11 @@ def prompt_block(db, *, limit: int = PROMPT_LESSONS, query: str = "", mark_shown
     Pass ``mark_shown=True`` only once per turn start; read-only previews (e.g. ``GET /api/agent/harness``)
     leave it ``False`` so they never mutate the database or hold a write lock.
     """
-    if db is None:
+    if limit is None:
+        limit = limits.get("lessons_in_prompt")
+    if db is None or int(limit) <= 0:
         return ""
+    char_cap = limits.get("lessons_chars")
     try:
         extras = [project_scope] if project_scope and project_scope != SCOPE else None
         items = active(db, limit=limit, query=query, extra_scopes=extras)
@@ -183,7 +208,7 @@ def prompt_block(db, *, limit: int = PROMPT_LESSONS, query: str = "", mark_shown
     for item in items:
         tag = "[project] " if item.get("scope_key") not in (None, "", SCOPE) else ""
         line = f"- {tag}{item.get('lesson')} (when: {item.get('cue')})"
-        if used + len(line) > PROMPT_CHARS:
+        if used + len(line) > char_cap:
             break
         lines.append(line)
         used += len(line)
@@ -244,6 +269,24 @@ def all_rows(db, *, scope_key: str | None = SCOPE) -> list[dict]:
             (scope_key, MAX_ROWS),
         ).fetchall()
     return [as_dict(row) for row in (as_dicts(rows) or [])]
+
+
+def undo(db, lesson_id: int, expected: str) -> bool:
+    """Pop a verified replacement only if the displayed lesson is still current."""
+    ensure_schema(db)
+    row = as_dict(db.execute("SELECT history FROM phonos_agent_lessons WHERE id=%s AND scope_key=%s",
+                             (lesson_id, SCOPE)).fetchone()) or {}
+    history = load_json(row.get("history"), [])
+    if not history:
+        return False
+    prev = history.pop()
+    result = db.execute(
+        "UPDATE phonos_agent_lessons SET lesson=%s, evidence=%s, confidence=%s, model=%s, source=%s, "
+        "hits=%s, history=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s AND scope_key=%s AND lesson=%s AND history=%s",
+        (prev["lesson"], prev["evidence"], prev["confidence"], prev["model"], prev["source"], prev["hits"],
+         json.dumps(history), lesson_id, SCOPE, expected, row["history"]))
+    db.commit()
+    return result.rowcount == 1
 
 
 def clear(db, lesson_id: int | None = None, *, scope_key: str = SCOPE) -> int:

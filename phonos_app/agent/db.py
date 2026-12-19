@@ -612,11 +612,27 @@ def _migrations() -> list[tuple[int, str, list[str]]]:
             "CREATE INDEX IF NOT EXISTS idx_phonos_agent_simulations_batch "
             "ON phonos_agent_simulations(scope_key, batch_id)",
         ]),
+        (13, "turn identity and action receipts", [
+            f"""CREATE TABLE IF NOT EXISTS phonos_agent_actions (
+                id {pk}, run_id INTEGER NOT NULL, input_id INTEGER NOT NULL,
+                step INTEGER NOT NULL, tool TEXT NOT NULL, action_key TEXT UNIQUE,
+                state TEXT NOT NULL, message_id INTEGER, duration_ms INTEGER,
+                refs TEXT, error_kind TEXT, started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                finished_at TIMESTAMP
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_agent_actions_run ON phonos_agent_actions(run_id, id)",
+            "CREATE INDEX IF NOT EXISTS idx_agent_actions_input ON phonos_agent_actions(input_id, state)",
+        ]),
     ]
 
 
 # Columns added by migrations to the original tables: (version, table, column, type).
 _MIGRATION_COLUMNS = [
+    (13, "phonos_agent_runs", "input_id", "INTEGER"),
+    (13, "phonos_agent_runs", "stats", "TEXT"),
+    (13, "phonos_agent_runs", "control", "TEXT"),
+    (13, "phonos_agent_lessons", "history", "TEXT"),
+    (13, "phonos_agent_lessons", "conflicts", "INTEGER DEFAULT 0"),
     (4, "phonos_agent_graph_edges", "confidence", "REAL"),
     (4, "phonos_agent_graph_edges", "evidence", "TEXT"),
     (4, "phonos_agent_graph_edges", "chat_id", "INTEGER"),
@@ -626,7 +642,7 @@ _MIGRATION_COLUMNS = [
     (8, "phonos_agent_notes", "everywhere", "INTEGER"),
 ]
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 def schema_version(conn) -> int:

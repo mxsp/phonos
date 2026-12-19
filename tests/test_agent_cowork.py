@@ -20,7 +20,7 @@ from phonos_app.helpers.database import get_db  # noqa: E402
 
 
 @pytest.fixture()
-def cowork(monkeypatch, tmp_path):
+def cowork(monkeypatch, tmp_path, isolated_chat_warmup):
     monkeypatch.setitem(app.config, "ENABLE_COPILOT_ENV", True)
     monkeypatch.setenv("PHONOS_DATA_DIR", str(tmp_path / "data"))
     fd, path = tempfile.mkstemp(suffix=".db")

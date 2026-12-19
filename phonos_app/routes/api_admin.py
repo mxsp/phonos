@@ -683,7 +683,20 @@ def _collect_external_worker_summary(db) -> tuple[list[dict[str, Any]], dict[str
 
     try:
         qrows = db.execute(
-            "SELECT status, COUNT(id) AS cnt FROM external_job_queue GROUP BY status"
+            """
+            SELECT effective_status AS status, COUNT(*) AS cnt
+            FROM (
+                SELECT CASE
+                    WHEN LOWER(q.status) IN ('pending', 'assigned', 'processing')
+                     AND LOWER(j.status) IN ('completed', 'failed', 'cancelled')
+                    THEN LOWER(j.status)
+                    ELSE LOWER(q.status)
+                END AS effective_status
+                FROM external_job_queue q
+                LEFT JOIN jobs j ON j.id = q.job_id
+            ) queue_summary
+            GROUP BY effective_status
+            """
         ).fetchall()
         for row in qrows:
             rd = _row_to_dict(row)

@@ -256,8 +256,13 @@ class DiskManager:
             )
             min_free_pct = disk_config.get("min_free_percent", 10)
 
-            # Calculate minimum free bytes
+            # Calculate minimum free bytes. The percentage reserve is capped (default 10 GB, "max_reserve_gb" in
+            # the disk config): on a 468 GB disk 10 % meant "need 46.7 GB free", so every job on a disk with
+            # 18-25 GB free logged "No disks available" and fell back (82 times on :5041, 2026-12-17/18).
             min_free_bytes = disk.total_bytes * (min_free_pct / 100)
+            max_reserve_gb = disk_config.get("max_reserve_gb", self.config.get("max_reserve_gb", 10))
+            if max_reserve_gb:
+                min_free_bytes = min(min_free_bytes, float(max_reserve_gb) * 1024 ** 3)
             actual_required = max(required_bytes, min_free_bytes)
 
             if disk.free_bytes < actual_required:

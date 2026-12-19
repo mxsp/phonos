@@ -164,3 +164,24 @@ def test_pdf_pages_are_read_as_text(monkeypatch):
                         lambda url, accept: (buffer.getvalue(), "application/pdf", url))
     result = websearch.fetch("https://example.org/paper.pdf")
     assert result["content_type"] == "application/pdf" and "[page 1]" in result["text"]
+
+
+def test_browser_waits_for_chromium(monkeypatch):
+    from unittest.mock import Mock, call
+
+    connection = Mock()
+    connection.getresponse.side_effect = [ConnectionResetError(), Mock(status=200, read=lambda _: b'{"ok":true}')]
+    monkeypatch.setattr(bc.http.client, "HTTPConnection", lambda *a, **kw: connection)
+    bc._wait_ready(8790)
+    assert connection.request.call_args_list == [call("GET", "/health")] * 2
+    assert connection.close.call_count == 2
+
+
+def test_browser_rejects_unhealthy_response(monkeypatch):
+    from unittest.mock import Mock
+
+    connection = Mock()
+    connection.getresponse.return_value = Mock(status=200, read=lambda _: b'{"ok":false}')
+    monkeypatch.setattr(bc.http.client, "HTTPConnection", lambda *a, **kw: connection)
+    with pytest.raises(bc.BrowserPreparing):
+        bc._wait_ready(8790, timeout=0)

@@ -167,6 +167,22 @@ def handle_job_status_update(data, r=None):
                     job_id,
                     output_filename,
                 )
+            # AlphaFold2 (ColabFold) workers send their metadata JSON as the main output ("<job>.pdb.json") and the
+            # structure beside it. Testers expect the result to be the structure (2026-12-19): store the PDB/CIF as the
+            # main output and keep the JSON as an artifact "<job>_metadata.json". pLDDT values stay in the job policy.
+            # Limited to the AlphaFold2 family: Boltz-2 and OpenFold3 pages read their JSON main output.
+            promoted_artifacts = []
+            _structure_b64 = result_data.get("structure_content")
+            _structure_name = os.path.basename(str(result_data.get("structure_filename") or ""))
+            if (_structure_b64 and output_content_b64 and output_filename
+                    and str(job_info["model"] or "").startswith("alphafold2")
+                    and output_filename.lower().endswith(".json")
+                    and _structure_name.lower().endswith((".pdb", ".cif", ".mmcif"))):
+                promoted_artifacts.append({
+                    "filename": os.path.splitext(_structure_name)[0] + "_metadata.json",
+                    "content_b64": output_content_b64, "name": "metadata", "display_name": "Metadata (JSON)",
+                })
+                output_content_b64, output_filename = _structure_b64, _structure_name
             if output_content_b64 and output_filename:
                 try:
                     decoded_content = base64.b64decode(output_content_b64)
@@ -183,7 +199,16 @@ def handle_job_status_update(data, r=None):
                     # Job will be marked as failed later if this was the only output
 
             # Handle artifacts
-            artifact_entries = result_data.get("artifacts", [])
+            artifact_entries = list(result_data.get("artifacts") or []) + promoted_artifacts
+            # AlphaFold2 and AlphaFold2-Multimer save their metadata JSON as the main output and return the structure
+            # beside it as ``structure_content``; nothing wrote that file, so the job had no .pdb and Pandora reported
+            # "no output file" (2026-12-18). Boltz-2 sends the same structure as an artifact: skip a name already present.
+            structure_b64 = result_data.get("structure_content")
+            structure_name = os.path.basename(str(result_data.get("structure_filename") or ""))
+            if (structure_b64 and structure_name and structure_name != output_filename
+                    and not any(isinstance(e, dict) and e.get("filename") == structure_name for e in artifact_entries)):
+                artifact_entries.append({"filename": structure_name, "content_b64": structure_b64,
+                                         "name": "structure_model", "display_name": "Structure", "model_index": 0})
             for entry in artifact_entries:
                 content_b64 = entry.get("content_b64")
                 filename = entry.get("filename")
@@ -550,7 +575,12 @@ def listen_for_job_updates(stop_event=None):
     while stop_event is None or not stop_event.is_set():
         pubsub = None
         try:
-            r = redis.Redis(connection_pool=redis_pool)
+            # The launcher may swap phonos_app.app.redis_pool for the managed Redis after this module was
+            # imported, so read the current pool on every (re)connect instead of the import-time binding.
+            import importlib
+
+            _app_mod = importlib.import_module("phonos_app.app")
+            r = redis.Redis(connection_pool=getattr(_app_mod, "redis_pool", redis_pool))
             pubsub = r.pubsub(ignore_subscribe_messages=True)
             pubsub.psubscribe(f"{Config.REDIS_JOB_STATUS_CHANNEL}:*")
             pubsub.subscribe("pubsub:flow_update")

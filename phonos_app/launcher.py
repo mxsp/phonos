@@ -217,6 +217,39 @@ def _autofix_dependencies(base_dir: Path, mode: str | None) -> None:
         print(f"[Phonos] Automatic dependency install skipped: {exc}", file=sys.stderr)
 
 
+def _rebind_production_pools() -> None:
+    """The MRS runtime and node_utils build their own Redis pools at import time. When they were imported before
+    the managed Redis was chosen, those pools have no password and the 15-minute metrics job failed with
+    "HELLO must be called with the client already authenticated" (seen 57 times on :5041, 2026-12-17/18)."""
+    try:
+        import redis
+    except Exception:  # noqa: BLE001
+        return
+    target = {"host": os.environ["REDIS_HOST"], "port": int(os.environ.get("REDIS_PORT") or 6379),
+              "db": int(os.environ.get("REDIS_DB") or 0), "password": os.environ.get("REDIS_PASSWORD") or None}
+    rt = sys.modules.get("production.mrs_service.runtime")
+    if rt is not None and hasattr(rt, "_build_redis_pool_kwargs"):
+        try:
+            for attr, decode in (("redis_pool", True), ("redis_binary_pool", False)):
+                old = getattr(rt, attr, None)
+                kwargs = dict(rt._build_redis_pool_kwargs(decode_responses=decode), **target)
+                setattr(rt, attr, redis.ConnectionPool(**kwargs))
+                if old is not None and hasattr(old, "disconnect"):
+                    old.disconnect()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Phonos] Could not switch the MRS Redis pool: {exc}", file=sys.stderr)
+    nu = sys.modules.get("production.node_utils")
+    if nu is not None and hasattr(nu, "_redis_pool_kwargs"):
+        try:
+            old = getattr(nu, "redis_pool", None)
+            nu._redis_pool_kwargs = dict(nu._redis_pool_kwargs, **target)
+            nu.redis_pool = redis.ConnectionPool(**nu._redis_pool_kwargs)
+            if old is not None and hasattr(old, "disconnect"):
+                old.disconnect()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Phonos] Could not switch the node Redis pool: {exc}", file=sys.stderr)
+
+
 def _rebind_redis() -> None:
     """phonos_app.app may already be imported (helpers import it); point its pool at the new Redis."""
     for mod_name in ("production.config", "config"):
@@ -226,6 +259,7 @@ def _rebind_redis() -> None:
             mod.Config.REDIS_PORT = int(os.environ.get("REDIS_PORT") or 6379)
             mod.Config.REDIS_DB = int(os.environ.get("REDIS_DB") or 0)
             mod.Config.REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD")
+    _rebind_production_pools()
     app_mod = sys.modules.get("phonos_app.app")
     if not app_mod or not hasattr(app_mod, "_redis_pool_kwargs"):
         return

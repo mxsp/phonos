@@ -311,7 +311,7 @@ def external_bridge_list_models():
 
     model_info = {
         'esmfold': {'id': 'esmfold', 'name': 'ESMFold', 'description': 'Fast protein structure prediction from Meta AI'},
-        'alphafold2': {'id': 'alphafold2', 'name': 'AlphaFold2', 'description': 'High-accuracy protein structure prediction'},
+        'alphafold2': {'id': 'alphafold2', 'name': 'ColabFold (AlphaFold2)', 'description': 'High-accuracy protein structure prediction'},
         'diffdock': {'id': 'diffdock', 'name': 'DiffDock', 'description': 'Molecular docking for protein-ligand interactions'},
         'proteinmpnn': {'id': 'proteinmpnn', 'name': 'ProteinMPNN', 'description': 'Protein sequence design for a backbone'},
         'chai1': {'id': 'chai1', 'name': 'Chai-1', 'description': 'Biomolecular complex structure prediction'},

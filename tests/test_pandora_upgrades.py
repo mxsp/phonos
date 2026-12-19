@@ -36,7 +36,7 @@ from phonos_app.agent import (  # noqa: E402
 
 
 @pytest.fixture()
-def env(monkeypatch, tmp_path):
+def env(monkeypatch, tmp_path, isolated_chat_warmup):
     monkeypatch.setitem(app.config, "ENABLE_COPILOT_ENV", True)
     monkeypatch.setenv("PHONOS_DATA_DIR", str(tmp_path / "data"))
     fd, path = tempfile.mkstemp(suffix=".db")

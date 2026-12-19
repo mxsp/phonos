@@ -15,7 +15,11 @@ threads, and nothing else would ever finish their rows: the jobs stayed "process
   Jobs from before claims existed are recognised by their last log line, the in-process
   runner's "Running on this server" message, with no claim (nothing can still run them).
 * a Pandora run left "running" whose owner process is gone (or that has no claim at all, from
-  before claims existed) becomes **interrupted** with ``finished_at`` and :data:`RUN_MESSAGE`.
+  before claims existed) becomes **interrupted** with ``finished_at`` and :data:`RUN_MESSAGE`, and
+  (owner 2026-12-18) its turn is then **resumed** a few seconds later: the model is told, in a note only
+  it sees, to continue where it stopped, and the user just sees the answer finish. At most
+  :data:`MAX_RESUMES` times per chat within :data:`RESUME_WINDOW_S`, and not for runs older than
+  :data:`RESUME_MAX_AGE_S`, so a turn that itself crashes the server cannot loop.
 
 Jobs that external workers or NIM queues run are never touched: they carry no claim and never
 log the in-process message.
@@ -33,6 +37,10 @@ RUN_KIND = process_claims.AGENT_RUN
 JOB_MESSAGE = ("Interrupted by a server restart: this server was running the job itself and stopped "
                "before it finished. Submit it again to rerun it.")
 RUN_MESSAGE = "Interrupted by a server restart before the answer finished."
+RESUME_DELAY_S = 8          # let the server finish starting before the resumed turn calls the model
+RESUME_MAX_AGE_S = 3 * 3600  # older runs are left interrupted (same limit as bgruns.STALE_AFTER_S)
+RESUME_WINDOW_S = 3600
+MAX_RESUMES = 2
 RESUBMIT_MESSAGE = ("Interrupted by a server restart while it waited for its FyreFly Cloud GPU; submitted again "
                     "automatically (once). GPU time is charged again for the new run.")
 _TERMINAL = ("completed", "failed", "cancelled", "canceled")
@@ -126,19 +134,28 @@ def recover_agent_runs(app) -> list[int]:
         db = get_db()
         ensure_schema(db)
         open_claims = process_claims.claims(db, RUN_KIND)
-        rows = db.execute("SELECT id, chat_id FROM phonos_agent_runs WHERE status = 'running'").fetchall()
+        rows = db.execute("SELECT id, chat_id, user_id, started_at, prompt, input_id, control FROM phonos_agent_runs "
+                          "WHERE status = 'running'").fetchall()
         run_ids = []
         chat_ids = set()
+        resumable: list[tuple[int, ...]] = []
         for row in rows:
             owner = open_claims.get(str(row["id"]))
             if owner is None or not process_claims.owner_alive(owner):
                 run_ids.append(int(row["id"]))
                 if row["chat_id"] is not None:
                     chat_ids.add(int(row["chat_id"]))
-        for run_id in run_ids:
-            db.execute("UPDATE phonos_agent_runs SET status = 'interrupted', error = %s, "
-                       "finished_at = CURRENT_TIMESTAMP WHERE id = %s AND status = 'running'",
-                       (RUN_MESSAGE, run_id))
+        for row in rows:
+            run_id = int(row["id"])
+            if run_id not in run_ids:
+                continue
+            cur = db.execute("UPDATE phonos_agent_runs SET status = 'interrupted', error = %s, "
+                             "finished_at = CURRENT_TIMESTAMP WHERE id = %s AND status = 'running'",
+                             (RUN_MESSAGE, run_id))
+            won = getattr(cur, "rowcount", 1) != 0  # another worker process may have taken this row first
+            if won and row["chat_id"] is not None and row["user_id"] is not None and _may_resume(db, row):
+                pair = (int(row["chat_id"]), int(row["user_id"]))
+                resumable.append((*pair, run_id) if row["input_id"] is not None else pair)
         for cid in chat_ids:
             try:
                 db.execute(
@@ -153,12 +170,70 @@ def recover_agent_runs(app) -> list[int]:
             if str(run_id) in open_claims:
                 process_claims.release(db, RUN_KIND, run_id)
         for cid in chat_ids:
-            locks.release(cid)
-            locks.clear_cancel(cid)
+            locks.release_abandoned(cid)
+    if resumable:
+        _schedule_resumes(app, resumable)
     if run_ids:
         logger.warning("Startup recovery: %d Pandora run(s) interrupted by a restart: %s",
                        len(run_ids), ", ".join(map(str, run_ids)))
     return run_ids
+
+
+def _may_resume(db, row) -> bool:
+    from ..agent.bgruns import _age_s
+
+    if row["control"] or _age_s(row["started_at"]) > RESUME_MAX_AGE_S:
+        return False
+    try:
+        # Resume reads the last saved user message. Never replay a previous turn
+        # when this worker died before it committed the queued input.
+        newer = db.execute(
+            "SELECT 1 FROM phonos_agent_runs WHERE chat_id = %s AND id > %s LIMIT 1",
+            (row["chat_id"], row["id"])).fetchone()
+        if newer:
+            return False
+        if row["input_id"] is not None:
+            from ..agent.store import last_user_message
+            last = last_user_message(db, row["chat_id"])
+            if not last or last["id"] != row["input_id"]:
+                return False
+            # A request may have been accepted externally before the process died.
+            if db.execute("SELECT 1 FROM phonos_agent_actions WHERE input_id=%s AND action_key IS NOT NULL "
+                          "AND state='running' LIMIT 1", (row["input_id"],)).fetchone():
+                return False
+        else:
+            # Only pre-migration runs lack an exact input binding.
+            waiting = db.execute(
+                "SELECT prompt FROM phonos_agent_queue WHERE chat_id = %s AND user_id = %s",
+                (row["chat_id"], row["user_id"])).fetchall()
+            if any(item["prompt"][:500] == row["prompt"] for item in waiting):
+                return False
+        recent = db.execute(
+            "SELECT started_at FROM phonos_agent_runs WHERE chat_id = %s AND status = 'interrupted' AND error = %s",
+            (row["chat_id"], RUN_MESSAGE)).fetchall()
+    except Exception:  # noqa: BLE001
+        return False
+    # the row just marked counts too: MAX_RESUMES + 1 restarts in a row stop the loop
+    return sum(1 for r in recent if _age_s(r["started_at"]) <= RESUME_WINDOW_S) <= MAX_RESUMES
+
+
+def _schedule_resumes(app, items: list[tuple[int, ...]]) -> None:
+    import threading
+
+    def go() -> None:
+        from ..agent.router import resume_turn
+
+        for chat_id, user_id, *expected in items:
+            try:
+                ok = resume_turn(app, chat_id, user_id, *expected)
+                logger.warning("Startup recovery: Pandora chat %s %s", chat_id,
+                               "resumed after the restart" if ok else "not resumed (busy or gone)")
+            except Exception:  # noqa: BLE001
+                logger.exception("Startup recovery: resuming Pandora chat %s failed", chat_id)
+
+    timer = threading.Timer(RESUME_DELAY_S, go)
+    timer.daemon = True
+    timer.start()
 
 
 def recover_interrupted_work(app) -> dict:

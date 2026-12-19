@@ -188,6 +188,8 @@ def redact_settings(settings: dict, user: dict | None) -> dict:
         return settings
     hide_prov = hides_provider(settings, user)
     out = {key: value for key, value in settings.items() if not (hide_prov and key in _PROVIDER_FIELDS)}
+    for key in ("tier_helios", "tier_prometheus", "tier_helios_fallbacks", "tier_prometheus_fallbacks"):
+        out.pop(key, None)
     # Replace aliased raw model settings with alias:<id> so non-admins never see underlying model IDs.
     for model_key, prof_key in (
         ("model", ""),
@@ -256,6 +258,8 @@ def redact_routes(settings: dict, user: dict | None, routes: dict) -> dict:
                 out["alias_name"] = alias_name
             return out
         out = dict(route)
+        if route.get("fallbacks"):
+            out["fallbacks"] = [clean(fb) for fb in route["fallbacks"]]
         if alias_id:
             out["model"] = alias_name
             out["alias_id"] = alias_id
@@ -395,6 +399,12 @@ def redact_sse_event(settings: dict, user: dict | None, event: dict) -> dict:
             out["alias_name"] = alias["name"]
     if out.get("alias_name") and etype == "hindsight":
         out["model"] = out["alias_name"]
+    stats = out.get("stats")
+    if isinstance(stats, dict) and isinstance(stats.get("tiers"), dict):
+        plan = stats["tiers"]
+        routes = redact_routes(settings, user, {"helios": plan.get("helios"), "agents": {"prometheus": plan.get("prometheus")}})
+        out["stats"] = {**stats, "tiers": {**plan, "helios": routes["helios"],
+                                          "prometheus": routes["agents"]["prometheus"]}}
     if hide_prov and "endpoint" in out:
         out["endpoint"] = ""
     return out

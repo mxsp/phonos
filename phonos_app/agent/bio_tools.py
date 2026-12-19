@@ -49,6 +49,9 @@ from .tools import (
 )
 
 MAX_TEXT = 24000
+# Structures are parsed, not shown to the model: read them whole. A 1 MB Boltz-2 complex cut at 144 KB
+# (MAX_TEXT * 6) parsed as one half chain or failed with "list index out of range" (2026-12-18).
+MAX_STRUCTURE_TEXT = 16 * 1024 * 1024
 MAX_SEQUENCE = 100_000
 
 
@@ -105,7 +108,7 @@ def _validate_sequence(sequence: str, kind: str) -> tuple[bool, str]:
 def _structure_text(ctx: ToolContext, args: dict) -> tuple[str, str]:
     inline = str(args.get("structure") or args.get("pdb_text") or "")
     if inline.strip():
-        return inline[:MAX_TEXT * 6], _text(args.get("filename"), 200)
+        return inline[:MAX_STRUCTURE_TEXT], _text(args.get("filename"), 200)
     job_ref = _job_ref(ctx, args, required=False)
     if job_ref:
         job = _require_job(ctx, job_ref)
@@ -117,7 +120,7 @@ def _structure_text(ctx: ToolContext, args: dict) -> tuple[str, str]:
         ]
         if not candidates:
             raise ToolError("This job has no PDB/mmCIF output.")
-        content, _ = _read_text(candidates[0]["path"], MAX_TEXT * 6)
+        content, _ = _read_text(candidates[0]["path"], MAX_STRUCTURE_TEXT)
         return content, candidates[0]["name"]
     file_id = _file_ref(ctx, args, required=False)
     if file_id is not None:
@@ -128,7 +131,7 @@ def _structure_text(ctx: ToolContext, args: dict) -> tuple[str, str]:
         path = resolve_file_path(row.get("path") or "")
         if not path:
             raise ToolError("The selected file is not available on disk.")
-        content, _ = _read_text(path, MAX_TEXT * 6)
+        content, _ = _read_text(path, MAX_STRUCTURE_TEXT)
         return content, row.get("name") or ""
     raise ToolError("Pass structure text, a structure file_id, or a job_id with a PDB output.")
 
@@ -1215,7 +1218,7 @@ def summarize_job_result(ctx: ToolContext, args: dict) -> dict:
         extension = os.path.splitext(artifact["name"])[1].lower()
         if extension in (".pdb", ".cif", ".mmcif") and "structure" not in summary:
             try:
-                content, _ = _read_text(artifact["path"], MAX_TEXT * 6)
+                content, _ = _read_text(artifact["path"], MAX_STRUCTURE_TEXT)
                 fmt = "cif" if extension != ".pdb" else "pdb"
                 chains = model_io.parse_structure_sequences(content, fmt)
                 summary["structure"] = {

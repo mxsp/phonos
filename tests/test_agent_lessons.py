@@ -21,6 +21,7 @@ CREATE TABLE phonos_agent_lessons (
     evidence TEXT,
     confidence TEXT NOT NULL DEFAULT 'low',
     hits INTEGER NOT NULL DEFAULT 1,
+    history TEXT, conflicts INTEGER DEFAULT 0,
     shown INTEGER NOT NULL DEFAULT 0,
     source TEXT,
     model TEXT,
@@ -105,3 +106,19 @@ def test_clear_removes_one_or_all(db):
     assert len(lessons.all_rows(db)) == 1
     assert lessons.clear(db) == 1
     assert lessons.all_rows(db) == []
+
+
+def test_verified_contrast_replaces_old_advice_and_keeps_evidence(db):
+    cue = "When summarizing a numerical calculation"
+    lessons.record(db, cue=cue, lesson="Use the old unverified suggestion.")
+    verified = "Check the computed output before reporting it."
+    lessons.record_contrast(db, cue=cue, lesson=verified, fix_summary="Confirmed with a second calculation")
+    lessons.record(db, cue=cue, lesson="Some later unverified advice.", evidence="new issue")
+    row, = lessons.all_rows(db)
+    assert row["lesson"] == verified
+    assert "Confirmed with a second calculation" in row["evidence"]
+
+    assert row["conflicts"] == 1
+    assert not lessons.undo(db, row["id"], "stale")
+    assert lessons.undo(db, row["id"], verified)
+    assert lessons.all_rows(db)[0]["lesson"] == "Use the old unverified suggestion."

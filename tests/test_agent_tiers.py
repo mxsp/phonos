@@ -193,6 +193,7 @@ def test_run_many_leads_prometheus_budget_and_helios_fallback(env, monkeypatch):
             results = event["results"]
 
     assert len(results) == 2
+    assert results[0]["model_tier"] == "prometheus"
     models = sorted(str(r.get("model") or "") for r in results)
     assert models == ["deepseek-v4.1-flash", "kimi-k3.1-pro"]
     by_model = {r["model"]: r for r in results}
@@ -289,3 +290,38 @@ def test_runner_stream_uses_helios_for_workers_and_prometheus_for_orchestrator(e
     assert {e.get("model_tier") for e in lead_starts} == {"helios", "prometheus"}
     leaf_starts = [e for e in starts if e.get("parent_sub_id")]
     assert leaf_starts and leaf_starts[0].get("model_tier") in (None, "helios")
+
+
+def test_literal_routes_alias_priority_and_escalation_limit(env):
+    db, user, _ = env
+    settings = _save_tier_settings(db, user["id"], tier_helios="default|Prometheus",
+                                   tier_prometheus="default|premium", tier_frontier_calls=1,
+                                   tier_helios_fallbacks=[{"model": "backup"}, {"model": "premium"}])
+    plan = tiers.resolve_plan(db, settings, _orch(), prefs={"frontier_calls": 20})
+    assert plan.economy.model == "Prometheus"
+    assert [r.model for r in plan.economy.fallbacks] == ["backup"]
+    assert plan.frontier.model == "premium"
+    assert plan.budget.limit == 1
+    assert plan.warnings
+    assert not tiers.resolve_plan(db, dict(settings, tier_helios="@off"), _orch()).enabled
+    assert not tiers.resolve_plan(db, dict(settings, tier_helios="alias:gone"), _orch()).enabled
+    assert tiers.resolve_plan(db, dict(settings, tier_helios=""), _orch()).economy.alias_id == "helios"
+    with pytest.raises(agent_settings.SettingsError):
+        agent_settings.save_settings(db, user["id"], {"tier_helios": "alias:gone"})
+
+
+def test_tier_budget_concurrent_reservations():
+    from concurrent.futures import ThreadPoolExecutor
+    budget = tiers.TierBudget(3)
+    with ThreadPoolExecutor(12) as pool:
+        assert sum(pool.map(budget.consume, range(75))) == 3
+    assert budget.snapshot()["blocked"] == 72
+
+
+def test_helios_never_retries_on_prometheus_through_inherited_chain(env):
+    db, user, _ = env
+    settings = _save_tier_settings(db, user["id"], tier_frontier_calls=0)
+    plan = tiers.resolve_plan(db, settings, _orch())
+    fallback = {**plan.frontier.call(), "fallbacks": [{"model": "backup"}]}
+    chain = routing.chain_dicts(db, settings, plan.economy.call(), fallback)
+    assert [r["model"] for r in chain] == ["backup"]

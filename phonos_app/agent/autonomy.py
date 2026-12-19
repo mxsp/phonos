@@ -160,17 +160,19 @@ def resolve(settings: dict | None, prefs: dict | None, chat: dict | None = None,
     return Autonomy(level, mode, superadmin, policy_pairs(settings))
 
 
-TOUR_MODES = ("onboarding", "guide")
+# The "guide" mode (a temporary, explain-only dashboard chat) was removed on 2026-12-18: chats that still carry it
+# are normal chats.
+TOUR_MODES = ("onboarding",)
 
 
 def tour_mode(prefs: dict | None) -> str:
-    """"onboarding" (one-time walkthrough), "guide" (the dashboard widget: explain this page and move around it) or ""."""
+    """"onboarding" (one-time walkthrough) or ""."""
     value = str((prefs or {}).get("tour_mode") or "").strip().lower()
     return value if value in TOUR_MODES else ""
 
 
 def is_tour(prefs: dict | None) -> bool:
-    """Both modes run with the lowered, visual-only toolset: look, explain, navigate, highlight; no clicks, jobs or code."""
+    """The onboarding tour runs with the lowered, visual-only toolset: look, explain, navigate, highlight; no clicks, jobs or code."""
     return bool(tour_mode(prefs))
 
 

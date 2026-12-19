@@ -101,6 +101,7 @@ from ..helpers import (
     tags as tags_helper,
 )
 from ..helpers.analytics import track_event
+from ..helpers.sequence_text import decode_text
 from ..helpers.projects import validate_file_creator_access
 from ..helpers.worker_runtime import apply_runtime_status_to_models
 
@@ -1596,12 +1597,9 @@ def handle_file_content(file_id):
                 _, secondary_ext = os.path.splitext(base_name)
                 normalized_extension = secondary_ext.lower().lstrip('.') or 'pdb'
 
-            try:
-                decoded_content = raw_bytes.decode('utf-8')
-                encoding_used = 'utf-8'
-            except UnicodeDecodeError:
-                decoded_content = raw_bytes.decode('latin-1')
-                encoding_used = 'latin-1'
+            # UTF-8 (with or without BOM), UTF-16/32 (PowerShell, Notepad "Unicode") or Latin-1; line ends stay as they are.
+            decoded_content, encoding_used = decode_text(raw_bytes)
+            decoded_content = decoded_content.lstrip('\ufeff')
 
             return jsonify({
                 'status': 'success',
@@ -1736,10 +1734,7 @@ def bulk_file_content():
                     base = os.path.splitext(os.path.basename(file_path))[0]
                     _, sec_ext = os.path.splitext(base)
                     norm_ext = sec_ext.lower().lstrip('.') or 'pdb'
-                try:
-                    content = raw.decode('utf-8')
-                except UnicodeDecodeError:
-                    content = raw.decode('latin-1')
+                content = decode_text(raw)[0].lstrip('\ufeff')
                 results.append({'id': fid, 'content': content, 'format': norm_ext})
             except FileNotFoundError:
                 results.append({'id': fid, 'error': 'not_found'})

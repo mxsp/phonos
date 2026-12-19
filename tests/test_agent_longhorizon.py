@@ -567,3 +567,19 @@ def test_provider_failure_keeps_progress_for_next_turn(client, monkeypatch):
         client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": message}).get_data()
     assert "provider failure" in seen[2] and "calculate (ok)" in seen[2]
     assert "Unfinished work from the last turn" not in seen[3]
+
+
+def test_connection_recovery_keeps_output_continuation_budget(client, monkeypatch):
+    from phonos_app.agent import runner
+
+    chat_id = _setup(client, auto_continue=True)
+    monkeypatch.setattr(runner.autonomy, "BALLER_CONTINUATIONS", 2)
+    reasons = iter(["interrupted", "length", "length", "stop"])
+
+    def fake_stream(**kwargs):
+        yield {"type": "text", "text": "partial answer "}
+        yield {"type": "done", "tool_calls": [], "usage": {}, "finish_reason": next(reasons)}
+
+    monkeypatch.setattr(runner, "stream_completion", fake_stream)
+    events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "x"}).get_data(as_text=True))
+    assert events[-1]["continuations"] == 3

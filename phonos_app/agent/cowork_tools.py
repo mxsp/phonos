@@ -436,10 +436,14 @@ def _shell_context(ctx: ToolContext, backend: str = "shell") -> dict:
     available = shell_exec.availability(ctx.is_admin, backend, users_allowed=extras.get("sandbox_users", True) is not False)
     if not available["available"]:
         raise ToolError(available["reason"], kind="permission" if "administrators" in available["reason"] or "switched off" in available["reason"] else "unavailable")
-    phonos_url = extras.get("phonos_url")
+    phonos_url = extras.get("phonos_url") if backend == "shell" else ""
+    if backend == "shell" and not phonos_url:  # a turn without a browser request (resumed after a restart): the server's own port
+        from ..helpers.shell_container import own_url
+
+        phonos_url = own_url()
     if backend == "shell" and not phonos_url:
         raise ToolError("The server address for the shell is unknown; open Pandora in the browser.")
-    return {"phonos_url": phonos_url or "", "username": extras.get("username") or (ctx.user or {}).get("username") or f"user{ctx.user_id}"}
+    return {"phonos_url": phonos_url, "username": extras.get("username") or (ctx.user or {}).get("username") or f"user{ctx.user_id}"}
 
 
 FIGURE_EXTENSIONS = {".png": "image", ".jpg": "image", ".jpeg": "image", ".svg": "svg", ".csv": "csv"}

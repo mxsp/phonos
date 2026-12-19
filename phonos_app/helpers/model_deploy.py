@@ -405,6 +405,10 @@ def active_custom_urls(db) -> Dict[str, str]:
     return out
 
 
+# Catalog names that were changed: a card registered under the old name is renamed on the next sync.
+_RENAMED_CARDS = {"AlphaFold2 (ColabFold)": "ColabFold (AlphaFold2)"}
+
+
 def sync_managed_custom_model_schemas(db) -> None:
     """Refresh ``input_schema`` on Model-Library-managed custom models when catalog schemas expand."""
     registry = _get_json(db, "model_custom_ids", {})
@@ -454,6 +458,9 @@ def sync_managed_custom_model_schemas(db) -> None:
                     expected_name = f"{model['name']} ({ff_label})"
                 elif cur_name.endswith(" (FyreFly Cloud GPU)") or cur_name.endswith(" (FyreFly Cloud CPU)"):
                     expected_name = f"{model['name']} (self-hosted)"
+            for old_name, new_name in _RENAMED_CARDS.items():  # cards registered before a catalog rename keep their old name
+                if expected_name.startswith(old_name):
+                    expected_name = new_name + expected_name[len(old_name):]
             if raw_cur != expected or (expected_name and expected_name != cur_name):
                 db.execute(
                     "UPDATE user_models SET model_name = %s, input_schema = %s, output_format = %s, "

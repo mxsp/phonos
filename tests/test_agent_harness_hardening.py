@@ -767,8 +767,9 @@ def test_propose_harness_script_compat_json_and_probe_without_apply(tmp_path, mo
     fake_harness.write_text(original, encoding="utf-8")
     probed_text = {}
 
-    def fake_probe():
-        probed_text["seen"] = fake_harness.read_text(encoding="utf-8")
+    def fake_probe(candidate):
+        assert fake_harness.read_text(encoding="utf-8") == original
+        probed_text["seen"] = candidate
         return 0
 
     monkeypatch.setattr(ph, "HARNESS_PATH", str(fake_harness))

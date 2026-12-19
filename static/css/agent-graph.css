@@ -49,8 +49,10 @@
     inset: 0;
     z-index: 1500;
     border-left: none;
-    width: 100vw;
+    min-width: 0;
+    width: 100%;
     height: 100vh;
+    height: 100dvh;
 }
 
 .pa-panel .pa-graph-dock:not(.is-fullscreen) {

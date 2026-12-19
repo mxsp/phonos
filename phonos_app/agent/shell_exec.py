@@ -170,6 +170,7 @@ def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, 
     exec_id = cm.client().json("POST", f"/containers/{cid}/exec", body=body, ok=(201,))["Id"]
     sock = sc._raw_socket()
     payload = b'{"Detach":false,"Tty":false}'
+    expires_at = time.monotonic() + timeout_s
     sock.sendall((f"POST /exec/{exec_id}/start HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\n"
                   f"Connection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: {len(payload)}\r\n\r\n").encode()
                  + payload)
@@ -193,8 +194,8 @@ def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, 
     # early loses the final diagnostic and can race the workspace sync.
     output = _OutputWindow(MAX_OUTPUT)
     pending = _demux(bytearray(rest), output)
-    started = time.monotonic()
-    deadline = started + timeout_s + 15
+    expired = False
+    deadline = expires_at + 15
     stopped = False
     sock.settimeout(1.0)
     try:
@@ -210,6 +211,8 @@ def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, 
                 break
             pending.extend(data)
             pending = _demux(pending, output)
+        else:
+            expired = True
     finally:
         sock.close()
     exit_code = None
@@ -220,7 +223,7 @@ def _exec(cid: str, user_id: int, username: str, phonos_url: str, command: str, 
             break
         time.sleep(0.2)
     # SIGKILL can also be an OOM kill. An early exit 137 is not a timeout.
-    timed_out = not stopped and exit_code == 137 and time.monotonic() - started >= timeout_s - 0.5
+    timed_out = not stopped and (expired or (exit_code == 137 and time.monotonic() >= expires_at - 0.5))
     return {"exit_code": exit_code, "output": output.text(), "truncated": output.truncated or bool(pending),
             "output_bytes": output.total,
             "timed_out": timed_out, "stopped": stopped}
@@ -309,8 +312,9 @@ def _audit(user_id: int, command: str, result: dict, container: str = "") -> Non
         from ..helpers.audit_log import log_audit_event
 
         log_audit_event(
-            "agent.shell", "run_command",
-            result="success" if result.get("exit_code") == 0 else "failure",
+            "agent.shell", "run_command", user_id=user_id,
+            result="success" if result.get("exit_code") == 0 and not (
+                result.get("timed_out") or result.get("stopped")) else "failure",
             resource_type="container", resource_id=container or sc.container_name(user_id),
             details={"command": command[:500], "exit_code": result.get("exit_code"),
                      "backend": result.get("backend"),

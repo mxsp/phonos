@@ -25,14 +25,28 @@ import difflib
 import re
 from dataclasses import dataclass, field
 
-MAX_ADDITIONS = 3
-MAX_ADDED_CHARS = 1200
-MAX_ADDITION_CHARS = 320
+from . import limits
+
+# Live values come from Settings → Harness → Limits (agent/limits.py); these names stay for callers that
+# read them, and ``cap()`` is what the checks use.
+MAX_ADDITIONS = limits.DEFAULTS["edit_max_additions"]
+MAX_ADDED_CHARS = limits.DEFAULTS["edit_added_chars"]
+MAX_ADDITION_CHARS = limits.DEFAULTS["edit_addition_chars"]
 WRAP = 118
 # The whole instruction competes with the answer for context; past this, additions are refused outright.
 # DEFAULT_HARNESS was ~23.3k chars on 2026-12-13, close to Harness²'s own 24k always-on cap, so this leaves
 # room for a few hundred characters of lessons and nothing more.
-MAX_PROMPT_CHARS = 30_000
+MAX_PROMPT_CHARS = limits.DEFAULTS["edit_prompt_chars"]
+
+_CAP_KEYS = {"MAX_ADDITIONS": "edit_max_additions", "MAX_ADDED_CHARS": "edit_added_chars",
+             "MAX_ADDITION_CHARS": "edit_addition_chars", "MAX_PROMPT_CHARS": "edit_prompt_chars"}
+
+
+def cap(name: str) -> int:
+    """A proposer limit: a value patched onto this module wins (tests), else the live setting."""
+    value = globals()[name]
+    default = limits.DEFAULTS[_CAP_KEYS[name]]
+    return int(value) if value != default else limits.get(_CAP_KEYS[name])
 _SECTION = re.compile(r"^## (.+)$")
 _DUPLICATE_RATIO = 0.82
 
@@ -152,8 +166,11 @@ def _near_duplicate(text: str, body: list[str]) -> bool:
 
 
 def apply_additions(lines: list[str], additions: list[dict], *,
-                    max_total: int = MAX_ADDED_CHARS) -> tuple[list[str], list[Decision], str]:
+                    max_total: int | None = None) -> tuple[list[str], list[Decision], str]:
     """Check each suggestion and insert the survivors; returns ``(candidate_lines, decisions, notes)``."""
+    if max_total is None:
+        max_total = cap("MAX_ADDED_CHARS")
+    max_additions, max_addition_chars = cap("MAX_ADDITIONS"), cap("MAX_ADDITION_CHARS")
     table = sections(lines)
     decisions: list[Decision] = []
     accepted: dict[str, list[str]] = {}
@@ -168,8 +185,8 @@ def apply_additions(lines: list[str], additions: list[dict], *,
         cues = [str(cue)[:200] for cue in (item.get("cues") or []) if str(cue).strip()][:4]
         decision = Decision(section, text, cues)
         decisions.append(decision)
-        if sum(1 for other in decisions if other.kept) >= MAX_ADDITIONS:
-            decision.reason = f"more than {MAX_ADDITIONS} additions accepted"
+        if sum(1 for other in decisions if other.kept) >= max_additions:
+            decision.reason = f"more than {max_additions} additions accepted"
             continue
         if not section or section not in table:
             decision.reason = "no such section in the harness prompt"
@@ -181,8 +198,8 @@ def apply_additions(lines: list[str], additions: list[dict], *,
         if unsafe:
             decision.reason = unsafe
             continue
-        if len(text) > MAX_ADDITION_CHARS:
-            decision.reason = f"longer than {MAX_ADDITION_CHARS} chars; shorten it to one rule"
+        if len(text) > max_addition_chars:
+            decision.reason = f"longer than {max_addition_chars} chars; shorten it to one rule"
             continue
         if len(text) > budget:
             decision.reason = f"the added text would exceed {max_total} chars"
@@ -213,7 +230,7 @@ def apply_additions(lines: list[str], additions: list[dict], *,
     literal = "\n".join(candidate[cand_start:cand_end])
     if not any(decision.kept for decision in decisions):
         notes = "KEEP_BASE: no suggestion passed the checks, so the prompt stays as it is."
-    elif len(literal) > MAX_PROMPT_CHARS:
+    elif len(literal) > cap("MAX_PROMPT_CHARS"):
         for decision in decisions:
             if decision.kept:
                 decision.kept, decision.reason = False, "the resulting prompt exceeds the length cap"
@@ -241,3 +258,36 @@ def render_diff(lines: list[str], candidate: list[str], *, path: str = "phonos_a
     left = [line + "\n" for line in lines]
     right = [line + "\n" for line in candidate]
     return "".join(difflib.unified_diff(left, right, fromfile=f"a/{path}", tofile=f"b/{path}", n=3))
+
+
+def rank_variants(lines: list[str], additions: list[dict], lessons: list[dict]) -> list[dict]:
+    """Compare bounded subsets against the unchanged prompt, without another model call.
+
+    Coverage is a proxy for relevance, not a measurement of answer quality. Count a
+    lesson once regardless of how many proposed sentences cite it.
+    """
+    from itertools import combinations
+
+    weights = {}
+    for row in lessons:
+        cue = _norm(row.get("cue") or "")
+        if cue:
+            confidence = {"high": 3, "medium": 2}.get(row.get("confidence"), 1)
+            weights[cue] = max(weights.get(cue, 0), confidence * min(10, max(1, int(row.get("hits") or 1))))
+    variants = [{"indices": (), "score": 0, "added_chars": 0}]
+    supported = {}
+    for index, item in enumerate(additions[:max(5, cap("MAX_ADDITIONS"))]):
+        if not isinstance(item, dict) or not isinstance(item.get("cues"), list):
+            continue
+        cues = {_norm(cue) for cue in item["cues"] if isinstance(cue, str)}
+        if cues and len(item["cues"]) <= 4 and cues <= weights.keys():
+            supported[index] = cues
+    for size in range(1, min(cap("MAX_ADDITIONS"), 6) + 1):
+        for indices in combinations(supported, size):
+            candidate, decisions, _ = apply_additions(lines, [additions[i] for i in indices])
+            if not all(d.kept for d in decisions):
+                continue
+            covered = set().union(*(supported[i] for i in indices))
+            variants.append({"indices": indices, "score": sum(weights[c] for c in covered),
+                             "added_chars": len("\n".join(candidate)) - len("\n".join(lines))})
+    return sorted(variants, key=lambda v: (-v["score"], v["added_chars"], v["indices"]))

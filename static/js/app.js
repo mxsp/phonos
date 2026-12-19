@@ -3820,6 +3820,14 @@ const Views = {
                     </svg>
                     <div class="dash-v5-hero-left">
                         <h1>Workspace Overview</h1>
+                        <button type="button" class="v2-release" title="Replay the bug squash">
+                            <svg viewBox="0 0 16 16" width="22" height="22" aria-hidden="true" fill="currentColor">
+                                <path d="M4 1h2v2H4zm6 0h2v2h-2zM5 3h6v2h2v3h2v2h-2v2h2v2h-3v-2h-2v2H6v-2H4v2H1v-2h2v-2H1V8h2V5h2zM1 4h2v2H1zm12 0h2v2h-2z"/>
+                                <path fill="#191727" d="M5 6h2v3H5zm4 0h2v3H9zM7 11h2v3H7z"/>
+                            </svg>
+                            <span><b>V2</b> now available: <strong>Big Ass Bugfixes</strong></span>
+                            <span aria-hidden="true" class="v2-replay">↻</span>
+                        </button>
                         <p class="dash-v5-hero-sub">${totalProjects} ${totalProjects === 1 ? 'project' : 'projects'} · ${totalJobs} total ${totalJobs === 1 ? 'job' : 'jobs'}${activeJobsCount > 0 ? ` · ${activeJobsCount} running` : ''}${successPct !== null ? ` · ${successPct}% success rate` : ''}</p>
                     </div>
                     <div class="dash-v5-hero-actions">
@@ -3844,7 +3852,7 @@ const Views = {
 
                 <!-- KPI Strip -->
                 <section class="dash-v5-kpis" data-dash-widget="kpis" aria-label="Workspace metrics">
-                    <article class="dash-v5-kpi clickable" style="--kpi-c:#3b82f6;--kpi-c2:#2563eb;" onclick="Views.load('projects')">
+                    <article class="dash-v5-kpi clickable" role="button" tabindex="0" style="--kpi-c:#3b82f6;--kpi-c2:#2563eb;" onclick="Views.load('projects')">
                         <div class="dash-v5-kpi-head">
                             <span class="dash-v5-kpi-label">Total Projects</span>
                             <div class="dash-v5-kpi-icon" aria-hidden="true">
@@ -3852,10 +3860,10 @@ const Views = {
                             </div>
                         </div>
                         <div class="dash-v5-kpi-val">${totalProjects}</div>
-                        <div class="dash-v5-kpi-meta">Active research workspaces</div>
+                        <div class="dash-v5-kpi-meta">Open project list</div>
                     </article>
 
-                    <article class="dash-v5-kpi clickable" style="--kpi-c:#10b981;--kpi-c2:#059669;" onclick="Views.load('jobs')">
+                    <article class="dash-v5-kpi clickable" role="button" tabindex="0" style="--kpi-c:#10b981;--kpi-c2:#059669;" onclick="Views.load('jobs')">
                         <div class="dash-v5-kpi-head">
                             <span class="dash-v5-kpi-label">Jobs Run</span>
                             <div class="dash-v5-kpi-icon" aria-hidden="true">
@@ -3863,10 +3871,10 @@ const Views = {
                             </div>
                         </div>
                         <div class="dash-v5-kpi-val">${totalJobs}</div>
-                        <div class="dash-v5-kpi-meta">${activeJobsCount > 0 ? `${activeJobsCount} running now` : (completedCount > 0 ? `${completedCount} completed` : 'All time')}</div>
+                        <div class="dash-v5-kpi-meta">${activeJobsCount > 0 ? `${activeJobsCount} active now` : (completedCount > 0 ? `${completedCount} completed` : 'All time')}</div>
                     </article>
 
-                    <article class="dash-v5-kpi clickable" style="--kpi-c:#06b6d4;--kpi-c2:#0891b2;" onclick="Views.load('files')">
+                    <article class="dash-v5-kpi clickable" role="button" tabindex="0" style="--kpi-c:#06b6d4;--kpi-c2:#0891b2;" onclick="Views.load('files')">
                         <div class="dash-v5-kpi-head">
                             <span class="dash-v5-kpi-label">Storage Used</span>
                             <div class="dash-v5-kpi-icon" aria-hidden="true">
@@ -3926,11 +3934,11 @@ const Views = {
                                 <div class="dash-v5-copilot-title">
                                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
                                     <strong>Pandora</strong>
-                                    <span>Say what you want shown or done.</span>
+                                    <span>Start a conversation about your workspace.</span>
                                 </div>
                                 <form class="dash-v5-copilot-form" onsubmit="App.startCopilotFromWidget(event)">
                                     <input type="text" id="dash-copilot-input" class="dash-v5-copilot-input" autocomplete="off" maxlength="2000"
-                                           placeholder="Show me… / Do… / Find… / Compare…" aria-label="Ask Pandora">
+                                           placeholder="What changed in my projects this week?" aria-label="Ask Pandora">
                                     <button type="submit" class="dash-v5-btn dash-v5-btn--primary">Start</button>
                                 </form>
                                 <div class="dash-v5-copilot-chips">
@@ -3947,14 +3955,16 @@ const Views = {
                             <div class="dash-v5-panel-head">
                                 <div class="dash-v5-panel-title-wrap">
                                     <h2>Activity &amp; Jobs</h2>
-                                    ${activeJobsCount > 0 ? `<span class="dash-v5-count-pill is-live">${activeJobsCount} active</span>` : ''}
+                                    <span id="dash-live-count" class="dash-v5-count-pill is-live" hidden></span>
                                 </div>
-                                <div class="dash-v5-filters" id="dash-v4-feed-filters">
-                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter active" data-filter="all">All${jobsData.length ? ` <span>${jobsData.length}</span>` : ''}</button>
-                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="running">Active${activeJobsCount ? ` <span>${activeJobsCount}</span>` : ''}</button>
-                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="success">Completed${completedCount ? ` <span>${completedCount}</span>` : ''}</button>
-                                    <button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="error">Failed${failedCount ? ` <span>${failedCount}</span>` : ''}</button>
+                                <input type="search" class="dash-job-search" id="dash-job-search" placeholder="Find a job, model or ID" aria-label="Search recent jobs by name, ID, model or batch">
+                            </div>
+                            <div class="dash-job-summary">
+                                <div class="dash-v5-filters" id="dash-v4-feed-filters" role="group" aria-label="Job status">
+                                    ${Object.entries({all:'All',running:'Active',success:'Completed',error:'Failed',other:'Other'}).map(([key,label]) =>
+                                        `<button type="button" class="dash-v4-feed-filter dash-v5-filter" data-filter="${key}">${label} <span></span></button>`).join('')}
                                 </div>
+                                <span id="dash-job-matches" role="status"></span>
                             </div>
                             <div class="dash-v5-feed" id="dash-v4-activity-feed"></div>
                             <div class="dash-v5-feed-foot" id="dash-v4-feed-footer" style="display:none;">
@@ -4054,6 +4064,8 @@ const Views = {
         `;
 
         this.contentArea.innerHTML = html;
+
+        setupBugSquash(this.contentArea.querySelector('.v2-release'));
 
         // Render Data Components
         this.renderDashboardAreaChartV4(usageData ? usageData.daily_usage : []);
@@ -4187,6 +4199,14 @@ const Views = {
         this.charts[canvasId] = chart;
     },
 
+    _recentJobStatus(status) {
+        const value = String(status || '').toLowerCase();
+        if (['completed', 'success'].includes(value)) return 'success';
+        if (['failed', 'error'].includes(value)) return 'error';
+        if (['running', 'queued', 'submitted', 'pending', 'processing'].includes(value)) return 'running';
+        return 'other';
+    },
+
     renderActivityFeed(jobs) {
         const container = document.getElementById('dash-v4-activity-feed');
         if (!container) return;
@@ -4195,6 +4215,15 @@ const Views = {
         this._activityFeedJobs = jobs;
         this._activityFeedFilter = this._activityFeedFilter || 'all';
 
+        const search = document.getElementById('dash-job-search');
+        if (search) search.oninput = () => this._renderActivityFeedItems();
+        const dashboard = container.closest('.dash-v5');
+        if (dashboard) dashboard.onkeydown = event => {
+            if (event.target.matches('.dash-v5-kpi, .dash-v5-feed-row') && ['Enter', ' '].includes(event.key)) {
+                event.preventDefault();
+                event.target.click();
+            }
+        };
         // Set up filter buttons (once)
         const filtersEl = document.getElementById('dash-v4-feed-filters');
         if (filtersEl && !filtersEl._bound) {
@@ -4216,7 +4245,7 @@ const Views = {
             clearInterval(this._activityFeedInterval);
             this._activityFeedInterval = null;
         }
-        const _isActiveJob = (j) => ['submitted', 'queued', 'processing', 'running'].includes(j && j.status);
+        const _isActiveJob = (j) => this._recentJobStatus(j?.status) === 'running';
         let _tick = 0;
         this._activityFeedInterval = setInterval(async () => {
             if (!document.getElementById('dash-v4-activity-feed')) {
@@ -4230,7 +4259,7 @@ const Views = {
             if (!hasActive && (_tick % 6 !== 0)) return;
             try {
                 const freshJobs = await this.fetchRecentJobs();
-                if (Array.isArray(freshJobs)) {
+                if (container.isConnected && Array.isArray(freshJobs)) {
                     this._activityFeedJobs = freshJobs;
                     this._renderActivityFeedItems();
                     this.renderRecentResults(freshJobs);
@@ -4246,22 +4275,38 @@ const Views = {
         const jobs = this._activityFeedJobs || [];
         const filter = this._activityFeedFilter || 'all';
 
-        const getStatusClass = (status) =>
-            (status === 'success' || status === 'completed') ? 'success' :
-            (status === 'failed' || status === 'error') ? 'error' : 'running';
-
-        // Apply filter
+        const getStatusClass = status => this._recentJobStatus(status);
+        const query = (document.getElementById('dash-job-search')?.value || '').trim().toLowerCase();
+        const counts = {all: 0, running: 0, success: 0, error: 0, other: 0};
         const filteredJobs = jobs.filter(job => {
-            if (filter === 'all') return true;
-            return getStatusClass(job.status) === filter;
+            if (query && ![job.name, job.job_id, job.batch_name, this.resolveJobModelLabel(job)]
+                .some(v => String(v || '').toLowerCase().includes(query))) return false;
+            const key = getStatusClass(job.status);
+            counts.all++;
+            counts[key]++;
+            return filter === 'all' || key === filter;
         });
-
+        document.querySelectorAll('#dash-v4-feed-filters [data-filter]').forEach(btn => {
+            const key = btn.dataset.filter;
+            btn.classList.toggle('active', key === filter);
+            btn.setAttribute('aria-pressed', String(key === filter));
+            btn.hidden = key === 'other' && !counts.other && filter !== key;
+            btn.querySelector('span').textContent = counts[key];
+        });
+        const live = document.getElementById('dash-live-count');
+        if (live) {
+            const active = query ? jobs.filter(j => getStatusClass(j.status) === 'running').length : counts.running;
+            live.hidden = !active;
+            live.textContent = active + ' active';
+        }
         const checkSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>';
         const crossSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
         const clockSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>';
         const arrowSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>';
 
         const MAX_ITEMS = 8;
+        const matches = document.getElementById('dash-job-matches');
+        if (matches) matches.textContent = filteredJobs.length > MAX_ITEMS ? 'Latest 8 of ' + filteredJobs.length : '';
         const parts = [];
         let count = 0;
 
@@ -4276,7 +4321,7 @@ const Views = {
                 ? '<span class="dash-v5-feed-tag">' + this.escapeHtml(job.batch_name || ('Batch ' + job.batch_id)) + '</span>'
                 : '';
             parts.push(
-                '<div class="dash-v5-feed-row clickable" data-job-id="' + jobId + '" data-status="' + statusClass + '" onclick="App.viewJob(\'' + jobId + '\')">' +
+                '<div class="dash-v5-feed-row clickable" role="button" tabindex="0" data-job-id="' + jobId + '" data-status="' + statusClass + '">' +
                     '<div class="dash-v5-feed-icon is-' + statusClass + '">' + iconSvg + '</div>' +
                     '<div class="dash-v5-feed-body">' +
                         '<div class="dash-v5-feed-title">' + this.escapeHtml(job.name || job.job_id) + '</div>' +
@@ -4296,20 +4341,25 @@ const Views = {
         }
 
         if (parts.length === 0) {
-            const cta = filter === 'all'
+            const cta = !query && filter === 'all'
                 ? '<button type="button" class="dash-v5-btn dash-v5-btn--sm dash-v5-btn--primary" onclick="Views.load(\'submit-job\')">Run Job</button>'
                 : '';
             parts.push(
                 '<div class="dash-v5-empty">' +
                     '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>' +
-                    '<span>' + (filter === 'all' ? 'No recent jobs yet. Launch a folding, docking, or design run to see live progress here.' : 'No ' + filter + ' jobs to show.') + '</span>' +
+                    '<span>' + (query ? 'No matching jobs. Try a shorter search or another status.' :
+                        filter === 'all' ? 'Recent jobs will appear here.' : 'No recent jobs with this status.') + '</span>' +
                     cta +
                 '</div>'
             );
         }
 
-        container.textContent = '';
-        container.insertAdjacentHTML('beforeend', parts.join(''));
+        const focused = container.contains(document.activeElement) ? document.activeElement.dataset.jobId : null;
+        container.innerHTML = parts.join('');
+        container.querySelectorAll('[data-job-id]').forEach(row => {
+            row.onclick = () => App.viewJob(row.dataset.jobId);
+            if (focused && row.dataset.jobId === focused) row.focus({preventScroll: true});
+        });
 
         // Show/hide footer
         const footer = document.getElementById('dash-v4-feed-footer');
@@ -4683,8 +4733,8 @@ const Views = {
             // Always bypass the 30s GET cache so Dashboard never displays stale 'running' jobs
             const jobs = await API.get('/api/jobs/all', { skipCache: true });
             if (!Array.isArray(jobs)) return [];
-            // Return the 10 most recent jobs for dashboard display
-            return jobs.slice(0, 10);
+            // Counts and searches need the full list. Only the rendered feed is capped.
+            return jobs;
         } catch {
             return [];
         }
@@ -10253,7 +10303,7 @@ console.log(data);`
                 <div class="card-header">
                     <h3 class="card-title" data-i18n="jobs.jobManager">Job Manager & Batch Operations</h3>
                 </div>
-                <div class="card-body" style="padding: 0;">
+                <div class="card-body" style="padding: 0;" role="region" aria-label="Jobs table" tabindex="0">
                     <table class="table table-condensed">
                         <thead>
                             <tr>
@@ -27710,6 +27760,48 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         );
     },
 
+    // Jobs from before the structure was saved as its own file (AlphaFold2 / ColabFold) only have the
+    // metadata JSON as output. The structure sits inside it (api_response.pdbs[0] ...): dig it out.
+    extractMolVisStructureFromJsonText(text) {
+        const raw = String(text || '').replace(/^﻿/, '').trim();
+        if (!raw || (raw[0] !== '{' && raw[0] !== '[')) return null;
+        let parsed;
+        try {
+            parsed = JSON.parse(raw);
+        } catch (_error) {
+            return null;
+        }
+        const looksLikeStructure = (value) => {
+            if (typeof value !== 'string' || value.length < 40) return false;
+            return /(^|\n)(ATOM  |HETATM)/.test(value) || (/(^|\n)data_/.test(value) && value.includes('_atom_site'));
+        };
+        const seen = new Set();
+        const walk = (node, depth) => {
+            if (depth > 8 || node === null || typeof node !== 'object' || seen.has(node)) return null;
+            seen.add(node);
+            const values = Array.isArray(node) ? node : Object.values(node);
+            for (const value of values) {
+                if (looksLikeStructure(value)) return value;
+            }
+            for (const value of values) {
+                const found = walk(value, depth + 1);
+                if (found) return found;
+            }
+            return null;
+        };
+        const structureText = walk(parsed, 0);
+        if (!structureText) return null;
+        return {
+            structureText,
+            extension: structureText.includes('_atom_site') && /(^|\n)data_/.test(structureText) ? 'cif' : 'pdb'
+        };
+    },
+
+    molVisStructureNameFromJsonName(name, extension) {
+        const base = String(name || 'output').replace(/\.json$/i, '').replace(/\.(pdb|cif)$/i, '');
+        return `${base || 'output'}.${extension || 'pdb'}`;
+    },
+
     async resolveMolVisJobStructure(jobId, preferredArtifactName = null) {
         let jobData = null;
         try {
@@ -27749,6 +27841,14 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
 
             const content = typeof response?.content === 'string' ? response.content : '';
             if (content.trim()) {
+                const fromJson = this.extractMolVisStructureFromJsonText(content);
+                if (fromJson) {
+                    return {
+                        structureText: fromJson.structureText,
+                        fileName: this.molVisStructureNameFromJsonName(jobData?.output_display_name, fromJson.extension),
+                        jobData
+                    };
+                }
                 return {
                     structureText: content,
                     fileName: jobData?.output_display_name || 'output.pdb',
@@ -27759,12 +27859,20 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             console.warn('[MolVis] Failed to resolve structure via output_content fallback', error);
         }
 
-        const structureText = await this.fetchMolVisStructureText(
+        const downloadedText = await this.fetchMolVisStructureText(
             `/download_output/${jobId}`,
             'Failed to fetch job output'
         );
+        const downloadedFromJson = this.extractMolVisStructureFromJsonText(downloadedText);
+        if (downloadedFromJson) {
+            return {
+                structureText: downloadedFromJson.structureText,
+                fileName: this.molVisStructureNameFromJsonName(jobData?.output_display_name, downloadedFromJson.extension),
+                jobData
+            };
+        }
         return {
-            structureText,
+            structureText: downloadedText,
             fileName: jobData?.output_display_name || 'output.pdb',
             jobData
         };
@@ -28323,13 +28431,16 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             if (persistSource) {
                 try { this.persistMolVisLastStructure(structureText, fileName, plddtScores, persistSource); } catch (e) {}
             }
+            return true;
         } catch (error) {
             console.error('[MolVis] Failed to process structure', error);
-            if (typeof Toast !== 'undefined') Toast.error(`Failed to load structure: ${error.message}`);
+            if (typeof Toast !== 'undefined') Toast.error(`Could not display ${fileName || 'this file'}. Check the file contents and format.`);
             if (loadingEl) loadingEl.style.display = 'none';
             // Only fall back to the empty/placeholder state when nothing is on screen.
             const hasStructure = !!(state.currentStructureText || state.viewer?._hasLoadedStructure);
             if (emptyEl) emptyEl.style.display = hasStructure ? 'none' : 'flex';
+            this.refreshMolVisSceneTree?.();
+            return false;
         }
     },
 
@@ -28402,9 +28513,9 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const existingEntries = (state.viewer && typeof state.viewer.getSceneEntries === 'function')
             ? state.viewer.getSceneEntries() : [];
         if (options.replace || !state.currentStructureText || !existingEntries.length) {
-            await this.processMolVisPDB(text, label || 'Structure');
-            this.refreshMolVisSceneTree();
-            return 'primary';
+            // The caller owns the success toast. A failed render has already reported its error.
+            const displayed = await this.processMolVisPDB(text, label || 'Structure', null, { toastOnSuccess: false });
+            return displayed ? 'primary' : 'failed';
         }
         const format = this.getMolVisMolstarFormat(text, label || 'structure.pdb');
         const entries = existingEntries;
@@ -28418,7 +28529,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             this.refreshMolVisSceneTree();
             return 'overlay';
         }
-        return 'none';
+        throw new Error('The viewer is unavailable');
     },
 
     // Load an additional local structure file from PC (.pdb/.cif/.sdf/.mol/.mol2) into the same scene.
@@ -28427,6 +28538,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         try {
             const rawText = await file.text();
             const mode = await this.appendMolVisStructureText(rawText, file.name, options);
+            if (mode === 'failed') return false;
             if (typeof Toast !== 'undefined') {
                 Toast.success(mode === 'primary' ? `Loaded ${file.name}` : `Added ${file.name} to scene`);
             }
@@ -28473,6 +28585,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                 throw new Error('Unknown project structure source');
             }
             const mode = await this.appendMolVisStructureText(text, label, options);
+            if (mode === 'failed') return false;
             if (typeof Toast !== 'undefined') {
                 Toast.success(mode === 'primary' ? `Loaded ${label}` : `Added ${label} to scene`);
             }
@@ -28508,6 +28621,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             }
             if (!text || text.length < 50) throw new Error(`Empty structure returned for PDB ${clean}`);
             const mode = await this.appendMolVisStructureText(text, `${clean}.pdb`, options);
+            if (mode === 'failed') return false;
             if (typeof Toast !== 'undefined') {
                 Toast.success(mode === 'primary' ? `Loaded PDB ${clean}` : `Added PDB ${clean} to scene`);
             }
@@ -35403,6 +35517,16 @@ const App = {
             }
             return;
         }
+        // Called from a project card/list (no target container, not inside a project workspace):
+        // open the proper Submit Job view with this project preselected instead of
+        // injecting the wizard into the card.
+        if (!cardElement && !document.querySelector('.project-workspace')
+            && !document.getElementById('wizard-container')
+            && window.Views && typeof Views.load === 'function') {
+            sessionStorage.setItem('selectedProject', String(projectId));
+            Views.load('submit-job');
+            return;
+        }
         try {
             // Fetch models, project files and user models
             const [modelsResponse, filesResponse, userModelsResponse] = await Promise.all([
@@ -35644,7 +35768,7 @@ const App = {
                         <div class="inline-job-step-content" data-step-content="2" role="tabpanel">
                             <div class="inline-job-step-head">
                                 <h3>Configure Your Job</h3>
-                                <p class="text-secondary">Provide the inputs and parameters for your selected model.</p>
+                                <p class="text-secondary">Review the inputs and options below. Required fields are marked with an asterisk.</p>
                             </div>
 
                             <div class="card">
@@ -35652,7 +35776,7 @@ const App = {
                                     <div class="fb-group" style="margin-bottom: var(--space-6);">
                                         <h4 style="margin:0 0 var(--space-3) 0;font-size:13px;font-weight:700;color:var(--color-text-secondary);text-transform:uppercase;letter-spacing:0.05em;">Job Details</h4>
                                         <div class="form-group" style="margin-bottom: 0;">
-                                            <label class="form-label">Job Name <span class="text-muted">(optional)</span></label>
+                                            <label class="form-label" for="inline-job-name-${projectId}">Job Name <span class="text-muted">(optional)</span></label>
                                             <input type="text" class="form-input" id="inline-job-name-${projectId}" placeholder="e.g., Analysis of mutant K12">
                                         </div>
                                         <div class="form-group" id="inline-backend-wrap-${projectId}" style="margin-top: var(--space-3); margin-bottom: 0; display: none;">
@@ -35663,6 +35787,11 @@ const App = {
                                     </div>
 
                                     <!-- Dynamic Input Area -->
+                                    <div class="job-config-heading" hidden>
+                                        <div><small>Model settings</small><strong></strong></div>
+                                        <button type="button" class="btn btn-ghost" aria-expanded="false">About this model</button>
+                                    </div>
+                                    <div class="job-config-about" hidden></div>
                                     <div id="inline-custom-params-${projectId}">
                                         <!-- Content populated by renderInlineCustomParams -->
                                     </div>
@@ -38975,6 +39104,36 @@ const App = {
         return declared;
     },
 
+    // A select option can carry a `notice`: an info popup shown once per browser, before the first job that uses it is sent.
+    // First user: AlphaFold2's public ColabFold MSA server, which receives the protein sequence (a third party).
+    // Resolves true to go on, false when the user cancels.
+    confirmDataNotice(model, params) {
+        const hits = [];
+        (model?.custom_fields || []).forEach(field => {
+            const chosen = params ? params[field.name] : undefined;
+            const opt = (field.options || []).find(o => o && typeof o === 'object' && o.notice && String(o.value) === String(chosen));
+            if (!opt) return;
+            const key = `phonos.notice.${model.id}.${field.name}.${opt.value}`;
+            try { if (localStorage.getItem(key) === '1') return; } catch (e) { /* storage blocked: ask every time */ }
+            hits.push({ key, label: String(opt.label || opt.value), notice: String(opt.notice) });
+        });
+        if (!hits.length) return Promise.resolve(true);
+        return new Promise(resolve => {
+            ConfirmDialog.show({
+                type: 'info',
+                title: hits.length === 1 ? hits[0].label : 'Data leaves this server',
+                message: hits.map(h => h.notice).join('\n\n'),
+                confirmText: 'OK, send it',
+                cancelText: 'Cancel',
+                onConfirm: () => {
+                    hits.forEach(h => { try { localStorage.setItem(h.key, '1'); } catch (e) { /* ignore */ } });
+                    resolve(true);
+                },
+                onCancel: () => resolve(false),
+            });
+        });
+    },
+
     collectCustomParams(projectId, model) {
         const params = {};
         if (!model?.custom_fields) return params;
@@ -39021,13 +39180,23 @@ const App = {
         return params;
     },
 
+    /**
+     * The residues of text typed, pasted or read from a file: the first FASTA record without its ">" line, else the text
+     * without whitespace. Collapsing the whitespace first glued the header to the sequence (">nameMKT...").
+     */
+    cleanSequenceText(text) {
+        const raw = String(text || '').replace(/^\uFEFF/, '');
+        if (!raw.includes('>')) return raw.replace(/\s+/g, '');
+        return this.parseFASTA(raw).sequence.replace(/[^A-Za-z*:-]/g, '');
+    },
+
     // Parse FASTA format sequences (returns first sequence only)
     parseFASTA(text) {
         if (!text || !text.trim()) {
             return { name: 'Sequence', sequence: '' };
         }
 
-        const lines = text.trim().split('\n');
+        const lines = text.trim().split(/\r\n|\r|\n/);
         let name = 'Sequence';
         let seq = '';
 
@@ -39056,7 +39225,7 @@ const App = {
     parseMultiFASTA(text) {
         if (!text || !text.trim()) return [];
 
-        const lines = text.trim().split('\n');
+        const lines = text.trim().split(/\r\n|\r|\n/);
         const entries = [];
         let currentName = null;
         let currentSeq = '';
@@ -40647,7 +40816,7 @@ const App = {
                     jobData.sequence = chains.map(function(c) { return c.sequence; }).join('');
                 } else {
                     // Monomer mode - read sequence from FormBuilder field
-                    var rawSeq = (fbValues.sequence || '').replace(/\s+/g, '');
+                    var rawSeq = this.cleanSequenceText(fbValues.sequence);
                     if (!rawSeq) {
                         var seqType = this.getInlineSequenceTypeConfig(projectId, model);
                         Toast.error('Please enter a ' + seqType.lowerLabel + ' sequence');
@@ -40910,7 +41079,7 @@ const App = {
                 }
                 const mode = String(jobData.custom_params.prediction_mode || 'variant').toLowerCase();
                 if (mode === 'sequence') {
-                    const rawSeq = (fbValues.sequence || '').replace(/\s+/g, '');
+                    const rawSeq = this.cleanSequenceText(fbValues.sequence);
                     if (!rawSeq) {
                         Toast.error('Please enter a DNA sequence (A/C/G/T/N) for sequence prediction mode');
                         return;
@@ -40969,7 +41138,7 @@ const App = {
                     jobData.input_type = 'file';
                     jobData.file_id = fileId;
                 } else {
-                    const rawSeq = (fbValues.sequence || '').replace(/\s+/g, '');
+                    const rawSeq = this.cleanSequenceText(fbValues.sequence);
                     if (!rawSeq) {
                         Toast.error('Please enter a sequence');
                         return;
@@ -41042,6 +41211,8 @@ const App = {
             jobData.file_id = fileId;
         }
         } // end advanced mode else block
+
+        if (!(await this.confirmDataNotice(model, jobData.custom_params))) return;
 
         try {
             const submitBtn = document.getElementById(`inline-submit-btn-${projectId}`);
@@ -46746,6 +46917,23 @@ const App = {
         const container = document.getElementById(`inline-custom-params-${projectId}`);
         if (!container) return;
 
+        const about = container.previousElementSibling;
+        const heading = about?.previousElementSibling;
+        if (heading?.classList.contains('job-config-heading')) {
+            heading.hidden = false;
+            heading.querySelector('strong').textContent = model.name || model.label || model.id;
+            const toggle = heading.querySelector('button');
+            about.textContent = model.description || model.short_description || '';
+            about.hidden = true;
+            toggle.hidden = !about.textContent;
+            toggle.setAttribute('aria-expanded', 'false');
+            toggle.textContent = 'About this model';
+            toggle.onclick = () => {
+                about.hidden = !about.hidden;
+                toggle.setAttribute('aria-expanded', String(!about.hidden));
+                toggle.textContent = about.hidden ? 'About this model' : 'Hide overview';
+            };
+        }
         // Populate Execution Backend / Worker selector when multiple backends are ready for this model
         const backendWrap = document.getElementById(`inline-backend-wrap-${projectId}`);
         const backendSelect = document.getElementById(`inline-backend-select-${projectId}`);
@@ -46767,6 +46955,7 @@ const App = {
         // all model types. Falls back to the legacy per-model HTML otherwise.
         if (this.FormBuilder && this.FormBuilder.getSchema(model).length > 0) {
             container.innerHTML = this.FormBuilder.render(projectId, model);
+            this.FormBuilder.bindFieldCards(container);
             if (typeof this.FormBuilder._applyConditionalVisibility === 'function') {
                 this.FormBuilder._applyConditionalVisibility(projectId);
             }
@@ -48224,6 +48413,22 @@ const App = {
         }
 
         container.innerHTML = html;
+
+        // Older forms render their labels and guidance separately from the control.
+        container.querySelectorAll('.form-group').forEach((group, index) => {
+            const controls = group.querySelectorAll(':scope > :is(input:not([type="hidden"]), select, textarea)');
+            const label = group.querySelector(':scope > label.form-label');
+            if (!label || controls.length !== 1) return;
+            const field = controls[0];
+            field.id ||= `param-${projectId}-${index}`;
+            label.htmlFor ||= field.id;
+            group.classList.add('legacy-field-card');
+            const hint = group.querySelector(':scope > .form-hint');
+            if (hint && !field.hasAttribute('aria-describedby')) {
+                hint.id ||= `${field.id}-hint`;
+                field.setAttribute('aria-describedby', hint.id);
+            }
+        });
 
         // Initialize FileUploadPreview for sequence input (if applicable)
         if (model.input_modes && model.input_modes.includes('sequence')) {
@@ -54369,12 +54574,57 @@ const Chat = {
         // the legacy submit code can read values without any extra sync layer.
         _inputId(name, projectId) { return `inline-param-${name}-${projectId}`; },
 
+        bindFieldCards(container) {
+            const form = container.querySelector('[data-fb-model-id]');
+            if (!form) return;
+            form.querySelectorAll('[data-fb-field-row]').forEach(row => {
+                const control = row.querySelector('[data-fb-field]');
+                if (!control) return;
+                const hint = row.querySelector('.fb-explainer');
+                const error = row.querySelector('.fb-error');
+                if (error) error.setAttribute('role', 'alert');
+                const described = [control.getAttribute('aria-describedby'), hint?.id, error?.id].filter(Boolean);
+                if (described.length) control.setAttribute('aria-describedby', described.join(' '));
+                if (control.dataset.required) control.setAttribute('aria-required', 'true');
+                const reset = row.querySelector('.fb-restore');
+                if (!reset) return;
+                const check = control.type === 'checkbox';
+                const read = () => check ? control.checked : control.value;
+                const initial = read();
+                const sync = () => {
+                    const changed = initial !== read();
+                    reset.hidden = !changed;
+                    row.classList.toggle('is-modified', changed);
+                };
+                control.addEventListener('input', sync);
+                control.addEventListener('change', sync);
+                reset.onclick = () => {
+                    if (check) control.checked = initial;
+                    else control.value = initial;
+                    control.dispatchEvent(new Event(control.type === 'number' ? 'input' : 'change', { bubbles: true }));
+                    control.focus();
+                };
+            });
+        },
+
         renderField(field, projectId, opts = {}) {
             const id = this._inputId(field.name, projectId);
             const required = field.required ? '<span style="color:var(--color-danger);">*</span>' : '';
-            const help = field.help
-                ? `<div class="form-hint" style="margin-top:4px;font-size:12px;color:var(--text-muted);">${escapeHtml(field.help)}</div>`
-                : '';
+            const description = field.help || field.description || '';
+            const help = description ? `<div class="form-hint fb-explainer" id="${id}-hint">${escapeHtml(String(description))}</div>` : '';
+            const meta = [];
+            if (field.type === this.TYPE.NUMBER) {
+                if (field.min != null && field.max != null) meta.push(`Range ${field.min}–${field.max}`);
+                else if (field.min != null) meta.push('Minimum ' + field.min);
+                else if (field.max != null) meta.push('Maximum ' + field.max);
+            }
+            const canReset = field.default != null && [this.TYPE.NUMBER, this.TYPE.SELECT, this.TYPE.BOOLEAN].includes(field.type);
+            if (canReset) {
+                const choice = field.type === this.TYPE.SELECT && (field.options || []).find(o => o && String(o.value) === String(field.default));
+                const value = field.type === this.TYPE.BOOLEAN ? (String(field.default) === 'true' ? 'On' : 'Off') : choice?.label ?? field.default;
+                meta.push('Default ' + value);
+            }
+            if (field.type === this.TYPE.FILE && field.accept) meta.push('Accepts ' + field.accept);
             const showWhen = field.showWhen
                 ? `data-show-field="${escapeHtml(field.showWhen.field)}" data-show-equals="${escapeHtml(Array.isArray(field.showWhen.in) ? field.showWhen.in.join(',') : field.showWhen.equals)}"`
                 : '';
@@ -54573,10 +54823,12 @@ const Chat = {
                     <label class="form-label" for="${id}" style="font-weight:600;display:flex;align-items:center;gap:6px;">
                         ${escapeHtml(field.label)} ${required}
                     </label>
+                    ${help}
                     ${inputHtml}
+                    ${meta.length ? `<div class="fb-meta"><span>${escapeHtml(meta.join(' · '))}</span>
+                        ${canReset ? `<button type="button" class="fb-restore" hidden aria-label="Restore default for ${escapeHtml(field.label)}">Reset</button>` : ''}</div>` : ''}
                     <div class="fb-error" id="fb-error-${escapeHtml(field.name)}-${projectId}"
                         style="display:none;margin-top:4px;font-size:12px;color:var(--color-danger);"></div>
-                    ${help}
                 </div>`;
         },
 
@@ -54741,10 +54993,8 @@ const Chat = {
             const left = [];
             for (const group of groups) {
                 left.push(`<div class="fb-group" data-fb-group="${escapeHtml(group.name)}">
-                    <h4 style="margin:0 0 var(--space-3) 0;font-size:13px;font-weight:700;color:var(--text-secondary);text-transform:uppercase;letter-spacing:0.05em;">
-                        ${escapeHtml(group.label)}
-                    </h4>
-                    <div style="display:flex;flex-direction:column;gap:var(--space-4);">
+                    <h4 class="fb-section-title"><span>${String(left.length + 1).padStart(2, '0')}</span>${escapeHtml(group.label)}</h4>
+                    <div class="fb-fields">
                         ${group.fields.map(f => this.renderField(f, projectId)).join('')}
                     </div>
                 </div>`);
@@ -54764,7 +55014,7 @@ const Chat = {
             return `
                 <div id="fb-form-${projectId}" data-fb-model-id="${escapeHtml(model.id)}"
                     style="display:grid;grid-template-columns:${right ? 'minmax(0,1fr) 360px' : '1fr'};gap:var(--space-6);align-items:start;">
-                    <div>${left.join('')}</div>
+                    <div class="fb-sections">${left.join('')}</div>
                     ${right}
                 </div>
                 <script>App.FormBuilder._applyConditionalVisibility(${projectId});</script>`;
@@ -54852,7 +55102,7 @@ const Chat = {
         },
 
         _previewSequence(seq, isSmiles) {
-            const cleaned = seq.replace(/\s+/g, '').replace(/>.*\n/g, '').replace(/[^A-Za-z]/g, '');
+            const cleaned = (isSmiles ? seq.replace(/\s+/g, '') : App.cleanSequenceText(seq)).replace(/[^A-Za-z]/g, '');
             if (isSmiles) {
                 // Lightweight SMILES validation: balanced parens, allowed chars
                 const opens = (cleaned.match(/\(/g) || []).length;
@@ -55041,6 +55291,9 @@ const Chat = {
                 const visible = this._isVisible(projectId, f.showWhen);
                 row.style.display = visible ? '' : 'none';
             }
+            document.getElementById('fb-form-' + projectId)?.querySelectorAll('[data-fb-group]').forEach(group => {
+                group.hidden = !Array.from(group.querySelectorAll('[data-fb-field-row]')).some(row => row.style.display !== 'none');
+            });
         },
 
         // -------- collect values into a flat dict (legacy param names) --------
@@ -55325,3 +55578,119 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (e) { /* ignore */ }
     });
 });
+
+// Columns reflow independently on the dashboard and in auto-fill card lists.
+(() => {
+    const content = document.getElementById('content-area');
+    if (!content || !window.ResizeObserver) return;
+    const grids = '.submit-job-shell, .dash-v5, #projects-grid, #jobs-cards, #user-models-grid, .inline-job-submission .model-selection-grid, .inline-job-submission .simple-category-grid, .fb-sections, [id^="inline-custom-params-"] .grid.grid-2';
+    const panels = '.dash-v5-hero, .dash-v5-kpi, .dash-v5-shortcut, .dash-v5-copilot, .dash-v5-panel';
+    const cards = grid => grid.matches('.dash-v5') ? grid.querySelectorAll(panels) : grid.children;
+
+    // Paint both axes on the scroll container itself, beneath every child.
+    function stripes(direction, positions) {
+        const stops = [...positions].sort((a, b) => a - b).map(x =>
+            `transparent ${x}px, var(--guide-color) ${x}px ${x+1}px, transparent ${x+1}px`);
+        return stops.length ? `linear-gradient(${direction}, ${stops.join(', ')})` : 'none';
+    }
+
+    function draw() {
+        const bounds = content.getBoundingClientRect();
+        const origin = bounds.left + content.clientLeft - content.scrollLeft;
+        const start = bounds.top + content.clientTop - content.scrollTop;
+        const rows = new Set();
+        const edges = new Set();
+        for (const grid of content.querySelectorAll('.card-guides')) {
+            for (const card of cards(grid)) {
+                const {left, right, top, bottom, width, height} = card.getBoundingClientRect();
+                if (!width || !height) continue;
+                rows.add(Math.round(top - start));
+                rows.add(Math.round(bottom - start) - 1);
+                edges.add(Math.round(left - origin));
+                edges.add(Math.round(right - origin) - 1);
+            }
+        }
+        content.style.setProperty('--edge-lines', stripes('to right', edges));
+        content.style.setProperty('--row-lines', stripes('to bottom', rows));
+    }
+
+    const resize = new ResizeObserver(draw);
+    function mount(grid) {
+        if (grid.closest('dialog, [role="dialog"], [role="alertdialog"], [popover], .modal, .modal-overlay, .popup, .popover, #mv-workbench')) {
+            grid.classList.remove('card-guides');
+            return;
+        }
+        grid.classList.add('card-guides');
+        resize.observe(grid);
+        let section = grid;
+        while (section.parentElement && section.parentElement !== content) section = section.parentElement;
+        resize.observe(section);
+        for (const card of cards(grid)) resize.observe(card);
+    }
+    // Entrance animations can translate a grid without resizing it.
+    content.addEventListener('animationend', ({target}) => {
+        if (target.matches('.card-guides') || target.querySelector('.card-guides')) draw();
+    });
+    resize.observe(content);
+    content.querySelectorAll(grids).forEach(mount);
+    new MutationObserver(records => {
+        const changed = new Set();
+        for (const {target, addedNodes} of records) {
+            if (target.matches(grids)) changed.add(target);
+            for (const node of addedNodes) {
+                if (node.nodeType !== 1) continue;
+                if (node.matches(grids)) changed.add(node);
+                node.querySelectorAll(grids).forEach(grid => changed.add(grid));
+            }
+        }
+        changed.forEach(mount);
+        if (changed.size || records.some(r => r.target === content)) draw();
+    }).observe(content, {childList: true, subtree: true});
+})();
+
+function setupBugSquash(button) {
+    if (!button || !button.animate) return;
+    const bug = button.querySelector('svg');
+    const title = button.querySelector('strong');
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let playing = false;
+    function play() {
+        if (playing) return;
+        if (motion.matches) {
+            button.animate({outline: ['2px solid #70e4bd', '2px solid transparent']}, 600);
+            return;
+        }
+        playing = true;
+        const distance = button.clientWidth - 46;
+        const frames = Array.from({length: 13}, (_, i) => ({
+            transform: `translate(${distance * (1 - i / 12)}px, ${i % 2 ? -6 : 0}px) rotate(${i % 2 ? 10 : -10}deg)`,
+            offset: i / 16
+        }));
+        frames.push({transform: 'scale(1.7,.12)', offset: .83}, {transform: 'scale(.8,1.3)', offset: .94}, {transform: 'none'});
+        const run = bug.animate(frames, 1400);
+        run.onfinish = run.oncancel = () => { playing = false; };
+        title.animate({transform: ['scale(1)', 'scale(1.13) rotate(-3deg)', 'scale(1)']}, {delay: 1140, duration: 460});
+        const colors = ['#7df6c4', '#ffcf61', '#fe7c97', '#92aaff'];
+        for (let i = 0; i < 28; i++) {
+            const pixel = document.createElement('i');
+            pixel.style.background = colors[i % colors.length];
+            button.append(pixel);
+            const angle = i * Math.PI / 14;
+            const x = Math.cos(angle) * (48 + i % 5 * 24);
+            const y = Math.sin(angle) * (35 + i % 6 * 10);
+            const burst = pixel.animate([
+                {transform: 'scale(0)', opacity: 1},
+                {transform: `translate(${x}px,${y}px) rotate(135deg)`, opacity: 1, offset: .6},
+                {transform: `translate(${x * 1.2}px,${y + 40}px) rotate(270deg)`, opacity: 0}
+            ], {duration: 740, delay: 1140, easing: 'ease-out'});
+            burst.onfinish = burst.oncancel = () => pixel.remove();
+        }
+    }
+    button.addEventListener('click', play);
+    try {
+        if (!motion.matches && !sessionStorage.getItem('phonos.v2.squashed')) {
+            sessionStorage.setItem('phonos.v2.squashed', '1');
+            play();
+        }
+    } catch { /* Replay is available even when storage is disabled. */ }
+}

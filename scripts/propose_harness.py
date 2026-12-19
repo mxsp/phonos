@@ -19,6 +19,11 @@ under its length cap.
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
+import json
+import tempfile
+from pathlib import Path
 import os
 import sqlite3
 import subprocess
@@ -53,6 +58,7 @@ def parse_args(argv=None):
     parser.add_argument("--propose", action="store_true", help="ask the configured model for additions")
     parser.add_argument("--apply", action="store_true", help="write the kept additions into harness.py")
     parser.add_argument("--probe", action="store_true", help="run the harness tests on the candidate")
+    parser.add_argument("--report", help="write candidate scores, fingerprints and probe status as JSON")
     parser.add_argument("--out", default="", help="write the unified diff to this file instead of stdout only")
     parser.add_argument("--model", default="", help="override the endpoint model for the proposal")
     parser.add_argument("--min-hits", type=int, default=1, help="only lessons seen at least this often")
@@ -91,7 +97,7 @@ def load_lessons(db_path: str, min_hits: int) -> list[dict]:
     try:
         rows = conn.execute(
             "SELECT cue, lesson, evidence, confidence, hits, shown FROM phonos_agent_lessons "
-            "WHERE hits >= ? ORDER BY hits DESC, updated_at DESC LIMIT 40", (max(1, min_hits),)).fetchall()
+            "WHERE scope_key = 'harness' AND hits >= ? ORDER BY hits DESC, updated_at DESC LIMIT 40", (max(1, min_hits),)).fetchall()
     except sqlite3.OperationalError:
         return []
     finally:
@@ -148,18 +154,74 @@ def ask_model(db_path: str, sections: list[str], rows: list[dict], model_overrid
     return []
 
 
-def run_probe() -> int:
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "tests/test_agent_harness.py",
-         "tests/test_agent_hindsight.py", "tests/test_harness_propose.py", "-q"],
-        cwd=PROJECT_ROOT,
-    )
-    return int(result.returncode)
+def _prompt(source: str) -> str:
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "DEFAULT_HARNESS"
+                                                for t in node.targets):
+            value = ast.literal_eval(node.value)
+            if isinstance(value, str):
+                return value
+    raise ValueError("Missing DEFAULT_HARNESS literal")
+
+
+def run_probe(candidate: str) -> int:
+    # Only the data literal crosses into the test process. Never execute proposed
+    # source or put it in the server's import path, even temporarily.
+    program = """
+import os, sys, pytest
+os.environ["PHONOS_DISABLE_SCHEDULER"] = "1"
+os.environ["PHONOS_REDIS_MODE"] = "memory"
+os.environ.setdefault("ENABLE_COPILOT", "true")
+from phonos_app.agent import harness
+harness.DEFAULT_HARNESS = sys.stdin.buffer.read().decode("utf-8")
+raise SystemExit(pytest.main(sys.argv[1:]))
+"""
+    try:
+        with tempfile.TemporaryDirectory(prefix="pandora-probe-") as data_dir:
+            env = dict(os.environ, PHONOS_DATA_DIR=data_dir, DATABASE_URL="sqlite:///" + data_dir + "/probe.db")
+            result = subprocess.run(
+                [sys.executable, "-c", program, "tests/test_agent_harness.py",
+                 "tests/test_agent_hindsight.py", "tests/test_harness_propose.py", "-q"],
+                input=_prompt(candidate).encode("utf-8"), cwd=PROJECT_ROOT, timeout=180, env=env,
+            )
+        return int(result.returncode)
+    except subprocess.TimeoutExpired:
+        return 124
+
+
+def install_candidate(path: Path, original: str, candidate: str) -> Path:
+    """Stage in the same directory so readers see one complete version."""
+    import fcntl
+
+    with path.open("r", encoding="utf-8") as current:
+        fcntl.flock(current, fcntl.LOCK_EX)
+        if path.read_text(encoding="utf-8") != original:
+            raise RuntimeError("The harness changed during evaluation. Review a new diff.")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        backup = path.with_name(f"{path.name}.propose-{stamp}.bak")
+        with backup.open("x", encoding="utf-8") as handle:
+            handle.write(original)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            staged = Path(handle.name)
+            try:
+                handle.write(candidate.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+                staged.chmod(path.stat().st_mode & 0o777)
+                os.replace(staged, path)
+            finally:
+                staged.unlink(missing_ok=True)
+        return backup
 
 
 def main(argv=None) -> int:
     args = parse_args(argv)
     db_path = find_db(args.db)
+    destinations = [Path(p).resolve() for p in (args.out, args.report) if p]
+    protected = {Path(HARNESS_PATH).resolve(), Path(db_path).resolve()}
+    if len(set(destinations)) != len(destinations) or protected.intersection(destinations):
+        print("Choose distinct output paths separate from the prompt and database.", file=sys.stderr)
+        return 2
     rows = load_lessons(db_path, args.min_hits)
     print(f"# lessons from {db_path}\n{digest(rows)}\n")
     from phonos_app.agent import harness_edit as he
@@ -175,7 +237,10 @@ def main(argv=None) -> int:
         print("KEEP_BASE: no lessons to base an edit on.")
         return 0
     additions = ask_model(db_path, titles, rows, args.model)
-    candidate, decisions, notes = he.apply_additions(lines, additions)
+    variants = he.rank_variants(lines, additions, rows)
+    selected = variants[0]["indices"]
+    candidate, decisions, notes = he.apply_additions(lines, [additions[i] for i in selected])
+    print(f"Compared {len(variants)} variants including the baseline. Best evidence score {variants[0]['score']}.")
     print("Decision:" if decisions else "The model proposed nothing.")
     for decision in decisions:
         print("  " + decision.row())
@@ -187,44 +252,28 @@ def main(argv=None) -> int:
         print(f"Diff written to {args.out}")
     if notes:
         print(notes)
-    kept = [decision for decision in decisions if decision.kept]
-    if not kept:
+    candidate_text = "\n".join(candidate) + "\n" if selected else original_text
+    rc = None
+    if selected and (args.probe or args.apply):
+        rc = run_probe(candidate_text)
+    if args.report:
+        report = {"baseline_sha256": hashlib.sha256(original_text.encode()).hexdigest(),
+                  "candidate_sha256": hashlib.sha256(candidate_text.encode()).hexdigest(),
+                  "variants": variants, "probe_exit": rc}
+        Path(args.report).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if rc:
+        print("Probe failed. The original prompt remains in place.")
+        return rc
+    if not selected:
         return 0
-    candidate_text = "\n".join(candidate) + "\n"
     if not args.apply:
-        if args.probe:
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            tmp_backup = f"{HARNESS_PATH}.probe-{stamp}.bak"
-            with open(tmp_backup, "w", encoding="utf-8") as handle:
-                handle.write(original_text)
-            try:
-                with open(HARNESS_PATH, "w", encoding="utf-8") as handle:
-                    handle.write(candidate_text)
-                rc = run_probe()
-            finally:
-                os.replace(tmp_backup, HARNESS_PATH)
-            if rc:
-                print("Probe failed (candidate only; harness.py restored unchanged).")
-                return rc
-            print("Probe passed (candidate only; harness.py restored unchanged). Re-run with --apply to keep it.")
-            return 0
-        print("\nNot applied. Re-run with --apply once the diff above is what you want.")
+        print("Candidate only. The original prompt remains in place.")
         return 0
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = f"{HARNESS_PATH}.propose-{stamp}.bak"
-    with open(backup, "w", encoding="utf-8") as handle:
-        handle.write(original_text)
-    with open(HARNESS_PATH, "w", encoding="utf-8") as handle:
-        handle.write(candidate_text)
-    print(f"Applied {len(kept)} addition(s); backup at {backup}")
-    if args.probe:
-        rc = run_probe()
-        if rc:
-            print("Probe failed: restore the backup and review before restarting Pandora.")
-            return rc
-        print("Probe passed. Restart the server before the new prompt is used.")
+    backup = install_candidate(Path(HARNESS_PATH), original_text, candidate_text)
+    print(f"Applied {len(selected)} addition(s) after a successful probe. Backup at {backup}")
     return 0
 
 
 if __name__ == "__main__":
+    os.environ["PHONOS_DISABLE_SCHEDULER"] = "1"
     raise SystemExit(main())

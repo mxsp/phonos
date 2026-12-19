@@ -19,6 +19,7 @@ import time
 from typing import Callable, Iterable
 
 from ..helpers import process_claims
+from . import runlog
 from .concurrency import _eventlet_mode, pause
 from .db import as_dict, ensure_schema, independent_db
 
@@ -27,6 +28,25 @@ STALE_AFTER_S = 3 * 3600
 STATUS_EVERY_S = 1.5
 _RUNS: dict[int, "Run"] = {}
 _LOCK = threading.Lock()
+_draining = False
+
+
+def drain(timeout=10.0):
+    """Refuse new work and allow active turns a bounded time to commit."""
+    global _draining
+    with _LOCK:
+        _draining = True
+        pending = list(_RUNS.values())
+    deadline = time.monotonic() + timeout
+    while any(not run.done for run in pending) and time.monotonic() < deadline:
+        pause(0.1)
+
+
+def allow_starts():
+    global _draining
+    with _LOCK:
+        _draining = False
+
 
 # Events that describe progress, kept (briefly) in the run's status row.
 _STATUS_TYPES = {"tool_call", "tool_result", "approval", "plan", "artifact", "error", "done", "subagent_start",
@@ -38,6 +58,7 @@ class Run:
         self.chat_id = chat_id
         self.user_id = user_id
         self.id = run_id
+        self.stats = {}
         self.events: list[dict] = []
         self.done = False
         self.stopping = False
@@ -52,6 +73,10 @@ class Run:
     def push(self, event: dict) -> None:
         with self._cond:
             self.events.append(event)
+            if event.get("type") == "done":
+                metrics = {**(event.get("stats") or {}), **event}
+                self.stats.update({k: metrics[k] for k in runlog.STATS
+                                   if type(metrics.get(k)) in (int, float, bool)})
             if event.get("type") in _STATUS_TYPES:
                 self.recent = (self.recent + [_brief(event)])[-12:]
             if event.get("type") == "error":
@@ -116,8 +141,8 @@ def _record_start(chat_id: int, user_id: int, prompt: str) -> int | None:
     try:
         with independent_db() as db:
             ensure_schema(db)
-            cursor = db.execute("INSERT INTO phonos_agent_runs (chat_id, user_id, status, prompt) "
-                                "VALUES (%s, %s, %s, %s)", (chat_id, user_id, "running", prompt[:500]))
+            cursor = db.execute("INSERT INTO phonos_agent_runs (chat_id, user_id, status, prompt, input_id) "
+                                "VALUES (%s, %s, %s, %s, 0)", (chat_id, user_id, "running", prompt[:500]))
             db.commit()
             # This process runs it: if the process stops first, the next start marks it interrupted
             # (helpers/startup_recovery.py) instead of leaving a ghost "running" row.
@@ -133,10 +158,10 @@ def _record(run: Run, *, final: bool = False) -> None:
     try:
         with independent_db() as db:
             db.execute(
-                "UPDATE phonos_agent_runs SET status = %s, events = %s, event_count = %s, error = %s"
+                "UPDATE phonos_agent_runs SET status = %s, events = %s, event_count = %s, error = %s, stats = COALESCE(%s, stats)"
                 + (", finished_at = CURRENT_TIMESTAMP" if final else "") + " WHERE id = %s",
                 (run.status, json.dumps(run.recent, ensure_ascii=False, default=str), len(run.events),
-                 run.error or None, run.id))
+                 run.error or None, json.dumps(run.stats) if run.stats else None, run.id))
             db.commit()
             if final:
                 process_claims.release(db, process_claims.AGENT_RUN, run.id)
@@ -150,13 +175,18 @@ def start(app, *, chat_id: int, user_id: int, prompt: str, produce: Callable[[],
 
     ``after`` runs once the run is finished and the chat is free again: the place to start the next queued message.
     """
-    run = Run(chat_id, user_id, _record_start(chat_id, user_id, prompt))
     with _LOCK:
+        if _draining:
+            raise RuntimeError("Pandora is restarting")
+        run = Run(chat_id, user_id, _record_start(chat_id, user_id, prompt))
+        if run.id is None:
+            raise RuntimeError("Unable to persist the turn")
         _sweep()
         _RUNS[chat_id] = run
 
     def worker() -> None:
         status = "done"
+        binding = runlog.current.set(run.id)
         try:
             with app.app_context():
                 for event in produce():
@@ -173,17 +203,30 @@ def start(app, *, chat_id: int, user_id: int, prompt: str, produce: Callable[[],
             status = "error"
             run.push({"type": "error", "detail": f"The assistant run failed: {exc}"})
         finally:
-            on_exit()  # free the chat for the next turn before readers see the end
-            run.finish(status)
+            runlog.current.reset(binding)
+            try:
+                on_exit()
+            except Exception:
+                app.logger.exception("Failed to release Pandora chat %s", chat_id)
+                status = "error"
+                run.push({"type": "error", "detail": "The chat could not be released cleanly."})
+            run.status = status
             _record(run, final=True)
             if after is not None:
                 try:
                     after()
                 except Exception:  # noqa: BLE001 - a queued message must never break the run that just ended
                     pass
+            run.finish(status)
 
-    thread = threading.Thread(target=worker, daemon=True, name=f"copilot-run-{chat_id}")
-    thread.start()
+    try:
+        thread = threading.Thread(target=worker, daemon=True, name=f"copilot-run-{chat_id}")
+        thread.start()
+    except Exception:
+        run.push({"type": "error", "detail": "The assistant worker could not start."})
+        run.finish("error")
+        _record(run, final=True)
+        raise
     return run
 
 

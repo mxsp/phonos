@@ -5234,6 +5234,9 @@ body.nb-app {
 /* Responsive: collapse rightbar on narrow viewports */
 @media (max-width: 1100px) {
     .nb-rightbar {
+        width: min(360px, 100%);
+        min-width: 0;
+        box-sizing: border-box;
         position: absolute;
         right: 0;
         top: 0;

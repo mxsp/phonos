@@ -56,7 +56,7 @@ const NodeConfigSchemas = {
         ]
     },
     alphafold: {
-        title: 'AlphaFold2',
+        title: 'ColabFold (AlphaFold2)',
         color: '#8b5cf6',
         icon: '🔬',
         description: 'High-accuracy prediction',

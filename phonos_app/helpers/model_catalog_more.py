@@ -234,14 +234,15 @@ INPUTS: Dict[str, List[Dict[str, Any]]] = {
         _in("sequences", "Multimer chains (optional)", "textarea", False, rows=3,
             placeholder="Optional: one protein chain per line for AlphaFold-Multimer (up to 6 chains).",
             help="Leave empty for monomer prediction, or paste multiple chains (one per line) to run AlphaFold2-Multimer."),
-        _in("msa_source", "MSA source", "select", False, "auto",
+        _in("msa_source", "MSA source", "select", False, "colabfold",
             options=[
                 {"value": "auto", "label": "Server default (on FyreFly Cloud: no MSA)"},
-                {"value": "colabfold", "label": "Public ColabFold MSA server (best accuracy)"},
+                {"value": "colabfold", "label": "Public ColabFold MSA server (best accuracy)",
+                 "notice": "Your protein sequence will be sent to the public ColabFold MSA server (api.colabfold.com), a third party outside FyreFly, to build the alignment that makes AlphaFold2 accurate. Do not use this option for confidential or unpublished sequences: choose 'None: single sequence' instead (faster, much less accurate). The result file records which source was used."},
                 {"value": "none", "label": "None: single sequence (fast, much less accurate)"},
             ],
-            help="The MSA is the main quality lever of AlphaFold2. The public ColabFold server sends the sequence "
-                 "to api.colabfold.com."),
+            help="The MSA is the main quality lever of AlphaFold2. The public ColabFold server (default) sends the "
+                 "sequence to api.colabfold.com, a third party; pick None to keep it on this server."),
         _in("num_recycles", "Recycling iterations", "number", False, "3", min=0, max=12, step=1),
         _in("num_models", "Models to run", "number", False, "1", min=1, max=5, step=1),
     ],

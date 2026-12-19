@@ -62,6 +62,20 @@ FALLBACK_PRICES: Dict[str, float] = {
     "gpu-l40s-a": 1.10, "gpu-l40s-d": 1.25, "gpu-rtx6000-a": 1.60, "gpu-h100-sxm": 2.00,
     "gpu-h200-sxm": 2.30, "gpu-b200-sxm": 3.00, "gpu-b300-sxm": 3.20,
 }
+# On-demand (non-preemptible) GPUs, for platforms listed in FFC_ON_DEMAND_PLATFORMS (comma-separated, e.g.
+# "gpu-rtx6000-a"). Spot VMs were preempted within minutes on 2026-12-18 and a tester's jobs never ran; on-demand
+# VMs are never taken back. Prices are conservative estimates for budgeting (Nebius bills the real rate).
+ON_DEMAND_PRICES: Dict[str, float] = {
+    "gpu-l40s-a": 1.80, "gpu-l40s-d": 2.00, "gpu-rtx6000-a": 3.00, "gpu-h100-sxm": 3.00,
+    "gpu-h200-sxm": 3.60, "gpu-b200-sxm": 5.50, "gpu-b300-sxm": 6.50,
+}
+
+
+def on_demand_platforms() -> set:
+    raw = os.environ.get("FFC_ON_DEMAND_PLATFORMS", "")
+    return {p.strip() for p in raw.split(",") if p.strip() in PLATFORMS}
+
+
 # Nebius block storage list rates (USD per GiB / month, 730 h/month) for parked-disk cost accounting.
 DISK_PRICE_PER_GIB_MONTH: Dict[str, float] = {
     "NETWORK_SSD_NON_REPLICATED": 0.053,
@@ -235,6 +249,8 @@ def rank_offers(min_vram_gb: float, *, max_price: float, excluded_prefixes: List
     # in their known regions; with no feed at all, every platform does.
     in_feed = {plat for _, plat in pairs}
     pairs |= {(r, p) for p, rs in FALLBACK_REGIONS.items() if p not in in_feed for r in rs}
+    demand_plats = on_demand_platforms()
+    pairs |= {(r, p) for p in demand_plats for r in FALLBACK_REGIONS.get(p, [])}
     offers = []
     for region, plat in sorted(pairs):
         if skip_pairs and (region, plat) in skip_pairs:
@@ -251,13 +267,16 @@ def rank_offers(min_vram_gb: float, *, max_price: float, excluded_prefixes: List
         if region not in usable or not region_allowed(region, excluded_prefixes):
             continue
         live = spot_prices.get((region, plat))
-        price = live if live else FALLBACK_PRICES.get(plat, 99.0)
+        on_demand = plat in demand_plats
+        price = ON_DEMAND_PRICES.get(plat, 99.0) if on_demand else (live if live else FALLBACK_PRICES.get(plat, 99.0))
         if price > float((price_caps or {}).get(plat) or max_price):
             continue
         offers.append({"region": region, "platform": plat, "preset": spec["preset"], "gpu": spec["gpu"],
                        "vram_gb": spec["vram_gb"], "cc": spec["cc"], "price_per_hour": round(price, 4),
-                       "price_source": "spot" if live else "list"})
-    offers.sort(key=lambda o: (o["price_per_hour"], -o["vram_gb"]))
+                       "price_source": "on-demand" if on_demand else ("spot" if live else "list"),
+                       "on_demand": on_demand})
+    # on-demand first (it is never preempted), then cheapest
+    offers.sort(key=lambda o: (not o.get("on_demand"), o["price_per_hour"], -o["vram_gb"]))
     return offers
 
 
@@ -392,6 +411,9 @@ class NebiusDriver:
                 "reservation_policy": ReservationPolicy(policy=ReservationPolicy__Policy.FORBID),
                 "cloud_init_user_data": user_data,
             }
+            if offer.get("on_demand"):  # a regular VM: never preempted, billed at the on-demand rate
+                spec_kwargs.pop("preemptible", None)
+                spec_kwargs.pop("follows_spot_price", None)
             if shared_fs:
                 spec_kwargs["filesystems"] = [
                     AttachedFilesystemSpec(

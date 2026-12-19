@@ -35,7 +35,7 @@ import threading
 import time
 from typing import Callable
 
-from . import autonomy, campaign, context_budget, feedback, routing, subagents, tool_tree, toolcalls, verifier
+from . import autonomy, campaign, context_budget, feedback, limits, routing, subagents, tool_tree, toolcalls, verifier
 from . import settings as agent_settings
 from .concurrency import pause
 from .cowork_tools import compose, delegate_result, parse_delegate_args, save_answers
@@ -333,6 +333,7 @@ def _lead_system(
     exit_criteria: str = "",
     writable: bool = True,
     worktree: dict | None = None,
+    budget_s: float = 0,
 ) -> str:
     title, desc = LEAD_ROLES[role]
     where = f' in project "{project}"' if project else ""
@@ -360,7 +361,9 @@ def _lead_system(
         f"{desc}\n"
         f"{criteria_line}{worktree_line}\n"
         "## Hierarchy & Operating Discipline (Tier 1 Team Lead)\n"
-        f"- Budget: up to {max_steps} tool steps; you may delegate independent read-only sub-strands to up to "
+        + (f"- {limits.budget_line(budget_s)} Your Tier-2 subagents have "
+           f"{limits.fmt_duration(limits.get('sub_timeout_s'))} each and count against your time.\n" if budget_s else "")
+        + f"- Budget: up to {max_steps} tool steps; you may delegate independent read-only sub-strands to up to "
         f"{max_children} Tier-2 Leaf Subagents per batch via `delegate_parallel` / `delegate_task` (Tier-2 leaves "
         "are read-only and cannot spawn further agents).\n"
         f"- {write_note}\n"
@@ -513,8 +516,13 @@ def run_lead(
     staging_dir: str = "",
     worktree: dict | None = None,
     tier: str = "",
+    chain: list[dict] | None = None,
 ) -> dict:
-    """Run one Tier-1 Scientific Team Lead (fresh spawn or resumed by ``lead_id``)."""
+    """Run one Tier-1 Scientific Team Lead (fresh spawn or resumed by ``lead_id``).
+
+    On a provider failure before any text the Lead walks its fallback chain: ``chain`` (its
+    route's alias fallbacks), then ``fallback`` (the chat's route), then the global chain.
+    """
     from . import tools as tool_registry
     from .llm import ProviderError, stream_completion
     from .store import preview as preview_result, trim_result
@@ -526,6 +534,7 @@ def run_lead(
     writable = True if scope is None else bool(getattr(scope, "writable", False))
     scope_key = campaign.scope_key_from(scope, user.get("id"))
     started = time.monotonic()
+    clock = limits.Clock(limits.get("lead_timeout_s"), started=started)
 
     # Load existing state if resuming a persistent Team Lead
     resumed_row = None
@@ -566,6 +575,7 @@ def run_lead(
         artifact_uids = []
 
     current = {"profile_id": profile_id or None, "model": model, "label": endpoint or model}
+    route_chain = [dict(x) for x in (chain or []) if isinstance(x, dict)]
     if subagents._same_route(fallback, current):
         fallback = None
     fell_back: dict | None = None
@@ -592,6 +602,7 @@ def run_lead(
         max_steps=step_limit, max_children=child_cap, max_jobs=job_cap,
         date=datetime.date.today().isoformat(), model=model, alias_name=alias_name,
         exit_criteria=exit_criteria, writable=writable, worktree=worktree,
+        budget_s=clock.budget_s,
     )
     if prior_messages and isinstance(prior_messages[0], dict) and prior_messages[0].get("role") == "system":
         messages = list(prior_messages)
@@ -616,7 +627,7 @@ def run_lead(
 
     tools = current_schemas()
     known = {t["function"]["name"] for t in tools}
-    lead_budget = LEAD_CONTEXT_CHARS
+    lead_budget = limits.get("lead_context_chars")
     text_tools = False
     answer = ""
     used: list[str] = []
@@ -683,16 +694,12 @@ def run_lead(
                 extras=base_extras,
             )
 
-            if fallback is None:
-                try:
-                    cur_settings = agent_settings.read_settings(db)
-                    primary_rt = routing.Route(profile=current["profile_id"] or agent_settings.DEFAULT_PROFILE,
-                                               model=current["model"])
-                    fb_rt = routing.fallback_route(db, cur_settings, primary_rt)
-                    if fb_rt is not None and not subagents._same_route(fb_rt.call(), current):
-                        fallback = fb_rt.call()
-                except Exception:  # noqa: BLE001
-                    pass
+            try:
+                chain_left = routing.chain_dicts(db, agent_settings.read_settings(db),
+                                                 {**current, "fallbacks": route_chain}, fallback)
+            except Exception:  # noqa: BLE001
+                chain_left = [fallback] if fallback else []
+            tried: list[str] = []
 
             def apply_mode() -> None:
                 suffix = "\n\n" + toolcalls.text_protocol_prompt(tools) if text_tools and tools else ""
@@ -708,24 +715,32 @@ def run_lead(
 
             def switch(reason: str) -> bool:
                 nonlocal current, info, fell_back
-                if not fallback or fell_back:
+                why = subagents._scrub(reason, (info or {}).get("api_key"))
+                tried.append(f"{current['label']}: {why}"[:200])
+                while chain_left:
+                    nxt = chain_left.pop(0)
+                    nxt["label"] = nxt.get("label") or nxt["model"]
+                    try:
+                        details = connect(nxt)
+                    except agent_settings.SettingsError as exc:
+                        tried.append(f"{nxt['label']}: {exc}"[:160])
+                        continue
+                    break
+                else:
                     return False
-                try:
-                    details = connect(fallback)
-                except agent_settings.SettingsError:
-                    return False
+                prev_label = current["label"]
                 fell_back = {
-                    "from": current["label"], "to": fallback.get("label") or fallback["model"],
-                    "reason": subagents._scrub(reason, (info or {}).get("api_key"))[:240],
+                    "from": fell_back["from"] if fell_back else prev_label, "to": nxt["label"],
+                    "reason": why[:240], "hops": len(tried), "tried": tried[-6:],
                 }
-                current, info = dict(fallback), details
+                current, info = dict(nxt), details
                 for item in messages:
                     item.pop("_raw", None)
                     item.pop("_reasoning", None)
                 _emit_lead({
                     "type": "subagent_notice", "sub_id": lead_id, "fallback": True,
                     "model": current["model"], "endpoint": current["label"],
-                    "text": f"{fell_back['from']} failed ({fell_back['reason']}); Team Lead continuing on {fell_back['to']}.",
+                    "text": f"{prev_label} failed ({fell_back['reason']}); Team Lead continuing on {fell_back['to']}.",
                 })
                 return True
 
@@ -741,7 +756,7 @@ def run_lead(
                     break
                 if progress is not None:
                     progress["steps"] = steps
-                if should_stop() or time.monotonic() - started > LEAD_TIMEOUT_S:
+                if should_stop() or clock.hard_expired():
                     error = "stopped" if should_stop() else "timed out"
                     break
 
@@ -770,10 +785,16 @@ def run_lead(
                 reasoning_text = ""
                 hold = toolcalls.StreamFilter()
                 context_retried = False
-                final = steps == step_limit
+                out_of_time = steps < step_limit and clock.wrap_up_due()
+                final = steps == step_limit or out_of_time
+                if not final:
+                    clock_note = clock.note()
+                    if clock_note:
+                        messages.append({"role": "user", "content": clock_note})
                 if final:
+                    why = f"Your time budget is nearly used ({clock.status()}). " if out_of_time else ""
                     messages.append({"role": "user", "content": (
-                        "[harness] This is your final step as Team Lead. Do not call tools. Deliver your "
+                        f"[harness] {why}This is your final step as Team Lead. Do not call tools. Deliver your "
                         "structured report for the PI with all verified IDs, job_ids, ledger keys, staging "
                         "paths, controls, and open gaps.")})
 
@@ -790,12 +811,12 @@ def run_lead(
                             stream_completion,
                             db=db, model=current["model"], messages=send,
                             tools=None if text_tools else (tools or None),
-                            temperature=0.2, timeout_s=180, session_id=f"phonos-lead-{lead_id}",
+                            temperature=0.2, timeout_s=limits.get("lead_llm_timeout_s"), session_id=f"phonos-lead-{lead_id}",
                             profile_id=current["profile_id"], info=info,
                             reasoning_effort=reasoning_effort, max_tokens=max_tokens,
                             tool_choice="none" if final else None,
                         )
-                        for event in (_until_stopped(lead_events, should_stop) if info else lead_events()):
+                        for event in (_until_stopped(lead_events, lambda: should_stop() or clock.hard_expired()) if info else lead_events()):
                             if should_stop():
                                 error = "stopped"
                                 break
@@ -959,7 +980,7 @@ def run_lead(
                                         app=app, user=user, tasks=child_tasks,
                                         profile_id=sub_profile, model=sub_model or current["model"],
                                         web_enabled=web_enabled, reasoning_effort=None,
-                                        should_stop=should_stop, page_context=page_context,
+                                        should_stop=lambda: should_stop() or clock.hard_expired(), page_context=page_context,
                                         id_prefix=f"{lead_id}_c{steps}", max_tokens=max_tokens,
                                         scope=scope, chat_id=chat_id,
                                         routes=sub_routes, fallback=current,
@@ -1107,6 +1128,8 @@ def run_lead(
         ver_report = None
 
     duration = round(time.monotonic() - started, 1)
+    if error == "stopped" and clock.expired() and not should_stop():
+        error = "timed out"
     finished_cleanly = bool(answer.strip()) and not error
     salvaged = False
     if not finished_cleanly and (partial_texts or tool_traces):
@@ -1197,6 +1220,7 @@ def run_many_leads(
             "label": call.get("label") or "",
             "alias_name": call.get("alias_name") or "",
             "tier": tier_name,
+            "fallbacks": list(call.get("fallbacks") or []),
         }
 
     def _route_for(role: str, spec: dict) -> dict:
@@ -1214,7 +1238,7 @@ def run_many_leads(
         chosen = table.get(role) or fallback or {}
         chosen_model = chosen.get("model") or sub_model
         chosen_profile = chosen.get("profile_id")
-        tier_name = requested if requested in ("helios", "prometheus") else ""
+        tier_name = ""
         if tier_plan is not None and getattr(tier_plan, "enabled", False) and tier_plan.economy.model:
             if chosen_model == tier_plan.economy.model and chosen_profile == tier_plan.economy.profile_arg:
                 tier_name = "helios"
@@ -1227,11 +1251,15 @@ def run_many_leads(
             "label": chosen.get("label") or "",
             "alias_name": chosen.get("alias_name") or "",
             "tier": tier_name,
+            "fallbacks": list(chosen.get("fallbacks") or []) if chosen.get("model") else [],
         }
+
+    # Reserve scarce escalations in request order, independent of thread scheduling.
+    assignments = [_route_for(normalise_lead_role(spec.get("role")), spec) for spec in chosen_specs]
 
     def _worker(idx: int, spec: dict, cname: str) -> None:
         role = normalise_lead_role(spec.get("role"))
-        rt = _route_for(role, spec)
+        rt = assignments[idx]
         req_jobs = spec.get("max_jobs")
         eff_jobs = min(int(req_jobs), lead_max_jobs) if req_jobs not in (None, "") else lead_max_jobs
         try:
@@ -1253,7 +1281,8 @@ def run_many_leads(
                 sub_max_steps=sub_max_steps, free=free, exec_extras=exec_extras,
                 staging_dir=str(spec.get("staging_dir") or ""),
                 worktree=spec.get("worktree") if isinstance(spec.get("worktree"), dict) else None,
-                tier=rt.get("tier") or str(spec.get("tier") or ""),
+                tier=rt.get("tier") or "",
+                chain=rt.get("fallbacks"),
             )
         except Exception as exc:  # noqa: BLE001
             lid = str(spec.get("lead_id") or f"lead_{idx + 1}")
@@ -1261,7 +1290,7 @@ def run_many_leads(
                 "sub_id": lid, "lead_id": lid, "tier": 1, "is_team_lead": True,
                 "codename": cname, "role": role, "ok": False, "error": f"Team Lead failed: {exc}",
                 "answer": "", "tools_used": [], "steps": 0,
-                "model_tier": rt.get("tier") or str(spec.get("tier") or ""),
+                "model_tier": rt.get("tier") or "",
             }
 
     for idx, spec in enumerate(chosen_specs):

@@ -1096,22 +1096,27 @@ const DatabasesModule = {
     async expandEntry(entryId, dbId) {
         const database = dbId || this.state.currentDatabase;
         const btn = document.querySelector('.database-card-btn[data-action="expand"][data-id="' + this._cssEscape(entryId) + '"]');
+        if (btn?.disabled) return;
+        const request = {};
+        this._previewRequest = request;
         const original = btn ? btn.innerHTML : null;
-        if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
         this._returnFocus = document.activeElement;
+        if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
         try {
             const response = await API.get('/api/databases/' + encodeURIComponent(database) + '/preview/' + encodeURIComponent(entryId) + this._src('?'),
                 this.state.source === 'offline' ? { silent: true, cacheTTL: 0 } : { silent: true });
+            if (request !== this._previewRequest) return;
             if (response.status === 'success') this.renderModal(response.metadata || {}, entryId, database);
             else if (typeof Toast !== 'undefined') Toast.error(response.message || 'Failed to load details');
         } catch (e) {
-            if (typeof Toast !== 'undefined') Toast.error('Details could not be loaded: ' + (e.message || 'Unknown error'));
+            if (request === this._previewRequest && typeof Toast !== 'undefined') Toast.error('Details could not be loaded: ' + (e.message || 'Unknown error'));
         } finally {
             if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = original; }
         }
     },
 
     closeDrawer() {
+        this._previewRequest = null;
         const overlay = document.getElementById('db-expand-overlay');
         if (!overlay) return;
         this.destroyViewer();
@@ -1159,22 +1164,23 @@ const DatabasesModule = {
         html += '<div class="db-expand-header"><div class="db-expand-title-group">';
         html += '<span class="db-expand-badge" style="background: ' + this.escapeHtml(dbConfig.color) + '20; color: ' + this.escapeHtml(dbConfig.color) + ';">' + this.escapeHtml(dbConfig.shortName) + ' · ' + this.escapeHtml(entityId) + '</span>';
         html += '<h2 class="db-expand-title" id="db-expand-title">' + this.escapeHtml(title) + '</h2>';
-        html += '</div><button type="button" class="db-expand-close" id="db-expand-close" aria-label="Close details (Esc)">' + this.icons.close + '</button></div>';
+        html += '</div><button type="button" class="db-expand-close" id="db-record-focus" aria-pressed="false" aria-label="Expand record" title="Expand record">' + this.icons.details + '</button><button type="button" class="db-expand-close" id="db-expand-close" aria-label="Close details (Esc)">' + this.icons.close + '</button></div>';
         html += '<div class="db-expand-tabs" role="tablist">' + tabsHtml + '</div>';
         html += '<div class="db-expand-body">';
         html += '<div class="db-expand-content active" id="tab-overview">' + this.renderOverviewTab(metadata, dbId) + '</div>';
         if (has3D) {
             const isProtein = dbId !== 'pubchem';
             html += '<div class="db-expand-content" id="tab-3d-viewer"><div class="db-expand-viewer-container" id="db-viewer-container">';
-            html += '<div class="db-expand-loading" id="db-viewer-loading"><div class="db-expand-spinner"></div><span>Loading 3D structure…</span></div>';
+            html += '<div class="db-expand-loading" role="status" id="db-viewer-loading"><div class="db-expand-spinner"></div><span>Loading 3D structure…</span></div>';
             html += '<div class="db-expand-viewer-controls" style="display:none;" id="db-viewer-controls"><div class="db-expand-viewer-toolbar">';
             html += '<button type="button" class="db-expand-viewer-btn ' + (isProtein ? 'active' : '') + '" data-style="cartoon">Cartoon</button>';
             html += '<button type="button" class="db-expand-viewer-btn ' + (!isProtein ? 'active' : '') + '" data-style="stick">Stick</button>';
             html += '<button type="button" class="db-expand-viewer-btn" data-style="sphere">Sphere</button>';
             html += '<button type="button" class="db-expand-viewer-btn" data-style="surface">Surface</button>';
             html += '</div><div class="db-expand-viewer-actions">';
-            html += '<button type="button" class="db-expand-viewer-action" id="viewer-spin" title="Toggle spin" aria-label="Toggle spin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.59-9.21l-3.23 2.14"></path></svg></button>';
+            html += '<button type="button" class="db-expand-viewer-action" id="viewer-spin" aria-pressed="false" title="Toggle spin" aria-label="Toggle spin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.59-9.21l-3.23 2.14"></path></svg></button>';
             html += '<button type="button" class="db-expand-viewer-action" id="viewer-reset" title="Reset view" aria-label="Reset view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg></button>';
+            html += '<button type="button" class="db-expand-viewer-action" id="db-viewer-expand" aria-label="Expand viewer" title="Expand viewer" aria-pressed="false">' + this.icons.details + '</button>';
             html += '</div></div><div class="db-expand-viewer-canvas" id="db-viewer-canvas"></div>';
             html += '<div class="db-expand-viewer-stats" id="db-viewer-stats" style="display:none;"></div></div></div>';
         }
@@ -1188,7 +1194,7 @@ const DatabasesModule = {
             html += '</div><div class="db-expand-sequence-grid" id="db-sequence-grid">' + this.renderSequenceViewer(sequence) + '</div>';
             html += '<div class="db-expand-sequence-stats"><canvas id="db-sequence-chart"></canvas></div></div></div>';
         }
-        html += '<div class="db-expand-content" id="tab-details"><div class="db-expand-details-grid">' + (detailsHtml || '<p class="db-muted">No further properties.</p>') + '</div></div>';
+        html += '<div class="db-expand-content" id="tab-details"><div class="db-property-search"><input type="search" aria-label="Filter properties" placeholder="Filter by property or value" id="db-property-filter"><span role="status" id="db-property-count"></span></div><div class="db-no-match" hidden>No matching properties. <button type="button" class="db-expand-btn">Clear filter</button></div><div class="db-expand-details-grid">' + (detailsHtml || '<p class="db-muted">No further properties.</p>') + '</div></div>';
         html += '</div>';
 
         html += '<div class="db-expand-footer"><div class="db-expand-format-select">';
@@ -1212,7 +1218,7 @@ const DatabasesModule = {
     renderOverviewTab(metadata, dbId) {
         let html = '';
         const description = metadata.function || metadata.description || '';
-        if (description) html += '<div class="db-expand-description">' + this.escapeHtml(description) + '</div>';
+        if (description && !(dbId === 'pdb' && description === metadata.description)) html += '<div class="db-expand-description">' + this.escapeHtml(description) + '</div>';
         html += '<div class="db-expand-meta-panel">' + this.renderDatabaseSpecificMeta(metadata, dbId) + '</div>';
         html += this.renderLinks(metadata, dbId);
         if (metadata.citation && metadata.citation.title) {
@@ -1354,17 +1360,103 @@ const DatabasesModule = {
         document.getElementById('db-expand-close').addEventListener('click', () => this.closeDrawer());
         overlay.addEventListener('click', (e) => { if (e.target === overlay) this.closeDrawer(); });
 
-        const tabs = overlay.querySelectorAll('.db-expand-tab');
+        const focusButton = overlay.querySelector('#db-record-focus');
+        focusButton.addEventListener('click', () => {
+            const focused = overlay.classList.toggle('db-record-focused');
+            focusButton.setAttribute('aria-pressed', String(focused));
+            focusButton.title = focused ? 'Restore record (Esc)' : 'Expand record';
+            focusButton.setAttribute('aria-label', focusButton.title);
+            this.viewer?.resize();
+        });
+        const filter = overlay.querySelector('#db-property-filter');
+        const noMatch = overlay.querySelector('.db-no-match');
+        const clearFilter = () => {
+            filter.value = '';
+            updateFilter();
+            filter.focus();
+        };
+        noMatch.querySelector('button').addEventListener('click', clearFilter);
+        overlay.addEventListener('keydown', e => {
+            if (e.key !== 'Escape' || overlay.classList.contains('db-viewer-wide')) return;
+            if (e.target === filter && filter.value) clearFilter();
+            else if (overlay.classList.contains('db-record-focused')) {
+                focusButton.click();
+                focusButton.focus();
+            } else return;
+            e.preventDefault();
+            e.stopPropagation();
+        });
+        const rows = Array.from(overlay.querySelectorAll('.db-expand-detail-row'));
+        const updateFilter = () => {
+            const query = filter.value.trim().toLowerCase();
+            let matches = 0;
+            rows.forEach(row => {
+                row.hidden = !row.textContent.toLowerCase().includes(query);
+                if (!row.hidden) matches++;
+            });
+            noMatch.hidden = !query || matches > 0 || !rows.length;
+            overlay.querySelector('#db-property-count').textContent = matches + ' of ' + rows.length;
+        };
+        filter.addEventListener('input', updateFilter);
+        updateFilter();
+
+        const expand = overlay.querySelector('#db-viewer-expand');
+        if (expand) {
+            expand.addEventListener('click', () => {
+                const wide = overlay.classList.toggle('db-viewer-wide');
+                expand.setAttribute('aria-pressed', String(wide));
+                expand.title = wide ? 'Restore viewer (Esc)' : 'Expand viewer';
+                expand.setAttribute('aria-label', expand.title);
+                this.viewer?.resize();
+            });
+            overlay.addEventListener('keydown', e => {
+                if (e.key === 'Escape' && overlay.classList.contains('db-viewer-wide')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    expand.click();
+                    expand.focus();
+                }
+            }, true);
+        }
+
+        const tabs = Array.from(overlay.querySelectorAll('.db-expand-tab'));
+        tabs.forEach((tab, index) => {
+            const panel = overlay.querySelector('#tab-' + tab.dataset.tab);
+            tab.id = 'db-tab-' + tab.dataset.tab;
+            tab.tabIndex = index ? -1 : 0;
+            tab.setAttribute('aria-controls', panel.id);
+            panel.setAttribute('role', 'tabpanel');
+            panel.setAttribute('aria-labelledby', tab.id);
+            tab.addEventListener('keydown', e => {
+                const next = {ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1}[e.key];
+                if (typeof next !== 'number') return;
+                e.preventDefault();
+                const target = tabs[(next + tabs.length) % tabs.length];
+                target.focus();
+                target.click();
+            });
+        });
+        const body = overlay.querySelector('.db-expand-body');
+        const scrollPositions = new Map();
         tabs.forEach(tab => {
             tab.addEventListener('click', () => {
                 const targetId = tab.dataset.tab;
-                tabs.forEach(t => { t.classList.remove('active'); t.setAttribute('aria-selected', 'false'); });
-                tab.classList.add('active');
-                tab.setAttribute('aria-selected', 'true');
+                const current = tabs.find(t => t.classList.contains('active'));
+                if (current === tab) return;
+                if (current) scrollPositions.set(current.dataset.tab, body.scrollTop);
+                tabs.forEach(t => {
+                    t.tabIndex = t === tab ? 0 : -1;
+                    t.classList.toggle('active', t === tab);
+                    t.setAttribute('aria-selected', String(t === tab));
+                });
                 overlay.querySelectorAll('.db-expand-content').forEach(c => c.classList.remove('active'));
                 const panel = document.getElementById('tab-' + targetId);
                 if (panel) panel.classList.add('active');
-                if (targetId === '3d-viewer' && !this.viewerLoaded) this.loadViewer(entityId, dbId);
+                body.scrollTop = scrollPositions.get(targetId) || 0;
+                if (targetId === '3d-viewer') {
+                    if (!this.viewerLoaded) this.loadViewer(entityId, dbId);
+                    else this.viewer?.resize();
+                }
                 if (targetId === 'sequence' && !this.sequenceStatsLoaded && metadata.sequence) this.renderSequenceStats(metadata.sequence);
             });
         });
@@ -1420,7 +1512,7 @@ const DatabasesModule = {
         // Keep Tab inside the drawer.
         overlay.addEventListener('keydown', (e) => {
             if (e.key !== 'Tab') return;
-            const focusable = Array.from(overlay.querySelectorAll('button:not([disabled]), select, a[href], [tabindex="0"]')).filter(el => el.offsetParent !== null);
+            const focusable = Array.from(overlay.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input, select, a[href], [tabindex="0"]')).filter(el => el.offsetParent !== null);
             if (!focusable.length) return;
             const first = focusable[0];
             const last = focusable[focusable.length - 1];
@@ -1431,20 +1523,25 @@ const DatabasesModule = {
 
     async loadViewer(entityId, dbId) {
         this.viewerLoaded = true;
+        const loading = document.getElementById('db-viewer-loading');
+        const canvas = document.getElementById('db-viewer-canvas');
+        const current = () => canvas.isConnected && this._loadingCanvas === canvas;
+        this._loadingCanvas = canvas;
         try {
             if (typeof PhonosViewer === 'undefined') throw new Error('The 3D viewer library is not loaded');
-            const canvas = document.getElementById('db-viewer-canvas');
             canvas.setAttribute('data-phonos-viewer', '');
             const isAlphafold = dbId === 'alphafold';
             this.viewer = PhonosViewer.create(canvas, { alphafoldView: isAlphafold, hideControls: true, sequencePanel: false, focusPanel: false });
             this.viewerSpinning = false;
             const requested = dbId === 'pubchem' ? 'sdf3d' : 'pdb';
             const res = await API.get('/api/databases/' + encodeURIComponent(dbId) + '/content/' + encodeURIComponent(entityId) + '?format=' + requested + this._src('&'), { silent: true });
+            if (!current()) return;
             if (!(res.status === 'success' && res.content)) throw new Error(res.message || 'No structural content available');
             const served = (res.format || requested).replace('sdf3d', 'sdf');
             const format = served === 'cif' ? 'mmcif' : served;
-            this.viewer.loadData(res.content, format === 'mmcif' ? 'cif' : format, { alphafoldView: isAlphafold });
-            document.getElementById('db-viewer-loading').style.display = 'none';
+            await this.viewer.loadData(res.content, format === 'mmcif' ? 'cif' : format, { alphafoldView: isAlphafold });
+            if (!current()) return;
+            loading.style.display = 'none';
             document.getElementById('db-viewer-controls').style.display = 'flex';
             const activeStyle = document.querySelector('.db-expand-viewer-btn.active');
             if (activeStyle) this.setViewerStyle(activeStyle.dataset.style, dbId);
@@ -1458,8 +1555,9 @@ const DatabasesModule = {
             });
             stats.style.display = 'flex';
         } catch (e) {
-            const loading = document.getElementById('db-viewer-loading');
+            if (!current()) return;
             if (loading) {
+                loading.style.display = 'flex';
                 loading.textContent = '';
                 const msg = document.createElement('span');
                 msg.style.color = 'var(--accent-danger)';
@@ -1470,6 +1568,18 @@ const DatabasesModule = {
                 detail.textContent = e.message || '';
                 loading.appendChild(msg);
                 loading.appendChild(detail);
+                const retry = document.createElement('button');
+                retry.type = 'button';
+                retry.className = 'db-expand-btn';
+                retry.textContent = 'Try again';
+                retry.addEventListener('click', () => {
+                    this.viewer?.destroy();
+                    this.viewer = null;
+                    canvas.replaceChildren();
+                    loading.textContent = 'Loading 3D structure…';
+                    this.loadViewer(entityId, dbId);
+                }, {once: true});
+                loading.appendChild(retry);
             }
         }
     },
@@ -1486,10 +1596,14 @@ const DatabasesModule = {
         const btn = document.getElementById('viewer-spin');
         this.viewerSpinning = !this.viewerSpinning;
         this.viewer.toggleSpin(this.viewerSpinning);
-        if (btn) btn.classList.toggle('active', this.viewerSpinning);
+        if (btn) {
+            btn.classList.toggle('active', this.viewerSpinning);
+            btn.setAttribute('aria-pressed', String(this.viewerSpinning));
+        }
     },
 
     destroyViewer() {
+        this._loadingCanvas = null;
         if (this.viewer) {
             if (this.viewerSpinning && this.viewer._plugin) this.viewer.toggleSpin(false);
             if (this.viewer.destroy) this.viewer.destroy();

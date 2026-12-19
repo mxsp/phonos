@@ -25,6 +25,7 @@ from ..helpers import get_db, login_required
 from ..helpers.security import csrf_protect
 from . import approvals, autonomy, chat_graph_sync, jobtokens, llm_access, locks, msgqueue, notes, page_context, routing, tiers, ui_prefs
 from . import settings as agent_settings
+from . import limits as agent_limits
 from . import project_scope, session_graph, shell_exec, store, transcripts, viewer_context, workspace
 from .db import ensure_schema, independent_db
 from .runner import run_stream
@@ -41,7 +42,7 @@ from .tools import (
 
 agent_bp = Blueprint("agent", __name__, url_prefix="")
 
-_ACTIVE: dict[int, threading.Event] = {}
+_ACTIVE: dict[int, locks.TurnEvent] = {}
 _ACTIVE_LOCK = threading.Lock()
 
 
@@ -154,7 +155,9 @@ def health():
 def _tier_payload(db, settings: dict, user: dict) -> dict:
     orch = routing.orchestrator_default(db, settings)
     plan = tiers.resolve_plan(db, settings, orch)
+    from . import model_aliases
     desc = tiers.describe(plan)
+    desc["bindings"] = llm_access.filter_aliases(db, settings, user, model_aliases.tier_bindings(settings))
     if not user.get("is_admin"):
         red = llm_access.redact_routes(
             settings, user,
@@ -163,6 +166,26 @@ def _tier_payload(db, settings: dict, user: dict) -> dict:
         desc["helios"] = red.get("helios")
         desc["prometheus"] = (red.get("agents") or {}).get("prometheus")
     return desc
+
+
+@agent_bp.route("/api/agent/tiers/preview", methods=["POST"])
+@login_required
+@csrf_protect
+def preview_tiers():
+    db = get_db()
+    user = _user(db)
+    denied = _require_admin(user)
+    if denied:
+        return denied
+    settings = agent_settings.read_settings(db)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _error("Expected tier settings.", 400)
+    try:
+        changes = agent_settings.tier_updates(db, payload, settings["model_aliases"])
+    except agent_settings.SettingsError as exc:
+        return _error(str(exc), 400)
+    return _json({"status": "success", "tiers": _tier_payload(db, {**settings, **changes}, user)})
 
 
 @agent_bp.route("/api/agent/tiers", methods=["GET"])
@@ -216,6 +239,7 @@ def config():
         "tools": tool_summary(),
         "limits": {
             "max_steps": agent_settings.MAX_STEPS_LIMIT,
+            "max_message_chars": agent_limits.get("message_chars"),
             "max_history": 120,
             "max_text_chars": 24000,
         },
@@ -250,7 +274,7 @@ def write_settings():
     except agent_settings.SettingsError as exc:
         return _error(str(exc), 400)
     agent_settings.model_cache_clear()
-    return _json({"status": "success", "settings": saved, "routes": routing.describe(db, saved)})
+    return _json({"status": "success", "settings": saved, "routes": routing.describe(db, saved), "tiers": _tier_payload(db, saved, user)})
 
 
 @agent_bp.route("/api/agent/models", methods=["GET"])
@@ -396,6 +420,8 @@ def harness_info():
         "custom": settings.get("harness_prompt") or "",
         "operator": settings.get("system_prompt") or "",
         "placeholders": harness.PLACEHOLDERS,
+        "limits_spec": agent_limits.spec_public(),
+        "limits": agent_limits.parse(settings.get("harness_limits")),
         "preview": preview,
         "preview_chars": len(preview),
         "tools": len(tools),
@@ -443,6 +469,7 @@ def create_chat():
         return _error("Your administrator has not made this model available. Pick another one.", 403)
     picked_alias = bool(start.alias_id) and (
         raw_provider == model_aliases.ALIAS_PROFILE or model_aliases.is_alias_ref(raw_model)
+        or (not raw_provider and not raw_model and model_aliases.is_alias_ref(settings.get("orchestrator_model")))
     )
     if picked_alias:
         stored_model = model_aliases.alias_ref(start.alias_id)
@@ -542,6 +569,13 @@ def patch_chat(chat_id: int):
     user = _user(db)
     payload = request.get_json(silent=True) or {}
     settings = agent_settings.read_settings(db)
+    if payload.get("follow_default") is True:
+        chat = store.update_chat(db, user["id"], chat_id, model="", provider="")
+        if not chat:
+            return _error("Chat not found.", 404)
+        prefs = store.set_prefs(db, user["id"], chat_id, {"profile": ""})
+        return _json({"status": "success", "chat": llm_access.redact_chat(settings, user, chat),
+                      "prefs": llm_access.redact_prefs(settings, user, _public_prefs(prefs))})
     if payload.get("model"):
         current = store.get_chat(db, user["id"], chat_id)
         if not current:
@@ -585,24 +619,23 @@ def _chat_busy(chat_id: int) -> bool:
     return locks.is_active(chat_id)
 
 
-def _claim(chat_id: int) -> threading.Event | None:
-    """Take the chat for one turn: its cancel event, or ``None`` when an answer is already running."""
-    if not locks.acquire(chat_id):
+def _claim(chat_id: int) -> locks.TurnEvent | None:
+    event = locks.acquire(chat_id)
+    if event is None:
         return None
     with _ACTIVE_LOCK:
-        if chat_id in _ACTIVE:
-            locks.release(chat_id)
-            return None
-        cancel = threading.Event()
-        _ACTIVE[chat_id] = cancel
-    locks.clear_cancel(chat_id)  # a Stop pressed while nothing ran must not stop this turn
-    return cancel
+        if chat_id not in _ACTIVE:
+            _ACTIVE[chat_id] = event
+            return event
+    locks.release(chat_id, event.owner)
+    return None
 
 
-def _unclaim(chat_id: int) -> None:
+def _unclaim(chat_id: int, event: locks.TurnEvent) -> None:
     with _ACTIVE_LOCK:
-        _ACTIVE.pop(chat_id, None)
-    locks.release(chat_id)
+        if _ACTIVE.get(chat_id) is event:
+            _ACTIVE.pop(chat_id)
+    locks.release(chat_id, event.owner)
 
 
 def _cancel_running(chat_id: int, *, db=None) -> bool:
@@ -620,23 +653,21 @@ def _cancel_running(chat_id: int, *, db=None) -> bool:
         live.stopping = True
     if event is not None:
         event.set()
-        locks.cancel(chat_id)
+        locks.cancel(chat_id, event.owner)
         return True
-    if locks.is_active(chat_id):
-        if db is not None:
-            latest = bgruns.latest(db, chat_id)
-            if not latest or latest.get("status") != "running":
-                # Ghost Redis lock from a dead process — release it immediately.
-                locks.release(chat_id)
-                locks.clear_cancel(chat_id)
+    owner = locks.current_owner(chat_id)
+    if not owner:
+        return False
+    if db is not None:
+        latest = bgruns.latest(db, chat_id)
+        if not latest or latest.get("status") != "running":
+            if locks.release_abandoned(chat_id):
                 return False
-        locks.cancel(chat_id)
-        return True
-    return False
+    return locks.cancel(chat_id, owner)
 
 
 def _begin_turn(flask_app, user: dict, chat: dict, prompt: str, context: dict | None, extras: dict,
-                cancel: threading.Event, db):
+                cancel: locks.TurnEvent, db):
     """Start the turn of a claimed chat in a background run; returns ``(run, background)``.
 
     When the run ends and the chat is free again, the next queued message (if any) starts.
@@ -649,20 +680,26 @@ def _begin_turn(flask_app, user: dict, chat: dict, prompt: str, context: dict | 
     background = str(read_settings(db).get("background_runs") or "on") != "off"
 
     def produce() -> Iterator[dict]:
-        with independent_db() as stream_db:
+        with token.heartbeat(flask_app), independent_db() as stream_db:
             yield from run_stream(db=stream_db, user=user, chat=chat, prompt=prompt, context=context,
                                   cancel_event=token, extras=extras, app=flask_app)
 
     def release() -> None:
-        with _ACTIVE_LOCK:
-            _ACTIVE.pop(chat_id, None)
-        locks.release(chat_id)
-        locks.clear_cancel(chat_id)
+        _unclaim(chat_id, cancel)
+
+    def advance() -> None:
+        # A failure before storing the input left the same item pending.
+        # Do not recursively spawn threads to retry a persistent failure.
+        if "_queued_id" in extras:
+            with flask_app.app_context(), independent_db() as check_db:
+                if msgqueue.get(check_db, chat_id, extras["_queued_id"]):
+                    return
+        _kick(flask_app, chat_id)
 
     # The turn runs in its own thread; the chat's SSE response only follows it. Closing the page does not stop
     # the turn unless background runs are switched off.
     run = bgruns.start(flask_app, chat_id=chat_id, user_id=user["id"], prompt=prompt, produce=produce,
-                       on_exit=release, after=lambda: _kick(flask_app, chat_id))
+                       on_exit=release, after=advance)
     return run, background
 
 
@@ -694,14 +731,15 @@ def _kick_once(flask_app, chat_id: int) -> bool | None:
     started = False
     try:
         with flask_app.app_context(), independent_db() as db:
-            item = msgqueue.pop_next(db, chat_id)
+            item = msgqueue.peek_next(db, chat_id)
             if item is None:
                 return False
             user = _user_by_id(db, item["user_id"])
             chat = store.get_chat(db, item["user_id"], chat_id)
             if not chat:
                 return False
-            _begin_turn(flask_app, user, chat, item["prompt"], item["context"], item["extras"], cancel, db)
+            _begin_turn(flask_app, user, chat, item["prompt"], item["context"],
+                        {**item["extras"], "_queued_id": item["id"]}, cancel, db)
             started = True
             return True
     except Exception:  # noqa: BLE001 - never lose the claim on the chat
@@ -709,7 +747,45 @@ def _kick_once(flask_app, chat_id: int) -> bool | None:
         return None
     finally:
         if not started:
-            _unclaim(chat_id)
+            _unclaim(chat_id, cancel)
+
+
+def resume_turn(flask_app, chat_id: int, user_id: int, expected_run=None) -> bool:
+    """Finish a turn that a server restart cut off, as if it had never stopped (startup_recovery).
+
+    No new user message is saved; the model gets a note only it sees (``runner.RESUME_NOTE``). ``True`` when started.
+    """
+    cancel = _claim(chat_id)
+    if cancel is None:
+        return False  # something already runs in this chat
+    started = False
+    try:
+        with flask_app.app_context(), independent_db() as db:
+            user = _user_by_id(db, user_id)
+            chat = store.get_chat(db, user_id, chat_id)
+            last = store.last_user_message(db, chat_id)
+            if not user or not chat or not last:
+                return False
+            from ..helpers import shell_container as _sc
+
+            if expected_run is not None:
+                latest = db.execute("SELECT id,input_id,status FROM phonos_agent_runs WHERE chat_id=%s "
+                                    "AND user_id=%s ORDER BY id DESC LIMIT 1", (chat_id, user_id)).fetchone()
+                if (not latest or latest["id"] != expected_run or latest["status"] != "interrupted"
+                        or latest["input_id"] != last["id"]):
+                    return False
+            extras = {"resume": True, "_resume_input_id": last["id"]}
+            if _sc.own_url():
+                extras["phonos_url"] = _sc.own_url()  # no request here: the shell tools need the server's address
+            _begin_turn(flask_app, user, chat, last.get("content") or "", None, extras, cancel, db)
+            started = True
+            return True
+    except Exception:  # noqa: BLE001
+        flask_app.logger.exception("Could not resume the interrupted Pandora turn of chat %s", chat_id)
+        return False
+    finally:
+        if not started:
+            _unclaim(chat_id, cancel)
 
 
 def _queue_message(db, flask_app, user: dict, chat_id: int, prompt: str, context: dict | None, extras: dict, *,
@@ -747,8 +823,9 @@ def post_message(chat_id: int):
         prompt = "Please look at the attached file" + ("s." if len(attached) > 1 else ".")
     if not prompt:
         return _error("The message is empty.", 422)
-    if len(prompt) > 32000:
-        return _error("The message is longer than 32,000 characters.", 413)
+    msg_cap = agent_limits.get("message_chars")
+    if len(prompt) > msg_cap:
+        return _error(f"The message is longer than {msg_cap:,} characters (Settings → Harness → Limits).", 413)
     context = page_context.sanitize(payload.get("context"))
     from ..helpers import shell_container as _sc
 
@@ -761,7 +838,12 @@ def post_message(chat_id: int):
         # An answer is running (maybe one the user left the page during): keep the message for the next turn.
         return _queue_message(db, flask_app, user, chat_id, prompt, context, extras,
                               interrupt=bool(payload.get("interrupt")))
-    run, background = _begin_turn(flask_app, user, chat, prompt, context, extras, cancel, db)
+    try:
+        run, background = _begin_turn(flask_app, user, chat, prompt, context, extras, cancel, db)
+    except Exception:
+        _unclaim(chat_id, cancel)
+        flask_app.logger.exception("Pandora worker startup failed for chat %s", chat_id)
+        return _error("The assistant could not start. Please retry.", 503)
     settings_snapshot = agent_settings.read_settings(db)
 
     def events() -> Iterator[str]:
@@ -793,6 +875,42 @@ def post_message(chat_id: int):
     response.headers["X-Accel-Buffering"] = "no"
     response.headers["Content-Security-Policy"] = "default-src 'none'"
     return response
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/runs/<int:run_id>/control", methods=["POST"])
+@login_required
+@csrf_protect
+def control_run(chat_id: int, run_id: int):
+    db = get_db()
+    uid = _user(db)["id"]
+    if not store.get_chat(db, uid, chat_id):
+        return _error("Chat not found.", 404)
+    data = request.get_json(silent=True) or {}
+    action = data.get("action") if isinstance(data, dict) else None
+    if action not in ("pause", "resume", "stop"):
+        return _error("Unknown action.", 422)
+    cur = db.execute("UPDATE phonos_agent_runs SET control=%s WHERE id=%s AND user_id=%s AND chat_id=%s "
+                     "AND status='running' AND (control IS NULL OR control <> 'stop')",
+                     (None if action == "resume" else action, run_id, uid, chat_id))
+    db.commit()
+    if not cur.rowcount:
+        return _error("Run is no longer active.", 409)
+    return _json({"status": "success"})
+
+
+@agent_bp.route("/api/agent/chats/<int:chat_id>/runs", methods=["GET"])
+@login_required
+def inspect_runs(chat_id: int):
+    from . import runlog
+    db = get_db()
+    uid = _user(db)["id"]
+    if not store.get_chat(db, uid, chat_id):
+        return _error("Chat not found.", 404)
+    result = runlog.inspect(db, chat_id, uid, request.args.get("run", type=int))
+    checkpoint = store.get_prefs(db, chat_id).get("checkpoint") or {}
+    if result["run"] and checkpoint.get("run_id") == result["run"]["id"]:
+        result["checkpoint"] = {k: checkpoint.get(k) for k in ("steps", "reason", "ts", "open_steps")}
+    return _json({"status": "success", **result})
 
 
 @agent_bp.route("/api/agent/chats/<int:chat_id>/cancel", methods=["POST"])
@@ -1007,6 +1125,23 @@ def harness_lessons_list():
     return _json({"status": "success", "lessons": rows, "active_count": len(active_ids)})
 
 
+@agent_bp.route("/api/agent/harness/lessons/<int:lesson_id>/undo", methods=["POST"])
+@login_required
+@csrf_protect
+def undo_lesson(lesson_id):
+    from . import lessons
+    db = get_db()
+    denied = _require_admin(_user(db))
+    if denied:
+        return denied
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("expected"), str):
+        return _error("Specify the current lesson.", 422)
+    if not lessons.undo(db, lesson_id, data["expected"]):
+        return _error("Lesson changed or no earlier revision exists.", 409)
+    return _json({"status": "success"})
+
+
 @agent_bp.route("/api/agent/harness/lessons", methods=["DELETE"])
 @agent_bp.route("/api/agent/harness/lessons/<int:lesson_id>", methods=["DELETE"])
 @login_required
@@ -1057,9 +1192,10 @@ def harness_propose_diff():
     )
     sys_prompt = (
         "You are the Harness2 Proposer for Phonos Pandora. Given recurring lessons from backpropagation "
-        "judge reviews and the section names of DEFAULT_HARNESS, propose at most 3 concise one-sentence "
-        "rule additions — or an empty list if KEEP_BASE is best. Reply with ONE JSON object only: "
-        '{"additions": [{"section": "<exact section title>", "text": "<20-320 char rule>", "cues": ["..."]}]}'
+        f"judge reviews and the section names of DEFAULT_HARNESS, propose at most {harness_edit.cap('MAX_ADDITIONS')} "
+        "concise one-sentence rule additions — or an empty list if KEEP_BASE is best. Reply with ONE JSON object only: "
+        '{"additions": [{"section": "<exact section title>", "text": "<20-'
+        + str(harness_edit.cap("MAX_ADDITION_CHARS")) + ' char rule>", "cues": ["..."]}]}'
     )
     user_prompt = (
         "Existing DEFAULT_HARNESS section titles:\n" + "\n".join(f"- {s}" for s in section_names)
@@ -1626,14 +1762,25 @@ def update_chat_prefs(chat_id: int):
         updates["superadmin"] = want_sa
     if "tour_mode" in payload:
         tm = str(payload.get("tour_mode") or "").strip().lower()
-        if tm not in ("", "onboarding", "guide"):
-            return _error("tour_mode must be empty, onboarding or guide.", 422)
+        if tm == "guide":
+            tm = ""  # the page-guide mode was removed (2026-12-18); an old page asking for it gets a normal chat
+        if tm not in ("", "onboarding"):
+            return _error("tour_mode must be empty or onboarding.", 422)
         updates["tour_mode"] = tm
     if "work_mode" in payload:
         wm = str(payload.get("work_mode") or "semi").strip().lower()  # an explicit "" switches Baller off
         if wm not in agent_settings.WORK_MODES:
             return _error("work_mode must be interactive, semi, or baller.", 422)
         updates["work_mode"] = wm
+    if "frontier_calls" in payload:
+        value = payload["frontier_calls"]
+        limit = int(agent_settings.read_settings(db)["tier_frontier_calls"])
+        if value in ("", None):
+            updates["frontier_calls"] = ""
+        elif str(value) in {str(n) for n in range(limit + 1)}:
+            updates["frontier_calls"] = str(value)
+        else:
+            return _error(f"Choose between 0 and {limit} escalations per turn.", 422)
     if "sub_profile" in payload or "sub_model" in payload:
         sub_profile = str(payload.get("sub_profile") or "").strip()
         if sub_profile and sub_profile not in (agent_settings.DEFAULT_PROFILE, "alias") and not agent_settings.get_profile(db, sub_profile):

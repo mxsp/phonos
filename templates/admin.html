@@ -169,7 +169,7 @@
                 document.getElementById('activity-list').innerHTML = `
                     <div class="text-sm text-muted" style="margin-bottom: 10px; line-height: 1.6;">
                         <div>Redis: <strong>${escHtml(sysStats.redis_mode || 'unknown')}</strong> · NVIDIA Key: <strong>${escHtml(nimKeyText)}</strong></div>
-                        <div>External bridge queue: <strong>${Number(extQ.pending || 0)}</strong> pending · <strong>${Number(extQ.assigned || 0) + Number(extQ.processing || 0)}</strong> active · <strong>${Number(extQ.completed || 0)}</strong> completed</div>
+                        <div>External bridge queue: <strong>${Number(extQ.pending || 0)}</strong> pending · <strong>${Number(extQ.assigned || 0) + Number(extQ.processing || 0)}</strong> active · <strong>${Number(extQ.completed || 0)}</strong> completed · <strong>${Number(extQ.failed || 0)}</strong> failed · <strong>${Number(extQ.cancelled || 0)}</strong> cancelled</div>
                     </div>
                     ${issues.length ? `<ul>${issues.map(i => `<li>${escHtml(i)}</li>`).join('')}</ul>` : '<p class="text-muted">No health alerts reported.</p>'}
                     ${heartbeatNodes.length ? `<div class="text-sm text-muted" style="margin-top: 10px;">Registered Redis workers: ${heartbeatNodes.map(n => `<code>${escHtml(n.worker_id)}</code> (${escHtml(n.status)})`).join(', ')}</div>` : ''}

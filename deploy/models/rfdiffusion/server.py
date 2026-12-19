@@ -126,6 +126,11 @@ def infer(body):
             with open(path, "w") as fh:
                 fh.write(spec["input_pdb"])
             cmd.append(f"inference.input_pdb={path}")
+        else:
+            # Unconditional design: RFdiffusion falls back to examples/input_pdbs/1qys.pdb RELATIVE TO THE INSTALLED PACKAGE
+            # (site-packages/examples), which pip does not install: FileNotFoundError on the first request (2026-12-18).
+            # Use the checkout's copy.
+            cmd.append(f"inference.input_pdb={REPO}/examples/input_pdbs/1qys.pdb")
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, check=False, cwd=REPO)
         files = sorted(glob.glob(os.path.join(work, "design_*.pdb")))
         if run.returncode != 0 or not files:

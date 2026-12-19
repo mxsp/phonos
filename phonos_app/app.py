@@ -601,16 +601,12 @@ scheduler.add_job(
     replace_existing=True
 )
 
-# Start the scheduler
-scheduler.start()
-logger.info("Background scheduler started with periodic jobs:")
-logger.info("  - Call cleanup (every 90s)")
-logger.info("  - Cache cleanup (every 1h)")
-logger.info("  - Metrics aggregation (every 15m)")
-logger.info("  - Notebook cleanup (every 1h)")
-
-# Shut down scheduler when exiting
-atexit.register(lambda: scheduler.shutdown())
+# Offline evaluation and test processes import the application for its helpers.
+# They must not run periodic production work alongside the real server.
+if os.environ.get("PHONOS_DISABLE_SCHEDULER") != "1":
+    scheduler.start()
+    logger.info("Background scheduler started with periodic jobs")
+    atexit.register(scheduler.shutdown)
 
 SUPPORTED_MODEL_IDS: Set[str] = {model["id"] for model in Config.SUPPORTED_MODELS}
 NODE_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{3,63}$")

@@ -14,12 +14,22 @@ code or reach the Phonos session.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 
 from .db import as_dict, as_dicts, ensure_schema, jsonable
 
 MAX_CONTENT = 512 * 1024          # per version
+# Structures and molecules are shown by the 3D viewer, not inlined in the chat: a predicted complex is
+# often 1-5 MB of mmCIF (Boltz-2 XYS-DNA, 2026-12-18: 1.0 MB), far over the text limit.
+MAX_STRUCTURE = 8 * 1024 * 1024
+LARGE_KINDS = frozenset({"pdb", "cif", "trajectory", "sdf"})
+
+
+def max_content(kind: str = "") -> int:
+    """Size limit of one version of an artifact of ``kind`` (bytes)."""
+    return MAX_STRUCTURE if kind in LARGE_KINDS else MAX_CONTENT
 MAX_VERSIONS = 50                 # per artifact
 MAX_PER_CHAT = 200
 MAX_TITLE = 160
@@ -82,6 +92,10 @@ class ArtifactError(Exception):
     pass
 
 
+class RevisionConflict(ArtifactError):
+    """The selected head revision changed while the user was editing."""
+
+
 def _title(value) -> str:
     title = " ".join(str(value or "").split())[:MAX_TITLE]
     if not title:
@@ -101,12 +115,13 @@ def _kind(value) -> str:
     return kind
 
 
-def _content(value) -> str:
+def _content(value, kind: str = "") -> str:
     content = str(value if value is not None else "")
     if not content.strip():
         raise ArtifactError("The artifact content is empty.")
-    if len(content.encode("utf-8")) > MAX_CONTENT:
-        raise ArtifactError(f"The artifact is larger than {MAX_CONTENT // 1024} KB. Split it or write a workspace file.")
+    limit = max_content(kind)
+    if len(content.encode("utf-8")) > limit:
+        raise ArtifactError(f"The artifact is larger than {limit // 1024} KB. Split it or write a workspace file.")
     return content
 
 
@@ -193,7 +208,11 @@ def filename(item: dict) -> str:
     ext = KINDS.get(kind, KINDS["text"])["ext"]
     if kind == "code":
         ext = CODE_EXT.get(str(item.get("language") or "").lower(), "txt")
-    return f"{base}.{ext}"
+    if kind == "image" and item.get("content"):
+        subtype = str(item["content"])[:30].partition("/")[2].partition(";")[0]
+        if subtype in ("jpeg", "webp", "png"):
+            ext = subtype
+    return base if base.lower().endswith("." + ext) else f"{base}.{ext}"
 
 
 def _public(row, *, with_content: bool = True) -> dict:
@@ -202,7 +221,13 @@ def _public(row, *, with_content: bool = True) -> dict:
     item["mime"] = KINDS.get(kind, KINDS["text"])["mime"]
     item["kind_label"] = KINDS.get(kind, KINDS["text"])["label"]
     item["filename"] = filename(item)
-    if not with_content:
+    if with_content:
+        data = str(item.get("content") or "").encode("utf-8")
+        if kind == "image":
+            data, item["mime"] = image_bytes(item["content"])
+        item["sha256"] = hashlib.sha256(data).hexdigest()
+        item["download_size"] = len(data)
+    else:
         item.pop("content", None)
     return item
 
@@ -215,7 +240,7 @@ def create(db, *, user_id: int, chat_id: int | None, project_id: int | None, kin
     ensure_schema(db)
     kind = _kind(kind)
     title = _title(title)
-    content = _content(content)
+    content = _content(content, kind)
     _check_kind_content(kind, content)
     if chat_id is not None:
         row = db.execute(
@@ -236,12 +261,15 @@ def create(db, *, user_id: int, chat_id: int | None, project_id: int | None, kin
 
 
 def update(db, *, user_id: int, uid: str, content: str | None = None, title: str | None = None,
-           note: str = "", find: str | None = None, replace: str | None = None, project_id=ANY) -> dict:
+           note: str = "", find: str | None = None, replace: str | None = None, project_id=ANY,
+           expected_version: int | None = None) -> dict:
     """Store a new version. Either full ``content`` or a ``find``/``replace`` edit."""
     ensure_schema(db)
     current = get(db, user_id, uid, project_id=project_id)
     if not current:
         raise ArtifactError("Artifact not found.")
+    if expected_version is not None and current["version"] != expected_version:
+        raise RevisionConflict("A newer version exists. Refresh the artifact before restoring.")
     if current.get("version", 1) >= MAX_VERSIONS:
         raise ArtifactError(f"This artifact reached {MAX_VERSIONS} versions; create a new one.")
     if content is None and find is not None:
@@ -254,18 +282,32 @@ def update(db, *, user_id: int, uid: str, content: str | None = None, title: str
         content = body.replace(find, str(replace or ""), 1)
     if content is None and title is None:
         raise ArtifactError("Pass new content, a find/replace edit or a new title.")
-    content = _content(content if content is not None else current.get("content"))
+    content = _content(content if content is not None else current.get("content"), current.get("kind") or "")
     _check_kind_content(current.get("kind") or "", content)
     version = int(current.get("version") or 1) + 1
-    db.execute(
-        "INSERT INTO phonos_agent_artifacts (uid, version, user_id, chat_id, project_id, kind, title, language, "
-        "content, size, note) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-        (uid, version, current["user_id"], current.get("chat_id"), current.get("project_id"), current["kind"],
-         _title(title) if title else current.get("title"), current.get("language") or "", content,
-         len(content.encode("utf-8")), str(note or "")[:500]),
+    # Insert only if the base version is still live. The unique index arbitrates concurrent writers.
+    cur = db.execute(
+        "INSERT INTO phonos_agent_artifacts (uid,version,user_id,chat_id,project_id,kind,title,language,content,size,note) "
+        "SELECT uid,%s,user_id,chat_id,project_id,kind,%s,language,%s,%s,%s FROM phonos_agent_artifacts "
+        "WHERE uid=%s AND user_id=%s AND version=%s AND deleted_at IS NULL ON CONFLICT(uid,version) DO NOTHING",
+        (version, _title(title) if title else current["title"], content, len(content.encode("utf-8")),
+         str(note or "")[:500], uid, current["user_id"], version - 1),
     )
+    if cur.rowcount != 1:
+        db.rollback()
+        raise RevisionConflict("The artifact changed. Refresh and retry.")
     db.commit()
-    return get(db, user_id, uid) or {}
+    return get(db, user_id, uid, version, project_id=project_id) or {}
+
+
+def restore(db, user_id: int, uid: str, source: int, expected: int) -> dict:
+    if source < 1 or source >= expected:
+        raise ArtifactError("Choose an earlier version to restore.")
+    previous = get(db, user_id, uid, source)
+    if not previous:
+        raise ArtifactError("Version not found.")
+    return update(db, user_id=user_id, uid=uid, expected_version=expected,
+                  content=previous["content"], title=previous["title"], note=f"Restored from v{source}")
 
 
 def _project_clause(project_id) -> tuple[str, tuple]:
@@ -285,7 +327,7 @@ def get(db, user_id: int | None, uid: str, version: int | None = None, *, projec
     clause, params = _owner_clause(user_id)
     extra, more = _project_clause(project_id)
     clause, params = clause + extra, params + more
-    if version:
+    if version is not None:
         row = db.execute(
             "SELECT * FROM phonos_agent_artifacts WHERE uid = %s AND version = %s AND deleted_at IS NULL" + clause,
             (uid, int(version), *params),
@@ -300,19 +342,23 @@ def get(db, user_id: int | None, uid: str, version: int | None = None, *, projec
         return None
     item = _public(row)
     versions = db.execute(
-        "SELECT version, size, note, created_at FROM phonos_agent_artifacts WHERE uid = %s AND deleted_at IS NULL "
-        "ORDER BY version",
-        (uid,),
+        "SELECT version, size, title, note, created_at FROM phonos_agent_artifacts WHERE uid = %s AND deleted_at IS NULL"
+        + clause + " ORDER BY version",
+        (uid, *params),
     ).fetchall()
     item["versions"] = [jsonable(v) for v in as_dicts(versions)]
     item["latest_version"] = max((v["version"] for v in item["versions"]), default=item.get("version"))
     return item
 
 
+# Listing hundreds of revisions should not pull their multi-megabyte bodies into memory.
+_LIST_COLUMNS = "a.id,a.uid,a.version,a.user_id,a.chat_id,a.project_id,a.kind,a.title,a.language,a.size,a.note,a.created_at"
+
+
 def list_for_chat(db, user_id: int, chat_id: int) -> list[dict]:
     ensure_schema(db)
     rows = db.execute(
-        "SELECT a.* FROM phonos_agent_artifacts a WHERE a.chat_id = %s AND a.user_id = %s AND a.deleted_at IS NULL "
+        f"SELECT {_LIST_COLUMNS} FROM phonos_agent_artifacts a WHERE a.chat_id = %s AND a.user_id = %s AND a.deleted_at IS NULL "
         "AND a.version = (SELECT MAX(b.version) FROM phonos_agent_artifacts b WHERE b.uid = a.uid "
         "AND b.deleted_at IS NULL) ORDER BY a.id DESC",
         (chat_id, user_id),
@@ -327,7 +373,7 @@ def list_for_user(db, user_id: int, *, project_id: int | None = None, limit: int
         extra = " AND a.project_id = %s"
         params.append(project_id)
     rows = db.execute(
-        "SELECT a.* FROM phonos_agent_artifacts a WHERE a.user_id = %s AND a.deleted_at IS NULL" + extra +
+        f"SELECT {_LIST_COLUMNS} FROM phonos_agent_artifacts a WHERE a.user_id = %s AND a.deleted_at IS NULL" + extra +
         " AND a.version = (SELECT MAX(b.version) FROM phonos_agent_artifacts b WHERE b.uid = a.uid "
         "AND b.deleted_at IS NULL) ORDER BY a.id DESC LIMIT %s",
         (*params, max(1, min(int(limit), 500))),

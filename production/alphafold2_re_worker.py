@@ -693,6 +693,12 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
         plddt_max = max(plddt_scores) if plddt_scores else 0
         msa_used = api_result.get('msa_mode') if isinstance(api_result, dict) else None
         warning = None
+        msa_notice = None
+        if msa_used == 'colabfold_server':
+            # The sequence left FyreFly for a third party. The job form tells the user first; API and agent jobs
+            # take the form's default, so the result records it too.
+            msa_notice = ("The protein sequence was sent to the public ColabFold MSA server (api.colabfold.com), "
+                          "a third party, to build the alignment. Choose MSA source 'None' to keep it on this server.")
         if msa_used == 'single_sequence':
             warning = ("Predicted without an MSA (single-sequence mode): confidence and accuracy are much lower "
                        "than a normal AlphaFold2 run. Choose the ColabFold MSA server as MSA source for a full run.")
@@ -709,6 +715,7 @@ def process_alphafold2_re_job(job: Dict, worker_id: str) -> Dict[str, Any]:
             'msa_mode': msa_used,
             'model_type': api_result.get('model_type') if isinstance(api_result, dict) else None,
             'warning': warning,
+            'msa_notice': msa_notice,
             'plddt_scores': plddt_scores,
             'plddt_avg': plddt_avg,
             'plddt_min': plddt_min,

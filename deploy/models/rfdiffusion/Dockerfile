@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-cer
 # so fetch the official relocatable dglteam conda package (SHA-256 verified) directly into site-packages.
 RUN pip install "torch==2.4.1" --index-url https://download.pytorch.org/whl/cu124 && \
     pip install "numpy<2" scipy networkx psutil requests tqdm pydantic "torchdata==0.8.0" \
+        pandas pyyaml \
         hydra-core pyrsistent "e3nn==0.5.1" wandb pynvml decorator \
         "fastapi>=0.110" "uvicorn[standard]>=0.29"
 RUN curl -fsSL https://conda.anaconda.org/dglteam/label/th24_cu124/linux-64/dgl-2.4.0.th24.cu124-py311_0.tar.bz2 -o /tmp/dgl.tar.bz2 && \
@@ -16,6 +17,10 @@ RUN curl -fsSL https://conda.anaconda.org/dglteam/label/th24_cu124/linux-64/dgl-
     rm -f /tmp/dgl.tar.bz2
 RUN git clone --depth 1 https://github.com/RosettaCommons/RFdiffusion.git /opt/RFdiffusion && \
     pip install --no-deps /opt/RFdiffusion/env/SE3Transformer /opt/RFdiffusion
+# The DGL conda package is unpacked without its dependencies: a missing one (pandas, 2026-12-18) only showed on the first
+# request, after the GPU was already paid for. Fail the build instead.
+RUN python -c "import pandas, yaml, pydantic, torchdata, networkx, scipy, hydra, e3nn; print('rfdiffusion python deps ok')" && \
+    test -f /opt/RFdiffusion/examples/input_pdbs/1qys.pdb
 WORKDIR /app
 COPY common/phonos_server.py rfdiffusion/server.py /app/
 VOLUME ["/cache"]

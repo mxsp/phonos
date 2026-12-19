@@ -4,8 +4,8 @@ terminal drawer at the bottom of the UI.
 * Image ``phonos/shell:<content hash>`` is built from ``deploy/shell`` the first time it is
   needed (Alpine + bash + python3, ~40 MB). Editing the recipe changes the tag; **Reset**
   then moves the user onto the new image.
-* Container ``phonos-shell-u<user id>`` runs on the host network, so ``PHONOS_URL`` is
-  simply ``http://127.0.0.1:<port>``. Home lives in the volume ``phonos-shell-u<id>-home``.
+* Container ``phonos-shell-u<user id>`` runs on Docker's bridge network when Phonos listens on all interfaces
+  (``PHONOS_URL=http://host.docker.internal:<port>``), else on the host network (``http://127.0.0.1:<port>``). Home lives in the volume ``phonos-shell-u<id>-home``.
 * The ``phonos`` command inside authenticates with ``X-Phonos-Shell: <token>``. The token is
   an HMAC of the user id and a random nonce kept as a container label, so it dies with the
   container: **Reset** (container + home volume removed, fresh one created) revokes it.
@@ -170,15 +170,33 @@ def ensure_image(progress: Optional[Callable[[str], None]] = None) -> str:
     return image
 
 
+def network_mode() -> str:
+    """"bridge" when Phonos listens on every interface (the CLI reaches it as host.docker.internal), else "host".
+
+    Security review 2026-12-19: on the host network the shell reached every loopback service of the PC, including
+    the FyreFly Cloud relay on 127.0.0.1:5051, whose operator API needs no login from the LAN. On the bridge it
+    sees only what listens on the Docker gateway. PHONOS_SHELL_NETWORK=host|bridge overrides the choice."""
+    forced = os.environ.get("PHONOS_SHELL_NETWORK", "").strip().lower()
+    if forced in ("host", "bridge"):
+        return forced
+    bind = os.environ.get("PHONOS_BIND_HOST_EFFECTIVE", "").strip()
+    return "bridge" if bind in ("0.0.0.0", "::", "[::]") else "host"
+
+
+def _url_host() -> str:
+    return "host.docker.internal" if network_mode() == "bridge" else "127.0.0.1"
+
+
 def create_body(user_id: int, username: str, image: str, nonce: str, phonos_url: str) -> Dict[str, Any]:
-    return {
+    mode = network_mode()
+    body = {
         "Image": image,
         "Env": [f"PHONOS_URL={phonos_url}", f"PHONOS_SHELL_TOKEN={make_token(user_id, nonce)}",
                 f"PHONOS_USER={username}"],
         "Labels": {LABEL: str(int(user_id)), NONCE_LABEL: nonce, USER_LABEL: username[:64]},
         "HostConfig": {
-            # Host network: the CLI reaches Phonos on 127.0.0.1 whatever address it is bound to.
-            "NetworkMode": "host",
+            # bridge: Phonos at host.docker.internal (it listens on 0.0.0.0); host only for a loopback-bound Phonos
+            "NetworkMode": mode,
             "Memory": MEMORY,
             "MemorySwap": MEMORY,
             "NanoCpus": NANO_CPUS,
@@ -189,6 +207,9 @@ def create_body(user_id: int, username: str, image: str, nonce: str, phonos_url:
             "LogConfig": {"Type": "json-file", "Config": {"max-size": "1m", "max-file": "1"}},
         },
     }
+    if mode == "bridge":
+        body["HostConfig"]["ExtraHosts"] = ["host.docker.internal:host-gateway"]
+    return body
 
 
 def ensure(user_id: int, username: str, phonos_url: str,
@@ -196,6 +217,14 @@ def ensure(user_id: int, username: str, phonos_url: str,
     """Start (creating if needed) the user's shell container and return its id."""
     info = _inspect(user_id)
     api = cm.client()
+    have = ((info or {}).get("HostConfig") or {}).get("NetworkMode") or ""
+    if info is not None and have and have != network_mode():
+        # made before the network change: recreate it (the home volume stays)
+        if progress:
+            progress("Updating your Phonos Shell container (network)…")
+        api.json("DELETE", f"/containers/{info['Id']}", params={"force": "1"}, ok=(204, 404))
+        forget(user_id)
+        info = None
     if info is None:
         image = ensure_image(progress)
         if progress:
@@ -302,7 +331,24 @@ def phonos_url(environ: Dict[str, Any]) -> str:
     port = str(orig.get("SERVER_PORT") or environ.get("SERVER_PORT") or "5000")
     if not port.isdigit():
         port = "5000"
-    return f"{scheme}://127.0.0.1:{port}"
+    return f"{scheme}://{_url_host()}:{port}"
+
+
+def own_url() -> str:
+    """:func:`phonos_url` without a request (a turn resumed after a restart): the port the launcher bound, else ""."""
+    override = os.environ.get("PHONOS_SHELL_URL", "").strip()
+    if override:
+        return override.rstrip("/")
+    port = str(os.environ.get("PHONOS_PORT_EFFECTIVE") or "").strip()
+    if not port.isdigit():
+        return ""
+    try:
+        from .tls import https_enabled
+
+        scheme = "https" if https_enabled() else "http"
+    except Exception:  # noqa: BLE001
+        scheme = "http"
+    return f"{scheme}://{_url_host()}:{port}"
 
 
 # --------------------------------------------------------------------------- request auth

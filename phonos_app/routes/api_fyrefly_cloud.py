@@ -298,6 +298,11 @@ def _request(db, mid: str, scope: str = "run", *, record_demand: bool = True):
         fk.check_rate(rec)
     except fk.KeyError_ as exc:
         return None, _kerr(exc)
+    from ..helpers import ffc_verified
+
+    if not ffc_verified.runnable(db, mid):
+        return None, _err("This model is not verified on FyreFly Cloud yet, so it is not offered. "
+                          "An admin can open a trial to verify it.", 409, "not_verified")
     if not _relay_on(db) and not cp.is_cpu_model(db, mid):
         return None, _err("The FyreFly Cloud GPU pool is switched off right now.", 503, "pool_off")
     if record_demand:
@@ -382,7 +387,7 @@ def api_cloud_models():
     st = cp.settings(db)
     allowed = rec.get("allowed_models") or []
     out = []
-    for mid in cp.eligible_models(db):
+    for mid in cp.listed_models(db):  # verified models only (ffc_verified); the rest is not offered at all
         if allowed and mid not in allowed:
             continue
         m = CATALOG_BY_ID.get(mid) or {}
@@ -998,18 +1003,60 @@ def _lan_guard():
 
 
 def _actor() -> str:
-    return str(session.get("username") or session.get("user_id") or "")
+    who = str(session.get("username") or session.get("user_id") or "")
+    if not who and lan_admin_open():
+        # client_ip() trusts the gate's X-Forwarded-For, which a local caller can set: log the socket too
+        return f"lan:{client_ip()}@{(request.remote_addr or '').replace('::ffff:', '')}"
+    return who
+
+
+# Owner decision 2026-12-19: on the relay (FYREFLY_RELAY_ONLY=1) the operator console and its API need no login
+# when the request comes from the local network (LAN gate :8448 or loopback). Writes still need the CSRF token of
+# the console page (session cookie), so another web page cannot change the pool. FFC_ADMIN_LOGIN=required brings
+# the login back. Never active together with FYREFLY_CLOUD_ADMIN_ANYWHERE (that would open it to the internet).
+LAN_ADMIN_NO_LOGIN = (RELAY_ONLY and os.environ.get("FFC_ADMIN_LOGIN", "").strip().lower() != "required"
+                      and os.environ.get("FYREFLY_CLOUD_ADMIN_ANYWHERE") != "1")
+
+
+def lan_admin_open() -> bool:
+    """True when this request may use the operator console without a login (relay, LAN, IP-literal Host)."""
+    if not LAN_ADMIN_NO_LOGIN or not lan_request():
+        return False
+    # Behind a trusted proxy, X-Forwarded-Host/-For rewrite request.host and remote_addr: never open then. Same
+    # Config object the per-request ProxyFix switch in app.py reads (Server Settings toggle).
+    from production.config import Config as _Cfg
+
+    if getattr(_Cfg, "TRUST_PROXY", False):
+        return False
+    host = (request.host or "").strip().lower()
+    host = host[1:host.index("]")] if host.startswith("[") and "]" in host else host.rsplit(":", 1)[0]
+    if host == "localhost":
+        return True
+    try:  # an IP literal only: a DNS name could be rebound to this address by a foreign page
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
 
 
 def _admin(fn):
-    """Admin login + LAN check for the console API (CSRF is added per write route)."""
+    """Admin login + LAN check for the console API (CSRF is added per write route). On the relay a LAN request
+    needs no login (see LAN_ADMIN_NO_LOGIN)."""
     from functools import wraps
 
     @wraps(fn)
     def inner(*a, **kw):
         g = _lan_guard()
         return g if g else fn(*a, **kw)
-    return admin_required(inner)
+
+    with_login = admin_required(inner)
+
+    @wraps(fn)
+    def outer(*a, **kw):
+        if lan_admin_open():
+            return fn(*a, **kw)
+        return with_login(*a, **kw)
+    return outer
 
 
 def _json() -> dict:
@@ -1063,6 +1110,47 @@ def api_admin_fyrefly_cloud_pool():
         return _err(str(exc))
     _audit("pool_settings", "pool", by=_actor(), **{k: patch[k] for k in patch if k in cp.DEFAULTS})
     return jsonify({"status": "success", "settings": st})
+
+
+@app.route(f"{ADMIN}/verified", methods=["GET"])
+@_admin
+def api_admin_fyrefly_cloud_verified():
+    from ..helpers import ffc_verified
+
+    return _no_store(jsonify({"status": "success", "models": ffc_verified.listing(get_db()),
+                              "required": ffc_verified.required(get_db()), "trial_minutes": ffc_verified.TRIAL_MINUTES}))
+
+
+@app.route(f"{ADMIN}/verified/<mid>", methods=["PUT"])
+@_admin
+@csrf_protect
+def api_admin_fyrefly_cloud_verify(mid: str):
+    """``{"action": "trial" | "verify" | "unverify", "note": "...", "gpu": "...", "minutes": 120}``.
+
+    ``trial`` opens a window in which keys may run the model so the check can happen; ``verify`` records a passed
+    check for the model's current recipe (what ``deploy/models/smoke_test.py`` proved); ``unverify`` withdraws it."""
+    from ..helpers import ffc_verified
+
+    data = _json()
+    action = str(data.get("action") or "").strip().lower()
+    db = get_db()
+    if not cp.eligible(db, mid)["ok"]:
+        return _err(cp.eligible(db, mid)["reason"] or "Unknown model.", 404, "unknown_model")
+    try:
+        if action == "trial":
+            until = ffc_verified.begin_trial(db, mid, data.get("minutes") or ffc_verified.TRIAL_MINUTES)
+            out = {"trial_until": until}
+        elif action == "verify":
+            out = ffc_verified.mark(db, mid, by=_actor(), basis="smoke", gpu=data.get("gpu") or "", note=data.get("note") or "")
+        elif action == "unverify":
+            ffc_verified.unmark(db, mid)
+            out = {}
+        else:
+            return _err("action must be trial, verify or unverify.")
+    except ValueError as exc:
+        return _err(str(exc))
+    _audit("model_verification", mid, action=action, by=_actor(), note=str(data.get("note") or "")[:200])
+    return jsonify({"status": "success", "model": mid, "state": ffc_verified.status(db, mid), **out})
 
 
 @app.route(f"{ADMIN}/pool/stop-all", methods=["POST"])
@@ -1192,7 +1280,9 @@ def api_admin_fyrefly_cloud_machines():
     elif getattr(drv, "name", "") == "nebius" and nc.config_problem():
         problem = nc.config_problem()
     else:
-        if request.args.get("fresh") == "1" or time.time() - _MACHINES["at"] > 30 or _MACHINES["data"] is None:
+        # fresh=1 asks Nebius now, but at most every 10 s (a foreign page could fire it from a LAN browser)
+        fresh = request.args.get("fresh") == "1" and time.time() - _MACHINES["at"] > 10
+        if fresh or time.time() - _MACHINES["at"] > 30 or _MACHINES["data"] is None:
             try:
                 _MACHINES.update(at=time.time(), data=drv.describe_vms())
             except Exception as exc:  # noqa: BLE001

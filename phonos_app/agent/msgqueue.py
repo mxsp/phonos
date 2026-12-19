@@ -88,18 +88,28 @@ def pending(db, chat_id: int) -> bool:
         return not ("no such table" in text or "does not exist" in text or "undefined table" in text)
 
 
-def pop_next(db, chat_id: int) -> dict | None:
-    """Take the next message off the queue (``None`` when empty or another worker took it first)."""
+def peek_next(db, chat_id: int) -> dict | None:
+    """Read the head without dropping work before the worker starts."""
     ensure_schema(db)
-    row = as_dict(db.execute("SELECT * FROM phonos_agent_queue WHERE chat_id = %s "
-                             "ORDER BY priority DESC, id ASC LIMIT 1", (chat_id,)).fetchone())
-    if not row:
+    return _item(as_dict(db.execute(
+        "SELECT * FROM phonos_agent_queue WHERE chat_id = %s ORDER BY priority DESC, id ASC LIMIT 1",
+        (chat_id,)).fetchone()))
+
+
+def take(db, chat_id: int, user_id: int, item_id: int) -> bool:
+    """Caller commits this delete together with the corresponding user message."""
+    cursor = db.execute("DELETE FROM phonos_agent_queue WHERE id = %s AND chat_id = %s AND user_id = %s",
+                        (item_id, chat_id, user_id))
+    return cursor.rowcount == 1
+
+
+def pop_next(db, chat_id: int) -> dict | None:
+    item = peek_next(db, chat_id)
+    if not item:
         return None
-    cursor = db.execute("DELETE FROM phonos_agent_queue WHERE id = %s", (row["id"],))
+    won = take(db, chat_id, item["user_id"], item["id"])
     db.commit()
-    if (cursor.rowcount or 0) < 1:
-        return None
-    return _item(row)
+    return item if won else None
 
 
 def remove(db, chat_id: int, user_id: int, item_id: int) -> bool:

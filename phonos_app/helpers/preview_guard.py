@@ -1,7 +1,7 @@
 """Strict request limits for the public preview tunnel.
 
 Phonos is normally reached on a trusted local network. When the dedicated
-``preview.fyreflysystems.de`` Cloudflare tunnel is used, the origin is exposed to
+``app.fyreflysystems.de`` Cloudflare tunnel is used, the origin is exposed to
 the internet, so this guard adds an additional fixed-window cap in front of every
 non-static request. Limits are intentionally small and can be tuned per host with
 the ``PHONOS_PREVIEW_*`` environment variables.
@@ -14,7 +14,7 @@ from flask import jsonify, make_response, request
 
 from .security import RateLimiter
 
-DEFAULT_PREVIEW_HOST = "preview.fyreflysystems.de"
+DEFAULT_PREVIEW_HOST = "app.fyreflysystems.de,preview.fyreflysystems.de"
 DEFAULT_RATE_LIMIT = 60       # requests per client IP per window
 DEFAULT_API_RATE_LIMIT = 30   # stricter cap for /api/*
 DEFAULT_LOGIN_LIMIT = 5       # POST /login attempts per client IP per window

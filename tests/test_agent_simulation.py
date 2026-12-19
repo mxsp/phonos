@@ -702,3 +702,63 @@ def test_campaign_milestone_includes_simulation_provenance(env, monkeypatch):
     linked_events = ms.get("_artifact_events") or []
     assert len(linked_events) == len(ms["linked_artifacts"])
     assert all(ev["action"] == "linked" and ev["uid"] for ev in linked_events)
+
+
+@pytest.mark.skipif(os.getenv("PHONOS_TEST_SANDBOX_DOCKER") != "1", reason="requires local sandbox image")
+def test_real_sandbox_numerical_simulation(env, monkeypatch):
+    """Use a disposable container with the production sandbox restrictions and no network."""
+    from phonos_app.helpers import sandbox_container as sandbox
+
+    ctx = _ctx(*env)
+    api = sandbox.cm.client()
+    body = sandbox.create_body(ctx.user_id, sandbox.image_ref(), network=False)
+    body["HostConfig"]["Mounts"][0].pop("Source")  # anonymous volume, removed with this container
+    body["Labels"] = {}
+    cid = api.json("POST", "/containers/create", body=body, ok=(201,))["Id"]
+    try:
+        api.json("POST", f"/containers/{cid}/start", ok=(204,))
+        monkeypatch.setattr(sandbox, "ensure", lambda *a, **k: cid)
+        monkeypatch.setattr(sandbox, "_shared", lambda: None)
+        code = """import json
+x, v, dt = 1., 0., 0.001
+for _ in range(1000):
+    v -= x * dt
+    x += v * dt
+print("PHONOS_RESULT_JSON: " + json.dumps({"metrics": {"x": x}}))
+"""
+        direct = cowork_tools.run_python(ctx, {"code": code})
+        assert direct["ok"], direct
+        audit = ctx.db.execute(
+            "SELECT user_id, result FROM audit_log WHERE event_type = 'agent.shell' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        assert audit["user_id"] == ctx.user_id and audit["result"] == "success"
+        assert cowork_tools.python_session(ctx, {"code": "n = 40"})["ok"]
+        assert "42" in cowork_tools.python_session(ctx, {"code": "n + 2"})["output"]
+        prep = st.prepare_simulation(ctx, {"engine": "generic", "command": "python3 " + direct["script"]})
+        result = st.run_simulation(ctx, {"simulation_id": prep["simulation_id"]})
+        assert result["ok"], result
+        assert result["metrics"]["x"] == pytest.approx(0.5403, abs=0.001)
+        assert result["metrics"]["exit_code"] == 0
+        verbose = cowork_tools.run_python(ctx, {"code": "print('a' * 400000); print(42)"})
+        assert verbose["ok"] and verbose["truncated"] and verbose["output"].endswith("42\n")
+        assert not cowork_tools.run_command(ctx, {"command": "exit 7"})["ok"]
+        timeout = cowork_tools.run_command(ctx, {"command": "sleep 20", "timeout_s": 5})
+        assert timeout["timed_out"] and not timeout["ok"]
+    finally:
+        api.json("DELETE", f"/containers/{cid}", params={"force": "1", "v": "1"}, ok=(204, 404))
+
+
+def test_generic_simulation_wrapper_preserves_child_results():
+    parsed = st._parse_result_json(
+        'PHONOS_RESULT_JSON: {"metrics":{"x":2,"exit_code":9},"outputs":["plot.csv"],"warnings":["w"]}\n'
+        'PHONOS_RESULT_JSON: {"metrics":{"exit_code":0},"outputs":[],"warnings":[]}\n'
+    )
+    assert parsed == {"metrics": {"x": 2, "exit_code": 0}, "outputs": ["plot.csv"], "warnings": ["w"]}
+
+
+def test_stopped_simulation_cannot_be_reported_as_completed(env, monkeypatch):
+    ctx = _ctx(*env)
+    monkeypatch.setattr(cowork_tools, "_run", lambda *a, **kw: {"ok": True, "exit_code": 0, "stopped": True})
+    prep = st.prepare_simulation(ctx, {"engine": "generic", "command": "echo 42"})
+    result = st.run_simulation(ctx, {"simulation_id": prep["simulation_id"]})
+    assert result["status"] == "cancelled" and not result["ok"]

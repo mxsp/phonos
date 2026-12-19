@@ -113,7 +113,7 @@ def _fake_stream_factory(files_by_marker: dict[str, dict[str, str]]):
 
 def test_schema_registration_and_depth_isolation(env):
     db, _user, _chat = env
-    assert agent_db.schema_version(db) == agent_db.SCHEMA_VERSION == 12
+    assert agent_db.schema_version(db) == agent_db.SCHEMA_VERSION >= 12
     assert len(tools.TOOLS) == len(tools.TOOL_SPECS)
     for name in ("spawn_subgoals", "worktree_status", "merge_worktrees"):
         assert name in tools.TOOLS

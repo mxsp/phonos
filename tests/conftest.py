@@ -19,6 +19,8 @@ PRODUCTION_DIR = os.path.join(PROJECT_ROOT, 'production')
 if PRODUCTION_DIR not in sys.path:
     sys.path.insert(0, PRODUCTION_DIR)
 
+os.environ["PHONOS_DISABLE_SCHEDULER"] = "1"
+
 # Ensure a test encryption key is always present
 os.environ.setdefault('ENCRYPTION_KEY', 'a-secure-test-key-for-dev-use-32')
 
@@ -66,3 +68,18 @@ def _base_patches(monkeypatch):
     monkeypatch.setenv('PHONOS_API_URL', 'http://localhost:5000')
     # Silence some optional heavy imports during test collection if needed
     # (actual heavy deps like langchain are handled by skipping in their modules)
+
+
+@pytest.fixture
+def isolated_chat_warmup(monkeypatch):
+    """Chat fixtures reuse small user/project IDs. Never warm real containers for those IDs."""
+    from phonos_app.helpers import browser_container, sandbox_container
+    from phonos_app.agent import locks
+
+    monkeypatch.setattr(locks, "redis_client", lambda: None)
+
+    def skip_warmup(*args, **kwargs):
+        return {"state": "on_demand"}
+
+    monkeypatch.setattr(sandbox_container, "warm", skip_warmup)
+    monkeypatch.setattr(browser_container, "warm", skip_warmup)

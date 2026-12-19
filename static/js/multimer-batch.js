@@ -212,7 +212,7 @@
     MultimerBatch.prototype._parseFASTA = function (content) {
         var records = [];
         var current = null;
-        var lines = String(content).split('\n');
+        var lines = String(content).split(/\r\n|\r|\n/);
         for (var i = 0; i < lines.length; i++) {
             var line = lines[i].trim();
             if (line.charAt(0) === '>') {

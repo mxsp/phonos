@@ -38,6 +38,7 @@ def register_agent_routes(app):
     from . import router_setup  # noqa: F401 - first-time setup dialog
     from . import router_dbkeys  # noqa: F401 - API keys of the scientific databases
     from . import router_voice  # noqa: F401 - registers local speech-in / speech-out routes
+    from . import router_models  # noqa: F401 - model route check, key → endpoint
 
     if "agent" not in app.blueprints:
         app.register_blueprint(agent_bp)

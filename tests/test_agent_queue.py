@@ -18,7 +18,7 @@ from phonos_app.agent import bgruns, locks, msgqueue, router, runner  # noqa: E4
 
 
 @pytest.fixture()
-def env(monkeypatch, tmp_path):
+def env(monkeypatch, tmp_path, isolated_chat_warmup):
     monkeypatch.setitem(app.config, "ENABLE_COPILOT_ENV", True)
     monkeypatch.setenv("PHONOS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(locks, "redis_client", lambda: None)  # in-process locks: never touch a live Redis
@@ -210,3 +210,54 @@ def test_queue_module_orders_by_priority_then_arrival():
             os.unlink(path)
         except OSError:
             pass
+
+
+def test_worker_start_failure_retains_queue_and_releases_chat(env, monkeypatch):
+    client, uid, chat_id = env
+    with app.app_context():
+        item = msgqueue.add(get_db(), chat_id, uid, "keep this", priority=1)
+
+    def fail_start(self):
+        raise RuntimeError("thread unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bgruns.threading.Thread, "start", fail_start)
+        assert router._kick_once(app, chat_id) is None
+        assert chat_id not in router._ACTIVE
+        run = bgruns.get(chat_id)
+        assert run.done and run.status == "error"
+        with app.app_context():
+            assert msgqueue.peek_next(get_db(), chat_id) == item
+    seen = _scripted(monkeypatch)
+    assert router._kick_once(app, chat_id)
+    assert _wait(lambda: seen == ["keep this"] and not router._ACTIVE)
+    assert _user_messages(client, chat_id) == ["keep this"]
+
+
+def test_failed_message_insert_rolls_back_dequeue(env, monkeypatch):
+    _, uid, chat_id = env
+    with app.app_context():
+        item = msgqueue.add(get_db(), chat_id, uid, "rollback")
+    calls = []
+
+    def fail_insert(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(runner.store, "add_message", fail_insert)
+    assert router._kick_once(app, chat_id)
+    assert _wait(lambda: bgruns.get(chat_id).done)
+    with app.app_context():
+        assert msgqueue.peek_next(get_db(), chat_id) == item
+    assert calls == [1]
+
+
+def test_removed_item_cannot_be_consumed_twice(env):
+    _, uid, chat_id = env
+    with app.app_context():
+        db = get_db()
+        item = msgqueue.add(db, chat_id, uid, "one")
+        assert not msgqueue.take(db, chat_id, uid + 1, item["id"])
+        assert msgqueue.take(db, chat_id, uid, item["id"])
+        db.commit()
+        assert not msgqueue.take(db, chat_id, uid, item["id"])

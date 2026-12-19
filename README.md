@@ -55,7 +55,7 @@
 | Family | Model | Port | License | GPU Requirement | One-Click Deploy (`deploy/models/`) | Notes |
 |---|---|---|---|---|---|---|
 | **Structure** | **ESMFold** | `8101` | MIT | Recommended (8 GB+ VRAM) | Yes (`esmfold`) | Single-sequence structure; CPU works for short sequences |
-| **Structure** | **AlphaFold2 (ColabFold)** | `8108` | MIT + Apache-2.0 code / CC-BY-4.0 weights | Required (16 GB+ VRAM) | Yes (`alphafold2`) | Supports local `Containers → ColabFold / MMseqs2` DB (`:8120`) or opt-in public MSA server |
+| **Structure** | **ColabFold (AlphaFold2)** | `8108` | MIT + Apache-2.0 code / CC-BY-4.0 weights | Required (16 GB+ VRAM) | Yes (`alphafold2`) | Supports local `Containers → ColabFold / MMseqs2` DB (`:8120`) or opt-in public MSA server |
 | **Structure** | **OmegaFold** | `8128` | Apache-2.0 code; weights license not stated upstream (verify) | Recommended (8 GB+ VRAM) | Yes (`omegafold`) | Single-sequence folding without MSAs; CPU supported for short chains |
 | **Complexes** | **Boltz-2** | `8103` | MIT (code & weights) | Recommended (16 GB+ VRAM) | Yes (`boltz2`) | Protein–ligand co-folding + affinity estimation |
 | **Complexes** | **Chai-1** | `8112` | Apache-2.0 | Required (24 GB+ VRAM) | Yes (`chai1`) | Protein/nucleic-acid/ligand complexes |

@@ -25,13 +25,20 @@ call time and stays inside the server.
 4. an empty ``subagent_profile`` follows the chat's endpoint.
 
 If an agent's endpoint fails (no key, unreachable, overloaded, unknown model, …) before it
-produced any text, that agent retries once on the orchestrator's route (``Route.call()`` of
-the chat, passed as ``fallback``) and says so in its result.
+produced any text, that agent moves on along its **fallback chain** and says so in its result.
+
+**Fallback chains (multi-provider).**  A route may carry an ordered list of further routes,
+usually on other providers (``Route.fallbacks``): an alias such as ``Helios`` lists its
+``fallbacks`` and every route resolved through it inherits them.  The administrator's global
+chain (``fallback_chain``: ``[{profile, model}]``, the first entry mirrored into the older
+``fallback_profile`` / ``fallback_model``) follows after it.  :func:`chain_for` merges both for
+the orchestrator; :func:`chain_dicts` builds the same list for agents and Team Leads, with the
+chat's own route in between.  Duplicates and the failing route itself are dropped.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import model_aliases
 from . import settings as agent_settings
@@ -57,6 +64,8 @@ class Route:
     label: str = ""
     alias_id: str = ""
     alias_name: str = ""
+    # Ordered further routes (other providers) tried when this one fails; never nested.
+    fallbacks: tuple = field(default=(), compare=False)
 
     @property
     def profile_arg(self) -> str | None:
@@ -69,6 +78,8 @@ class Route:
         if self.alias_id:
             out["alias_id"] = self.alias_id
             out["alias_name"] = self.alias_name
+        if self.fallbacks:
+            out["fallbacks"] = [fb.call() for fb in self.fallbacks]
         return out
 
     def public(self) -> dict:
@@ -76,7 +87,12 @@ class Route:
         if self.alias_id:
             out["alias_id"] = self.alias_id
             out["alias_name"] = self.alias_name
+        if self.fallbacks:
+            out["fallbacks"] = [fb.public() for fb in self.fallbacks]
         return out
+
+    def same_target(self, other: "Route | None") -> bool:
+        return other is not None and _norm(self.profile) == _norm(other.profile) and self.model == other.model
 
 
 def _norm(profile) -> str:
@@ -101,6 +117,30 @@ class _Endpoints:
         profile_id = _norm(profile_id)
         return profile_id == DEFAULT or self.profile(profile_id) is not None
 
+    def alias_available(self, alias: dict | None) -> bool:
+        """All pickers use the same failover rule as route()."""
+        return bool(alias and (self.exists(alias.get("profile")) or
+                               any(self.exists(t.get("profile")) for t in alias.get("fallbacks", ()))))
+
+    def from_label(self, value: str) -> str:
+        """Map an endpoint *label* to its profile id (older chats stored "OpenCode Go", not "opencode-go").
+
+        Returns ``value`` unchanged when it is already an id or matches no endpoint.
+        """
+        text = str(value or "").strip()
+        if not text or text == model_aliases.ALIAS_PROFILE or self.exists(text):
+            return text
+        low = text.lower()
+        main = str(self.settings.get("provider_label") or "").strip().lower()
+        if main and low in (main, main + " (main)"):
+            return DEFAULT
+        for prof in agent_settings.list_profiles(self.db):
+            pid = str(prof.get("id") or "")
+            label = str(prof.get("label") or "").strip().lower()
+            if pid and pid != DEFAULT and label and (low == label or low.startswith(label + " (")):
+                return pid
+        return text
+
     def base_model(self, profile_id: str) -> str:
         """The endpoint's own default model (the main endpoint's, when a profile has none)."""
         main = str(self.settings.get("model") or "").strip()
@@ -118,6 +158,19 @@ class _Endpoints:
             return str(self.settings.get("provider_label") or "Main endpoint")
         return str((self.profile(profile_id) or {}).get("label") or profile_id)
 
+    def alias_fallbacks(self, alias: dict, source: str) -> tuple:
+        """The alias's fallback chain as routes; entries on removed endpoints are skipped."""
+        out = []
+        for n, target in enumerate(alias.get("fallbacks") or [], start=1):
+            pid = _norm(target.get("profile"))
+            mdl = str(target.get("model") or "").strip()
+            if not mdl or not self.exists(pid):
+                continue
+            out.append(Route(pid, mdl, f"{source} · fallback {n}",
+                             f"{alias['name']} fallback {n} ({self.name(pid)} · {mdl})",
+                             alias_id=alias["id"], alias_name=alias["name"]))
+        return tuple(out)
+
     def route(self, profile_id: str, model: str, source: str) -> Route:
         resolved_profile, resolved_model, alias = model_aliases.resolve(self.settings, profile_id, model)
         if alias is not None:
@@ -131,7 +184,14 @@ class _Endpoints:
                     f"{alias['name']} ({base_label})",
                     alias_id=alias["id"],
                     alias_name=alias["name"],
+                    fallbacks=self.alias_fallbacks(alias, source),
                 )
+            # The alias's primary endpoint was removed: its first usable fallback takes over.
+            chain = self.alias_fallbacks(alias, source)
+            if chain:
+                head = chain[0]
+                return Route(head.profile, head.model, source, head.label,
+                             alias_id=alias["id"], alias_name=alias["name"], fallbacks=chain[1:])
         profile_id = _norm(profile_id)
         reverse_alias = model_aliases.find_for_target(self.settings, profile_id, model)
         if reverse_alias is not None:
@@ -161,9 +221,11 @@ def orchestrator_default(db, settings: dict, eps: _Endpoints | None = None) -> R
     wanted = str(settings.get("orchestrator_profile") or "").strip()
     model = str(settings.get("orchestrator_model") or "").strip()
     resolved_p, resolved_m, alias = model_aliases.resolve(settings, wanted, model)
-    if alias is not None and eps.exists(resolved_p):
+    if eps.alias_available(alias):
         return eps.route(wanted, model, "orchestrator default")
-    if wanted and wanted != model_aliases.ALIAS_PROFILE and not eps.exists(wanted):
+    if wanted == model_aliases.ALIAS_PROFILE or model_aliases.is_alias_ref(model):
+        return eps.route(DEFAULT, eps.base_model(DEFAULT), "main endpoint")
+    if wanted and not eps.exists(wanted):
         # The profile was removed: its model id means nothing elsewhere, so the whole default lapses.
         return eps.route(DEFAULT, eps.base_model(DEFAULT), "main endpoint")
     profile = _norm(wanted if wanted != model_aliases.ALIAS_PROFILE else "")
@@ -175,10 +237,10 @@ def orchestrator_default(db, settings: dict, eps: _Endpoints | None = None) -> R
 def chat_route(db, settings: dict, chat: dict, prefs: dict, eps: _Endpoints | None = None) -> Route:
     """The route a chat's turn uses: its own endpoint and model, else the orchestrator default."""
     eps = eps or _Endpoints(db, settings)
-    candidate = str(prefs.get("profile") or chat.get("provider") or "").strip()
+    candidate = eps.from_label(str(prefs.get("profile") or chat.get("provider") or "").strip())
     model = str(chat.get("model") or "").strip()
     resolved_p, _resolved_m, alias = model_aliases.resolve(settings, candidate, model)
-    if alias is not None and eps.exists(resolved_p):
+    if eps.alias_available(alias):
         return eps.route(candidate, model, "chat")
     if model_aliases.is_alias_ref(model) or candidate == model_aliases.ALIAS_PROFILE:
         # Alias was removed or disabled since the chat chose it: fall back to orchestrator default.
@@ -206,9 +268,11 @@ def new_chat_route(db, settings: dict, provider="", model="") -> Route:
     provider = str(provider or "").strip()
     model = str(model or "").strip()
     resolved_p, _resolved_m, alias = model_aliases.resolve(settings, provider, model)
-    if alias is not None and eps.exists(resolved_p):
+    if eps.alias_available(alias):
         return eps.route(provider, model, "composer")
     default = orchestrator_default(db, settings, eps)
+    if not provider and not model:
+        return default  # retain alias identity and its fallback chain
     if provider and provider != model_aliases.ALIAS_PROFILE and eps.exists(provider):
         profile, explicit = _norm(provider), True
     else:
@@ -229,7 +293,7 @@ def agent_default(db, settings: dict, orch: Route, eps: _Endpoints | None = None
     wanted = str(settings.get("subagent_profile") or "").strip()
     model = str(settings.get("subagent_model") or "").strip()
     resolved_p, _resolved_m, alias = model_aliases.resolve(settings, wanted, model)
-    if alias is not None and eps.exists(resolved_p):
+    if eps.alias_available(alias):
         return eps.route(wanted, model, "agent default")
     if wanted == model_aliases.ALIAS_PROFILE or model_aliases.is_alias_ref(model):
         wanted, model = "", ""
@@ -255,7 +319,7 @@ def agent_route(db, settings: dict, role: str, orch: Route, eps: _Endpoints | No
     entry = (settings.get("subagent_roles") or {}).get(role) or {}
     profile, model = str(entry.get("profile") or "").strip(), str(entry.get("model") or "").strip()
     resolved_p, _resolved_m, alias = model_aliases.resolve(settings, profile, model)
-    if alias is not None and eps.exists(resolved_p):
+    if eps.alias_available(alias):
         return eps.route(profile, model, f"role {role}")
     if profile == model_aliases.ALIAS_PROFILE or model_aliases.is_alias_ref(model):
         return default
@@ -334,7 +398,7 @@ def with_chat_agents(db, settings: dict, prefs: dict | None) -> dict:
     model = str(prefs.get("sub_model") or "").strip()
     if profile == model_aliases.ALIAS_PROFILE or model_aliases.is_alias_ref(model):
         resolved_p, _resolved_m, alias = model_aliases.resolve(settings, profile, model)
-        if alias is not None and _Endpoints(db, settings).exists(resolved_p):
+        if _Endpoints(db, settings).alias_available(alias):
             return {**settings, "subagent_profile": model_aliases.ALIAS_PROFILE, "subagent_model": model, "subagent_roles": {}}
         return settings
     if not profile or not _Endpoints(db, settings).exists(profile):
@@ -363,7 +427,7 @@ def judge_route(db, settings: dict, orch: Route, *, prefs: dict | None = None,
     # 1. Per-chat override
     if chat_prof or chat_model:
         resolved_p, _resolved_m, alias = model_aliases.resolve(settings, chat_prof, chat_model)
-        if alias is not None and eps.exists(resolved_p):
+        if eps.alias_available(alias):
             chosen = eps.route(chat_prof, chat_model, "chat judge")
             return chosen if chosen.model else None
         if chat_prof == model_aliases.ALIAS_PROFILE or model_aliases.is_alias_ref(chat_model):
@@ -381,7 +445,7 @@ def judge_route(db, settings: dict, orch: Route, *, prefs: dict | None = None,
     admin_model = str(settings.get("hindsight_model") or "").strip()
     if admin_prof or admin_model:
         resolved_p, _resolved_m, alias = model_aliases.resolve(settings, admin_prof, admin_model)
-        if alias is not None and eps.exists(resolved_p):
+        if eps.alias_available(alias):
             chosen = eps.route(admin_prof, admin_model, "hindsight reviewer")
             return chosen if chosen.model else None
         if admin_prof != model_aliases.ALIAS_PROFILE and not model_aliases.is_alias_ref(admin_model):
@@ -409,29 +473,115 @@ def tool_extras(db, settings: dict, orch: Route) -> dict:
     }
 
 
-def fallback_route(db, settings: dict, primary: Route | None = None, *, eps: _Endpoints | None = None) -> Route | None:
-    """Optional fallback endpoint/model (supports custom aliases) used after failed retries."""
+def fallback_chain_targets(settings: dict) -> list[dict]:
+    """The administrator's global fallback chain as ``[{profile, model}]`` (alias refs allowed).
+
+    ``fallback_chain`` wins; an install that only has the older single ``fallback_profile`` /
+    ``fallback_model`` pair gets a one-entry chain from it.
+    """
+    raw = settings.get("fallback_chain")
+    items = raw if isinstance(raw, list) else agent_settings.load_fallback_chain(raw)
+    if items:
+        return [dict(item) for item in items]
     fb_profile = str(settings.get("fallback_profile") or "").strip()
     fb_model = str(settings.get("fallback_model") or "").strip()
     if not fb_profile and not fb_model:
-        return None
+        return []
+    return [{"profile": fb_profile, "model": fb_model}]
+
+
+def _dedup(routes, exclude: list[Route]) -> list[Route]:
+    out: list[Route] = []
+    for route in routes:
+        if route is None or not route.model:
+            continue
+        if any(route.same_target(x) for x in exclude) or any(route.same_target(x) for x in out):
+            continue
+        out.append(Route(route.profile, route.model, route.source, route.label,
+                         alias_id=route.alias_id, alias_name=route.alias_name))
+    return out
+
+
+def fallback_routes(db, settings: dict, primary: Route | None = None, *,
+                    eps: _Endpoints | None = None) -> list[Route]:
+    """The global fallback chain resolved to routes (aliases expand to their own chain)."""
     eps = eps or _Endpoints(db, settings)
-    resolved_p, _resolved_m, alias = model_aliases.resolve(settings, fb_profile, fb_model)
-    chosen: Route | None = None
-    if alias is not None and eps.exists(resolved_p):
-        chosen = eps.route(fb_profile, fb_model, "fallback")
-    elif fb_profile != model_aliases.ALIAS_PROFILE and not model_aliases.is_alias_ref(fb_model):
+    out: list[Route] = []
+    for n, target in enumerate(fallback_chain_targets(settings), start=1):
+        fb_profile = str(target.get("profile") or "").strip()
+        fb_model = str(target.get("model") or "").strip()
+        source = "fallback" if n == 1 else f"fallback {n}"
+        resolved_p, _resolved_m, alias = model_aliases.resolve(settings, fb_profile, fb_model)
+        if eps.alias_available(alias):
+            chosen = eps.route(fb_profile, fb_model, source)
+            if chosen.model:
+                out.append(chosen)
+                out.extend(chosen.fallbacks)
+            continue
+        if fb_profile == model_aliases.ALIAS_PROFILE or model_aliases.is_alias_ref(fb_model):
+            continue  # an alias that was removed or disabled
         pid = _norm(fb_profile) if fb_profile else (primary.profile if primary is not None else DEFAULT)
         if fb_profile and not eps.exists(pid):
-            return None
+            continue
         mdl = fb_model or (eps.base_model(pid) if fb_profile else "")
         if mdl:
-            chosen = eps.route(pid, mdl, "fallback")
-    if chosen is None or not chosen.model:
-        return None
-    if primary is not None and chosen.profile == primary.profile and chosen.model == primary.model:
-        return None
-    return chosen
+            out.append(eps.route(pid, mdl, source))
+    return _dedup(out, [primary] if primary is not None else [])
+
+
+def chain_for(db, settings: dict, primary: Route, *, eps: _Endpoints | None = None,
+              extra: list[Route] | None = None) -> list[Route]:
+    """Everything to try after ``primary`` fails, in order: its alias chain, ``extra``, the global chain."""
+    eps = eps or _Endpoints(db, settings)
+    ordered = list(primary.fallbacks) + list(extra or []) + fallback_routes(db, settings, primary, eps=eps)
+    return _dedup(ordered, [primary])
+
+
+def _same_call(a: dict | None, b: dict | None) -> bool:
+    return bool(a and b) and (a.get("profile_id") or "") == (b.get("profile_id") or "") \
+        and (a.get("model") or "") == (b.get("model") or "")
+
+
+def chain_dicts(db, settings: dict, current: dict, fallback: dict | None = None) -> list[dict]:
+    """Fallback chain for an agent / Team Lead whose route is the ``Route.call()`` dict ``current``.
+
+    Order: the route's own alias chain, the explicit ``fallback`` (normally the chat's route)
+    followed by *its* alias chain, then the administrator's global chain.
+    """
+    ordered: list[dict] = []
+    ordered += [dict(x) for x in (current.get("fallbacks") or []) if isinstance(x, dict)]
+    if fallback:
+        ordered.append({k: v for k, v in fallback.items() if k != "fallbacks"})
+        ordered += [dict(x) for x in (fallback.get("fallbacks") or []) if isinstance(x, dict)]
+    try:
+        primary = Route(profile=current.get("profile_id") or DEFAULT, model=current.get("model") or "")
+        ordered += [r.call() for r in fallback_routes(db, settings, primary)]
+    except Exception:  # noqa: BLE001 - a broken setting must not stop the agent
+        pass
+    # The chat/global fallback can itself be the frontier primary. A worker
+    # already on Helios must not escalate via this implicit retry path.
+    from . import tiers
+    forbidden = None
+    if settings.get("tier_policy", "on") != "off":
+        economy = tiers._tier_route(db, settings, "helios", source="tier helios")
+        if economy and _same_call(current, economy.call()):
+            frontier = tiers._tier_route(db, settings, "prometheus", source="tier prometheus")
+            forbidden = frontier.call() if frontier else None
+    out: list[dict] = []
+    for item in ordered:
+        if _same_call(item, forbidden):
+            continue
+        item.pop("fallbacks", None)
+        if not item.get("model") or _same_call(item, current) or any(_same_call(item, x) for x in out):
+            continue
+        out.append(item)
+    return out
+
+
+def fallback_route(db, settings: dict, primary: Route | None = None, *, eps: _Endpoints | None = None) -> Route | None:
+    """The first entry of the global fallback chain (kept for older callers)."""
+    chain = fallback_routes(db, settings, primary, eps=eps)
+    return chain[0] if chain else None
 
 
 def helios_route(db, settings: dict, orch: Route, *, prefs: dict | None = None,
@@ -455,7 +605,7 @@ def helios_route(db, settings: dict, orch: Route, *, prefs: dict | None = None,
     # 1. Per-chat override
     if chat_prof or chat_model:
         resolved_p, _resolved_m, alias = model_aliases.resolve(settings, chat_prof, chat_model)
-        if alias is not None and eps.exists(resolved_p):
+        if eps.alias_available(alias):
             chosen = eps.route(chat_prof, chat_model, "chat helios")
             return chosen if chosen.model else None
         if chat_prof != model_aliases.ALIAS_PROFILE and not model_aliases.is_alias_ref(chat_model):
@@ -471,7 +621,7 @@ def helios_route(db, settings: dict, orch: Route, *, prefs: dict | None = None,
     admin_model = str(settings.get("helios_model") or "").strip()
     if admin_prof or admin_model:
         resolved_p, _resolved_m, alias = model_aliases.resolve(settings, admin_prof, admin_model)
-        if alias is not None and eps.exists(resolved_p):
+        if eps.alias_available(alias):
             chosen = eps.route(admin_prof, admin_model, "helios visualizer")
             return chosen if chosen.model else None
         if admin_prof != model_aliases.ALIAS_PROFILE and not model_aliases.is_alias_ref(admin_model):
@@ -484,7 +634,7 @@ def helios_route(db, settings: dict, orch: Route, *, prefs: dict | None = None,
                 return chosen if chosen.model else None
     # 3. Auto-discover an enabled 'Helios' model alias when the admin defined one
     helios_alias = model_aliases.lookup(settings, "helios")
-    if helios_alias is not None and eps.exists(helios_alias.get("profile") or DEFAULT):
+    if eps.alias_available(helios_alias):
         chosen = eps.route(model_aliases.ALIAS_PROFILE, model_aliases.alias_ref(helios_alias["id"]), "helios alias")
         if chosen.model:
             return chosen
@@ -502,12 +652,15 @@ def describe(db, settings: dict) -> dict:
     routes = agent_routes(db, settings, orch)
     judge = judge_route(db, settings, orch, eps=eps)
     helios = helios_route(db, settings, orch, eps=eps) if str(settings.get("helios_visualizer") or "auto") != "off" else None
-    fb = fallback_route(db, settings, orch, eps=eps)
+    chain = fallback_routes(db, settings, orch, eps=eps)
+    fb = chain[0] if chain else None
     return {
         "orchestrator": orch.public(),
         "agents": {key: route.public() for key, route in routes.items()},
         "judge": judge.public() if judge is not None else None,
         "helios": helios.public() if helios is not None else None,
         "fallback": fb.public() if fb is not None else None,
+        "fallback_chain": [r.public() for r in chain],
+        "orchestrator_chain": [r.public() for r in chain_for(db, settings, orch, eps=eps)],
         "roles": [{"id": key, "label": value[0]} for key, value in ROLES.items()],
     }

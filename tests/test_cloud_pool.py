@@ -65,8 +65,11 @@ def _reset_pool(app):  # noqa: F811
 
     with app.app_context():
         db = get_db()
-        for key, empty in ((cp.SETTINGS_KEY, "{}"), (cp.VMS_KEY, "{}"), (cp.DEMAND_KEY, "{}"),
-                           (cp.ACTIVITY_KEY, "{}"), (cp.SPEND_KEY, "{}"), ("model_deployments", "{}")):
+        # The verified-only listing (ffc_verified) has its own tests; these exercise the pool and the gateway, so it is
+        # off here unless a test switches it on.
+        for key, empty in ((cp.SETTINGS_KEY, '{"require_verified": false}'), (cp.VMS_KEY, "{}"), (cp.DEMAND_KEY, "{}"),
+                           (cp.ACTIVITY_KEY, "{}"), (cp.SPEND_KEY, "{}"), ("model_deployments", "{}"),
+                           ("cloud_pool_verified", "{}")):
             set_lab_setting(db, key, empty)
         db.commit()
         clear_ledger(db)
@@ -1554,3 +1557,67 @@ def test_failed_deploy_notes_failure_and_surfaces_error(hpool):
         res = cp.request_model(_db(), "boltz2")
         assert res["state"] == "error" and "docker build failed" in res["error"]
 
+
+
+def test_fresh_vm_reporting_stopped_while_booting_is_not_a_preemption(hpool):
+    # 2026-12-18: Nebius reports a just-created instance as STOPPED; the pool deleted 19 of 31 GPUs as
+    # "preempted" within seconds, so Chai-1/DiffDock never got a machine.
+    drv = hpool["driver"]
+    with hpool["app"].app_context():
+        cp.request_model(_db(), "boltz2")
+    _tick(hpool)
+    assert drv.launched
+    vm_id = next(iter(drv.states))
+    drv.states[vm_id] = [nc.STOPPED, nc.STOPPED, nc.RUNNING]
+    _tick(hpool, 2)
+    assert drv.deleted == []  # still waiting for it to start
+    assert len(drv.launched) == 1
+    _tick(hpool, 1, advance=cp.BOOT_STOPPED_GRACE_S)
+    drv.states[vm_id] = [nc.STOPPED]
+    _tick(hpool)  # stopped past the grace: a real preemption
+    assert drv.deleted == [vm_id]  # handled by the normal preemption path
+
+
+def test_on_demand_platforms_rank_first_and_drop_spot(monkeypatch):
+    # 2026-12-18: spot GPUs were preempted within minutes; the owner allowed regular RTX PRO 6000 VMs.
+    monkeypatch.setenv("FFC_ON_DEMAND_PLATFORMS", "gpu-rtx6000-a")
+    prices = {("eu-north1", "gpu-h100-sxm"): 1.2, ("eu-south1", "gpu-rtx6000-a"): 0.9}
+    offers = nc.rank_offers(40, max_price=3.0, excluded_prefixes=[], regions=["eu-north1", "eu-south1"],
+                            spot_prices=prices)
+    assert offers[0]["platform"] == "gpu-rtx6000-a" and offers[0]["on_demand"] is True
+    assert offers[0]["price_per_hour"] == nc.ON_DEMAND_PRICES["gpu-rtx6000-a"]
+    assert offers[0]["price_source"] == "on-demand"
+    assert all(not o["on_demand"] for o in offers[1:])
+    monkeypatch.delenv("FFC_ON_DEMAND_PLATFORMS")
+    assert not any(o["on_demand"] for o in nc.rank_offers(40, max_price=3.0, excluded_prefixes=[],
+                                                           regions=["eu-north1", "eu-south1"], spot_prices=prices))
+
+
+def test_a_reused_container_that_fails_to_initialize_is_rebuilt_not_reused_again(hpool):
+    # 2026-12-18: a woken VM restarted the Chai-1 container built before the libcufile fix; it failed to initialize,
+    # the retry restarted the same container, and the pool paused the model for 30 minutes. Now: rebuild.
+    drv = hpool["driver"]
+    with hpool["app"].app_context():
+        cp.request_model(_db(), "boltz2")
+    _tick(hpool, 5)
+    _finish_latest_deploy(hpool, "boltz2")
+    _tick(hpool)
+    _tick(hpool, 1, advance=400)             # idle: hibernate
+    with hpool["app"].app_context():
+        assert cp.vms(_db())["computeinstance-1"]["state"] == "stopped"
+        cp.request_model(_db(), "boltz2")    # wake: the old container is reused
+    _tick(hpool, 3)
+    assert hpool["deploy_calls"][-1]["reuse_existing"] is True
+    jid = next(reversed(hpool["jobs"]))
+    hpool["jobs"][jid]["state"] = "failed"
+    hpool["jobs"][jid]["log"] = ["Failed: Model initialization failed: ImportError: libcufile.so.0: cannot open shared object file"]
+    _tick(hpool)
+    with hpool["app"].app_context():
+        assert cp.vms(_db())["computeinstance-1"]["no_reuse"] == ["boltz2"]
+        cp.request_model(_db(), "boltz2")
+    _tick(hpool, 3)
+    assert hpool["deploy_calls"][-1]["reuse_existing"] is False   # rebuilt this time
+    _finish_latest_deploy(hpool, "boltz2")
+    _tick(hpool)
+    with hpool["app"].app_context():
+        assert drv.started                                         # it really was a warm wake first

@@ -187,11 +187,15 @@ def cloud_ready(db, model_id: str) -> bool:
     except Exception:  # noqa: BLE001 - no relay configured: not a FyreFly model
         return False
     mode = (settings(db)["fyrefly"].get(mid) or {}).get("mode")
-    if mode in ("dynamic", "deployed"):
-        return True
     routes = _rw()._get(db, ROUTES_KEY, {}) or {}
     offered = (_rw()._get(db, OFFERED_KEY, {}) or {}).get("ids") or []
-    return mid in routes and (not offered or mid in offered)
+    # The relay lists only VERIFIED models (ffc_verified). An old explicit mode must not keep a model "available" that
+    # the relay no longer offers (it would answer 409 not_verified). An empty offered list = not known yet: no filtering.
+    if offered and mid not in offered:
+        return False
+    if mode in ("dynamic", "deployed"):
+        return True
+    return mid in routes
 
 
 def mark_available(db, models: list) -> list:
@@ -218,7 +222,9 @@ def mark_available(db, models: list) -> list:
             continue
         mid = str(m.get("id") or "")
         mode = (st["fyrefly"].get(mid) or {}).get("mode")
-        if not (mode in ("dynamic", "deployed") or (mid in routes and (not offered or mid in offered))):
+        if offered and mid not in offered:
+            continue  # the relay does not offer it (unverified): never shown as available through FyreFly Cloud
+        if not (mode in ("dynamic", "deployed") or mid in routes):
             continue
         m["available"] = True
         m["is_active"] = True

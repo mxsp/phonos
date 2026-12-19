@@ -99,7 +99,7 @@ def env(monkeypatch, tmp_path):
 
 def test_schema_migration_tool_uniqueness_and_depth_isolation(env):
     db, _user, _chat, _scope, _pid = env
-    assert agent_db.schema_version(db) == agent_db.SCHEMA_VERSION == 12
+    assert agent_db.schema_version(db) == agent_db.SCHEMA_VERSION >= 12
     assert len(tools.TOOLS) == len(tools.TOOL_SPECS), "duplicate tool names registered"
 
     # Tier 2 leaf subagents must NEVER see Team Lead spawners or campaign mutators

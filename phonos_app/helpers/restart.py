@@ -36,4 +36,9 @@ def restart_now() -> None:  # pragma: no cover - replaces the process
     if _SPEC is None:
         raise RuntimeError("This instance was not started by the Phonos launcher.")
     logger.info("Restarting Phonos: %s", " ".join(a for a in _SPEC["argv"] if "password" not in a.lower()))
-    os.execve(_SPEC["argv"][0], _SPEC["argv"], _SPEC["env"])
+    from ..agent import bgruns
+    try:
+        bgruns.drain()
+        os.execve(_SPEC["argv"][0], _SPEC["argv"], _SPEC["env"])
+    finally:
+        bgruns.allow_starts()

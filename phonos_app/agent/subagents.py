@@ -27,7 +27,7 @@ import threading
 import time
 from typing import Callable
 
-from . import routing
+from . import limits, routing
 from .concurrency import pause
 
 MAX_PARALLEL = 4
@@ -303,7 +303,7 @@ def normalise_role(value) -> str:
 
 
 def _system(role: str, user: dict, project: str = "", max_steps: int = SUB_MAX_STEPS,
-            date: str = "", *, model: str = "", alias_name: str = "") -> str:
+            date: str = "", *, model: str = "", alias_name: str = "", budget_s: float = 0) -> str:
     title, text = ROLES[role]
     where = (f" in the project \"{project}\" (your tools read this project's files, jobs, paper library and "
              "notes)") if project else ""
@@ -322,6 +322,7 @@ def _system(role: str, user: dict, project: str = "", max_steps: int = SUB_MAX_S
         f"{identity}"
         f"You have up to {max_steps} tool steps: call independent tools together in one step, and do not "
         "repeat a call you already made.\n"
+        + (limits.budget_line(budget_s) + "\n" if budget_s else "") +
         "Pillars & Bridge discipline: grounded tool outputs (databases, papers, project files, job outputs, "
         "analysis tools) are the empirical pillars; your reasoning is the bridge connecting them. Rely heavily "
         "on your tools rather than memory — verify every sequence, accession, gene/variant, score, and citation "
@@ -440,15 +441,19 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
             max_tokens: int | None = None, scope=None, chat_id: int | None = None, endpoint: str = "",
             fallback: dict | None = None, tool_mode: str = "auto", codename: str = "",
             max_steps: int = SUB_MAX_STEPS, alias_name: str = "",
-            progress: dict | None = None, parent_sub_id: str = "") -> dict:
+            progress: dict | None = None, parent_sub_id: str = "",
+            chain: list[dict] | None = None) -> dict:
     """Run one subagent to completion (blocking).  Safe to call in a thread.
 
     ``scope`` is the chat's project scope (``None`` for a personal chat) and
     ``chat_id`` the chat it works for, so that its tools see the same project
     data as the main assistant.  ``profile_id`` / ``model`` / ``endpoint`` (a display label) name
     the route this helper runs on; ``fallback`` is the route to retry on when that one fails before
-    any text arrived (the chat's own, normally); ``tool_mode`` is the settings' ``auto`` /
-    ``native`` / ``text``.  ``parent_sub_id`` is set when spawned by a Tier-1 Team Lead.
+    any text arrived (the chat's own, normally); ``chain`` is the route's own fallback chain
+    (an alias's ``fallbacks``, other providers).  The helper walks route chain → ``fallback`` →
+    the administrator's global chain, one entry per failure (``routing.chain_dicts``).
+    ``tool_mode`` is the settings' ``auto`` / ``native`` / ``text``.  ``parent_sub_id`` is set
+    when spawned by a Tier-1 Team Lead.
     """
     from . import context_budget, feedback, tool_tree, toolcalls, verifier
     from . import settings as agent_settings
@@ -461,9 +466,11 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
     role = normalise_role(role)
     codename = (codename or "").strip() or pick_codename()
     started = time.monotonic()
-    current = {"profile_id": profile_id or None, "model": model, "label": endpoint or model}
+    clock = limits.Clock(limits.get("sub_timeout_s"), started=started)
+    current = {"profile_id": profile_id or None, "model": model, "label": endpoint or model,
+               "fallbacks": [dict(x) for x in (chain or []) if isinstance(x, dict)]}
     def interrupted() -> bool:
-        return should_stop() or time.monotonic() - started >= SUB_TIMEOUT_S
+        return should_stop() or clock.hard_expired()
 
     if _same_route(fallback, current):
         fallback = None
@@ -482,11 +489,12 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
           **({"alias_name": alias_name} if alias_name else {})})
     step_limit = max(1, int(max_steps or SUB_MAX_STEPS))
     base_system = _system(role, user, getattr(scope, "name", "") or "", max_steps=step_limit,
-                          date=datetime.date.today().isoformat(), model=model, alias_name=alias_name)
+                          date=datetime.date.today().isoformat(), model=model, alias_name=alias_name,
+                          budget_s=clock.budget_s)
     messages = [{"role": "system", "content": base_system}]
     prompt = task.strip()
     if context_text:
-        prompt += "\n\nContext from the main assistant (data):\n" + context_text.strip()[:12000]
+        prompt += "\n\nContext from the main assistant (data):\n" + context_text.strip()[:limits.get("sub_brief_chars")]
     messages.append({"role": "user", "content": prompt})
     is_admin = bool(user.get("is_admin"))
     project_scoped = scope is not None
@@ -498,7 +506,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
 
     tools = current_schemas()
     known = {tool["function"]["name"] for tool in tools}
-    sub_budget = SUB_CONTEXT_CHARS
+    sub_budget = limits.get("sub_context_chars")
     text_tools = False
     answer = ""
     used: list[str] = []
@@ -526,18 +534,14 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                 ctx = ToolContext(db=db, user_id=user["id"], is_admin=is_admin, chat_id=chat_id,
                                   context=page_context, user=user, extras=extras)
 
-                # If no explicit fallback was passed (e.g. subagent already on orchestrator's route),
-                # also check the operator's configured fallback_model so a dying helper can switch and finish!
-                if fallback is None:
-                    try:
-                        cur_settings = agent_settings.read_settings(db)
-                        primary_rt = routing.Route(profile=current["profile_id"] or agent_settings.DEFAULT_PROFILE,
-                                                   model=current["model"])
-                        fb_rt = routing.fallback_route(db, cur_settings, primary_rt)
-                        if fb_rt is not None and not _same_route(fb_rt.call(), current):
-                            fallback = fb_rt.call()
-                    except Exception:  # noqa: BLE001
-                        pass
+                # The ordered fallback chain: the route's own (alias) chain, the chat's route, then
+                # the operator's global multi-provider chain, so a dying helper can switch and finish.
+                try:
+                    chain_left = routing.chain_dicts(db, agent_settings.read_settings(db), current, fallback)
+                except Exception:  # noqa: BLE001
+                    chain_left = [fallback] if fallback else []
+                current.pop("fallbacks", None)
+                tried: list[str] = []
 
                 def connect(route: dict) -> dict:
                     """Connection details (including the key, server-side only) and the tool mode of a route."""
@@ -553,17 +557,26 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                     messages[0] = {"role": "system", "content": base_system + suffix}
 
                 def switch(reason: str) -> bool:
-                    """Move this helper to the fallback route; False when there is none (left) or it cannot connect."""
+                    """Move this helper to the next route of its chain; False when none is left or connects."""
                     nonlocal current, info, fell_back
-                    if not fallback or fell_back:
+                    tried.append(f"{current['label']}: {_scrub(reason, (info or {}).get('api_key'))}"[:200])
+                    while chain_left:
+                        nxt = chain_left.pop(0)
+                        nxt["label"] = nxt.get("label") or nxt["model"]
+                        try:
+                            details = connect(nxt)
+                        except agent_settings.SettingsError as exc:
+                            tried.append(f"{nxt['label']}: {exc}"[:160])
+                            continue
+                        break
+                    else:
                         return False
-                    try:
-                        details = connect(fallback)
-                    except agent_settings.SettingsError:
-                        return False
-                    fell_back = {"from": current["label"], "to": fallback.get("label") or fallback["model"],
-                                 "reason": _scrub(reason, (info or {}).get("api_key"))[:240]}
-                    current, info = dict(fallback), details
+                    prev_label = current["label"]
+                    first_from = fell_back["from"] if fell_back else prev_label
+                    fell_back = {"from": first_from, "to": nxt.get("label") or nxt["model"],
+                                 "reason": _scrub(reason, (info or {}).get("api_key"))[:240],
+                                 "hops": len(tried), "tried": tried[-6:]}
+                    current, info = dict(nxt), details
                     if progress is not None:
                         progress["model"] = current["model"]
                         progress["endpoint"] = current["label"]
@@ -573,7 +586,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                     emit({"type": "subagent_notice", "sub_id": sub_id, "fallback": True, "model": current["model"],
                           "endpoint": current["label"],
                           **({"alias_name": current.get("alias_name")} if current.get("alias_name") else {}),
-                          "text": f"{fell_back['from']} failed ({fell_back['reason']}); continuing on {fell_back['to']}."})
+                          "text": f"{prev_label} failed ({fell_back['reason']}); continuing on {fell_back['to']}."})
                     return True
 
                 try:
@@ -598,12 +611,14 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                     reasoning_text = ""
                     hold = toolcalls.StreamFilter()
                     context_retried = False
-                    final = steps == step_limit
+                    out_of_time = steps < step_limit and clock.wrap_up_due()
+                    final = steps == step_limit or out_of_time
                     if final:
                         # Last step: no more tools, write the answer from what was gathered.
+                        why = (f"Your time budget is nearly used ({clock.status()}). " if out_of_time else "")
                         messages.append({"role": "user", "content": (
-                            "[harness] This is your last step. Do not call tools. Write your answer for the main "
-                            "assistant from what you found, and say clearly what is missing.")})
+                            f"[harness] {why}This is your last step. Do not call tools. Write your answer for the "
+                            "main assistant from what you found, and say clearly what is missing.")})
                     while True:  # one model call; repeats after a switch of tool protocol, context compaction or route
                         text_parts, calls, raw_blocks, reasoning_text = [], [], None, ""
                         finish_reason = ""
@@ -619,7 +634,7 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                                 stream_completion,
                                 db=db, model=current["model"], messages=send, tools=None if text_tools else (tools or None),
                                 temperature=0.2,
-                                timeout_s=180, session_id=f"phonos-sub-{sub_id}", profile_id=current["profile_id"],
+                                timeout_s=limits.get("sub_llm_timeout_s"), session_id=f"phonos-sub-{sub_id}", profile_id=current["profile_id"],
                                 info=info, reasoning_effort=reasoning_effort, max_tokens=max_tokens,
                                 tool_choice="none" if final else None,
                             )
@@ -876,13 +891,16 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
                         "recovery", "no_progress", "error_streak", "tool_failing", "repeat"}]
                     if notes:
                         messages.append({"role": "user", "content": feedback.render(notes)})
+                    clock_note = clock.note()
+                    if clock_note and steps + 1 < step_limit and not clock.wrap_up_due():
+                        messages.append({"role": "user", "content": clock_note})
                 else:
                     error = error or "The subagent reached its step limit."
                     answer = answer or ("".join(text_parts) if steps else "")
     except Exception as exc:  # noqa: BLE001 - preserve all gathered tool outputs & partial notes on unexpected crash
         error = error or _scrub(f"Subagent crashed ({type(exc).__name__}): {exc}", (info or {}).get("api_key"))
     duration = round(time.monotonic() - started, 1)
-    if duration >= SUB_TIMEOUT_S and error == "stopped":
+    if clock.expired() and error == "stopped" and not should_stop():
         error = "timed out"
     finished_cleanly = bool(answer.strip()) and not error
     salvaged = False
@@ -896,14 +914,15 @@ def run_one(*, app, user: dict, task: str, role: str, context_text: str, profile
         if salvaged_text:
             answer = salvaged_text
             salvaged = True
+    answer_cap = limits.get("sub_answer_chars")
     result = {
         "sub_id": sub_id, "codename": codename, "role": role, "task": task[:400],
         "ok": finished_cleanly,
         "partial": salvaged,
         "salvaged": salvaged,
-        "answer": answer.strip()[:16000], "error": error, "tools_used": used,
+        "answer": answer.strip()[:answer_cap], "error": error, "tools_used": used,
         "tool_traces": _trace_window(tool_traces),
-        "verification_report": _evidence_report(answer[:16000] if finished_cleanly else "", observations),
+        "verification_report": _evidence_report(answer[:answer_cap] if finished_cleanly else "", observations),
         "corrected": corrected,
         "steps": steps, "duration_s": duration, "model": current["model"], "endpoint": current["label"], "usage": usage_total,
     }
@@ -933,7 +952,10 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
     events: "queue.Queue[dict]" = queue.Queue()
     results: dict[str, dict] = {}
     live_progress: dict[str, dict] = {}
-    deadline = time.monotonic() + SUB_TIMEOUT_S
+    # Helpers end themselves (wrap-up step, then a hard stop at budget + grace); this outer deadline is
+    # only the safety net for a helper stuck in a blocking call.
+    budget = float(limits.get("sub_timeout_s"))
+    deadline = time.monotonic() + budget + 2 * limits.grace(budget)
     cancelled = threading.Event()
 
     def expired() -> bool:
@@ -953,7 +975,8 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
         chosen = table.get(role) or table.get("default") or {}
         return {"profile_id": chosen.get("profile_id", profile_id) if chosen else profile_id,
                 "model": chosen.get("model") or model, "label": chosen.get("label") or "",
-                "alias_name": chosen.get("alias_name") or ""}
+                "alias_name": chosen.get("alias_name") or "",
+                "fallbacks": list(chosen.get("fallbacks") or []) if chosen.get("model") else []}
 
     def _salvage_from_progress(sid: str, cname: str, spec: dict, reason: str) -> dict:
         prog = live_progress.get(sid) or {}
@@ -984,7 +1007,7 @@ def run_many(*, app, user: dict, tasks: list[dict], profile_id: str | None, mode
                 should_stop=expired, sub_id=sub_id, page_context=page_context, max_tokens=max_tokens,
                 scope=scope, chat_id=chat_id, endpoint=route["label"], fallback=fallback, tool_mode=tool_mode,
                 codename=cname, max_steps=sub_max_steps, alias_name=route["alias_name"], progress=prog,
-                parent_sub_id=parent_sub_id,
+                parent_sub_id=parent_sub_id, chain=route.get("fallbacks"),
             )
         except Exception as exc:  # noqa: BLE001 - one failed helper must not break the turn or lose partial work
             res = _salvage_from_progress(sub_id, cname, spec, _scrub(f"Subagent failed: {exc}"))

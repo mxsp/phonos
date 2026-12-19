@@ -1,26 +1,27 @@
 """Two-tier model policy for Phonos Pandora: **Helios** (economy) and **Prometheus** (frontier).
 
-The platform runs on two named tiers instead of one flat "best model everywhere" setting:
-
-* **Helios** – cheap, fast and good enough.  It is the default for every worker: Tier-1 Team
-  Leads, Tier-2 Leaf Subagents, judges and subgoal runners.
-* **Prometheus** – the frontier model.  It is expensive (it "eats quota"), so its calls are
-  metered through a per-turn :class:`TierBudget`.  Prometheus is used for the orchestrator's
-  own planning/synthesis and for explicitly escalated hard work (a Team Lead chartered with
-  ``tier="prometheus"``, or an escalation triggered after a Helios failure), never by accident.
+Helios is the default worker route. Prometheus is available for explicitly requested
+Team Lead escalations, including subgoals. Each admission reserves one slot for the
+whole Lead run, which can include several model requests. The orchestrator, judge,
+visualizer and explicit model pins have independent settings.
 
 The tiers are resolved from model aliases so an administrator can retarget either tier in one
 place (``Settings → Pandora → Custom model aliases``): aliases named ``Helios`` / ``Prometheus``
 (or the explicit ``tier_helios`` / ``tier_prometheus`` settings) are picked up automatically.
 When no alias exists the policy degrades cleanly to the existing routing (``agent_default`` /
 ``team_lead_routes``) and never invents a second endpoint.
+
+Each tier may span several providers: the alias's ``fallbacks`` list (e.g. Helios = OpenCode Go
+→ Gemini → local Ollama) travels with every route resolved through it, so a worker on Helios
+that hits a quota or a missing model moves on to the next provider (see ``routing.chain_dicts``).
+A ``tier_*`` setting may also name ``<endpoint>|<model>`` directly with its own ordered fallback list.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import model_aliases, routing
 from . import settings as agent_settings
@@ -32,9 +33,9 @@ DEFAULT_FRONTIER_CALLS = 2
 
 
 class TierBudget:
-    """Thread-safe per-turn meter for frontier (Prometheus) calls.
+    """Thread-safe per-turn meter for Prometheus escalations.
 
-    One budget is shared by the orchestrator, its Team Leads and any subgoal worktrees in the
+    One budget is shared by all Team Leads and subgoal worktrees in the
     same turn, so parallel workers cannot collectively drain the expensive model.
     """
 
@@ -55,7 +56,7 @@ class TierBudget:
             return max(0, self.limit - len(self._calls))
 
     def consume(self, reason: str = "", role: str = "") -> bool:
-        """Reserve one frontier call; returns False when the turn's budget is exhausted."""
+        """Reserve one escalation; returns False when the turn's budget is exhausted."""
         entry = {
             "reason": str(reason or "unspecified")[:80],
             "role": str(role or "")[:60],
@@ -86,6 +87,7 @@ class TierPlan:
     frontier: routing.Route | None
     budget: TierBudget = field(default_factory=TierBudget)
     source: str = ""
+    warnings: tuple = ()
 
     def route_for(self, tier: str | None = None) -> routing.Route:
         """The route for an explicit tier name (defaults to Helios)."""
@@ -109,6 +111,7 @@ class TierPlan:
             "prometheus": self.frontier.public() if self.frontier is not None else None,
             "frontier_budget": self.budget.snapshot(),
             "source": self.source,
+            "warnings": list(self.warnings),
         }
 
 
@@ -123,10 +126,7 @@ def _alias_for(settings: dict, tier: str) -> dict | None:
     """Find the alias configured for a tier: explicit setting first, then canonical names."""
     key = f"tier_{tier}"
     raw = str(settings.get(key) or "").strip()
-    candidates: list[str] = []
-    if raw:
-        candidates.append(raw)
-    candidates += [f"alias:{tier}", tier, tier.capitalize(), tier.title()]
+    candidates = [raw] if raw else [f"alias:{tier}", tier]
     for ref in candidates:
         alias = model_aliases.lookup(settings, ref)
         if alias is not None:
@@ -135,19 +135,29 @@ def _alias_for(settings: dict, tier: str) -> dict | None:
 
 
 def _tier_route(db, settings: dict, tier: str, *, source: str) -> routing.Route | None:
-    alias = _alias_for(settings, tier)
-    if alias is not None:
-        ref = model_aliases.alias_ref(alias["id"])
-        route = routing.route_for(db, settings, model_aliases.ALIAS_PROFILE, ref, source)
-        if route.model:
-            return route
     raw = str(settings.get(f"tier_{tier}") or "").strip()
-    if raw and not model_aliases.is_alias_ref(raw) and not raw.lower().startswith("alias:"):
-        # Explicit non-alias target: a bare model id on the main endpoint.
-        route = routing.route_for(db, settings, routing.DEFAULT, raw, source)
-        if route.model:
-            return route
-    return None
+    if raw == "@off":
+        return None
+    alias = _alias_for(settings, tier)
+    if alias:
+        ref = model_aliases.alias_ref(alias["id"])
+        # An alias selected inside the tier editor always points at the shared catalogue.
+        route = routing.route_for(db, {**settings, "tier_policy": "off"}, model_aliases.ALIAS_PROFILE, ref, source)
+        return route if route.model and route.profile != model_aliases.ALIAS_PROFILE and route.model != ref else None
+    if not raw or model_aliases.is_alias_ref(raw):
+        return None
+    # Concrete ids are literal even when another alias has the same name.
+    profile, _, model = raw.partition("|") if "|" in raw else (routing.DEFAULT, "", raw)
+    targets = [{"profile": profile, "model": model}, *model_aliases.clean_targets(settings.get(f"tier_{tier}_fallbacks"))]
+    literal = {**settings, "model_aliases": []}
+    routes = []
+    for target in targets:
+        pid = target["profile"].strip() or routing.DEFAULT
+        if pid != routing.DEFAULT and not agent_settings.get_profile(db, pid):
+            continue
+        if target["model"].strip():
+            routes.append(routing.route_for(db, literal, pid, target["model"].strip(), source))
+    return replace(routes[0], fallbacks=tuple(routes[1:])) if routes else None
 
 
 def resolve_plan(db, settings: dict, orch: routing.Route, *, prefs: dict | None = None) -> TierPlan:
@@ -160,18 +170,36 @@ def resolve_plan(db, settings: dict, orch: routing.Route, *, prefs: dict | None 
     if not enabled:
         return TierPlan(False, baseline, None, TierBudget(0), "tier policy off")
     configured = _tier_route(db, settings, TIER_HELIOS, source="tier helios")
+    frontier = _tier_route(db, settings, TIER_PROMETHEUS, source="tier prometheus")
     if configured is None:
         # No Helios tier configured: fall back to the existing routing untouched.
-        return TierPlan(False, baseline, None, TierBudget(0), "no Helios tier configured")
+        warn = ("Prometheus is set but Helios is not, so the two-tier policy is off: pick a Helios model.",) \
+            if frontier is not None else ()
+        if settings.get("tier_helios") and not warn:
+            warn = ("Helios is disabled or unavailable. Workers use standard routing.",)
+        return TierPlan(False, baseline, None, TierBudget(0), "no Helios tier configured", warn)
     economy = configured
-    frontier = _tier_route(db, settings, TIER_PROMETHEUS, source="tier prometheus")
+    warnings: list[str] = []
     if frontier is not None and economy.model and frontier.profile == economy.profile and frontier.model == economy.model:
-        frontier = None  # both tiers point at the same target: no separate quota tier
+        if settings.get("tier_helios") and settings.get("tier_prometheus"):
+            warnings.append("Both tiers use the same model. Each keeps its own fallback order.")
+        else:
+            frontier = None
+            warnings.append("Helios and Prometheus point at the same model, so there is no separate frontier tier.")
+    elif frontier is None:
+        warnings.append("No Prometheus model: escalations stay on Helios.")
     limit = _int_or(settings.get("tier_frontier_calls"), DEFAULT_FRONTIER_CALLS)
     if prefs.get("frontier_calls") not in (None, ""):
-        limit = _int_or(prefs.get("frontier_calls"), limit)
+        limit = min(limit, _int_or(prefs.get("frontier_calls"), limit))
     limit = max(0, min(20, limit))
-    return TierPlan(True, economy, frontier, TierBudget(limit), "two-tier policy")
+    if frontier is not None:
+        safe = tuple(fb for fb in economy.fallbacks if (fb.profile, fb.model) != (frontier.profile, frontier.model))
+        if len(safe) != len(economy.fallbacks):
+            warnings.append("Skipped the Prometheus primary in the Helios fallback list to avoid unmetered escalation.")
+            economy = replace(economy, fallbacks=safe)
+    if frontier is not None and limit == 0:
+        warnings.append("The escalation limit is zero. Requested escalations stay on Helios.")
+    return TierPlan(True, economy, frontier, TierBudget(limit), "two-tier policy", tuple(warnings))
 
 
 def is_role_pinned(settings: dict, role: str) -> bool:
@@ -217,7 +245,7 @@ def describe(plan: TierPlan) -> dict:
     return {
         **plan.public(),
         "policy": (
-            "Helios is the default for all workers; Prometheus is reserved for the orchestrator "
-            "and explicit escalations capped by the per-turn frontier budget."
+            "Helios is the worker default. Prometheus is available for explicit Team Lead "
+            "escalations. Chat models and pinned routes are selected independently."
         ),
     }

@@ -800,3 +800,27 @@
     font-size: 10px;
     color: #71717a;
 }
+
+.pfp-dismiss-error { display: none; }
+.pfp-loading-overlay.visible.error .pfp-dismiss-error {
+    display: inline-flex;
+    pointer-events: auto;
+    border-radius: 8px;
+    background: #232c38;
+    color: #f1f5f9;
+    border: 1px solid #536173;
+    padding: 9px 16px;
+    cursor: pointer;
+}
+.pfp-dismiss-error:hover { background: #354458; }
+.pfp-loading-msg { overflow-wrap: anywhere; }
+
+/* Match the component selectors even when page-specific CSS loads later. */
+:is(.mv-workbench, .viewer-container).pfp-expanded {
+    position: fixed;
+    inset: 0;
+    height: 100dvh;
+    width: 100vw;
+    min-height: 0;
+    z-index: 10000;
+}

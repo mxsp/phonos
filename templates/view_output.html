@@ -66,7 +66,7 @@
         </div>
         <div class="nav-right">
             {% if is_structure_sidebar %}
-            <button class="btn btn-secondary btn-sm structure-sidebar-toggle" onclick="toggleStructureSidebar()" data-i18n="[title]viewOutput.viewer.showDetailsPanel" title="Show Details Panel">
+            <button class="btn btn-secondary btn-sm structure-sidebar-toggle" aria-controls="structure-right-sidebar" aria-expanded="false" onclick="toggleStructureSidebar()" data-i18n="[title]viewOutput.viewer.showDetailsPanel" title="Show Details Panel">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <rect x="14" y="3" width="7" height="18" rx="1"/>
                     <rect x="3" y="3" width="7" height="7" rx="1"/>
@@ -460,6 +460,7 @@
                          <div class="model-checkbox" onclick="event.stopPropagation();" style="position: absolute; top: 10px; left: 10px; z-index: 10;">
                             <input type="checkbox"
                                    class="structure-toggle"
+                                   aria-label="Show {{ artifact.display_name or structure_filename }}"
                                    data-filename="{{ structure_filename }}"
                                    data-model-type="{{ artifact.type or 'output' }}"
                                    {% if loop.index0 == 0 %}checked{% endif %}
@@ -602,25 +603,19 @@
                 
                 <!-- 1. Visualization Panel (Top Priority) -->
                 {% if is_pdb_output or (job.model in ['type-3', 'type-5']) or (job.model in ['type-9', 'boltz2', 'type-boltz2']) or job.model == 'type-12' or job.model in ['openfold3', 'esmfold', 'alphafold2', 'chai1', 'diffdock', 'proteinmpnn'] %}
-                <div class="dashboard-card" style="border: 1px solid var(--accent-primary);">
-                    <div class="card-header">
+                <div class="dashboard-card output-scene">
+                    <div class="card-header scene-header">
                         <h3 class="card-title">
                             <span data-i18n="viewOutput.viewer.title">3D Structure Viewer</span>
-                            <span id="active-model-name" style="font-size: 13px; color: var(--text-secondary); margin-left: 12px; font-weight: normal;" data-i18n="viewOutput.viewer.mainOutput">(Main Output)</span>
+                            <span id="active-model-name" role="status" data-i18n="viewOutput.viewer.mainOutput">(Main Output)</span>
                         </h3>
-
-                        <div style="display: flex; gap: 8px;">
+                        <div class="scene-actions">
                             {% if is_structure_sidebar %}
-                            <button class="btn btn-secondary btn-sm structure-sidebar-toggle" onclick="toggleStructureSidebar()" data-i18n="[title]viewOutput.viewer.showDetailsPanel" title="Show Details Panel">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                    <rect x="14" y="3" width="7" height="18" rx="1"/>
-                                    <rect x="3" y="3" width="7" height="7" rx="1"/>
-                                    <rect x="3" y="14" width="7" height="7" rx="1"/>
-                                </svg>
-                                <span data-i18n="viewOutput.viewer.details">Details</span>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="showSceneControls()" aria-controls="sidebar-controls-slot">
+                                <span data-i18n="viewOutput.viewer.controls">Controls</span>
                             </button>
                             {% endif %}
-                            <button class="btn btn-secondary btn-sm" onclick="toggleFullscreen('viewer-3d-main')">
+                            <button type="button" class="btn btn-secondary btn-sm" id="scene-fullscreen" onclick="vizToggleFullscreen()" title="Fullscreen">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                     <polyline points="15 3 21 3 21 9"/>
                                     <polyline points="9 21 3 21 3 15"/>
@@ -637,6 +632,7 @@
                         <div class="viz-main">
                             <div class="viewer-container">
                                 <div class="viewer-toolbar">
+                                    <button type="button" class="viewer-btn scene-exit" onclick="vizToggleFullscreen()" title="Exit fullscreen (Esc)" aria-label="Exit fullscreen">✕</button>
                                     <button class="viewer-btn" id="viz-expand-btn" onclick="toggleVizSidebar()" data-i18n="[title]viewOutput.viewer.showControls" title="Show Controls" style="display: none;">
                                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                             <polyline points="11 17 6 12 11 7"/>
@@ -649,6 +645,16 @@
                                     </button>
                                 </div>
                                 <div id="viewer-3d-main" data-phonos-viewer style="width: 100%; height: 100%;"></div>
+                                <div class="scene-status" id="scene-status" hidden>
+                                    <strong>{{ job.name or job.job_id }}</strong>
+                                    <div role="status" id="scene-message">Opening 3D view…</div>
+                                    {% if is_structure_sidebar %}
+                                    <div class="scene-links" hidden>
+                                        <button class="btn btn-primary btn-sm" type="button" onclick="showSceneTab('metrics')">Metrics</button>
+                                        <button class="btn btn-secondary btn-sm" type="button" onclick="showSceneTab('logs')">Logs</button>
+                                    </div>
+                                    {% endif %}
+                                </div>
                                 <div id="viewer-atom-tooltip" class="viewer-atom-tooltip"></div>
                                 <div class="viewer-overlay-info">
                                     <span data-i18n="viewOutput.viewer.controlsHint">Drag to rotate • Scroll to zoom • Shift+drag to pan</span>{% if is_structure_sidebar %} • <span data-i18n="viewOutput.viewer.clickToSelect">Click atom to select residue</span>{% endif %}
@@ -1132,7 +1138,7 @@
                                     <div class="metric-label" data-i18n="viewOutput.metrics.avgConfidence">Avg. Confidence</div>
                                     <div class="metric-value" id="plddt-metric-avg-main">
                                         {% if plddt_avg_display is not none %}
-                                            {{ plddt_avg_display }}<span style="font-size: 14px; color: var(--text-tertiary);">%</span>
+                                            {{ "%.1f"|format(plddt_avg_display|float) if plddt_avg_display is number else plddt_avg_display }}<span style="font-size: 14px; color: var(--text-tertiary);">%</span>
                                         {% else %}
                                             N/A
                                         {% endif %}
@@ -2203,19 +2209,19 @@
         <aside id="structure-right-sidebar" class="structure-right-sidebar">
             <div class="structure-sidebar-content">
                 <div class="structure-sidebar-tabs">
-                    <button class="structure-tab-btn active" data-sidebar-tab="metrics" onclick="switchSidebarTab('metrics')">
+                    <button class="structure-tab-btn active" aria-pressed="true" data-sidebar-tab="metrics" onclick="switchSidebarTab('metrics')">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
                         Metrics
                     </button>
-                    <button class="structure-tab-btn" data-sidebar-tab="sequence" onclick="switchSidebarTab('sequence')">
+                    <button class="structure-tab-btn" aria-pressed="false" data-sidebar-tab="sequence" onclick="switchSidebarTab('sequence')">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
                         Sequence
                     </button>
-                    <button class="structure-tab-btn" data-sidebar-tab="logs" onclick="switchSidebarTab('logs')">
+                    <button class="structure-tab-btn" aria-pressed="false" data-sidebar-tab="logs" onclick="switchSidebarTab('logs')">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                         Logs
                     </button>
-                    <button class="structure-tab-btn" data-sidebar-tab="controls" onclick="switchSidebarTab('controls')">
+                    <button class="structure-tab-btn" aria-pressed="false" data-sidebar-tab="controls" onclick="switchSidebarTab('controls')">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                         Controls
                     </button>
@@ -2506,21 +2512,50 @@
             });
             document.querySelectorAll('.structure-tab-btn').forEach(function(b) {
                 b.classList.remove('active');
+                b.setAttribute('aria-pressed', 'false');
             });
             var slot = document.getElementById('sidebar-' + tabId + '-slot');
             if (slot) slot.classList.add('active');
             document.querySelectorAll('.structure-tab-btn').forEach(function(btn) {
                 if (btn.getAttribute('data-sidebar-tab') === tabId) {
+                    btn.setAttribute('aria-pressed', 'true');
                     btn.classList.add('active');
                 }
             });
         }
 
         // Toggle structure sidebar (responsive overlay)
-        function toggleStructureSidebar() {
-            var sidebar = document.getElementById('structure-right-sidebar');
-            if (sidebar) sidebar.classList.toggle('open');
+        function showSceneControls() {
+            showSceneTab('controls');
         }
+
+        function showSceneTab(tabId) {
+            switchSidebarTab(tabId);
+            const sidebar = document.getElementById('structure-right-sidebar');
+            if (window.matchMedia('(max-width: 1024px)').matches) toggleStructureSidebar(true);
+            sidebar.querySelector('[data-sidebar-tab="' + tabId + '"]').focus();
+        }
+
+        function toggleStructureSidebar(open) {
+            const sidebar = document.getElementById('structure-right-sidebar');
+            if (!sidebar) return;
+            const expanded = open ?? !sidebar.classList.contains('open');
+            if (expanded && document.getElementById('dashboard-sidebar')?.classList.contains('open')) toggleMobileSidebar();
+            sidebar.classList.toggle('open', expanded);
+            document.querySelector('.structure-sidebar-toggle')?.setAttribute('aria-expanded', String(expanded));
+        }
+
+        document.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || event.defaultPrevented || document.fullscreenElement ||
+                event.target.closest?.('input, textarea, select, [role="dialog"]')) return;
+            if (document.querySelector('#structure-right-sidebar.open')) {
+                toggleStructureSidebar(false);
+                document.querySelector('.structure-sidebar-toggle')?.focus();
+            } else if (document.querySelector('#dashboard-sidebar.open')) {
+                toggleMobileSidebar();
+                document.querySelector('.mobile-menu-btn')?.focus();
+            }
+        });
 
         // =============================================
         //  RESIZABLE PANEL SPLITTER
@@ -2545,12 +2580,13 @@
             }
 
             function positionHandle() {
-                if (window.matchMedia('(max-width: 1400px)').matches) return;
+                if (window.matchMedia('(max-width: 1024px)').matches) return;
                 var sidebarRect = sidebar.getBoundingClientRect();
                 handle.style.left = (sidebarRect.left - 3) + 'px';
             }
             positionHandle();
             window.addEventListener('resize', positionHandle);
+            if (window.ResizeObserver) new ResizeObserver(positionHandle).observe(sidebar);
 
             var isDragging = false;
 
@@ -2575,7 +2611,12 @@
                 var contentFr = contentWidth / totalWidth;
                 var sidebarFr = sidebarRight / totalWidth;
 
-                container.style.gridTemplateColumns = leftWidth + 'px ' + contentFr + 'fr ' + sidebarFr + 'fr';
+                if (container.classList.contains('structure-sidebar-enabled')) {
+                    container.style.setProperty('--scene-width', contentFr + 'fr');
+                    container.style.setProperty('--details-width', sidebarFr + 'fr');
+                } else {
+                    container.style.gridTemplateColumns = leftWidth + 'px ' + contentFr + 'fr ' + sidebarFr + 'fr';
+                }
                 positionHandle();
 
                 /* PhonosViewer (Mol*) auto-resizes reactively */
@@ -3568,7 +3609,15 @@
         }
 
         document.addEventListener('DOMContentLoaded', async function() {
-            await initViewer();
+            const status = document.getElementById('scene-status');
+            if (status) status.hidden = false;
+            try {
+                await initViewer();
+                updateSceneStatus();
+            } catch (error) {
+                if (status) document.getElementById('scene-message').textContent = 'The 3D view could not start. Reload the page to retry.';
+                console.error('Viewer initialization failed', error);
+            }
             // Setup bidirectional atom ↔ sequence interaction
             if (typeof setupViewerAtomInteraction === 'function') {
                 setupViewerAtomInteraction();
@@ -4375,7 +4424,21 @@
             return selections;
         }
 
+        function updateSceneStatus() {
+            const status = document.getElementById('scene-status');
+            if (!status) return;
+            status.hidden = !viewer || loadedModels.size > 0;
+            if (!status.hidden) {
+                const links = status.querySelector('.scene-links');
+                if (links) links.hidden = false;
+                document.getElementById('scene-message').textContent = document.querySelector('.structure-toggle, #input-pdb-toggle')
+                    ? 'No model displayed. Check the selection in the file list.'
+                    : 'No 3D model is displayed for this output.';
+            }
+        }
+
         function refreshStructureResidueIndex() {
+            updateSceneStatus();
             STRUCTURE_RESIDUES = [];
             SEQUENCE_TO_STRUCTURE = [];
             STRUCTURE_KEY_TO_SEQUENCE = Object.create(null);
@@ -5110,7 +5173,10 @@
                 // Show loading state if single load
                 if (!append) {
                      const modelNameEl = document.getElementById('active-model-name');
-                     if (modelNameEl) modelNameEl.textContent = '(Loading...)';
+                     if (modelNameEl) {
+                         modelNameEl.removeAttribute('data-i18n');
+                         modelNameEl.textContent = 'Loading…';
+                     }
                 }
 
                 const url = '/download_job_artifact/' + encodeURIComponent(jobId) + '/' + encodeURIComponent(filename);
@@ -5186,6 +5252,8 @@
                 if (isLigandArtifact && ligandCandidatePayloads.length === 0) {
                     const ligandMsg = 'Ligand file has no renderable 3D coordinates.';
                     if (typeof Toast !== 'undefined') Toast.error(ligandMsg);
+                    const label = document.getElementById('active-model-name');
+                    if (label && !append) label.textContent = ligandMsg;
                     console.warn('Skipped non-renderable ligand artifact:', filename);
                     return false;
                 }
@@ -5262,6 +5330,8 @@
                          console.warn('Error applying initial coloring:', styleError);
                      }
                  } catch (e) {
+                     const label = document.getElementById('active-model-name');
+                     if (label) label.textContent = 'Could not display ' + filename;
                      console.error('Error adding model to viewer:', e);
                      if (typeof Toast !== 'undefined') Toast.error('Error parsing structure file: ' + e.message);
                      return false;
@@ -5270,12 +5340,13 @@
                 // Update display name
                 const modelNameEl = document.getElementById('active-model-name');
                 if (modelNameEl) {
+                    modelNameEl.removeAttribute('data-i18n');
                     if (modelType === 'input') {
                         modelNameEl.textContent = '(Input PDB)';
                     } else if (loadedModels.size > 1) {
                          modelNameEl.textContent = '(' + loadedModels.size + ' models loaded)';
                     } else {
-                         modelNameEl.textContent = '(' + filename + ')';
+                         modelNameEl.textContent = filename;
                     }
                 }
 
@@ -5295,6 +5366,8 @@
                 return true;
 
             } catch (error) {
+                const label = document.getElementById('active-model-name');
+                if (label) label.textContent = 'Could not load ' + filename;
                 console.error('Error loading artifact:', error);
                 if (typeof Toast !== 'undefined') Toast.error('Failed to load ' + filename);
                 return false;
@@ -5564,10 +5637,26 @@
             if (viewer) viewer.cycleBackground();
         }
 
+        const outputViewport = document.querySelector('.output-scene .viewer-container');
+        const toggleOutputFullscreen = outputViewport && window.PhonosViewer?.bindFullscreen(outputViewport, active => {
+            const target = active ? outputViewport.querySelector('.scene-exit') : document.getElementById('scene-fullscreen');
+            target?.focus({ preventScroll: true });
+        });
+
         function vizToggleFullscreen() {
-            if (viewer) viewer.toggleFullscreen();
-            else toggleFullscreen('viewer-3d-main');
+            toggleOutputFullscreen?.();
         }
+
+        document.addEventListener('keydown', event => {
+            if (!outputViewport || event.ctrlKey || event.metaKey || event.altKey || event.repeat ||
+                event.target.closest?.('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;
+            if ((event.key === 'Escape' && outputViewport.classList.contains('pfp-expanded')) ||
+                (event.key.toLowerCase() === 'f' && outputViewport.contains(event.target))) {
+                event.preventDefault();
+                event.stopPropagation();
+                vizToggleFullscreen();
+            }
+        }, true);
 
         let vizSequenceVisible = false;
         function vizToggleSequence() {
@@ -5753,19 +5842,6 @@
             }
         }
 
-        function toggleFullscreen(elementId) {
-            const element = document.getElementById(elementId);
-            if (!element) return;
-
-            if (!document.fullscreenElement) {
-                element.requestFullscreen().catch(function(err) {
-                    console.error('Fullscreen error:', err);
-                });
-            } else {
-                document.exitFullscreen();
-            }
-        }
-
         function toggleVizSidebar() {
             const sidebar = document.getElementById('viz-sidebar');
             const vizPanel = sidebar ? sidebar.closest('.viz-panel') : null;
@@ -5802,7 +5878,7 @@
                 }
             }
             if (viewer) {
-                setTimeout(() => { try { viewer.resetView(); } catch (_) {} }, 100);
+                viewer.resize();
             }
         }
 
@@ -7555,47 +7631,36 @@
             const searchInput = document.getElementById('sidebar-search');
             const searchTerm = searchInput.value.toLowerCase().trim();
             const clearBtn = document.querySelector('.sidebar-search-clear');
-            const items = document.querySelectorAll('.sidebar-item');
-            const sections = document.querySelectorAll('.sidebar-section');
+            const items = document.querySelectorAll('#dashboard-sidebar .sidebar-item');
             const noResults = document.getElementById('sidebar-no-results');
+            if (clearBtn) clearBtn.style.display = searchTerm ? 'flex' : 'none';
 
-            // Show/hide clear button
-            if (clearBtn) {
-                clearBtn.style.display = searchTerm ? 'flex' : 'none';
-            }
-
+            // Count leaf cards only. A matching file must keep its enclosing section visible.
             let visibleCount = 0;
-            const totalCards = items.length;
-
-            // Filter individual cards
-            items.forEach(function(item) {
-                const searchText = item.dataset.search || '';
-                const isVisible = searchTerm === '' || searchText.toLowerCase().includes(searchTerm);
-                item.style.display = isVisible ? '' : 'none';
-                if (isVisible) visibleCount++;
+            let totalCards = 0;
+            items.forEach(item => {
+                if (item.querySelector('.sidebar-item')) return;
+                const parent = item.parentElement.closest('.sidebar-item');
+                const matches = [item, parent].some(node =>
+                    node && (node.dataset.search || '').toLowerCase().includes(searchTerm));
+                item.style.display = matches ? '' : 'none';
+                totalCards++;
+                if (matches) visibleCount++;
             });
-
-            // Handle section visibility (hide empty sections)
-            let hasAnyVisibleSection = false;
-            sections.forEach(function(section) {
-                const sectionText = section.dataset.search || '';
-                let sectionShouldShow = searchTerm === '' || sectionText.toLowerCase().includes(searchTerm);
-
-                // Check if any items in this section should be visible
-                let nextSibling = section.nextElementSibling;
-                while (nextSibling && !nextSibling.classList.contains('sidebar-section')) {
-                    if (nextSibling.classList.contains('sidebar-item')) {
-                        const itemText = nextSibling.dataset.search || '';
-                        if (searchTerm === '' || itemText.toLowerCase().includes(searchTerm)) {
-                            sectionShouldShow = true;
-                            break;
-                        }
-                    }
-                    nextSibling = nextSibling.nextElementSibling;
+            items.forEach(section => {
+                const children = Array.from(section.querySelectorAll('.sidebar-item'));
+                if (!children.length) return;
+                const visible = children.some(item => item.style.display !== 'none');
+                section.style.display = visible ? '' : 'none';
+                const details = section.querySelector('details');
+                if (!details) return;
+                if (searchTerm && visible) {
+                    if (!('beforeSearch' in details.dataset)) details.dataset.beforeSearch = String(details.open);
+                    details.open = true;
+                } else if (!searchTerm && 'beforeSearch' in details.dataset) {
+                    details.open = details.dataset.beforeSearch === 'true';
+                    delete details.dataset.beforeSearch;
                 }
-
-                section.style.display = sectionShouldShow ? '' : 'none';
-                if (sectionShouldShow) hasAnyVisibleSection = true;
             });
 
             // Show/hide no results message
@@ -7658,6 +7723,7 @@
             const sidebar = document.getElementById('dashboard-sidebar');
             const backdrop = document.getElementById('sidebar-backdrop');
 
+            toggleStructureSidebar(false);
             sidebar.classList.toggle('open');
             backdrop.classList.toggle('open');
 
@@ -7678,6 +7744,10 @@
 
             // Show mobile menu button on smaller screens
             const checkMobile = () => {
+                if (window.innerWidth > 1024) {
+                    toggleStructureSidebar(false);
+                    if (document.querySelector('#dashboard-sidebar.open')) toggleMobileSidebar();
+                }
                 const mobileBtn = document.querySelector('.mobile-menu-btn');
                 if (mobileBtn) {
                     mobileBtn.style.display = window.innerWidth <= 1024 ? 'flex' : 'none';
@@ -7691,9 +7761,7 @@
         document.addEventListener('DOMContentLoaded', function() {
             const searchInput = document.getElementById('sidebar-search');
             if (searchInput) {
-                // Count initial items
-                const initialItems = document.querySelectorAll('.sidebar-item');
-                updateSidebarStats(initialItems.length, initialItems.length);
+                filterSidebarItems();
 
                 // Enter key triggers search
                 searchInput.addEventListener('keydown', function(e) {

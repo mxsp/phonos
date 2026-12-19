@@ -75,6 +75,7 @@ from datetime import datetime, timezone
 from . import chat_summary  # noqa: E402
 from .tools import TOOLS, ToolContext, ToolError, execute_tool, schemas_for  # isort: skip
 from . import approvals, autonomy, boundary, campaign, discovery, feedback, harness, helios, hindsight, lessons, model_aliases, routing, session_graph, settings as agent_settings, store, subagents, teams, tiers, toolcalls, verifier
+from . import limits, runlog
 from . import tools as tool_registry
 from .concurrency import pause
 from .context_budget import compact_history, compact_tool_schemas, compact_turn, tools_size, total_size
@@ -461,6 +462,12 @@ def _checkpoint(steps: int, plan, last_calls: list[dict], reason: str) -> dict:
     }
 
 
+SYSTEM_SENDER = "system"  # phonos_agent_messages.name of a user-role message Phonos wrote, not the user
+RESUME_NOTE = ("System: The server restarted. Resume the saved request and preserve completed work. "
+               "Retry safe reads only. A missing result does not mean a write failed. Check the actual state "
+               "before another action. Never repeat an uncertain write or claim success without evidence.")
+
+
 def run_stream(
     *,
     db,
@@ -474,6 +481,14 @@ def run_stream(
 ) -> Iterator[dict]:
     """Yield assistant events for one user message. The caller holds the per-chat lock."""
     extras = dict(extras or {})
+    # A resume finishes a turn that a server restart cut off (helpers/startup_recovery.py): it saves no new user
+    # message and tells the model, in a note only the model sees, to carry on where it stopped.
+    run_id = runlog.current.get()
+    queued_id = extras.pop("_queued_id", None)
+    resume = bool(extras.pop("resume", False)) and queued_id is None
+    # Messages Phonos writes itself (a campaign waking up when its jobs finished) are stored as the user turn the
+    # model needs, but marked name="system" so the chat shows them as a System notice, not as the user's words.
+    system_turn = bool(extras.get("campaign_wake"))
     settings = agent_settings.read_settings(db)
     prefs = store.get_prefs(db, chat["id"])
     orchestrator = routing.chat_route(db, settings, chat, prefs)  # chat's choice, else the admin default
@@ -490,6 +505,7 @@ def run_stream(
     mode = free.permission
     raw_settings = settings
     settings = routing.with_chat_agents(db, settings, prefs)
+    chat_sub_pin = settings is not raw_settings  # with_chat_agents only copies a usable override
     tier_plan = tiers.resolve_plan(db, raw_settings, orchestrator, prefs=prefs)
     scope = None
     if chat.get("project_id"):
@@ -516,7 +532,7 @@ def run_stream(
         except attach_mod.AttachmentError as exc:
             yield {"type": "error", "detail": str(exc)}
             return
-    title = store.auto_title(chat, prompt)
+    title = chat.get("title") if (resume or system_turn) else store.auto_title(chat, prompt)
     if title != chat.get("title"):
         db.execute(
             "UPDATE phonos_agent_chats SET title = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
@@ -527,7 +543,28 @@ def run_stream(
         from .attachments import block as attachment_block
 
         stored_prompt = prompt + attachment_block(attached)
-    user_message = store.add_message(db, chat["id"], "user", stored_prompt)
+    user_message = store.last_user_message(db, chat["id"]) if resume else None
+    if resume:
+        if not user_message or user_message["id"] != extras.pop("_resume_input_id", user_message["id"]):
+            yield {"type": "done", "stopped": True}
+            return
+        runlog.bind_input(db, run_id, chat["id"], user_message["id"])
+    if user_message is None:
+        resume = False
+        # add_message commits both changes. If insertion fails, keep the queued
+        # input for recovery. A removal or competing consumer wins only once.
+        from . import msgqueue
+
+        try:
+            if queued_id is not None and not msgqueue.take(db, chat["id"], user["id"], queued_id):
+                db.rollback()
+                yield {"type": "done", "stopped": True}
+                return
+            user_message = store.add_message(db, chat["id"], "user", stored_prompt, run_id=run_id,
+                                             **({"name": SYSTEM_SENDER} if system_turn else {}))
+        except Exception:
+            db.rollback()
+            raise
     store.touch(db, chat["id"])
     db.commit()
 
@@ -551,14 +588,15 @@ def run_stream(
     graph_source_key = f"input:{user_message['id']}"
     turn_graph_delta = None
     try:
-        fresh_chat = dict(chat)
-        fresh_chat["title"] = title
-        fresh_chat["model"] = model
-        turn_graph_delta = session_graph.record_turn_start(
-            db, fresh_chat, user_message, context, model=model,
-        )
-        graph_turn_index = int(turn_graph_delta.get("turn_index") or 1)
-        graph_source_key = str(turn_graph_delta.get("input_key") or graph_source_key)
+        if not resume:  # the cut-off turn already has its input node
+            fresh_chat = dict(chat)
+            fresh_chat["title"] = title
+            fresh_chat["model"] = model
+            turn_graph_delta = session_graph.record_turn_start(
+                db, fresh_chat, user_message, context, model=model,
+            )
+            graph_turn_index = int(turn_graph_delta.get("turn_index") or 1)
+            graph_source_key = str(turn_graph_delta.get("input_key") or graph_source_key)
     except Exception:  # noqa: BLE001 - session graph must never break a turn
         db.rollback()
 
@@ -716,6 +754,9 @@ def run_stream(
         else:
             messages.append(apply_to_message({"role": "user", "content": stored_prompt}, attached,
                                              vision=vision))
+    if resume and len(messages) > 1 and messages[-1].get("role") != "user":
+        # Only the model sees this; the user sees the answer simply continue.
+        messages.append({"role": "user", "content": RESUME_NOTE})
     db.commit()
     if dropped:
         yield {"type": "context", "dropped_messages": dropped,
@@ -755,6 +796,7 @@ def run_stream(
             rb["rounds"] += rounds_inc
 
     turn_started = time.monotonic()
+    turn_clock = limits.Clock(limits.get("turn_time_budget_s"), started=turn_started)
 
     temperature = agent_settings.numeric(settings, "temperature", 0.2, float)
     timeout_s = agent_settings.numeric(settings, "timeout_s", 180, int)
@@ -762,12 +804,11 @@ def run_stream(
     auto_continue = True if is_baller else bool(settings.get("auto_continue", True))
     max_extensions = autonomy.BALLER_EXTENSIONS if is_baller else MAX_EXTENSIONS
     max_continuations = autonomy.BALLER_CONTINUATIONS if is_baller else MAX_CONTINUATIONS
-    sub_max_parallel = autonomy.BALLER_PARALLEL if is_baller else subagents.MAX_PARALLEL
-    sub_max_steps = autonomy.BALLER_SUB_STEPS if is_baller else subagents.SUB_MAX_STEPS
+    sub_max_parallel = limits.get("sub_max_parallel_baller") if is_baller else limits.get("sub_max_parallel")
+    sub_max_steps = limits.get("sub_max_steps_baller") if is_baller else limits.get("sub_max_steps")
     # Agents: each role runs on its own endpoint + model (see ``routing``); a failing agent endpoint
     # retries on the orchestrator's route.
     sub_extras = routing.tool_extras(db, settings, orchestrator)
-    chat_sub_pin = bool(str(prefs.get("sub_profile") or "").strip() or str(prefs.get("sub_model") or "").strip())
     if tier_plan.enabled and not chat_sub_pin:
         tier_sub_routes = tiers.subagent_routes(db, raw_settings, orchestrator, tier_plan, prefs=prefs)
         sub_extras = {
@@ -784,18 +825,23 @@ def run_stream(
             lead_routes = {k: rt.call() for k, rt in routing.team_lead_routes(db, raw_settings, orchestrator, prefs=prefs).items()}
     except Exception:  # noqa: BLE001
         lead_routes = {}
-    lead_max_steps = teams.BALLER_LEAD_MAX_STEPS if is_baller else teams.LEAD_MAX_STEPS
+    lead_max_steps = limits.get("lead_max_steps_baller") if is_baller else limits.get("lead_max_steps")
     lead_max_children = teams.BALLER_LEAD_MAX_CHILDREN if is_baller else teams.LEAD_MAX_CHILDREN
     lead_max_jobs = teams.BALLER_LEAD_MAX_JOBS if is_baller else teams.LEAD_MAX_JOBS
     scope_key = campaign.scope_key_from(scope, user.get("id"))
     verifier_revised = False
     last_verifier_report: dict | None = None
 
-    # Optional fallback endpoint/model (supports custom aliases) used after N failed retries (default 3).
-    fb_route = routing.fallback_route(db, settings, orchestrator)
-    has_fallback = fb_route is not None
+    # Ordered multi-provider fallback chain (the orchestrator alias's own fallbacks, then the global
+    # ``fallback_chain``), walked one entry at a time after N failed retries (default 3).  A missing
+    # model or a rejected key moves on at once: the next entry is normally another provider.
+    try:
+        fb_chain = routing.chain_for(db, settings, orchestrator)
+    except Exception:  # noqa: BLE001 - a broken setting must not stop the turn
+        fb_chain = []
     fallback_after_retries = max(0, min(10, agent_settings.numeric(settings, "fallback_after_retries", 3, int)))
     using_fallback = False
+    fallback_hops: list[str] = []
 
     if web_enabled:
         from ..helpers import service_keys
@@ -839,6 +885,7 @@ def run_stream(
     step = 0             # tool steps executed
     model_calls = 0
     continuations = 0
+    output_continuations = 0
     extensions = 0
     nudges = 0
     recoveries = 0
@@ -846,6 +893,8 @@ def run_stream(
     empty_retried = False
     pending_revise = False
     block_steps = max_steps
+    verification_warned = False
+    verification_warnings = []
     plan_reminded = False
     stopped = False
     wrap_up = False
@@ -865,7 +914,8 @@ def run_stream(
         if not last_calls:
             return
         store.set_prefs(db, user["id"], chat["id"], {
-            "checkpoint": _checkpoint(step, prefs.get("plan"), last_calls, reason)})
+            "checkpoint": {**_checkpoint(step, prefs.get("plan"), last_calls, reason),
+                           "input_id": user_message["id"], "run_id": run_id}})
         had_checkpoint = True
 
     def load_packs(new_packs) -> list[str]:
@@ -975,6 +1025,36 @@ def run_stream(
             if cancel_event.is_set():
                 stopped = True
                 break
+            if run_id is not None:
+                meter = tier_plan.budget.snapshot()
+                totals.update(escalations=meter["used"], escalations_blocked=meter["blocked"],
+                              escalation_limit=meter["limit"] if tier_plan.frontier else 0)
+                pct = round(100 * (total_size(messages) + (0 if text_tools else tools_size(tools))) / budget, 1) if budget else None
+                runlog.boundary(db, run_id, step, totals, time.monotonic() - turn_started, pct)
+                command = runlog.control(db, run_id)
+                if command == "pause":
+                    save_progress("paused")
+                    db.execute("UPDATE phonos_agent_runs SET control='paused' WHERE id=%s AND control='pause'", (run_id,))
+                    db.commit()
+                last_ping = time.monotonic()
+                while command in ("pause", "paused") and not cancel_event.is_set():
+                    pause(0.75)
+                    command = runlog.control(db, run_id)
+                    if time.monotonic() - last_ping >= 10:
+                        yield {"type": "ping"}
+                        last_ping = time.monotonic()
+                if command == "stop" or cancel_event.is_set():
+                    stopped = True
+                    break
+            if turn_clock.wrap_up_due() and not wrap_up and step > 0:
+                # Time budget of the turn nearly used: write the answer now instead of being cut off.
+                wrap_up = True
+                messages.append({"role": "user", "content": (
+                    f"[harness] The time budget of this turn is nearly used ({turn_clock.status()}). Do not call "
+                    "tools. Reply with: **Done** (what you did), **Findings** (with exact ids and numbers), "
+                    "**Remaining** (what is left) and **Next** (the first call you would make). The user can "
+                    "say 'continue' to resume from there."
+                )})
             if model_calls >= max_steps + EXTRA_MODEL_CALLS and not wrap_up:
                 step = max(step, max_steps)
             if (step >= max_steps and not wrap_up and auto_continue and extensions < max_extensions
@@ -1119,10 +1199,11 @@ def run_stream(
                                "detail": "The model's context window was exceeded; older messages and tool "
                                          "results were shortened and the step was retried."}
                         retry_reason = "context"
-                    elif (has_fallback and not using_fallback and nothing_yet and code not in
-                          ("auth", "context", "tools_unsupported", "not_found")
-                          and (code in ("overloaded", "rate_limit", "timeout") or exc.status >= 500 or _transient(exc))):
-                        if step_retries < fallback_after_retries and _transient(exc):
+                    elif (fb_chain and nothing_yet and code not in ("context", "tools_unsupported")
+                          and (code in ("auth", "not_found", "overloaded", "rate_limit", "timeout")
+                               or exc.status >= 500 or _transient(exc))):
+                        hard = code in ("auth", "not_found")  # retrying the same provider cannot help
+                        if not hard and step_retries < fallback_after_retries and _transient(exc):
                             step_retries += 1
                             recoveries += 1
                             if code == "timeout":
@@ -1140,16 +1221,21 @@ def run_stream(
                             stopped = cancel_event.is_set()
                             retry_reason = "transient"
                         else:
-                            try:
-                                fb_info = agent_settings.provider(db, fb_route.profile_arg)
-                            except agent_settings.SettingsError:
-                                fb_info = None
-                            if fb_info is not None:
+                            fb_route, fb_info, skipped = None, None, []
+                            while fb_chain and fb_info is None:
+                                candidate = fb_chain.pop(0)
+                                try:
+                                    fb_info = agent_settings.provider(db, candidate.profile_arg)
+                                    fb_route = candidate
+                                except agent_settings.SettingsError as fb_exc:
+                                    skipped.append(f"{candidate.label or candidate.model} ({fb_exc})"[:120])
+                            if fb_info is not None and fb_route is not None:
                                 using_fallback = True
                                 prev_label = model_aliases.display_name(
                                     settings, model, profile=profile_id, is_admin=is_admin, star=True)
                                 fb_label = model_aliases.display_name(
                                     settings, fb_route.model, profile=fb_route.profile, is_admin=is_admin, star=True)
+                                fallback_hops.append(f"{prev_label} → {fb_label}")
                                 model, info, profile_arg, profile_id = (
                                     fb_route.model, fb_info, fb_route.profile_arg, fb_route.profile)
                                 active_alias_name = fb_route.alias_name
@@ -1165,8 +1251,11 @@ def run_stream(
                                     f"failed after {failed_n} failed {'retry' if failed_n == 1 else 'retries'}"
                                     if failed_n else "is unavailable"
                                 )
+                                more = f" ({len(fb_chain)} more in the fallback chain)" if fb_chain else ""
+                                skip_txt = f" Skipped: {'; '.join(skipped)}." if skipped else ""
                                 yield {"type": "notice", "text": f"{prev_label} {reason_txt} ({exc.detail[:160]}); "
-                                                                 f"this turn continues with the fallback model {fb_label}."}
+                                                                 f"this turn continues with the fallback model {fb_label}"
+                                                                 f"{more}.{skip_txt}"}
                                 retry_reason = "fallback"
                     if (not retry_reason and _transient(exc) and recoveries < MAX_RECOVERIES
                             and (code != "timeout" or timeout_recoveries < MAX_TIMEOUT_RECOVERIES)):
@@ -1231,9 +1320,11 @@ def run_stream(
                 yield {"type": "notice", "text": "The model returned an empty reply; asking it to continue."}
                 continue
             interrupted = finish_reason == "interrupted"
-            continue_cut = (finish_reason in ("length", "interrupted") and not calls and not wrap_up
-                            and (auto_continue or interrupted) and continuations < max_continuations + (
-                                MAX_RECOVERIES if interrupted else 0))
+            # A dropped stream must not spend the allowance for output-token cuts.
+            continue_cut = not calls and not wrap_up and (
+                (interrupted and continuations - output_continuations < MAX_RECOVERIES)
+                or (finish_reason == "length" and auto_continue and output_continuations < max_continuations)
+            )
             if finish_reason == "length" and not calls and not continue_cut:
                 note = "\n\n_(The answer was cut off at the output token limit.)_"
                 content += note
@@ -1253,6 +1344,22 @@ def run_stream(
                     fn = call.setdefault("function", {})
                     names = available or known
                     fn["name"] = toolcalls.normalize_name(fn.get("name") or "", names) if names else fn.get("name")
+            if not calls and not continue_cut and not interrupted and not cancel_event.is_set():
+                verification_warnings = runlog.completion_warnings(content, last_calls)
+                if verification_warnings:
+                    if not verification_warned and not wrap_up and step < max_steps and model_calls < max_steps:
+                        verification_warned = True
+                        draft_text = ""
+                        messages.append({"role": "assistant", "content": content})
+                        reason = " ".join(verification_warnings) + " Correct the claim or state what is unverified. Do not repeat writes."
+                        messages.append({"role": "user", "content": "[harness] " + reason})
+                        yield {"type": "harness_feedback", "notes": [feedback.Note("completion", "warn", reason).as_dict()]}
+                        yield {"type": "notice", "text": "Checking the answer against the saved action results."}
+                        continue
+                    caution = "\n\n**Verification warning** — " + " ".join(verification_warnings)
+                    content += caution
+                    full_text += caution
+                    yield {"type": "delta", "text": caution}
             assistant = store.add_message(
                 db, chat["id"], "assistant", content,
                 tool_calls=calls, model=model, usage=usage,
@@ -1286,6 +1393,8 @@ def run_stream(
                 if continue_cut:
                     # Cut off mid-answer (output limit or a dropped stream): continue where it stopped.
                     continuations += 1
+                    if not interrupted:
+                        output_continuations += 1
                     reasoning_only_cut = finish_reason == "length" and not content.strip() and bool(reasoning_text)
                     if content.strip():
                         draft_text += content
@@ -1508,6 +1617,7 @@ def run_stream(
                 parsed: dict = {}
                 problem = ""
                 error_kind = ""
+                action_id = None
                 elapsed_s = None
                 ran_parallel = False
                 if call_id in truncated_ids:
@@ -1665,6 +1775,21 @@ def run_stream(
                                 stopped = True
                                 reason = "Stopped by the user before this tool ran."
                             result, ok = {"ok": False, "error": reason, "denied": decision == "deny"}, False
+                    # Reserve only after approval. Repeated reads and plan edits remain independent.
+                    if result is None and cancel_event.is_set():
+                        stopped = True
+                        result, ok = {"ok": False, "error": "Stopped before dispatch."}, False
+                    if result is None and run_id is not None:
+                        guarded = bool(spec and (spec.mutates or spec.write or spec.approval or spec.action)
+                                       and name != "update_plan")
+                        action_id, prior = runlog.start(db, run_id, user_message["id"], step,
+                                                       name, signature, guarded)
+                        if prior is not None:
+                            result, ok = {"ok": False, "prior_status": prior.get("state"),
+                                          "prior_message_id": prior.get("message_id"),
+                                          "error": "This action was already attempted for this request. "
+                                                   "Check its outcome. Do not repeat it."}, False
+                            error_kind = "duplicate_action"
                     # -- subagents (streamed) ---------------------------------------
                     if result is None and spec is not None and spec.special == "delegate" and app is not None:
                         try:
@@ -1946,7 +2071,7 @@ def run_stream(
                             ok = False
                 if not isinstance(result, dict):
                     result = {"ok": ok, "result": result}
-                if spec is not None and (spec.mutates or spec.approval):
+                if spec is not None and (spec.mutates or spec.approval or spec.write or spec.action):
                     # Even a failed command can have written files before exiting.
                     reuse.clear()
                 if ok:
@@ -1990,9 +2115,14 @@ def run_stream(
                     totals["tool_errors"] += 1
                 monitor.record(step, name, signature, ok, result, category=spec.category if spec else "")
                 content_for_model = store.trim_result(result)
+                duration = elapsed_s if elapsed_s is not None else time.monotonic() - started
+                outcome = "cached" if result.get("reused") else ("ok" if ok else "failed")
                 tool_message = store.add_message(
                     db, chat["id"], "tool", content_for_model,
-                    tool_call_id=call_id, name=name,
+                    tool_call_id=call_id, name=name, action_id=action_id,
+                    receipt={"duration_ms": int(duration * 1000), "state": outcome,
+                             "error_kind": str(result.get("error_kind") or "")[:64],
+                             "refs": runlog.refs_for(result, artifact_events)},
                 )
                 tool_entry = {
                     "role": "tool",
@@ -2005,7 +2135,8 @@ def run_stream(
                 messages.append(tool_entry)
                 summary = result.get("summary") or result.get("error") or ""
                 receipt = {"tool": name[:80], "step": step, "message_id": tool_message["id"],
-                           "ok": ok, "summary": str(summary)[:160]}
+                           "ok": ok, "summary": str(summary)[:160], "action_id": action_id,
+                           "write": bool(spec and (spec.mutates or spec.write or spec.action))}
                 if not ok:
                     receipt["error_kind"] = result["error_kind"]
                 elif not result.get("reused"):
@@ -2099,6 +2230,9 @@ def run_stream(
                 messages.append({"role": "user", "content": feedback.render(notes)})
                 notes_sent += len(notes)
                 yield {"type": "harness_feedback", "notes": [note.as_dict() for note in notes]}
+            clock_note = turn_clock.note()
+            if clock_note and step < max_steps and not wrap_up:
+                messages.append({"role": "user", "content": clock_note})
         # -- finalize parallel Helios Session Visualizer (if active and not yielded to orchestrator) --
         if not stopped and not cancel_event.is_set() and helios_route is not None:
             h_ok, h_reason = helios.should_run(
@@ -2175,8 +2309,8 @@ def run_stream(
             save_progress("step_limit")
         elif had_checkpoint:
             prefs = store.set_prefs(db, user["id"], chat["id"], {"checkpoint": None})
-        final_ctx_chars = total_size(messages) + tools_size(tools)
-        final_ctx_budget = effective_budget()
+        final_ctx_chars = total_size(messages) + (0 if text_tools else tools_size(tools))
+        final_ctx_budget = budget
         final_ctx_pct = round((final_ctx_chars / final_ctx_budget) * 100.0, 1) if final_ctx_budget > 0 else None
         yield {
             "type": "done",
@@ -2185,9 +2319,12 @@ def run_stream(
             "stopped": stopped,
             "model": model,
             "step_limit": wrap_up,
+            "resumed": resume,
+            "verification_warnings": len(verification_warnings),
             "can_continue": wrap_up,
             "text_tools": text_tools,
             "fallback": using_fallback,
+            **({"fallback_hops": fallback_hops} if fallback_hops else {}),
             "continuations": continuations,
             "extensions": extensions,
             "nudges": nudges,

@@ -63,7 +63,9 @@ def all_artifacts():
 def _artifact_or_404(uid: str):
     db = get_db()
     version = request.args.get("version")
-    item = artifacts.get(db, int(session["user_id"]), uid, int(version) if version and version.isdigit() else None)
+    if version is not None and (not version.isascii() or not version.isdigit() or len(version) > 4):
+        return None
+    item = artifacts.get(db, int(session["user_id"]), uid, int(version) if version else None)
     return item
 
 
@@ -84,6 +86,9 @@ def artifact_detail(uid: str):
         else:
             data = io.BytesIO(str(item.get("content") or "").encode("utf-8"))
         response = send_file(data, as_attachment=True, download_name=item["filename"], mimetype=mime)
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Artifact-Version"] = str(item["version"])
+        response.headers["X-Artifact-SHA256"] = item["sha256"]
         response.headers["Content-Security-Policy"] = SANDBOX_CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
@@ -120,31 +125,57 @@ def artifact_diff_view(uid: str):
         return _error("Artifact not found.", 404)
     to_v = request.args.get("to")
     from_v = request.args.get("from")
-    to_num = int(to_v) if to_v and to_v.isdigit() else int(latest.get("version") or 1)
-    from_num = int(from_v) if from_v and from_v.isdigit() else max(1, to_num - 1)
+    for raw in (from_v, to_v):
+        if raw is not None and (not raw.isascii() or not raw.isdigit() or len(raw) > 4 or int(raw) < 1):
+            return _error("Invalid revision number.", 422)
+    to_num = int(to_v) if to_v else latest["version"]
+    from_num = int(from_v) if from_v else max(1, to_num - 1)
     old = artifacts.get(db, user_id, uid, from_num)
     new = artifacts.get(db, user_id, uid, to_num)
     if not old or not new:
         return _error("Requested version not found.", 404)
-    a = str(old.get("content") or "").splitlines()
-    b = str(new.get("content") or "").splitlines()
-    lines = list(difflib.unified_diff(
-        a, b,
-        fromfile=f"v{old['version']}", tofile=f"v{new['version']}",
-        lineterm="", n=3,
-    ))
-    added = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
-    removed = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
-    return _json({
-        "status": "success",
-        "from_version": old["version"],
-        "to_version": new["version"],
-        "added": added,
-        "removed": removed,
-        "identical": not lines,
-        "diff": "\n".join(lines[:800]),
-        "truncated": len(lines) > 800,
-    })
+    same = old["sha256"] == new["sha256"]
+    summary = {"status": "success", "from_version": from_num, "to_version": to_num, "identical": same,
+               "from_size": old["download_size"], "to_size": new["download_size"], "diff": "",
+               "added": 0, "removed": 0, "truncated": False}
+    if same:
+        return _json(summary)
+    if old["kind"] == "image" or max(old["size"], new["size"]) > 512 * 1024:
+        return _json({**summary, "summary_only": True})
+    a, b = old["content"].splitlines(keepends=True), new["content"].splitlines(keepends=True)
+    if max(len(a), len(b)) > 12000:
+        return _json({**summary, "summary_only": True})
+    lines = []
+    remaining = 96000
+    for i, line in enumerate(difflib.unified_diff(a, b, fromfile=f"v{from_num}", tofile=f"v{to_num}", lineterm="")):
+        if i >= 2 and line.startswith(("+", "-")):
+            summary["added" if line[0] == "+" else "removed"] += 1
+        if i >= 800 or remaining <= 0:
+            summary["truncated"] = True
+            continue
+        text = line.rstrip("\r\n")
+        if len(text) > remaining:
+            summary["truncated"] = True
+        lines.append(text[:remaining])
+        remaining -= len(text) + 1
+    return _json({**summary, "diff": "\n".join(lines)})
+
+
+@agent_bp.route("/api/agent/artifacts/<uid>/restore", methods=["POST"])
+@login_required
+@csrf_protect
+def restore_artifact(uid: str):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict) or any(type(data.get(k)) is not int or not 1 <= data[k] <= artifacts.MAX_VERSIONS
+                                         for k in ("version", "expected_version")):
+        return _error("Specify a source and current version.", 422)
+    try:
+        item = artifacts.restore(get_db(), int(session["user_id"]), uid, data["version"], data["expected_version"])
+    except artifacts.RevisionConflict as exc:
+        return _error(str(exc), 409)
+    except artifacts.ArtifactError as exc:
+        return _error(str(exc), 422)
+    return _json({"status": "success", "artifact": item})
 
 
 @agent_bp.route("/api/agent/artifacts/<uid>", methods=["DELETE"])

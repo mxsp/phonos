@@ -2580,9 +2580,9 @@
     "highConfidence": "Hohe Konfidenz"
   },
   "alphafold2re": {
-    "title": "Phonos - AlphaFold2-RE Strukturvorhersage",
-    "heading": "AlphaFold2-RE Strukturvorhersage",
-    "subheading": "Beschleunigtes AlphaFold2 mit konfigurierbaren MSA-Datenbanken",
+    "title": "Phonos - ColabFold Strukturvorhersage",
+    "heading": "ColabFold Strukturvorhersage",
+    "subheading": "AlphaFold2 über ColabFold, mit wählbarer MSA-Quelle",
     "inputSequence": "Eingabesequenz",
     "proteinSequence": "Proteinsequenz",
     "sequenceHint": "Standard-Aminosäuresequenz im Einbuchstabencode (max. 4096 Reste). Kein FASTA-Header erforderlich.",
@@ -3077,7 +3077,7 @@
   },
   "models": {
     "esmfold": "ESMFold",
-    "alphafold2": "AlphaFold2",
+    "alphafold2": "ColabFold (AlphaFold2)",
     "diffdock": "DiffDock",
     "boltz2": "Boltz-2",
     "runsAt": "Läuft bei {provider} ({region})",
@@ -3216,8 +3216,8 @@
     "reset": "Zurücksetzen",
     "resetView": "Zurücksetzen",
     "resetViewTooltip": "Ansicht zurücksetzen (R)",
-    "savedTransparent": "Gespeichert (transparentes PNG)",
-    "screenshotSaved": "Screenshot gespeichert",
+    "savedTransparent": "Download einer transparenten PNG-Datei angefordert",
+    "screenshotSaved": "PNG-Download angefordert",
     "screenshotUnavailable": "Screenshot nicht verfügbar",
     "sequenceViewer": "Sequenz-Viewer",
     "showAll": "Alle anzeigen",

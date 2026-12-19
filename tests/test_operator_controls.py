@@ -94,7 +94,7 @@ def test_user_levels_limit_non_admins_only():
 
 
 def test_tour_ignores_operator_rules():
-    free = autonomy.resolve({"tool_policy": '{"code": "auto"}'}, {"tour_mode": "guide"}, {}, {"is_admin": True})
+    free = autonomy.resolve({"tool_policy": '{"code": "auto"}'}, {"tour_mode": "onboarding"}, {}, {"is_admin": True})
     assert free.level == "ask" and free.policy == ()
 
 

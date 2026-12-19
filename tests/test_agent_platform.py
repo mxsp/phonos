@@ -334,3 +334,57 @@ def test_workflows_and_connections_routes(env):
     assert status == 200 and "LLM" in data["result"]["summary"]
     login("psci")
     assert client.put("/api/agent/connections/graph", json={"url": "http://x:7474"}).status_code == 403
+
+
+def test_preview_is_read_only_and_preserves_aliases(env):
+    client, _, login, _ = env
+    saved = client.put("/api/agent/settings", json={"model_aliases": [{"name": "Helios", "model": "economy"}]})
+    assert saved.status_code == 200
+    draft = {"tier_helios": "default|other", "tier_helios_fallbacks": [{"model": "backup"}],
+             "tier_prometheus": "default|premium", "tier_frontier_calls": 3}
+    preview = client.post("/api/agent/tiers/preview", json=draft).get_json()["tiers"]
+    assert preview["helios"]["model"] == "other"
+    assert preview["helios"]["fallbacks"][0]["model"] == "backup"
+    assert client.get("/api/agent/tiers").get_json()["tiers"]["helios"]["model"] == "economy"
+    data = client.put("/api/agent/settings", json=draft).get_json()
+    assert data["tiers"] == preview
+    assert data["settings"]["model_aliases"] == saved.get_json()["settings"]["model_aliases"]
+    login("psci")
+    assert client.post("/api/agent/tiers/preview", json=draft).status_code == 403
+
+
+def test_restore_artifact_is_versioned_and_conflict_checked(env):
+    import hashlib
+    client, _, _, _ = env
+    _, data = _tool(client, "create_artifact", {"kind": "text", "title": "Notes", "content": "first"})
+    uid = data["result"]["artifact"]["uid"]
+    url = "/api/agent/artifacts/" + uid
+    assert _tool(client, "update_artifact", {"uid": uid, "find": "first", "replace": "second"})[0] == 200
+    payload = {"version": 1, "expected_version": 2}
+    assert client.post(url + "/restore", json=payload).status_code == 200
+    assert client.post(url + "/restore", json=payload).status_code == 409
+    latest = client.get(url).get_json()["artifact"]
+    assert latest["version"] == 3 and latest["content"] == "first"
+    assert latest["sha256"] == hashlib.sha256(client.get(url + "?download=1").data).hexdigest()
+    assert client.get(url + "/diff?from=1&to=3").get_json()["identical"]
+    assert client.get(url + "/diff?from=0&to=1").status_code == 422
+
+
+def test_repeated_background_write_records_one_revision_and_receipt(env, monkeypatch):
+    client, _, login, _ = env
+    client.put("/api/agent/settings", json={"background_runs": "on", "hindsight_review": "off",
+                                           "helios_visualizer": "off"})
+    write = [("create_artifact", {"kind": "text", "title": "Notes", "content": "Private test body"})]
+    chat_id, events, _ = _run_turn(client, monkeypatch, [write, write, "Finished."])
+    assert events[-1]["type"] == "done"
+    path = f"/api/agent/chats/{chat_id}"
+    items = client.get(path + "/artifacts").get_json()["artifacts"]
+    assert len(items) == 1
+    log = client.get(path + "/runs").get_json()
+    assert log["run"]["input_id"] > 0
+    receipt, = [a for a in log["actions"] if a["tool"] == "create_artifact"]
+    assert receipt["state"] == "ok" and receipt["guarded"] and receipt["message_id"]
+    assert receipt["refs"]["artifacts"] == [{"uid": items[0]["uid"], "version": 1}]
+    assert "Private test body" not in str(log)
+    login("psci")
+    assert client.get(path + "/runs").status_code == 404

@@ -216,3 +216,14 @@ def test_busy_project_never_reuses_another_network_policy(docker):
             sbx.ensure(11, project_id=32, network=False)
     sbx.ensure(11, project_id=32, network=False)
     assert docker.containers[sbx.container_name(owner)]["body"]["HostConfig"]["NetworkMode"] == "none"
+
+
+def test_sandbox_runs_without_server_url_but_shell_still_requires_it(monkeypatch):
+    from phonos_app.helpers import shell_container
+    monkeypatch.setattr(shell_container, "own_url", lambda: None)
+    monkeypatch.setattr(shell_exec, "availability", lambda *a, **k: {"available": True})
+    monkeypatch.setattr(shell_exec, "run", lambda db, **kw: {"exit_code": 0, "output": "42"})
+    ctx = _ctx({"phonos_url": ""})
+    assert cowork_tools.run_command(ctx, {"command": "echo 42"})["ok"]
+    with pytest.raises(ToolError, match="server address"):
+        cowork_tools._shell_context(ctx, "shell")

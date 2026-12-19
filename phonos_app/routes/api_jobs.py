@@ -97,6 +97,7 @@ from ..helpers import (
     tags as tags_helper,
 )
 from ..helpers.analytics import track_event
+from ..helpers.sequence_text import decode_text, fasta_records, normalise_text
 from ..helpers.batches import create_batch, add_job_to_batch
 from ..helpers.evo2_view import build_evo2_view
 
@@ -235,8 +236,8 @@ def strip_fasta_header(sequence: str) -> str:
         SEQUENCEDATA
         MOREDATA
 
-    This function removes all lines starting with '>' and joins the remaining
-    sequence lines together, removing whitespace.
+    Removes the ``>`` lines and joins the sequence lines, removing whitespace. A byte-order mark in front of the first
+    ``>`` (Windows editors) and old ``\\r`` line ends are handled: they used to leave the header in the sequence.
 
     Args:
         sequence: Raw sequence string that may contain FASTA headers
@@ -247,22 +248,12 @@ def strip_fasta_header(sequence: str) -> str:
     if not sequence:
         return sequence
 
-    # Check if this looks like a FASTA format (has '>' character)
-    if '>' not in sequence:
+    text = normalise_text(sequence)
+    if '>' not in text:
         # Not FASTA format, just remove whitespace and return
-        return ''.join(sequence.split())
+        return ''.join(text.split())
 
-    # Process FASTA format - remove header lines
-    sequence_lines = []
-    for line in sequence.splitlines():
-        stripped = line.strip()
-        # Skip empty lines and header lines (starting with '>')
-        if not stripped or stripped.startswith('>'):
-            continue
-        sequence_lines.append(stripped)
-
-    # Join all sequence lines and remove any remaining whitespace
-    return ''.join(''.join(sequence_lines).split())
+    return ''.join(residues for _header, residues in fasta_records(text))
 
 
 
@@ -3708,8 +3699,9 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
 
     def _load_sequence_from_file(file_path: str) -> str:
         try:
-            with open(file_path, 'r', encoding='utf-8', errors='ignore') as handle:
-                raw_contents = handle.read()
+            with open(file_path, 'rb') as handle:
+                raw_contents, _encoding = decode_text(handle.read())
+            raw_contents = normalise_text(raw_contents)
         except OSError:
             raise ValueError('Unable to read the selected input file.')
 

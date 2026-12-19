@@ -15,6 +15,7 @@ import re
 ALIAS_PREFIX = "alias:"
 ALIAS_PROFILE = "alias"
 MAX_ALIASES = 64
+MAX_FALLBACKS = 6
 _SLUG_RE = re.compile(r"[^a-z0-9._-]+")
 
 
@@ -36,8 +37,46 @@ def alias_ref(alias_id: str) -> str:
     return f"{ALIAS_PREFIX}{slug}" if slug else ""
 
 
+def clean_targets(raw, *, limit: int = MAX_FALLBACKS) -> list[dict]:
+    """Clean an ordered list of ``{profile, model}`` targets (a fallback chain).
+
+    Alias references are dropped (a chain never points at another alias), empty models are
+    skipped and duplicates keep their first position.  ``profile`` defaults to ``default``.
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else []
+        except ValueError:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        model = str(item.get("model") or "").strip()[:160]
+        if not model or is_alias_ref(model):
+            continue
+        profile = str(item.get("profile") or "").strip()[:80] or "default"
+        if profile == ALIAS_PROFILE:
+            continue
+        key = (profile, model)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"profile": profile, "model": model})
+        if len(out) >= limit:
+            break
+    return out
+
+
 def parse(raw) -> list[dict]:
-    """Parse and clean stored custom aliases into ``[{id, name, profile, model, description, enabled}]``."""
+    """Parse and clean stored custom aliases into ``[{id, name, profile, model, description, enabled, fallbacks}]``.
+
+    ``fallbacks`` is an ordered list of further ``{profile, model}`` targets, usually on other
+    providers, tried in turn when the primary target fails (multi-provider fallback).
+    """
     if isinstance(raw, str):
         try:
             raw = json.loads(raw) if raw.strip() else []
@@ -65,6 +104,8 @@ def parse(raw) -> list[dict]:
             profile = "default"
         desc = " ".join(str(item.get("description") or "").split())[:200]
         enabled = item.get("enabled", True) is not False
+        fallbacks = [t for t in clean_targets(item.get("fallbacks"))
+                     if not (t["profile"] == profile and t["model"] == model)]
         out.append({
             "id": aid,
             "name": name,
@@ -72,6 +113,7 @@ def parse(raw) -> list[dict]:
             "model": model,
             "description": desc,
             "enabled": enabled,
+            "fallbacks": fallbacks,
         })
         if len(out) >= MAX_ALIASES:
             break
@@ -153,6 +195,26 @@ def display_name(
     return f"{prefix}{alias['name']}"
 
 
+def tier_bindings(settings: dict | None) -> list[dict]:
+    """Named chat references follow explicit tier assignments without editing the shared catalogue."""
+    if not settings or settings.get("tier_policy") == "off":
+        return []
+    bindings = []
+    for name in ("helios", "prometheus"):
+        key = "tier_" + name
+        raw = str(settings.get(key) or "").strip()
+        if not raw or raw == "@off":
+            continue
+        target = lookup(settings, raw)
+        if target is None:
+            if is_alias_ref(raw):
+                continue
+            profile, _, model = raw.partition("|") if "|" in raw else ("default", "", raw)
+            target = {"profile": profile, "model": model, "fallbacks": clean_targets(settings.get(key + "_fallbacks"))}
+        bindings.append({**target, "id": name, "name": name.capitalize()})
+    return parse(bindings)
+
+
 def resolve(settings: dict | None, profile: str | None, model: str | None) -> tuple[str, str, dict | None]:
     """Resolve ``(profile, model)`` through custom aliases.
 
@@ -161,6 +223,10 @@ def resolve(settings: dict | None, profile: str | None, model: str | None) -> tu
     prof = str(profile or "").strip()
     mod = str(model or "").strip()
     target = None
+    if (prof == ALIAS_PROFILE or is_alias_ref(mod)) and slugify(mod) in ("helios", "prometheus"):
+        target = lookup(tier_bindings(settings), alias_ref(mod))
+        if target:
+            return target["profile"], target["model"], target
     if prof == ALIAS_PROFILE and mod:
         target = lookup(settings, alias_ref(mod)) or lookup(settings, mod)
     elif mod:
@@ -183,6 +249,7 @@ def redact_for_user(aliases: list[dict], *, hide_provider: bool) -> list[dict]:
                 "ref": alias_ref(item["id"]),
                 "description": item.get("description") or "",
                 "enabled": True,
+                "fallback_count": len(item.get("fallbacks") or []),
             })
         else:
             out.append({**item, "ref": alias_ref(item["id"])})

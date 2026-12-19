@@ -1,0 +1,68 @@
+name: Model images
+
+# Builds the GPU model images and publishes them as <registry>/phonos-model-<id>:<tag>, the name the Phonos Model Library
+# and the FyreFly Cloud pool pull (PHONOS_MODEL_REGISTRY / NEBIUS_IMAGE_REGISTRY = ghcr.io/<owner>, tag cu128). A cloud GPU
+# then pulls in 1-3 minutes instead of building for 10-20 minutes on a rented machine.
+# Manual only: nothing is published unless someone starts this workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Space-separated recipe folders under deploy/models"
+        default: "chai1 alphafold2"
+      tag:
+        description: "Image tag (cu128 = Blackwell and newer drivers, the pool default)"
+        default: "cu128"
+      push:
+        description: "Push to ghcr.io (false = build and check only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space (these images are 10 GB+)
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost "$AGENT_TOOLSDIRECTORY"
+          docker system prune -af >/dev/null 2>&1 || true
+          df -h /
+      - uses: docker/login-action@v3
+        if: ${{ inputs.push }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build (the Dockerfiles import-check the stack, so a broken dependency fails here)
+        env:
+          MODELS: ${{ inputs.models }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in cu124|cu128) TORCH="$TAG";; *) TORCH=cu128;; esac
+          for m in $MODELS; do
+            [[ "$m" =~ ^[a-z0-9-]+$ && -f "deploy/models/$m/Dockerfile" ]] || { echo "unknown model '$m'"; exit 1; }
+            docker build -t "phonos/model-$m" --build-arg DEVICE=cuda --build-arg "TORCH_CUDA=$TORCH" \
+              -f "deploy/models/$m/Dockerfile" deploy/models
+            docker image inspect "phonos/model-$m" --format "$m: {{.Size}} bytes"
+          done
+      - name: Push
+        if: ${{ inputs.push }}
+        env:
+          MODELS: ${{ inputs.models }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          REG="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          for m in $MODELS; do
+            docker tag "phonos/model-$m" "$REG/phonos-model-$m:$TAG"
+            docker push "$REG/phonos-model-$m:$TAG"
+            echo "pushed $REG/phonos-model-$m:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          done

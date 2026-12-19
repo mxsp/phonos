@@ -942,7 +942,7 @@ def alphafold2_re_info():
         return jsonify({
             'models': {
                 'alphafold2': {
-                    'name': 'AlphaFold2',
+                    'name': 'ColabFold (AlphaFold2)',
                     'provider': 'DeepMind',
                     'description': 'Single protein (monomer) structure prediction using AlphaFold2',
                     'max_sequence_length': 4096,

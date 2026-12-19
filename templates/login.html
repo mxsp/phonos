@@ -463,6 +463,10 @@
 
             // Validation
             const form = document.getElementById('login-form');
+            // Preserve a workspace tab across the native form redirect.
+            if (/^#(jobs|projects|files|visualizer|submit-job|settings)$/.test(location.hash)) {
+                form.action += location.hash;
+            }
             const inputs = form.querySelectorAll('input[required]');
 
             inputs.forEach(input => {

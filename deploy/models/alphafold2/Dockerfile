@@ -1,11 +1,20 @@
 # Phonos self-hosted AlphaFold2 through ColabFold. Build from deploy/models:
 #   docker build -f alphafold2/Dockerfile --build-arg DEVICE=cpu -t phonos/model-alphafold2 .
+# or simply ./phonos-model up alphafold2 (picks CPU/GPU for you; see README.md)
 FROM python:3.11-slim
 ARG DEVICE=cpu
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 XLA_PYTHON_CLIENT_PREALLOCATE=false TF_FORCE_UNIFIED_MEMORY=1
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN pip install "colabfold[alphafold] @ git+https://github.com/sokrypton/ColabFold" "fastapi>=0.110" "uvicorn[standard]>=0.29" && \
-    if [ "$DEVICE" = "cuda" ]; then pip install --upgrade "jax[cuda12]"; fi
+# The openmm extra (openmm + pdbfixer) is needed even with --num-relax 0: colabfold_batch imports alphafold.relax at
+# start-up and fails with "cannot import amber_minimize/cleanup" (HTTP 500 on the first request) without it.
+# Everything that moves is pinned (2026-12-18): ColabFold has no tagged releases for the AF2 stack, so it is a commit, and
+# jax[cuda12] follows jax. Bump both together, rebuild, run ./phonos-model test alphafold2 --msa colabfold. The final
+# import check makes a broken build fail here (cheap) and not on the first request of a rented GPU.
+ARG COLABFOLD_REF=1b5ff19cd16515b6e7d888d0ebeb3f4872ea66d9
+ARG JAX_VERSION=0.10.2
+RUN pip install "colabfold[alphafold,openmm] @ git+https://github.com/sokrypton/ColabFold@${COLABFOLD_REF}" "jax==${JAX_VERSION}" "fastapi>=0.110" "uvicorn[standard]>=0.29" && \
+    if [ "$DEVICE" = "cuda" ]; then pip install --upgrade "jax[cuda12]==${JAX_VERSION}"; fi && \
+    python -c "import jax; from colabfold.batch import run; from alphafold.relax import amber_minimize, cleanup; print('colabfold ok, jax', jax.__version__)"
 # ColabFold keeps the AlphaFold2 parameters (~3.5 GB) under $HOME/.cache/colabfold; keep them in the volume.
 ENV HOME=/cache
 WORKDIR /app

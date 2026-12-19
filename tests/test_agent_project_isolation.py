@@ -33,7 +33,7 @@ A, B = 101, 202
 
 
 @pytest.fixture()
-def world(monkeypatch, tmp_path):
+def world(monkeypatch, tmp_path, isolated_chat_warmup):
     monkeypatch.setitem(app.config, "ENABLE_COPILOT_ENV", True)
     monkeypatch.setenv("PHONOS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(locks, "redis_client", lambda: None)

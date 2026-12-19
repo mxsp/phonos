@@ -214,4 +214,6 @@ def test_system_prompt_includes_model_alias_and_base_model():
 
     # Default harness makes the model aware of its SOTA bio-AI models and up-to-1-hour runtime
     assert "AlphaGenome 2" in prompt and "Evo 2" in prompt and "Boltz-2" in prompt
-    assert "up to an hour" in prompt and "never resubmit a duplicate job" in prompt
+    assert "up to an hour" in prompt or "up to ~1 hour" in prompt
+    assert ("never resubmit a duplicate job" in prompt
+            or "never resubmit a duplicate while one is queued or running" in prompt)

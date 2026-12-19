@@ -81,3 +81,50 @@ def test_the_rendered_diff_is_a_unified_diff_of_the_source():
     assert diff.startswith("--- a/phonos_app/agent/harness.py")
     assert "+- Before saying a job finished" in diff
     assert all(line.endswith("\n") for line in diff.splitlines(keepends=True))
+
+
+def test_evidence_ranking_counts_distinct_cues_and_prefers_shorter_rules():
+    rows = [{"cue": "output clipped", "hits": 3, "confidence": "high"},
+            {"cue": "missing timestamp", "hits": 1, "confidence": "low"}]
+    proposals = [
+        _addition("How you work", "Read the final lines of an unusually long tool response before using its output.", ["output clipped"]),
+        _addition("How you work", "Check clipped output for missing values.", ["output clipped"]),
+        _addition("How you work", "Include the measurement timestamp for clock comparisons.", ["missing timestamp"]),
+        _addition("How you work", "Record all invisible measurements.", ["imaginary evidence"]),
+    ]
+    ranked = he.rank_variants(_lines(), proposals, rows)
+    assert ranked[0]["indices"] == (1, 2)
+    assert ranked[0]["score"] == 10
+    assert ranked[-1]["indices"] == ()
+    assert all(3 not in row["indices"] for row in ranked)
+    assert he.rank_variants(_lines(), proposals, [])[0]["indices"] == ()
+
+
+def test_failed_probe_even_with_apply_never_changes_prompt(tmp_path, monkeypatch):
+    from scripts import propose_harness as ph
+
+    target = tmp_path / "harness.py"
+    original = "\n".join(_lines()) + "\n"
+    target.write_text(original)
+    monkeypatch.setattr(ph, "HARNESS_PATH", str(target))
+    monkeypatch.setattr(ph, "find_db", lambda _: "example")
+    monkeypatch.setattr(ph, "load_lessons", lambda *_: [{"cue": "clipped text", "hits": 2, "confidence": "high", "shown": 0, "lesson": "Check for missing output"}])
+    monkeypatch.setattr(ph, "ask_model", lambda *_: [
+        _addition("How you work", "Check clipped output for missing values.", ["clipped text"])])
+    monkeypatch.setattr(ph, "run_probe", lambda candidate: 124)
+    assert ph.main(["--propose", "--apply"]) == 124
+    assert target.read_text() == original
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_atomic_apply_keeps_backup_and_rejects_stale_candidate(tmp_path):
+    import pytest
+    from scripts import propose_harness as ph
+
+    target = tmp_path / "harness.py"
+    target.write_text("before")
+    backup = ph.install_candidate(target, "before", "after")
+    assert backup.read_text() == "before" and target.read_text() == "after"
+    with pytest.raises(RuntimeError, match="changed"):
+        ph.install_candidate(target, "before", "stale")
+    assert target.read_text() == "after"

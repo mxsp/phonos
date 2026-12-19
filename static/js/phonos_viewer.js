@@ -93,7 +93,13 @@
             samples: 32,
             radius: strength === 'strong' ? 6 : 5,
             bias: strength === 'strong' ? 1.0 : 0.8,
-            blurKernelSize: 15
+            blurKernelSize: 15,
+            // Mol* replaces the entire parameter block when switching presets.
+            // Missing resolutionScale creates a zero-sized occlusion buffer.
+            resolutionScale: 1,
+            blurDepthBias: 0.5,
+            color: 0,
+            transparentThreshold: 0.4
         };
         return p;
     }
@@ -102,7 +108,8 @@
         return {
             scale: bold ? 1.2 : 1,
             threshold: bold ? 0.4 : 0.25,
-            color: 0x0a0a0a
+            color: 0x0a0a0a,
+            includeTransparent: true
         };
     }
 
@@ -304,18 +311,6 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
-    }
-
-    function copyImageToClipboard(canvas) {
-        if (!canvas || !navigator.clipboard || typeof ClipboardItem === 'undefined') {
-            return Promise.reject(new Error('Clipboard API unavailable'));
-        }
-        return new Promise(function (resolve, reject) {
-            canvas.toBlob(function (blob) {
-                if (!blob) return reject(new Error('Canvas toBlob failed'));
-                navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).then(resolve, reject);
-            }, 'image/png');
-        });
     }
 
     /* ------------------------------------------------------------------ */
@@ -1381,7 +1376,12 @@
         if (this.options.superposition) opts.superposition = true;
 
         try {
-            this.instance.render(this.container, opts);
+            var rendering = this.instance.render(this.container, opts);
+            if (rendering?.catch) rendering.catch(function (error) {
+                if (self._destroyed) return;
+                console.error('[PhonosViewer] Renderer initialization failed', error);
+                self._showError('Unable to start the 3D renderer. Check WebGL availability and reload.');
+            });
         } catch (e) {
             console.error('[PhonosViewer] render() failed:', e);
             throw e;
@@ -1393,13 +1393,20 @@
             this._buildPanel();
         }
 
+        this._lifetime = new AbortController();
+        this._watchViewport();
         this._setupKeyboard();
         this._setupEvents();
 
         // Listen for load complete
         if (this.instance.events && this.instance.events.loadComplete) {
-            this.instance.events.loadComplete.subscribe(function () {
+            this._loadSubscription = this.instance.events.loadComplete.subscribe(function () {
+                if (self._destroyed) return;
                 self._hideLoading();
+                if (opts.moleculeId || opts.customData) {
+                    self._hasLoadedStructure = true;
+                    self._viewportReady();
+                }
                 try { self._applyRenderQuality(); } catch (e) {
                     console.warn('[PhonosViewer] post-processing apply failed, skipping:', e);
                 }
@@ -1475,17 +1482,21 @@
             try {
                 result = work();
             } catch (error) {
-                if (markLoaded) {
+                if (markLoaded && !self._destroyed) {
                     self._showError(error && error.message ? error.message : String(error));
                 }
                 return Promise.reject(error);
             }
 
             return Promise.resolve(result).then(function (value) {
-                if (markLoaded) { self._hasLoadedStructure = true; self._hideLoading(); }
+                if (markLoaded && !self._destroyed) {
+                    self._hasLoadedStructure = true;
+                    self._hideLoading();
+                    self._viewportReady();
+                }
                 return value;
             }, function (error) {
-                if (markLoaded) {
+                if (markLoaded && !self._destroyed) {
                     self._showError(error && error.message ? error.message : String(error));
                     console.error('[PhonosViewer] visual update failed:', error);
                 }
@@ -1505,7 +1516,12 @@
         var ov = mkEl('div', { 'class': 'pfp-loading-overlay' });
         ov.appendChild(mkEl('div', { 'class': 'pfp-spinner' }));
         var msg = mkEl('div', { 'class': 'pfp-loading-msg' });
+        msg.setAttribute('role', 'status');
         ov.appendChild(msg);
+        var dismiss = mkEl('button', { 'class': 'pfp-dismiss-error', type: 'button' });
+        dismiss.textContent = 'Dismiss';
+        dismiss.addEventListener('click', () => this._hideLoading());
+        ov.appendChild(dismiss);
         this.container.style.position = this.container.style.position || 'relative';
         this.container.appendChild(ov);
         this._overlay = ov;
@@ -1535,7 +1551,9 @@
         var ov = this._ensureOverlay();
         if (!ov) return;
         ov.classList.add('error', 'visible');
-        this._overlayMsg.textContent = message || (window.i18n ? window.i18n.t('phonosViewer.failedToLoadStructure') : 'Failed to load structure');
+        this._overlayMsg.textContent = /cannot read propert|is undefined|is not a function/i.test(message || '')
+            ? 'The viewer could not display this file. Check its contents and format.'
+            : message || (window.i18n ? window.i18n.t('phonosViewer.failedToLoadStructure') : 'Failed to load structure');
         console.error('[PhonosViewer] ERROR:', message || 'Failed to load structure');
     };
 
@@ -1544,7 +1562,9 @@
     };
 
     PhonosViewer.prototype._fireLoaded = function () {
+        if (this._destroyed) return;
         this._hasLoadedStructure = true;
+        this._viewportReady();
         for (var i = 0; i < this._loadedCallbacks.length; i++) {
             try { this._loadedCallbacks[i](); } catch (e) {}
         }
@@ -2014,6 +2034,13 @@
             // Apply the default (pLDDT when available) or the user's persisted scheme to
             // the freshly loaded structure, as a separate queued op once it has rendered.
             return Promise.resolve(self._applyInitialColor()).then(function () { return r; });
+        }, function (error) {
+            // Remove only this failed row. A newer file may already own the scene.
+            if (self._sceneEntries[0] === primaryEntry) {
+                self._sceneEntries.shift();
+                if (self._activeEntryId === primaryEntry.id) self._activeEntryId = null;
+            }
+            throw error;
         });
     };
 
@@ -2197,7 +2224,10 @@
                 }
                 return entry;
             });
-        }, false);
+        }, false).catch(function (error) {
+            self._sceneEntries = self._sceneEntries.filter(function (row) { return row !== entry; });
+            throw error;
+        });
     };
 
     PhonosViewer.prototype.clearOverlays = function () {
@@ -3006,6 +3036,7 @@
         this._currentSource = null;
         this._rawData = null;
         this._hasLoadedStructure = false;
+        this._viewportReady();
         // Keep the user's chosen scheme (so loading another model in the same session
         // honors it) but drop the structure-specific custom overpaint payload.
         this._customSelectData = null;
@@ -3037,6 +3068,16 @@
        pLDDT default), then delegate to the worker that actually paints. The workers
        set _colorScheme but NOT _colorUserSet, so the auto-default path and the
        after-reload re-apply can reuse them without claiming the user picked. */
+    /* Host pages (databases.js, rfdiffusion.js, openfold3.js) guard viewer actions with
+       `viewer._plugin`. It was never defined, so those guards always bailed and the
+       appearance / spin / reset buttons did nothing. Expose the Mol* plugin under that name. */
+    if (!Object.getOwnPropertyDescriptor(PhonosViewer.prototype, '_plugin')) {
+        Object.defineProperty(PhonosViewer.prototype, '_plugin', {
+            configurable: true,
+            get: function () { return (this.instance && this.instance.plugin) || null; }
+        });
+    }
+
     PhonosViewer.prototype.applyConfidenceColoring = function () {
         this._colorUserSet = true;
         return this._doConfidenceColoring(false);
@@ -4872,69 +4913,94 @@
         try { return canvas ? canvas.toDataURL('image/png') : null; } catch (e) { return null; }
     };
 
-    /* Render a PNG data-URI, preferring Mol*'s off-screen image renderer so we can
-       produce a higher-resolution shot than the visible canvas and (optionally) a
-       transparent background. Falls back to the live canvas when the helper is
-       unavailable or throws — so a screenshot is always produced.
-         opts: { scale (default 2), transparent (default false) } */
-    PhonosViewer.prototype._renderImageDataUri = function (opts) {
-        opts = opts || {};
-        var self = this;
-        var plugin = this.instance && this.instance.plugin;
-        var helper = plugin && plugin.helpers && plugin.helpers.viewportScreenshot;
-        if (helper && helper.getImageDataUri) {
-            try {
-                var scale = opts.scale || 2;
-                var canvas = this.getCanvas();
-                var w = Math.round((canvas ? canvas.width : 1920) * scale);
-                var h = Math.round((canvas ? canvas.height : 1080) * scale);
-                var cur = helper.values ||
-                    (helper.behaviors && helper.behaviors.values && helper.behaviors.values.value) || {};
-                var next = Object.assign({}, cur, {
-                    resolution: { name: 'custom', params: { width: w, height: h } },
-                    transparent: !!opts.transparent
-                });
-                try { helper.values = next; }
-                catch (e2) {
-                    if (helper.behaviors && helper.behaviors.values && helper.behaviors.values.next) {
-                        helper.behaviors.values.next(next);
-                    }
-                }
-                return Promise.resolve(helper.getImageDataUri()).then(function (uri) {
-                    return uri || self._canvasDataUri();
-                }, function () { return self._canvasDataUri(); });
-            } catch (e) { /* fall through to canvas */ }
-        }
-        return Promise.resolve(this._canvasDataUri());
+    PhonosViewer.prototype.getImageSize = function (scale) {
+        var canvas = this.getCanvas();
+        if (!canvas || !canvas.width || !canvas.height) return null;
+        var gl = this.instance?.plugin?.canvas3d?.webgl;
+        // Allow space for intermediate render targets and bound GPU memory use.
+        var limit = Math.min(8192, (gl?.maxRenderbufferSize || 16384) / 2,
+            (gl?.maxTextureSize || 16384) / 2);
+        var factor = Math.min(Number(scale) > 0 ? Number(scale) : 2,
+            limit / Math.max(canvas.width, canvas.height),
+            Math.sqrt(16777216 / (canvas.width * canvas.height)));
+        return { width: Math.max(1, Math.round(canvas.width * factor)),
+            height: Math.max(1, Math.round(canvas.height * factor)) };
     };
+
+    PhonosViewer.prototype._renderImageDataUri = function (opts) {
+        var self = this;
+        opts = opts || {};
+        // The helper is shared by all exports on this viewport. Serialize
+        // changes so concurrent captures cannot inherit each other's settings.
+        async function capture() {
+            if (self._destroyed || self._contextLost) return null;
+            var helper = self.instance?.plugin?.helpers?.viewportScreenshot;
+            var size = self.getImageSize(opts.scale);
+            if (!size) return null;
+            if (helper?.getImageDataUri) {
+                var values = helper.behaviors?.values;
+                var previous = helper.values || values?.value || {};
+                function apply(settings) {
+                    if (values?.next) values.next(settings);
+                    else helper.values = settings;
+                }
+                try {
+                    apply(Object.assign({}, previous, {
+                        resolution: { name: 'custom', params: size },
+                        transparent: !!opts.transparent,
+                        format: { name: 'png', params: {} }
+                    }));
+                    var uri = await helper.getImageDataUri();
+                    if (uri) return uri;
+                } catch (error) {
+                    console.warn('[PhonosViewer] PNG render failed', error);
+                } finally {
+                    if (!self._destroyed) apply(previous);
+                }
+            }
+            return opts.transparent || self._destroyed ? null : self._canvasDataUri();
+        }
+        this._captureQueue = (this._captureQueue || Promise.resolve()).then(capture).catch(function (error) {
+            console.warn('[PhonosViewer] Screenshot unavailable', error);
+            return null;
+        });
+        return this._captureQueue;
+    };
+
+    function requestPngDownload(uri) {
+        const blob = dataUriToBlob(uri);
+        const url = blob ? URL.createObjectURL(blob) : uri;
+        try {
+            downloadDataUrl(url, 'phonos-structure-' + nowStamp() + '.png');
+        } finally {
+            if (blob) setTimeout(() => URL.revokeObjectURL(url), 60000);
+        }
+    }
 
     PhonosViewer.prototype.screenshot = function (opts) {
         var self = this;
         opts = opts || {};
         return this._renderImageDataUri(opts).then(function (uri) {
             if (!uri) { showToast(self, window.i18n ? window.i18n.t('phonosViewer.screenshotUnavailable') : 'Screenshot unavailable'); return; }
-            downloadDataUrl(uri, 'phonos-structure-' + nowStamp() + '.png');
-            showToast(self, opts.transparent ? (window.i18n ? window.i18n.t('phonosViewer.savedTransparent') : 'Saved (transparent PNG)') : (window.i18n ? window.i18n.t('phonosViewer.screenshotSaved') : 'Screenshot saved'));
+            requestPngDownload(uri);
+            showToast(self, opts.transparent ? (window.i18n ? window.i18n.t('phonosViewer.savedTransparent') : 'Transparent PNG download requested') : (window.i18n ? window.i18n.t('phonosViewer.screenshotSaved') : 'PNG download requested'));
         });
     };
 
     PhonosViewer.prototype.copyScreenshot = function (opts) {
         var self = this;
         return this._renderImageDataUri(opts || {}).then(function (uri) {
-            var blob = uri ? dataUriToBlob(uri) : null;
-            if (blob && navigator.clipboard && typeof ClipboardItem !== 'undefined') {
-                return navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).then(function () {
-                    showToast(self, window.i18n ? window.i18n.t('phonosViewer.copiedToClipboard') : 'Copied to clipboard');
-                });
+            if (!uri) { showToast(self, 'Screenshot unavailable'); return; }
+            function saveInstead() {
+                requestPngDownload(uri);
+                showToast(self, 'Clipboard unavailable. PNG download requested.');
             }
-            // Older clipboard path: copy the live canvas, else download.
-            var canvas = self.getCanvas();
-            if (canvas) {
-                return copyImageToClipboard(canvas).then(function () {
-                    showToast(self, window.i18n ? window.i18n.t('phonosViewer.copiedToClipboard') : 'Copied to clipboard');
-                }, function () { return self.screenshot(opts); });
-            }
-            return self.screenshot(opts);
+            if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') return saveInstead();
+            return Promise.resolve().then(function () {
+                return navigator.clipboard.write([new ClipboardItem({ 'image/png': dataUriToBlob(uri) })]);
+            }).then(function () {
+                showToast(self, window.i18n ? window.i18n.t('phonosViewer.copiedToClipboard') : 'Copied to clipboard');
+            }, saveInstead);
         });
     };
 
@@ -5057,6 +5123,8 @@
         var dx = p[0] - t[0], dy = p[1] - t[1], dz = p[2] - t[2];
         var dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || Math.max((snap.radius || 20) * 2.5, 40);
         var map = {
+            iso:    { d: [1, 1, 1].map(function (n) { return n / Math.sqrt(3); }),
+                      u: [-1, 2, -1].map(function (n) { return n / Math.sqrt(6); }) },
             front:  { d: [0, 0, 1],  u: [0, 1, 0] },
             back:   { d: [0, 0, -1], u: [0, 1, 0] },
             right:  { d: [1, 0, 0],  u: [0, 1, 0] },
@@ -5246,16 +5314,58 @@
 
     /* ---- Events ------------------------------------------------------ */
 
+    // Mol* creates the canvas asynchronously. Follow the actual host size,
+    // including dashboard panel changes that never produce a window resize.
+    PhonosViewer.prototype._watchViewport = function () {
+        var self = this, host = this.container;
+        var options = { capture: true, signal: this._lifetime.signal };
+        host.addEventListener('webglcontextlost', function (event) {
+            event.preventDefault();
+            self._contextLost = true;
+            self._showError('Graphics connection lost. Waiting for WebGL to recover…');
+        }, options);
+        host.addEventListener('webglcontextrestored', function () {
+            self._contextLost = false;
+            self._hideLoading();
+            self._viewportReady();
+        }, options);
+        if (typeof ResizeObserver !== 'undefined') {
+            this._sizeWatcher = new ResizeObserver(function () { self.resize(); });
+            this._sizeWatcher.observe(host);
+        }
+    };
+
+    PhonosViewer.prototype.resize = function () {
+        if (this._destroyed || this._resizeFrame) return;
+        var self = this;
+        this._resizeFrame = requestAnimationFrame(function () {
+            self._resizeFrame = 0;
+            var plugin = self.instance && self.instance.plugin;
+            var canvas = plugin && plugin.canvas3d;
+            if (!canvas || self._destroyed || self._contextLost ||
+                !self.container.clientWidth || !self.container.clientHeight) return;
+            if (plugin.handleResize) plugin.handleResize();
+            else if (canvas.requestResize) canvas.requestResize();
+            if (canvas.requestDraw) canvas.requestDraw();
+        });
+    };
+
+    PhonosViewer.prototype._viewportReady = function () {
+        if (this._destroyed || !this.container) return;
+        this.resize();
+        this.container.dispatchEvent(new CustomEvent('phonos:viewport-ready'));
+    };
+
     PhonosViewer.prototype._setupEvents = function () {
         var self = this;
-        document.addEventListener('PDB.molstar.click', function (e) {
-            if (self._destroyed) return;
-            self.container.dispatchEvent(new CustomEvent('phonos:click', { detail: e.eventData || e.detail }));
-        });
-        document.addEventListener('PDB.molstar.mouseover', function (e) {
-            if (self._destroyed) return;
-            self.container.dispatchEvent(new CustomEvent('phonos:hover', { detail: e.eventData || e.detail }));
-        });
+        function forward(topic, name) {
+            document.addEventListener(topic, function (e) {
+                if (self._destroyed || (e.target !== document && !self.container.contains(e.target))) return;
+                self.container.dispatchEvent(new CustomEvent(name, { detail: e.eventData || e.detail }));
+            }, { signal: self._lifetime.signal });
+        }
+        forward('PDB.molstar.click', 'phonos:click');
+        forward('PDB.molstar.mouseover', 'phonos:hover');
     };
 
     /* ── Atom / residue picking ──────────────────────────────────────────────
@@ -5570,7 +5680,7 @@
             }
             if (self.container.contains(document.activeElement)) return;
             try { self.container.focus({ preventScroll: true }); } catch (e) { self.container.focus(); }
-        });
+        }, { signal: self._lifetime.signal });
 
         this.container.addEventListener('keydown', function (e) {
             var tag = (e.target.tagName || '').toLowerCase();
@@ -5615,7 +5725,7 @@
                     break;
                 case '?': e.preventDefault(); self.toggleShortcuts(); break;
             }
-        });
+        }, { signal: self._lifetime.signal });
     };
 
     /* ---- Scientific HUD, Distance Ruler, Export & Pandora Bridge ---- */
@@ -5682,7 +5792,14 @@
     /* ---- Cleanup ----------------------------------------------------- */
 
     PhonosViewer.prototype.destroy = function () {
+        if (this._destroyed) return;
         this._destroyed = true;
+        if (this._lifetime) this._lifetime.abort();
+        if (this._sizeWatcher) this._sizeWatcher.disconnect();
+        if (this._resizeFrame) cancelAnimationFrame(this._resizeFrame);
+        if (this._loadSubscription) this._loadSubscription.unsubscribe();
+        var index = PhonosViewer.instances.indexOf(this);
+        if (index >= 0) PhonosViewer.instances.splice(index, 1);
         this.disablePicking();
         if (this._measurementClickSub) { try { this._measurementClickSub.unsubscribe(); } catch (e) {} this._measurementClickSub = null; }
         if (this._rulerSub) { try { this._rulerSub.unsubscribe(); } catch (e) {} this._rulerSub = null; }
@@ -5699,7 +5816,15 @@
         this._shortcutSheet = null;
         if (this._toast && this._toast.parentNode) this._toast.remove();
         if (this._overlay && this._overlay.parentNode) this._overlay.remove();
-        if (this.instance) { try { this.instance.clear(); } catch (e) {} }
+        // Clearing structures alone leaves Mol*'s render loop and WebGL resources alive.
+        var plugin = this.instance && this.instance.plugin;
+        try {
+            if (plugin && plugin.dispose) plugin.dispose();
+            else if (this.instance && this.instance.clear) this.instance.clear();
+        } catch (e) { console.warn('[PhonosViewer] Disposing viewport failed', e); }
+        this.instance = null;
+        this._sceneEntries = [];
+        this._rawData = null;
         this._initialized = false;
         this.confidenceData = null;
         this._loadedCallbacks = [];
@@ -5714,6 +5839,30 @@
 
     // Live viewers on the page (Pandora's see_page can capture the one on screen).
     PhonosViewer.instances = [];
+
+    // Keep an in-page fallback for embedded browsers that deny or ignore fullscreen.
+    PhonosViewer.bindFullscreen = function (element, onChange) {
+        const sync = () => onChange(document.fullscreenElement === element ||
+            element.classList.contains('pfp-expanded'));
+        element.addEventListener('fullscreenchange', event => {
+            if (event.target !== element) return;
+            element.classList.remove('pfp-expanded');
+            sync();
+        });
+        return async function toggle() {
+            if (document.fullscreenElement === element) {
+                try { await document.exitFullscreen(); }
+                catch (error) { console.warn('Exit fullscreen failed', error); }
+                return;
+            }
+            const expanded = element.classList.toggle('pfp-expanded');
+            sync();
+            if (expanded && document.fullscreenEnabled && element.requestFullscreen) {
+                try { await element.requestFullscreen(); }
+                catch { /* The in-page view stays active. */ }
+            }
+        };
+    };
 
     PhonosViewer.create = function (container, options) {
         var viewer = new PhonosViewer(container, options);

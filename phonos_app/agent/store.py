@@ -168,6 +168,14 @@ def messages_for(db, chat_id: int, *, include_hidden: bool = False) -> list[dict
     return [message_out(row) for row in db.execute(sql, (chat_id,)).fetchall()]
 
 
+def last_user_message(db, chat_id: int) -> dict | None:
+    """The chat's latest visible user message (the turn a resume continues), or ``None``."""
+    row = db.execute(
+        "SELECT * FROM phonos_agent_messages WHERE chat_id = %s AND role = 'user' AND hidden_at IS NULL "
+        "ORDER BY id DESC LIMIT 1", (chat_id,)).fetchone()
+    return as_dict(row) if row else None
+
+
 def add_message(db, chat_id: int, role: str, content: str = "", **extra) -> dict:
     columns = ["chat_id", "role", "content", "tool_calls", "tool_call_id", "name",
                "model", "usage", "interrupted"]
@@ -187,8 +195,14 @@ def add_message(db, chat_id: int, role: str, content: str = "", **extra) -> dict
         ", ".join(["%s"] * len(columns)) + ")",
         tuple(values),
     )
-    db.commit()
     message_id = cursor.lastrowid
+    if extra.get("run_id") or extra.get("action_id"):
+        from . import runlog
+        if role == "user":
+            runlog.bind_input(db, extra.get("run_id"), chat_id, message_id)
+        elif role == "tool":
+            runlog.finish(db, extra["action_id"], message_id, extra["receipt"])
+    db.commit()
     row = db.execute(
         "SELECT id, chat_id, role, content, tool_calls, tool_call_id, name, model, usage, "
         "interrupted, created_at FROM phonos_agent_messages WHERE id = %s",
@@ -651,7 +665,7 @@ def auto_title(chat: dict, prompt: str) -> str:
 PREF_KEYS = (
     "permission", "effort", "profile", "plan", "transcript", "checkpoint",
     "tools_loaded", "agent_graph", "privilege_level", "superadmin", "tour_mode", "work_mode",
-    "sub_profile", "sub_model", "judge_profile", "judge_model",
+    "sub_profile", "sub_model", "judge_profile", "judge_model", "frontier_calls",
     "helios", "helios_profile", "helios_model", "helios_artifact_uid",
 )
 

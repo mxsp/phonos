@@ -485,6 +485,185 @@
        Workbench Controller
        ====================================================================== */
 
+    // Keep each scene's center, scale and clipping envelope when comparing
+    // unrelated coordinate systems. Exact mode is for already aligned scenes.
+    function linkedCamera(snapshot, source, destination, exact) {
+        if (exact) return snapshot;
+        if (!(source?.radius > 0 && destination?.radius > 0)) return null;
+        const ratio = destination.radius / source.radius;
+        const transform = point => point.map((n, i) => destination.center[i] + (n - source.center[i]) * ratio);
+        return { ...snapshot, position: transform(snapshot.position), target: transform(snapshot.target),
+            radius: snapshot.radius * ratio, radiusMax: destination.radius };
+    }
+
+    function scaleMark(unitsPerPixel, available) {
+        if (!Number.isFinite(unitsPerPixel) || unitsPerPixel <= 0 || available < 48) return null;
+        const max = unitsPerPixel * Math.min(104, available);
+        const unit = 10 ** Math.floor(Math.log10(max));
+        const value = [5, 2, 1].find(n => n * unit <= max) * unit;
+        return { label: Number(value.toPrecision(3)) + ' Å', width: value / unitsPerPixel };
+    }
+
+    function sameCamera(a, b) {
+        return a && b && a.mode === b.mode &&
+            ['position', 'target', 'up'].every(key => a[key].every((n, i) => Math.abs(n - b[key][i]) < 1e-5)) &&
+            ['fov', 'radius', 'fog'].every(key => a[key] === b[key] || Math.abs(a[key] - b[key]) < 1e-5);
+    }
+
+    const navigationHTML = `
+        <div class="mv-navigation" hidden>
+            <div class="mv-scale" title="Scale at the camera target plane">
+                <span class="mv-scale-line"></span><span class="mv-scale-label"></span>
+            </div>
+            <div class="mv-camera-tools" role="group" aria-label="View navigation">
+                <button type="button" data-camera="back" title="Previous view ([)" aria-label="Previous view" disabled><svg viewBox="0 0 20 20"><path d="M8 5 3 10l5 5M3 10h14"/></svg></button>
+                <button type="button" data-camera="forward" title="Next view (])" aria-label="Next view" disabled><svg viewBox="0 0 20 20"><path d="m12 5 5 5-5 5M17 10H3"/></svg></button>
+                <span></span>
+                <button type="button" data-camera="out" title="Zoom out (−)" aria-label="Zoom out"><svg viewBox="0 0 20 20"><path d="M4 10h12"/></svg></button>
+                <button type="button" data-camera="fit" title="Fit scene (R)" aria-label="Fit scene"><svg viewBox="0 0 20 20"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/><circle cx="10" cy="10" r="2.5"/></svg></button>
+                <button type="button" data-camera="in" title="Zoom in (+)" aria-label="Zoom in"><svg viewBox="0 0 20 20"><path d="M4 10h12M10 4v12"/></svg></button>
+                <span></span>
+                <button type="button" data-camera="iso" title="Isometric view (I)" aria-label="Isometric view">ISO</button>
+            </div>
+        </div>`;
+
+    function bindNavigation(viewer, side, workbench) {
+        const host = viewer.container;
+        const frame = host.parentElement;
+        const hud = frame.querySelector('.mv-navigation');
+        const bar = hud.querySelector('.mv-scale');
+        const line = bar.querySelector('.mv-scale-line');
+        const label = bar.querySelector('.mv-scale-label');
+        const back = hud.querySelector('[data-camera="back"]');
+        const forward = hud.querySelector('[data-camera="forward"]');
+        const life = new AbortController();
+        const signal = life.signal;
+        let history = [], index = -1, timer, raf, drawing, scene, canvas, last, dragging = false;
+        const refresh = () => {
+            back.disabled = index < 1;
+            forward.disabled = index >= history.length - 1;
+        };
+        let alignOnSettle = side === 'right';
+        function record() {
+            // Loading a scene can trigger a deferred Mol* camera reset.
+            if (alignOnSettle && workbench._cameraSide !== side) {
+                alignOnSettle = false;
+                workbench._syncCamera(workbench._cameraSide);
+            }
+            if (dragging || viewer._spinning || !viewer._hasLoadedStructure) return;
+            const snap = viewer.getCameraSnapshot();
+            if (!snap || sameCamera(snap, history[index])) return;
+            history.splice(index + 1);
+            history.push(snap);
+            if (history.length > 40) history.shift();
+            index = history.length - 1;
+            refresh();
+        }
+        function settle() {
+            clearTimeout(timer);
+            if (!dragging && !viewer._spinning) timer = setTimeout(record, 320);
+        }
+        function activate() {
+            alignOnSettle = false;
+            workbench._cameraSide = side;
+            if (workbench._splitCompareOn) {
+                frame.parentElement.querySelectorAll('.mv-viewport-wrap').forEach(el =>
+                    el.classList.toggle('is-active-frame', el === frame));
+            }
+        }
+        function act(action) {
+            if (!viewer._hasLoadedStructure) return;
+            activate();
+            if (viewer._spinning) workbench.setSpin(false);
+            record();
+            if (action === 'back' || action === 'forward') {
+                const next = index + (action === 'back' ? -1 : 1);
+                if (!history[next]) return;
+                index = next;
+                const snap = history[index];
+                if (viewer.getCameraMode() !== snap.mode) viewer.setCameraMode(snap.mode);
+                viewer.setCameraSnapshot(snap, 0);
+                refresh();
+            } else if (action === 'fit') viewer.resetView();
+            else if (action === 'iso') {
+                viewer.setCameraMode('orthographic');
+                viewer.setCameraOrientation('iso');
+            }
+            else {
+                const snap = viewer.getCameraSnapshot();
+                if (!snap) return;
+                const delta = snap.position.map((n, i) => n - snap.target[i]);
+                const distance = Math.hypot(...delta);
+                if (!distance) return;
+                const scale = Math.max(0.01 / distance, action === 'in' ? 0.8 : 1.25);
+                viewer.setCameraSnapshot({ ...snap, position: delta.map((d, i) => snap.target[i] + d * scale) }, 0);
+            }
+        }
+        function render() {
+            raf = 0;
+            if (!host.isConnected || !host.clientWidth || !viewer._hasLoadedStructure || viewer._contextLost) return;
+            const snap = viewer.getCameraSnapshot();
+            if (!snap || !canvas?.camera || !(snap.radiusMax > 0)) return;
+            hud.hidden = false;
+            const cam = canvas.camera;
+            const px = cam.getPixelSize?.(snap.target) * cam.viewport?.height / host.clientHeight;
+            const mark = scaleMark(px, host.clientWidth * 0.26);
+            bar.hidden = !mark;
+            if (mark) {
+                line.style.width = mark.width.toFixed(2) + 'px';
+                if (label.textContent !== mark.label) label.textContent = mark.label;
+            }
+            if (sameCamera(snap, last)) return;
+            last = snap;
+            if (side === 'left') {
+                frame.closest('.mv-workbench')?.querySelectorAll('[data-mv-proj]').forEach(btn =>
+                    btn.classList.toggle('active', btn.dataset.mvProj === snap.mode));
+                document.getElementById('mv-rail-ortho')?.classList.toggle('active', snap.mode === 'orthographic');
+            }
+            settle();
+            workbench._syncCamera(side, snap);
+        }
+        function schedule() {
+            if (!raf && !signal.aborted) raf = requestAnimationFrame(render);
+        }
+        function bind() {
+            if (scene !== viewer._currentSource || !viewer._hasLoadedStructure) {
+                scene = viewer._currentSource;
+                alignOnSettle = side === 'right';
+                history = [];
+                index = -1;
+                last = null;
+                clearTimeout(timer);
+                hud.hidden = true;
+                refresh();
+            }
+            const next = viewer.instance?.plugin?.canvas3d;
+            if (next && canvas !== next) {
+                drawing?.unsubscribe();
+                canvas = next;
+                drawing = (canvas.didDraw || canvas.camera?.stateChanged)?.subscribe(schedule);
+            }
+            schedule();
+        }
+        hud.addEventListener('click', e => {
+            const btn = e.target.closest('[data-camera]');
+            if (btn) act(btn.dataset.camera);
+        }, { signal });
+        host.addEventListener('phonos:viewport-ready', bind, { signal });
+        host.addEventListener('pointerdown', () => { activate(); record(); dragging = true; }, { signal, capture: true });
+        host.addEventListener('wheel', activate, { signal, passive: true, capture: true });
+        ['pointerup', 'pointercancel', 'blur'].forEach(name => window.addEventListener(name, () => {
+            if (dragging) { dragging = false; settle(); }
+        }, { signal, capture: true }));
+        bind();
+        return { act, activate, bind, destroy() {
+            life.abort();
+            clearTimeout(timer);
+            cancelAnimationFrame(raf);
+            drawing?.unsubscribe();
+        } };
+    }
+
     const PhonosVisualizerWorkbench = {
         _views: null,
         _activeTab: 'scene',
@@ -501,7 +680,8 @@
         _splitCompareOn: false,
         _splitViewer: null,
         _splitLinked: true,
-        _splitCameraTimer: null,
+        _cameraSide: 'left',
+        _exactLink: false,
         _modelPlayTimer: null,
         _sdfPoses: null,
         _plots3DSync: true,
@@ -571,12 +751,18 @@
 
         cleanup() {
             this._stopModelPlayback();
-            this._stopSplitCameraSync();
+            this._leftNav?.destroy();
+            this._rightNav?.destroy();
+            this._leftNav = this._rightNav = null;
+            this._cameraSide = 'left';
+            this._splitLinked = true;
+            this._exactLink = false;
             if (this._splitViewer) {
                 try { this._splitViewer.destroy(); } catch (e) {}
                 this._splitViewer = null;
             }
             this._splitCompareOn = false;
+            this._autoCollapsedForSplit3D = false;
             this._lastPickedInfo = null;
             this._selectedRange = null;
             this._seqRangeAnchor = null;
@@ -652,6 +838,12 @@
                                     <div class="mv-slider-head"><span>Spin Speed</span><span id="mv-spin-speed-val">1.0×</span></div>
                                     <input type="range" id="mv-spin-speed" min="0.2" max="4" step="0.2" value="1">
                                 </div>
+                                <label class="mv-link-control" hidden>Compare cameras
+                                    <select id="mv-link-space" class="mv-select">
+                                        <option value="relative">Relative to each scene</option>
+                                        <option value="exact">Exact coordinates</option>
+                                    </select>
+                                </label>
                                 <button type="button" class="mv-btn mv-btn-primary mv-btn-sm" id="mv-save-bookmark-quick">+ Save View Bookmark</button>
                             </div>
                         </div>
@@ -712,8 +904,8 @@
                         </div>
 
                         <button type="button" class="mv-btn" id="mv-native-molstar-btn" title="Toggle Mol*'s full native power-user panels">Mol*</button>
-                        <button type="button" class="mv-btn mv-btn-icon" id="mv-shortcuts-btn" title="Keyboard shortcuts (?)">?</button>
-                        <button type="button" class="mv-btn mv-btn-icon active" id="mv-toggle-inspector-btn" title="Show / hide right inspector panel">${ic.panelRight}</button>
+                        <button type="button" class="mv-btn mv-btn-icon" id="mv-shortcuts-btn" aria-label="Viewer controls and shortcuts" title="Viewer controls and shortcuts (?)">?</button>
+                        <button type="button" class="mv-btn mv-btn-icon active" id="mv-toggle-inspector-btn" aria-controls="mol-vis-sidebar" aria-label="Toggle inspector" title="Show / hide right inspector panel">${ic.panelRight}</button>
                     </div>
                 </header>
 
@@ -738,10 +930,16 @@
 
                     <!-- CENTER: 3D STAGE(S) + SPLIT 2D + BOTTOM SEQUENCE RULER -->
                     <div class="mv-center-col">
+                        <div class="mv-tool-guide">
+                            <strong id="mv-guide-mode">Inspect</strong>
+                            <span id="mv-guide-info" role="status">Drag to rotate · Scroll to zoom · Shift + drag to pan</span>
+                            <button type="button" class="mv-btn mv-btn-sm" id="mv-guide-help">Controls <kbd>?</kbd></button>
+                        </div>
                         <div class="mv-stage-row" id="mol-vis-viewport-area">
                             <!-- PRIMARY 3D STAGE -->
                             <main id="mol-vis-main" class="mv-viewport-wrap is-active-frame">
                                 <div id="mol-vis-viewport" class="mv-canvas-host"></div>
+                                ${navigationHTML}
 
                                 <div class="mv-split-frame-bar" id="mv-split-bar-left" hidden>
                                     <span style="color:#34d399;font-weight:700;">LEFT · PRIMARY</span>
@@ -795,15 +993,16 @@
                                                 <line x1="12" y1="22.08" x2="12" y2="12"/>
                                             </svg>
                                         </div>
-                                        <h3>3D Molecular Workbench</h3>
-                                        <p>Inspect, superpose, measure, and analyze proteins, nucleic acids, and ligand complexes from your projects, PC, or RCSB PDB.</p>
+                                        <h3>Open a structure</h3>
+                                        <p>Drop a file here, browse your project, or open a structure by its PDB ID.</p>
+                                        <div class="mv-file-types" aria-label="Supported formats">PDB · ENT · CIF · mmCIF · SDF · MOL · MOL2</div>
                                         <div class="mv-empty-actions">
-                                            <button type="button" class="mv-btn mv-btn-primary" id="mol-vis-empty-project-btn">From Project</button>
-                                            <button type="button" class="mv-btn" id="mol-vis-empty-pc-btn">From PC</button>
+                                            <button type="button" class="mv-btn mv-btn-primary" id="mol-vis-empty-project-btn">Browse project</button>
+                                            <button type="button" class="mv-btn" id="mol-vis-empty-pc-btn">Local files</button>
                                             <button type="button" class="mv-btn" id="mol-vis-empty-pdb-btn">RCSB PDB ID</button>
                                         </div>
                                         <div class="mv-empty-examples">
-                                            <span>Quick load:</span>
+                                            <span>Try an example</span>
                                             <button type="button" class="mv-btn mv-btn-sm" data-mv-quick-pdb="1CRN">1CRN</button>
                                             <button type="button" class="mv-btn mv-btn-sm" data-mv-quick-pdb="1UBQ">1UBQ</button>
                                             <button type="button" class="mv-btn mv-btn-sm" data-mv-quick-pdb="4HHB">4HHB</button>
@@ -816,6 +1015,7 @@
                             <!-- SECONDARY SPLIT 3D COMPARE VIEWPORT -->
                             <section id="mv-viewport-secondary" class="mv-viewport-wrap mv-viewport-secondary" hidden>
                                 <div id="mol-vis-viewport-2" class="mv-canvas-host"></div>
+                                ${navigationHTML}
                                 <div class="mv-split-frame-bar">
                                     <span style="color:#22d3ee;font-weight:700;">RIGHT · COMPARE</span>
                                     <span id="mv-split-name-right" style="color:var(--mv-text-dim);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Empty</span>
@@ -1404,6 +1604,12 @@
             const root = document.getElementById('mv-workbench');
             if (!root) return;
 
+            if (state.viewer) this._leftNav = bindNavigation(state.viewer, 'left', this);
+            // Camera menu and inspector commands operate on the primary view.
+            root.addEventListener('pointerdown', e => {
+                if (!e.target.closest('.mv-viewport-wrap')) this._leftNav?.activate();
+            }, true);
+
             // --- Inspector Tabs ---
             root.querySelectorAll('[data-mv-tab]').forEach((btn) => {
                 btn.addEventListener('click', () => this.switchInspectorTab(btn.dataset.mvTab));
@@ -1416,6 +1622,16 @@
             const toggleInspBtn = document.getElementById('mv-toggle-inspector-btn');
             const inspector = document.getElementById('mol-vis-sidebar');
             const resizeHandle = document.getElementById('mol-vis-resize-handle');
+            // Allow space for the canvas when notices or small screens reduce the stage.
+            if (root.clientWidth <= 820 && root.clientHeight < 500) {
+                inspector.classList.add('is-collapsed');
+                if (resizeHandle) resizeHandle.hidden = true;
+                toggleInspBtn?.classList.remove('active');
+            }
+            const syncInspector = () => toggleInspBtn?.setAttribute('aria-expanded',
+                String(!inspector.classList.contains('is-collapsed')));
+            syncInspector();
+            new MutationObserver(syncInspector).observe(inspector, { attributes: true, attributeFilter: ['class'] });
             toggleInspBtn?.addEventListener('click', () => {
                 const collapsed = inspector.classList.toggle('is-collapsed');
                 if (resizeHandle) resizeHandle.hidden = collapsed;
@@ -1425,16 +1641,29 @@
             // --- Topbar Popovers ---
             const closeAllPopovers = () => {
                 root.querySelectorAll('.mv-popover').forEach((p) => { p.hidden = true; });
-                root.querySelectorAll('[data-mv-popover]').forEach((b) => b.classList.remove('active'));
+                root.querySelectorAll('[data-mv-popover]').forEach((b) => {
+                    b.classList.remove('active');
+                    b.setAttribute('aria-expanded', 'false');
+                });
             };
             root.querySelectorAll('[data-mv-popover]').forEach((btn) => {
+                btn.setAttribute('aria-controls', 'mv-pop-' + btn.dataset.mvPopover);
+                btn.setAttribute('aria-expanded', 'false');
                 btn.addEventListener('click', (e) => {
                     e.stopPropagation();
                     const pop = document.getElementById('mv-pop-' + btn.dataset.mvPopover);
                     const willOpen = pop ? pop.hidden : false;
                     closeAllPopovers();
                     if (pop && willOpen) {
+                        if (btn.dataset.mvPopover === 'export') {
+                            pop.querySelectorAll('[data-mv-png]').forEach(option => {
+                                const size = state.viewer?.getImageSize?.(option.dataset.mvPng);
+                                const caption = option.dataset.mvPng + '× PNG';
+                                option.textContent = size ? caption + '\n' + size.width + ' × ' + size.height : caption;
+                            });
+                        }
                         pop.hidden = false;
+                        btn.setAttribute('aria-expanded', 'true');
                         btn.classList.add('active');
                     }
                 });
@@ -1604,8 +1833,21 @@
                 diagResize.addEventListener('pointercancel', endDiagResize);
             }
 
+            // Keep the tool descriptions available to keyboard and pointer users.
+            root.querySelector('#mv-guide-help')?.addEventListener('click', () => this.openShortcutsModal());
+            const guide = root.querySelector('#mv-guide-info');
+            root.querySelectorAll('.mv-rail-btn[title], [data-vis-preset][title]').forEach(btn => {
+                if (!btn.hasAttribute('aria-label')) btn.setAttribute('aria-label', btn.title);
+                const show = () => { guide.textContent = btn.title; };
+                const restore = () => { guide.textContent = guide.dataset.current || 'Drag to rotate · Scroll to zoom · Shift + drag to pan'; };
+                btn.addEventListener('mouseenter', show);
+                btn.addEventListener('mouseleave', restore);
+                btn.addEventListener('focus', show);
+                btn.addEventListener('blur', restore);
+            });
             // --- Left Tool Rail & Measurement Mode Buttons ---
             root.querySelectorAll('[data-mv-tool]').forEach((btn) => {
+                btn.setAttribute('aria-pressed', String(btn.dataset.mvTool === 'select'));
                 btn.addEventListener('click', () => this.setActiveTool(btn.dataset.mvTool));
             });
             document.getElementById('mv-rail-clear-meas')?.addEventListener('click', () => this.clearAllMeasurements());
@@ -1623,12 +1865,14 @@
             });
             document.getElementById('mv-rail-seq')?.addEventListener('click', () => this.toggleSequenceDock());
             document.getElementById('mv-seq-close-btn')?.addEventListener('click', () => this.toggleSequenceDock(false));
-            document.getElementById('mv-rail-fullscreen')?.addEventListener('click', () => {
-                const el = document.getElementById('mv-workbench');
-                if (!el) return;
-                if (document.fullscreenElement === el) document.exitFullscreen();
-                else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+            const fullscreenBtn = root.querySelector('#mv-rail-fullscreen');
+            const toggleFullscreen = global.PhonosViewer?.bindFullscreen(root, active => {
+                fullscreenBtn.setAttribute('aria-pressed', String(active));
+                fullscreenBtn.title = active ? 'Exit fullscreen (F)' : 'Fullscreen Workbench (F)';
             });
+            fullscreenBtn.setAttribute('aria-pressed', 'false');
+            if (toggleFullscreen) fullscreenBtn.addEventListener('click', toggleFullscreen);
+            else fullscreenBtn.disabled = true;
 
             // --- Split 3D Right Frame Controls ---
             document.getElementById('mv-split-load-pdb-btn')?.addEventListener('click', async () => {
@@ -1645,6 +1889,12 @@
             });
             document.getElementById('mv-split-link-cam')?.addEventListener('change', (e) => {
                 this._splitLinked = !!e.target.checked;
+                document.getElementById('mv-link-space').disabled = !this._splitLinked;
+                if (this._splitLinked) this._syncCamera(this._cameraSide);
+            });
+            document.getElementById('mv-link-space')?.addEventListener('change', e => {
+                this._exactLink = e.target.value === 'exact';
+                this._syncCamera(this._cameraSide);
             });
 
             // --- Telemetry Pick Quick Actions ---
@@ -1835,13 +2085,38 @@
         _bindWorkbenchKeyboard() {
             const onKey = (e) => {
                 if (e.ctrlKey || e.metaKey || e.altKey) return;
+                const modal = document.getElementById('mv-shortcuts-backdrop');
+                if (modal) {
+                    if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        modal.querySelector('#mv-shortcuts-close')?.click();
+                    }
+                    return;
+                }
+                if (e.key === 'Escape') {
+                    const menu = document.querySelector('#mv-workbench [data-mv-popover][aria-expanded="true"]');
+                    if (menu) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        menu.click();
+                        menu.focus();
+                        return;
+                    }
+                }
                 const tag = (e.target && e.target.tagName || '').toLowerCase();
                 if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
                 if (!document.getElementById('mv-workbench')) return;
                 const k = (e.key || '').toLowerCase();
                 const state = this._views.molecularVisualizerState;
                 const v = state.viewer;
-                if (k === 'm') {
+                const cameraAction = { '[': 'back', ']': 'forward', '+': 'in', '=': 'in', '-': 'out', i: 'iso' }[k];
+                if (cameraAction) {
+                    const nav = this._cameraSide === 'right' ? this._rightNav : this._leftNav;
+                    if (!nav || document.getElementById('mv-shortcuts-backdrop')) return;
+                    e.preventDefault(); e.stopPropagation();
+                    nav.act(cameraAction);
+                } else if (k === 'm') {
                     e.preventDefault(); e.stopPropagation();
                     this.setActiveTool(v && v.getMeasurementMode() === 'distance' ? 'select' : 'distance');
                 } else if (k === 'a') {
@@ -1865,14 +2140,11 @@
                     this.setSpin(!state.spinning);
                 } else if (k === 'r') {
                     e.preventDefault(); e.stopPropagation();
-                    if (v) { v.resetView(); this._hideTelemetryActions(); }
+                    const active = this._cameraSide === 'right' ? this._splitViewer : v;
+                    if (active) { active.resetView(); this._hideTelemetryActions(); }
                 } else if (k === 'f') {
                     e.preventDefault(); e.stopPropagation();
-                    const el = document.getElementById('mv-workbench');
-                    if (el) {
-                        if (document.fullscreenElement === el) document.exitFullscreen();
-                        else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
-                    }
+                    if (!e.repeat) document.getElementById('mv-rail-fullscreen')?.click();
                 } else if (k === 'p') {
                     e.preventDefault(); e.stopPropagation();
                     if (v && v.screenshot) v.screenshot({ scale: 2, transparent: !!e.shiftKey });
@@ -1895,8 +2167,8 @@
                     this.openShortcutsModal();
                 } else if (k === 'escape') {
                     e.preventDefault(); e.stopPropagation();
-                    if (document.getElementById('mv-shortcuts-backdrop')) {
-                        document.getElementById('mv-shortcuts-backdrop').remove();
+                    if (document.querySelector('#mv-workbench.pfp-expanded')) {
+                        document.getElementById('mv-rail-fullscreen')?.click();
                         return;
                     }
                     this.setActiveTool('select');
@@ -2100,6 +2372,7 @@
         },
 
         setProjection(mode) {
+            this._leftNav?.activate();
             const v = this._views?.molecularVisualizerState?.viewer;
             if (v && typeof v.setCameraMode === 'function') v.setCameraMode(mode);
             document.querySelectorAll('[data-mv-proj]').forEach((b) => {
@@ -2132,7 +2405,22 @@
             const normalized = tool || 'select';
             root.querySelectorAll('[data-mv-tool]').forEach((b) => {
                 b.classList.toggle('active', b.dataset.mvTool === normalized);
+                b.setAttribute('aria-pressed', String(b.dataset.mvTool === normalized));
             });
+            const tips = {
+                select: ['Inspect', 'Drag to rotate · Scroll to zoom · Shift + drag to pan'],
+                distance: ['Distance', 'Pick two atoms to measure the distance between them.'],
+                angle: ['Angle', 'Pick three atoms. The second is the vertex.'],
+                dihedral: ['Dihedral', 'Pick four atoms in order. The middle two define the rotation axis.'],
+                label: ['Label', 'Pick an atom to place a label. Select Inspect to finish.']
+            };
+            const guide = root.querySelector('#mv-guide-info');
+            if (guide) {
+                const [mode, hint] = tips[normalized] || tips.select;
+                root.querySelector('#mv-guide-mode').textContent = mode;
+                guide.dataset.current = hint;
+                guide.textContent = hint;
+            }
             if (!v) return;
             if (normalized === 'distance') v.enableDistanceMeasurement();
             else if (normalized === 'angle') v.enableAngleMeasurement();
@@ -3023,26 +3311,18 @@
             const btn = document.getElementById('mv-split-3d-btn');
             if (!sec) return;
             const next = typeof force === 'boolean' ? force : !this._splitCompareOn;
+            if (next === this._splitCompareOn) return;
             this._splitCompareOn = next;
             sec.hidden = !next;
             if (leftBar) leftBar.hidden = !next;
             if (btn) btn.classList.toggle('active', next);
             document.getElementById('mv-workbench')?.classList.toggle('is-split-3d', next);
 
-            const nudgeCanvases = () => {
-                window.dispatchEvent(new Event('resize'));
-                [
-                    this._views?.molecularVisualizerState?.viewer?.instance?.plugin?.canvas3d,
-                    this._splitViewer?.instance?.plugin?.canvas3d
-                ].forEach((c3d) => {
-                    try {
-                        if (c3d) {
-                            if (typeof c3d.handleResize === 'function') c3d.handleResize();
-                            if (typeof c3d.requestDraw === 'function') c3d.requestDraw();
-                        }
-                    } catch (e) {}
-                });
-            };
+            const linkControl = document.querySelector('.mv-link-control');
+            if (linkControl) linkControl.hidden = !next;
+            this._cameraSide = 'left';
+            sec.classList.remove('is-active-frame');
+            document.getElementById('mol-vis-main')?.classList.add('is-active-frame');
 
             const insp = document.getElementById('mol-vis-sidebar');
             const handle = document.getElementById('mol-vis-resize-handle');
@@ -3070,10 +3350,14 @@
                         bgColor: { r: 9, g: 9, b: 11 }
                     });
                 }
-                this._startSplitCameraSync();
+                if (this._splitViewer) {
+                    this._rightNav = bindNavigation(this._splitViewer, 'right', this);
+                    this._syncCamera('left');
+                }
                 toast('info', 'Split 3D Compare ON — load a second structure in the right viewport');
             } else {
-                this._stopSplitCameraSync();
+                this._rightNav?.destroy();
+                this._rightNav = null;
                 if (insp && this._autoCollapsedForSplit3D) {
                     insp.classList.remove('is-collapsed');
                     if (handle) handle.hidden = false;
@@ -3081,8 +3365,8 @@
                     this._autoCollapsedForSplit3D = false;
                 }
             }
-            setTimeout(nudgeCanvases, 60);
-            setTimeout(nudgeCanvases, 220);
+            this._views.molecularVisualizerState.viewer?.resize();
+            if (next) this._splitViewer?.resize();
         },
 
         async loadSplitRightPdb(pdbId) {
@@ -3095,6 +3379,7 @@
                 const ct = r.headers.get('content-type') || '';
                 const text = ct.includes('application/json') ? ((await r.json()).content || '') : await r.text();
                 await this._splitViewer.loadData(text, 'pdb', { label: clean + '.pdb' });
+                this._syncCamera('left');
                 const lbl = document.getElementById('mv-split-name-right');
                 if (lbl) lbl.textContent = clean + '.pdb';
                 toast('success', `Loaded ${clean} in Right Compare viewport`);
@@ -3109,6 +3394,7 @@
                 const raw = await file.text();
                 const fmt = this._views.getMolVisMolstarFormat(raw, file.name);
                 await this._splitViewer.loadData(raw, fmt, { label: file.name });
+                this._syncCamera('left');
                 const lbl = document.getElementById('mv-split-name-right');
                 if (lbl) lbl.textContent = file.name;
                 toast('success', `Loaded ${file.name} in Right Compare viewport`);
@@ -3117,50 +3403,19 @@
             }
         },
 
-        _startSplitCameraSync() {
-            this._stopSplitCameraSync();
-            let lastLeft = '', lastRight = '';
-            let activeSide = 'left';
-            const leftEl = document.getElementById('mol-vis-main');
-            const rightEl = document.getElementById('mv-viewport-secondary');
-            const onLeftEnter = () => { activeSide = 'left'; };
-            const onRightEnter = () => { activeSide = 'right'; };
-            leftEl?.addEventListener('pointerdown', onLeftEnter, true);
-            leftEl?.addEventListener('wheel', onLeftEnter, { passive: true, capture: true });
-            rightEl?.addEventListener('pointerdown', onRightEnter, true);
-            rightEl?.addEventListener('wheel', onRightEnter, { passive: true, capture: true });
-            this._splitCleanupListeners = () => {
-                leftEl?.removeEventListener('pointerdown', onLeftEnter, true);
-                leftEl?.removeEventListener('wheel', onLeftEnter, true);
-                rightEl?.removeEventListener('pointerdown', onRightEnter, true);
-                rightEl?.removeEventListener('wheel', onRightEnter, true);
-            };
-            const sig = (s) => s ? s.position.concat(s.target, s.up).map((n) => n.toFixed(2)).join(',') : '';
-            this._splitCameraTimer = setInterval(() => {
-                if (!this._splitCompareOn || !this._splitLinked) return;
-                const leftV = this._views?.molecularVisualizerState?.viewer;
-                const rightV = this._splitViewer;
-                // Never push an empty right viewport's default origin camera onto the loaded left viewport!
-                if (!leftV || !rightV || !leftV._hasLoadedStructure || !rightV._hasLoadedStructure) return;
-                if (!leftV.getCameraSnapshot || !rightV.getCameraSnapshot) return;
-                const ls = leftV.getCameraSnapshot();
-                const rs = rightV.getCameraSnapshot();
-                const lSig = sig(ls), rSig = sig(rs);
-                if (activeSide === 'left' && lSig && lSig !== lastLeft) {
-                    lastLeft = lSig;
-                    lastRight = lSig;
-                    rightV.setCameraSnapshot(ls, 0);
-                } else if (activeSide === 'right' && rSig && rSig !== lastRight) {
-                    lastRight = rSig;
-                    lastLeft = rSig;
-                    leftV.setCameraSnapshot(rs, 0);
-                }
-            }, 60);
-        },
-
-        _stopSplitCameraSync() {
-            if (this._splitCameraTimer) { clearInterval(this._splitCameraTimer); this._splitCameraTimer = null; }
-            if (this._splitCleanupListeners) { this._splitCleanupListeners(); this._splitCleanupListeners = null; }
+        _syncCamera(side, snapshot) {
+            if (!this._splitCompareOn || !this._splitLinked || side !== this._cameraSide) return;
+            const left = this._views?.molecularVisualizerState?.viewer;
+            const right = this._splitViewer;
+            if (!left?._hasLoadedStructure || !right?._hasLoadedStructure) return;
+            const [source, dest] = side === 'left' ? [left, right] : [right, left];
+            const snap = snapshot || source.getCameraSnapshot();
+            if (!snap || !snap.radiusMax) return;
+            const mapped = linkedCamera(snap, source.instance?.plugin?.canvas3d?.boundingSphere,
+                dest.instance?.plugin?.canvas3d?.boundingSphere, this._exactLink);
+            if (!mapped || sameCamera(mapped, dest.getCameraSnapshot())) return;
+            if (dest.getCameraMode() !== mapped.mode) dest.setCameraMode(mapped.mode);
+            dest.setCameraSnapshot(mapped, 0);
         },
 
         /* ==================================================================
@@ -4174,11 +4429,14 @@
 
         openShortcutsModal() {
             document.getElementById('mv-shortcuts-backdrop')?.remove();
-            const backdrop = document.createElement('div');
+            const previous = document.activeElement;
+            const backdrop = document.createElement('dialog');
             backdrop.id = 'mv-shortcuts-backdrop';
+            backdrop.setAttribute('aria-label', 'Viewer controls and shortcuts');
             backdrop.className = 'mv-modal-backdrop';
             const rows = [
-                ['R', 'Reset camera & focus'], ['S', 'Toggle auto-spin'],
+                ['[ / ]', 'Previous / next view'], ['+ / −', 'Zoom in / out'],
+                ['I', 'Isometric view'], ['R', 'Reset camera & focus'], ['S', 'Toggle auto-spin'],
                 ['M', 'Measure 3D distance'], ['A', 'Measure 3D angle'],
                 ['T', 'Measure 3D dihedral'], ['L', 'Pin 3D residue label'],
                 ['O', 'Ortho / Perspective'], ['V', 'Toggle sequence bar'],
@@ -4188,10 +4446,10 @@
                 ['Esc', 'Cancel tool / clear'], ['?', 'Show shortcuts']
             ];
             backdrop.innerHTML = `
-                <div class="mv-shortcuts-dialog" role="dialog" aria-modal="true" aria-label="3D Visualizer Keyboard Shortcuts">
+                <div class="mv-shortcuts-dialog">
                     <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:8px;border-bottom:1px solid var(--mv-line);">
                         <strong style="font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#34d399;">Keyboard Shortcuts &amp; Mouse</strong>
-                        <button type="button" class="mv-btn mv-btn-sm" id="mv-shortcuts-close">×</button>
+                        <button type="button" class="mv-btn mv-btn-sm" id="mv-shortcuts-close" aria-label="Close shortcuts">×</button>
                     </div>
                     <div class="mv-shortcuts-grid">
                         ${rows.map(([k, d]) => `<div class="mv-shortcut-row"><span>${esc(d)}</span><kbd>${esc(k)}</kbd></div>`).join('')}
@@ -4201,8 +4459,13 @@
                     </div>
                 </div>`;
             document.body.appendChild(backdrop);
-            backdrop.querySelector('#mv-shortcuts-close')?.addEventListener('click', () => backdrop.remove());
-            backdrop.addEventListener('click', (e) => { if (e.target === backdrop) backdrop.remove(); });
+            backdrop.addEventListener('close', () => {
+                backdrop.remove();
+                if (previous?.isConnected) previous.focus();
+            });
+            backdrop.querySelector('#mv-shortcuts-close').addEventListener('click', () => backdrop.close());
+            backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.close(); });
+            backdrop.showModal();
         }
     };
 
@@ -4233,6 +4496,7 @@
         const origProcess = global.Views.processMolVisPDB;
         global.Views.processMolVisPDB = async function (structureText, fileName, plddtScores, options) {
             const res = await origProcess.apply(this, arguments);
+            if (res === false) return false;
             if (document.getElementById('mv-workbench') && this.molecularVisualizerState.currentStructureText) {
                 try {
                     PhonosVisualizerWorkbench.onStructureLoaded(

@@ -32,6 +32,10 @@ CATALOG: List[Dict[str, Any]] = [
         "weights": "huggingface.co/facebook/esmfold_v1 (~2.7 GB)",
         "code": "github.com/facebookresearch/esm",
         "gpu": "recommended", "min_vram_gb": 8, "min_ram_gb": 16,
+        # Loading holds the 3B-parameter ESM-2 stack in full precision before .cuda(): about 16 GB of host RAM at the peak.
+        # Without this the GPU default (half of min_ram_gb, +25 %) was a 10 GB limit and the container was OOM-killed
+        # while loading (FyreFly Cloud, 2026-12-18: jobs stuck at 97 %, then 409 model_unavailable).
+        "gpu_host_ram_gb": 24,
         "cpu_note": "Runs on CPU for short sequences (minutes per structure).",
         "disk_gb": 12,
         "deployable": True,
@@ -153,7 +157,7 @@ CATALOG: List[Dict[str, Any]] = [
     },
     {
         "id": "alphafold2",
-        "name": "AlphaFold2 (ColabFold)",
+        "name": "ColabFold (AlphaFold2)",
         "task": "Protein structure with MSAs",
         "builtin_ids": ["alphafold2", "type-2"],
         "api_path": "/biology/deepmind/alphafold2",

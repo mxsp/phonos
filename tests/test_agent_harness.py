@@ -242,7 +242,7 @@ from phonos_app.helpers.database import get_db  # noqa: E402
 
 
 @pytest.fixture()
-def client(monkeypatch, tmp_path):
+def client(monkeypatch, tmp_path, isolated_chat_warmup):
     monkeypatch.setitem(app.config, "ENABLE_COPILOT_ENV", True)
     monkeypatch.setenv("PHONOS_DATA_DIR", str(tmp_path / "data"))
     for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "PHONOS_AGENT_API_KEY", "AGENT_API_KEY",
@@ -752,3 +752,15 @@ def test_hindsight_reviewer_can_be_switched_off(client, monkeypatch):
     chat_id = client.post("/api/agent/chats", json={}).get_json()["chat"]["id"]
     events = _events(client.post(f"/api/agent/chats/{chat_id}/messages", json={"message": "hi"}).get_data(as_text=True))
     assert not [e for e in events if e["type"] == "hindsight"] and "error" not in [e["type"] for e in events]
+
+
+def test_text_call_order_batch_and_code_literals():
+    code = 'print("x,]", "y, }")'
+    batch = [{"name": "run_python", "arguments": {"code": code}},
+             {"name": "calculate", "arguments": {"expression": "2"}}]
+    text = '<function=calculate>{"expression":"1"}</function>\n<tool_call>' + json.dumps(batch) + '</tool_call> tail'
+    clean, calls = toolcalls.extract_text_calls(text, {"calculate", "run_python"})
+    assert clean == "tail"
+    assert [json.loads(c["function"]["arguments"]) for c in calls] == [
+        {"expression": "1"}, {"code": code}, {"expression": "2"}]
+    assert toolcalls.parse_arguments('{"code":"print([1,])",}')["code"] == "print([1,])"

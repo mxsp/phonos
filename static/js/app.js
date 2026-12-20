@@ -20695,6 +20695,13 @@ if signature == expected:
         const state = this.molecularVisualizerState;
         if (!state) return;
 
+        this.cancelMolVisLayerUpdates();
+        state._interactionRenderToken = (state._interactionRenderToken || 0) + 1;
+        state.currentLigandDiagram = null;
+        state._editingEntry = null;
+        state._mapLigandCount = null;
+        state._ligandDiagram = null;
+        state._atomCache = null;
         // Drop the full-frame class from the content area so subsequent views
         // get the normal padded/scrollable layout back.
         if (this.contentArea) this.contentArea.classList.remove('mol-vis-active');
@@ -24498,6 +24505,8 @@ if signature == expected:
                 const toggle = e.target.closest('[data-layer-toggle]');
                 if (toggle) {
                     const k = toggle.dataset.layerToggle;
+                    if (state.activeStylePreset === 'pocket') this.toggleMolVis3DBonds(false);
+                    state.activeStylePreset = '';
                     layers[k].on = !layers[k].on;
                     toggle.classList.toggle('active', layers[k].on);
                     this.applyMolVisDisplayLayers();
@@ -24630,7 +24639,15 @@ if signature == expected:
                 }
             }
         });
-        document.getElementById('mol-vis-undock-diagram-btn')?.addEventListener('click', () => this.toggleMolVisDiagramDock(false));
+        document.getElementById('mol-vis-undock-diagram-btn')?.addEventListener('click', () => {
+            this.toggleMolVisDiagramDock(false);
+            if (document.getElementById('mv-workbench')) {
+                const inspector = document.getElementById('mol-vis-sidebar');
+                if (inspector?.classList.contains('is-collapsed')) document.getElementById('mv-toggle-inspector-btn')?.click();
+                window.PhonosVisualizerWorkbench?.switchInspectorTab('ligand');
+                document.querySelector('[data-mv-tab="ligand"]')?.focus({preventScroll:true});
+            }
+        });
         document.getElementById('mol-vis-diagram-split-btn')?.addEventListener('click', () => this.toggleMolVisDiagramDock());
         document.getElementById('mol-vis-diagram-3d-sync-btn')?.addEventListener('click', () => this.toggleMolVis3DBonds());
 
@@ -24730,8 +24747,11 @@ if signature == expected:
                 const v = state.viewer;
                 if (!v || typeof v.setActiveEntry !== 'function') return;
                 if (!v.setActiveEntry(id)) return;
+                this.syncMolVisEditTarget();
+                window.PhonosVisualizerWorkbench?.syncSceneBadge?.();
                 sceneTree.querySelectorAll('[data-scene-row]').forEach((row) => {
                     row.classList.toggle('is-active', row.dataset.sceneRow === id);
+                    row.querySelector('.mv-scene-item-name')?.setAttribute('aria-pressed', String(row.dataset.sceneRow === id));
                 });
                 // The appearance panel edits one structure; re-render so its controls
                 // reflect the entry that is now being edited.
@@ -24748,12 +24768,25 @@ if signature == expected:
                 const styleSel = e.target.closest('[data-scene-style]');
                 if (styleSel && typeof v.setStructureStyle === 'function') {
                     markActive(styleSel.dataset.sceneStyle);
-                    v.setStructureStyle(styleSel.dataset.sceneStyle, { style: styleSel.value });
+                    this.cancelMolVisLayerUpdates();
+                    if (state.activeStylePreset === 'pocket') this.toggleMolVis3DBonds(false);
+                    state.activeStylePreset = '';
+                    const layers = this.ensureMolVisDisplayLayers();
+                    const selected = styleSel.value === 'ball-and-stick' ? 'stick' : styleSel.value;
+                    const entry = v.getActiveEntry();
+                    this.molVisLayerOrder.forEach(k => { layers[k].on = k === selected; });
+                    Object.assign(layers[selected], { opacity: entry.opacity ?? 1, color: entry.color || null });
+                    this.refreshMolVisAppearancePanel();
+                    this.applyMolVisDisplayLayers();
                     return;
                 }
                 const colorInp = e.target.closest('[data-scene-color]');
                 if (colorInp && typeof v.setStructureColor === 'function') {
                     markActive(colorInp.dataset.sceneColor);
+                    const layers = this.ensureMolVisDisplayLayers();
+                    for (const layer of Object.values(layers)) if (layer.on) layer.color = colorInp.value;
+                    state.activeStylePreset = '';
+                    this.refreshMolVisAppearancePanel();
                     v.setStructureColor(colorInp.dataset.sceneColor, colorInp.value);
                 }
             });
@@ -24765,6 +24798,9 @@ if signature == expected:
                     const valLbl = sceneTree.querySelector(`[data-scene-opval="${CSS.escape(opRange.dataset.sceneOp)}"]`);
                     if (valLbl) valLbl.textContent = `${pct}%`;
                     markActive(opRange.dataset.sceneOp);
+                    const layers = this.ensureMolVisDisplayLayers();
+                    for (const layer of Object.values(layers)) if (layer.on) layer.opacity = pct / 100;
+                    this.refreshMolVisAppearancePanel();
                     if (typeof v.setStructureOpacity === 'function') {
                         v.setStructureOpacity(opRange.dataset.sceneOp, pct / 100);
                     } else if (typeof v.setStructureStyle === 'function') {
@@ -24783,13 +24819,15 @@ if signature == expected:
                 }
                 const rmBtn = e.target.closest('[data-scene-remove]');
                 if (rmBtn && typeof v.removeStructure === 'function') {
-                    await v.removeStructure(rmBtn.dataset.sceneRemove);
+                    if (!await v.removeStructure(rmBtn.dataset.sceneRemove)) {
+                        Toast.error('Unable to remove the selected file.');
+                    }
                     this.refreshMolVisSceneTree();
                     return;
                 }
                 // Clicking anywhere else on the row selects it as the edit target.
                 const row = e.target.closest('[data-scene-row]');
-                if (row) markActive(row.dataset.sceneRow);
+                if (row && !e.target.closest('[data-scene-vis], [data-scene-align]')) markActive(row.dataset.sceneRow);
             });
         }
 
@@ -28343,6 +28381,12 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                 }
             }
 
+            this.cancelMolVisLayerUpdates();
+            this.toggleMolVis3DBonds(false);
+            state._editingEntry = state.viewer.getActiveEntry?.();
+            state._atomCache = null;
+            state.activeStylePreset = '';
+            state.displayLayers = state.ligandDisplay = null;
             state.currentStructureText = structureText;
             state.currentStructureName = fileName;
             state.addedLigands = [];
@@ -28445,6 +28489,45 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     },
 
     // Apply a 1-click scientific style preset across layers, quality, coloring & pocket focus.
+    cancelMolVisLayerUpdates() {
+        const state = this.molecularVisualizerState;
+        if (state._layerUpdateRaf) cancelAnimationFrame(state._layerUpdateRaf);
+        state._layerUpdateRaf = null;
+        state._layerUpdatePending = {};
+    },
+
+    // Keep the primary file intact for exports. Only the editor and map follow selection.
+    syncMolVisEditTarget() {
+        const state = this.molecularVisualizerState;
+        const entry = state.viewer?.getActiveEntry?.();
+        if (!entry || entry === state._editingEntry) return;
+        this.cancelMolVisLayerUpdates();
+        this.toggleMolVis3DBonds(false);
+        const previous = state._editingEntry;
+        if (previous) {
+            previous.editorState = {
+                displayLayers: state.displayLayers, ligandDisplay: state.ligandDisplay,
+                activeStylePreset: state.activeStylePreset, colorScheme: state.colorScheme,
+                interactionLigandKey: state.interactionLigandKey
+            };
+        }
+        state._editingEntry = entry;
+        state._pendingPocket = false;
+        if (entry.editorState) Object.assign(state, entry.editorState);
+        else {
+            state.displayLayers = state.ligandDisplay = null;
+            state.activeStylePreset = '';
+            state.interactionLigandKey = null;
+            state.colorScheme = 'chainid';
+            const layers = this.ensureMolVisDisplayLayers();
+            const key = entry.style === 'ball-and-stick' ? 'stick' : entry.style;
+            for (const k of this.molVisLayerOrder) layers[k].on = k === (layers[key] ? key : 'cartoon');
+            Object.assign(layers[key] || layers.cartoon, {color: entry.color || null, opacity: entry.opacity ?? 1});
+        }
+        this.refreshMolVisAppearancePanel();
+        this.renderMolVisInteractionDiagram();
+    },
+
     async applyMolVisStylePreset(preset) {
         const state = this.molecularVisualizerState;
         const v = state.viewer;
@@ -28456,7 +28539,11 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
         this.molVisLayerOrder.forEach((k) => { layers[k].on = false; layers[k].color = null; layers[k].opacity = 1; });
         ld.on = true; ld.style = 'ball-and-stick'; ld.color = null; ld.opacity = 1;
+        this.cancelMolVisLayerUpdates();
+        if (state.activeStylePreset === 'pocket' && preset !== 'pocket') this.toggleMolVis3DBonds(false);
+        v.clearStyleFocus?.();
         state.activeStylePreset = preset;
+        state._pendingPocket = preset === 'pocket' && !state.currentLigandDiagram;
 
         if (preset === 'confidence') {
             layers.cartoon.on = true;
@@ -28494,7 +28581,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         this.refreshMolVisAppearancePanel();
         this.applyMolVisDisplayLayers();
         document.querySelectorAll('[data-vis-preset]').forEach((b) => b.classList.toggle('active', b.dataset.visPreset === preset));
-        if (preset === 'pocket' && state.currentLigandDiagram && !state.show3DBonds) {
+        if (preset === 'pocket' && state.currentLigandDiagram?.interactions?.length && !state.show3DBonds) {
             this.toggleMolVis3DBonds(true);
         }
     },
@@ -29012,7 +29099,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
         const filtersEl = document.getElementById('mol-vis-int-filters');
         if (filtersEl) filtersEl.open = !open;
-        if (state._ligandDiagram && typeof state._ligandDiagram.render === 'function') {
+        if (state.currentLigandDiagram && state._ligandDiagram && typeof state._ligandDiagram.render === 'function') {
             try { state._ligandDiagram.render(); } catch (e) {}
         }
     },
@@ -29023,6 +29110,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const v = state.viewer;
         const next = typeof forceState === 'boolean' ? forceState : !state.show3DBonds;
         state.show3DBonds = next;
+        if (!next) state._pendingPocket = false;
         document.getElementById('mol-vis-3d-bonds-btn')?.classList.toggle('active', next);
         document.getElementById('mol-vis-diagram-3d-sync-btn')?.classList.toggle('active', next);
         if (!v) return;
@@ -29032,12 +29120,13 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             return;
         }
         let payload = state.currentLigandDiagram;
-        if ((!payload || !payload.interactions || !payload.interactions.length) && state.currentStructureText) {
+        if (!payload && state.currentStructureText) {
             const atoms0 = this.collectMolVisAllAtoms();
             const ligs0 = this.detectMolVisLigands(atoms0);
             if (ligs0.length) {
+                // The completed render owns the draw, including cancellation and empty results.
                 await this.renderMolVisInteractionDiagram();
-                payload = state.currentLigandDiagram;
+                return;
             }
         }
         if (!payload || !payload.interactions || !payload.interactions.length) {
@@ -29054,7 +29143,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const lig = ligands.find((l) => l.key === state.interactionLigandKey) || ligands[0] || null;
         if (typeof v.showInteractionContacts3D === 'function') {
             const count = await v.showInteractionContacts3D(visibleInteractions, lig);
-            if (typeof Toast !== 'undefined' && count > 0) {
+            if (state.show3DBonds && state.currentLigandDiagram === payload && typeof Toast !== 'undefined' && count > 0) {
                 Toast.success(`Rendered ${count} 3D interaction bond${count === 1 ? '' : 's'}`);
             }
         }
@@ -29240,7 +29329,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         // to the fast native preset, which is significantly cheaper.
         const hasCustom = (l) => l && (l.color || (l.opacity != null && l.opacity < 0.999));
         const ligandCustom = ld && (hasCustom(ld) || (ld.style && ld.style !== 'ball-and-stick'));
-        const needsOverlay = multiEntry
+        const needsOverlay = multiEntry || !single || ld?.on === false
             || activeKeys.length > 1
             || activeKeys.some((k) => hasCustom(layers[k]))
             || ligandCustom
@@ -29250,7 +29339,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             // When skipStyleReload is true AND overlay reps already exist for the
             // structure being edited, update the theme in-place via Mol*'s
             // representation transform API instead of clearing and rebuilding.
-            if (opts.skipStyleReload && typeof v.hasDisplayLayer === 'function') {
+            if (opts.skipStyleReload && !multiEntry && typeof v.hasDisplayLayer === 'function') {
                 const reps = v._activeLayerReps ? v._activeLayerReps() : null;
                 if (reps && Object.keys(reps).length > 0) {
                     try { v.updateDisplayLayerColorTheme(scheme, layers, ld); return; }
@@ -29260,7 +29349,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             const layerArr = this.molVisLayerOrder.map((k) => ({
                 type: k, on: !!layers[k].on, opacity: layers[k].opacity, color: layers[k].color
             }));
-            try { v.setDisplayLayers(layerArr, ld, scheme, entryId); return; }
+            try { return v.setDisplayLayers(layerArr, { ...ld }, scheme, entryId); }
             catch (e) { console.warn('[MolVis] setDisplayLayers failed, using native path', e); }
         }
 
@@ -30032,7 +30121,8 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const ligs = state.addedLigands || [];
         const sig = `${entry ? entry.id : 'primary'}|${base.length}|${state.currentStructureName || ''}|` +
             ligs.map((l) => `${l.format}:${(l.text || '').length}`).join(',');
-        if (state._atomCache && state._atomCache.sig === sig) {
+        if (state._atomCache && state._atomCache.sig === sig && state._atomCache.base === base &&
+            ligs.every((l, i) => state._atomCache.sources[i] === l.text)) {
             return state._atomCache.atoms;
         }
         const atoms = [];
@@ -30051,7 +30141,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             else if (/(^|\n)\s*(data_|loop_)/.test(t.slice(0, 2000))) this._parseCifAtoms(t, atoms);
             else this._parsePdbAtoms(t, atoms);
         });
-        state._atomCache = { sig, atoms };
+        state._atomCache = { sig, atoms, base, sources: ligs.map(l => l.text) };
         return atoms;
     },
 
@@ -30451,6 +30541,17 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         state._diagramHighlightActive = false;
     },
 
+    syncMolVisMapControls() {
+        const payload = this.molecularVisualizerState.currentLigandDiagram;
+        const ready = !!payload;
+        document.querySelectorAll('#mol-vis-diagram-host [data-lid-act], #mol-vis-split-focus-pocket-btn').forEach(button => {
+            button.disabled = !ready;
+        });
+        document.querySelectorAll('#mol-vis-3d-bonds-btn, #mol-vis-diagram-3d-sync-btn').forEach(button => {
+            button.disabled = !payload?.interactions?.length;
+        });
+    },
+
     async renderMolVisInteractionDiagram() {
         const wrap = document.getElementById('mol-vis-interaction-diagram');
         const sel = document.getElementById('mol-vis-interaction-ligand');
@@ -30459,9 +30560,18 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         if (!wrap) return;
 
         const state = this.molecularVisualizerState;
+        const renderToken = (state._interactionRenderToken = (state._interactionRenderToken || 0) + 1);
+        const entry = state.viewer?.getActiveEntry?.();
         const diagram = this.ensureMolVisLigandDiagram();
+        state.currentLigandDiagram = null;
+        this.syncMolVisMapControls();
+        diagram?.setData(null);
+        if (legend) legend.textContent = '';
+        if (sourceNote) sourceNote.textContent = '';
+        this.renderMolVisLigandAnalytics(null);
+        if (state.show3DBonds) state.viewer?.clearInteractionContacts3D?.();
         const resetPanels = (message) => {
-            if (diagram) diagram.setData(null);
+            this.toggleMolVis3DBonds(false);
             wrap.textContent = '';
             const note = document.createElement('div');
             note.className = 'lid-empty';
@@ -30480,7 +30590,10 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
 
         const atoms = this.collectMolVisAllAtoms();
         const ligands = this.detectMolVisLigands(atoms);
+        state._mapLigandCount = ligands.length;
+        window.PhonosVisualizerWorkbench?._updateTabBadges?.();
         if (!ligands.length) {
+            state.interactionLigandKey = null;
             if (sel) { sel.innerHTML = '<option value="">No ligands</option>'; sel.disabled = true; }
             resetPanels('No ligand detected. Add one in the Ligands panel, or load a protein–ligand complex.');
             return;
@@ -30500,10 +30613,6 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const ligand = ligands.find((l) => l.key === ligandKey) || ligands[0];
         const opts = this.ensureMolVisInteractionOptions();
 
-        // A render can be re-triggered (ligand switch, cutoff drag) before this
-        // async fetch resolves - stamp+check a token so a slow, stale response
-        // cannot clobber a newer selection's result.
-        const renderToken = (state._interactionRenderToken = (state._interactionRenderToken || 0) + 1);
         wrap.textContent = '';
         const pending = document.createElement('div');
         pending.className = 'lid-empty';
@@ -30511,7 +30620,8 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         wrap.appendChild(pending);
 
         const payload = await this.fetchMolVisLigandDiagram(ligand, opts.cutoff);
-        if (state._interactionRenderToken !== renderToken) return;   // superseded
+        if (state._interactionRenderToken !== renderToken || !wrap.isConnected ||
+            entry !== state.viewer?.getActiveEntry?.()) return;
 
         if (!payload) {
             resetPanels('Interaction analysis is unavailable for this structure.');
@@ -30523,15 +30633,17 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         }
 
         state.currentLigandDiagram = payload;
+        this.syncMolVisMapControls();
         if (diagram) {
             diagram.setTypeFilter(opts.types);
             diagram.setData(payload);
             this.renderMolVisDiagramLegend(diagram);
         }
         this.renderMolVisLigandAnalytics(payload);
-        if (state.show3DBonds) {
-            try { this.toggleMolVis3DBonds(true); } catch (e) {}
+        if (state.show3DBonds || (state.activeStylePreset === 'pocket' && state._pendingPocket)) {
+            this.toggleMolVis3DBonds(!!payload.interactions?.length);
         }
+        state._pendingPocket = false;
 
         if (sourceNote) {
             sourceNote.className = 'lid-source-note';
@@ -30560,7 +30672,8 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     // payload, {error} for a reportable failure, or null when unavailable.
     async fetchMolVisLigandDiagram(ligand, cutoff) {
         const state = this.molecularVisualizerState;
-        const structureText = state.currentStructureText;
+        const entry = state.viewer?.getActiveEntry?.();
+        const structureText = entry && !entry.isPrimary ? entry.rawData : state.currentStructureText;
         if (!structureText) return null;
 
         const structureFormat = /(^|\n)\s*(data_|loop_)|_atom_site\./.test(structureText.slice(0, 4000))

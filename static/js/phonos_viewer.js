@@ -2226,6 +2226,7 @@
             });
         }, false).catch(function (error) {
             self._sceneEntries = self._sceneEntries.filter(function (row) { return row !== entry; });
+            self._appendedRaw = (self._appendedRaw || []).filter(function (item) { return item.entryId !== entry.id; });
             throw error;
         });
     };
@@ -2437,7 +2438,7 @@
             var builders = plugin.builders.structure;
             // clear() drops every representation of this structure, including any
             // overlay-layer reps, so the per-entry layer registry must be reset too.
-            if (entry) entry._layerReps = {};
+            if (entry) { entry._layerReps = {}; entry._displayConfig = null; }
             if (entry && entry.id === self.getActiveEntryId()) self._layerReps = {};
             return plugin.managers.structure.component.clear([struct]).then(function () {
                 return builders.tryCreateComponentStatic(struct.cell, 'polymer').then(function (poly) {
@@ -2518,24 +2519,27 @@
         var resolved = this._resolveMolstarStructure(idOrIndex);
         if (!resolved.plugin || !resolved.struct) return Promise.resolve(false);
         if (resolved.entry && resolved.entry.isPrimary) return Promise.resolve(false);
-        if (resolved.entry && resolved.entry.id === this._activeEntryId) {
-            // The edit target is going away — fall back to the primary structure.
-            var primary = null;
-            (this._sceneEntries || []).forEach(function (e) { if (e.isPrimary) primary = e; });
-            this._activeEntryId = primary ? primary.id : null;
-        }
-        if (resolved.index >= 0) {
-            this._sceneEntries.splice(resolved.index, 1);
-        }
-        if (this._appendedRaw && resolved.entry) {
-            this._appendedRaw = this._appendedRaw.filter(function (item) {
-                return item.data !== resolved.entry.rawData;
-            });
-        }
         var self = this;
-        return Promise.resolve(resolved.plugin.managers.structure.hierarchy.remove([resolved.struct], false))
-            .then(function () { self._syncSceneStructureIndexes(); return true; })
-            .catch(function () { return false; });
+        var entry = resolved.entry;
+        if (!entry) return Promise.resolve(false);
+        // Resolve again after pending style changes. The live hierarchy may have
+        // shifted since the click, and two entries may contain identical data.
+        return this._queueVisualUpdate(async function () {
+            if (self.getSceneEntry(entry.id) !== entry) return false;
+            var live = self._resolveMolstarStructure(entry.id);
+            if (!live.struct) return false;
+            await live.plugin.managers.structure.hierarchy.remove([live.struct], false);
+            self._sceneEntries = self._sceneEntries.filter(function (row) { return row !== entry; });
+            self._appendedRaw = (self._appendedRaw || []).filter(function (item) {
+                return item.entryId !== entry.id;
+            });
+            self.getActiveEntryId();
+            self._syncSceneStructureIndexes();
+            return true;
+        }, false).catch(function (error) {
+            console.warn('[PhonosViewer] Remove failed', error);
+            return false;
+        });
     };
 
     /* Replace an overlay structure's coordinates in-place (e.g., after C-alpha
@@ -2558,7 +2562,7 @@
         };
         if (this._appendedRaw) {
             for (var i = 0; i < this._appendedRaw.length; i++) {
-                if (this._appendedRaw[i].data === entry.rawData) {
+                if (this._appendedRaw[i].entryId === entry.id) {
                     this._appendedRaw[i].data = newData;
                     this._appendedRaw[i].format = fmt;
                     break;
@@ -3503,6 +3507,7 @@
             }
         }
         return this._queueVisualUpdate(function () {
+            if (targetEntry && self.getSceneEntry(targetEntry.id) !== targetEntry) return false;
             return self._applyDisplayLayers(layers, ligandLayer, colorScheme, entryId);
         }, false);
     };
@@ -3624,7 +3629,10 @@
         return Promise.resolve(run).then(function () {
             // Record the reps for the structure that was actually rebuilt so
             // in-place opacity/colour edits target the right entries.
-            if (targetEntry) targetEntry._layerReps = repStore;
+            if (targetEntry) {
+                targetEntry._layerReps = repStore;
+                if (targetEntry.visible === false) self.setStructureVisible(targetEntry.id, false);
+            }
             if (!targetEntry || targetEntry.id === self.getActiveEntryId() || resolved.index === 0) {
                 self._layerReps = repStore;
             }
@@ -3639,18 +3647,14 @@
             self._fireLoaded();
             var colorPromise = Promise.resolve(true);
             if (isPrimaryTarget) {
-                // Rebuilding the reps clears any prior overpaint. Dispatch to the
-                // exact overpaint worker for pLDDT / charge / B-factor; otherwise
-                // drop stale overpaint. Never call clearSelection() for an overlay:
-                // it would strip the primary structure's colours instead.
+                // Rebuilding removes old overpaint as part of the representation.
+                // PDBe clearSelection would traverse already-deleted refs here.
                 if (OVERPAINT_SCHEMES[colorScheme]) {
                     try {
                         if (colorScheme === 'charge') colorPromise = self._doChargeColoring(true);
                         else if (colorScheme === 'bfactor') colorPromise = self._doBFactorColoring(true);
                         else colorPromise = self._doConfidenceColoring(true);
                     } catch (e) {}
-                } else {
-                    try { self.instance.visual.clearSelection(); } catch (e) {}
                 }
                 // Re-apply any hidden chains if the user hid chains before restyling.
                 if (self._hiddenChains && Object.keys(self._hiddenChains).length) {
@@ -3662,7 +3666,7 @@
             // other structures from their own recorded appearance — after the
             // overpaint worker has finished — so each keeps its own colours.
             return Promise.resolve(colorPromise).catch(function () {}).then(function () {
-                if (!isPrimaryTarget) return true;
+                if (!isPrimaryTarget || !OVERPAINT_SCHEMES[colorScheme]) return true;
                 return self._restoreOtherEntryAppearance(targetEntry).then(function () { return true; });
             });
         }).catch(function (e) {
@@ -3771,6 +3775,8 @@
             : COLOR_THEME_MAP_ENTRY[scheme]) || 'chain-id';
         var reps = this._activeLayerReps();
         var keys = Object.keys(reps);
+        var previousScheme = entry && entry._displayConfig && entry._displayConfig.colorScheme;
+        if (entry && entry._displayConfig) entry._displayConfig.colorScheme = scheme;
         var promises = [];
         for (var i = 0; i < keys.length; i++) {
             var key = keys[i];
@@ -3809,8 +3815,9 @@
                 if (scheme === 'bfactor') return self._doBFactorColoring(true);
                 return self._doConfidenceColoring(true);
             }
+            if (!OVERPAINT_SCHEMES[previousScheme]) return true;
             return self._queueVisualUpdate(function () {
-                try { self.instance.visual.clearSelection(); } catch (e) {}
+                return self.instance.visual.clearSelection();
             }, false);
         });
     };
@@ -4621,10 +4628,22 @@
         }, false);
     };
 
+    PhonosViewer.prototype.clearStyleFocus = function () {
+        var self = this;
+        return this._queueVisualUpdate(function () {
+            var structure = self.instance.plugin.managers.structure;
+            if (structure.focus && structure.focus.clear) structure.focus.clear();
+            if (self.instance.visual.clearHighlight) self.instance.visual.clearHighlight();
+        }, false);
+    };
+
     PhonosViewer.prototype.clearInteractionContacts3D = function () {
-        var refs = (this._interactionBondRefs || []).splice(0);
-        if (refs.length) return this._deleteStateRefs(refs);
-        return Promise.resolve(false);
+        // Read refs inside the same queue as creation so a late draw cannot survive a clear.
+        var self = this;
+        return this._queueVisualUpdate(function () {
+            var refs = (self._interactionBondRefs || []).splice(0);
+            return refs.length ? self._deleteStateRefs(refs) : false;
+        }, false);
     };
 
     PhonosViewer.prototype._focusLociRep = function (loci) {

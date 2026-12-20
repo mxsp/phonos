@@ -750,6 +750,8 @@
         },
 
         cleanup() {
+            this._restoreSequence = false;
+            this._autoCollapsedFor2D = false;
             this._stopModelPlayback();
             this._leftNav?.destroy();
             this._rightNav?.destroy();
@@ -1330,13 +1332,13 @@
                                         <div style="display:flex;flex-direction:column;gap:7px;" id="mol-vis-diagram-host">
                                             <div style="display:grid;grid-template-columns:1fr 118px;gap:8px;align-items:end;">
                                                 <div>
-                                                    <label class="mv-label">Ligand</label>
+                                                    <label class="mv-label" for="mol-vis-interaction-ligand">Ligand</label>
                                                     <select class="mv-select" id="mol-vis-interaction-ligand">
                                                         <option value="">No ligands</option>
                                                     </select>
                                                 </div>
                                                 <div>
-                                                    <label class="mv-label">Cutoff · <span id="mol-vis-interaction-cutoff-val">4.0</span> Å</label>
+                                                    <label class="mv-label" for="mol-vis-interaction-cutoff">Cutoff · <span id="mol-vis-interaction-cutoff-val">4.0</span> Å</label>
                                                     <input type="range" id="mol-vis-interaction-cutoff" min="3.5" max="6" step="0.5" value="4" style="width:100%;accent-color:#10b981;">
                                                 </div>
                                             </div>
@@ -1613,6 +1615,17 @@
             // --- Inspector Tabs ---
             root.querySelectorAll('[data-mv-tab]').forEach((btn) => {
                 btn.addEventListener('click', () => this.switchInspectorTab(btn.dataset.mvTab));
+                btn.addEventListener('keydown', (event) => {
+                    const tabs = Array.from(root.querySelectorAll('[data-mv-tab]'));
+                    const i = tabs.indexOf(btn);
+                    const next = { ArrowRight: i+1, ArrowLeft: i-1, Home: 0, End: tabs.length-1 }[event.key];
+                    if (next == null) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const target = tabs[(next + tabs.length) % tabs.length];
+                    this.switchInspectorTab(target.dataset.mvTab);
+                    target.focus();
+                });
             });
             root.querySelectorAll('[data-mv-an-tab]').forEach((btn) => {
                 btn.addEventListener('click', () => this.switchAnalysisSubtab(btn.dataset.mvAnTab));
@@ -1791,6 +1804,7 @@
             });
             document.getElementById('mv-shortcuts-btn')?.addEventListener('click', () => this.openShortcutsModal());
             document.getElementById('mol-vis-hud-add-file')?.addEventListener('click', () => views.openMolVisAddStructureModal('project'));
+            views.syncMolVisMapControls();
             document.getElementById('mol-vis-dock-diagram-btn')?.addEventListener('click', () => views.toggleMolVisDiagramDock());
             document.getElementById('mol-vis-3d-bonds-btn')?.addEventListener('click', () => views.toggleMolVis3DBonds());
             document.getElementById('mol-vis-split-focus-pocket-btn')?.addEventListener('click', () => {
@@ -2253,6 +2267,12 @@
         onAppearanceChanged() {
             this.renderColorLegend();
             this._syncTopbarPresetHighlight();
+            const entry = this._views?.molecularVisualizerState?.viewer?.getActiveEntry?.();
+            if (entry) {
+                const row = document.querySelector('[data-scene-row="' + CSS.escape(entry.id) + '"]');
+                const style = row?.querySelector('[data-scene-style]');
+                if (style && entry.style) style.value = entry.style;
+            }
         },
 
         /* ==================================================================
@@ -2274,7 +2294,8 @@
             if (tab === 'analysis' && this._activeAnalysisSubtab === 'plots') {
                 setTimeout(() => this._renderPlotsSafe(), 40);
             }
-            if (tab === 'ligand' && this._views?.molecularVisualizerState?._ligandDiagram) {
+            if (tab === 'ligand' && this._views?.molecularVisualizerState?.currentLigandDiagram &&
+                this._views.molecularVisualizerState._ligandDiagram) {
                 try { this._views.molecularVisualizerState._ligandDiagram.render(); } catch (e) {}
             }
         },
@@ -2301,7 +2322,7 @@
                 ? state.viewer.getSceneEntries() : [];
             const meas = state.viewer && typeof state.viewer.getMeasurements === 'function'
                 ? state.viewer.getMeasurements() : [];
-            const ligs = (state.structureLigands || []).length + (state.addedLigands || []).length;
+            const ligs = state._mapLigandCount ?? ((state.structureLigands || []).length + (state.addedLigands || []).length);
             const bScene = document.getElementById('mv-badge-scene');
             const bInsp = document.getElementById('mv-badge-inspect');
             const bLig = document.getElementById('mv-badge-ligand');
@@ -2349,6 +2370,9 @@
                 views.molVisLayerOrder.forEach((k) => { layers[k].on = false; layers[k].color = null; layers[k].opacity = 1; });
                 layers.cartoon.on = true;
                 state.colorScheme = 'chainid';
+                views.cancelMolVisLayerUpdates();
+                if (state.activeStylePreset === 'pocket') views.toggleMolVis3DBonds(false);
+                v.clearStyleFocus?.();
                 state.activeStylePreset = 'publication';
                 state.userPickedColor = true;
                 if (typeof v.setBackgroundPreset === 'function') v.setBackgroundPreset('light');
@@ -2642,6 +2666,19 @@
            Scene Objects Tree (with Kabsch Cα Structural Superposition + RMSD!)
            ================================================================== */
 
+        syncSceneBadge() {
+            const state = this._views?.molecularVisualizerState;
+            const entry = state?.viewer?.getActiveEntry?.();
+            if (!entry) return;
+            const label = entry.isPrimary ? state.currentStructureName || entry.label : entry.label;
+            this._updateTopbarBadge(label);
+            const meta = document.getElementById('mv-struct-meta');
+            if (meta && !entry.isPrimary) meta.textContent = 'Overlay';
+            const badge = document.getElementById('mv-struct-badge');
+            if (badge) badge.title = 'Editing ' + label;
+            this.renderColorLegend();
+        },
+
         renderSceneTree() {
             const views = this._views;
             const tree = document.getElementById('mol-vis-scene-tree');
@@ -2651,6 +2688,10 @@
             if (!tree) return;
 
             const entries = (v && typeof v.getSceneEntries === 'function') ? v.getSceneEntries() : [];
+            if (entries.length) {
+                views.syncMolVisEditTarget();
+                this.syncSceneBadge();
+            }
             if (countEl) countEl.textContent = entries.length ? `(${entries.length})` : '';
             if (bulkEl) bulkEl.style.display = entries.length > 1 ? 'grid' : 'none';
             this._updateTabBadges();
@@ -2681,9 +2722,9 @@
                 return `
                     <div class="mv-scene-item${e.id === activeId ? ' is-active' : ''}" data-scene-row="${esc(e.id)}">
                         <div class="mv-scene-item-top">
-                            <input type="checkbox" data-scene-vis="${esc(e.id)}" ${e.visible !== false ? 'checked' : ''} title="Show / hide" style="accent-color:#10b981;">
+                            <input type="checkbox" data-scene-vis="${esc(e.id)}" ${e.visible !== false ? 'checked' : ''} aria-label="Show ${esc(e.label)}" title="Show / hide">
                             <div style="min-width:0;">
-                                <div class="mv-scene-item-name" title="${esc(e.label)}">${esc(e.label)}</div>
+                                <button type="button" class="mv-scene-item-name" aria-pressed="${e.id === activeId}" title="Edit ${esc(e.label)}">${esc(e.label)}</button>
                                 <div class="mv-scene-item-sub">
                                     <span>${esc((e.format || 'pdb').toUpperCase())}${e.isPrimary ? ' · Primary' : ' · Overlay'}</span>
                                     ${rmsdHtml}
@@ -2691,8 +2732,8 @@
                             </div>
                             <div style="display:flex;gap:3px;">
                                 ${e.isPrimary ? '' : `<button type="button" class="mv-btn mv-btn-sm mv-btn-primary" data-scene-align="${esc(e.id)}" title="Superpose onto Primary via Kabsch Cα alignment">Align</button>`}
-                                <button type="button" class="mv-btn mv-btn-sm" data-scene-focus="${esc(e.id)}" title="Zoom to structure">Fit</button>
-                                ${e.isPrimary ? '' : `<button type="button" class="mv-btn mv-btn-sm mv-btn-danger" data-scene-remove="${esc(e.id)}" title="Remove">×</button>`}
+                                <button type="button" class="mv-btn mv-btn-sm" data-scene-focus="${esc(e.id)}" aria-label="Fit ${esc(e.label)}" title="Zoom to structure">Fit</button>
+                                ${e.isPrimary ? '' : `<button type="button" class="mv-btn mv-btn-sm mv-btn-danger" data-scene-remove="${esc(e.id)}" aria-label="Remove ${esc(e.label)}" title="Remove">×</button>`}
                             </div>
                         </div>
                         <div class="mv-scene-controls">
@@ -2728,6 +2769,7 @@
                     pairs: res.pairs
                 });
                 this.renderSceneTree();
+                if (v.getActiveEntryId() === entryId) this._views.renderMolVisInteractionDiagram();
                 v.resetView();
                 toast('success', `Aligned ${target.label} → RMSD ${res.rmsd.toFixed(2)} Å (${res.pairs} Cα pairs)`);
             } catch (err) {
@@ -4575,12 +4617,17 @@
                             PhonosVisualizerWorkbench._autoCollapsedFor2D = false;
                         }
                     }
-                    setTimeout(() => {
-                        window.dispatchEvent(new Event('resize'));
-                        if (splitOpen && typeof this.focusMolVisActiveLigandPocket === 'function') {
-                            this.focusMolVisActiveLigandPocket({ silent: true });
-                        }
-                    }, 80);
+                    // Docking changes layout only. Focus Pocket is an explicit action.
+                    const dock = document.getElementById('mv-seq-dock');
+                    if (splitOpen && dock && !dock.hidden && wb?.clientHeight < 740) {
+                        PhonosVisualizerWorkbench._restoreSequence = true;
+                        PhonosVisualizerWorkbench.toggleSequenceDock(false);
+                    } else if (!splitOpen && PhonosVisualizerWorkbench._restoreSequence) {
+                        PhonosVisualizerWorkbench._restoreSequence = false;
+                        PhonosVisualizerWorkbench.toggleSequenceDock(true);
+                    }
+                    btn?.setAttribute('aria-expanded', String(!insp?.classList.contains('is-collapsed')));
+                    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
                 }
                 return r;
             };

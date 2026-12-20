@@ -130,3 +130,70 @@ def test_exports_are_bounded_serialized_and_restore_settings_after_failure():
         assert.equal(values.value, original);
         assert.equal(await viewer._renderImageDataUri({}), 'opaque');
     """)
+
+
+def test_remove_only_one_copy_and_preserve_scene_on_failure():
+    run_node("""
+        const entries = [{id:'base', isPrimary:true}, {id:'one'}, {id:'two'}];
+        const viewer = Object.assign(Object.create(proto), {
+            _initialized:true, instance:{}, _activeEntryId:'two', _sceneEntries:entries,
+            _appendedRaw:[{data:'same', entryId:'one'}, {data:'same', entryId:'two'}],
+            _syncSceneStructureIndexes() {},
+            _resolveMolstarStructure(id) {
+                const entry = this.getSceneEntry(id);
+                const hierarchy = {async remove() {
+                    if (entry.id === 'one') throw Error('failed removal');
+                }};
+                return {entry, struct:{}, plugin:{managers:{structure:{hierarchy}}}};
+            }
+        });
+        assert.equal(await viewer.removeStructure('one'), false);
+        assert.equal(viewer.getSceneEntries().length,3);
+        assert.equal(viewer.getActiveEntryId(),'two');
+        assert.equal(await viewer.removeStructure('two'), true);
+        assert.deepEqual(viewer._appendedRaw.map(i => i.entryId),['one']);
+        assert.deepEqual(viewer.getSceneEntries().map(i => i.id),['base','one']);
+        assert.equal(viewer.getActiveEntryId(),'base');
+        assert.equal(await viewer.removeStructure('base'),false);
+    """)
+
+
+def test_late_bond_draw_is_cleared_in_order():
+    run_node("""
+        const removed = [];
+        const viewer = Object.assign(Object.create(proto), {
+            _initialized:true, instance:{}, _interactionBondRefs:[],
+            _deleteStateRefs(refs) { removed.push(...refs); return true; }
+        });
+        viewer._queueVisualUpdate(async () => {
+            await Promise.resolve();
+            viewer._interactionBondRefs = ['late-contact'];
+        }, false);
+        await viewer.clearInteractionContacts3D();
+        assert.deepEqual(removed, ['late-contact']);
+        assert.deepEqual(viewer._interactionBondRefs, []);
+    """)
+
+
+def test_layer_rebuild_does_not_clear_deleted_refs_or_touch_other_files():
+    run_node("""
+        const entry = {id:'base',isPrimary:true};
+        const calls = [];
+        const plugin = {
+            managers:{structure:{component:{async clear(){ calls.push('clear'); }}}},
+            builders:{structure:{
+                async tryCreateComponentStatic(){return {};},
+                representation:{async addRepresentation(){ calls.push('add');return {ref:'new'}; }}
+            }}
+        };
+        const viewer = Object.assign(Object.create(proto),{
+            instance:{plugin,visual:{clearSelection(){calls.push('stale-clear');}}},
+            _sceneEntries:[entry,{id:'overlay'}], supportsDisplayLayers:()=>true,
+            _resolveMolstarStructure:()=>({entry,struct:{cell:{}},index:0}),
+            _restoreOtherEntryAppearance(){calls.push('unrelated');return Promise.resolve();},
+            _fireLoaded(){}
+        });
+        await viewer._applyDisplayLayers([{type:'cartoon',on:true}],null,'chainid','base');
+        assert.deepEqual(calls,['clear','add']);
+        assert.equal(entry._layerReps.cartoon.ref,'new');
+    """)

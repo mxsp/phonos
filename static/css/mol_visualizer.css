@@ -1981,3 +1981,76 @@
     .mv-tool-guide { font-size: 11px; gap: 6px; }
     #mv-guide-help kbd { display: none; }
 }
+
+/* Workspace chrome uses the dashboard palette. The canvas and exported SVG keep their own colors. */
+#mv-workbench {
+    --mv-bg: var(--bg-primary, #141416);
+    --mv-panel: var(--bg-secondary, #19191c);
+    --mv-card: var(--bg-surface, #202023);
+    --mv-chrome: var(--bg-surface, #1d1d20);
+    --mv-line: var(--border-color, #343438);
+    --mv-line-strong: color-mix(in srgb, var(--mv-text) 18%, transparent);
+    --mv-accent: var(--hig-accent, #2285ed);
+    --mv-accent-light: var(--hig-accent-hover, #78b9ff);
+    --mv-accent-soft: color-mix(in srgb, var(--mv-accent) 15%, transparent);
+    --mv-accent-border: color-mix(in srgb, var(--mv-accent) 60%, transparent);
+}
+#mv-workbench :is(.mv-topbar,.mv-tool-rail,.mv-tool-guide,.mv-seq-dock-head,.mv-card-head) { background:var(--mv-chrome); }
+#mv-workbench :is(.mv-btn,.mv-tab-btn,.mol-vis-preset-btn,.mv-card-title,.mol-vis-appearance-label,.lid-filter-summary) {
+    font-family: inherit; text-transform: none; letter-spacing: normal; font-size: 12px; font-weight: 550;
+}
+#mv-workbench .mv-inspector-tabs { flex-basis: 42px; padding: 5px; gap: 2px; grid-template-columns: 1.15fr .85fr 1fr 1.2fr 1fr; }
+#mv-workbench .mv-tab-btn { border: 0; border-radius: 7px; padding: 0 2px; font-size: 11px; white-space: nowrap; gap: 2px; }
+#mv-workbench .mv-tab-btn.active { color:var(--mv-text); background:var(--mv-accent-soft); box-shadow:inset 0 0 0 1px var(--mv-accent-border); }
+#mv-workbench .mv-card { border-radius: 12px; }
+#mv-workbench .mv-card-title { font-weight: 650; color: var(--mv-text); font-size: 13px; }
+#mv-workbench .mv-card-title::before { display:none; }
+#mv-workbench .mv-card-head { min-height: 36px; }
+#mv-workbench .mv-scene-item { border-radius: 9px; gap: 10px; padding: 10px; background:var(--mv-bg); }
+#mv-workbench .mv-scene-item.is-active { background: var(--mv-accent-soft); border-color: var(--mv-accent-border); }
+#mv-workbench .mv-scene-item-name { display:block; text-align:left; background:none; padding:0; border:0; cursor:pointer; font-weight:600; line-height:1.35; font-family:inherit; font-size:13px; }
+#mv-workbench .mv-scene-item-name:hover { text-decoration:underline; }
+#mv-workbench .mv-scene-item-sub { font-size:11px; margin-top:3px; }
+#mv-workbench .is-active .mv-scene-item-sub::before { content:"Editing"; font-weight:600; color:var(--mv-accent-light); }
+#mv-workbench .mol-vis-preset-btn { font-size:11px; border-radius:8px; min-height:31px; background:var(--mv-bg); }
+#mv-workbench :is(.mol-vis-preset-btn,.mol-vis-layer-toggle,.mv-btn).active { background:var(--mv-accent-soft); border-color:var(--mv-accent-border); color:var(--mv-text); }
+#mv-workbench .mv-empty-card { background:var(--mv-card); border-color:var(--mv-line-strong); }
+#mv-workbench .mv-empty-card p { color:var(--mv-text-dim); }
+#mv-workbench .mv-file-types { color:var(--mv-muted); }
+#mv-workbench .mv-btn-sm { font-size:11px; }
+#mv-workbench #mol-vis-diagram-host { min-width:0; }
+#mv-workbench #mol-vis-diagram-host button { min-height:25px; font-size:11px; }
+#mv-workbench .mol-vis-diagram-split-body { overflow:auto; }
+#mv-workbench #mol-vis-interaction-diagram { border-radius:10px; }
+@container (max-width: 720px) {
+    #mv-workbench .mv-topbar .mv-btn { font-size:10px; }
+    #mv-workbench .mv-tool-guide { min-height:28px; }
+}
+#mv-workbench #mol-vis-diagram-split { background:var(--mv-card); container-type:size; }
+#mv-workbench .mol-vis-diagram-split-head > span { font:600 12px var(--font-sans,sans-serif) !important; color:var(--mv-text) !important; letter-spacing:0 !important; text-transform:none !important; }
+#mv-workbench .mol-vis-diagram-split-body #mol-vis-diagram-host { flex:none; }
+#mv-workbench .mol-vis-diagram-split #mol-vis-interaction-diagram { flex:none; min-height:180px; height:clamp(180px, calc(100cqh - 206px), 580px); }
+#mv-workbench #mol-vis-diagram-host button:disabled, #mv-workbench #mol-vis-3d-bonds-btn:disabled { opacity:.45; cursor:default; }
+/* Keep both exports together, even when the map sits in the narrower inspector. */
+#mv-workbench .lid-toolbar { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:4px; }
+#mv-workbench .lid-toolbar .lid-toolbar-spacer { display:none; }
+#mv-workbench .lid-toolbar button { grid-column:span 2; padding-inline:2px; min-width:0; }
+#mv-workbench .lid-toolbar :is([data-lid-act="reset-layout"],[data-lid-act="toggle-theme"]) { grid-column:span 3; }
+#mv-workbench .lid-toolbar [data-lid-act="toggle-dist"] { grid-column:span 1; }
+#mv-workbench .lid-toolbar #mol-vis-diagram-3d-sync-btn { grid-column:span 3; }
+@container (min-width: 600px) and (max-width: 820px) {
+    #mv-workbench .mv-stage-row:has(#mol-vis-diagram-split:not([hidden])) { flex-direction:row; }
+    #mv-workbench #mol-vis-diagram-split { flex:0 0 50% !important; min-width:0; }
+    #mv-workbench .mv-diagram-resize { display:none; }
+}
+@container (max-width: 599px) {
+    #mv-workbench #mol-vis-diagram-split { width:100% !important; max-width:100%; min-width:0; flex:0 0 50% !important; }
+    #mv-workbench .mv-diagram-resize { display:none; }
+    #mv-workbench .mv-stage-row:has(#mol-vis-diagram-split:not([hidden])) { overflow:auto; }
+    #mv-workbench .mv-stage-row:has(#mol-vis-diagram-split:not([hidden])) #mol-vis-main { flex:none; height:45%; min-height:170px; }
+    #mv-workbench #mol-vis-diagram-split:not([hidden]) { min-height:350px; }
+    #mv-workbench .mv-center-col:has(#mv-seq-dock:not([hidden])) { min-height:350px; }
+}
+@container (max-width: 355px) {
+    .mv-viewport-wrap .mv-legend-hud { max-height:30%; overflow:auto; max-width:46%; }
+}

@@ -323,6 +323,8 @@
     };
 
     LigandDiagram.prototype._showMessage = function (message) {
+        this._svg = null;
+        this._layout = null;
         if (!this.container) return;
         this.container.textContent = '';
         this.container.classList.remove('lid-theme-maestro', 'lid-theme-dark');

@@ -73,3 +73,18 @@ def test_local_release_checks_identity(monkeypatch):
         assert router._claim(42) is None
     finally:
         router._unclaim(42, new)
+
+
+def test_memory_fallback_can_accept_consecutive_turns(monkeypatch):
+    from phonos_app.app import _InMemoryRedis
+
+    memory = _InMemoryRedis()
+    monkeypatch.setattr(locks, "redis_client", lambda: memory)
+    for _ in range(2):
+        turn = router._claim(4242)
+        assert turn and not turn.owner
+        try:
+            assert router._claim(4242) is None
+        finally:
+            router._unclaim(4242, turn)
+        assert not locks.is_active(4242)

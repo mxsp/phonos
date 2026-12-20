@@ -98,6 +98,7 @@ TESTS=(
   tests/test_fyrefly_hardening.py
   tests/test_pandora_upgrades.py
   tests/test_agent_helios.py
+  tests/test_pandora_leases.py
 )
 
 failed=()

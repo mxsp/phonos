@@ -1,4 +1,4 @@
-"""Phonos platform version & release metadata."""
+"""Phonos platform version and release metadata."""
 from __future__ import annotations
 
 APP_NAME = "Phonos"

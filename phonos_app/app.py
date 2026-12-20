@@ -653,6 +653,9 @@ class _InMemoryPubSub:
 
 
 class _InMemoryRedis:
+    # The generic no-op stub must not advertise atomic Lua lease support.
+    eval = None
+
     def __init__(self) -> None:
         self._kv_store: dict[str, tuple[bytes, datetime | None]] = {}
         self._lists: dict[str, list[bytes]] = {}

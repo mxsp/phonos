@@ -56,7 +56,7 @@ def auth_google_token():
     """Verify a Google ID token (JWT) from the GIS popup flow and log in or
     register the user.
 
-    Expects a JSON body: ``{"credential": "<JWT>", "is_register": bool}``
+    Expects a JSON body: ``{"credential": "<JWT>", "is_register": bool, "accept_tos": bool}``
 
     Returns a 302 redirect on success, or a JSON error on failure.
     """
@@ -68,9 +68,13 @@ def auth_google_token():
     try:
         body = request.get_json(silent=True) or {}
         token = body.get("credential", "")
-        is_register = body.get("is_register", False)
+        is_register = body.get("is_register") is True
+        accepted = body.get("accept_tos") is True
     except Exception:
         return jsonify({"error": "Invalid request body"}), 400
+
+    if is_register and not accepted:
+        return jsonify({"error": "You must accept the Terms of Service to register."}), 400
 
     if not token:
         return jsonify({"error": "Missing credential"}), 400
@@ -111,22 +115,11 @@ def auth_google_login():
 
 @app.route("/auth/google/register")
 def auth_google_register():
-    """Initiate Google OAuth for registration (redirect fallback).
-
-    Identical to login, but sets a flag in the session so the callback knows
-    this is a *registration* flow rather than a login flow.
-    """
+    """Keep old signup links working without inferring acceptance from a GET."""
     if not google_enabled():
         return _oauth_not_available()
-
-    session["google_register_flow"] = True
-    try:
-        return google_login_redirect()
-    except Exception as e:
-        logger.error("Failed to initiate Google OAuth registration: %s", e, exc_info=True)
-        session.pop("google_register_flow", None)
-        from flask import render_template
-        return render_template("message.html", message="Failed to initiate Google sign-up. Please try again later.")
+    from flask import redirect, url_for
+    return redirect(url_for("register"))
 
 
 # ---------------------------------------------------------------------------
@@ -139,8 +132,7 @@ def auth_google_callback():
 
     Exchanges the authorisation code for user info, then either:
     * Logs the user in (existing Google-linked account), or
-    * Links the Google account to an existing email-matching account, or
-    * Creates a new account (registration flow).
+    * Links the Google account to an existing email-matching account.
 
     Returns 404 if Google OAuth has not been configured.
     """
@@ -156,8 +148,7 @@ def auth_google_callback():
         return render_template("message.html", message="Google sign-in failed. Please try again.")
 
     info = serialize_userinfo(userinfo)
-    is_register = session.pop("google_register_flow", False)
-    return _handle_google_user(info, is_register)
+    return _handle_google_user(info, is_register=False)
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +202,12 @@ def _handle_google_user(info: dict, is_register: bool):
         db.commit()
         return _finalise_login(db, email_user["id"], email_user["username"], bool(email_user["is_admin"]))
 
+    # Only the signup popup collects explicit terms acceptance.
+    if not is_register:
+        if request.path == "/auth/google/token":
+            return jsonify({"error": "Please register and accept the Terms of Service first."}), 400
+        return redirect(url_for("register"))
+
     # --- Step 3: No existing user → register a new one ---
     base_username = name.lower().replace(" ", "_").replace(".", "_")
     username = base_username
@@ -236,7 +233,7 @@ def _handle_google_user(info: dict, is_register: bool):
 
         db.execute(
             "INSERT INTO user_credentials (user_id, email, password, email_verified, plan, tos_accepted, tos_accepted_at, tos_ip_address) "
-            "VALUES (%s, %s, %s, %s, %s, 0, NULL, NULL)",
+            "VALUES (%s, %s, %s, %s, %s, 1, CURRENT_TIMESTAMP, NULL)",
             (user_id, email, hashed_password, 1, user_plan),
         )
 

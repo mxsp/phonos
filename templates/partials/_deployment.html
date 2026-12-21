@@ -1,0 +1,11 @@
+{# Display scope only. Access control is independent of the request hostname. #}
+{% set hostname = request.host.lower().split(':')[0].rstrip('.') %}
+{% set internal_preview = hostname == 'preview.fyreflysystems.de' %}
+{% set hosted = internal_preview or hostname == 'app.fyreflysystems.de' %}
+{% macro preview_notice(language) %}
+    {% if internal_preview %}
+    <p class="internal-preview-notice">
+        <strong>{{ 'Nur für autorisierte interne Tests bei FyreFly Systems.' if language == 'de' else 'For authorized internal testing at FyreFly Systems only.' }}</strong>
+    </p>
+    {% endif %}
+{% endmacro %}

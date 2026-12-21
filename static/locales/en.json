@@ -7,7 +7,7 @@
   "common": {
     "optionalParen": "(optional)",
     "phonos": "Phonos",
-    "version": "v2.5.1 Research Preview",
+    "version": "v2.5.1",
     "loading": "Loading...",
     "error": "Error",
     "success": "Success",
@@ -293,7 +293,7 @@
   "landing": {
     "title": "Phonos",
     "subtitle": "Turn biological sequences into actionable insights in hours, not months. The cloud platform for protein structure prediction, design, and docking.",
-    "previewNote": "Research preview. Access by application.",
+    "previewNote": "Research use only.",
     "tableTitle": "Models in this preview",
     "colTask": "Task",
     "colModel": "Model",
@@ -1139,10 +1139,10 @@
     "exportData": "Export Data",
     "yourData": "Your Data & Rights",
     "dataStored": "Profile, Projects, Jobs, Files, API Keys",
-    "dataProcessing": "Own server in Germany (application, database, files) · Cloudflare (network access) · NVIDIA DGX Cloud, USA (model computations during the Research Preview) · Stripe (payments) · IONOS (email)",
+    "dataProcessing": "Processing depends on the operator and the services used. Check the privacy notice for this installation.",
     "dataRights": "Access (Art. 15), Rectification (Art. 16), Erasure (Art. 17), Restriction (Art. 18), Portability (Art. 20), Objection (Art. 21)",
     "retention": "Retention:",
-    "dataRetention": "Account data until deletion, logs 90 days, billing data 10 years",
+    "dataRetention": "Ask the operator about retention periods for your account, logs and backups.",
     "consent": "Consent:",
     "rightToWithdraw": "Right to withdraw consent at any time (Art. 7(3) GDPR)",
     "complaint": "Complaint:",
@@ -3011,7 +3011,7 @@
     "successMessage": "We have sent a verification email. Click the link in it within 24 hours to create your account.",
     "goToLogin": "Go to sign in",
     "importantNotice": "Important Notice",
-    "disclaimerText": "⚠️ Phonos is a Research Preview. This service is not legally binding, provides no warranties, and is intended for authorized research use only. AI predictions may be inaccurate. Always verify results experimentally.",
+    "disclaimerText": "For research use only. Predictions may be inaccurate and are unsuitable for clinical decisions.",
     "iUnderstand": "I Understand",
     "switchLanguage": "Switch language",
     "metaDescription": "Check your email to verify your Phonos account.",
@@ -3060,12 +3060,12 @@
   },
   "submitJob": {
     "researchPreviewBadge": {
-      "label": "Research Preview",
-      "tooltip": "This model is a Research Preview: predictions are for research purposes only."
+      "label": "Provider terms",
+      "tooltip": "Check endpoint and model license conditions."
     },
     "researchPreviewNote": {
-      "title": "Research Preview model",
-      "body": "This is a Research Preview model. Predictions may be less accurate and should be verified experimentally."
+      "title": "Research use only",
+      "body": "Predictions may be inaccurate. Review the applicable model terms."
     }
   },
   "models": {
@@ -3083,7 +3083,7 @@
     "retiredNoticeNoRepl": "{name} has been retired.",
     "unavailable": "Unavailable",
     "unavailableHint": "Offline or retired models",
-    "researchPreviewHosted": "Models in this Research Preview run at {providers}.",
+    "researchPreviewHosted": "Listed providers for this installation include {providers}.",
     "researchPreviewTail": "Availability, performance and results may change without notice."
   },
   "iotBuilder": {

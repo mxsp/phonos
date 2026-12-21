@@ -355,6 +355,8 @@
             <header class="brand-header">
                 <h1 class="brand-name" data-i18n="common.phonos">Phonos</h1>
             </header>
+            {% from 'partials/_deployment.html' import hosted, internal_preview, preview_notice with context %}
+            {{ preview_notice(lang|default(user_language|default('en'))) }}
 
             {% if error %}
             <div class="error-toast">

@@ -2977,7 +2977,7 @@ const ModelRegistry = {
         if (!h) return '';
         return this._t('models.runsAt', 'Runs at {provider} ({region})', { provider: h.provider, region: h.region });
     },
-    /** Distinct "Provider (Region)" of the models a user can run, for the Research Preview note. */
+    /** Distinct "Provider (Region)" of the models a user can run, for the provider notice. */
     providersSummary() {
         const seen = new Set();
         this.listVisible().forEach(m => {
@@ -3032,12 +3032,12 @@ const ModelRegistry = {
                 + '</div>';
         }).join('');
     },
-    /** Research Preview disclosure: where the active models actually run (from hosted_by). */
+    /** Provider disclosure (from hosted_by). */
     previewNote() {
         const providers = this.providersSummary();
         const tail = this._t('models.researchPreviewTail', 'Availability, performance and results may change without notice.');
         if (!providers) return tail;
-        return this._t('models.researchPreviewHosted', 'Models in this Research Preview run at {providers}.', { providers }) + ' ' + tail;
+        return this._t('models.researchPreviewHosted', 'Listed providers for this installation include {providers}.', { providers }) + ' ' + tail;
     },
     /** One-line notice for /dashboard?retired=<id> (called by the dashboard boot). */
     retiredNotice(id) {
@@ -28311,7 +28311,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             const model = jobData?.model;
             const metadata = jobData?.policy || {};
             const shouldTryRawOutput =
-                ['type-9', 'boltz2', 'openfold3', 'esmfold', 'alphafold2', 'alphafold2'].includes(model) ||
+                ['type-9', 'boltz2', 'openfold3', 'esmfold', 'alphafold2'].includes(model) ||
                 !!metadata?.plddt_scores ||
                 !!metadata?.boltz2_output;
 
@@ -28884,13 +28884,13 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         let projFilter = 'all';
         const structExtRe = /\.(pdb|ent|cif|mmcif|sdf|mol|mol2)$/i;
         const nonStructExtRe = /\.(fasta|fa|fna|faa|csv|tsv|txt|smi|smiles|log|md)$/i;
-        const structModels = new Set(['type-0','type-2','type-3','type-4','type-5','type-6','type-9','type-12','boltz2','boltz2-enhanced','openfold3','diffdock','esmfold','alphafold2','alphafold2']);
+        const structModels = new Set(['type-0','type-2','type-3','type-4','type-5','type-9','type-12','boltz2','boltz2-enhanced','openfold3','diffdock','esmfold','alphafold2']);
         const modelBadgeMap = {
             'type-0': 'OMEGAFOLD', 'type-2': 'ESMFOLD', 'type-3': 'DIFFDOCK',
-            'type-4': 'ALPHAFOLD2', 'type-5': 'OPENFOLD', 'type-6': 'COLABFOLD',
+            'type-4': 'ALPHAFOLD2', 'type-5': 'OPENFOLD',
             'type-9': 'BOLTZ2', 'type-12': 'RFDIFFUSION', 'boltz2': 'BOLTZ2',
             'boltz2-enhanced': 'BOLTZ2', 'openfold3': 'OPENFOLD3', 'diffdock': 'DIFFDOCK-RE',
-            'esmfold': 'ESMFOLD', 'alphafold2': 'ALPHAFOLD2', 'alphafold2': 'AF2-MULTIMER'
+            'esmfold': 'ESMFOLD', 'alphafold2': 'ALPHAFOLD2'
         };
 
         const renderProjList = () => {
@@ -34174,19 +34174,16 @@ window.Views = Views;
 const App = {
     UPGRADE_ENABLED: false,
 
-    // Small "Research Preview" pill shown on every platform model card. Links to
-    // the legal page section describing the Research Preview / NVIDIA DGX Cloud
-    // / NIM infrastructure. stopPropagation so clicking the pill opens the legal
-    // page instead of selecting the card.
+    // Link to provider terms without implying a particular execution location.
     researchPreviewBadge(size = 'md') {
         const pad = size === 'sm' ? '4px 9px' : '6px 12px';
         const fs = size === 'sm' ? '11px' : '12px';
-        return `<a href="/licenses#research-preview" target="_blank" rel="noopener" onclick="event.stopPropagation();"
-            title="Research Preview — runs on NVIDIA DGX Cloud / NIM. Click to learn more."
+        return `<a href="/licenses#provider-terms" target="_blank" rel="noopener" onclick="event.stopPropagation();"
+            title="Check endpoint and model license conditions."
             data-i18n="[title]submitJob.researchPreviewBadge.tooltip"
             style="display:inline-flex;align-items:center;gap:5px;padding:${pad};background:rgba(245,158,11,0.15);border:1px solid rgba(245,158,11,0.35);border-radius: var(--r-ui, 0px);font-size:${fs};font-weight:700;color:#f59e0b;text-decoration:none;line-height:1;white-space:nowrap;">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
-            <span data-i18n="submitJob.researchPreviewBadge.label">Research Preview</span>
+            <span data-i18n="submitJob.researchPreviewBadge.label">Provider terms</span>
         </a>`;
     },
 
@@ -48554,7 +48551,7 @@ const App = {
             }
 
             // For new hosted models without a dedicated UI section, render remaining fields generically
-            const nimModels = ['esmfold', 'alphafold2', 'alphafold2', 'openfold3', 'diffdock', 'proteinmpnn', 'molmim', 'genmol', 'msa-search'];
+            const nimModels = ['esmfold', 'alphafold2', 'openfold3', 'diffdock', 'proteinmpnn', 'molmim', 'genmol', 'msa-search'];
             if (remainingFields.length > 0 && nimModels.includes(model.id)) {
                 html += `<div style="margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-border);">
                     <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); margin-bottom: var(--space-4);">Parameters</div>
@@ -54143,7 +54140,7 @@ const Chat = {
                 return this._boltz2LikeSchema(model);
             }
             // Sequence-based folding / generation models
-            if (id === 'type-0' || id === 'type-2' || id === 'alphafold2' || id === 'alphafold2') {
+            if (id === 'type-0' || id === 'type-2' || id === 'alphafold2') {
                 return this._sequenceSchema(model);
             }
             if (id === 'alphagenome') {

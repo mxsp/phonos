@@ -81,9 +81,6 @@ MODEL_TYPE_MAP = {
     'fold-dock': 'type-5',
     'fold_dock': 'type-5',
     'type-5': 'type-5',
-    # Metal3D (canonical id type-6)
-    'metal3d': 'type-6',
-    'type-6': 'type-6',
     # Evo2 (canonical id evo2; type-8 is an alias)
     'evo2': 'evo2',
     'type-8': 'evo2',
@@ -111,7 +108,7 @@ MODEL_TYPE_MAP = {
 REVERSE_MODEL_MAP = {
     'esmfold': 'esmfold', 'alphafold2': 'alphafold2', 'diffdock': 'diffdock',
     'proteinmpnn': 'proteinmpnn', 'chai1': 'chai1', 'type-5': 'fold+dock',
-    'type-6': 'metal3d', 'evo2': 'evo2', 'alphagenome': 'alphagenome',
+    'evo2': 'evo2', 'alphagenome': 'alphagenome',
     'type-9': 'boltz2', 'type-12': 'rfdiffusion', 'openfold3': 'openfold3',
     'boltz2-enhanced': 'boltz2-enhanced', 'molmim': 'molmim', 'genmol': 'genmol',
     'msa-search': 'msa-search',

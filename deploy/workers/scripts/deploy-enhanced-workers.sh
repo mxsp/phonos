@@ -38,7 +38,6 @@ WORKER_CONFIGS=(
     ["type-2"]="alphafold|phonos-alphafold-worker:AlphaFold2 Worker|single|2|16|true"
     ["type-3"]="diffdock|phonos-diffdock-worker:DiffDock Worker|single|1|8|true"
     ["type-5"]="folddock|phonos-folddock-worker:Fold+Dock Worker|single|1|16|true"
-    ["type-6"]="metal3d|phonos-metal3d-worker:Metal3D Worker|single|1|8|true"
     ["type-8"]="evo2|phonos-evo2-worker:Evo2 Worker|single|1|4|false"
     ["type-9"]="boltz2|phonos-boltz2-worker:Boltz2 Worker|single|1|12|true"
     ["alphafold2-re"]="phonos-alphafold2-re-worker:AlphaFold2-RE Worker|single|2|8|true"

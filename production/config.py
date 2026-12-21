@@ -223,7 +223,7 @@ class Config:
     # Retired models (ESMFold, AlphaFold2, old DiffDock) stay visible on purpose so their past
     # results remain reachable; the doubled "(self-hosted)" card is prevented in model_deploy
     # (has_live_builtin), not here.
-    UI_HIDDEN_MODEL_IDS = {'type-5', 'type-6', 'boltz2-enhanced'}
+    UI_HIDDEN_MODEL_IDS = {'type-5', 'boltz2-enhanced'}
 
     # Models shown in UI but greyed out / disabled (visible but not runnable)
     UI_GREYED_MODEL_IDS = set()
@@ -567,102 +567,6 @@ class Config:
                     'max': 40,
                     'step': 1,
                     'help': 'Number of binding poses to generate in docking step',
-                },
-            ],
-        },
-        {
-            'id': 'type-6',
-            'node_id': 'node-metal3d',
-            'name': 'Metal3D (Metal Binding Site Prediction)',
-            'short_name': 'Metal3D',
-            'description': 'Predict metal binding sites in proteins using 3D convolutional neural networks. Identifies potential metal coordination sites with confidence scores.',
-            'task': 'metal_binding_prediction',
-            'input_modes': ['sequence', 'file'],
-            'output_extension': '.json',
-            'available': False,
-            'is_active': False,
-            'outline_color': 'indigo',
-            'custom_fields': [
-                {
-                    'name': 'protein_input_type',
-                    'label': 'Protein Input Type',
-                    'type': 'select',
-                    'required': True,
-                    'default': 'file',
-                    'options': [
-                        {'value': 'file', 'label': 'From Project Files (PDB)'},
-                        {'value': 'pdb', 'label': 'PDB ID'},
-                        {'value': 'uniprot', 'label': 'UniProt ID (AlphaFold)'},
-                    ],
-                    'help': 'Choose how to provide the protein structure',
-                },
-                {
-                    'name': 'protein_file',
-                    'label': 'Protein Structure File (PDB)',
-                    'type': 'select',
-                    'required': False,
-                    'options': [],
-                    'help': 'Select a PDB structure file from your project files',
-                },
-                {
-                    'name': 'protein_pdb_id',
-                    'label': 'PDB ID',
-                    'type': 'text',
-                    'required': False,
-                    'placeholder': 'e.g., 6F5N',
-                    'help': 'Enter a 4-letter PDB code to fetch from RCSB PDB',
-                },
-                {
-                    'name': 'protein_uniprot_id',
-                    'label': 'UniProt ID',
-                    'type': 'text',
-                    'required': False,
-                    'placeholder': 'e.g., Q5VSL9',
-                    'help': 'Enter a UniProt accession to fetch AlphaFold structure',
-                },
-                {
-                    'name': 'grid_resolution',
-                    'label': 'Grid Resolution',
-                    'type': 'select',
-                    'required': False,
-                    'default': '1.0',
-                    'options': [
-                        {'value': '1.0', 'label': '1.0 Å (Standard, faster)'},
-                        {'value': '0.5', 'label': '0.5 Å (High precision, slower)'},
-                    ],
-                    'help': 'Voxel grid resolution for 3D CNN analysis',
-                },
-                {
-                    'name': 'prediction_mode',
-                    'label': 'Prediction Mode',
-                    'type': 'select',
-                    'required': False,
-                    'default': 'metal_binding',
-                    'options': [
-                        {'value': 'all_residues', 'label': 'All Residues'},
-                        {'value': 'metal_binding', 'label': 'Metal-Binding Residues Only'},
-                        {'value': 'custom', 'label': 'Custom Residue List'},
-                    ],
-                    'help': 'Which residues to analyze for metal binding sites',
-                },
-                {
-                    'name': 'custom_residues',
-                    'label': 'Custom Residue IDs',
-                    'type': 'text',
-                    'required': False,
-                    'placeholder': 'e.g., 10,25,42,156',
-                    'help': 'Comma-separated residue numbers (only used if mode is "custom")',
-                },
-                {
-                    'name': 'confidence_threshold',
-                    'label': 'Confidence Threshold',
-                    'type': 'range',
-                    'required': False,
-                    'default': 0.5,
-                    'min': 0.0,
-                    'max': 1.0,
-                    'step': 0.05,
-                    'help': 'Minimum confidence score for reporting binding sites (0-1)',
                 },
             ],
         },
@@ -2472,7 +2376,6 @@ class Config:
         'type-3': ('DiffDock', 'Dock', 'purple', 'dock', 'Molecular docking'),
         'type-4': ('ProteinMPNN', 'MPNN', 'orange', 'design', 'Sequence design'),
         'type-5': ('Fold+Dock', 'F+D', 'teal', 'dock', 'Fold and dock'),
-        'type-6': ('Metal3D', 'M3D', 'indigo', 'hex', 'Metal binding sites'),
         'type-8': ('Evo2', 'Evo2', 'orange', 'dna', 'DNA generation'),
         'evo2': ('Evo2', 'Evo2', 'orange', 'dna', 'DNA generation'),
         'alphagenome': ('AlphaGenome', 'AGenome', 'blue', 'dna', 'Regulatory genomics'),
@@ -2709,7 +2612,6 @@ class Config:
         'dna_sequence_generation': 'dna_gen',
         'protein_design': 'protein_design',
         'fold_and_dock': 'integrated',
-        'metal_binding_prediction': 'analysis',
         'sequence_analysis': 'analysis',
         'regulatory_genomics': 'analysis',
     }

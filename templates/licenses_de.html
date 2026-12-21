@@ -126,13 +126,10 @@
         <div class="card">
             <div class="card-body">
                 <h1 style="margin-bottom: var(--space-4);">Drittanbieter-Lizenzen &amp; Attributionen</h1>
-                <p class="text-muted" style="margin-bottom: var(--space-8);">Stand: Oktober 2026</p>
-
-                <p class="text-secondary" style="margin-bottom: var(--space-6);">
-                    Phonos integriert und verwendet verschiedene Machine-Learning-Modelle, Bibliotheken und Softwarekomponenten von Drittanbietern.
-                    Wir sind den Forscherinnen und Forschern, Entwicklerinnen und Entwicklern sowie Organisationen dankbar, die ihre Arbeit der Community zur Verfügung gestellt haben.
-                    Diese Seite enthält Zuschreibungen und Lizenzinformationen für sämtliche in unserer Plattform verwendeten Komponenten von Drittanbietern.
-                </p>
+                <p>Ausgewählte Komponenten und optionale Dienste. Prüfen Sie für Ihre Version auch die <a href="https://github.com/mxsp/phonos/blob/main/THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES.md</a>.</p>
+                {% from 'partials/_deployment.html' import hosted, internal_preview, preview_notice with context %}
+                {{ preview_notice(lang) }}
+                {% include 'partials/_provider_notice.html' %}
 
                 <h2 style="margin: var(--space-6) 0 var(--space-4);">KI/ML-Modelle</h2>
 
@@ -227,30 +224,6 @@
                     </p>
                     <p class="text-secondary">
                         <strong>Repository:</strong> <a href="https://github.com/dauparas/ProteinMPNN" target="_blank" rel="noopener noreferrer">https://github.com/dauparas/ProteinMPNN</a>
-                    </p>
-                </div>
-
-                <!-- Metal3D -->
-                <div class="legal-section">
-                    <h3 style="margin-bottom: var(--space-3);">
-                        Metal3D
-                        <span class="badge badge-mit">MIT</span>
-                        <span class="badge badge-cc">CC BY 4.0</span>
-                    </h3>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Beschreibung:</strong> Vorhersage von Metallionen-Bindungsstellen mittels 3D-Convolutional-Neural-Networks
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Ersteller:</strong> Laboratory of Computational Biology and Chemistry (LCBC), EPFL
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Lizenz:</strong> Der Code ist unter MIT-Lizenz lizenziert; die Netzwerkgewichte sind unter CC BY 4.0 lizenziert
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Zitation:</strong> Torrisi, Mirko et al. "Metal3D: a general deep learning framework for accurate metal ion location prediction in proteins." Nature Communications 14 (2023): 2606.
-                    </p>
-                    <p class="text-secondary">
-                        <strong>Repository:</strong> <a href="https://github.com/lcbc-epfl/metal-site-prediction" target="_blank" rel="noopener noreferrer">https://github.com/lcbc-epfl/metal-site-prediction</a>
                     </p>
                 </div>
 
@@ -367,7 +340,7 @@
                 <div class="legal-section">
                     <h3 style="margin-bottom: var(--space-3);">
                         MolMIM
-                        <span class="badge badge-warning">Nur Research Preview</span>
+                        <span class="badge badge-warning">Nur Forschung und Entwicklung</span>
                     </h3>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
                         <strong>Beschreibung:</strong> Molekülgenerierung und -optimierung
@@ -379,61 +352,10 @@
                         <strong>Lizenz:</strong> NVIDIA AI Foundation Models Community License, ausschließlich für Forschung und Entwicklung
                     </p>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Hinweis:</strong> MolMIM steht in der Research Preview nur zum Testen bereit. Da NVIDIA es ausschließlich für Forschung und Entwicklung lizenziert, ist es nicht Teil bezahlter Tarife.
+                        Prüfen Sie vor der Nutzung die Bedingungen für Modell und Endpunkt.
                     </p>
                     <p class="text-secondary">
                         <strong>Modellseite:</strong> <a href="https://catalog.ngc.nvidia.com/orgs/nvidia/clara/models/molmim" target="_blank" rel="noopener noreferrer">https://catalog.ngc.nvidia.com/orgs/nvidia/clara/models/molmim</a>
-                    </p>
-                </div>
-
-                <h2 style="margin: var(--space-6) 0 var(--space-4);">Infrastrukturdienste</h2>
-
-                <!-- Cloudflare -->
-                <div class="legal-section">
-                    <h3 style="margin-bottom: var(--space-3);">
-                        Cloudflare
-                        <span class="badge badge-apache">Netzzugang</span>
-                    </h3>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Beschreibung:</strong> Netzwerk, über das der gesamte Zugriff auf Phonos läuft
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Anbieter:</strong> Cloudflare, Inc.
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Zweck:</strong> Beendet die verschlüsselte (TLS-)Verbindung, schützt den Dienst vor Angriffen und leitet die Anfragen an unseren Server in Deutschland weiter, auf dem Anwendung, Datenbanken und gespeicherte Dateien laufen
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Standort:</strong> Globales Netzwerk, USA (EU-Standardvertragsklauseln + EU-US Data Privacy Framework)
-                    </p>
-                    <p class="text-secondary">
-                        <strong>Webseite:</strong> <a href="https://www.cloudflare.com/" target="_blank" rel="noopener noreferrer">https://www.cloudflare.com/</a>
-                    </p>
-                </div>
-
-                <!-- NVIDIA DGX Cloud -->
-                <div class="legal-section" id="research-preview">
-                    <h3 style="margin-bottom: var(--space-3);">
-                        NVIDIA DGX Cloud / NVIDIA NIM
-                        <span class="badge badge-apache">Cloud-Infrastruktur</span>
-                    </h3>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Beschreibung:</strong> GPU-Inferenz-Infrastruktur (NVIDIA-NIM-APIs) für alle auf Phonos angebotenen KI/ML-Modelle
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Anbieter:</strong> NVIDIA Corporation
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Zweck:</strong> Führt die Inferenz für alle KI/ML-Modelle auf Phonos aus. An ein Modell übermittelte Eingaben (Sequenzen, Strukturen, Liganden, Parameter) werden zur Verarbeitung an NVIDIA NIM gesendet; die Ergebnisse werden an unseren Server in Deutschland zurückgegeben und dort gespeichert.
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Research Preview:</strong> Die bei NVIDIA gehosteten Modelle werden nur während der Research Preview zum Testen genutzt; NVIDIA stellt diese API zum Testen und Evaluieren bereit. Bezahlte Tarife führen die Modelle auf Rechnern aus, die FyreFlySystems GbR betreibt. MolMIM steht in der Research Preview nur zum Testen bereit (siehe MolMIM oben).
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Standort:</strong> USA (EU-Standardvertragsklauseln + EU-US Data Privacy Framework)
-                    </p>
-                    <p class="text-secondary">
-                        <strong>Webseite:</strong> <a href="https://www.nvidia.com/en-us/data-center/dgx-cloud/" target="_blank" rel="noopener noreferrer">https://www.nvidia.com/en-us/data-center/dgx-cloud/</a>
                     </p>
                 </div>
 
@@ -618,24 +540,9 @@
                     </p>
                 </div>
 
-                <!-- Redis -->
                 <div class="legal-section">
-                    <h3 style="margin-bottom: var(--space-3);">
-                        Redis
-                        <span class="badge badge-bsd">BSD 3-Clause</span>
-                    </h3>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Beschreibung:</strong> In-Memory-Datenstrukturspeicher, der als Datenbank, Cache und Message Broker eingesetzt wird
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Ersteller:</strong> Redis Ltd.
-                    </p>
-                    <p class="text-secondary" style="margin-bottom: var(--space-3);">
-                        <strong>Lizenz:</strong> BSD 3-Clause-Lizenz
-                    </p>
-                    <p class="text-secondary">
-                        <strong>Webseite:</strong> <a href="https://redis.io/" target="_blank" rel="noopener noreferrer">https://redis.io/</a>
-                    </p>
+                    <h3>Redis</h3>
+                    <p>Für redis-py gilt die MIT-Lizenz. Die Serverlizenz hängt von der installierten Version ab. Prüfen Sie auch bei redis:7-alpine die genaue Version. <a href="https://redis.io/legal/licenses/">Redis Lizenzen</a></p>
                 </div>
 
                 {% include 'partials/_model_license_table.html' %}
@@ -687,7 +594,7 @@
                 </p>
 
                 <p class="text-secondary" style="margin-bottom: var(--space-4);">
-                    <strong>Kommerzieller &amp; Forschungsumfang:</strong> Phonos selbst wird unter der <em>Phonos Non-Commercial Source License (v1.0)</em> für persönliche, akademische und nicht-kommerzielle Forschung bereitgestellt. Angebundene KI-Modelle unterliegen jeweils eigenen Upstream-Lizenzen — insbesondere ist NVIDIA <strong>MolMIM</strong> auf nicht-kommerzielle Forschung und Entwicklung beschränkt, sofern keine gesonderte NVIDIA-Enterprise-Vereinbarung besteht. Prüfen Sie vor jeder kommerziellen oder klinischen F&amp;E-Nutzung stets die Lizenz des jeweiligen Modells.
+                        Für Phonos gilt die Phonos Non-Commercial Source License v1.0. Kommerzielle Nutzung erfordert eine gesonderte schriftliche Lizenz. Die Beschränkung auf Forschungszwecke bleibt zu beachten.
                 </p>
 
                 <h2 style="margin: var(--space-6) 0 var(--space-4);">Repository &amp; Hinweise</h2>

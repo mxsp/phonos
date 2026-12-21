@@ -6,6 +6,8 @@
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
 
+**Independent installations.** This repository is for people running Phonos themselves, including with their own licensed NVIDIA NIM endpoints. Operators choose the services they use and are responsible for their agreements and privacy notices. The software license provides no hosted accounts, credentials or model rights. Self-hosting Phonos alone does not guarantee local processing. See [the deployment disclaimer](./DISCLAIMER.md#4-data-protection-and-deployment).
+
 **Phonos** is a local-first, self-hosted computational biology, protein structure prediction, molecular docking, scientific notebook, and Bio-AI orchestration platform engineered for wet/dry laboratories and computational drug discovery teams.
 
 ---

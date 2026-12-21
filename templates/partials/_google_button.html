@@ -19,6 +19,7 @@
   var container = document.getElementById('google-button');
   var errorEl = document.getElementById('google-error');
   var btnEl = null;
+  var registering = {{ 'true' if mode == 'register' else 'false' }};
 
   function showError(msg) {
     if (!errorEl) return;
@@ -44,6 +45,12 @@
 
   window.handleGoogleCredential = function(response) {
     hideError();
+    var terms = document.querySelector('input[name="accept_tos"]');
+    if (registering && (!terms || !terms.checked)) {
+      showError('You must accept the Terms of Service to register.');
+      if (terms) terms.focus();
+      return;
+    }
     setLoading(true);
 
     fetch('{{ url_for("auth_google_token") }}', {
@@ -51,7 +58,8 @@
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         credential: response.credential,
-        is_register: {{ 'true' if mode == 'register' else 'false' }}
+        is_register: registering,
+        accept_tos: registering && terms.checked
       })
     })
     .then(function(res) {

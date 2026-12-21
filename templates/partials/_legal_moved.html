@@ -1,4 +1,4 @@
-{% set hosted = request.host.lower().split(':')[0].rstrip('.') in ['app.fyreflysystems.de','preview.fyreflysystems.de'] %}
+{% from 'partials/_deployment.html' import hosted, internal_preview, preview_notice with context %}
 {% set _de = (moved_lang|default('en')) == 'de' %}
 {% set _titles = {
     'impressum': ('Impressum' if _de else 'Legal notice and operator'),
@@ -55,6 +55,7 @@
         </div>
         <span class="badge">{{ 'FyreFly Systems GbR' if hosted else ('Eigene Installation' if _de else 'Independent installation') }}</span>
         <h1>{{ _name }}</h1>
+        {{ preview_notice(lang) }}
 
         {% if moved_to == 'terms' %}
         <div class="ruo-box">
@@ -95,16 +96,20 @@
             {% if _de %}
             <h2>Konten, Sicherheit und Projekte</h2>
             <p>Phonos verarbeitet Anmeldedaten, Berechtigungen und Projektinhalte. Bei der Formularregistrierung werden die Bestätigung der Nutzungsbedingungen und der Zeitpunkt gespeichert. Bei E-Mail-Verifizierung kann auch die IP-Adresse erfasst werden. Freiwillige Profilangaben können Alter, Hochschule und Anschrift umfassen. Sicherheitsprotokolle können IP-Adresse, Browserkennung und Kontoaktivitäten enthalten. Berechtigte Projektmitglieder können geteilte Inhalte sehen.</p>
-            {% if hosted %}<p>Für die Bereitstellung des vereinbarten Dienstes gilt Art. 6 Abs. 1 lit. b DSGVO, für den Schutz vor Missbrauch und unbefugtem Zugriff Art. 6 Abs. 1 lit. f DSGVO. Cloudflare verarbeitet beim Aufruf Verbindungsdaten. Angaben zu weiteren Empfängern, Drittlandübermittlungen, Garantien und den jeweiligen Speicherfristen finden Sie in der oben verlinkten Erklärung.</p>{% endif %}
+            {% if hosted and not internal_preview %}<p>Für die Bereitstellung des vereinbarten Dienstes gilt Art. 6 Abs. 1 lit. b DSGVO, für den Schutz vor Missbrauch und unbefugtem Zugriff Art. 6 Abs. 1 lit. f DSGVO. Cloudflare verarbeitet beim Aufruf Verbindungsdaten. Angaben zu weiteren Empfängern, Drittlandübermittlungen, Garantien und den jeweiligen Speicherfristen finden Sie in der oben verlinkten Erklärung.</p>{% endif %}
             <h2>Externe Dienste</h2>
+            <p>Bei aktivierter Google-Anmeldung kann bereits das Laden der Schaltfläche Ihren Browser mit Google verbinden. Bei der Anmeldung werden Kontokennung, E-Mail-Adresse und Profildaten angefragt. Siehe <a href="https://policies.google.com/privacy">Datenschutzerklärung von Google</a>.</p>
             <p>Beim Laden von Bibliotheken etwa über jsDelivr oder cdnjs erhält der Anbieter Verbindungsdaten wie die IP-Adresse. Je nach Konfiguration können externe Rechenanbieter, Datenbanken und KI-Dienste Eingaben, Dateien, Suchbegriffe, Chatverläufe oder ausgewählte Projektinhalte erhalten. Diese Verarbeitung kann außerhalb des EWR stattfinden. Prüfen Sie vor der Übermittlung Ziel und Berechtigung. Laden Sie keine identifizierbaren Patienten- oder genetischen Daten ohne gesonderte Prüfung und Freigabe hoch.</p>
+            <p><a href="{{ url_for('licenses', lang=lang) }}#provider-terms">Anbieter und übermittelte Daten (NVIDIA NIM, Google Gemini, AlphaGenome)</a></p>
             <h2>Cookies und Browserspeicher</h2>
             {% else %}
             <h2>Accounts, security and projects</h2>
             <p>Phonos processes sign-in details, permissions and workspace content. Form registration records acceptance of the terms and a timestamp. Email verification may also record an IP address. Optional profile details include age, university and address. Security logs can include IP addresses, browser identifiers and account activity. Authorized collaborators can view shared content.</p>
-            {% if hosted %}<p>Providing the agreed service relies on Article 6(1)(b) GDPR. Preventing abuse and unauthorized access relies on the legitimate interests in Article 6(1)(f). Cloudflare processes connection data when you visit. The full policy above describes further recipients, international transfers, safeguards and retention periods by category.</p>{% endif %}
+            {% if hosted and not internal_preview %}<p>Providing the agreed service relies on Article 6(1)(b) GDPR. Preventing abuse and unauthorized access relies on the legitimate interests in Article 6(1)(f). Cloudflare processes connection data when you visit. The full policy above describes further recipients, international transfers, safeguards and retention periods by category.</p>{% endif %}
             <h2>External services</h2>
+            <p>If Google Sign-In is enabled, loading the sign-in button can connect your browser to Google. Signing in requests an account identifier, email and profile information. See the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</p>
             <p>When your browser loads libraries from providers such as jsDelivr or cdnjs, they receive connection details including your IP address. Depending on configuration, external compute providers, databases and AI services can receive prompts, files, queries, chat history or selected project content. Processing can occur outside the EEA. Check the destination and your permission to share before sending. Keep identifiable patient and genetic data out of the service unless separately reviewed and authorized.</p>
+            <p><a href="{{ url_for('licenses', lang=lang) }}#provider-terms">Providers and data sent (NVIDIA NIM, Google Gemini, AlphaGenome)</a></p>
             <h2>Cookies and browser storage</h2>
             {% endif %}
             <ul>
@@ -123,6 +128,7 @@
             <p>{{ 'Für die Kernsoftware gilt die' if _de else 'The core software is distributed under the' }} <a href="https://github.com/mxsp/phonos/blob/main/LICENSE">Phonos Non-Commercial Source License v1.0</a>.
             {{ 'Kommerzielle Nutzung erfordert eine gesonderte schriftliche Lizenz. Bei Weitergabe sind Änderungen kenntlich zu machen und der Urheberrechtsvermerk, der vollständige Lizenztext sowie THIRD_PARTY_LICENSES.md und DISCLAIMER.md beizufügen.' if _de else 'Commercial use requires a separate written license. Redistribution requires marking modifications and retaining the copyright notice, complete license, THIRD_PARTY_LICENSES.md and DISCLAIMER.md.' }}</p>
             <p>{{ 'Für das eigenständige SDK gilt dessen MIT-Lizenz. Für Modellcode, Gewichte, Daten und APIs können jeweils eigene Bedingungen gelten.' if _de else 'The standalone SDK has its own MIT license. Separate terms may apply to model code, weights, data and APIs.' }} <a href="{{ url_for('licenses', lang=moved_lang) }}">{{ 'Lizenzen und Quellen' if _de else 'Licenses and sources' }}</a></p>
+            {% include 'partials/_provider_notice.html' %}
             <p>{{ 'Zwingende gesetzliche Rechte und Haftung bleiben unberührt.' if _de else 'Mandatory statutory rights and liability remain unaffected.' }}</p>
         {% endif %}
 

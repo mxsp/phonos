@@ -117,3 +117,13 @@ test('statistics use inclusive quartiles, sample variance and paired linear fits
         [[1,2],[3,4],[5,'']]);
 });
 
+test('dashboard loads worksheet calculations before the analytics view', () => {
+    const html = fs.readFileSync(require.resolve('../templates/dashboard.html'), 'utf8');
+    const worksheet = html.indexOf('js/worksheet.js');
+    assert.ok(worksheet >= 0 && worksheet < html.indexOf('js/analytics.js'));
+    assert.match(html, /data-view="analytics"/);
+    for (const locale of ['de','en']) {
+        const labels = require('../static/locales/'+locale+'.json');
+        assert.ok(labels.nav.dataAnalytics);
+    }
+});

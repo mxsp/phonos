@@ -28311,7 +28311,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             const model = jobData?.model;
             const metadata = jobData?.policy || {};
             const shouldTryRawOutput =
-                ['type-9', 'boltz2', 'openfold3', 'esmfold', 'alphafold2', 'alphafold2'].includes(model) ||
+                ['type-9', 'boltz2', 'openfold3', 'esmfold', 'alphafold2'].includes(model) ||
                 !!metadata?.plddt_scores ||
                 !!metadata?.boltz2_output;
 
@@ -28884,13 +28884,13 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         let projFilter = 'all';
         const structExtRe = /\.(pdb|ent|cif|mmcif|sdf|mol|mol2)$/i;
         const nonStructExtRe = /\.(fasta|fa|fna|faa|csv|tsv|txt|smi|smiles|log|md)$/i;
-        const structModels = new Set(['type-0','type-2','type-3','type-4','type-5','type-6','type-9','type-12','boltz2','boltz2-enhanced','openfold3','diffdock','esmfold','alphafold2','alphafold2']);
+        const structModels = new Set(['type-0','type-2','type-3','type-4','type-5','type-9','type-12','boltz2','boltz2-enhanced','openfold3','diffdock','esmfold','alphafold2']);
         const modelBadgeMap = {
             'type-0': 'OMEGAFOLD', 'type-2': 'ESMFOLD', 'type-3': 'DIFFDOCK',
-            'type-4': 'ALPHAFOLD2', 'type-5': 'OPENFOLD', 'type-6': 'COLABFOLD',
+            'type-4': 'ALPHAFOLD2', 'type-5': 'OPENFOLD',
             'type-9': 'BOLTZ2', 'type-12': 'RFDIFFUSION', 'boltz2': 'BOLTZ2',
             'boltz2-enhanced': 'BOLTZ2', 'openfold3': 'OPENFOLD3', 'diffdock': 'DIFFDOCK-RE',
-            'esmfold': 'ESMFOLD', 'alphafold2': 'ALPHAFOLD2', 'alphafold2': 'AF2-MULTIMER'
+            'esmfold': 'ESMFOLD', 'alphafold2': 'ALPHAFOLD2'
         };
 
         const renderProjList = () => {
@@ -48554,7 +48554,7 @@ const App = {
             }
 
             // For new hosted models without a dedicated UI section, render remaining fields generically
-            const nimModels = ['esmfold', 'alphafold2', 'alphafold2', 'openfold3', 'diffdock', 'proteinmpnn', 'molmim', 'genmol', 'msa-search'];
+            const nimModels = ['esmfold', 'alphafold2', 'openfold3', 'diffdock', 'proteinmpnn', 'molmim', 'genmol', 'msa-search'];
             if (remainingFields.length > 0 && nimModels.includes(model.id)) {
                 html += `<div style="margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-border);">
                     <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); margin-bottom: var(--space-4);">Parameters</div>
@@ -54143,7 +54143,7 @@ const Chat = {
                 return this._boltz2LikeSchema(model);
             }
             // Sequence-based folding / generation models
-            if (id === 'type-0' || id === 'type-2' || id === 'alphafold2' || id === 'alphafold2') {
+            if (id === 'type-0' || id === 'type-2' || id === 'alphafold2') {
                 return this._sequenceSchema(model);
             }
             if (id === 'alphagenome') {

@@ -159,7 +159,11 @@ Databases and services used by the models:
 | AlphaFold DB, UniProt | CC-BY-4.0 (credit EMBL-EBI / DeepMind / UniProt) |
 | RCSB PDB | CC0-1.0 |
 | PubChem | NCBI public data; some records carry depositor terms |
-| NVIDIA NIM hosted APIs | NVIDIA API Trial / NIM terms; each operator brings their own key |
+| NVIDIA hosted services (`health.api.nvidia.com`, `api.nvcf.nvidia.com`) | Submitted content and related files may leave the installation. Review the account’s trial or enterprise agreement and [model card](https://build.nvidia.com/) separately. Verify authorization for third-party access and production use. |
+| Google Identity Services (`accounts.google.com`, `openidconnect.googleapis.com`) | Optional browser script and sign-in. Connection metadata, identity, email and profile scopes. [Google API terms](https://developers.google.com/terms) and [privacy policy](https://policies.google.com/privacy). |
+| Google Gemini (`generativelanguage.googleapis.com`) | Prompts, history and selected context. Check [Gemini API additional terms](https://ai.google.dev/gemini-api/terms) for billing tier, region, data use and eligibility. |
+| Optional assistant providers | [OpenAI](https://openai.com/policies/services-agreement/), [Anthropic](https://www.anthropic.com/legal/commercial-terms), [OpenRouter](https://openrouter.ai/terms), DeepSeek, Groq, Mistral, xAI and custom endpoints can process submitted context. Review the actual account agreement, downstream model provider, logging and reuse rules. See `phonos_app/agent/settings.py`. |
+| Redis server (`docker-compose.yml`) | The floating `redis:7-alpine` tag does not establish a license. Check the resolved image and preserve its notices. [7.2](https://github.com/redis/redis/blob/7.2/COPYING) uses BSD-3-Clause. [7.4](https://github.com/redis/redis/blob/7.4/LICENSE.txt) offers RSALv2 or SSPLv1. The Python client is separate. |
 | Google DeepMind AlphaGenome API (`gdmscience.googleapis.com`) | [AlphaGenome Model Terms of Use](https://deepmind.google.com/science/alphagenome/model-terms) (non-commercial research only); operator brings their own `ALPHAGENOME_API_KEY` from https://deepmind.google.com/science/alphagenome |
 | Hugging Face Hub | https://huggingface.co/terms-of-service plus per-repo terms for gated models |
 

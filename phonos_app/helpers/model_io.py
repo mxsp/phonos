@@ -69,7 +69,6 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
     'omegafold':              (KIND_PROTEIN,),
     'bioemu2':                (KIND_PROTEIN, KIND_NUCLEOTIDE, KIND_SMILES, KIND_MSA),
     'type-5':                 (KIND_PROTEIN, KIND_SMILES),      # fold & dock
-    'type-6':                 (KIND_PROTEIN,),                  # metal binding
 
     # --- Sequence design, stability, pockets & structure search from a backbone ---
     'proteinmpnn':            (KIND_STRUCTURE,),

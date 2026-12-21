@@ -1,0 +1,21 @@
+<section id="research-preview" class="legal-section">
+    {% if lang == 'de' %}
+    <h2>Externe Dienste und Nutzungsrechte</h2>
+    <p>Phonos kann lokal oder über externe Dienste arbeiten. Prüfen Sie vor der Übermittlung den Empfänger und Ihre Berechtigung. Ein API-Schlüssel oder ein Phonos-Konto erteilt keine Rechte an Modellen, Daten oder Ergebnissen. Die Nennung eines Anbieters bedeutet keine Empfehlung durch diesen Anbieter.</p>
+    <h3>NVIDIA NIM und BioNeMo</h3>
+    <p>Bei Aufrufen gehosteter NVIDIA-Dienste erhält NVIDIA die übermittelten Eingaben, Dateien und Parameter. Für Testzugänge gelten die vereinbarten Test- und Evaluierungsgrenzen. Prüfen Sie vor Produktivbetrieb, Weitergabe oder Zugang für Dritte die Vereinbarung zum Konto und die <a href="https://build.nvidia.com/">jeweilige Modellkarte</a>. Für MolMIM gilt hier die Beschränkung auf nichtkommerzielle Forschung und Entwicklung. Eine Modelllizenz für GenMol allein erlaubt keinen gehosteten Dienst.</p>
+    <h3>Google und Google DeepMind</h3>
+    <p>Für Gemini gelten die <a href="https://ai.google.dev/gemini-api/terms">Gemini-API-Bedingungen</a>. Prüfen Sie die Datennutzung für Ihren Tarif und Ihre Region. Die <a href="https://deepmind.google.com/science/alphagenome/model-terms">AlphaGenome-Bedingungen</a> beschränken die Nutzung auf nichtkommerzielle Forschung. Bei AlphaFold 3 gelten eigene Bedingungen für <a href="https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md">Modellparameter</a> und <a href="https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md">Ergebnisse</a>. Prüfen Sie die Berechtigung Ihrer Organisation und die Weitergaberegeln. Geben Sie bei Veröffentlichung Quelle, Bedingungen und Änderungen deutlich an.</p>
+    <h3>Weitere Empfänger</h3>
+    <p>Je nach Konfiguration können OpenAI, Anthropic, OpenRouter, nachgelagerte Anbieter oder eigene Endpunkte Anfragen, Chatverläufe und Projektinhalte erhalten. Datenbanken erhalten Suchanfragen, öffentliche ColabFold-Dienste auch Sequenzen. Cloudflare und externe Bibliotheksanbieter können Verbindungsdaten verarbeiten. Klären Sie Speicherfristen, Verarbeitungsorte und Kosten vorab mit dem Betreiber.</p>
+    {% else %}
+    <h2>External services and usage rights</h2>
+    <p>Phonos can run locally or call external services. Check the recipient and your permission to share before sending data. An API key or Phonos account grants no rights to models, data or outputs. Listing a provider does not imply its endorsement.</p>
+    <h3>NVIDIA NIM and BioNeMo</h3>
+    <p>Hosted NVIDIA services receive the inputs, files and parameters submitted to them. Trial access is subject to the agreed testing and evaluation limits. Before production use, redistribution or access by others, check the account agreement and the <a href="https://build.nvidia.com/">specific model card</a>. Treat MolMIM as restricted to non-commercial research and development here. A GenMol model license alone does not authorize hosted API access.</p>
+    <h3>Google and Google DeepMind</h3>
+    <p>Review the <a href="https://ai.google.dev/gemini-api/terms">Gemini API terms</a> and data use for your tier and region. The <a href="https://deepmind.google.com/science/alphagenome/model-terms">AlphaGenome terms</a> limit use to non-commercial research. AlphaFold 3 has separate <a href="https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md">parameter</a> and <a href="https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md">output terms</a>. Check organizational eligibility and sharing restrictions. When publishing, prominently identify the source, terms and any changes.</p>
+    <h3>Other recipients</h3>
+    <p>Depending on configuration, OpenAI, Anthropic, OpenRouter, downstream providers or custom endpoints may receive prompts, chat history and project content. Databases receive queries and public ColabFold services can receive sequences. Cloudflare and external library hosts may process connection data. Confirm retention, processing locations and costs with the operator first.</p>
+    {% endif %}
+</section>

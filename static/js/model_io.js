@@ -65,7 +65,7 @@
     var TASK_GROUPS = [
         { key: 'fold', label: 'Predict structure', tasks: ['protein_folding', 'structure_prediction', 'enhanced_structure_prediction', 'protein_complex_folding'] },
         { key: 'design', label: 'Design sequences', tasks: ['protein_design'] },
-        { key: 'dock', label: 'Dock & bind', tasks: ['molecular_docking', 'fold_and_dock', 'metal_binding_prediction'] },
+        { key: 'dock', label: 'Dock & bind', tasks: ['molecular_docking', 'fold_and_dock'] },
         { key: 'molecule', label: 'Generate molecules', tasks: ['molecule_generation'] },
         { key: 'nucleic', label: 'DNA / RNA', tasks: ['dna_generation', 'dna_sequence_generation'] },
         { key: 'align', label: 'Alignment', tasks: ['sequence_alignment'] }

@@ -264,7 +264,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "not_for": ["small-molecule ligand complexes (use Boltz-2 or OpenFold3)"],
         "inputs": "Protein amino-acid sequence.",
         "outputs": "Ranked PDB structures with per-residue pLDDT in B-factor and PAE metrics; open top PDB via artifact_from_job.",
-        "next": ["diffdock", "type-6"],
+        "next": ["diffdock"],
         "example": {"sequence": "<protein sequence>"},
     },
     "alphafold2-multimer": {
@@ -285,15 +285,6 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "outputs": "mmCIF structures, ligand SDFs, confidence/ipTM/affinity metadata.",
         "next": ["diffdock"],
         "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>", "custom_params": {"predict_affinity": True}},
-    },
-    "type-6": {
-        "role": "metal binding site predictor",
-        "summary": "Metal3D: predicts 3D metal-ion binding sites and coordination probabilities on a protein structure.",
-        "use_for": ["locating Zn/Fe/Mg/Ca/Cu coordination pockets on natural or designed proteins"],
-        "inputs": "Protein PDB structure (file_id, workspace_path, source_job_id+source_artifact, or pdb_id).",
-        "outputs": "Predicted metal coordinates/cube density and annotated PDB.",
-        "next": ["proteinmpnn"],
-        "example": {"pdb_id": "1CA2"},
     },
     "msa-search": {
         "role": "multiple sequence alignment generator",
@@ -2089,11 +2080,9 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
     preview: dict[str, Any] = {"model": model_id, "model_name": short, "project": project["name"],
                                "execution": state["mode"], "endpoint": state["endpoint"]}
     supplied: set[str] = set()
-    has_struct_arg = any(args.get(k) not in (None, "") for k in ("file_id", "workspace_path", "source_job_id", "pdb_id", "structure"))
     wants_structure = (
         (bool({"pdb", "file"} & modes) and "sequence" not in modes)
         or model_id in ("type-12", "proteinmpnn", "diffdock", "type-3", "type-4")
-        or (model_id == "type-6" and has_struct_arg)
     )
 
     ligand = _text(args.get("ligand_smiles"), 4000)
@@ -2253,9 +2242,6 @@ def prepare_run(ctx: ToolContext, args: dict) -> dict:
             if "ligand_input_type" in {f.get("name") for f in model.get("custom_fields") or []}:
                 params["ligand_input_type"] = "smiles"
             supplied |= {"protein", "ligand", "ligand_file_type", "protein_file", "protein_input_type"}
-        elif model_id == "type-6":
-            params["input_pdb_content"] = cleaned
-            supplied |= {"input_pdb", "pdb_id", "protein_file"}
     else:
         sequence, chains, label = _sequence_input(ctx, args)
         kind = "dna" if model_id in ("evo2", "type-8") else "protein"

@@ -58,7 +58,7 @@ Local = deployable from Model Library on your own Docker host.
 | GNINA | – | – | yes, Hopper only | yes | Needs a **3D** ligand (SDF), optional box centre. |
 | P2Rank | – | – | yes (CPU) | yes | Pocket finding, seconds per structure. |
 | AutoDock Vina, Uni-Mol Docking | – | – | no recipe | catalog only | |
-| DiffDock v1 (`type-3`), Metal3D (`type-6`) | inactive | – | – | – | `type-3` replaced by `diffdock`; Metal3D has no replacement. |
+| DiffDock v1 (`type-3`) | inactive | – | – | – | `type-3` replaced by `diffdock`. |
 | **Fold + Dock pipeline** (`type-5`) | yes, active | – | – | – | Sequence + ligand in, docked pose out. |
 
 ### Protein design

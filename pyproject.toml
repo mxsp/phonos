@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phonos"
-version = "2.0.003"
+version = "2.0.005"
 description = "Self-hosted computational biology, 3D molecular structure, Python notebook, and Bio-AI discovery workbench"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -88,6 +88,12 @@ voice = [
 
 [project.scripts]
 phonos = "phonos_app.cli:main"
+
+[tool.setuptools]
+license-files = [
+  "LICENSE", "NOTICE", "DISCLAIMER.md", "THIRD_PARTY_LICENSES.md",
+  "static/vendor/*-LICENSE.txt", "static/fonts/*-OFL.txt",
+]
 
 [tool.setuptools.packages.find]
 include = ["phonos_app*", "production*", "phonos_lib*", "phonos_mcp*"]

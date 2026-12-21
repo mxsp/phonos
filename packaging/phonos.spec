@@ -55,8 +55,9 @@ for direct_py, dest_dir in (
 
 for doc_name in ("LICENSE", "DISCLAIMER.md", "THIRD_PARTY_LICENSES.md", "NOTICE"):
     doc_path = ROOT / doc_name
-    if doc_path.is_file():
-        datas.append((str(doc_path), "."))
+    if not doc_path.is_file():
+        raise FileNotFoundError(doc_path)
+    datas.append((str(doc_path), "."))
 
 for pkg in ("certifi", "rdkit", "Bio", "alphagenome", "grpc"):
     try:

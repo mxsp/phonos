@@ -1,10 +1,10 @@
 # Third-Party Licenses & Model Attributions
 
-Phonos is copyright (c) 2026 FyreFlySystems GbR (https://fyreflysystems.de) and is distributed under the **Phonos Non-Commercial Source License v1.0** ([LICENSE](./LICENSE)). It builds on open-source libraries, vendored front-end assets and external bio-AI models, each under its own terms. This file lists them. Redistribution of Phonos must include this file, [NOTICE](./NOTICE) and [DISCLAIMER.md](./DISCLAIMER.md) (LICENSE section 3(c)).
+Phonos is copyright (c) 2026 FyreFlySystems GbR (https://fyreflysystems.de) and is distributed under the **Phonos Non-Commercial Source License v1.0** ([LICENSE](./LICENSE)). It builds on open-source libraries, vendored front-end assets and external bio-AI models, each under its own terms. This file lists them. Section 3 of the core license requires the full license and copyright notice, identification of changes, this file and [DISCLAIMER.md](./DISCLAIMER.md). Keep [NOTICE](./NOTICE) and the applicable upstream texts with redistributed assets.
 
 Last reviewed: December 2026. This is an engineering inventory, not legal advice. Entries marked **verify** could not be confirmed against a primary upstream source or upstream is ambiguous: read the upstream license before relying on them. The authoritative per-model data lives in `phonos_app/helpers/model_licenses.py` (also shown on the in-app Licenses page); a test keeps this file and the catalog in sync.
 
-Full license texts of Python packages ship inside their distributions (`pip-licenses` lists the complete transitive set). Run `pip install pip-licenses && pip-licenses --format=markdown` in the deployed environment for an exact bill of materials of that install.
+Check Python package distributions for license texts and retain the notices when bundling. A Python package inventory alone omits native libraries, embedded assets, model files and separate containers.
 
 ---
 
@@ -65,7 +65,8 @@ Phonos pages load most of these from public CDNs (jsDelivr, cdnjs, unpkg, cdn.so
 
 | Library | Version loaded | License | Where |
 |---|---|---|---|
-| Chart.js | 4.4.0 (vendored `static/vendor/chart.min.js`), 4.4.0 / 4.4.3 via CDN | MIT | header kept in the vendored file |
+| Chart.js | 4.4.0 (vendored `static/vendor/chart.min.js`), 4.4.0 / 4.4.3 via CDN | MIT | [MIT text](static/vendor/Chart.js-LICENSE.txt) and header in the vendored file |
+| @kurkle/color | 0.3.2 bundled inside Chart.js | MIT | [MIT text](static/vendor/kurkle-color-LICENSE.txt) |
 | Mol* (`pdbe-molstar`) | 3.11.0 | MIT | CDN |
 | Socket.IO client | 4.7.2 | MIT | CDN |
 | CodeMirror | 5.65.16 | MIT | CDN |
@@ -196,11 +197,11 @@ Downloaded at image build time from the original sources and checked against SHA
 | Piper voice `en_US-ljspeech-medium` | MIT (voice repo); LJ Speech dataset public domain | [voices](https://huggingface.co/rhasspy/piper-voices) · [dataset](https://keithito.com/LJ-Speech-Dataset/) |
 | onnxruntime | MIT | [code](https://github.com/microsoft/onnxruntime) |
 
-## 6. Copyleft components and how Phonos complies
+## 6. Copyleft components and distribution review
 
 | Component | License | Where | How it is handled | Action for redistributors |
 |---|---|---|---|---|
-| psycopg2-binary | LGPL-3.0+ (OpenSSL exception) | core dependency | Unmodified, installed by pip, imported dynamically. Phonos is not a derivative work. | If you ship a bundled build (PyInstaller / installer), keep the **onedir** layout (Windows default) so users can replace the library. Do not use `--onefile` without providing a way to swap it or offering the source. Keep this notice. |
+| psycopg2-binary | LGPL-3.0+ (OpenSSL exception) | core dependency | Unmodified, installed by pip, imported dynamically. Assess the combined distribution for the selected build. | If you ship a bundled build (PyInstaller / installer), keep the **onedir** layout (Windows default) so users can replace the library. Do not use `--onefile` without providing a way to swap it or offering the source. Keep this notice. |
 | libzmq inside pyzmq wheels | LGPL-3.0+ with static-linking exception | core dependency | Same as above | Same as above |
 | OpenBabel | GPL-2.0-only | optional, lazy import, **never bundled or pinned** | Operator opt-in only; RDKit is the default engine. | Do not ship OpenBabel inside Phonos builds or images. If you do, the combined distribution must comply with GPL-2.0. |
 | GNINA image (`gnina/gnina`) | Apache-2.0 OR GPL-2.0 (OpenBabel) | `deploy/models/gnina` | Separate container; Phonos talks to it over HTTP only. Treated as GPL-2.0. | Phonos does not distribute the image (built locally by the operator). If you publish a built image, offer its corresponding source and keep the labels. |
@@ -209,7 +210,7 @@ Downloaded at image build time from the original sources and checked against SHA
 | piper-tts, phonemizer, espeak-ng | GPL-3.0(-or-later) | `deploy/voice` (Copilot voice sidecar); piper-tts also in the opt-in `[voice]` extra | Unmodified PyPI packages installed at build time into their own container; Phonos sends text and receives WAV over HTTP, no linking. | Same as for GNINA. If you install the `[voice]` extra into a Phonos build you distribute, that build must comply with GPL-3.0. |
 | CC-BY-NC-SA / non-commercial assets | CC-BY-NC-SA-4.0 and others | AlphaFold 3 weights, AlphaGenome weights/API, Nucleotide Transformer | Not included in the repository. Gated in the product (acceptance required). | Never redistribute AF3 or AlphaGenome weights; keep share-alike for derivatives of NT. |
 
-No AGPL dependencies were found. The Phonos license is itself not OSI open source (source-available, non-commercial). Its non-commercial restriction applies to Phonos code only and does not change third-party licenses above.
+This source inventory does not rule out AGPL or other obligations in transitive dependencies, optional images or particular binary builds. The Phonos license is itself not OSI open source (source-available, non-commercial). Its non-commercial restriction applies to Phonos code only and does not change third-party licenses above.
 
 CDN loading note: pages fetch some libraries from third-party CDNs, which means visitors' browsers contact those hosts. If you advertise "no external requests" for your deployment, mirror the assets under `static/vendor/` together with their license headers.
 

@@ -26,6 +26,7 @@ TESTS=(
   tests/test_launch_port.py
   tests/test_disk_space.py
   tests/test_model_licenses.py
+  tests/test_legal_pages.py
   tests/test_oss_improvements.py
   tests/test_custom_models.py
   tests/test_custom_output.py

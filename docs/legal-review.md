@@ -10,11 +10,33 @@ This is an engineering review for a German hosted service and independent instal
 4. **Review assent.** Older Google or administrator-created rows can show acceptance without evidence. Preserve them for review. New administrator-created accounts start unconfirmed. New Google sign-ups must affirm the terms. Decide whether to require a separate first-login acceptance screen. Record the presented version, language and timestamp for each future terms revision. Check the [service terms](https://fyreflysystems.de/scientific/terms/#phonos) against eligibility, optional age collection, parental authorization and the tester program. Do not equate terms acceptance with privacy consent.
 5. **Have German counsel review liability and distribution.** Review LICENSE section 5 and published downtime exclusions against [BGB § 309 no. 7](https://www.gesetze-im-internet.de/bgb/__309.html) where applicable. A savings clause alone does not resolve an overbroad exclusion. Check that release archives include LICENSE, NOTICE, DISCLAIMER.md, THIRD_PARTY_LICENSES.md and required third-party texts. Check the standalone SDK and each model's code, weight and hosted API terms independently. The commercial restrictions prevent the core from meeting the [OSI definition of open source](https://opensource.org/osd).
 
-Scope covers the Phonos checkout based on c9479c8. This review covers public notices, selected provider terms and account registration. It does not certify the hosted service, its contracts or every package in a built image.
+Scope covers the v2.0.005 changes based on 3a1be44. This review covers public notices, selected provider terms and account registration. It does not certify the hosted service, its contracts or every package in a built image.
 
 ## Independent installations
 
 Review the operator’s own endpoints, agreements and notices. A privately operated NIM endpoint and an NVIDIA-hosted API can have different terms and data recipients. Repository users receive no access to the internal preview. Verify any external processing before describing an installation as local-only.
+
+### Publish operator documents
+
+Use the following optional environment variables with public HTTPS URLs. Keep credentials and temporary links out of these values. The links appear on independent installations only. Without a URL, the page provides guidance and users still need a means of contacting the actual operator.
+
+| Setting | Page | What the operator should supply |
+|---|---|---|
+| `PHONOS_IMPRINT_URL` | `/impressum` | Legal identity, address, representation, contact and applicable registration or regulatory details |
+| `PHONOS_PRIVACY_URL` | `/datenschutz` | Purposes, legal bases, recipients, retention, transfers, data subject rights, complaint route and contact |
+| `PHONOS_TERMS_URL` | `/terms-of-service` | Authorized users, service limits, availability, suspension, termination, export and deletion, support and mandatory rights |
+
+### Keep a record of what changed
+
+The registration form links to a local notice in the selected language. A new account can record the notice revision, deployment category and linked language in `user_credentials.tos_notice_id` alongside the acceptance timestamp. Older clients without a revision leave it null. Existing rows are not backfilled. A record cannot establish that someone read a page or agreed to a separate provider agreement.
+
+Archive the actual text and the linked operator documents before changing them. Update `NOTICE_REVISION` in `phonos_app/helpers/legal.py` when the terms materially change. The identifier does not snapshot external URLs. Assess whether a change needs a fresh agreement. Define record access and deletion periods separately from general logs.
+
+### Distribution risks to resolve
+
+The Linux release currently uses a single executable. Check replacement and relinking rights for any included LGPL libraries and retain corresponding source or offers where required. Shipping attribution files alone cannot resolve those obligations. The wheel notices cover the declared files and do not establish completeness for all bundled dependencies.
+
+The core license limits commercial use. The CLI and SDK have separate MIT grants. Avoid presenting a permissive upstream model license as permission for commercial use of Phonos. Review the broad liability exclusion in section 5 under [BGB § 276(3)](https://www.gesetze-im-internet.de/bgb/__276.html), [§ 307](https://www.gesetze-im-internet.de/bgb/__307.html) and the applicable rules for standard terms. In particular, liability for intentional conduct cannot be waived in advance under § 276(3). Obtain legal review before changing the grant or claiming a blanket liability waiver.
 
 ## Internal testing at preview.fyreflysystems.de
 

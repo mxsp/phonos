@@ -1,0 +1,61 @@
+// Run from the repository root with node --test tests/analytics.test.cjs
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const {delimited, sequences, segments, components, summarize, molecular} = require('../static/js/analytics.js');
+
+test('CSV preserves quoted data and rejects ambiguous rows', () => {
+    assert.deepEqual(delimited('a,b\n"one, two","a""b"\n"two\nlines",3\n', ','), [
+        {a:'one, two', b:'a"b'}, {a:'two\nlines', b:'3'}
+    ]);
+    assert.throws(() => delimited('a,a\n1,2', ','));
+    assert.throws(() => delimited('a,b\n1', ','));
+    assert.equal(delimited('x\ty\n1\t2', '\t')[0].y, '2');
+});
+
+test('sample statistics handle empty and constant series', () => {
+    assert.equal(summarize([]).mean, null);
+    assert.equal(summarize([1]).sd, null);
+    assert.equal(summarize([1,1]).sd, 0);
+    assert.deepEqual(summarize([1,2,3]), {n:3, mean:2, sd:1, min:1, max:3});
+});
+
+test('FASTA windows respect record boundaries, overlap and partial tails', () => {
+    const rows = segments(sequences('>first\nACGTAC\n>second\nMFL-'), 4, 3, 'Auto');
+    assert.deepEqual(rows.map(r => [r.Start,r.End,r.Sequence]), [[1,4,'ACGT'],[4,6,'TAC'],[1,4,'MFL-']]);
+    assert.equal(rows[0]['GC %'], 50);
+    assert.equal(rows[2]['Hydrophobic %'], 75);
+    assert.equal(rows[2].Gaps, 1);
+    assert.throws(() => sequences('>empty\n'));
+});
+
+test('image segmentation separates diagonals, drops specks and ignores transparent pixels', () => {
+    const gray = [150, 200, 0, 0, -1, 200];
+    const {rows, labels} = components(gray,3,150,false,2);
+    assert.deepEqual(rows,[{Region:1,Area:2,Mean:175,X:0.5,Y:0}]);
+    assert.deepEqual([...labels],[1,1,0,0,0,0]);
+    assert.equal(components(gray,3,0,true,1).rows.length,2);
+});
+
+test('visualizer and analytics agree on PDB and mmCIF residues and SDF records', () => {
+    const source = fs.readFileSync(require.resolve('../static/js/app.js'),'utf8');
+    const context = {window:{}, localStorage:{getItem:()=>null}};
+    vm.runInNewContext(source.slice(source.indexOf('const Views = {'),source.indexOf('// Main Application\nconst App =')),context);
+    const views = context.window.Views;
+    const pdb = 'ATOM      1  CA  ALA A   1      11.104  13.207  10.321  1.00 20.00           C';
+    const fields = 'group_PDB id type_symbol label_atom_id label_comp_id label_asym_id label_seq_id Cartn_x Cartn_y Cartn_z B_iso_or_equiv';
+    const cif = 'data_x\nloop_\n'+fields.split(' ').map(k=>'_atom_site.'+k+'\n').join('')+
+        'ATOM 1 C CA ALA A 1 11.104 13.207 10.321 20.0\n#';
+    for (const [file, text] of [['one.pdb',pdb],['one.cif',cif]]) {
+        const {Residues,Atoms} = molecular(text,file,views);
+        assert.equal(Residues[0].Residue,'ALA');
+        assert.equal(Residues[0]['B factor'],20);
+        assert.equal(Atoms[0].x,11.104);
+    }
+    const sdf='test\nPhonos\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    1.1234    2.1234    3.1234 C   0  0  0  0  0  0\nM  END\n> <Weight>\n12\n\n$$$$\n';
+    const {Molecules,Atoms} = molecular(sdf.repeat(2),'two.sdf',views);
+    assert.equal(Molecules[1]['SD Weight'],'12');
+    assert.equal(Atoms[1].resi,2);
+});
+
